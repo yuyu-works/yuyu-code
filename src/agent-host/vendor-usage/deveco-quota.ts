@@ -18,6 +18,7 @@ function quotaTime(value: unknown): number | null {
 export function parseDevEcoQuota(value: unknown): VendorUsage | null {
   const body = object(value)
   if (!body) throw new Error(t('agent.unknownUsageReply'))
+  if (Object.keys(body).length === 0) return null
   const usage: VendorUsage = {
     // This is a sign-in method. An account label would be shown as a subscription plan.
     account: { kind: 'external', label: t('usageRead.deveco.account'), email: null },
@@ -53,7 +54,7 @@ export function parseDevEcoQuota(value: unknown): VendorUsage | null {
     ['monthly', 'monthly', 'Monthly'],
   ] as const
   const present = windows.filter(([key]) => body[key] !== undefined)
-  if (!present.length) return null
+  if (!present.length) throw new Error(t('agent.unknownUsageReply'))
   const now = Date.now()
   let allDisabled = true
   for (const [key, id, label] of present) {

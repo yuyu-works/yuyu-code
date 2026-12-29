@@ -12,6 +12,7 @@ import type {
   AgentAuthMethod,
   AgentDetails,
   AgentProviderAction,
+  AgentSignInCheck,
   AgentStatus,
   AgentTask,
   AgentUpdate,
@@ -23,6 +24,7 @@ import type {
   ClaudeSettings,
   CodebuddySettings,
   CodebuddySiteChange,
+  HostResult,
   InstallOffer,
   InstalledCli,
   McpStatus,
@@ -6777,11 +6779,11 @@ export class AgentManager {
    * most once a minute, starting the agent if needed; the windows arrive in its status. Rate-limit
    * events report a window only when it changes, so without this most windows would stay unknown.
    */
-  refreshLimits(
+  async refreshLimits(
     agentId: AgentId,
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
-    return this.usageLimits.refreshLimits(agentId, options)
+    await this.usageLimits.refreshLimits(agentId, options)
   }
 
   /** Whether the agent tells its plan limits: from its connection, or from its report. */
@@ -7535,34 +7537,28 @@ export class AgentManager {
     if (pruned) this.remember()
   }
 
-  /**
-   * Brings an agent's account and plan limits up to date for Settings › Agents, starting an agent
-   * that reports them. Never installs: an agent that would need an install first is left alone.
-   */
+  /** Refreshes the account and limits for Settings, starting the agent if needed but never installing it. */
   async refreshAccount(
     agentId: AgentId,
     options?: { force?: boolean; afterSignIn?: boolean },
-  ): Promise<void> {
+  ): Promise<HostResult<'agents.refreshAccount'>> {
     const slot = this.registeredSlot(agentId)
-    if (this.isDisabled(agentId)) return
-    const before = accountSnapshot(slot)
     const afterSignIn = options?.afterSignIn === true
-    let failed: unknown
-    let hasError = false
+    const check = afterSignIn && slot.def.id === 'deveco'
+    if (this.isDisabled(agentId)) return check ? { signInCheck: 'unverified' } : undefined
+    const before = accountSnapshot(slot)
     try {
-      await this.runRefreshAccount(slot, options?.force === true, afterSignIn)
-    } catch (error) {
-      failed = error
-      hasError = true
+      const result = await this.runRefreshAccount(slot, options?.force === true, afterSignIn)
+      if (check) return { signInCheck: result ?? 'unverified' }
+    } finally {
+      if (afterSignIn) {
+        this.usageLimits.acceptSharedAccount(slot)
+        this.emit(slot)
+      }
+      if (afterSignIn || accountIdentityChanged(before, accountSnapshot(slot))) {
+        await this.hooks.accountChanged(slot.id)
+      }
     }
-    if (afterSignIn) {
-      this.usageLimits.acceptSharedAccount(slot)
-      this.emit(slot)
-    }
-    if (afterSignIn || accountIdentityChanged(before, accountSnapshot(slot))) {
-      await this.hooks.accountChanged(slot.id)
-    }
-    if (hasError) throw failed
   }
 
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
@@ -7590,7 +7586,11 @@ export class AgentManager {
     this.emit(slot)
   }
 
-  private async runRefreshAccount(slot: Slot, force: boolean, afterSignIn: boolean): Promise<void> {
+  private async runRefreshAccount(
+    slot: Slot,
+    force: boolean,
+    afterSignIn: boolean,
+  ): Promise<AgentSignInCheck | void> {
     const agentId = slot.id
     if (slot.def.id === 'opencode') return this.refreshProviders(slot, force)
     if (slot.def.id === 'deepseek') {
@@ -7733,20 +7733,19 @@ export class AgentManager {
       }
       // A stored sign-in that was missing may be there now, which only reading it again shows.
       const readAgain = afterSignIn || (force && (slot.storedSignInMissing || viaQuota))
+      let check: AgentSignInCheck | void = undefined
       if (this.usageLimits.hasLimits(agentId) && (readAgain || slot.signIn !== 'required')) {
-        if (afterSignIn) slot.limitsReadAt = 0
-        await this.usageLimits
-          .refreshLimits(agentId, { force: force || afterSignIn })
-          .catch((error: unknown) => {
-            const name = viaQuota ? slot.def.name : slot.name
-            this.deps.diagnostics.log(
-              'warn',
-              `${name}: the plan limits read failed: ${agentError(error).message}`,
-            )
-          })
+        if (afterSignIn && !viaQuota) slot.limitsReadAt = 0
+        try {
+          check = await this.usageLimits.refreshLimits(agentId, { force: force || afterSignIn })
+        } catch (error) {
+          const name = viaQuota ? slot.def.name : slot.name
+          const message = agentError(error).message
+          this.deps.diagnostics.log('warn', `${name}: the plan limits read failed: ${message}`)
+        }
       }
-      if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
-        if (!viaQuota || slot.limitsReadAt === 0) this.clearUnverifiableRequiredAfterSignIn(slot)
+      if (afterSignIn && !viaQuota && wasRequired && !signInVerified) {
+        this.clearUnverifiableRequiredAfterSignIn(slot)
       }
       if (afterSignIn || (slot.def.id === 'devin' && force)) {
         this.configWatch.forgetOptionsFailures(slot)
@@ -7758,7 +7757,7 @@ export class AgentManager {
       ) {
         void this.readOptions(agentId)
       }
-      return
+      return check
     }
     await this.detectAll()
     if (

@@ -14,7 +14,9 @@ const script = path.resolve('src/agent-host/integration/fixtures/deveco.mjs')
 const quota = { hourly: { enabled: true, total: 4, used: 1 } }
 const afterSignIn = { force: true, afterSignIn: true }
 
-async function setup(options: { provider?: boolean; limitsMs?: number } = {}) {
+async function setup(
+  options: { provider?: boolean; limitsMs?: number; limitsReadMs?: number } = {},
+) {
   const root = await tempFolder('kettu-deveco-limits-')
   const platform = process.platform
   const nodeRuntime = { command: process.execPath, env: {} }
@@ -64,7 +66,7 @@ async function setup(options: { provider?: boolean; limitsMs?: number } = {}) {
       cli: { path: process.execPath, version: '0.3.1', variable: null, problem: null },
     }),
     hasUsableBoundProvider: () => options.provider === true,
-    timings: { limitsMs: options.limitsMs ?? 60_000 },
+    timings: { limitsMs: options.limitsMs ?? 60_000, limitsReadMs: options.limitsReadMs ?? 90_000 },
     status: () => {},
     processes: () => {},
     authCommands: () => {},
@@ -102,7 +104,8 @@ async function setup(options: { provider?: boolean; limitsMs?: number } = {}) {
         },
       }
     },
-    reply(body: unknown, status = 200) {
+    reply(body: unknown, status = 200, mode = '') {
+      env.FAKE_DEVECO_MODE = mode
       env.FAKE_DEVECO_BODY = JSON.stringify(body)
       env.FAKE_DEVECO_STATUS = String(status)
     },
@@ -124,7 +127,9 @@ describe('DevEco Code sign-in from quota reads', () => {
       expect(agents.status('deveco').signIn).toBe(before)
 
       reply(authenticated ? quota : {})
-      await agents.refreshAccount('deveco', afterSignIn)
+      expect(await agents.refreshAccount('deveco', afterSignIn)).toEqual({
+        signInCheck: authenticated ? 'signed-in' : 'signed-out',
+      })
 
       const status = agents.status('deveco')
       expect(status.limitsReason).toBeUndefined()
@@ -152,11 +157,37 @@ describe('DevEco Code sign-in from quota reads', () => {
     expect(agents.status('deveco').signIn).toBe('required')
     reply(body, status)
 
-    await agents.refreshAccount('deveco', afterSignIn)
-
+    const check = await agents.refreshAccount('deveco', afterSignIn)
     expect(await starts()).toBe(1)
-    expect(agents.status('deveco').signIn).toBe('unknown')
+    expect(check).toEqual({ signInCheck: 'unverified' })
+    expect(agents.status('deveco').signIn).toBe('required')
   })
+
+  it.each([
+    { reason: 'HTTP 500', status: 500, body: {} },
+    { reason: 'unavailable credits', body: { credits: { status: 'unavailable' } } },
+    { reason: 'timeout', body: {}, mode: 'hang' },
+    { reason: 'unrecognized reply', body: { error: 'offline' } },
+  ])(
+    'keeps the signed-in snapshot but cannot confirm a new login after $reason',
+    async (failure) => {
+      const { agents, reply } = await setup(failure.mode ? { limitsReadMs: 3000 } : {})
+      reply(quota)
+      await agents.refreshLimits('deveco')
+      const before = agents.status('deveco')
+      expect(before.signIn).toBe('signed-in')
+      expect(before.limits).toHaveLength(1)
+
+      reply(failure.body, failure.status, failure.mode)
+      const check = await agents.refreshAccount('deveco', afterSignIn)
+      const status = agents.status('deveco')
+      expect(status.signIn).toBe('signed-in')
+      expect(status.account).toEqual(before.account)
+      expect(status.limits).toEqual(before.limits)
+      expect(status.limitsError).toBeTruthy()
+      expect(check).toEqual({ signInCheck: 'unverified' })
+    },
+  )
 
   it('does not require a HUAWEI ID to use a configured model provider', async () => {
     const { agents, reply } = await setup({ provider: true })
@@ -241,6 +272,9 @@ describe('DevEco Code sign-in from quota reads', () => {
     await agents.refreshLimits('deveco')
     await agents.refreshAccount('deveco')
     await agents.refreshLimits('deveco', { force: true })
+    expect(await agents.refreshAccount('deveco', afterSignIn)).toEqual({
+      signInCheck: 'unverified',
+    })
     expect(await starts()).toBe(1)
   })
 })

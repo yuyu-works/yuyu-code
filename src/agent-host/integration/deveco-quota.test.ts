@@ -88,13 +88,14 @@ describe('DevEco Code quota replies', () => {
   })
 
   it.each(['disabled', 'not_deployed'])('uses token windows for %s credits', (status) => {
-    expect(parseDevEcoQuota({ credits: { status } })).toBeNull()
+    expect(() => parseDevEcoQuota({ credits: { status } })).toThrow(t('agent.unknownUsageReply'))
     const usage = parseDevEcoQuota({ credits: { status }, monthly: quota })
     expect(usage?.limits).toMatchObject([{ window: 'monthly' }])
   })
 
   it('distinguishes either signed-out reply from a failed read', () => {
     expect(parseDevEcoQuota({})).toBeNull()
+    expect(() => parseDevEcoQuota({ error: 'offline' })).toThrow(t('agent.unknownUsageReply'))
     expect(parseDevEcoQuota({ credits: { status: 'unauthenticated' } })).toBeNull()
     const credits = { status: 'unavailable', message: 'private details' }
     expect(() => parseDevEcoQuota({ credits })).toThrow(t('usageRead.deveco.unavailable'))

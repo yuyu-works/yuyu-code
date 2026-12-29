@@ -1591,14 +1591,16 @@ export function bootstrap(): Promise<unknown> {
       force: true,
       afterSignIn: true,
     })
-      .catch((error: unknown) =>
-        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
-      )
-      .finally(() =>
+      .catch((error: unknown) => {
+        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`)
+        if (event.agentId === 'deveco') return { signInCheck: 'unverified' as const }
+      })
+      .then((result) =>
         emitAppEvent({
           kind: 'sign-in-checked',
           agentId: event.agentId,
           hostId: event.hostId,
+          signInCheck: result?.signInCheck,
         }),
       )
   })

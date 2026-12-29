@@ -2,6 +2,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import type {
   AgentAccount,
+  AgentSignInCheck,
   LimitsErrorAction,
   PlanLimit,
   ResetsError,
@@ -251,7 +252,7 @@ export class UsageLimits {
   async refreshLimits(
     agentId: AgentId,
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
-  ): Promise<void> {
+  ): Promise<AgentSignInCheck | void> {
     if (!this.host.has(agentId) || this.host.isDisabled(agentId)) return
     if (this.host.isOfficialDisabled(agentId)) return
     const slot = this.host.slot(agentId)
@@ -351,17 +352,21 @@ export class UsageLimits {
     slot.limitsRun = this.host
       .afterOpenings(slot)
       .then(() => {
-        const read = (): Promise<void> => this.readLimits(slot, force, probesPlan)
+        const read = () =>
+          slot.def.id === 'deveco'
+            ? this.readDevEcoLimits(slot)
+            : this.readLimits(slot, force, probesPlan)
         const ended = (): boolean => this.host.stopped() || this.host.isDisabled(agentId)
         return this.limitedRead(slot, readForCurrentAccount(slot, read, ended))
       })
       .then(
-        () => {
+        (check) => {
           if (this.host.isOfficialDisabled(slot.id)) return
           if (!slot.limitsDeferred && !slot.limitsUnsupported) {
             this.resetLimitsBackoff(slot)
             this.limitsReadEnded(slot, null)
           }
+          return check
         },
         (error: unknown) => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -469,7 +474,7 @@ export class UsageLimits {
    * A limits read that fails once `limitsReadMs` pass, so a read the agent never answers holds
    * the refreshes that share it only that long; a later refresh starts a read of its own.
    */
-  limitedRead(slot: Slot, read: Promise<void>): Promise<void> {
+  limitedRead<T>(slot: Slot, read: Promise<T>): Promise<T> {
     // DevEco enforces its own deadline and keeps the slot until its server has stopped.
     if (slot.def.id === 'deveco') return read
     const ms = this.host.timings.limitsReadMs
@@ -533,7 +538,7 @@ export class UsageLimits {
     await slot.limitsRun?.catch(() => {})
   }
 
-  private async readDevEcoLimits(slot: Slot): Promise<void> {
+  private async readDevEcoLimits(slot: Slot): Promise<AgentSignInCheck | void> {
     if (this.host.stopped()) return
     const command = this.host.display(slot)
     const args = this.host.launchBaseArgs(slot, command)
@@ -556,7 +561,7 @@ export class UsageLimits {
       }
       if (usage) {
         this.applyVendorUsage(slot, usage, Date.now(), { dropLimits: !usage.limits.length })
-        return
+        return 'signed-in'
       }
       // A configured model can still work without a HUAWEI ID.
       slot.limitsReadAt = Date.now()
@@ -566,6 +571,7 @@ export class UsageLimits {
       slot.balances = []
       this.clearLimitsError(slot)
       this.host.emit(slot)
+      return 'signed-out'
     } catch (error) {
       if (!abort.signal.aborted && !readForOther(slot, epoch)) throw error
     } finally {
@@ -575,7 +581,6 @@ export class UsageLimits {
 
   /** The limits from the connection when it reads them, else from the agent's report. */
   private async readLimits(slot: Slot, force = false, probePlan = false): Promise<void> {
-    if (slot.def.id === 'deveco') return this.readDevEcoLimits(slot)
     const stored = storedSignInReader(slot.def.id)
     if (stored) {
       if (slot.def.id === 'codebuddy') {
