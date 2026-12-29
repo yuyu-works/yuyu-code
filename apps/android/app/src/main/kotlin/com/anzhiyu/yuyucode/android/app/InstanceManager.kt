@@ -230,6 +230,7 @@ class InstanceManager(
     private val vaultFactory: AndroidInstanceSecretStoreFactory = AndroidInstanceSecretStoreFactory(context),
     /** Without teams no server is asked about any, and nothing is kept of them. */
     private val hasTeams: Boolean = YuyuBrand.TEAM_INSTANCES,
+    private val onSignInPolicy: suspend (String) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     /**
@@ -467,6 +468,12 @@ class InstanceManager(
             canSignIn = { policyProvider().canSignIn },
             companyAllowsCloudVoice = { policyProvider().allowOfficialWebLinks },
             discover = { InstanceDiscoveryClient.fetch(immutableInstance.origin, guardedAccountFetcher) },
+            onSignInDiscovery = { answer ->
+                val saved = withContext(Dispatchers.IO) {
+                    registry.recordAnswer(immutableInstance.key, answer, nowMs())
+                }
+                onSignInPolicy(checkNotNull(saved).key)
+            },
             company = stores.companySession,
             log = log,
         )

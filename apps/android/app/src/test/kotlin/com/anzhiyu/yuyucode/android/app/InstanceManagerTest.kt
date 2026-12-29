@@ -460,6 +460,26 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `company sign-in records the new relay list before opening the browser`(@TempDir root: File) = runBlocking {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val context = DeviceContext(root)
+            val manager = startApp(context, Vaults(context))
+            val origin = "http://127.0.0.1:${server.localPort}"
+            val old = InstancePolicyDocument(allowedRelayOrigins = listOf("https://former.example"))
+            val saved = manager.save(company(old, origin))
+            val response = discovery(origin, null).dropLast(1) +
+                ""","policy":{"policyVersion":2,"allowedRelayOrigins":["https://current.example"]}}"""
+            thread(isDaemon = true) { server.accept().use { it.answer(response) } }
+            leaveInBrowser(manager, saved, origin)
+            val latest = checkNotNull(manager.registry.findByKey(saved.key))
+            assertEquals(listOf("https://current.example"), latest.discovery?.policy?.allowedRelayOrigins)
+            assertTrue(manager.registry.activeInstance.isOfficial)
+            val restored = startApp(context, Vaults(context)).registry.findByKey(saved.key)
+            assertEquals(latest.discovery?.policy, restored?.discovery?.policy)
+        }
+    }
+
+    @Test
     fun `a sign-in goes by what the company server says just then`(@TempDir root: File) = runBlocking {
         ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
             val context = DeviceContext(root)

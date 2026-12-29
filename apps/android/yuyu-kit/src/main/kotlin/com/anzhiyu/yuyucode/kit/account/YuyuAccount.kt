@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscovery
 import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryResult
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -168,6 +169,7 @@ class YuyuAccount(
     private val log: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val companyAllowsCloudVoice: () -> Boolean = { false },
+    private val onSignInDiscovery: suspend (InstanceDiscovery) -> Unit = {},
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
     constructor(
@@ -500,6 +502,10 @@ class YuyuAccount(
             -> return SignInFailure.SERVER_ERROR
         }
         if (server.instanceId != service.expectedInstanceId) return SignInFailure.SERVER_ERROR
+        // A browser callback can outlive this process. Keep the verified policy before opening it.
+        if (mutex.withLock { attempt !== trying }) return null
+        onSignInDiscovery(server)
+        if (!canSignIn()) return SignInFailure.POLICY_BLOCKED
         if (server.renewsSignIns && service.proofInstanceId != null) {
             // Without a safe place for a key there is none, and the server gives access for a few minutes only.
             trying.key = withContext(dispatcher) { if (company.canKeep()) SessionKey.generate() else null }

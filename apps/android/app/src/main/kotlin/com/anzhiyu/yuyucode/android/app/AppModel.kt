@@ -457,6 +457,7 @@ class AppModel(val context: Context) {
         initialOfficialOnlyProvider = { prefs.getBoolean("officialNodesOnly", false) },
         resetVoiceEngine = { prefs.edit(commit = true) { remove(KEY_VOICE_VOLCENGINE) } },
         onCertificateChanged = { change -> reportCertificateChange(change) },
+        onSignInPolicy = ::onSignInPolicy,
         log = { line -> crashReports.log("account", line) },
     )
 
@@ -1687,16 +1688,21 @@ class AppModel(val context: Context) {
         syncInstanceRegistryState()
         if (isPolicyNew) {
             if (previous.allowOfficialWebLinks && !current.allowOfficialWebLinks) {
-                activeScope.account.sessions.value.recheckCloudVoicePolicy()
+                activeScope.account.voiceSessions.value.recheckCloudVoicePolicy()
             }
             rebuildVisibleHosts()
             val relayChanged = previous.allowedRelayOrigins != current.allowedRelayOrigins ||
                 previous.hasServerRelayList != current.hasServerRelayList || previous.blocks != current.blocks
             if (relayChanged && activeScope.instance.isSelfHosted && account.status.value is AccountStatus.SignedIn) {
+                externalPairing.relayPolicyChanged()
                 hostModels.values.toList().forEach { it.remote?.accountChanged() }
             }
             syncRegionsActive()
         }
+    }
+
+    private suspend fun onSignInPolicy(key: String) = withContext(Dispatchers.Main.immediate) {
+        if (activeScope.instance.key == key) applyCurrentPolicy()
     }
 
     private fun followActiveServer(hasJustAnswered: Boolean) {
