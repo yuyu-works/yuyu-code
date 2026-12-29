@@ -577,7 +577,7 @@ import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
-import { RequestWorkers, workPermissionCeiling } from './request-worker'
+import { prepareWorkLaunch, RequestWorkers, workPermissionCeiling } from './request-worker'
 import { BotWorkOrigins, originOfSource, remoteWorkRequests } from './work-origins'
 import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import {
@@ -591,7 +591,6 @@ import {
   type WorkLifecycleHost,
 } from './work-lifecycle'
 import { WorkLevels } from './work-levels'
-import { grantedWorkMode } from './work-mode'
 import { WorkSlots } from './work-slots'
 import { OnceGrants } from './once-grants'
 import {
@@ -5371,11 +5370,8 @@ export class BotManager {
 
   /** Whether any remote Bot request is active or unarchived and still needs remote host updates. */
   private needsRemoteEvents(): boolean {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     if (this.remoteHandoffs.hasActiveOutbound()) return true
-=======
     if (this.remoteReconciler.hasStops) return true
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     for (const req of this.requests.values()) {
       if (req.targetHostId === null) continue
       if (
@@ -14124,11 +14120,13 @@ export class BotManager {
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
   private resetRequestForRestart(request: BotRequest): void {
     this.reworkRearmTokens.delete(request)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     const prevSessionId = request.sessionId
-    this.rememberIgnoredRemoteSession(request)
+    rememberIgnoredRemoteSession(request)
     this.lastWorkTurnEndedAt.delete(request.id)
     noteTurnEnd(request, null)
+    delete request.remoteResumedAt
+    delete request.remoteDispatchPending
+    delete request.pendingRemoteStop
     if (prevSessionId !== null || request.startedAt !== null || request.status === 'cancelled') {
       const opening = this.requests.get(botTaskIdOf(request))
       const key = opening?.dedupKey
@@ -14141,14 +14139,6 @@ export class BotManager {
         this.signedWebhooks.keepAccepted(key)
       }
     }
-=======
-    rememberIgnoredRemoteSession(request)
-    this.lastWorkTurnEndedAt.delete(request.id)
-    noteTurnEnd(request, null)
-    delete request.remoteResumedAt
-    delete request.remoteDispatchPending
-    delete request.pendingRemoteStop
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     // The next session starts from the prompt, which lacks what was sent into the last one.
     if (request.startedAt !== null) {
       if (request.joinedDedupKeys?.length) {
@@ -14391,55 +14381,14 @@ export class BotManager {
       this.resetRequestForRestart(request)
     }
     const fromOutside = this.isRequestFromOutside(request)
-    const botRef: BotSessionRef = {
-      botId: bot.id,
-      role: 'work',
-      requestId: request.id,
-      homeHostId: null,
-      botName: bot.name,
-      botHandle: bot.handle,
-      sourceKind:
-        fromOutside && isTrustedBotWorkSource(request.source.kind)
-          ? 'channel'
-          : request.source.kind,
-      visibility: request.workspace
-        ? 'bot_private'
-        : (request.visibility ?? botDefaultWorkVisibility(bot)),
-    }
     let level = effectiveBotRequestLevel(request)
     if (level === 'full' && this.routineAccessRevoked(request)) level = 'commands'
-    request.level = level
-    if (level === 'read') {
-      delete request.inPlace
-      delete request.currentBranch
-    }
-    const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
-    request.scope = launchScope
-    const useWorktree = botWorktreeForLevel(level, {
-      workspace: request.workspace,
-      extraFolder: request.extraFolder,
-    })
-    // The computer it runs on has the last word: it isolates the work after all when the
-    // project's setting was turned off since, so what it answers is what gets recorded.
-    const currentBranch = useWorktree && request.currentBranch === true
-    request.worktree = useWorktree && !currentBranch
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    const requestedLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
-    const launchRequestedMode =
-      isTrustedBotWorkSource(botRef.sourceKind) &&
-      (botRef.sourceKind !== 'routine' ||
-        !requestedLevel ||
-        grantLevelRank(requestedLevel) <= grantLevelRank(level))
-        ? (request.requestedMode ?? null)
-        : null
-=======
-    const launchRequestedMode = grantedWorkMode(
-      request.agentId,
-      botRef.sourceKind,
+    const { botRef, useWorktree, currentBranch, launchScope, sessionParams } = prepareWorkLaunch(
+      bot,
+      request,
+      fromOutside,
       level,
-      request.requestedMode,
     )
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const { inboundId } = request.source
     const workFrom: FromSession = {
       ...this.buildWorkFrom(bot, request, level),
@@ -14472,24 +14421,10 @@ export class BotManager {
           }
         }
         const created = await this.deps.sessions.createWorkSession({
-          projectPath: request.projectPath,
-          agentId: request.agentId,
-          model: request.model,
-          ...(request.effort ? { effort: request.effort } : {}),
-          prompt: request.prompt,
-          title: request.title,
+          ...sessionParams(),
           level,
-          ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
-          ...(request.role ? { role: request.role } : {}),
-          worktree: useWorktree && !currentBranch,
-          ...(currentBranch ? { currentBranch: true as const } : {}),
-          ...(request.repositories && request.repositories.length > 0
-            ? { repositories: request.repositories }
-            : {}),
-          ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
           ...(request.extraFolder || request.workspace ? { registerProject: false } : {}),
-          bot: botRef,
           from: workFrom,
         })
         request.sessionId = created.sessionId
@@ -14525,24 +14460,13 @@ export class BotManager {
           ...workFrom,
           ...(localHostName ? { hostName: localHostName } : {}),
         }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
         const role = (await this.refreshRole(bot.id)).markdown.trim()
         const dispatchContext =
           useWorktree && !currentBranch
             ? deliveryContext({ botName: bot.name, botHandle: bot.handle, branch: null, role })
             : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
-=======
-        const dispatchContext = useWorktree
-          ? deliveryContext({
-              botName: bot.name,
-              botHandle: bot.handle,
-              branch: null,
-              role: (await this.refreshRole(bot.id)).markdown.trim(),
-            })
-          : undefined
         const cancelled = () => request.status === 'cancelled' && request.endedAt !== null
         if (cancelled() || request.supersededBy || this.disposed) return request
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         // Keep the final permission check and the send in the same turn.
         if (
           level === 'full' &&
@@ -14560,28 +14484,14 @@ export class BotManager {
           remoteRes = await this.callRemote({
             kind: 'dispatch_session',
             hostId: request.targetHostId,
-            projectPath: request.projectPath,
-            agentId: request.agentId,
-            model: request.model,
-            ...(request.effort ? { effort: request.effort } : {}),
-            prompt: request.prompt,
-            title: request.title,
+            ...sessionParams(),
             scope: launchScope,
             ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
-            ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
             ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
-            ...(request.role ? { role: request.role } : {}),
-            worktree: useWorktree && !currentBranch,
-            ...(currentBranch ? { currentBranch: true as const } : {}),
-            ...(request.repositories && request.repositories.length > 0
-              ? { repositories: request.repositories }
-              : {}),
-            ...(request.baseBranch ? { baseBranch: request.baseBranch } : {}),
             ...(request.extraFolder ? { extraFolder: true } : {}),
             ...(request.authorizedRoots && request.authorizedRoots.length > 0
               ? { authorizedRoots: request.authorizedRoots }
               : {}),
-            bot: botRef,
             tools: botToolSet(bot),
             from: remoteFrom,
             ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
@@ -15258,17 +15168,11 @@ export class BotManager {
     request.status = 'cancelled'
     this.remoteRetries.delete(request.id)
     if (revoked && request.targetHostId && request.sessionId) request.pendingRoutineStop = true
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    clearWorkEscalationState(request)
-=======
     const awaitingSession = request.remoteDispatchPending && !request.sessionId
     if (!revoked && !unsent && request.targetHostId && (request.sessionId || awaitingSession)) {
       this.remoteReconciler.prepareStop(request, this.knownTurnEnd(request))
     }
-    request.waitingTitle = null
-    request.escalatedEntryId = null
-    request.escalatedSessionId = null
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
+    clearWorkEscalationState(request)
     request.summary = unsent ? tYuyu('routineDispatchCancelled') : null
     setWorkErrorTemplate(request, null)
     this.heldAnswers.delete(request.id)
