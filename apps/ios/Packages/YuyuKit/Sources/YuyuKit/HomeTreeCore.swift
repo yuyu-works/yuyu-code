@@ -370,6 +370,25 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
     }
   }
 
+  /// Only matching child rows override the saved fold, for the current query alone.
+  public func searchExpansion(
+    _ query: String, collapsed: Set<String>, untitledSessionTitle: String = "New session"
+  ) -> Bool? {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let matches = children.contains { child in
+      let title: String =
+        switch child.kind {
+        case .session(let summary): summary.title ?? untitledSessionTitle
+        case .step(let step, let session):
+          session?.task?.resolvedStepTitle(stepName: step.name, sessionTitle: session?.title) ?? step.name
+        }
+      return title.localizedStandardContains(trimmed)
+        || child.session?.branch?.localizedStandardContains(trimmed) == true
+    }
+    return matches ? !collapsed.contains(id) : nil
+  }
+
   /// Its title or branch, or one of the rows under it, holds `query`.
   public func matches(_ query: String, untitledSessionTitle: String = "New session") -> Bool {
     let sessions = [session].compactMap { $0 } + children.compactMap(\.session)

@@ -798,6 +798,24 @@ private func makeProject(
     #expect(!archived.needsAttention)
   }
 
+  @Test func matchingChildrenCanBeFoldedIndependentlyOfTheSavedProjectTree() throws {
+    func tree(_ id: String, title: String, branch: String) throws -> HomeTreeNode {
+      let root = try makeSession(id: id, projectPath: "/work", scratch: false)
+      let child = try makeSession(
+        id: id + "-child", projectPath: "/work", scratch: false, title: title, parentId: id, branch: branch)
+      let built = HomeTreeBuilder.build(summaries: [id: root, child.id: child], tasks: [:], projects: [])
+      return try #require(built.nodes.first)
+    }
+    let first = try tree("a", title: "Fix sync", branch: "main")
+    let second = try tree("b", title: "Check changes", branch: "fix/sync")
+    let folded: Set<String> = [first.id]
+    #expect(first.searchExpansion("sync", collapsed: []) == true)
+    #expect(first.searchExpansion("sync", collapsed: folded) == false)
+    #expect(second.searchExpansion("sync", collapsed: folded) == true)
+    #expect(first.searchExpansion(" ", collapsed: folded) == nil)
+    #expect(second.searchExpansion("other", collapsed: folded) == nil)
+  }
+
   @Test func childSessionsBuildTwoLevelTreePropagateNestedSubagentsAndUnreadState() throws {
     let projectPath = "/Users/me/habit-tracker"
     let parent = try makeSession(
