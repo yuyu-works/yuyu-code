@@ -818,7 +818,7 @@ function buildRequest(
       if (permission.plan) {
         const rawLines = permission.plan.markdown
           .split('\n')
-          .map((line) => line.replace(/^\s*(#+|[-*]|\d+\.)\s*/, '').trim())
+          .map((line) => line.replace(/^\s*(#+|[-*]|\d+\.)\s+/, '').trim())
           .filter(Boolean)
         const lines = rawLines.map((line) => clip(line))
         const fits = rawLines.length <= MAX_REQUEST_LINES && fitsCard(rawLines, false)

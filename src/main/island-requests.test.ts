@@ -716,6 +716,13 @@ describe('a request on the island', () => {
     expect(card({ rawInput: 'pnpm test' }, withBypassId).answers).toEqual(['deny', 'allow_once'])
   })
 
+  it('keeps globs and version numbers at the start of a plan line', () => {
+    const plan = { markdown: '*.log\n3.11\n1. Step\n* Next', previous: null }
+    const shown = card({ toolKind: 'switch_mode' }, { ...permission, plan })
+    expect(shown.lines).toEqual(['*.log', '3.11', 'Step', 'Next'])
+    expect(shown.answers).toContain('allow_once')
+  })
+
   it('blocks long plans from approval and checks plan versions in mayStillAnswer', () => {
     const planPerm = (markdown: string, previous: string | null = null): PendingPermission => ({
       requestId: 'plan-1',
