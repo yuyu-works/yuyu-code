@@ -140,9 +140,8 @@ fun SecondaryTabPlaceholder(
     when (section) {
         AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
         AppSection.Overview, AppSection.Library, AppSection.Computers -> {
-            val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 720
             val requests = app.requests.state.collectAsState().value
-            val dock = if (narrow) 72.dp else 0.dp
+            val dock = if (LocalTabletWorkbenchState.current == null) 72.dp else 0.dp
             val bar = if (section == AppSection.Overview) 0.dp else requests.barHeightDp.dp
             val bottom = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
             Box(
