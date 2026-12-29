@@ -28,8 +28,9 @@ function pageWithMethods(path, names, deps = {}) {
 function detail(store) {
   const page = pageWithMethods('SessionDetailPage', [
     'toggleCard', 'refreshModels', 'onExternalActionChanged', 'canAttach', 'pickAttachment', 'closeCard',
+    'hasSideCommand', 'canOpenBotSideChat', 'submitSideQuestion', 'openSheet', 'composerText', 'isBotWorkSession',
     'historyRows', 'pickHistory', 'leaveHistory', 'recalledText', 'editComposer', 'composerCommands', 'resolvedHostId',
-  ]);
+  ], { formatAppActionFailure: () => 'failed', showAppToast: () => {} });
   return Object.assign(page, { store, sessionId: 'h1/s', card: 'none', modelRequest: 0, strings,
     getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }), getHostContext: () => ({}),
       getPromptAction: () => ({ showToast() {} }) }) });
@@ -245,6 +246,11 @@ test('the plus menu shows files and pages through history without sending or rep
   });
   const rows = () => controls(menu);
   assert.ok(rows().some(c => c.label.includes(parts.sessionStrings('en').files)));
+  assert.equal(rows().some(c => c.label.includes('Side chat')), false);
+  menu.showSideChat = true;
+  menu.onOpenSideChat = () => { chosen = 'side'; };
+  rows().findLast(c => c.label.includes('Side chat')).press();
+  assert.equal(chosen, 'side');
   rows().findLast(c => c.label.includes('Sent messages')).press();
   assert.equal(menu.card, 'history');
   rows().findLast(c => c.label.includes('Load older messages')).press();
@@ -2093,4 +2099,124 @@ test('a folder session keeps its project and the computer browser on a split scr
   index.popRoute();
   assert.equal(index.topRoute(), folder);
   assert.deepEqual(disk.get(store.newSessionDraftId), draft);
+});
+
+function botDetail(text = '') {
+  const { store, calls } = openApp();
+  store.activeSessionId = 'h1/s';
+  store.activeSummary = { id: 'h1/s', hostId: 'h1', origin: 'bot_main' };
+  store.activeThread = { sessionId: 'h1/s', origin: 'bot_main', entries: [], commands: [],
+    sideChat: { route: 'native', entries: [] } };
+  store.setDraft('h1/s', text);
+  const page = detail(store);
+  page.botSideChat = true;
+  return { store, calls, page };
+}
+
+test('Bot slash suggestions keep /btw visible and respect the agent and host', () => {
+  const { store, page } = botDetail();
+  store.commandsByHost = { h1: Array.from({ length: 8 }, (_, i) =>
+    ({ name: i ? 'cmd' + i : 'btw', qualifier: 'kit', description: 'file' })) };
+  for (const language of ['zh-CN', 'en']) {
+    page.strings = { language };
+    const list = page.composerCommands();
+    assert.equal(list[0].name, 'btw');
+    assert.equal(list[0].description, parts.sessionStrings(language).sideChat);
+    assert.equal(list[1].name, 'kit:btw');
+    assert.equal(page.hasSideCommand(), true);
+  }
+  store.activeThread.commands = [{ name: 'btw', description: 'agent' }];
+  assert.equal(page.hasSideCommand(), false);
+  assert.deepEqual(page.composerCommands().filter(c => c.name === 'btw'), store.activeThread.commands);
+  store.commandsByHost = {};
+  store.activeThread.commands = [];
+  page.botSideChat = false;
+  assert.deepEqual(page.composerCommands(), []);
+  page.botSideChat = true;
+  store.activeThread.sideChat = undefined;
+  assert.deepEqual(page.composerCommands(), []);
+});
+
+test('Bot /btw sends just the question to sideAsk or opens the sheet alone', async () => {
+  for (const text of ['/btw', '  /btw  ', '/btw  one\ntwo ']) {
+    const { store, calls, page } = botDetail(text);
+    await page.submitSideQuestion(text);
+    assert.equal(page.activeSheetKind, 'sideChat');
+    assert.equal(page.sheetOpen, true);
+    assert.equal(store.draftText('h1/s'), '');
+    assert.deepEqual(store.activeThread.entries, []);
+    assert.deepEqual(calls.map(c => [c.method, c.params.sessionId, c.params.question]),
+      text.includes('one') ? [['sessions.sideAsk', 's', 'one\ntwo']] : []);
+  }
+});
+
+test('Bot /btw leaves the draft on refusal or while choosing another agent and protects later edits', async () => {
+  const text = '/btw why?';
+  const { store, page } = botDetail(text);
+  const sent = [];
+  store.sideAskResult = async (...args) => { sent.push(args); return { ok: false }; };
+  store.activeThread.sideChat.route = 'none';
+  await page.submitSideQuestion(text);
+  assert.equal(page.sheetOpen, true);
+  assert.deepEqual(sent, []);
+  assert.equal(store.draftText('h1/s'), text);
+  await page.submitSideQuestion(text, 'other');
+  assert.deepEqual(sent, [['h1/s', 'why?', undefined, 'other']]);
+  assert.equal(store.draftText('h1/s'), text);
+  store.activeThread.sideChat.route = 'native';
+  store.sideAskResult = async () => {
+    store.setDraft('h1/s', 'new text');
+    return { ok: true };
+  };
+  await page.submitSideQuestion(text);
+  assert.equal(store.draftText('h1/s'), 'new text');
+});
+
+test('Bot side answers notify once if the sheet was closed, never on initial load or while reading', () => {
+  const { store } = botDetail();
+  const shown = [];
+  const page = Object.assign(pageWithMethods('SessionDetailPage', ['noticeSideAnswer', 'canOpenBotSideChat',
+    'isBotWorkSession'], { showAppToast: (...args) => shown.push(args) }),
+    { store, sessionId: 'h1/s', botSideChat: true, strings, sheetOpen: false });
+  const entries = store.activeThread.sideChat.entries;
+  entries.push({ id: 'old', status: 'answered' });
+  page.noticeSideAnswer();
+  entries.push({ id: 'new', status: 'answering' });
+  page.noticeSideAnswer();
+  assert.equal(shown.length, 0);
+  entries[1].status = 'answered';
+  page.noticeSideAnswer();
+  page.noticeSideAnswer();
+  assert.equal(shown.length, 1);
+  page.sheetOpen = true;
+  page.activeSheetKind = 'sideChat';
+  entries.push({ id: 'visible', status: 'answered' });
+  page.noticeSideAnswer();
+  page.sheetOpen = false;
+  page.noticeSideAnswer();
+  assert.equal(shown.length, 1);
+  store.activeSessionId = 'h1/other';
+  page.openSheet = () => assert.fail('stale action');
+  shown[0][2]();
+});
+
+test('a late /btw receipt clears only the original unchanged Bot draft', async () => {
+  const text = '/btw original';
+  for (const replacement of [undefined, 'replacement', text]) {
+    const { store, page } = botDetail(text);
+    let accept;
+    store.sideAskResult = () => new Promise(resolve => { accept = resolve; });
+    const pending = page.submitSideQuestion(text);
+    page.closed = true;
+    store.activeSessionId = 'h1/new';
+    store.setDraft('h1/new', text);
+    if (replacement !== undefined) {
+      store.setDraft('h1/s', '');
+      store.setDraft('h1/s', replacement);
+    }
+    accept({ ok: true });
+    await pending;
+    assert.equal(store.draftText('h1/new'), text);
+    assert.equal(store.draftText('h1/s'), replacement ?? '');
+  }
 });
