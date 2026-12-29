@@ -36,6 +36,7 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
 import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
+import { decisionReopen } from '../composer/card-draft-sync'
 import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
@@ -46,8 +47,13 @@ import { optionShortTag } from './helpers'
 const glideOptions = rowGlide('.ks-dec__opt', '[data-picked="true"]')
 
 function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
+  // Remember the last undo across ordinary updates or a reread of this same version.
+  const [round, setRound] = useState(0)
+  const reopened = entry ? decisionReopen(entry) : 0
+  if (reopened > round) setRound(reopened)
   const identity = JSON.stringify([
     sessionId,
+    round,
     entry?.id,
     entry?.version,
     entry?.status,
@@ -62,7 +68,7 @@ function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
     revision.current = { version, until }
   }, [version])
   const answer = useAnswering(sessionId, undefined, identity)
-  return { ...answer, revision }
+  return { ...answer, revision, identity }
 }
 
 function primaryPickLabel(
@@ -133,7 +139,10 @@ export function DecisionFullCard({
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const { answering, error, away, send, revision } = useDecisionAnswer(sessionId, entry)
+  const { answering, error, away, send, revision, identity: editorKey } = useDecisionAnswer(
+    sessionId,
+    entry,
+  )
 
   const versions = useMemo<DecisionSnapshot[]>(() => {
     const current: DecisionSnapshot = {
@@ -186,7 +195,6 @@ export function DecisionFullCard({
   )
 
   const noteDraftKey = decisionCardDraftKey(entry.id, entry.version)
-  const editorKey = JSON.stringify([sessionId, noteDraftKey, entry.status])
   const readNote = () => {
     const saved = readCardDraft(sessionId, noteDraftKey)
     return { key: editorKey, text: saved?.kind === 'decision' ? saved.note : '' }
