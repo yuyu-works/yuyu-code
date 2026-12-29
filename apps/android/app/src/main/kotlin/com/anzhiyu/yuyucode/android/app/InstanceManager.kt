@@ -122,8 +122,13 @@ class InstanceScope internal constructor(
     }
 
     /** Reads and shows this server's teams until it is cancelled. */
-    suspend fun followTeams(refresh: suspend (TeamDirectory) -> Unit = { it.refresh() }) {
-        teams?.follow(ServerTeams.Line(account, accountFetcher), refresh)
+    suspend fun followTeams(refresh: (suspend (TeamDirectory) -> Unit)? = null) {
+        val line = ServerTeams.Line(account, accountFetcher)
+        if (refresh == null) {
+            teams?.follow(line)
+        } else {
+            teams?.follow(line, refresh)
+        }
     }
 
     /** Drops the company server's idle connections, which a change of network leaves dead. */
