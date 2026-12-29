@@ -61,6 +61,9 @@
 
 .k-ov-kinds {
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   align-items: center;
   gap: 2px;
   margin-right: 4px;
@@ -113,6 +116,15 @@
   transition:
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
+}
+
+.k-ov-top .k-ov-seg,
+.k-ov-top .k-ov-pick {
+  flex-shrink: 0;
+}
+
+.k-ov-top .k-ov-pick:has(> svg:only-child) {
+  padding: 0 6px;
 }
 
 .k-ov-pick:hover {

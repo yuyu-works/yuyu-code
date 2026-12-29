@@ -2199,6 +2199,17 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(emptyScope.state).toBe(rolled.state)
   })
 
+  it.each([enOverview, zhOverview])('names failed computers and counts partial undo in each locale', ({ overview, inbox }) => {
+    for (const title of [overview.toast.refreshPartial, overview.toast.refreshFailed,
+      overview.toast.archivePartial, overview.toast.archiveFailed]) {
+      expect(title).toContain('{{hosts}}')
+    }
+    expect(overview.toast.undoPartial).toContain('{{done}}')
+    expect(overview.toast.undoPartial).toContain('{{total}}')
+    expect(overview.toast.undoFailed.trim()).not.toBe('')
+    expect(inbox.requests.retryLoad.trim()).not.toBe('')
+  })
+
   it('distinguishes stopping a workflow from pausing a session in both languages', () => {
     for (const { overview, inbox } of [enOverview, zhOverview]) {
       expect(overview.stopDialog.singleFlowTitle).toContain('{{title}}')

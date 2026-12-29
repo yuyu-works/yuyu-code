@@ -1,6 +1,6 @@
 // Confirmation dialog before stopping a workflow (permanent) or batch-stopping multiple items.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertDialog,
@@ -14,10 +14,10 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { useTasksStore } from '@renderer/stores/tasks'
 import type { OverviewWorkItem } from './overview-model'
-import { sameOverviewRound } from './overview-round'
+import { sameOverviewRound, stopOverviewItem } from './overview-round'
 
 export function OverviewStopDialog({
   targets,
@@ -36,6 +36,16 @@ export function OverviewStopDialog({
   const [busy, setBusy] = useState(false)
 
   const single = targets.length === 1 ? targets[0]! : null
+  const stale = useTasksStore((s) => {
+    if (isPicked || single?.kind !== 'flow') return false
+    const live = s.summaries[single.id]
+    const shown = single.activityTask?.task
+    return !live || live.archivedAt != null || live.status !== 'running' ||
+      (live.needsYou && !shown?.needsYou) || (live.error && !shown?.error)
+  })
+  useEffect(() => {
+    if (open && stale) onOpenChange(false)
+  }, [open, stale, onOpenChange])
   const hasFlows = targets.some((item) => item.kind === 'flow')
   const hasSessions = targets.some((item) => item.kind !== 'flow')
 
@@ -56,8 +66,9 @@ export function OverviewStopDialog({
           : t('overview.stopDialog.manySessionsBody')
 
   const handleConfirm = async () => {
-    if (busy || targets.length === 0) return
-    setBusy(true)
+    if (busy || stale || targets.length === 0) return
+    if (isPicked) setBusy(true)
+    else onOpenChange(false)
     const succeeded: string[] = []
     const changed: string[] = []
     const failed: { title: string; reason: string }[] = []
@@ -70,22 +81,17 @@ export function OverviewStopDialog({
           return
         }
         try {
-          if (item.kind === 'flow') {
-            await useTasksStore
-              .getState()
-              .request(taskHost(item.id), () => host('tasks.cancel', { taskId: item.id }))
-          } else {
-            await host('sessions.cancel', { sessionId: item.id })
-          }
-          succeeded.push(item.key)
+          if (await stopOverviewItem(item)) succeeded.push(item.key)
         } catch (caught) {
           failed.push({ title: item.title, reason: errorMessage(caught) })
         }
       }),
     )
 
-    setBusy(false)
-    onOpenChange(false)
+    if (isPicked) {
+      setBusy(false)
+      onOpenChange(false)
+    }
     onSettled?.(succeeded)
 
     if (changed.length) {
@@ -121,7 +127,7 @@ export function OverviewStopDialog({
     <AlertDialog
       protected
       surface="confirm"
-      open={open}
+      open={open && !stale}
       onOpenChange={(next) => (next || !busy) && onOpenChange(next)}
     >
       <AlertDialogContent>

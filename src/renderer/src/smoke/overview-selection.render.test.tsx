@@ -13,6 +13,7 @@ import {
   useArchiveQuestion,
 } from '@renderer/features/sidebar/archive-confirm-model'
 import * as runningWork from '@renderer/features/sidebar/running-work'
+import * as rpc from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -99,6 +100,163 @@ function confirmStop() {
     .find((button) => button.textContent?.trim() === 'Stop')
   fireEvent.click(confirm!)
 }
+
+it.each([null, '/work/kettu'])('stops only the owning routine on another computer (%s)', async (projectPath) => {
+  seedStores()
+  const original = useRoutinesStore.getState().byId['r-000000000002']!
+  const id = rpc.routineKey('studio', original.id)
+  const remote = {
+    ...original,
+    id,
+    projectPath,
+    activeRun: { ...original.activeRun!, routineId: id, id: 'remote-run' },
+  }
+  useRoutinesStore.setState({ byId: { [id]: remote, [original.id]: original }, order: [id, original.id] })
+  await showPage()
+  const pending = Promise.withResolvers<void>()
+  const cancel = vi.spyOn(rpc, 'hostAt').mockReturnValueOnce(pending.promise).mockResolvedValue(undefined)
+  const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  const stop = (key: string) => rows().find((r) => r.dataset.overviewRow === 'routine:' + key)!
+    .querySelector<HTMLButtonElement>('.k-ov-act')!
+  fireEvent.click(stop(id))
+  expect(stop(id).disabled).toBe(true)
+  fireEvent.click(stop(id))
+  expect(stop(original.id).disabled).toBe(false)
+  fireEvent.click(stop(original.id))
+  expect(cancel.mock.calls).toEqual([
+    ['studio', 'routines.cancelRun', { runId: 'remote-run' }],
+    [null, 'routines.cancelRun', { runId: original.activeRun!.id }],
+  ])
+  await act(async () => pending.reject(new Error('Remote host busy')))
+  expect(notify.mock.calls[0]?.[0]).toContain('Remote host busy')
+  expect(stop(id).disabled).toBe(false)
+  fireEvent.click(stop(id))
+  expect(cancel).toHaveBeenCalledTimes(3)
+})
+
+it('keeps Run now independent across routine rows and retries a failed start', async () => {
+  seedStores()
+  const first = useRoutinesStore.getState().byId['r-000000000001']!
+  const second = { ...first, id: 'second' }
+  useRoutinesStore.setState({ byId: { [first.id]: first, second }, order: [first.id, second.id] })
+  const pending = Promise.withResolvers<never>()
+  const run = vi.spyOn(useRoutinesStore.getState(), 'runNow')
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValue(new Error('Routine host offline'))
+  const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  await showPage()
+  const runButtons = () => screen.getAllByRole('button', { name: 'Run now' }) as HTMLButtonElement[]
+  fireEvent.click(runButtons()[0]!)
+  fireEvent.click(runButtons()[0]!)
+  fireEvent.click(runButtons()[1]!)
+  await settle()
+  expect(run).toHaveBeenCalledTimes(2)
+  expect(runButtons().map((b) => b.disabled)).toEqual([true, false])
+  expect(notify.mock.calls[0]?.[0]).toContain('Routine host offline')
+  await act(async () => pending.reject(new Error('Timeout')))
+  expect(runButtons()[0]!.disabled).toBe(false)
+})
+
+it('blocks repeat stops only on the row still awaiting a reply', async () => {
+  const first = useSessionsStore.getState().byId.running!
+  const second = { ...first, id: 'second' }
+  useSessionsStore.getState().setAll([first, second])
+  await showPage()
+  const pending = Promise.withResolvers<void>()
+  const cancel = vi.spyOn(rpc, 'host').mockReturnValue(pending.promise)
+  const stop = (id: string) => document.querySelector<HTMLButtonElement>(
+    `[data-overview-row="session:${id}"] .k-ov-act`,
+  )!
+  fireEvent.click(stop(first.id))
+  expect(stop(first.id).disabled).toBe(true)
+  fireEvent.click(stop(first.id))
+  fireEvent.click(stop(second.id))
+  expect(cancel.mock.calls).toEqual([
+    ['sessions.cancel', { sessionId: first.id }],
+    ['sessions.cancel', { sessionId: second.id }],
+  ])
+  await act(async () => pending.resolve())
+  expect(stop(first.id).disabled).toBe(false)
+})
+
+it('keeps a stuck step ahead of parallel work and interrupted sessions out of Running', async () => {
+  const task = workflow(1)
+  const current = task.steps[0]!
+  const stuck: TaskSummary = {
+    ...task,
+    needsYou: true,
+    needKinds: ['stuck'],
+    error: true,
+    steps: [current, {...current, id: 'merge', name: 'Merge changes', state: 'error', sessionId: null}],
+  }
+  useTasksStore.setState({ summaries: {release: stuck} })
+  const cut = useSessionsStore.getState().byId.finished!
+  const running = useSessionsStore.getState().byId.running!
+  useSessionsStore.getState().setAll([running, {...cut, interrupted: {at: Date.now(), reason: 'restart'}}])
+  await showPage()
+  const row = (key: string) => rows().find((r) => r.dataset.overviewRow === key)!
+  expect(row('task:release').querySelector('[data-s="wait"]')).toBeTruthy()
+  expect(row('task:release').querySelector('.k-ov-now')?.textContent).toContain('Merge changes')
+  expect(row('task:release').querySelector('.k-ov-act')).toBeNull()
+  expect(row('session:running').querySelector('[data-s="run"]')).toBeTruthy()
+  expect(row('session:finished').querySelector('[data-s="cut"]')).toBeTruthy()
+  expect(row('session:finished').querySelector('.k-ov-now')?.textContent).toBe('Interrupted')
+})
+
+it('dismisses stale workflow confirmation without cancelling or reopening it', async () => {
+  const task = workflow(1)
+  useTasksStore.setState({ summaries: { release: task } })
+  await showPage()
+  const request = vi.spyOn(rpc, 'host')
+  const confirm = () => [document.body, ...getProtectedOverlayRoots()].flatMap((root) => [
+    ...root.querySelectorAll('[data-slot="alert-dialog-content"][data-open]'),
+  ])
+  fireEvent.click(document.querySelector('[data-overview-row="task:release"] .k-ov-act')!)
+  await settle()
+  expect(confirm()).toHaveLength(1)
+  const change = async (needsYou: boolean) => {
+    act(() => useTasksStore.setState({ summaries: { release: { ...task, needsYou } } }))
+    await settle()
+  }
+  await change(true)
+  expect(confirm()).toHaveLength(0)
+  await change(false)
+  expect(confirm()).toHaveLength(0)
+  expect(request.mock.calls.some(([method]) => method === 'tasks.cancel')).toBe(false)
+})
+
+it('reports partial archive undo and retries only unsuccessful rows', async () => {
+  const first = useSessionsStore.getState().byId.finished!
+  const second = { ...first, id: 'second', title: 'Failed row' }
+  useSessionsStore.getState().setAll([first, second])
+  vi.spyOn(runningWork, 'workAtStake').mockResolvedValue(runningWork.EMPTY_WORK_AT_STAKE)
+  vi.spyOn(actions, 'archiveMany').mockImplementation(async (ids) =>
+    ids.map(() => ({ status: 'fulfilled' as const, value: undefined })))
+  const undo = vi.spyOn(actions, 'unarchiveSession').mockImplementation(async (id) => {
+    if (id === second.id) throw new Error('Host offline')
+  })
+  const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  await showPage()
+  fireEvent.click(document.querySelector('[data-overview-pick]')!)
+  fireEvent.click(screen.getByText('Select all'))
+  fireEvent.click(bar().querySelectorAll('button')[2]!)
+  await settle()
+  const clickAction = async () => {
+    const action = notify.mock.calls.at(-1)?.[1]
+    await act(async () => action!.onClick(document.createElement('button')))
+    await settle()
+  }
+  await clickAction()
+  expect(undo).toHaveBeenCalledTimes(2)
+  const partial = notify.mock.calls.at(-1)!
+  expect(partial[0]).toContain('1 of 2')
+  expect(partial[2]?.description).toContain('Failed row')
+  expect(partial[1]?.label).toBe('Retry')
+  undo.mockResolvedValue(undefined)
+  await clickAction()
+  expect(undo).toHaveBeenCalledTimes(3)
+  expect(undo).toHaveBeenLastCalledWith('second')
+})
 
 it('shows the unread Inbox count when the project list is empty', async () => {
   useSessionsStore.getState().setAll([])
@@ -332,6 +490,10 @@ it('asks before archiving, leaves unpicked children and undoes only successful r
   expect(useOverviewUiStore.getState().pickedKeys).toEqual(['session:other'])
   await act(async () => result![1]!.onClick(document.createElement('button')))
   expect(undo).toHaveBeenCalledExactlyOnceWith(parent.id)
+  check.mockResolvedValue(runningWork.EMPTY_WORK_AT_STAKE)
+  fireEvent.click(bar().querySelectorAll('button')[2]!)
+  await settle()
+  expect(archive).toHaveBeenLastCalledWith([other.id], false)
 })
 
 it('skips a session that started a new turn during archive confirmation', async () => {
