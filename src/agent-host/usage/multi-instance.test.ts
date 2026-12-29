@@ -951,3 +951,52 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
     }
   })
 })
+
+describe('reimport guards', () => {
+  it('keeps imported logs when reimport runs with fromComputer off', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-from-computer-off', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1200, output: 300 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+    })
+
+    try {
+      await store.ready
+      await manager.sync()
+
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 1,
+      })
+
+      manager.setFromComputer(false)
+      await manager.reimport('claude-code')
+
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 1,
+      })
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 1 }),
+        ]),
+      )
+
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      expect(summary.days).toHaveLength(0)
+    } finally {
+      await manager.close()
+    }
+  })
+})

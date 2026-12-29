@@ -888,8 +888,17 @@ export class UsageManager {
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
     const reader = this.readerById.get(agentId)
-    if (!store || !reader || this.sharedWith.has(agentId) || this.disabledLogAgents.has(agentId))
+    if (
+      !store ||
+      !reader ||
+      !this.fromComputer ||
+      this.stopped ||
+      this.unavailable ||
+      this.sharedWith.has(agentId) ||
+      this.disabledLogAgents.has(agentId)
+    ) {
       return
+    }
     // Harnesses without per-instance readers (e.g. antigravity) scan added instances in the base
     // reader, so reimporting the base reader also clears its added instances' logs.
     const includeAdded = !agentId.includes('~') && !reader.forAgent
