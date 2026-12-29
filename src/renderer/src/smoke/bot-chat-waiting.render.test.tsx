@@ -203,11 +203,16 @@ function sshExecEntry(
   }
 }
 
-function setReplicaEntries(entries: readonly ThreadEntry[]): void {
+function setReplicaEntries(
+  entries: readonly ThreadEntry[],
+  status: 'ready' | 'error' = 'ready',
+): void {
   const byId = Object.fromEntries(entries.map((entry) => [entry.id, entry]))
   useThreadsStore.setState({
     replicas: {
       [SESSION_ID]: {
+        status,
+        error: status === 'error' ? 'temporary snapshot error' : null,
         state: {
           order: entries.map((entry) => entry.id),
           byId,
@@ -704,5 +709,65 @@ describe('ChatWaitingRow', () => {
 
     expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('Choose deploy region')
     expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+  })
+
+  it('keeps host pending_rollout ssh_exec when local replica is still stale at canary_running after reconnect', async () => {
+    const decision = decisionCardEntry('decision-1', 'Choose deploy region')
+    const staleCanary = sshExecEntry('ssh-1', 'systemctl restart api', 'canary_running')
+    const freshRollout = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_rollout')
+    setReplicaEntries([staleCanary, decision], 'error')
+    installRequestsMock(async () => ({
+      entries: [decision, freshRollout],
+      askedAt: { 'decision-1': 2_000, 'ssh-1': 3_000 },
+      suggestions: [],
+    }))
+
+    const summary = makeSummary({ updatedAt: 3_000, permissionCount: 2 })
+    const view = render(renderRow({ summary, waitingCount: 2 }), guard.rootOptions)
+    await settle()
+
+    expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('systemctl restart api')
+    expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe(
+      '1 more waiting in this chat',
+    )
+  })
+
+  it('drops stale host pending ssh_exec when live local replica already moved to running or settled', async () => {
+    const decision = decisionCardEntry('decision-1', 'Choose deploy region')
+    const stalePendingExec = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_exec')
+    const liveCanary = sshExecEntry('ssh-1', 'systemctl restart api', 'canary_running')
+    setReplicaEntries([liveCanary, decision])
+    installRequestsMock(async () => ({
+      entries: [decision, stalePendingExec],
+      askedAt: { 'decision-1': 2_000, 'ssh-1': 3_000 },
+      suggestions: [],
+    }))
+
+    const summary = makeSummary({ updatedAt: 3_000, permissionCount: 1 })
+    const view = render(renderRow({ summary, waitingCount: 1 }), guard.rootOptions)
+    await settle()
+
+    expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('Choose deploy region')
+    expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+
+    cleanup()
+    resetInboxRequestsStore()
+
+    const staleRollout = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_rollout')
+    const liveRolling = sshExecEntry('ssh-1', 'systemctl restart api', 'rolling')
+    setReplicaEntries([liveRolling, decision])
+    installRequestsMock(async () => ({
+      entries: [decision, staleRollout],
+      askedAt: { 'decision-1': 2_000, 'ssh-1': 3_000 },
+      suggestions: [],
+    }))
+
+    const rollingView = render(renderRow({ summary, waitingCount: 1 }), guard.rootOptions)
+    await settle()
+
+    expect(rollingView.container.querySelector('.kbp-it__t')?.textContent).toBe(
+      'Choose deploy region',
+    )
+    expect(rollingView.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
   })
 })

@@ -10,7 +10,13 @@ import {
   unshownRawParams,
 } from '@renderer/features/session/entries/raw-params'
 import { blockingFactsOf, isPathInsideProject } from './home-helpers'
-import { batchOptionsOf, entryToInboxItem, isEntryWaiting } from './inbox-model'
+import {
+  batchOptionsOf,
+  entryToInboxItem,
+  isEntryWaiting,
+  pickFresherRequestEntry,
+  reconcileWaitingEntries,
+} from './inbox-model'
 import { messagePreview } from './message-preview'
 import { frontStep, overviewRows, runningJobs, taskSteps } from './model'
 
@@ -1235,5 +1241,51 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         outcome: { kind: 'cancelled', nodes: [], durationMs: 10 },
       } as unknown as ThreadEntry),
     ).toBe(false)
+  })
+
+  it('reconciles host waiting ssh_exec against stale or newer local replicas in both arrival orders', () => {
+    const decision = {
+      kind: 'decision',
+      id: 'dec-1',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    const ssh = (phase: string, outcome: unknown = null) =>
+      ({
+        kind: 'ssh_exec',
+        id: 'ssh-1',
+        phase,
+        outcome,
+      }) as unknown as ThreadEntry
+
+    // Host returned pending_rollout after reconnect while stale replica still says canary_running.
+    const hostAhead = pickFresherRequestEntry(ssh('pending_rollout'), ssh('canary_running'))
+    expect(hostAhead).toMatchObject({ id: 'ssh-1', phase: 'pending_rollout' })
+    const reconciledHostAhead = reconcileWaitingEntries([decision, ssh('pending_rollout')], {
+      order: ['dec-1', 'ssh-1'],
+      byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
+    } as never)
+    expect(reconciledHostAhead.map((e) => e.id)).toEqual(['dec-1', 'ssh-1'])
+
+    // Opposite arrival order: stale host bucket still says pending_exec or pending_rollout while
+    // live replica already moved to canary_running, rolling, or settled.
+    expect(pickFresherRequestEntry(ssh('pending_exec'), ssh('canary_running'))).toMatchObject({
+      id: 'ssh-1',
+      phase: 'canary_running',
+    })
+    expect(pickFresherRequestEntry(ssh('pending_rollout'), ssh('rolling'))).toMatchObject({
+      id: 'ssh-1',
+      phase: 'rolling',
+    })
+    expect(
+      pickFresherRequestEntry(ssh('pending_rollout'), ssh('settled', { kind: 'done' })),
+    ).toMatchObject({
+      id: 'ssh-1',
+      phase: 'settled',
+    })
+    const reconciledReplicaAhead = reconcileWaitingEntries([decision, ssh('pending_exec')], {
+      order: ['dec-1', 'ssh-1'],
+      byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
+    } as never)
+    expect(reconciledReplicaAhead.map((e) => e.id)).toEqual(['dec-1'])
   })
 })
