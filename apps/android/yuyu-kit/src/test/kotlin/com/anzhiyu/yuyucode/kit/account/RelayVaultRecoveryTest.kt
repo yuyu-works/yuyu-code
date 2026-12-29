@@ -1,17 +1,24 @@
 package com.anzhiyu.yuyucode.kit.account
 
+import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.HostRelay
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.Relay
+import com.anzhiyu.yuyucode.kit.remote.RelayDialResult
 import com.anzhiyu.yuyucode.kit.remote.RelayEndpoint
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RelayRoutingMode
 import com.anzhiyu.yuyucode.kit.remote.RelaySocket
 import com.anzhiyu.yuyucode.kit.remote.RelaySocketMessage
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.dial
+import com.anzhiyu.yuyucode.kit.remote.loadTestResourceJson
 import com.anzhiyu.yuyucode.kit.remote.nodeToken
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -21,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -74,8 +82,9 @@ class RelayVaultRecoveryTest {
         }
     }
 
-    private fun account(dispatcher: CoroutineDispatcher): YuyuAccount {
+    private fun account(dispatcher: CoroutineDispatcher, beforeRefresh: suspend () -> Unit = {}): YuyuAccount {
         val service = AccountService(nowMs = { wall }, fetcher = AccountHttpFetcher {
+            beforeRefresh()
             val body = """{"access_token":"access","refresh_token":"rotated","expires_in":3600}"""
             AccountHttpResponse(200, body.toByteArray())
         })
@@ -89,13 +98,19 @@ class RelayVaultRecoveryTest {
         dispatcher: CoroutineDispatcher,
         owner: YuyuAccount = account(dispatcher),
         fetcher: AccountHttpFetcher = AccountHttpFetcher { throw IOException() },
+        main: String = Relay.MAIN,
+        keys: Map<String, String> = RelayRegions.KEYS,
+        access: suspend (String?) -> String? = { null },
         exchange: suspend () -> RelayToken = { throw IOException() },
     ) = RelayRegionService(
+        main = main,
+        keys = keys,
+        pinger = { 50 },
         relayAccount = owner,
         accountSession = { owner.sessionGeneration },
         rdAccount = { (owner.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
         exchangeRelayToken = exchange,
-        accessToken = { null },
+        accessToken = access,
         fetcher = fetcher,
         nowMs = { wall },
         elapsedMs = { elapsed },
@@ -175,32 +190,46 @@ class RelayVaultRecoveryTest {
 
     private enum class Restore { VALID, SIGNED_OUT, REFUSED, LOCKED, EMPTY }
 
+    /** Hold the read scheduled by setActive, leaving subsequent login and exchange work free to run. */
+    private class SlowVault(private val io: CoroutineDispatcher) : CoroutineDispatcher() {
+        private val pending = ArrayDeque<Runnable>()
+        var hold = true
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            if (hold) pending.addLast(block) else io.dispatch(context, block)
+        }
+
+        fun release() {
+            while (pending.isNotEmpty()) pending.removeFirst().run()
+        }
+    }
+
+    private fun recordingSocket(sent: MutableList<String>, beforeAnswer: suspend () -> Unit = {}) = object : RelaySocket {
+        override suspend fun open() = Unit
+        override fun send(message: RelaySocketMessage) { sent.add((message as RelaySocketMessage.Text).text) }
+        override suspend fun receive(): RelaySocketMessage {
+            beforeAnswer()
+            return RelaySocketMessage.Text("""{"type":"joined"}""")
+        }
+        override suspend fun drained(below: Int) = Unit
+        override fun close() = Unit
+    }
+
     private suspend fun TestScope.firstDialDuringRestore(restore: Restore) {
         seed()
         if (restore == Restore.EMPTY) disk.delete(item)
         val io = StandardTestDispatcher(testScheduler)
-        val pending = ArrayDeque<Runnable>()
-        var hold = true
-        val owner = account(object : CoroutineDispatcher() {
-            override fun dispatch(context: CoroutineContext, block: Runnable) {
-                if (hold) pending.addLast(block) else io.dispatch(context, block)
-            }
-        })
+        val slow = SlowVault(io)
+        val owner = account(slow)
         val exchange = CompletableDeferred<RelayToken>()
         var exchanges = 0
         val service = regions(io, owner) { exchanges++; exchange.await() }
         val sent = mutableListOf<String>()
-        val socket = object : RelaySocket {
-            override suspend fun open() = Unit
-            override fun send(message: RelaySocketMessage) { sent.add((message as RelaySocketMessage.Text).text) }
-            override suspend fun receive() = RelaySocketMessage.Text("""{"type":"joined"}""")
-            override suspend fun drained(below: Int) = Unit
-            override fun close() = Unit
-        }
+        val socket = recordingSocket(sent)
         try {
             service.setActive(true)
             runCurrent()
-            hold = false
+            slow.hold = false
             val dial = async {
                 RemoteChannel.RelayAccess(regions = service, token = service::token, open = { _, _ -> socket }).dial(
                     id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
@@ -217,7 +246,7 @@ class RelayVaultRecoveryTest {
                 Restore.LOCKED -> locked = true
                 Restore.VALID, Restore.EMPTY -> Unit
             }
-            while (pending.isNotEmpty()) pending.removeFirst().run()
+            slow.release()
             runCurrent()
             if (restore == Restore.VALID) {
                 assertEquals(listOf(Relay.connectMessage("kr1.old")), sent)
@@ -239,6 +268,172 @@ class RelayVaultRecoveryTest {
                 assertEquals("kr1.new", service.token())
             }
         } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun aLateIndependentNodeCanJoinBeforeEitherAccountRequestAnswers() = runTest {
+        firstDialWithNode(nodeFails = false, mode = RelayRoutingMode.AUTO)
+    }
+
+    @Test
+    fun aLateIndependentNodeThatFailsLeavesOneMainAccessAttemptInTheSameDial() = runTest {
+        firstDialWithNode(nodeFails = true, mode = RelayRoutingMode.PRIORITY)
+    }
+
+    @Test
+    fun aMainOnlyPlanIsRebuiltWhenTheVaultRestoresAnIndependentNode() = runTest {
+        firstDialWithNode(nodeFails = false, mode = RelayRoutingMode.AUTO, requireNodeGrant = true)
+    }
+
+    private suspend fun TestScope.firstDialWithNode(
+        nodeFails: Boolean,
+        mode: RelayRoutingMode,
+        requireNodeGrant: Boolean = false,
+    ) {
+        val node = RelayToken.NodeToken(nodeToken("jp-1"), wall + hour, validUntilMs = wall + 2 * hour)
+        seed(grant("old").copy(validUntilMs = wall + hour, nodeTokens = mapOf("jp-1" to node)))
+        wall += hour
+        elapsed += hour
+        val vectors = loadTestResourceJson("node-vectors.json")
+        val lists = vectors.obj("lists")!!
+        val key = vectors.obj("key")!!
+        val main = lists.str("main")!!
+        val io = StandardTestDispatcher(testScheduler)
+        val slow = SlowVault(io)
+        val exchange = CompletableDeferred<RelayToken>()
+        val access = CompletableDeferred<String>()
+        val failNode = CompletableDeferred<Unit>()
+        if (nodeFails) access.complete("access")
+        var exchanges = 0
+        val service = regions(
+            io, account(slow), main = main, keys = mapOf(key.str("id")!! to key.str("publicKey")!!),
+            access = { access.await() },
+        ) { exchanges++; exchange.await() }
+        try {
+            service.setActive(true)
+            runCurrent()
+            slow.hold = false
+            val host = HostRelay(id = "a".repeat(26), urls = listOf(main))
+            service.hostRegions("host", jsonObj(
+                "type" to "relay.regions",
+                "list" to lists.obj("response")!!,
+                "regions" to listOf("main", "jp-1").map { jsonObj("id" to it, "rtt" to 10) },
+            ))
+            val endpoints = service.rankedEndpoints("host", host, includeOfficial = true, awaitingToken = true)
+            val candidate = endpoints.single { it.origin != main }
+            assertNotNull(candidate.pin)
+            assertNull(candidate.token)
+            val sent = mutableListOf<String>()
+            val mainUrl = Relay.socketUrl(main, Relay.connectPath(host.id))
+            val opened = mutableListOf<String>()
+            val plans = mutableListOf<List<String>>()
+            val dial = async {
+                RemoteChannel.RelayAccess(main = main, regions = service, token = service::token, open = { url, _ ->
+                    opened.add(url)
+                    recordingSocket(sent) {
+                        if (nodeFails && url != mainUrl) {
+                            failNode.await()
+                            throw IOException()
+                        }
+                    }
+                }).dial(
+                    id = host.id, timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    autoStaggerMs = 50, tierStaggerMs = 50,
+                    plan = {
+                        val region = if (requireNodeGrant) service.authorizedForDial(candidate) else candidate
+                        val relays = listOfNotNull(RelayEndpoint(main, tier = 0), region?.copy(tier = 1))
+                        plans.add(relays.map { it.origin })
+                        relays to mode
+                    },
+                )
+            }
+            // Every candidate in the initial plan has passed its stagger and joined the exchange.
+            advanceTimeBy(100)
+            runCurrent()
+            val initial = if (requireNodeGrant) listOf(main) else listOf(main, candidate.origin)
+            assertEquals(listOf(initial), plans)
+            assertEquals(1, exchanges)
+            assertEquals(0, reads)
+            assertTrue(opened.isEmpty())
+            assertFalse(dial.isCompleted)
+            slow.release()
+            runCurrent()
+            if (requireNodeGrant) assertEquals(listOf(main, candidate.origin), plans.last())
+            val nodeUrl = Relay.socketUrl(candidate.origin, Relay.connectPath(host.id))
+            assertEquals(listOf(nodeUrl), opened)
+            assertEquals(listOf(Relay.connectMessage(node.token)), sent)
+            if (nodeFails) {
+                assertFalse(dial.isCompleted)
+                failNode.complete(Unit)
+                runCurrent()
+                assertEquals(listOf(nodeUrl, mainUrl), opened)
+                assertEquals(listOf(Relay.connectMessage(node.token), Relay.connectMessage("access")), sent)
+            }
+            assertTrue(dial.isCompleted)
+            val outcome = dial.await()
+            assertFalse(outcome.tokenTimedOut)
+            val joined = outcome.result as RelayDialResult.Joined
+            assertEquals(if (nodeFails) main else candidate.origin, joined.relay)
+            joined.socket.close()
+            assertEquals(1, exchanges)
+            assertFalse(exchange.isCompleted)
+        } finally {
+            failNode.complete(Unit)
+            access.complete("access")
+            exchange.complete(grant("new"))
+            service.close()
+        }
+    }
+
+    @Test
+    fun aRestoredGrantWinsDuringFallbackWithoutCancellingTheSharedOAuthRefresh() = runTest {
+        seed()
+        val io = StandardTestDispatcher(testScheduler)
+        val slow = SlowVault(io)
+        val resumeRefresh = CompletableDeferred<Unit>()
+        var refreshes = 0
+        val owner = account(slow) {
+            if (++refreshes == 1) throw IOException()
+            resumeRefresh.await()
+        }
+        val service = regions(io, owner, access = { owner.accessToken(it) }) { owner.relayToken() }
+        try {
+            service.setActive(true)
+            runCurrent()
+            slow.hold = false
+            val sent = mutableListOf<String>()
+            val dial = async {
+                RemoteChannel.RelayAccess(regions = service, token = service::token, open = { _, _ -> recordingSocket(sent) }).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(service.main)) to RelayRoutingMode.AUTO },
+                )
+            }
+            runCurrent()
+            assertEquals(2, refreshes)
+            assertEquals(0, reads)
+            assertFalse(dial.isCompleted)
+            assertTrue(sent.isEmpty())
+            val other = async { owner.accessToken() }
+            runCurrent()
+            assertFalse(other.isCompleted)
+            slow.release()
+            runCurrent()
+            assertEquals(listOf(Relay.connectMessage("kr1.old")), sent)
+            assertTrue(dial.isCompleted)
+            val outcome = dial.await()
+            assertFalse(outcome.tokenTimedOut)
+            (outcome.result as RelayDialResult.Joined).socket.close()
+            assertFalse(other.isCompleted)
+            resumeRefresh.complete(Unit)
+            runCurrent()
+            assertEquals("access", other.await())
+            assertEquals("rotated", AccountStore(login).read()?.refreshToken)
+            assertEquals(2, refreshes)
+            assertEquals(listOf(Relay.connectMessage("kr1.old")), sent)
+        } finally {
+            resumeRefresh.complete(Unit)
             service.close()
         }
     }

@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -483,7 +484,7 @@ class RelayRegionService(
     private val relay: RelayToken? get() = grant?.credentials
     private var restored = false
     private var needsRestore = false
-    private var restoring = false
+    private var restoring: CompletableDeferred<Unit>? = null
     private var lastRestoreMs: Long? = null
     private var grantRevision = 0L
     private var rdCredential: RelayToken? = null
@@ -729,7 +730,8 @@ class RelayRegionService(
             this.active = effective
             activeGeneration += 1L
             needsRestore = effective
-            restoring = false
+            restoring?.complete(Unit)
+            restoring = null
             lastRestoreMs = null
             restored = false
             cancelRetriesLocked()
@@ -762,11 +764,12 @@ class RelayRegionService(
         val login = relayAccount ?: return
         val owner = activeOwner ?: return
         val account = activeAccount ?: return
-        if (restoring || !currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return
+        if (restoring != null || !currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return
         if ((!needsRestore || grant != null) && !login.needsRelayRetry) return
         val now = elapsedMs()
         if (lastRestoreMs?.let { now - it in 0L until 5_000L } == true) return
-        restoring = true
+        val readFinished = CompletableDeferred<Unit>()
+        restoring = readFinished
         lastRestoreMs = now
         val generation = activeGeneration
         val revision = grantRevision
@@ -780,7 +783,9 @@ class RelayRegionService(
             val read = login.restoreRelay(owner, account, nowMs(), elapsedMs(), bootId())
             mutex.withLock {
                 if (generation != activeGeneration) return@launch
-                restoring = false
+                restoring = null
+                // The waiting lookup rechecks the login and the installed grant under this lock.
+                readFinished.complete(Unit)
                 if (read == null || !currentLoginLocked()) return@launch
                 needsRestore = false
                 if (features?.contains(Relay.RELAY_TOKENS_FEATURE) == false || grant != null || revision != grantRevision) return@launch
@@ -802,7 +807,7 @@ class RelayRegionService(
                     renewInBackgroundLocked(force = true)
                 }
                 relayTokenJob?.takeIf { it.generation == generation }?.let { exchange ->
-                    if (readyForDialLocked() != null) exchange.dialReady.complete(null)
+                    if (readyForDialLocked() != null || independentNodesLocked()) exchange.dialReady.complete(null)
                 }
                 syncRdLocked()
                 syncWakeMirrorsLocked()
@@ -1131,16 +1136,7 @@ class RelayRegionService(
 
     /** The main relay alone can fall back to access without waiting for a pending grant exchange. */
     suspend fun mainRelayFallback(): String? {
-        val generation = mutex.withLock {
-            if (!currentLoginLocked()) return null
-            mainGrantLocked()?.let { return it.token }
-            activeGeneration
-        }
-        val access = accessToken(null)
-        return mutex.withLock {
-            if (generation != activeGeneration || !currentLoginLocked()) return null
-            mainGrantLocked()?.token ?: access?.also { accessFingerprint = fingerprint(it) }
-        }
+        return accessForDial(activeGeneration, refused = null, dial = null)
     }
 
     /** Renewing a grant does not end a sign-in or invalidate a socket already using it. */
@@ -1623,13 +1619,14 @@ class RelayRegionService(
      */
     suspend fun token(refused: String? = null): String? {
         if (refused != null) refusedMainToken(refused)
+        val dial = currentCoroutineContext()[DialToken]
         val (wasRelay, eligible, generation) = mutex.withLock {
             restoreLaterLocked()
             val current = mainGrantLocked()
             readyForDialLocked(current)?.let { return it.token }
             val wasRelay = refused != null && (refused.startsWith("kr1.") || fingerprint(refused) in recentRelayTokens)
             val supported = features?.contains(Relay.RELAY_TOKENS_FEATURE) != false
-            val independent = current == null && hasRelayTokenLocked()
+            val independent = independentNodesLocked(current)
             if (independent) renewInBackgroundLocked()
             Triple(wasRelay, currentLoginLocked() && supported && !independent, activeGeneration)
         }
@@ -1649,12 +1646,47 @@ class RelayRegionService(
                 }
             }
         }
-        if (relayAccount != null && !mutex.withLock { currentLoginLocked() && generation == activeGeneration }) return null
-        val fallback = accessToken(if (wasRelay) null else refused) ?: return null
+        return accessForDial(generation, if (wasRelay) null else refused, dial, requireLogin = relayAccount != null || dial != null)
+    }
+
+    /** A vault read can outlast the failed exchange and finish during the access-token fallback. */
+    private suspend fun accessForDial(
+        generation: Long,
+        refused: String?,
+        dial: DialToken?,
+        requireLogin: Boolean = true,
+    ): String? {
+        fun current() = activeGeneration == generation && (!requireLogin || currentLoginLocked())
+        fun preferNodes(): Boolean {
+            if (dial == null || !independentNodesLocked()) return false
+            dial.nodesReady = true
+            return true
+        }
+        val pending = mutex.withLock {
+            if (!current()) return null
+            mainGrantLocked()?.let { return it.token }
+            if (preferNodes()) return null
+            restoring
+        }
+        val access = if (pending == null) accessToken(refused) else {
+            // The account may be rotating its refresh token for other callers too.
+            val lookup = scope.async { if (mutex.withLock { current() }) accessToken(refused) else null }
+            val readFirst = select<Boolean> {
+                pending.onAwait { true }
+                lookup.onJoin { false }
+            }
+            if (readFirst) mutex.withLock {
+                if (!current()) return null
+                mainGrantLocked()?.let { return it.token }
+                if (preferNodes()) return null
+            }
+            lookup.await()
+        }
         return mutex.withLock {
-            if (relayAccount != null && (!currentLoginLocked() || activeGeneration != generation)) return null
-            accessFingerprint = fingerprint(fallback)
-            fallback
+            if (!current()) return null
+            mainGrantLocked()?.let { return it.token }
+            if (preferNodes()) return null
+            access?.also { accessFingerprint = fingerprint(it) }
         }
     }
 
@@ -3025,8 +3057,11 @@ class RelayRegionService(
     }
 
     /** A node's own later deadline can outlive the main credential. */
+    private fun independentNodesLocked(current: RelayToken? = mainGrantLocked()): Boolean =
+        current == null && hasRelayTokenLocked()
+
     suspend fun hasIndependentNodeToken(): Boolean = mutex.withLock {
-        val independent = mainGrantLocked() == null && hasRelayTokenLocked()
+        val independent = independentNodesLocked()
         if (independent) renewInBackgroundLocked()
         independent
     }
@@ -3249,7 +3284,7 @@ class RelayRegionService(
             val current = mainGrantLocked()
             // Restore may have finished between the first lookup and joining this exchange.
             if (forDial) {
-                if (readyForDialLocked(current) != null) return null
+                if (readyForDialLocked(current) != null || independentNodesLocked(current)) return null
             } else if (!force && current != null && (current.expiresAtMs - grantTimeLocked()) > timing.renewMs) {
                 return current
             }
