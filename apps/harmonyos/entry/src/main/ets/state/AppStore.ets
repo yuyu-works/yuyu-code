@@ -308,6 +308,7 @@ import {
   normalizeHostRelayRoute,
   OpenRequest,
   OpenRequestKind,
+  openRequestFromEntry,
   orderBotsWithPersonalFirst,
   orderedBySequence,
   orderHomeBots,
@@ -10458,7 +10459,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botWorkRestrictedSessions = next;
   }
 
-  botWorkApprovalRouteFor(fullSessionId: string, requestKind: OpenRequestKind): BotWorkApprovalRoute | undefined {
+  botWorkApprovalRouteFor(fullSessionId: string, requestKind: OpenRequestKind,
+    requestId?: string, localOnly?: boolean): BotWorkApprovalRoute | undefined {
     const slash = fullSessionId.indexOf('/');
     if (slash <= 0) return undefined;
     const workHostId = fullSessionId.substring(0, slash);
@@ -10486,7 +10488,30 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       botMainSessionId,
       directRestrictedByHost: this.isBotWorkDirectRestricted(fullSessionId),
     };
-    return resolveBotWorkApprovalRoute(routeInput);
+    const route = resolveBotWorkApprovalRoute(routeInput);
+    // The session can arrive before bots.list after a reconnect. Never infer a chat or
+    // ignore a conflicting job, even when findBotWorkRequest rejected an ambiguous match.
+    if (requestId && botRef?.role === 'work' && botId && summary && summary.hostId === workHostId &&
+      workHostId === botHomeHostId && routeInput.botHomeHostOnline && !routeInput.directRestrictedByHost) {
+      const unlisted = !workReq && !this.hasCurrentBotList(workHostId) &&
+        !this.botRequests.some((job: BotRequest): boolean => job.hostId === workHostId &&
+          (job.id === botRef.requestId || (job.sessionId === workSessionId && (job.targetHostId ?? job.hostId) === workHostId)));
+      if (unlisted || (localOnly && workReq && route.kind === 'direct')) {
+        const rows = this.approvalRows(fullSessionId, (entry: ThreadEntry): boolean =>
+          (entry.permission?.requestId ?? entry.question?.requestId) === requestId, summary);
+        if (rows.length !== 1) return route;
+        const entry = rows[0];
+        const session = entry.permission?.sessionId ?? entry.question?.sessionId;
+        const card = openRequestFromEntry(entry);
+        if (card && (!session || session === workSessionId) &&
+          (requestKind === 'permission' ? entry.permission !== undefined : card.kind === requestKind)) {
+          const key = JSON.stringify([workHostId, botId, botRef.requestId, entry.id, requestId,
+            permissionFingerprint(entry.permission), entry.question]);
+          return { kind: 'direct', targetHostId: workHostId, targetSessionId: workSessionId, workKey: key, localOnly: true };
+        }
+      }
+    }
+    return route;
   }
 
   private approvalRecipient(sessionId: string): (resume?: boolean) => boolean {
@@ -10505,12 +10530,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
   }
 
-  private approvalRows(sessionId: string, matches: (entry: ThreadEntry) => boolean): ThreadEntry[] {
+  private approvalRows(sessionId: string, matches: (entry: ThreadEntry) => boolean, summary?: SessionSummary): ThreadEntry[] {
     const rows = this.approvalThread(sessionId).entries.filter(matches);
     if (rows.length > 0) return rows;
     // A chat does not have to be open for its waiting cards to have arrived.
     const state = this.pendingAsksBySession[sessionId];
     if (state && !state.loading && !state.failure && !state.answeredHere) {
+      if (summary && (!isSessionPending(summary) || state.resolutionScope !== this.overviewResolutionScope(summary.hostId) ||
+        state.readKey !== pendingAskReadKey(summary, this.requestRounds.of(sessionId)))) return rows;
       for (const request of state.requests) {
         if (request.entry && matches(request.entry)) rows.push(request.entry);
       }
@@ -10543,7 +10570,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // One prompt can cover both attempts only while the original recipients and request still match.
   private approvalRouteGuard(sessionId: string, kind: OpenRequestKind, requestId: string, pending: () => boolean):
     PermissionGuard {
-    const route = this.botWorkApprovalRouteFor(sessionId, kind);
+    const route = this.botWorkApprovalRouteFor(sessionId, kind, requestId);
     if (route?.kind === 'fallback_banner') this.markBotWorkDirectRestricted(sessionId);
     const shown = botWorkApprovalRecipients(sessionId, route);
     const primaryId = this.approvalRequestId(sessionId, requestId, shown.primary, route);
@@ -10553,7 +10580,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const primary = shown.primary === sessionId ? source : this.approvalRecipient(shown.primary);
     const alternate = shown.fallback === undefined ? undefined : this.approvalRecipient(shown.fallback);
     return (fallback: boolean, resending?: boolean): boolean => {
-      const now = this.botWorkApprovalRouteFor(sessionId, kind);
+      const now = this.botWorkApprovalRouteFor(sessionId, kind, requestId, route?.localOnly);
       if (epoch !== this.accountConnectionEpoch || now?.kind === 'fallback_banner' ||
         route?.kind === 'fallback_banner' || now?.workKey !== route?.workKey) return false;
       const current = botWorkApprovalRecipients(sessionId, now);
@@ -10581,7 +10608,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     commandGuard?: PermissionGuard,
     link?: LinkAttempt,
   ): Promise<PermissionResolveResult> {
-    const route = this.botWorkApprovalRouteFor(sessionId, requestKind);
+    const route = this.botWorkApprovalRouteFor(sessionId, requestKind, requestId);
     if (route?.kind === 'fallback_banner') {
       this.markBotWorkDirectRestricted(sessionId);
       return { status: 'failed', failureCode: 'restricted', error: this.fallbackError('request_failed') };
@@ -10619,7 +10646,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const target = fallback ? recipients.fallback : primaryFullId;
       if (this.approvalRequestId(sessionId, requestId, target, route) !== (fallback ? fallbackId : primaryId)) return false;
       if (reviewGuard !== undefined) return reviewGuard(fallback, resending);
-      const currentRoute = this.botWorkApprovalRouteFor(sessionId, requestKind);
+      const currentRoute = this.botWorkApprovalRouteFor(sessionId, requestKind, requestId, route?.localOnly);
       if (currentRoute?.kind === 'fallback_banner' || currentRoute?.workKey !== route?.workKey) return false;
       const current = botWorkApprovalRecipients(sessionId, currentRoute);
       if (current.primary !== primaryFullId || !this.sameSessionConnection(primaryFullId, primaryTarget)) return false;
@@ -10639,7 +10666,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
         primaryTarget.client.call(buildRequest(primaryTarget.client.wire, primaryTarget.id, primaryId), undefined,
           guard, resumeBot && primaryFullId !== sessionId ? 'resumeBotAnswer' :
-            link || reviewGuard || batchCurrent ? 'noReplay' : undefined,
+            link || reviewGuard || batchCurrent || route?.localOnly ? 'noReplay' : undefined,
           undefined, verified ? VERIFIED_PERMISSION : undefined));
       // A summary clearing the last permission can arrive before its successful receipt.
       if (!batchActive || batchActive()) this.clearBotWorkDirectRestricted(sessionId);
