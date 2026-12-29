@@ -449,7 +449,7 @@ describe('messages that reach a running Claude Code turn', () => {
     },
   )
 
-  it.each(['composer', 'other session'])(
+  it.each(['composer', 'other session', 'stopped session'])(
     'keeps a withdrawn steer on its original channel after a normal finish (%s)',
     async (sender) => {
       const { sessions, claude, sdk, id, ask, send, status, thread, pending } = await setup(
@@ -497,9 +497,14 @@ describe('messages that reach a running Claude Code turn', () => {
       claude.finish('build', 'built')
       claude.say('Original reply')
       await vi.waitFor(async () => expect(await status()).toBe('ready'))
+      if (sender === 'stopped session') await sessions.stopFromTool(id)
       receipt.resolve(true)
 
-      if (sender === 'composer') {
+      if (sender === 'stopped session') {
+        await pause()
+        expect(claude.read).toEqual(['Build it', 'build: built'])
+        expect((await sessions.open(id)).session.queue).toEqual([])
+      } else if (sender === 'composer') {
         await vi.waitFor(async () => {
           expect((await sessions.open(id)).session.queuePaused).toBe(true)
         })

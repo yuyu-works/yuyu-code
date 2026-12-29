@@ -16612,8 +16612,7 @@ export class SessionManager {
     if (params.language !== undefined) live.titleLanguage = params.language
     const rawRequestedMode = trustedSource && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
-      // yuyu: These remote jobs previously used the scope gate. Without native tiers the
-      // agent still needs it, restricted to the smaller of the preset and the grant.
+      // Without native tiers, apply the scope gate with the capped grant.
       const scopedRoutine =
         trustedSource === 'routine' &&
         (ownerBotTier === 'accept-edits' || ownerBotTier === 'auto') &&
@@ -45497,6 +45496,7 @@ export class SessionManager {
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
     const turn = live.turn
+    const stopEpoch = this.reportStopEpoch.get(live.id)
     let read: Promise<boolean> | null = null
     const urgent = Boolean(now || batch[0]!.now)
     const withdrawn =
@@ -45564,6 +45564,7 @@ export class SessionManager {
         // A confirmed late withdrawal belongs to the sending session, never the user's queue.
         void withdrawn.promise.then(() => {
           if (!this.isLiveCurrent(live.id, live) || turn.suppressReport) return
+          if (this.reportStopEpoch.get(live.id) !== stopEpoch) return
           if (botContext) this.dirtyBotContextSessions.add(live.id)
           this.stepMessages.putBack(live, turn, taken)
           this.syncRunningSnapshot()
