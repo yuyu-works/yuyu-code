@@ -350,6 +350,24 @@ describe('two-way pairing with remote access off', () => {
   })
 })
 
+describe('RemoteHost relay credentials', () => {
+  it('does not hand a previous account to a restarted remote host', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    host.setToken('access', 'relay', { a: { token: 'node', expiresAt: Date.now() + 60_000 } })
+    expect(child.config.initMessage()).toMatchObject({ relay: { relayToken: 'relay' } })
+    account = 'two'
+    host.accountChanged()
+    expect(child.config.initMessage()).toMatchObject({
+      account,
+      relay: { token: null, relayToken: null, nodeTokens: {} },
+    })
+    await host.stop()
+  })
+})
+
 describe('RemoteHost liveActivity lifecycle', () => {
   it('excludes offline quota pauses from the first report and count after a switch', async () => {
     let account = 'one'

@@ -30,6 +30,7 @@ import {
   DESKTOP_CLIENT,
   DEVICE_LIMIT,
   ACCOUNT_URL,
+  isRelaySignInError,
   isReportRefused,
   isReportTokenRefused,
   isRevokedRefreshError,
@@ -742,14 +743,10 @@ export class Account {
     )
   }
 
-  /**
-   * An access token to send to Kettu's services and when to stop using it, refreshed when needed
-   * (or when `refused` matches the cached access token); null while signed out, or when none can
-   * be had now, as without the network. A sign-in the service ended signs out here, which
-   * `changed` reports.
-   */
+  /** Refresh a refused or expiring token. Relay renewal distinguishes refusal from being offline. */
   async currentToken(
     refused?: string | null,
+    consumer?: 'relay',
   ): Promise<{ token: string; expiresAt: number } | null> {
     if (!this.stored || this.signingIn || !this.options.cloud()) return null
     const generation = this.generation
@@ -759,26 +756,31 @@ export class Account {
       return access?.token === token ? { token, expiresAt: access.expiresAt } : null
     } catch (error) {
       await this.failed(error, generation)
+      if (consumer === 'relay' && error instanceof SignedOut) throw new NotSignedIn()
+      if (consumer === 'relay' && isRelaySignInError(error)) throw error
       return null
     }
   }
 
-  /**
-   * A relay token of the signed-in account, which only the relays take, for about an hour.
-   * Rejects when none can be had now; throws `NotSignedIn` when signed out.
-   */
-  async relayToken(): ReturnType<AccountApi['relayToken']> {
+  /** A relay token of the signed-in account. Throws `NotSignedIn` when signed out. */
+  async relayToken(invalidate?: () => void): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
+    const id = this.stored?.profile.id
     const result = await this.withAccessToken(
-      (token) => this.options.api.relayToken(token, SPONSOR_NODES),
-      (error) => error instanceof AccountServiceError && error.code === 'invalid_token',
+      (token) => {
+        if (id !== this.stored?.profile.id) throw new NotSignedIn()
+        return this.options.api.relayToken(token, SPONSOR_NODES)
+      },
+      (error) => {
+        if (id !== this.stored?.profile.id) return false
+        if (isRelaySignInError(error)) invalidate?.()
+        return error instanceof AccountServiceError && error.code === 'invalid_token'
+      },
     )
     if (generation === this.generation && this.stored) {
       const nextGroups =
         parseAccountRelayGroups(result.relayGroups) ?? relayTokenGroups(result.token)
-      if (nextGroups && this.setRelayGroups(nextGroups)) {
-        this.emit()
-      }
+      if (nextGroups && this.setRelayGroups(nextGroups)) this.emit()
     }
     return result
   }

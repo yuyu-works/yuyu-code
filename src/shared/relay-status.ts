@@ -45,6 +45,8 @@ export interface RelayInit {
   relayToken?: string | null
   /** Same-machine deadlines for the relay token, absent from older parents. */
   relayDeadline?: RelayDeadline
+  /** Preserve a refusal across a child restart while individual node grants remain usable. */
+  accessRefused?: boolean
   /** What each listed node gets instead, by region id. Never logged. */
   nodeTokens?: NodeTokens
   /** Whether nodes other people share are passed over. */

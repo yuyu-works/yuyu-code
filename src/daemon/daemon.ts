@@ -42,7 +42,6 @@ import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import {
   isRelayRoutingMode,
-  RELAY_TOKENS_FEATURE,
   RELAY_URL,
   RELAY_URL_ENV,
   relayOrigin,
@@ -1081,7 +1080,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log: accountLog,
       })
     }
-    const signedIn = (): boolean => account?.status().state === 'signed-in'
+    const accountId = (): string | null => {
+      const status = account?.status()
+      return status?.state === 'signed-in' ? status.account.id : null
+    }
+    const signedIn = (): boolean => accountId() !== null
     throwIfStartupAborted(options.signal)
     const marketAccount = (): MarketAccount | null =>
       settings.get().cloud.enabled ? (account?.marketAccount() ?? null) : null
@@ -1298,10 +1301,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       pushUrl,
       signedIn,
       accountProblem,
-      accountId: () => {
-        const status = account?.status()
-        return status?.state === 'signed-in' ? status.account.id : null
-      },
+      accountId,
       marketAccount,
       projectMoves: (moves) =>
         settings.followMoves(moves, process.platform as 'darwin' | 'win32' | 'linux'),
@@ -1367,7 +1367,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.info(`Device ${device.id} joined (${via})`)
       },
       relayUnauthorized: (token) => relayToken?.unauthorized(token),
-      nodeTokensMissing: () => relayToken?.nodeTokensMissing(),
+      nodeTokensMissing: (refused) => relayToken?.nodeTokensMissing(refused),
       syncPeerNotified: (notification) => configSync?.handleIncomingPeerNotification(notification),
       syncHandoffConfirm: (prompt) => configSync?.handleIncomingKeyHandoffConfirm(prompt),
       pluginSyncBackendsChanged: () => void configSync?.onPluginBackendsChanged(),
@@ -1378,12 +1378,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const signed = account
       const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
       relayToken = new RelayToken({
-        current: (refused) => signed.currentToken(refused),
-        exchange: async () =>
-          (await mainRelay.has(RELAY_TOKENS_FEATURE)) ? signed.relayToken() : null,
-        signedIn,
+        current: (refused) => signed.currentToken(refused, 'relay'),
+        exchange: mainRelay.exchange(signed),
+        signedIn: accountId,
         needed: () => true,
-        send: (token, relay, nodes) => running.setToken(token, relay, nodes),
+        send: (...args) => running.setToken(...args),
       })
     }
     const multiOwnDeps = (signal?: AbortSignal) => ({

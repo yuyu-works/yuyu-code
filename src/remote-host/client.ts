@@ -471,7 +471,7 @@ export interface RelayClient {
    */
   tokenFor?(url: string): string | null
   /** A listed node has no token here, or did not take it: new ones are to be had. */
-  nodeRefused?(url: string): void
+  nodeRefused?(url: string, token?: string): void
   /** Opens a socket to a relay, through the pin of a region at an IP address. */
   openSocket(url: string, pin?: string): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
@@ -6238,6 +6238,10 @@ export class HostClient {
   ): RelayRoute {
     const client = this.options.relay!
     const regions = client.regions
+    const account = this.account()
+    const tokenFor =
+      client.tokenFor &&
+      ((url: string) => (this.account() === account ? client.tokenFor!(url) : null))
     const isOwnEndpoint = (endpoint: RelayEndpoint): boolean =>
       endpoint.own === true || (endpoint.token !== undefined ? endpoint.token : token) === null
     const isOwnUrl = (url: string): boolean => {
@@ -6250,9 +6254,9 @@ export class HostClient {
         if (isOwnEndpoint(endpoint) || !this.isOfficialRelayUrl(endpoint.url)) {
           return [{ ...endpoint, own: true, token: null }]
         }
-        if (regions?.barred?.(endpoint.url)) return []
-        if (!client.tokenFor) return [{ ...endpoint, own: false }]
-        const given = client.tokenFor(endpoint.url)
+        if (regions?.barred?.(endpoint.url) || this.account() !== account) return []
+        if (!tokenFor) return [{ ...endpoint, own: false }]
+        const given = tokenFor(endpoint.url)
         // A node without a token of its own is not asked; the main relay's is not for it.
         if (given === null) {
           client.nodeRefused?.(endpoint.url)
@@ -6272,12 +6276,12 @@ export class HostClient {
       })
     return async (signal) => {
       let joined: { close(): void } | null = null
-      let unauthorized = false
       const dial = () =>
         dialRelay({
           relays: safeRelays(),
           id,
           token,
+          tokenFor,
           openSocket: client.openSocket,
           timeoutMs: this.timeoutMs,
           ...(dialOptions?.mode ? { mode: dialOptions.mode } : {}),
@@ -6287,10 +6291,12 @@ export class HostClient {
             if (outcome === 'unreachable') onUnreachable?.(url)
             if (!isOwnUrl(url)) regions?.dialed(url, outcome)
           },
-          refused: (url) => {
+          refused: (url, sent) => {
             if (isOwnUrl(url)) return
-            if (client.tokenFor && !this.isMainOfficialRelay(url)) client.nodeRefused?.(url)
-            else unauthorized = true
+            const refused = sent ?? token
+            if (!refused) return
+            if (tokenFor && !this.isMainOfficialRelay(url)) client.nodeRefused?.(url, refused)
+            else client.unauthorized?.(refused)
           },
           drained: (url) => {
             if (!isOwnUrl(url)) regions?.drained(url)
@@ -6326,7 +6332,6 @@ export class HostClient {
         case 'aborted':
           throw new Error('Dialing is over')
         default:
-          if (unauthorized && token !== null) client.unauthorized?.(token)
           throw new RelayMissed('unreachable')
       }
     }
@@ -6654,6 +6659,7 @@ export class HostClient {
       addConfiguredOwn(client.ownRelay?.())
     }
     const hasOwn = configuredOwns.length > 0
+    const account = this.account()
     const initialToken = client.token()
     if (!initialToken && !hasOwn) return { state: 'signed_out' }
 
@@ -6671,7 +6677,7 @@ export class HostClient {
         // The main relay alone is asked.
       }
       // Read the latest token so sign-out during info probe never reuses a stale credential.
-      officialToken = mainSupportsHosts ? client.token() : null
+      officialToken = mainSupportsHosts && this.account() === account ? client.token() : null
       if (officialToken) {
         const targetsByUrl = new Map<string, DiscoveredRelay>()
         for (const region of client.regions?.activeRegions?.() ?? []) {
@@ -6716,12 +6722,14 @@ export class HostClient {
             bearer,
             target.pin,
           )
-          if (status === 401)
-            return target.own
-              ? ('own_unauthorized' as const)
-              : client.tokenFor && !this.isMainOfficialRelay(target.url)
-                ? null
-                : ('unauthorized' as const)
+          if (status === 401 && !target.own) {
+            if (client.tokenFor && !this.isMainOfficialRelay(target.url)) {
+              client.nodeRefused?.(target.url, bearer)
+            } else {
+              client.unauthorized?.(bearer)
+              return 'unauthorized' as const
+            }
+          }
           return status === 200 ? parseRelayHosts(body) : null
         } catch {
           return null
@@ -6729,10 +6737,7 @@ export class HostClient {
       }),
     )
     if (!answers.some(Array.isArray)) {
-      if (officialToken && answers.includes('unauthorized')) {
-        client.unauthorized?.(officialToken)
-        if (!hasOwn) return { state: 'signed_out' }
-      }
+      if (!hasOwn && answers.includes('unauthorized')) return { state: 'signed_out' }
       return { state: 'unavailable' }
     }
     const pairedByKey = new Map<string, KnownHost>()

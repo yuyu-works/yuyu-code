@@ -1585,6 +1585,8 @@ export type MainToRemoteHost =
       token: string | null
       relay?: string | null
       relayDeadline?: RelayDeadline
+      /** This access token may still identify the login for push but was refused by the relay. */
+      accessRefused?: boolean
       /** What each listed node gets instead, by region id. */
       nodes?: NodeTokens
     }

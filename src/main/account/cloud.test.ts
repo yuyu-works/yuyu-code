@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Logger } from '../log'
 import type { IdentityCipher } from '../remote-identity'
+import { RelayToken } from '../relay-token'
 import { Account, NotSignedIn } from './index'
 import { AccountApi, type AccountFetch } from './service'
 import { accountFile, readAccount, writeAccount } from './store'
@@ -102,6 +103,69 @@ describe("the Kettu account with Kettu's services off", () => {
     fetch.mockClear()
     return account
   }
+
+  it('reports an access refusal to relay renewal without clearing the stored sign-in', async () => {
+    const account = await signedIn()
+    fetch.mockResolvedValueOnce(Response.json({ error: 'invalid_token' }, { status: 401 }))
+    await expect(account.currentToken('access-1', 'relay')).rejects.toMatchObject({ status: 401 })
+    expect(account.status().state).toBe('signed-in')
+  })
+
+  it('never retries a late relay refusal with another account', async () => {
+    const account = await signedIn()
+    const pending = Promise.withResolvers<Response>()
+    fetch.mockReturnValueOnce(pending.promise)
+    const relay = account.relayToken()
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    await writeAccount(file, {
+      profile: { id: 'acct-2', email: 'second@example.com', name: null, avatarUrl: null },
+      subscription: 'active',
+      token: 'second',
+      encrypted: false,
+      plainText: true,
+    })
+    await account.reload()
+    expect(account.signedIn()?.id).toBe('acct-2')
+    fetch.mockClear()
+    pending.resolve(Response.json({ error: 'invalid_token' }, { status: 401 }))
+    await expect(relay).rejects.toThrow()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('withdraws the relay grant before retrying a refused account token', async () => {
+    const account = await signedIn()
+    const refresh = Promise.withResolvers<Response>()
+    const expiresAt = Date.now() + 3_600_000
+    fetch
+      .mockResolvedValueOnce(json({ token: 'first', expiresAt, validUntil: expiresAt + 60_000 }))
+      .mockResolvedValueOnce(Response.json({ error: 'invalid_token' }, { status: 401 }))
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce(json({ token: 'replacement', expiresAt }))
+    const send = vi.fn()
+    const tokens = new RelayToken({
+      current: (refused) => account.currentToken(refused, 'relay'),
+      exchange: (_, _current, invalidate) => account.relayToken(invalidate),
+      signedIn: () => 'acct-1',
+      needed: () => true,
+      send,
+    })
+    try {
+      await tokens.ready()
+      expect(send.mock.calls.at(-1)?.slice(0, 2)).toEqual(['access-1', 'first'])
+      tokens.nodeTokensMissing()
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+      const during = send.mock.calls.at(-1)?.slice(0, 2)
+      refresh.resolve(
+        json({ access_token: 'access-2', refresh_token: 'refresh-3', expires_in: 3600 }),
+      )
+      await tokens.ready()
+      expect(during).toEqual([null, null])
+      expect(send.mock.calls.at(-1)?.slice(0, 2)).toEqual(['access-2', 'replacement'])
+      expect(fetch).toHaveBeenCalledTimes(4)
+    } finally {
+      tokens.stop()
+    }
+  })
 
   it('sends no request and hands out no token it holds', async () => {
     const account = await signedIn()

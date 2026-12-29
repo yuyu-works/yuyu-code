@@ -98,7 +98,7 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
-import type { NodeTokens, RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
+import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import {
   relayReport,
@@ -141,6 +141,7 @@ import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
+import { RelayCredentials } from '../main/relay-credentials'
 import { ChangeHandover } from '../main/sync/change-handover'
 import {
   hostSettings,
@@ -353,7 +354,7 @@ export interface HostsOptions {
   /** An official relay refused the active credential (4401); parent refreshes if still current. */
   relayUnauthorized?(token: string): void
   /** A listed relay node has no token, or did not take it; new ones are to be had. */
-  nodeTokensMissing?(): void
+  nodeTokensMissing?(refused?: { id: string; token: string }): void
   /** 同账号已配对主机经 Noise 推送的配置同步增量通知。 */
   syncPeerNotified?(notification: RemoteSyncPeerNotificationWire): void
   /** 入站同步主密钥转交确认请求（高信任开启时自动放行）。 */
@@ -404,11 +405,7 @@ export class Hosts {
   private remoteStatus: RemoteHostStatus | null = null
   private privateKey: string
   private relayKey: string | null
-  /** The account's access token, as the remote host was last given it. */
-  private token: string | null = null
-  /** The relay token the relays get in its place, once the main relay takes them. */
-  private relayToken: string | null = null
-  private nodeTokens: NodeTokens = {}
+  private readonly credentials = new RelayCredentials()
   /** The language the hosts were last told, for the text they write. */
   private sentLocale: Locale
   /** The relay, as the remote host was last told, in JSON. */
@@ -1341,6 +1338,7 @@ export class Hosts {
   accountChanged(): void {
     const account = this.options.accountId?.() ?? null
     if (account === this.account) return
+    if (this.account !== null) this.setToken(null)
     this.limitScope.changeAccount(account)
     this.account = account
     this.agent.post({ type: 'host:account', accountId: account })
@@ -1352,13 +1350,10 @@ export class Hosts {
    * A fresh access token, or null once signed out, which closes every relay socket; with the relay
    * token the relays get in its place once the main relay takes them.
    */
-  setToken(token: string | null, relay: string | null = null, nodes: NodeTokens = {}): void {
-    const sameNodes = JSON.stringify(nodes) === JSON.stringify(this.nodeTokens)
-    if (token === this.token && relay === this.relayToken && sameNodes) return
-    this.token = token
-    this.relayToken = relay
-    this.nodeTokens = nodes
-    this.remote.post({ type: 'remote-host:token', token, relay, nodes })
+  setToken(...args: Parameters<RelayCredentials['update']>): void {
+    const message = this.credentials.update(...args)
+    if (!message) return
+    this.remote.post(message)
     // Without a sign-in, direct connections are the devices' only way, and held on.
     this.directChanged()
   }
@@ -2554,9 +2549,7 @@ export class Hosts {
       regions: relay.regions,
       preference,
       officialOnly,
-      token: this.token,
-      relayToken: this.relayToken,
-      nodeTokens: this.nodeTokens,
+      ...this.credentials.init(),
       ...(this.relayKey ? { key: this.relayKey } : {}),
     }
   }
@@ -2754,7 +2747,7 @@ export class Hosts {
         }
         break
       case 'remote-host:node-tokens-missing':
-        this.options.nodeTokensMissing?.()
+        this.options.nodeTokensMissing?.(message.refused)
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

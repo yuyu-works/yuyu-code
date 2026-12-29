@@ -76,10 +76,7 @@ import {
   relayHostId,
   relayInfoPath,
   relayOrigin,
-  parseNodeTokens,
   relayTokenFamily,
-  relayTokenGroups,
-  type NodeTokens,
   type HostRelay,
   type OwnRelayEndpoint,
   type RelayGroup,
@@ -143,6 +140,7 @@ import { PluginRemoteBridge } from './plugin-remote'
 import { registrationLost } from './rd-relay-preparations'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
 import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
+import { RelayCredentials } from './relay-credentials'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
 import { RemoteServer } from './server'
@@ -447,16 +445,17 @@ export function startRemoteHost(
   let relayOrder: string[] = ['official', 'community']
   let relayRegions: string[] | null = null
   let relayPreference = 'auto'
-  let relayToken: string | null = null
-  let relayOnlyToken: string | null = null
-  let nodeTokens: NodeTokens = {}
+  const credentials = new RelayCredentials()
   let officialOnly = false
   let nodeTokensAskedAt = -Infinity
   let finishNodeRefresh: (() => void) | undefined
   let pendingNodeRefresh: Promise<void> | undefined
   const refreshRdGrant = (): Promise<void> => {
     if (pendingNodeRefresh) return pendingNodeRefresh
-    if (!relayOnlyToken || performance.now() - nodeTokensAskedAt < NODE_TOKENS_GAP_MS)
+    if (
+      (!credentials.relay && !credentials.hasNodes) ||
+      performance.now() - nodeTokensAskedAt < NODE_TOKENS_GAP_MS
+    )
       return Promise.resolve()
     pendingNodeRefresh = new Promise<void>((resolve) => {
       const timer = setTimeout(() => finishNodeRefresh?.(), 6_000)
@@ -477,22 +476,26 @@ export function startRemoteHost(
   }
   /** What the cloud relay at `url` gets: the main relay the credential, a node its own token. */
   const relayTokenFor = (url: string): string | null => {
-    if (regions) return regions.tokenFor(url)
-    return url === relayUrl || relayOnlyToken === null ? relayCredential() : null
+    if (regions) return credentials.forRelay(regions.tokenFor(url))
+    if (url !== relayUrl && (credentials.relay || credentials.hasNodes)) return null
+    return credentials.forRelay(relayCredential())
   }
   /** A cloud relay did not take `token`; a newer one may have come meanwhile. */
   const reportRelayRefused = (url: string, token: string): void => {
-    if (url === relayUrl || relayOnlyToken === null) reportRelayUnauthorized(token)
-    else if (token === relayTokenFor(url)) regions?.tokenMissing(url)
+    if (url === relayUrl || token === credentials.access) return reportRelayUnauthorized(token)
+    const id = credentials.refuseNode(token)
+    if (!id) return
+    nodeTokensAskedAt = performance.now()
+    send({ type: 'remote-host:node-tokens-missing', refused: { id, token } })
   }
   /** What the main relay gets: the relay token, or the access token where it takes no other. */
-  const relayCredential = (): string | null =>
-    relayToken === null ? null : (relayOnlyToken ?? relayToken)
+  const relayCredential = (): string | null => credentials.relay ?? credentials.access
   /** Effective cloud relay groups entitled by the signed-in account. */
   const effectiveRelayGroups = (): RelayGroup[] => {
-    if (relayToken === null) return []
+    if (credentials.access === null) return []
     if (relayGroupsFromMain !== null) return relayGroupsFromMain
-    return relayTokenGroups(relayOnlyToken) ?? ['community']
+    if (!credentials.relay && !credentials.hasNodes) return ['community']
+    return credentials.groups ?? ['community']
   }
   const anyCloudEnabled = (): boolean => officialEnabled || communityEnabled
   const officialPoolActive = (): boolean =>
@@ -505,12 +508,12 @@ export function startRemoteHost(
   const anyCloudActive = (): boolean => officialPoolActive() || communityPoolActive()
   /** Tells the parent when a cloud relay refuses the current credential (4401). */
   const reportRelayUnauthorized = (token: string): void => {
-    if (token.length === 0 || token !== relayCredential()) return
+    if (token !== relayCredential() || !credentials.refuseMain(token)) return
     send({ type: 'remote-host:relay-unauthorized', token })
   }
   /** This host's signed-in client id (`token_family.id`), from its current relay token. */
   const hostClientId = (): string | null =>
-    account === null || relayToken === null ? null : relayTokenFamily(relayOnlyToken)
+    account === null ? null : relayTokenFamily(credentials.relay)
   // Self-hosted relays (up to MAX_ENABLED_OWN_RELAYS) run independently alongside or instead of cloud relays.
   let ownRelays: OwnRelayInit[] = []
   const ownInfoMap = new Map<
@@ -1351,7 +1354,7 @@ export function startRemoteHost(
             hostId: relayId,
             url: pushUrl,
             hostName: () => server.options.host.name,
-            token: () => relayToken,
+            token: () => credentials.access,
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),
             foreground: (deviceId) => server.foreground(deviceId),
             focusedSessions: (deviceId) => server.focusedSessions(deviceId),
@@ -1842,7 +1845,8 @@ export function startRemoteHost(
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
               tokenFor: relayTokenFor,
-              nodeRefused: (url) => regions?.tokenMissing(url),
+              nodeRefused: (url, token) =>
+                token ? reportRelayRefused(url, token) : regions?.tokenMissing(url),
               ...(regions ? { regions } : {}),
             },
           }
@@ -1911,7 +1915,8 @@ export function startRemoteHost(
   }
 
   async function begin(message: Init): Promise<void> {
-    init = message
+    // The retained startup options must not keep a second copy after sign-out.
+    init = { ...message, relay: undefined }
     hostName = message.hostName
     systemName =
       typeof message.systemName === 'string' && message.systemName.length > 0
@@ -1978,14 +1983,13 @@ export function startRemoteHost(
         ? message.relay.regions.filter((id): id is string => typeof id === 'string')
         : null
       relayPreference = serializeRelayPreference(parseRelayPreference(message.relay.preference))
-      relayToken =
-        typeof message.relay.token === 'string' && message.relay.token.length > 0
-          ? message.relay.token
-          : null
-      const relayOnly = message.relay.relayToken
-      relayOnlyToken =
-        relayToken && typeof relayOnly === 'string' && relayOnly.length > 0 ? relayOnly : null
-      nodeTokens = relayOnlyToken ? parseNodeTokens(message.relay.nodeTokens, 'ipc') : {}
+      credentials.replace(
+        message.relay.token,
+        message.relay.relayToken,
+        message.relay.nodeTokens,
+        message.relay.relayDeadline,
+        message.relay.accessRefused,
+      )
       officialOnly = message.relay.officialOnly === true
       regions = await loadRegions(message, relayUrl)
       if (regions && SPONSOR_NODES) rdRelay = new RdRelay(regions)
@@ -2022,9 +2026,11 @@ export function startRemoteHost(
         keys: regionKeys(main, process.env[REGION_KEYS_ENV]),
         app: message.sshPort === undefined ? 'desktop' : 'daemon',
         device: message.device !== undefined,
-        accessToken: () => relayToken,
-        relayToken: () => relayOnlyToken,
-        nodeTokens: () => nodeTokens,
+        accessToken: () => credentials.access,
+        relayToken: () => credentials.relay,
+        unauthorized: reportRelayUnauthorized,
+        nodeTokens: () => credentials.nodes,
+        hasNodeTokens: () => credentials.hasNodes,
         nodeTokenMissing: askNodeTokens,
         rdEnabled: () => SPONSOR_NODES && communityPoolActive() && account !== null,
         rdAccount: () => account,
@@ -2107,6 +2113,61 @@ export function startRemoteHost(
   process.on('unhandledRejection', (reason) => {
     log('error', `Unhandled rejection: ${(reason as Error)?.stack ?? String(reason)}`)
   })
+
+  function updateTokens(message: Extract<MainToRemoteHost, { type: 'remote-host:token' }>): void {
+    const had = relayCredential()
+    const hadOfficial = officialPoolActive()
+    const hadCommunity = communityPoolActive()
+    credentials.replace(
+      message.token,
+      message.relay,
+      message.nodes,
+      message.relayDeadline,
+      message.accessRefused,
+    )
+    finishNodeRefresh?.()
+    rdRelay?.changed()
+    if (credentials.access === null) relayGroupsFromMain = null
+    const now = relayCredential()
+    // A replacement login can arrive before the queued updates below run.
+    if (had && !now) {
+      live?.officialSwitch.stop()
+      live?.communitySwitch.stop()
+    }
+    const nowOfficial = officialPoolActive()
+    const nowCommunity = communityPoolActive()
+    // Only broadcast relayMoved when cloud pool availability actually toggled, never on routine token refreshes.
+    const cloudAvailabilityChanged = hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
+    withRunning(() => {
+      regions?.update()
+      if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
+    })
+    const hasPushToken = credentials.access !== null
+    withServing((current) => {
+      const credential = relayCredential()
+      const officialActive = officialPoolActive()
+      const communityActive = communityPoolActive()
+      current.officialSwitch.set(officialActive, credential)
+      current.communitySwitch.set(communityActive, credential)
+      current.officialFor = officialTarget()
+      current.communityFor = communityTarget()
+      applyDiscovery(current)
+      if (hasPushToken) current.notifications?.tokenChanged(!had)
+      if (cloudAvailabilityChanged) {
+        current.server.ownRelayChanged()
+        current.server.options.changed()
+        notifyRelayNodes()
+        if (ownRelays.length > 0 || officialActive || communityActive) {
+          void current.server.relayMoved(nextRelay(current))
+        }
+      }
+    })
+    // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
+    if (!had && now) withRunning(() => client?.resume())
+    else if (had && now && now !== had) withRunning(() => client?.retryOffline())
+    // Without a token the relay may not be used, so links through it end too.
+    if (had && !now) withRunning(() => client?.leaveRelay())
+  }
 
   control.onMessage((message) => {
     switch (message?.type) {
@@ -2305,57 +2366,9 @@ export function startRemoteHost(
         if (!started) answer(null)
         break
       }
-      case 'remote-host:token': {
-        const had = relayCredential()
-        const hadOfficial = officialPoolActive()
-        const hadCommunity = communityPoolActive()
-        relayToken =
-          typeof message.token === 'string' && message.token.length > 0 ? message.token : null
-        relayOnlyToken =
-          relayToken && typeof message.relay === 'string' && message.relay.length > 0
-            ? message.relay
-            : null
-        nodeTokens = relayOnlyToken ? parseNodeTokens(message.nodes, 'ipc') : {}
-        finishNodeRefresh?.()
-        rdRelay?.changed()
-        if (relayToken === null) relayGroupsFromMain = null
-        const now = relayCredential()
-        const nowOfficial = officialPoolActive()
-        const nowCommunity = communityPoolActive()
-        // Only broadcast relayMoved when cloud pool availability actually toggled, never on routine token refreshes.
-        const cloudAvailabilityChanged =
-          hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
-        withRunning(() => {
-          regions?.update()
-          if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
-        })
-        const hasPushToken = relayToken !== null
-        withServing((current) => {
-          const credential = relayCredential()
-          const officialActive = officialPoolActive()
-          const communityActive = communityPoolActive()
-          current.officialSwitch.set(officialActive, credential)
-          current.communitySwitch.set(communityActive, credential)
-          current.officialFor = officialTarget()
-          current.communityFor = communityTarget()
-          applyDiscovery(current)
-          if (hasPushToken) current.notifications?.tokenChanged(!had)
-          if (cloudAvailabilityChanged) {
-            current.server.ownRelayChanged()
-            current.server.options.changed()
-            notifyRelayNodes()
-            if (ownRelays.length > 0 || officialActive || communityActive) {
-              void current.server.relayMoved(nextRelay(current))
-            }
-          }
-        })
-        // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
-        if (!had && now) withRunning(() => client?.resume())
-        else if (had && now && now !== had) withRunning(() => client?.retryOffline())
-        // Without a token the relay may not be used, so links through it end too.
-        if (had && !now) withRunning(() => client?.leaveRelay())
+      case 'remote-host:token':
+        updateTokens(message)
         break
-      }
       case 'remote-host:account': {
         const next = isAccountId(message.account) ? message.account : null
         const epoch = message.daemonEpoch ?? null
@@ -2364,6 +2377,7 @@ export function startRemoteHost(
         daemonEpoch = epoch
         if (next === account) break
         account = next
+        if (credentials.access) updateTokens({ type: 'remote-host:token', token: null })
         limitScope.changeAccount(account)
         if (liveActivity?.limit) liveActivity = { ...liveActivity, limit: null }
         relayGroupsFromMain = null

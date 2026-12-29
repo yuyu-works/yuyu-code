@@ -67,7 +67,7 @@ import { DEVICE_ID } from '@shared/remote/device'
 import { parseRelayHistory, type SavedRelayHistory } from '@shared/remote/relay-rest'
 import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats, type RelayStatsState } from '@shared/remote/relay-report'
-import { relayRemaining } from '@shared/remote/relay-time'
+import { relayValidRemaining } from '@shared/remote/relay-time'
 import { JsonFile, type LogFn } from '../agent-host/storage'
 import { jsonOf, relayRequest } from './relay-net'
 
@@ -136,8 +136,12 @@ export interface RemoteRegionsOptions {
   accessToken(): string | null
   /** The relay token now; null where the relays take the access token. */
   relayToken(): string | null
+  /** The main relay refused the credential sent with an HTTP request. */
+  unauthorized?(token: string): void
   /** The tokens of the listed nodes now, each taken by its own node alone. */
   nodeTokens?(): NodeTokens
+  /** Node grants may outlive the main relay's grant. */
+  hasNodeTokens?(): boolean
   /** A listed node has no token here, or one it did not take: new ones are to be had. */
   nodeTokenMissing?(): void
   /** This login and the local policy must both allow the dedicated route. */
@@ -275,7 +279,12 @@ export class RemoteRegions {
           },
           ...(pin ? { pin } : {}),
           timeoutMs: REQUEST_TIMEOUT_MS,
+        }).catch((error: unknown) => {
+          // A transport error can quote the authorization header.
+          if (token) throw new Error('The authenticated relay request failed')
+          throw error
         })
+        if (token && response.status === 401) options.unauthorized?.(token)
         return {
           status: response.status,
           personalized: () =>
@@ -415,9 +424,13 @@ export class RemoteRegions {
     return loaded
   }
 
-  /** Whether the relays may get the regions of the signed list: only with a relay token. */
+  private get usesNodeTokens(): boolean {
+    return this.options.relayToken() !== null || this.options.hasNodeTokens?.() === true
+  }
+
+  /** A signed list and credentials scoped to individual nodes. */
   private get listUsable(): boolean {
-    return this.options.relayToken() !== null && this.source.list !== null
+    return this.usesNodeTokens && this.source.list !== null
   }
 
   /** Whether sponsor nodes are used now. */
@@ -459,7 +472,7 @@ export class RemoteRegions {
     const relay = this.options.relayToken()
     if (url === this.options.main) return relay ?? this.options.accessToken()
     if (this.barred(url)) return null
-    if (relay === null) {
+    if (relay === null && !this.options.hasNodeTokens?.()) {
       if (this.isSponsor(url) || this.allowed([url]).length === 0) return null
       return this.options.accessToken()
     }
@@ -467,7 +480,7 @@ export class RemoteRegions {
     const own = id === undefined ? undefined : this.options.nodeTokens?.()[id]
     if (!own) return null
     const tick = Number(process.hrtime.bigint()) / 1e6
-    return relayRemaining(own, this.now(), tick) > 0 ? own.token : null
+    return relayValidRemaining(own, this.now(), tick) > 0 ? own.token : null
   }
 
   /** The relay at `url` has no token, or did not take it: asks for new ones when that may help. */
@@ -1063,7 +1076,7 @@ export class RemoteRegions {
    * main relay alone once it takes relay tokens or before it said, else `GET /v1`'s (null).
    */
   plan(): RelayRegion[] | null {
-    if (this.options.relayToken() === null) {
+    if (!this.usesNodeTokens) {
       const takesRelayTokens =
         this.features === null || this.features.includes(RELAY_TOKENS_FEATURE)
       return takesRelayTokens ? [{ id: 'main', url: this.options.main }] : null
@@ -1109,7 +1122,7 @@ export class RemoteRegions {
    * returns `[]` until a relay token and verified signed list with official regions are present.
    */
   planOfficial(): RelayRegion[] {
-    if (this.options.relayToken() === null) return []
+    if (!this.usesNodeTokens) return []
     const own = this.source.list
     if (!own) return []
     const hostId = this.options.hostId?.() ?? undefined
@@ -1128,7 +1141,7 @@ export class RemoteRegions {
    * Community-tier regions plus the fallback main relay for the independent community switch.
    */
   planCommunity(): RelayRegion[] | null {
-    if (this.options.relayToken() === null) {
+    if (!this.usesNodeTokens) {
       const takesRelayTokens =
         this.features === null || this.features.includes(RELAY_TOKENS_FEATURE)
       return takesRelayTokens ? [{ id: 'main', url: this.options.main }] : null
@@ -1413,13 +1426,13 @@ export class RemoteRegions {
 
   /** A host's regions in the order to try them; null where the regions of `GET /v1` are used. */
   ranked(hostId: string): RankedRegion[] | null {
-    if (this.options.relayToken() === null) return null
+    if (!this.usesNodeTokens) return null
     return this.devices.ranked(hostId)
   }
 
   /** 为数据面返回优先选择 `bulk` 节点的区域列表；无健康 `bulk` 节点时回落常规节点并标记限速。 */
   rankedForData(hostId: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
-    if (this.options.relayToken() === null) return null
+    if (!this.usesNodeTokens) return null
     return this.devices.rankedForData(hostId)
   }
 
@@ -1554,7 +1567,7 @@ export class RemoteRegions {
    */
   allowed(urls: string[]): string[] {
     if (!PRO_RELAY) urls = urls.filter((url) => this.regionGroup(url) !== 'official')
-    if (this.options.relayToken() !== null) return urls
+    if (this.usesNodeTokens) return urls
     if (this.features !== null && !this.features.includes(RELAY_TOKENS_FEATURE)) return urls
     return urls.filter((url) => url === this.options.main)
   }
@@ -1616,6 +1629,7 @@ export class RemoteRegions {
         body: JSON.stringify(body),
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
+      if (response.status === 401) this.options.unauthorized?.(token)
       // A report the relay will never take is not sent again; it tries again tomorrow.
       if (response.status < 500 && response.status !== 401 && response.status !== 429) {
         this.stats.sent(body.day)
@@ -1626,8 +1640,8 @@ export class RemoteRegions {
           `The relay took no round trip report: it answered ${response.status}`,
         )
       }
-    } catch (error) {
-      this.options.log('warn', `Cannot send the round trip report: ${(error as Error).message}`)
+    } catch {
+      this.options.log('warn', 'Cannot send the round trip report')
     }
   }
 
