@@ -328,10 +328,8 @@ describe('Windows system PAC/WPAD proxy handling and forced refresh', () => {
   it.each(['DIRECT', 'PROXY alt.test:8081'])(
     'does not flatten split routing without registry metadata when ChatGPT uses %s',
     async (route) => {
-      const env = environment(
-        'win32',
-        {},
-        async (url) => (url.includes('chatgpt.com') ? route : 'PROXY vpn.corp:8080'),
+      const env = environment('win32', {}, async (url) =>
+        url.includes('chatgpt.com') ? route : 'PROXY vpn.corp:8080',
       )
       await env.ready()
       expect(proxies(env.agentEnv('codex'))).toEqual({})

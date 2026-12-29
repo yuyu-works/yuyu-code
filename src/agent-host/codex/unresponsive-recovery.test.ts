@@ -471,16 +471,16 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
       configChanged: () => {},
     }
 
-    return { agents, env, platform, launches, exited, setLiveCount: (n: number) => (liveCount = n) }
+    return { agents, env, launches, exited, setLiveCount: (n: number) => (liveCount = n) }
   }
 
   async function createProxyHarness(initialize?: () => Promise<void>) {
     const harness = await createCodexManagerHarness({ initialize })
-    const { agents, env, platform } = harness
+    const { agents, env } = harness
     const proxy = { result: 'PROXY 10.8.0.1:8080', now: 0 }
     env.followSystem(
       new SystemProxyEnv({
-        platform,
+        platform: process.platform,
         resolve: async () => proxy.result,
         env: () => env.ownEnv(),
         now: () => proxy.now,
