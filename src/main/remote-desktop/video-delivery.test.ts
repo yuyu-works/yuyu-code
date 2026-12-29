@@ -4,7 +4,9 @@ import {
   REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES,
 } from '@shared/remote-desktop'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
+import type { ViewerRecord } from './host-viewer'
 import { VideoDelivery } from './video-delivery'
+import { deliverDataLaneVideoBytes } from './video-packets'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
@@ -232,4 +234,119 @@ it('eventually retries a missing startup acknowledgement', () => {
   vi.advanceTimersByTime(25000)
   expect(key).toHaveBeenCalledTimes(1)
   receiver.close()
+})
+
+it('does not loop on two keys from a fixed encoder', () => {
+  let need = true
+  let tail = 0
+  let keys = 0
+  let sent = 0
+  const delivery = new VideoDelivery(() => {
+    need = true
+    keys++
+  })
+  for (let seq = 1; seq <= 900; seq++) {
+    vi.advanceTimersByTime(67)
+    const key = need || seq === 2
+    need = false
+    const size = key ? 400024 : 16024
+    if (!delivery.accept(seq, size, false, key)) continue
+    sent++
+    tail = Math.max(tail, performance.now()) + size / 350
+    setTimeout(() => delivery.ack(seq), Math.ceil(tail - performance.now() + 400))
+  }
+  delivery.close()
+  expect([sent, keys]).toEqual([900, 0])
+})
+
+it('resumes with a key after the last ACK was lost', () => {
+  const delivery = new VideoDelivery(vi.fn())
+  delivery.accept(1, 16024, false)
+  delivery.ack(1)
+  delivery.accept(2, 16024, false)
+  vi.advanceTimersByTime(2000)
+  expect(delivery.accept(3, 400024, false, true)).toBe(true)
+  delivery.close()
+})
+
+it.each([false, true])(
+  'accepts fresh config and key only after local drain (blocked %s)',
+  (blocked) => {
+    const key = vi.fn()
+    const delivery = new VideoDelivery(key)
+    delivery.accept(1, 16024, false)
+    delivery.ack(1)
+    delivery.accept(2, 16024, false)
+    if (blocked) delivery.pressure(true, 2)
+    vi.advanceTimersByTime(2000)
+    expect(delivery.accept(3, 64, true)).toBe(!blocked)
+    expect(delivery.accept(4, 400024, false, true)).toBe(!blocked)
+    expect(delivery.accept(5, 16024, false)).toBe(!blocked)
+    expect(key).not.toHaveBeenCalled()
+    delivery.close()
+  },
+)
+
+it('keeps forwarding deltas from a fixed encoder after a three second outage', async () => {
+  let nextKey = true
+  const requestKey = vi.fn(() => {
+    nextKey = true
+  })
+  const delivery = new VideoDelivery(requestKey)
+  const writes = new PictureWrites(
+    () => 0,
+    (_, stalled, startedSeq) => delivery.pressure(stalled, startedSeq),
+  )
+  const received: number[] = []
+  let tail = Promise.resolve()
+  const viewer: Partial<ViewerRecord> = {
+    dataLaneHeaderPending: new Uint8Array(),
+    dataLanePacketRemaining: 0,
+    dataLaneConfigPending: null,
+    dataLaneNeedsConfig: false,
+    dataLaneSkippingPacket: false,
+    dataLaneWaitingForKeyframe: false,
+    lastConfigPacket: null,
+    dataLaneVideo: {
+      delivery,
+      close: () => writes.close(),
+      write: async (chunk: Uint8Array) => {
+        writes.push(chunk, (data, start) => {
+          tail = tail.then(async () => {
+            if (!start()) return
+            const seq = new DataView(data.buffer, data.byteOffset).getUint32(4)
+            const now = performance.now()
+            const duration = data.length / 350
+            const pause = now + duration > 5000 && now < 8000 ? 8000 - Math.max(now, 5000) : 0
+            await new Promise<void>((resolve) => setTimeout(resolve, duration + pause))
+            received.push(seq)
+            setTimeout(() => delivery.ack(seq), 400)
+          })
+          return tail
+        })
+      },
+    },
+  }
+  for (let seq = 1; seq <= 900; seq++) {
+    await vi.advanceTimersByTimeAsync(67)
+    const packet = encodeRemoteDesktopVideoFrame({
+      kind: nextKey ? 'key' : 'delta',
+      seq,
+      displayIndex: 0,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      timestampUs: Math.round(performance.now() * 1000),
+      width: 2560,
+      height: 1440,
+      payload: new Uint8Array(nextKey ? 400000 : 16000),
+    })
+    nextKey = false
+    deliverDataLaneVideoBytes(viewer as ViewerRecord, packet, requestKey)
+  }
+  await vi.runAllTimersAsync()
+  await tail
+  writes.close()
+  delivery.close()
+  expect(requestKey.mock.calls.length).toBeLessThanOrEqual(2)
+  expect(received.filter((seq) => seq * 67 > 13000)).toHaveLength(900 - Math.floor(13000 / 67))
 })

@@ -1,0 +1,228 @@
+import { expect, it, vi } from 'vitest'
+import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import { PictureWrites } from '../../remote-host/rd-picture-writes'
+import type { ViewerRecord } from './host-viewer'
+import { VideoDelivery } from './video-delivery'
+import { deliverDataLaneVideoBytes } from './video-packets'
+
+const interval = 67
+const frames = 900
+const packet = (size: number) =>
+  encodeRemoteDesktopVideoFrame({
+    kind: size === 16000 ? 'delta' : 'key',
+    seq: 1,
+    displayIndex: 0,
+    width: 2560,
+    height: 1440,
+    timestampUs: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    payload: new Uint8Array(size),
+  })
+const delta = packet(16000)
+const ok = Promise.resolve()
+
+interface Link {
+  rtt: number
+  jitter: number
+  factor: number
+  outage: boolean
+  capable: boolean
+  ack: 'each' | 'late' | 'missing'
+}
+
+function viewer(
+  write: (chunk: Uint8Array) => Promise<void>,
+  delivery?: VideoDelivery,
+): ViewerRecord {
+  return {
+    lastConfigPacket: null,
+    dataLanePacketRemaining: 0,
+    dataLaneHeaderPending: new Uint8Array(),
+    dataLanePacketRemaining: 0,
+    dataLaneVideo: { write, close: () => {}, bufferedBytes: () => 0, delivery },
+  } as ViewerRecord
+}
+
+// The original reliable path checks only the socket, which stays empty
+// when the serial bottleneck is after it. It does not wait for video ACKs.
+function baseline(key: Uint8Array, count: number) {
+  let sent = 0
+  const original = viewer(() => {
+    sent++
+    return ok
+  })
+  for (let i = 0; i < frames; i++)
+    deliverDataLaneVideoBytes(original, i < count ? key : delta, () => {})
+  return sent
+}
+
+async function replay(key: Uint8Array, count: number, link: Link) {
+  const speed =
+    ((count * key.length + (frames - count) * delta.length) * link.factor) / (frames * interval)
+  const start = performance.now()
+  const windows = [0, 0, 0, 0, 0, 0]
+  let sent = 0,
+    received = 0,
+    requests = 0,
+    rates = 0,
+    peak = 0,
+    lag = 0,
+    previous = 0
+  let wantKey = false,
+    finish = 0,
+    lastAck = 0,
+    serial = 0,
+    lastGap = 0
+  const request = () => {
+    requests++
+    wantKey = true
+  }
+  const delivery = new VideoDelivery(
+    request,
+    link.capable
+      ? () => {
+          rates++
+        }
+      : undefined,
+  )
+  const writes = new PictureWrites(
+    () => 0,
+    (_, stalled, seq) => delivery.pressure(stalled, seq),
+  )
+  const queue: { seq: number; bytes: number; begin: () => boolean; done: () => void }[] = []
+  const acks: { seq: number; due: number }[] = []
+  let active = false
+  let deltas = 0
+  let held = 0
+  const pump = (at: number) => {
+    while (!active && queue.length) {
+      const next = queue[0]!
+      if (!next.begin()) {
+        next.done()
+        queue.shift()
+        continue
+      }
+      active = true
+      finish = at + next.bytes / speed
+      if (link.outage && at < 8000 && finish > 5000) finish += 8000 - Math.max(at, 5000)
+      // Split the bytes of a frame crossing a ten second boundary.
+      for (let i = Math.floor(at / 10000); i < 6 && 10000 * i < finish; i++) {
+        const from = Math.max(at, i * 10000),
+          to = Math.min(finish, (i + 1) * 10000)
+        const idle = link.outage ? Math.max(0, Math.min(to, 8000) - Math.max(from, 5000)) : 0
+        windows[i]! += to - from - idle
+      }
+    }
+  }
+  let now = 0
+  const sink = viewer((chunk) => {
+    sent++
+    writes.push(
+      chunk,
+      (data, begin) =>
+        new Promise<void>((done) => {
+          queue.push({ seq: serial, bytes: data.length, begin, done })
+          pump(now)
+        }),
+    )
+    return ok
+  }, delivery)
+  const header = [delta, key].map((p) => new DataView(p.buffer, p.byteOffset))
+  for (let tick = 1; tick <= frames || active; tick++) {
+    vi.advanceTimersByTime(interval)
+    now = performance.now() - start
+    while (active && finish <= now) {
+      const frame = queue.shift()!
+      active = false
+      const { seq } = frame
+      received++
+      if (seq * interval > previous + interval) lastGap = (seq - 1) * interval
+      if (frame.bytes === delta.length) deltas++
+      peak = Math.max(peak, finish - previous)
+      previous = seq * interval
+      lag = Math.max(lag, finish - previous)
+      const jitter = (link.jitter * ((seq * 137) % 151)) / 150
+      if (link.ack === 'late' && received % 60 === 0) held = 6
+      lastAck = Math.max(lastAck, finish + link.rtt + jitter)
+      if (held) held--
+      else if (link.ack !== 'missing' || seq !== frames) acks.push({ seq, due: lastAck })
+      frame.done()
+      await ok
+      pump(finish)
+    }
+    while (acks.length && acks[0]!.due <= now) delivery.ack(acks.shift()!.seq)
+    if (tick > frames) continue
+    serial = tick
+    const isKey = wantKey || serial <= count
+    wantKey = false
+    header[Number(isKey)]!.setUint32(4, serial)
+    const before = sent
+    deliverDataLaneVideoBytes(sink, isKey ? key : delta, request)
+    if (sent === before) lastGap = now
+  }
+  if (previous < frames * interval) lastGap = frames * interval
+  peak = Math.max(peak, frames * interval - previous)
+  // The viewer may discard its last deferred ACK when switching displays.
+  let restarted = true
+  if (link.ack === 'missing') {
+    vi.advanceTimersByTime(2000)
+    if (acks.length) delivery.ack(acks[acks.length - 1]!.seq)
+    restarted = delivery.accept(frames + 1, key.length, false, true)
+  }
+  writes.close()
+  delivery.close()
+  const usage = Math.min(...windows.map((ms, i) => ms / (link.outage && i === 0 ? 7000 : 10000)))
+  return { sent, received, requests, rates, usage, lag, peak, lastGap, deltas, restarted }
+}
+
+it.each([100, 250, 400])(
+  'compares reliable delivery with the socket-only path (%i KB keys)',
+  async (kb) => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+    try {
+      const key = packet(kb * 1000)
+      const failures: string[] = []
+      let cases = 0
+      for (const n of [1, 2, 3]) {
+        const dev = baseline(key, n)
+        expect(dev).toBe(frames)
+        for (const rtt of [40, 230, 400, 600])
+          for (const jitter of [0, 150])
+            for (const factor of [1.1, 1.5, 3, 0.5, 0.8])
+              for (const outage of [false, true])
+                for (const capable of [false, true])
+                  for (const ack of ['each', 'late', 'missing'] as const) {
+                    const link = { rtt, jitter, factor, outage, capable, ack }
+                    const result = await replay(key, n, link)
+                    const {
+                      sent,
+                      received,
+                      requests,
+                      usage,
+                      lag,
+                      peak,
+                      lastGap,
+                      deltas,
+                      restarted,
+                    } = result
+                    const pass =
+                      restarted &&
+                      (factor > 1
+                        ? Math.min(sent, received) >= dev * 0.99 &&
+                          requests <= (outage ? 2 : 1) &&
+                          (outage || result.rates === 0) &&
+                          (!outage || lastGap <= 13000)
+                        : lag <= 16000 && peak <= 16000 && deltas > 0 && (capable || usage >= 0.6))
+                    cases++
+                    if (!pass) failures.push(JSON.stringify({ kb, n, ...link, dev, ...result }))
+                  }
+      }
+      expect(cases).toBe(1440)
+      expect(failures.length, failures.slice(0, 5).join('\n')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+  60000,
+)
