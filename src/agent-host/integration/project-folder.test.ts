@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { HostToMain } from '@shared/host-control'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DATABASES } from '../project-move/rows'
+import { FakeAppServer, turn } from '../testing/fake-app-server'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -123,6 +124,89 @@ it('keeps the agent session after an unclear refusal until the user goes on with
   const renewed = (await window.open(id)).session
   expect(renewed.error).toBeNull()
   expect(renewed.acpSessionId).not.toBe(session.acpSessionId)
+})
+
+it('lets a waiting routine finish its child report before changing another folder', async () => {
+  const turns: { threadId: string; turnId: string }[] = []
+  const server = new FakeAppServer().on('turn/start', ({ threadId }, self) => {
+    const turnId = self.nextTurnId()
+    turns.push({ threadId: String(threadId), turnId })
+    return { turn: turn(turnId) }
+  })
+  const { host, window, exited } = await start({ fakeAppServer: server })
+  const { sessions, routines } = host.host
+  const activeTurn = (sessionId: string, count = 1) =>
+    vi.waitFor(
+      () => {
+        const thread = sessions.summary(sessionId).acpSessionId
+        const started = turns.filter(({ threadId }) => threadId === thread)
+        expect(started).toHaveLength(count)
+        return started.at(-1)!
+      },
+      { timeout: 10_000 },
+    )
+  const finish = ({ threadId, turnId }: (typeof turns)[number], reply: string) => {
+    const item = { type: 'agentMessage', id: `reply-${turnId}`, text: reply }
+    server.notify('item/completed', { threadId, turnId, item })
+    server.notify('turn/completed', { threadId, turn: turn(turnId, 'completed') })
+  }
+
+  const { path: from } = await window.request('projects.add', { path: host.project })
+  const to = path.join(path.dirname(from), 'renamed')
+  const other = path.join(path.dirname(from), 'other')
+  await mkdir(to)
+  await mkdir(other)
+  await window.request('projects.add', { path: other })
+  const { id: routineId } = await window.request('routines.create', {
+    name: 'Triage',
+    prompt: 'Check the queue',
+    agentId: 'codex',
+    projectPath: other,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 60,
+    keptRunSessions: 10,
+    allowSubsessions: true,
+  })
+  const { id: runId } = await window.request('routines.runNow', { routineId })
+  const run = () => routines.activeRuns().find((live) => live.runId === runId)
+  await window.until(() => run()?.sessionId != null)
+  const parent = run()!.sessionId!
+  const first = await activeTurn(parent)
+  const child = await sessions.startFromTool(parent, {
+    prompt: 'Inspect one issue',
+    title: 'Issue',
+    options: {},
+    report: true,
+  })
+  const work = await activeTurn(child)
+  finish(first, 'Waiting for the issue.')
+  await window.until(() => routines.waitingForChildren(parent))
+
+  const change = await window.request('projects.changeFolder', { path: from, to })
+  expect(change.current?.phase).toBe('waiting')
+  expect(change.current?.waitingFor).toContainEqual(
+    expect.objectContaining({ kind: 'routine', id: runId }),
+  )
+  await expect(window.request('routines.runNow', { routineId })).rejects.toMatchObject({
+    code: 'busy',
+  })
+  await expect(
+    window.request('sessions.prompt', { sessionId: parent, content: text('New work') }),
+  ).rejects.toMatchObject({ code: 'busy' })
+  finish(work, 'Checked.')
+  const summary = await activeTurn(parent, 2)
+  expect((await window.request('projects.folderChange', undefined)).current?.phase).toBe('waiting')
+  finish(summary, 'All clear.')
+  await vi.waitFor(() => expect(exited()).toBe(true), { timeout: 20_000 })
+  expect(window.events).toContainEqual({
+    type: 'routine.run',
+    run: expect.objectContaining({ id: runId, status: 'succeeded', output: 'All clear.' }),
+  })
+  expect(host.sent.filter((message) => message.type === 'host:renewing')).toEqual([
+    { type: 'host:renewing', folderMoveId: change.current?.id },
+  ])
 })
 
 it('lets work start again once the change is cancelled', async () => {

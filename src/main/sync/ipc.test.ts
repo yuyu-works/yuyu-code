@@ -568,9 +568,41 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
     }
   })
 
+  it.each(['null', '[]', '{}', '{"version":1}', '{"accountId":"acc"}'])(
+    'preserves a damaged retry header and allows a full restore (%s)',
+    async (saved) => {
+      const local = await device()
+      const dir = join(local.dir, 'sync/acc')
+      const host = service(local, new FakeSyncGateway(), { id: 'acc' })
+      try {
+        const backups = new SyncBackupStore<ExportedSyncItems>(join(dir, 'backups'))
+        local.settings.update({ appearance: { theme: 'dark' } })
+        const { id } = await backups.createBackup({
+          reason: 'before sync',
+          domains: ['settings'],
+          itemCount: 1,
+          state: exportPortableWorkspace(await local.adapter.readLocalInput()),
+        })
+        local.settings.update({ appearance: { theme: 'light' } })
+        await writeFile(join(dir, 'snapshot-retries.json'), saved)
+        await buildHarness(host).invoke('config-sync:restore-snapshot', id)
+        expect(local.settings.get().appearance.theme).toBe('dark')
+        const names = await readdir(dir)
+        const copy = names.find((name) => name.startsWith('snapshot-retries.corrupt-'))
+        expect(await readFile(join(dir, copy!), 'utf8')).toBe(saved)
+      } finally {
+        host.stop()
+        await local.settings.flush()
+        await removeDevices()
+      }
+    },
+  )
+
   it.each([
     { version: 1, accountId: 'other' },
     { version: 2, accountId: 'acc' },
+    { version: 2, accountId: undefined },
+    { version: undefined, accountId: 'other' },
   ])('keeps an incompatible retry file intact ($version, $accountId)', async (header) => {
     const local = await device()
     const dir = join(local.dir, 'sync/acc')

@@ -83,3 +83,29 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
   expect(windows.list()[0]?.taken).toBe(true)
   expect(window.show).toHaveBeenCalledTimes(1)
 })
+
+it('cancels only the window opened by the matching request', () => {
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
+  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  const send = (name: string, ...args: unknown[]) =>
+    handlers.get(name)!({} as IpcMainEvent, ...args)
+  const create = () =>
+    Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+      isDestroyed: () => false,
+      close: vi.fn(),
+    })
+  const first = create()
+  const second = create()
+  fake.create.mockReturnValueOnce(first).mockReturnValueOnce(second)
+  const target = { hostId: 'a', hostName: 'A', mode: 'control', quality: 'auto', deferShow: true }
+  send('screen-window:open', { ...target, requestId: 'first' })
+  send('screen-window:close', 'a', 'first')
+  send('screen-window:open', { ...target, requestId: 'second' })
+  first.emit('closed')
+  send('screen-window:close', 'a', 'first')
+  expect(first.close).toHaveBeenCalledTimes(1)
+  expect(second.close).not.toHaveBeenCalled()
+  expect(windows.list()).toMatchObject([{ hostId: 'a', requestId: 'second' }])
+})

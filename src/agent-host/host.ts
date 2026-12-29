@@ -940,6 +940,7 @@ export class AgentHost {
     send: (message) => this.options.send(message),
     log: (level, message) => this.diagnostics.log(level, message),
     lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
+    lateHandoff: (hostId, id, data) => this.bots.remoteHandoffs.onLateReceipt(hostId, id, data),
     lateBotTargets: (data) => this.bots.lateTargets(data),
     lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
     mainPaused: () => this.mainPaused(),
@@ -3144,6 +3145,7 @@ export class AgentHost {
       turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      childWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
@@ -4082,6 +4084,9 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
+      canFinishRoutine: (id) =>
+        this.routines.waitingForChildren(id) &&
+        this.folderChange.state().current?.phase === 'waiting',
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
@@ -4960,7 +4965,13 @@ export class AgentHost {
               title,
               body,
               ...(request?.allow && !main
-                ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
+                ? {
+                    allowOnce: {
+                      requestId: request.id,
+                      optionId: request.allow.optionId,
+                      ...(meta?.parts?.kind === 'run' ? { targetInTitle: true as const } : {}),
+                    },
+                  }
                 : {}),
               ...(request && !main ? { request } : {}),
               front: this.front(sessionId),
@@ -8648,7 +8659,11 @@ export class AgentHost {
   ): Promise<McpCheck> {
     const going = this.mcpChecking.get(server.id)
     if (going) return going
+    const previous = this.mcpRouter.state(server)
     const changed = (check: McpCheck): McpCheck => {
+      if (check.state === 'connected' && previous.state === 'error') {
+        check = { ...check, sessionErrorAt: previous.at }
+      }
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (MARKETPLACE_PEOPLE && check.state === 'connected') this.namedCounts.answered(server.id)
@@ -11673,6 +11688,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.dispatcher.stopReconciliation()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -14634,7 +14650,13 @@ export class AgentHost {
           deviceId: device.id,
           sourceSessionId,
           action,
-        }).catch(() => null)
+        }).catch((error: unknown) => {
+          if (!windowHold) throw error
+          return null
+        })
+        if (!windowHold && screenAnswer && !screenAnswer.ok) {
+          throw new HostError('internal', screenAnswer.message)
+        }
         const screenHold =
           screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
             ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)

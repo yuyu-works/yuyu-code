@@ -8,7 +8,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
-import { readCardDraft } from '@renderer/features/session/composer/drafts'
+import { clearCardDraft, readCardDraft } from '@renderer/features/session/composer/drafts'
 import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
 import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { SyncDialogsHost } from '@renderer/features/settings/sync-dialogs'
@@ -187,6 +187,37 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(queryInProtected('.ks-plan')).toHaveLength(1)
     expect(queryInProtected('.ks-plan button').length).toBeGreaterThanOrEqual(2)
     expect(protectedText()).toContain('Deploy safely')
+  })
+
+  it('keeps the submitted plan read-only across a remount until the receipt', async () => {
+    const { agents } = window.kettu
+    const receipt = Promise.withResolvers<void>()
+    const request = (method: string) =>
+      method === 'permissions.respond' ? receipt.promise : new Promise(() => {})
+    Object.assign(window.kettu, { agents: { request } })
+    try {
+      const { unmount } = renderPlan()
+      await settle()
+      const note = () => queryInProtected<HTMLInputElement>('.ks-plan__note')[0]!
+      const mode = () => queryInProtected<HTMLButtonElement>('.ks-plan [role="radio"]')[1]!
+      fireEvent.change(note(), { target: { value: 'First revision' } })
+      fireEvent.keyDown(note(), { key: 'Enter' })
+      unmount()
+      renderPlan()
+      await settle()
+      expect(note().value).toBe('First revision')
+      expect(note().readOnly).toBe(true)
+      expect(mode().disabled).toBe(true)
+      receipt.reject(new Error('Try again'))
+      await settle()
+      expect(note().readOnly).toBe(false)
+      expect(mode().disabled).toBe(false)
+      expect(note().value).toBe('First revision')
+    } finally {
+      receipt.resolve()
+      clearCardDraft(SESSION, 'req-plan')
+      Object.assign(window.kettu, { agents })
+    }
   })
 
   it.each(['feedback', 'approval'])(

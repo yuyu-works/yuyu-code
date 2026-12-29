@@ -267,6 +267,38 @@ describe('turned off while the program is about to start', () => {
 })
 
 describe('turned off while the program runs', () => {
+  it('keeps a new window gate through idle shutdown but closes it on disable', async () => {
+    const h = await setUp()
+    const stopping = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stop = h.bridge.stop.bind(h.bridge)
+    vi.spyOn(h.bridge, 'stop').mockImplementationOnce(async () => {
+      stopping.resolve()
+      await release.promise
+      await stop()
+    })
+    const probe = h.service.handleRequest(LOCAL, PROBE, {})
+    const close = vi.fn()
+    try {
+      await stopping.promise
+      h.service.connectComputerLiveGate({
+        close,
+        onClose: vi.fn(),
+        onMessage: vi.fn(),
+        send: vi.fn(),
+      })
+    } finally {
+      release.resolve()
+      await probe
+    }
+    await vi.waitFor(() => expect(h.bridge.runState).toEqual({ state: 'off' }))
+    expect(close).not.toHaveBeenCalled()
+
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('refuses a viewer waiting for a probe to finish stopping after the switch goes off', async () => {
     const h = await setUp()
     const stopping = Promise.withResolvers<void>()

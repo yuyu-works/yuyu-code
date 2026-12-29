@@ -169,7 +169,10 @@ export class WebSettings {
     if (readOnly.length > 0) {
       throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
     }
-    const { host, client } = splitSettingsPatch(patch, { webRemoteAdmin })
+    const { host, client } = splitSettingsPatch(patch, {
+      webRemoteAdmin,
+      remoteGeneral: this.host?.general ?? null,
+    })
     if (host) {
       if (!this.link) throw new Error('This page is not connected to the host')
       this.host = (await this.link.request('settings.update', { patch: host })) as HostSettingsPart

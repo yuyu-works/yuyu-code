@@ -1,6 +1,5 @@
-// Field validators for idle session release, compaction and automatic archiving.
+// Field validators and migration for the `idleSessions` settings section.
 
-import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import {
   IDLE_COMPACT_LEAD_MINUTES,
   IDLE_COMPACT_MIN_PERCENTS,
@@ -22,12 +21,6 @@ const oneOf =
 const isBoolean: Check = (value, path) =>
   typeof value === 'boolean' ? null : `"${path}" must be a boolean`
 
-export function isIdleArchiveChoice(value: unknown, path: string): string | null {
-  return value === null || isIdleArchiveDays(value)
-    ? null
-    : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
-}
-
 export const IDLE_SESSIONS_FIELDS: Record<string, Check> = {
   release: oneOf(...IDLE_RELEASE_MODES),
   outOfView: oneOf(...OUT_OF_VIEW_MINUTES),
@@ -37,4 +30,15 @@ export const IDLE_SESSIONS_FIELDS: Record<string, Check> = {
   compactMinPercent: oneOf(...IDLE_COMPACT_MIN_PERCENTS),
   compactLeadMinutes: oneOf(...IDLE_COMPACT_LEAD_MINUTES),
   compactShortCache: isBoolean,
+}
+
+export function restoreIdleCompaction(
+  value: Record<string, unknown>,
+  target: Record<string, unknown>,
+  version: unknown,
+): void {
+  // Older desktops compacted short caches whenever idle compaction was enabled.
+  if (value.compact === true && !('compactShortCache' in value)) {
+    target.compactShortCache = version === undefined
+  }
 }

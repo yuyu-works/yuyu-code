@@ -61,6 +61,7 @@ export function useAgentsSection(): SectionDef {
   const setsRoutinePause = useSettingsStore(
     (s) => s.settings.general.routinePausePercent !== undefined,
   )
+  const setsLoopCap = useSettingsStore((s) => s.settings.general.toolLoopAbortCap !== undefined)
   const hasAtLimit = useSettingsStore((s) => s.settings.atLimit !== undefined)
   const agentMetaKey = useAgentsStore((s) =>
     sortAgentsForSettingsList(usableAgents(s.order, s.byId))
@@ -105,12 +106,16 @@ export function useAgentsSection(): SectionDef {
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
       },
-      {
-        id: 'tool-loop-abort-cap',
-        setting: 'general.tool-loop-abort-cap',
-        group: sessions,
-        render: () => <ToolLoopAbortCapChoice />,
-      },
+      ...(setsLoopCap
+        ? ([
+            {
+              id: 'tool-loop-abort-cap',
+              setting: 'general.tool-loop-abort-cap',
+              group: sessions,
+              render: () => <ToolLoopAbortCapChoice />,
+            },
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'continue-after-limit',
         setting: 'general.continue-after-limit',
@@ -267,6 +272,7 @@ export function useAgentsSection(): SectionDef {
     t,
     onHost,
     setsRoutinePause,
+    setsLoopCap,
     idleRows,
     startedRows,
     workflowRows,

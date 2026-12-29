@@ -65,7 +65,8 @@ export function ModelSetting({ setting, value, onCommit, pluginPermissions }: Fi
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
   const sources = useHostModelProviders(hostId)
-  const { providers, configs, loaded } = sources
+  const { providers, configs } = sources
+  const loaded = sources.loaded && !sources.loading && sources.error == null
   const readFailed = !sources.loading && sources.error != null
   const choice = modelChoice(value)
   const unsupported =

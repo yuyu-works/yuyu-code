@@ -553,6 +553,7 @@
     }
   },
   "attention": {
+    "projectUnknown": "Project not provided",
     "expiry": {
       "generic": "An agent",
       "days": "{{agent}} expires in {{count}} days",

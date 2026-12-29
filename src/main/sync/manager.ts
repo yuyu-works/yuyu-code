@@ -286,6 +286,7 @@ export interface SyncApplyBatch {
     replaces?: boolean
   }>
   expectedPluginSecrets?: MarketKeyValues
+  expectedRunningSend?: unknown
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
@@ -3265,7 +3266,6 @@ export class ConfigSyncManager {
       if (!held) continue
       gaps.addScope(scope)
       gapScopes.push(scope)
-      // Backups must carry the same protection even when restored by an older client.
       exported.unavailableScopes = gapScopes
     }
     return {
@@ -4434,6 +4434,7 @@ export class ConfigSyncManager {
     const result = await this.applyLocally({
       ...batch,
       settings: this.withClearedModes(before, incoming),
+      expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
         return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)

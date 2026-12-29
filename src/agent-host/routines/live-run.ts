@@ -7,6 +7,8 @@ import type { SavedRoutineTurn } from './subsessions'
 /** A run in flight: its record, the clock of its time limit, and how it is being stopped. */
 export interface LiveRun {
   run: RoutineRun
+  /** The Bot and result chat belong to this run, even if the next run is reassigned. */
+  startedRoutine?: Routine
   expected?: Routine
   /** The turn that asked for this run alone, when it was not the owner's own. */
   hold: RoutineHold | null

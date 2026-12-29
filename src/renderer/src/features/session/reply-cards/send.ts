@@ -1,7 +1,7 @@
 import { toast } from '@renderer/components/ui/toast'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { pageIsKept } from '@renderer/stores/kept-page'
-import { rememberCard } from '@renderer/stores/reply-cards'
+import { rememberCard, useReplyCardsStore } from '@renderer/stores/reply-cards'
 import { sendSessionMessage } from '../send-with-switch'
 
 /**
@@ -15,8 +15,18 @@ export function sendFromCard(
   shown: string | null,
   pending?: string,
 ): void {
-  if (pageIsKept(sessionId)) return
-  if (shown !== null) rememberCard(key, { sent: pending ?? shown, open: false })
+  const memory = () => useReplyCardsStore.getState().byKey[key]
+  if (pageIsKept(sessionId) || memory()?.pending) return
+  const attempt = pending ? Symbol() : undefined
+  const body = memory()?.body
+  if (shown !== null) {
+    rememberCard(key, { sent: pending ? undefined : shown, pending, attempt, open: false })
+  }
+  const current = () => memory()?.attempt === attempt
+  const arrived = () => {
+    if (shown === null || !current() || (attempt && memory()?.body !== body)) return
+    rememberCard(key, { sent: shown, pending: undefined, attempt: undefined })
+  }
   // An answer such as "/api" is words, not one of the agent's commands.
   const said = text.startsWith('/') ? ` ${text}` : text
   sendSessionMessage({
@@ -25,15 +35,17 @@ export function sendFromCard(
     method: 'prompt',
     place: 'reply-card',
     sent: [key, said],
-    onArrived: () => {
-      if (shown !== null) rememberCard(key, { sent: shown })
-    },
+    onArrived: arrived,
   }).then(
     () => {
-      if (pending && shown !== null) rememberCard(key, { sent: shown })
+      if (pending) arrived()
     },
     (error: unknown) => {
-      rememberCard(key, { saving: undefined, ...(shown !== null ? { sent: undefined } : {}) })
+      if (!current()) return
+      rememberCard(key, {
+        saving: undefined,
+        ...(shown !== null ? { sent: undefined, pending: undefined } : {}),
+      })
       toast(sendErrorMessage(error), undefined, { tone: 'warning' })
     },
   )

@@ -637,9 +637,8 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     markSessionMediaStale(sessionId, mediaFolders(sessionId, state))
     if (!isTurnRunning(state.session)) recheckStaleMedia()
   }
-  if (gap === null && snapshot.older === null) {
-    pruneThreadCardDrafts(sessionId, state)
-  }
+  const complete = gap === null && snapshot.older === null
+  pruneThreadCardDrafts(sessionId, state, complete ? undefined : snapshot.entries)
   scheduleWritingStallCheck(now)
   if (overflowed) {
     queueMicrotask(() => {

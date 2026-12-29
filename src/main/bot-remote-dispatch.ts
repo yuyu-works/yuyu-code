@@ -60,12 +60,14 @@ import {
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
+import { hostIsSince } from '@shared/project-menu'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import {
   canWaitForHostPort,
   hostDisplayName,
   isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   type HostStatus,
 } from '@shared/remote/hosts'
 import {
@@ -191,7 +193,11 @@ export async function listRemoteBotTargets(params: {
           platform: h.platform,
           ...(h.version ? { version: h.version } : {}),
           online: false,
-          ...(isHostOnDemandStandby(h) ? { onDemand: true as const } : {}),
+          ...(isHostOnDemandStandby(h)
+            ? { onDemand: true as const }
+            : isHostOnDemandWakeable(h)
+              ? { retryWake: true as const }
+              : {}),
           self: false,
           projects: [],
           agents: [],
@@ -1536,6 +1542,9 @@ export async function listRemoteHostBots(params: {
         platform: h.platform,
         online: true,
         bots: listRes.value.bots,
+        ...(listRes.value.bots.length && !hostIsSince(h.version, SINCE_KETTU_0_2_0)
+          ? { handoffUnavailable: remoteHandoffNeedsUpdate(hosts, h.id) }
+          : {}),
       }
     }),
   )
@@ -1593,12 +1602,31 @@ export async function handleBotRemoteCall(params: {
       return { ok: true, data: await getAccountContext() }
     }
     if (call.kind === 'list_targets') {
+      if (call.retryHostId) {
+        const host = hosts.find((h) => !h.removed && h.id === call.retryHostId)
+        if (host?.ssh?.startup !== 'on_demand') return { ok: true, data: [] }
+        const online =
+          openHostIds.has(host.id) ||
+          (isHostOnDemandWakeable(host) &&
+            !isHostOnDemandStandby(host) &&
+            (await ensureHostOnline?.(host.id)))
+        if (!online) return { ok: true, data: [] }
+        const data = await listRemoteBotTargets({
+          hosts: [host],
+          openHostIds: new Set([host.id]),
+          callHost,
+          perHostTimeoutMs,
+        })
+        return { ok: true, data }
+      }
       const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
       return { ok: true, data: targets }
     }
     if (call.kind === 'list_remote_bots') {
       const listed = await listRemoteHostBots({
-        hosts,
+        hosts: call.handoffOnly
+          ? hosts.filter((host) => hostIsSince(host.version, SINCE_KETTU_0_2_0))
+          : hosts,
         openHostIds,
         callHost,
         hostId: call.hostId,
@@ -1633,7 +1661,9 @@ export async function handleBotRemoteCall(params: {
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
           ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
-          ...(call.kind === 'send_session' || call.kind === 'move_bot'
+          ...(call.kind === 'send_session' ||
+          call.kind === 'move_bot' ||
+          call.kind === 'agent_handoff'
             ? { unsent: true as const }
             : {}),
         }
@@ -1776,6 +1806,7 @@ export async function handleBotRemoteCall(params: {
             ok: true,
             data: await callHost(call.hostId, 'bots.agentHandoffResult', {
               handoffId: call.handoffId,
+              ...(call.requestBotId ? { requestBotId: call.requestBotId } : {}),
             }),
           }
         } catch (error) {

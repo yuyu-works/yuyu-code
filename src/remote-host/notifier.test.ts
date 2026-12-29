@@ -11,6 +11,7 @@ import {
 } from '@shared/remote/push'
 import { parseAttention } from './notifications'
 import { AWAY_CATCHUP_MAX_AGE_MS, Notifier, STALE_TURN_ALERT_MS, type PushJob } from './notifier'
+import { withoutActions } from './push-sender'
 
 const TOKEN = 'a1'.repeat(32)
 const START_TOKEN = 'b2'.repeat(32)
@@ -40,6 +41,61 @@ function makeDevice(
     },
   }
 }
+
+describe('Side chat notifications', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const sideRequest = {
+    kind: 'permission',
+    sessionId: 'parent',
+    sideSessionId: 'side',
+    title: 'Chat',
+    body: 'Run tests',
+  }
+
+  it.each([
+    { visible: ['parent'], alerts: 1 },
+    { visible: ['parent', 'other'], alerts: 1 },
+    { visible: ['parent', 'side'], alerts: 0 },
+  ])('checks the side chat itself when showing $visible', ({ visible, alerts }) => {
+    vi.useFakeTimers()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [makeDevice()],
+      showing: (_, id) => visible.includes(id),
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+    notifier.attention(parseAttention(sideRequest)!)
+    notifier.setWaiting({ side: ['req'] })
+    vi.advanceTimersByTime(20)
+    const sent = jobs.filter((job) => job.type === 'alert')
+    expect(sent).toHaveLength(alerts)
+    if (alerts) {
+      const alert = sent[0]!
+      const target = { kind: 'permission', sessionId: 'parent', sideSessionId: 'side' }
+      expect(alert.subject).toBe('side')
+      expect(alert.event).toEqual(target)
+      expect(withoutActions(alert.event)).toEqual(target)
+      expect(notifier.isJobValid(alert)).toBe(true)
+      notifier.setWaiting({ parent: ['req'] })
+      expect(notifier.isJobValid(alert)).toBe(false)
+    }
+    notifier.stop()
+  })
+
+  it('never offers a direct answer for a side chat on its parent notification', () => {
+    const parsed = parseAttention({
+      ...sideRequest,
+      request: { id: 'req', allow: { optionId: 'once', name: 'Allow' } },
+    })
+    expect(parsed).toMatchObject(sideRequest)
+    expect(parsed).not.toHaveProperty('requestId')
+    expect(parsed).not.toHaveProperty('actions')
+  })
+})
 
 describe('Notifier reminders', () => {
   afterEach(() => {

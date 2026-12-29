@@ -245,7 +245,7 @@ async function startPush() {
   }
   await report('running')
   const delivery = async () => (await mgr.workOf(bot.id, work.id))[0]!.delivery!
-  return { h, mgr, bot, work, main, finish, failPush, otherChat, delivery }
+  return { h, mgr, bot, work, main, finish, report, failPush, otherChat, delivery }
 }
 
 describe('Bot-first triage for stuck rule-based deliveries', () => {
@@ -265,6 +265,43 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
       expect((await mgr.deliveryAction(work.id, choice)).delivery?.choice).toBe(choice)
     },
   )
+
+  it.each(['archive', 'delete'] as const)(
+    'restores task actions when the user closes the chat after its summary (%s)',
+    async (close) => {
+      const { mgr, bot, work, main, finish, failPush, otherChat, delivery } = await startPush()
+      await otherChat()
+      await failPush()
+      await finish(main)
+      expect((await delivery()).passedInChat).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
+
+      if (close === 'archive') await mgr.archiveChat(bot.id, 'main')
+      else await mgr.deleteChat(bot.id, 'main')
+
+      expect(botDeliveryWaits(await delivery())).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+      const choice = close === 'archive' ? 'push_pr' : 'discard'
+      expect((await mgr.deliveryAction(work.id, choice)).delivery?.choice).toBe(choice)
+    },
+  )
+
+  it('does not act on an obsolete PR after the merge check returns', async () => {
+    const { h, mgr, work, finish, main, failPush, delivery } = await startPush()
+    await failPush()
+    await finish(main)
+    await mgr.reportDelivery(work.sessionId!, STUCK_CI_REPORT)
+    vi.mocked(h.bridge.removeBotWorktree!).mockImplementationOnce(async () => {
+      await mgr.reportDelivery(work.sessionId!, {
+        ...STUCK_CI_REPORT,
+        steps: [{ kind: 'pr', state: 'done', pr: 20000 }],
+      })
+      return 'kept'
+    })
+    await expect(mgr.deliveryAction(work.id, 'merge')).rejects.toMatchObject({ code: 'conflict' })
+    expect((await delivery()).steps).toContainEqual({ kind: 'pr', state: 'done', pr: 20000 })
+    expect(h.sent.some((item) => item.sessionId === work.sessionId)).toBe(false)
+  })
 
   it('keeps the card and summary in the original open chat when the default changes', async () => {
     const { h, mgr, bot, main, finish, failPush, otherChat, delivery } = await startPush()
@@ -771,6 +808,29 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect((await reloaded.get(bot.id)).needsYouCount).toBe(2)
   })
 
+  it('returns a delivery when a rejected follow-up interrupts report scheduling', async () => {
+    const { h, mgr, bot, work, finish, report, delivery } = await startPush()
+    await report('failed')
+    const rejectSend = Promise.withResolvers<void>()
+    vi.mocked(h.bridge.sendMessage).mockImplementationOnce(async () => {
+      await rejectSend.promise
+      throw new Error('Cannot queue the follow-up')
+    })
+    let followUp: ReturnType<BotManager['sendToWorkSession']> | undefined
+    vi.mocked(h.bridge.upsertRequestCard!).mockImplementation(async (_, card) => {
+      if (card.kind === 'bot_delivery' && card.delivery.triaging) {
+        followUp ??= mgr.sendToWorkSession(work.id, 'Try again')
+      }
+    })
+    // The card is already visible when the report has yet to enter the chat queue.
+    await finish(work.sessionId!)
+    expect(followUp).toBeDefined()
+    rejectSend.resolve()
+    await expect(followUp).rejects.toThrow('Cannot queue')
+    expect(botDeliveryWaits(await delivery())).toBe(true)
+    expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+  })
+
   it('returns a delivery when its summary finishes during a rejected work message', async () => {
     const { h, mgr, bot, work, main, finish, failPush, delivery } = await startPush()
     await failPush()
@@ -806,6 +866,29 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
       }
     },
   )
+
+  it('leaves only cleanup on a card replaced during its chat summary', async () => {
+    const { h, mgr, bot, work, main, finish, failPush, delivery } = await startPush()
+    await failPush()
+    expect((await delivery()).triaging).toBe(true)
+    const retry = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/local/repo',
+      title: 'Retry',
+      prompt: 'Redo the change',
+      source: { kind: 'main', sessionId: main, hostId: null },
+      retryOf: work.id,
+    })
+    await finish(main)
+    expect((await delivery()).triaging).toBeUndefined()
+    for (const action of ['push_pr', 'merge'] as const) {
+      await expect(mgr.deliveryAction(work.id, action)).rejects.toMatchObject({ code: 'conflict' })
+    }
+    expect(h.sent.some((item) => item.sessionId === work.sessionId)).toBe(false)
+    expect((await mgr.deliveryAction(work.id, 'discard')).delivery?.choice).toBe('discard')
+    expect(await mgr.workOf(bot.id, retry.id)).toMatchObject([{ status: 'running' }])
+  })
 
   it('keeps merge and discard actions executable after a follow-up message in Bot chat, until the work session is reworked (#13184)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-13184-'))
