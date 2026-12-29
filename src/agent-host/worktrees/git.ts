@@ -1342,7 +1342,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           { target: attempt, branch },
         )
         if (!ok(result)) {
-          await rollbackAdd([attempt], branch, { ownedRoot: root })
+          // An unreadable sibling prevents a reliable rollback. Keep the original add error.
+          if (!(await metUnreadableRecord(repoRoot, folder, result))) {
+            await rollbackAdd([attempt], branch, { ownedRoot: root })
+          }
           // Only an empty folder goes, so nothing written there is lost.
           await rmdir(folder).catch(() => {})
           if (BRANCH_MADE_MEANWHILE_RE.test(result.stderr) && ++lost <= MAX_LOST_NAMES) continue
