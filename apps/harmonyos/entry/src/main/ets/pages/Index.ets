@@ -740,7 +740,8 @@ struct Index {
       return true;
     }
     if (top.kind === 'settings') {
-      return this.showsDockedSidebarNow() &&
+      return !this.useShellTabs() &&
+        this.showsDockedSidebarNow() &&
         this.settingsSubPage !== 'themeLibrary' &&
         this.settingsSubPage !== 'report' &&
         this.settingsSubPage !== 'hostNotifications' &&
@@ -1107,7 +1108,7 @@ struct Index {
     nav.selectTab = index => run(() => this.selectShellTab(index));
     nav.openPage = page => run(() => this.pushShell(page));
     nav.back = () => run(() => { this.popRoute(); });
-    nav.newSession = host => run(() => this.openNewSession(host));
+    nav.newSession = (host, projectPath) => run(() => this.openNewSession(host, projectPath));
     nav.openSession = (host, fullId, entry) => run(() => {
       if (fullId.startsWith(host + '/')) {
         this.openSessionInStack(fullId, entry ?? '', !!entry && this.topRoute()?.parity?.kind === 'search');
@@ -1424,7 +1425,7 @@ struct Index {
           return true;
         }
       }
-      const place = settingsBack<YouSubPage>(this.settingsTrail, this.showsDockedSidebarNow(),
+      const place = settingsBack<YouSubPage>(this.settingsTrail, !this.useShellTabs() && this.showsDockedSidebarNow(),
         IOS_PARITY_UI ? 'none' : undefined);
       if (place !== undefined) {
         this.settingsTrail = place.trail;
@@ -3925,7 +3926,7 @@ struct Index {
       trail: $settingsTrail,
       notifHostId: $settingsNotifHostId,
       scroll: this.settingsScroll,
-      splitRole: this.showsDockedSidebarNow() ? 'detail' : 'full',
+      splitRole: !this.useShellTabs() && this.showsDockedSidebarNow() ? 'detail' : 'full',
       onBack: (): void => { this.popRoute(); },
       onOpenHosts: (): void => this.openHosts(),
       onOpenHost: (hId: string): void => this.openHostView(hId),
@@ -4659,6 +4660,9 @@ struct Index {
           isDark: this.isDark(),
           onBack: (): void => { this.popRoute(); },
           onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+          onRepair: (host: string, projectPath: string | null): void => {
+            if (!IOS_PARITY_UI || this.topRoute()?.id === route.id) this.openNewSession(host, projectPath);
+          },
           onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
           onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
           onOpenBot: (host: string, bot: string): void => this.openBot(host, bot),
@@ -5960,6 +5964,11 @@ struct Index {
         return next?.kind === 'session' ||
           (next?.parity?.kind === 'artifacts' && next.parity.destination === 'all');
       }
+      if (route.kind === 'routine_detail' &&
+        routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
+        // Keep the routine detail scroll offset and expanded run cards under its repair composer.
+        return this.navStack[index + 1]?.kind === 'create';
+      }
       const kind = route.parity?.kind;
       return route.kind === 'project' || route.kind === 'noProject' ||
         route.kind === 'host_sessions' || route.kind === 'archived' || kind === 'search' || kind === 'computers' ||
@@ -6018,6 +6027,7 @@ struct Index {
           onNewRoutine: (host: string, example?: RoutineExample): void => this.openNewRoutine(example, undefined, host),
           onOpenRoutine: (host: string, id: string): void => this.openRoutine(host, id),
           onOpenSession: (_host: string, sid: string): void => this.openSessionInStack(sid),
+          onRepair: (host: string, projectPath: string | null): void => this.openNewSession(host, projectPath),
         });
       } else {
         Stack({ alignContent: Alignment.TopEnd }) {
@@ -6633,6 +6643,7 @@ struct Index {
                   onNewRoutine: (host: string, example?: RoutineExample): void => this.openNewRoutine(example, undefined, host),
                   onOpenRoutine: (host: string, id: string): void => this.openRoutine(host, id),
                   onOpenSession: (_host: string, sid: string): void => this.openSessionInStack(sid),
+                  onRepair: (host: string, projectPath: string | null): void => this.openNewSession(host, projectPath),
                 });
               } else {
                 RoutinesTabView({
