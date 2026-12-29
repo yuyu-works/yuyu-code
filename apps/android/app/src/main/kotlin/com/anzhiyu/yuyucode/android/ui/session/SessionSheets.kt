@@ -609,7 +609,7 @@ internal fun buildSessionExportJson(
             is ThreadEntry.Tool -> buildJsonObject {
                 put("id", entry.id)
                 put("role", "tool")
-                put("title", entry.entry.title)
+                put("title", entry.entry.displayTitle)
                 put("kind", entry.entry.toolKind.rawValue)
                 put("status", entry.entry.status.rawValue)
             }

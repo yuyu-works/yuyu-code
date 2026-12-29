@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.system
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.kit.push.AttentionParts
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 
@@ -29,7 +30,12 @@ internal data class NoticeWords(val title: String, val body: String) {
                 }
             }
             // Words that would be cut may lose what the request is about, or the counts at the end.
-            return NoticeWords(title, body?.takeIf { it.length <= HostAttention.MAX_BODY } ?: attention.body)
+            val fallback = if (attention.kind == HostAttention.Kind.PERMISSION) {
+                McpCall.permissionBody(attention.body)
+            } else {
+                attention.body
+            }
+            return NoticeWords(title, body?.takeIf { it.length <= HostAttention.MAX_BODY } ?: fallback)
         }
 
         private fun request(parts: AttentionParts.Request): String? = when (parts) {
@@ -49,7 +55,7 @@ internal data class NoticeWords(val title: String, val body: String) {
                     AttentionParts.Change.MOVE -> YuyuStrings.tf("Wants to move %@", it)
                 }
             }
-            is AttentionParts.Use -> YuyuStrings.tf("Wants to use %@", parts.tool)
+            is AttentionParts.Use -> YuyuStrings.tf("Wants to use %@", McpCall.displayTitle(parts.tool))
             is AttentionParts.Ask -> YuyuStrings.tf("Asks: %@", parts.question)
             AttentionParts.Permission -> YuyuStrings.t("Asks for permission")
         }

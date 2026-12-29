@@ -70,6 +70,16 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
         // The status of a busy session is an id too, and so is the mode an option switches to.
         if (key == "session.busy" && name == "status") return HostMessage("session.status.${param.content}").text
         if (key == "permission.setMode" && name == "mode") return HostMessage("claude.mode.${param.content}.name").text
+        if (param.isString) {
+            // Rename built-in MCP server/tool slots for display only; keep params untouched.
+            val isBuiltinServer = key != "attention.botSshAccess" &&
+                params["server"].primOrNull()?.takeIf { it.isString }?.content == YuyuBrand.MCP_SERVER
+            if (name == "server" && isBuiltinServer) return YuyuBrand.shownName(showsChinese())
+            if (name == "tool" && isBuiltinServer) return YuyuBrand.builtinToolName(param.content)
+            if (key == "attention.wantsToUse" && name == "tool") {
+                return YuyuBrand.displayToolTitle(param.content, showsChinese())
+            }
+        }
         // Only a count is grouped, "1,234 files"; an exit code or a status is not.
         val count = param.longOrNull.takeIf { name == "count" && !param.isString } ?: return param.content
         val locale = if (showsChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US

@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.system
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.PlanItem
 import com.anzhiyu.yuyucode.kit.model.PlanProgress
@@ -42,7 +43,7 @@ data class LivePendingApproval(
     val isDestructive: Boolean = false,
     val denyRequestId: String? = allowOnce?.requestId,
 ) {
-    val shownSummary: String? get() = summaryTemplate?.text ?: summary
+    val shownSummary: String? get() = (summaryTemplate?.text ?: summary)?.let(McpCall::permissionBody)
 
     val requestId: String?
         get() = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId

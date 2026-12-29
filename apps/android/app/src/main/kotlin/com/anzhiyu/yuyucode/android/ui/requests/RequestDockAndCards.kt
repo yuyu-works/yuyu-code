@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.routines.RoutineChangeRequestBody
 import com.anzhiyu.yuyucode.android.ui.routines.routineChangeActionTitle
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.session.McpChangeDock
 import com.anzhiyu.yuyucode.android.ui.session.SshAccessDockBody
 import com.anzhiyu.yuyucode.android.ui.session.SshExecDockBody
@@ -175,6 +176,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
@@ -1406,7 +1408,7 @@ private fun ElicitationRequestBody(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Mcp, title = visibleRequestSingleLine(elicitation.server))
+                RequestResourceRow(icon = YuyuIcon.Mcp, title = visibleRequestSingleLine(displayElicitationServer(elicitation.server)))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -1621,7 +1623,7 @@ private fun ElicitationRequestBody(
         }
         is PendingElicitation.Url -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Globe, title = visibleRequestSingleLine(elicitation.server), subtitle = YuyuStrings.t("Browser sign-in"))
+                RequestResourceRow(icon = YuyuIcon.Globe, title = visibleRequestSingleLine(displayElicitationServer(elicitation.server)), subtitle = YuyuStrings.t("Browser sign-in"))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -3916,6 +3918,10 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
     HostRequestEntry.SetupStep.SCREEN_RECORDING -> YuyuStrings.t("Screen recording permission")
 }
 
+/** Display-only MCP server label for elicitation cards: renames only the exact built-in server id. */
+internal fun displayElicitationServer(server: String): String =
+    if (server == McpCall.KETTU) YuyuBrand.shownName(YuyuStrings.isChinese()) else server
+
 internal fun requestHeadline(
     request: ThreadRequest,
     computerName: String? = null,
@@ -3926,8 +3932,8 @@ internal fun requestHeadline(
         ?: YuyuStrings.t("Questions")
     is ThreadRequest.PlanApproval -> YuyuStrings.t("Plan ready")
     is ThreadRequest.Elicitation -> when (val e = request.elicitation) {
-        is PendingElicitation.Form -> visibleRequestSingleLine(e.server)
-        is PendingElicitation.Url -> visibleRequestSingleLine(e.server)
+        is PendingElicitation.Form -> visibleRequestSingleLine(displayElicitationServer(e.server))
+        is PendingElicitation.Url -> visibleRequestSingleLine(displayElicitationServer(e.server))
         PendingElicitation.Other -> YuyuStrings.t("Input requested")
     }
     is ThreadRequest.DeviceAccess -> YuyuStrings.tf("Use %@", request.entry.deviceName)

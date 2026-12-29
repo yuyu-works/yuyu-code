@@ -87,6 +87,7 @@ import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -229,6 +230,25 @@ internal fun YuyuDividerRow(
  * Quiet left-aligned event line for non-divider `FromYuyuEvent` items (e.g., `work_asks`,
  * `resumed` with `cut`/`background`/`released`, `decision_answer`, `decision_undo`, `inbox_answer`).
  */
+internal fun formatWorkAsksAction(event: FromYuyuEvent.WorkAsks): String {
+    val label = event.label.takeIf { it.isNotBlank() }
+    return when (event.ask) {
+        "question" -> if (label != null) YuyuStrings.tf("asks: %@", label) else YuyuStrings.t("has a question")
+        "plan" -> YuyuStrings.t("sent its plan for review")
+        "elicitation" -> if (label != null) {
+            val shown = if (label == McpCall.KETTU) {
+                YuyuBrand.shownName(YuyuStrings.isChinese())
+            } else {
+                McpCall.displayTitle(label)
+            }
+            YuyuStrings.tf("waits for an answer: %@", shown)
+        } else {
+            YuyuStrings.t("waits for an answer")
+        }
+        else -> if (label != null) YuyuStrings.tf("asks to approve: %@", McpCall.displayTitle(label)) else YuyuStrings.t("asks for approval")
+    }
+}
+
 @Composable
 internal fun YuyuEventLine(
     entry: UserEntry,
@@ -242,13 +262,7 @@ internal fun YuyuEventLine(
 
     val triple: Triple<YuyuIcon, String, String?> = when (event) {
         is FromYuyuEvent.WorkAsks -> {
-            val label = event.label.takeIf { it.isNotBlank() }
-            val actionText = when (event.ask) {
-                "question" -> if (label != null) YuyuStrings.tf("asks: %@", label) else YuyuStrings.t("has a question")
-                "plan" -> YuyuStrings.t("sent its plan for review")
-                "elicitation" -> if (label != null) YuyuStrings.tf("waits for an answer: %@", label) else YuyuStrings.t("waits for an answer")
-                else -> if (label != null) YuyuStrings.tf("asks to approve: %@", McpCall.displayTitle(label)) else YuyuStrings.t("asks for approval")
-            }
+            val actionText = formatWorkAsksAction(event)
             val head = entry.from?.title?.takeIf { it.isNotBlank() }?.let { "$it · $actionText" } ?: actionText
             Triple(YuyuIcon.Bell, head, entry.from?.sessionId?.takeIf { it.isNotBlank() })
         }

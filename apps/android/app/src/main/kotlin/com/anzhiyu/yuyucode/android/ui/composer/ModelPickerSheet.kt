@@ -2579,7 +2579,7 @@ fun SessionInfoSheet(
                 ) {
                     listDetail.items.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                        val row = formatContextListItem(item)
+                        val row = formatContextListItem(item, listName = listDetail.name)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3813,11 +3813,32 @@ internal data class ContextListItemDisplay(
 )
 
 /** Display text for a context breakdown list row: built-in Yuyu Code tools use brand names and omit `kettu`. */
-internal fun formatContextListItem(item: ContextList.Item): ContextListItemDisplay {
+internal fun formatContextListItem(
+    item: ContextList.Item,
+    listName: String? = null,
+): ContextListItemDisplay {
+    val detail = item.detail?.takeIf { it.isNotBlank() }
     val shown = McpCall.displayTitle(item.name)
-    val isBuiltin = shown != item.name
-    return ContextListItemDisplay(
-        name = shown,
-        detail = if (isBuiltin) null else item.detail?.takeIf { it.isNotBlank() },
-    )
+    val builtinDetail = detail != null && McpCall.displayServerName(detail) != detail
+    if (shown != item.name) {
+        val fullName = if (builtinDetail && shown == McpCall.builtinToolName(item.name)) {
+            McpCall.builtinTitle(item.name)
+        } else {
+            shown
+        }
+        return ContextListItemDisplay(name = fullName, detail = null)
+    }
+    if (builtinDetail) {
+        return ContextListItemDisplay(
+            name = McpCall.builtinTitle(item.name),
+            detail = null,
+        )
+    }
+    if (listName?.contains("mcp", ignoreCase = true) == true) {
+        val shownServer = McpCall.displayServerName(item.name)
+        if (shownServer != item.name) {
+            return ContextListItemDisplay(name = shownServer, detail = detail)
+        }
+    }
+    return ContextListItemDisplay(name = item.name, detail = detail)
 }

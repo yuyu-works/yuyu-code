@@ -5400,9 +5400,13 @@ internal fun resolveBuiltinSshMcpTool(tool: ToolEntry): Pair<String, String?>? {
 internal fun humanizeToolTitle(tool: ToolEntry): String {
     ToolNames.ofMcp(tool)?.let { return it.name }
     resolveBuiltinSshMcpTool(tool)?.first?.let { return it }
-    (tool.label?.takeIf { it.isNotBlank() } ?: tool.titleTemplate?.text)?.let { return it }
+    (tool.label?.takeIf { it.isNotBlank() } ?: tool.titleTemplate?.text)?.let {
+        return McpCall.displayTitle(it)
+    }
     val raw = tool.title.trim()
     PluginToolName.parse(raw)?.let { return "${it.plugin} · ${it.tool}" }
+    val shown = McpCall.displayTitle(raw)
+    if (shown != raw) return shown
     return when {
         raw.startsWith("mcp__") -> raw.removePrefix("mcp__").replace("__", " · ").replace('_', ' ')
         else -> raw.ifEmpty { tool.toolKind.rawValue }

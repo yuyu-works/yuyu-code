@@ -24,7 +24,7 @@ internal data class McpCall(
     val direct: Boolean,
 ) {
     companion object {
-        const val KETTU = "kettu"
+        const val KETTU = YuyuBrand.MCP_SERVER
 
         private val CLAUDE_NAME = Regex("""^mcp__(\S+?)__(\S+)$""")
         private val COLON_NAME = Regex("""^kettu\s*[:：]\s*([a-z0-9_]+)$""")
@@ -45,33 +45,14 @@ internal data class McpCall(
             return calls
         }
 
-        private val wrapped = Regex("^mcp__?kettu_")
+        fun builtinToolName(name: String): String = YuyuBrand.builtinToolName(name)
 
-        fun builtinToolName(name: String): String = when (name) {
-            "read_kettu_guide" -> "read_guide"
-            "call_kettu_tool" -> "call_tool"
-            else -> name
-        }
+        fun builtinTitle(tool: String): String = YuyuBrand.builtinToolTitle(tool, YuyuStrings.isChinese())
 
-        fun builtinTitle(tool: String): String {
-            val zh = YuyuStrings.isChinese()
-            return YuyuBrand.shownName(zh) + (if (zh) "：" else ": ") + builtinToolName(tool)
-        }
+        fun displayServerName(server: String): String = YuyuBrand.displayServerName(server, YuyuStrings.isChinese())
 
         // Keep the original title for tool dispatch and permission matching.
-        fun displayTitle(title: String): String {
-            if (!title.contains(KETTU)) return title
-            val names = title.split(',').map { part ->
-                val name = part.trim()
-                val call = one(name) ?: one(name.replaceFirst(wrapped, "kettu: "))
-                when {
-                    call?.server == KETTU -> builtinTitle(call.tool)
-                    call != null || builtinToolName(name) != name -> builtinToolName(name)
-                    else -> return title
-                }
-            }
-            return names.joinToString(", ")
-        }
+        fun displayTitle(title: String): String = YuyuBrand.displayToolTitle(title, YuyuStrings.isChinese())
 
         fun permissionBody(body: String): String {
             val prefix = listOf("Wants to use ", "想使用 ").firstOrNull { body.startsWith(it) }.orEmpty()
@@ -263,7 +244,7 @@ internal object ToolNames {
             PluginToolName.parse(first.tool)?.let { plugin ->
                 return ToolDisplayName(name = plugin.tool, target = plugin.plugin, mono = false, icon = YuyuIcon.Puzzle)
             }
-            return ToolDisplayName(name = first.tool, target = null, mono = false, icon = icon)
+            return ToolDisplayName(name = McpCall.builtinToolName(first.tool), target = null, mono = false, icon = icon)
         }
         val args = if (first.direct) parseArgs(tool.rawInput) else emptyMap()
         for (target in spec.targets) {
@@ -342,7 +323,7 @@ internal object ToolNames {
     }
 
     internal fun kettuName(tool: String): String {
-        val spec = TOOLS[tool] ?: return tool
+        val spec = TOOLS[tool] ?: return McpCall.builtinToolName(tool)
         return YuyuStrings.t(spec.key)
     }
 

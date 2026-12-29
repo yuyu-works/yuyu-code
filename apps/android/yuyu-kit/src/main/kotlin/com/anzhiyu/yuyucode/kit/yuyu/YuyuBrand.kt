@@ -122,4 +122,76 @@ object YuyuBrand {
      * English under /en, the other way round from Kettu's site.
      */
     fun sitePage(path: String, chinese: Boolean): String = "$HOST${if (chinese) "" else "/en"}$path"
+
+    /** The wire id of the built-in MCP server, kept as upstream's for protocol compatibility. */
+    const val MCP_SERVER: String = "kettu"
+
+    private val MCP_CLAUDE_NAME = Regex("""^mcp__(\S+?)__(\S+)$""")
+    private val MCP_COLON_NAME = Regex("""^kettu\s*[:：]\s*([a-z0-9_]+)$""")
+    private val MCP_JOINED_NAME = Regex("""^kettu([_./])([a-z0-9_]+)$""")
+    private val MCP_WRAPPED_PREFIX = Regex("""^mcp__?kettu_""")
+    private val MCP_DOTTED_CALL = Regex("""^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$""")
+    private val MCP_BUILTIN_SERVER = Regex("""^kettu(?:-kettu(?:-\d+)?)?$""")
+
+    /** Display-only name of a built-in MCP tool; keep the original name for wire calls and matching. */
+    fun builtinToolName(name: String): String = when (name) {
+        "read_kettu_guide" -> "read_guide"
+        "call_kettu_tool" -> "call_tool"
+        else -> name
+    }
+
+    /** Display-only title for a built-in MCP tool in the current UI language. */
+    fun builtinToolTitle(tool: String, chinese: Boolean): String =
+        shownName(chinese) + (if (chinese) "：" else ": ") + builtinToolName(tool)
+
+    /** Display-only server name in MCP lists: own server (including Codex's longer id) uses app name. */
+    fun displayServerName(server: String, chinese: Boolean): String =
+        if (MCP_BUILTIN_SERVER.matches(server)) shownName(chinese) else server
+
+    /**
+     * Display-only tool title: renames recognized built-in MCP spellings and mixed dotted script
+     * call lists (`kettu.a_tool, github.search_issues`) while leaving third-party names and free
+     * text intact. Never use for tool dispatch, permission matching, or ids.
+     */
+    fun displayToolTitle(title: String, chinese: Boolean): String {
+        if (!title.contains(MCP_SERVER)) return title
+        val rawParts = title.split(',')
+        val directNames = ArrayList<String>(rawParts.size)
+        var allDirect = true
+        for (part in rawParts) {
+            val name = part.trim()
+            val call = parseBuiltinOrClaudeCall(name)
+                ?: parseBuiltinOrClaudeCall(name.replaceFirst(MCP_WRAPPED_PREFIX, "kettu: "))
+            when {
+                call != null && call.first == MCP_SERVER -> directNames.add(builtinToolTitle(call.second, chinese))
+                call != null || builtinToolName(name) != name -> directNames.add(builtinToolName(name))
+                else -> {
+                    allDirect = false
+                    break
+                }
+            }
+        }
+        if (allDirect) return directNames.joinToString(", ")
+
+        val parts = rawParts.map { it.trim() }
+        val dottedPrefix = "$MCP_SERVER."
+        if (parts.any { it.startsWith(dottedPrefix) } && parts.all { MCP_DOTTED_CALL.matches(it) }) {
+            return parts.joinToString(", ") { part ->
+                if (part.startsWith(dottedPrefix)) {
+                    builtinToolTitle(part.removePrefix(dottedPrefix), chinese)
+                } else {
+                    part.replace(".", ": ")
+                }
+            }
+        }
+        return title
+    }
+
+    private fun parseBuiltinOrClaudeCall(raw: String): Pair<String, String>? {
+        if (raw.isEmpty()) return null
+        MCP_CLAUDE_NAME.matchEntire(raw)?.let { return it.groupValues[1] to it.groupValues[2] }
+        MCP_COLON_NAME.matchEntire(raw)?.let { return MCP_SERVER to it.groupValues[1] }
+        MCP_JOINED_NAME.matchEntire(raw)?.let { return MCP_SERVER to it.groupValues[2] }
+        return null
+    }
 }
