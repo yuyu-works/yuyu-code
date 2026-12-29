@@ -198,7 +198,10 @@ struct TeamProjectBackfillTests {
     world.commit([.projectGrant(account: member.account, role: 2)], by: lead.device, in: project, asOf: before)
     await sync.refresh(open: world.id)
     #expect(!world.now.asked.contains { $0.hasSuffix("\(project)/envelopes") })
-    world.commit([.projectRevoke(account: member.account, reason: 1)], in: project)
+    // The new team head also requires removing the former lead from the project.
+    world.commit(
+      [.projectRevoke(account: lead.account, reason: 2), .projectRevoke(account: member.account, reason: 1)],
+      in: project)
     await phone.start().refresh()
     let recipient = TeamSuite.deviceID(world.request(device.id).keys)
     #expect(world.chain(project).envelopes[recipient]?[1] != nil)
