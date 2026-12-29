@@ -1279,7 +1279,10 @@ export class MarketKeys {
       const servers = this.options.servers()
       const server = servers?.find((each) => each.id === patch.serverId)
       if (!servers || !server) throw invalid(t('marketKeys.noServer'))
-      if (expectedTargetVersion !== undefined && expectedTargetVersion !== marketKeyVersion(server)) {
+      if (
+        expectedTargetVersion !== undefined &&
+        expectedTargetVersion !== marketKeyVersion(server)
+      ) {
         throw invalid(t('marketKeys.serverChanged'))
       }
       const { spec } = server

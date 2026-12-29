@@ -78,7 +78,13 @@ export class MarketReplacementKeys {
       if (!keys || !targets || keys.size <= (next.keys.get(id)?.size ?? 0)) continue
       const declared = new Set(specInputs(before.spec).map((input) => input.name))
       if ([...keys.keys()].some((name) => !declared.has(name) || !targets.has(name))) continue
-      this.pending.set(id, { device: edit.device, original: before, installed: server, keys, targets })
+      this.pending.set(id, {
+        device: edit.device,
+        original: before,
+        installed: server,
+        keys,
+        targets,
+      })
     }
   }
 }

@@ -982,7 +982,9 @@ describe('what the values of a server were given for', () => {
     servers = [at(ONE)]
     const keys = await load({ now: () => time })
     await set(keys, TOKEN, 'phone')
-    const version = createHash('sha256').update(mcpTargetOf(at(ONE))).digest('hex')
+    const version = createHash('sha256')
+      .update(mcpTargetOf(at(ONE)))
+      .digest('hex')
     await change(keys, at(TWO), 'desktop')
     time += MOVE_NOTICE_MS + 1
     const patch = { serverId: github.id, values: { Authorization: 'replacement' } }
@@ -998,7 +1000,9 @@ describe('what the values of a server were given for', () => {
     let time = 1_000_000
     servers = [at(ONE)]
     const keys = await load({ now: () => time })
-    const version = createHash('sha256').update(mcpTargetOf(at(ONE))).digest('hex')
+    const version = createHash('sha256')
+      .update(mcpTargetOf(at(ONE)))
+      .digest('hex')
     await change(keys, at(ONE, { title: 'Renamed' }), 'desktop')
     time += MOVE_NOTICE_MS + 1
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } }, 'phone', version)
@@ -1010,8 +1014,12 @@ describe('what the values of a server were given for', () => {
     const keys = await load()
     await change(keys, at(TWO), 'desktop')
     const patch = { serverId: github.id, values: { Authorization: TOKEN } }
-    const stale = createHash('sha256').update(mcpTargetOf(at(ONE))).digest('hex')
-    const current = createHash('sha256').update(mcpTargetOf(at(TWO))).digest('hex')
+    const stale = createHash('sha256')
+      .update(mcpTargetOf(at(ONE)))
+      .digest('hex')
+    const current = createHash('sha256')
+      .update(mcpTargetOf(at(TWO)))
+      .digest('hex')
     await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
     await keys.set(patch, 'phone', current)
     await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
