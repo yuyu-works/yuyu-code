@@ -2089,6 +2089,32 @@ describe('agy-auto-policy: shell interpreter wrapper bypass hardening (#13173)',
     }
   })
 
+  it('allows git status with or without the zsh -d startup flag', () => {
+    const ctx = makeCtx()
+    for (const flags of ['-fc', '-dfc', '-d -fc']) {
+      const command = call('run_command', { CommandLine: `zsh ${flags} 'git status'` })
+      const decision = evaluateAgyPermission(command, ctx)
+      expect(decision, flags).toEqual({ action: 'allow', source: 'auto' })
+    }
+  })
+
+  it('still checks the command inside zsh -dfc', () => {
+    const command = call('run_command', { CommandLine: "zsh -dfc 'git restore .'" })
+    expect(evaluateAgyPermission(command, makeCtx())).toMatchObject({
+      action: 'ask',
+      risk: 'destructive',
+      sessionGrant: null,
+    })
+  })
+
+  it('keeps the startup flag exception specific to zsh -d', () => {
+    const ctx = makeCtx()
+    for (const wrapper of ['bash -dfc', 'sh -dfc', 'zsh +d -fc']) {
+      const command = call('run_command', { CommandLine: `${wrapper} 'git status'` })
+      expect(evaluateAgyPermission(command, ctx).action, wrapper).toBe('ask')
+    }
+  })
+
   it('still allows benign commands wrapped in shell interpreters with safe flags', () => {
     const posixCtx = makeCtx()
     const winCtx = makeCtx({
