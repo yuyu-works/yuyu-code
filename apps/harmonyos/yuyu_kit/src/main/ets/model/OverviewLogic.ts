@@ -15,6 +15,16 @@ interface OverviewBucketValues {
 
 export const OverviewBucket: OverviewBucketValues = { waiting: 0, stopped: 1, running: 2, doneUnread: 3, idle: 4 };
 
+export interface OverviewWorkOrder {
+  id: string;
+  bucket: OverviewBucket;
+  updatedAt: number;
+}
+
+export function compareOverviewWork(a: OverviewWorkOrder, b: OverviewWorkOrder): number {
+  return a.bucket - b.bucket || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+}
+
 export interface OverviewBatchFailure {
   id: string;
   title: string;

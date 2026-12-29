@@ -159,3 +159,30 @@ test('inboxRequestRowsIncludeVisualDecisionsAsNonBatchable', () => {
   assert.equal(kit.canBatchSelectRequest(visual, true), false);
   assert.equal(kit.canBatchSelectRequest({ asks: visual }, true), false);
 });
+
+test('ordersBlockingItemsWithDeferredAtEndAndSortsRunningNow', () => {
+  const ordered = kit.orderOverviewQueueItems(
+    [{ id: 'old', at: 100 }, { id: 'newest', at: 300 }, { id: 'mid', at: 200 }],
+    row => row.id, row => row.at, { newest: 500, old: 400 },
+  );
+  assert.deepEqual(ordered.map(row => row.id), ['mid', 'old', 'newest']);
+  const runs = [
+    { id: 'r1', bucket: kit.OverviewBucket.running, updatedAt: 500 },
+    { id: 'w1', bucket: kit.OverviewBucket.waiting, updatedAt: 100 },
+    { id: 'r2', bucket: kit.OverviewBucket.running, updatedAt: 800 },
+    { id: 'w2', bucket: kit.OverviewBucket.waiting, updatedAt: 300 },
+  ];
+  assert.deepEqual(runs.sort(kit.compareOverviewWork).map(row => row.id), ['w2', 'w1', 'r2', 'r1']);
+});
+
+test('the live Inbox action uses the selected hand-off option, rejecting a replaced choice', () => {
+  const options = [{ id: 'a' }, { id: 'b', recommended: true }];
+  const handOff = { ...handed.item, options, renderKind: 'pick' };
+  const resolve = (option, text) => kit.resolveHomeMessagePrimary(handOff, { option, text });
+  assert.deepEqual(resolve('a', '').answer, { option: 'a' });
+  assert.deepEqual(resolve('a', ' Try this ').answer, { option: 'a', text: 'Try this' });
+  assert.equal(resolve('gone', '').ready, false);
+  assert.equal(resolve('gone', 'still stale').ready, false);
+  assert.deepEqual(kit.resolveHomeMessagePrimary({ ...item, renderKind: 'approval' }, { text: ' Changed ' }).answer,
+    { text: 'Changed' });
+});

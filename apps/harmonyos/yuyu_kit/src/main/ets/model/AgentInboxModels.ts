@@ -434,6 +434,61 @@ export function homeMessageSecondary(
   return homeMessageViewModeOf(item) === 'approval' ? 'decline' : undefined;
 }
 
+export interface AgentInboxApprovalSubmission {
+  answer: AgentInboxAnswer;
+  label?: string;
+  consumesNote: boolean;
+}
+
+export function resolveInboxApproval(action: 'primary' | 'decline', note: string): AgentInboxApprovalSubmission {
+  if (action === 'decline') return { answer: 'decline', label: 'Declined', consumesNote: false };
+  const text = note.trim();
+  if (!text) return { answer: 'approve', label: 'Approved', consumesNote: false };
+  return { answer: { text }, consumesNote: true };
+}
+
+export class AgentInboxOptionSelection {
+  itemId?: string;
+  optionId?: string;
+
+  select(optionId: string, itemId: string): void {
+    this.itemId = itemId;
+    this.optionId = optionId;
+  }
+
+  sync(itemId?: string): void {
+    if (itemId === this.itemId) return;
+    this.itemId = itemId;
+    this.optionId = undefined;
+  }
+
+  reset(): void {
+    this.itemId = undefined;
+    this.optionId = undefined;
+  }
+
+  activeOption(item: AgentInboxItem): AgentInboxOption | undefined {
+    if (item.status !== 'open' || !item.options?.length) return undefined;
+    if (this.itemId === item.id) {
+      const choice = item.options.find((opt: AgentInboxOption): boolean => opt.id === this.optionId);
+      if (choice) return choice;
+    }
+    return agentInboxRecommendedOption(item);
+  }
+}
+
+export interface AgentInboxHandOffSubmission {
+  answer: AgentInboxAnswer;
+  label?: string;
+}
+
+export function resolveInboxHandOff(item: AgentInboxItem, selectedOption?: AgentInboxOption): AgentInboxHandOffSubmission {
+  if (item.status === 'open' && selectedOption && item.options?.some((opt: AgentInboxOption): boolean => opt.id === selectedOption.id)) {
+    return { answer: { option: selectedOption.id } };
+  }
+  return { answer: 'approve', label: 'Done' };
+}
+
 export function resolveHomeMessagePrimary(
   item: AgentInboxItem,
   draft: HomeMessageDraft,
@@ -449,10 +504,8 @@ export function resolveHomeMessagePrimary(
   }
 
   if (mode === 'approval') {
-    if (text.length > 0) {
-      return { action: 'send', ready: true, answer: { text } };
-    }
-    return { action: 'approve', ready: true, answer: 'approve' };
+    const approval = resolveInboxApproval('primary', text);
+    return { action: approval.consumesNote ? 'send' : 'approve', ready: true, answer: approval.answer };
   }
 
   if (mode === 'question') {
@@ -465,6 +518,17 @@ export function resolveHomeMessagePrimary(
   const option = draft.option !== undefined && draft.option.trim().length > 0 ? draft.option.trim() : undefined;
   if (option === undefined && text.length === 0) {
     return { action: 'send', ready: false, answer: null, nudge: 'pick_option' };
+  }
+
+  if (option !== undefined) {
+    const selection = new AgentInboxOptionSelection();
+    selection.select(option, item.id);
+    const picked = selection.activeOption(item);
+    // A replaced choice cannot silently fall through to an approval or a new default.
+    if (picked?.id !== option) return { action: 'send', ready: false, answer: null, nudge: 'pick_option' };
+    if (item.kind === 'hand_off' && !text) {
+      return { action: 'send', ready: true, answer: resolveInboxHandOff(item, picked).answer };
+    }
   }
 
   let recommendedId: string | undefined;

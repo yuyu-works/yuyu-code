@@ -1,6 +1,6 @@
-import { agentInboxRecommendedOption, isSafeAgentInboxUrl, isUnsupportedAgentInboxRpcError } from './AgentInboxModels';
+import { isSafeAgentInboxUrl, isUnsupportedAgentInboxRpcError } from './AgentInboxModels';
 import type {
-  AgentInboxAnswer, AgentInboxArtifact, AgentInboxItem, AgentInboxOption, AgentInboxSender, AgentInboxSenderKind,
+  AgentInboxArtifact, AgentInboxItem, AgentInboxSender, AgentInboxSenderKind,
   ScopedAgentInboxItem,
 } from './AgentInboxModels';
 import type { SessionSummary } from './DomainModels';
@@ -154,61 +154,6 @@ export class InboxDetailReadTracker {
     for (const item of unread) this.attemptedUnreadIds.add(item.id);
     return true;
   }
-}
-
-export interface AgentInboxApprovalSubmission {
-  answer: AgentInboxAnswer;
-  label?: string;
-  consumesNote: boolean;
-}
-
-export function resolveInboxApproval(action: 'primary' | 'decline', note: string): AgentInboxApprovalSubmission {
-  if (action === 'decline') return { answer: 'decline', label: 'Declined', consumesNote: false };
-  const text = note.trim();
-  if (!text) return { answer: 'approve', label: 'Approved', consumesNote: false };
-  return { answer: { text }, consumesNote: true };
-}
-
-export class AgentInboxOptionSelection {
-  itemId?: string;
-  optionId?: string;
-
-  select(optionId: string, itemId: string): void {
-    this.itemId = itemId;
-    this.optionId = optionId;
-  }
-
-  sync(itemId?: string): void {
-    if (itemId === this.itemId) return;
-    this.itemId = itemId;
-    this.optionId = undefined;
-  }
-
-  reset(): void {
-    this.itemId = undefined;
-    this.optionId = undefined;
-  }
-
-  activeOption(item: AgentInboxItem): AgentInboxOption | undefined {
-    if (item.status !== 'open' || !item.options?.length) return undefined;
-    if (this.itemId === item.id) {
-      const choice = item.options.find((opt: AgentInboxOption): boolean => opt.id === this.optionId);
-      if (choice) return choice;
-    }
-    return agentInboxRecommendedOption(item);
-  }
-}
-
-export interface AgentInboxHandOffSubmission {
-  answer: AgentInboxAnswer;
-  label?: string;
-}
-
-export function resolveInboxHandOff(item: AgentInboxItem, selectedOption?: AgentInboxOption): AgentInboxHandOffSubmission {
-  if (item.status === 'open' && selectedOption && item.options?.some((opt: AgentInboxOption): boolean => opt.id === selectedOption.id)) {
-    return { answer: { option: selectedOption.id } };
-  }
-  return { answer: 'approve', label: 'Done' };
 }
 
 export function reconcileInboxReplyDraft(current: string, submitted: string, sameTarget: boolean = true): string {
