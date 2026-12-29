@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.int
@@ -483,6 +484,91 @@ class YuyuNodesTest {
         )
         assertTrue(outcome.result is RelayDialResult.Unreachable)
         assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a phone one hour fast can send a newly issued legacy token to main once`() = runBlocking {
+        val server = 1_797_500_100_000L
+        val hour = 3_600_000L
+        val now = AtomicLong(server + hour)
+        val exchanges = AtomicInteger()
+        val account = AccountService(
+            baseUrl = "https://account.example", nowMs = now::get,
+            fetcher = AccountHttpFetcher {
+                if (exchanges.incrementAndGet() > 1) throw java.io.IOException()
+                now.addAndGet(50L)
+                val reply = """{"token":"kr1.fresh","expiresAt":${server + hour}}"""
+                AccountHttpResponse(200, reply.toByteArray())
+            },
+        )
+        val service = RelayRegionService(
+            main = main, nowMs = now::get, accessToken = { "access" },
+            exchangeRelayToken = { account.relayToken("access") },
+            fetcher = AccountHttpFetcher {
+                AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
+            },
+        )
+        try {
+            service.setActive(true)
+            val sent = mutableListOf<String>()
+            val access = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = service::token,
+                open = { _, _ -> RefusingSocket(4404, sent) },
+            )
+            suspend fun dial() = access.dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+            )
+            dial()
+            assertEquals(listOf(Relay.connectMessage("kr1.fresh")), sent)
+            assertEquals(1, exchanges.get())
+            assertEquals("access", service.mainRelayFallback())
+            dial()
+            assertEquals(2, exchanges.get())
+            assertEquals(listOf(Relay.connectMessage("kr1.fresh"), Relay.connectMessage("access")), sent)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun `a fresh legacy reply still needs the same login and permission when the socket opens`() = runBlocking {
+        for (change in listOf("login", "disable", "refusal")) {
+            val now = 1_797_503_700_050L
+            val login = AtomicLong(1)
+            val sent = mutableListOf<String>()
+            val service = RelayRegionService(
+                main = main, nowMs = { now }, accountSession = login::get, accessToken = { "access" },
+                exchangeRelayToken = { RelayToken("kr1.fresh", now - 50) },
+                fetcher = AccountHttpFetcher { throw java.io.IOException() },
+            )
+            try {
+                service.setActive(true)
+                var opened = false
+                RemoteChannel.RelayAccess(
+                    main = main, regions = service, token = service::token,
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingSocket(4404, sent) {
+                            override suspend fun open() {
+                                opened = true
+                                when (change) {
+                                    "login" -> login.incrementAndGet()
+                                    "disable" -> service.setActive(false)
+                                    "refusal" -> service.refusedMainToken("kr1.fresh")
+                                }
+                            }
+                        }
+                    },
+                ).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+                )
+                assertTrue(opened, change)
+                assertTrue(sent.isEmpty(), change)
+            } finally {
+                service.close()
+            }
+        }
     }
 
     @Test

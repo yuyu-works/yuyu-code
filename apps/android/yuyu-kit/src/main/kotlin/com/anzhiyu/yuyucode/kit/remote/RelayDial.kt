@@ -19,6 +19,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /** 中继错峰并发拨号的结果。 */
 sealed class RelayDialResult {
@@ -108,7 +111,15 @@ internal class DialToken(
     private val timeoutMs: Long,
     private val waiting: (Boolean) -> Unit,
     private val fetch: suspend () -> String?,
-) {
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<DialToken>
+
+    // A fast clock can put a legacy response past expiry on receipt. Only this lookup's
+    // main socket may try it, even if several endpoints share the answer.
+    private val issuedLegacy = AtomicReference<String?>()
+    fun offerLegacy(token: String) = issuedLegacy.set(token)
+    fun takeLegacy(token: String): Boolean = issuedLegacy.getAndSet(null) == token
+
     private val started = AtomicBoolean()
     private val answer = CompletableDeferred<String?>()
     @Volatile private var waitedTogether = false
@@ -130,7 +141,7 @@ internal class DialToken(
         waiting(true)
         try {
             // The service can still be working for another channel. A winner never waits for it.
-            val lookup = CoroutineScope(currentCoroutineContext().minusKey(Job))
+            val lookup = CoroutineScope(currentCoroutineContext().minusKey(Job) + this)
             suspend fun request() = lookup.async(start = CoroutineStart.UNDISPATCHED) { fetch() }.await()
             try {
                 given = if (timeoutMs > 0) {
@@ -498,7 +509,10 @@ object RelayDial {
                             current.token != null -> current.token
                             opening.token != null || officialToken == null -> null
                             regions == null -> officialToken
-                            else -> regions.mainTokenForSend(officialToken, legacyDial)
+                            else -> regions.mainTokenForSend(
+                                officialToken, legacyDial,
+                                mainDial = shared.takeIf { current.origin == regions.main },
+                            )
                         }
                         currentCoroutineContext().ensureActive()
                         if (!permitted(current) || (endpoint.sendsToken && credential == null)) {
