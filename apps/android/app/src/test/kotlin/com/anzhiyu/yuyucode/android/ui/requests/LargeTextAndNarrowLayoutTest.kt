@@ -249,6 +249,19 @@ class LargeTextAndNarrowLayoutTest {
             )
             return node to layout
         }
+
+        fun assertWholeLine(label: String) {
+            val (node, layout) = assertTextUnclipped(label)
+            // A wrap-content Text can report the whole column as its paragraph width.
+            // Check the visible characters and their actual edges inside the clipped node.
+            val width = node.boundsInRoot.width
+            assertEquals(label, 1, layout.lineCount)
+            assertFalse(label, layout.isLineEllipsized(0))
+            assertEquals(label, 0, layout.getLineStart(0))
+            assertEquals(label, label.length, layout.getLineEnd(0, visibleEnd = true))
+            assertTrue(label, width >= node.size.width - 1f && width >= layout.size.width - 1f)
+            assertTrue(label, layout.getLineLeft(0) >= -1f && layout.getLineRight(0) <= width + 1f)
+        }
     }
 
     internal fun withScene(
@@ -343,12 +356,7 @@ class LargeTextAndNarrowLayoutTest {
         }) {
             val waiting = YuyuStrings.tf("%lld waiting (Overview)", 18L)
             val running = YuyuStrings.tf("%lld running (Overview)", 2L)
-            for (label in listOf("Work", waiting, running)) {
-                val (node, layout) = assertTextUnclipped(label)
-                assertFalse(layout.hasVisualOverflow)
-                assertTrue(node.boundsInRoot.width >= layout.size.width - 1f)
-                assertEquals(1, layout.lineCount)
-            }
+            for (label in listOf("Work", waiting, running)) assertWholeLine(label)
         }
     }
 
@@ -358,11 +366,7 @@ class LargeTextAndNarrowLayoutTest {
         withScene(320, 820, 2f, content = {
             HostLoadOverviewCard(load, onClick = {})
         }) {
-            for (label in listOf("25%", "50%")) {
-                val (_, layout) = assertTextUnclipped(label)
-                assertEquals(1, layout.lineCount)
-                assertFalse(layout.hasVisualOverflow)
-            }
+            for (label in listOf("25%", "50%")) assertWholeLine(label)
         }
     }
 
