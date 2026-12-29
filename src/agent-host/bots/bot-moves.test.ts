@@ -692,6 +692,54 @@ describe('moving a Bot to another computer', () => {
     ).toBe('saved')
   })
 
+  it('reopens chats after a move times out and waits for every upload on retry', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    const storage = studio.bots['storage']
+    const save = storage.addToSpace.bind(storage)
+    const stub = vi.spyOn(storage, 'addToSpace').mockImplementation(async (...args) => {
+      await (args[1] === 'first.txt' ? first : second).promise
+      return save(...args)
+    })
+    const a = studio.bots.addToSpace(BOT, 'first.txt', Buffer.from('first'))
+    const b = studio.bots.addToSpace(BOT, 'second.txt', Buffer.from('second'))
+    const expectTimeout = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const moving = studio.bots.moveHome(BOT, 'laptop').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(studio.bots['moves'].isMoving(BOT)).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(studio.bots['moves'].isMoving(BOT)).toBe(false)
+      vi.useRealTimers()
+      expect(await moving).toMatchObject({ message: expect.stringMatching(/files|saving/i) })
+      expect(await has(laptop)).toBe(false)
+      expect((await studio.bots.get(BOT)).paused).toBe(false)
+    }
+    try {
+      await vi.waitFor(() => expect(stub).toHaveBeenCalledTimes(2))
+      await expectTimeout()
+      const renamed = await studio.bots.renameChat(BOT, 'topic', 'Still here')
+      expect(botChats(renamed)).toContainEqual(expect.objectContaining({ title: 'Still here' }))
+      first.resolve()
+      await a
+      await expectTimeout()
+      const retry = studio.bots.moveHome(BOT, 'laptop')
+      await vi.waitFor(() => expect(studio.bots['moves'].isMoving(BOT)).toBe(true))
+      second.resolve()
+      await retry
+    } finally {
+      vi.useRealTimers()
+      first.resolve()
+      second.resolve()
+      stub.mockRestore()
+      await Promise.allSettled([a, b])
+    }
+    const space = path.join(laptop.dir, 'bots', BOT, 'workspace')
+    expect(await readFile(path.join(space, (await a).path), 'utf8')).toBe('first')
+    expect(await readFile(path.join(space, (await b).path), 'utf8')).toBe('second')
+  })
+
   it.each(['settings', 'uploads'])('refuses late %s while moving', async (kind) => {
     const saved = await studio.bots.addToSpace(BOT, 'before.txt', Buffer.from('before'))
     const send = deliver

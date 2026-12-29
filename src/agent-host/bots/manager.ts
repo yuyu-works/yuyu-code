@@ -1303,6 +1303,8 @@ export class BotManager {
       targets: this.targets,
       now: () => this.now(),
       load: () => this.load(),
+      disposed: () => this.disposed,
+      pendingBotWrite: (botId) => this.botWrites.get(botId),
       writeBot: (botId, write) => this.writeBot(botId, write),
       refreshRole: (botId, options) => this.refreshRole(botId, options),
       openChatSessions: (bot) => this.openChatSessions(bot),
@@ -4175,8 +4177,11 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    await this.moves.writeFiles(bot.id, () =>
-      writeMoveFiles(this.storage.workspaceDir(bot.id), files, { platform: this.deps.platform }),
+    await this.moves.writeFiles(bot.id, (deleted) =>
+      writeMoveFiles(this.storage.workspaceDir(bot.id), files, {
+        platform: this.deps.platform,
+        signal: deleted,
+      }),
     )
     this.storage.invalidateWorkspaceBytesCache(bot.id)
   }
@@ -4202,8 +4207,8 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.moves.writeFiles(bot.id, () =>
-      this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform),
+    return this.moves.writeFiles(bot.id, (deleted) =>
+      this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform, deleted),
     )
   }
 
@@ -4367,8 +4372,8 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.moves.writeFiles(bot.id, () =>
-      this.storage.addToSpace(bot.id, name, bytes, this.deps.platform, mimeType),
+    return this.moves.writeFiles(bot.id, (deleted) =>
+      this.storage.addToSpace(bot.id, name, bytes, this.deps.platform, mimeType, deleted),
     )
   }
 

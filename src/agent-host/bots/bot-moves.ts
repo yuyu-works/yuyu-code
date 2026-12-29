@@ -69,6 +69,8 @@ import type { RequestLedger } from './request-ledger'
 import { OLDER_REQUESTS } from './request-store'
 import type { BotTargets } from './bot-targets'
 
+const MOVE_WRITE_WAIT_MS = 10_000
+
 // Earlier versions leave out work of an agent whose id they cannot parse, even if the
 // Bot itself moves successfully. A disabled agent can still have readable history.
 const READS_AGENT_SINCE: Partial<Record<HarnessId, string>> = {
@@ -186,6 +188,8 @@ export interface BotMovesHost {
   readonly groups: BotGroups
   now(): number
   load(): Promise<void>
+  disposed(): boolean
+  pendingBotWrite(botId: string): Promise<void> | undefined
   writeBot(botId: string, write: () => Promise<void>): Promise<void>
   refreshRole(botId: string, options?: { forceRead?: boolean }): Promise<BotRoleSnapshot>
   scheduleDrainForBots(botIds: Iterable<string>): void
@@ -214,6 +218,10 @@ export interface BotMovesHost {
 /** Exporting a Bot and moving it to another computer. */
 export class BotMoves {
   private readonly moving = new Set<string>()
+  private readonly fileWrites = new Map<
+    string,
+    { count: number; drained: PromiseWithResolvers<void>; deleted: AbortController }
+  >()
 
   isMoving(botId: string): boolean {
     return this.moving.has(botId)
@@ -249,15 +257,46 @@ export class BotMoves {
     if (move.digest) await rm(this.bundleFile(botId, move), { force: true })
   }
 
-  async writeFiles<T>(botId: string, write: () => Promise<T>): Promise<T> {
-    let result: { value: T } | undefined
-    await this.host.writeBot(botId, async () => {
-      await this.checkResume(botId)
-      if (!this.host.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-      result = { value: await write() }
-    })
-    if (!result) throw new HostError('conflict', tYuyu('botMoveBusy'))
-    return result.value
+  /** Files can take arbitrarily long. Only a move waits for them, never another chat or edit. */
+  async writeFiles<T>(botId: string, write: (deleted: AbortSignal) => Promise<T>): Promise<T> {
+    await this.checkResume(botId)
+    // No await between checking admission and counting this write.
+    if (this.isMoving(botId) || this.host.disposed()) {
+      throw new HostError('conflict', tYuyu('botMoveBusy'))
+    }
+    if (!this.host.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
+    let writes = this.fileWrites.get(botId)
+    if (!writes) {
+      writes = { count: 0, drained: Promise.withResolvers<void>(), deleted: new AbortController() }
+      this.fileWrites.set(botId, writes)
+    }
+    writes.count++
+    try {
+      return await write(writes.deleted.signal)
+    } finally {
+      if (--writes.count === 0) {
+        if (this.fileWrites.get(botId) === writes) this.fileWrites.delete(botId)
+        writes.drained.resolve()
+      }
+    }
+  }
+
+  /** Timing out abandons only this move. A retry still has to wait for unfinished writes. */
+  private async waitForWrites(bot: Bot): Promise<void> {
+    const files = this.fileWrites.get(bot.id)
+    const config = this.host.pendingBotWrite(bot.id)
+    if (!files && !config) return
+    const timeout = Promise.withResolvers<never>()
+    const timer = setTimeout(() => {
+      timeout.reject(new HostError('conflict', tYuyu('botMoveSaving', { name: bot.name })))
+    }, MOVE_WRITE_WAIT_MS)
+    timer.unref?.()
+    try {
+      await Promise.race([Promise.allSettled([config, files?.drained.promise]), timeout.promise])
+    } finally {
+      clearTimeout(timer)
+    }
+    if (this.host.disposed()) throw new HostError('conflict', tYuyu('botMoveBusy'))
   }
 
   async applySyncedRelocation(
@@ -375,6 +414,8 @@ export class BotMoves {
           marker = this.receivedMarker(receipt.moveId)
         }
       }
+      this.fileWrites.get(botId)?.deleted.abort()
+      this.fileWrites.delete(botId)
       await this.host.removeBotRecord(botId, { kind: 'delete', keepSessions })
       if (marker) await writeFileAtomic(marker, 'deleted', 0o600)
     } finally {
@@ -528,8 +569,7 @@ export class BotMoves {
     // Close admission before the first asynchronous step and reopen it on every failure.
     this.moving.add(botId)
     try {
-      // Drain writes admitted before the move took the lock.
-      await this.host.writeBot(botId, async () => {})
+      await this.waitForWrites(bot)
       const current = this.host.bots.get(botId)
       if (!current) throw notFound(`Bot ${botId} not found`)
       await this.move(current, hostId, skipUnread)

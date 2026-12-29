@@ -17,6 +17,7 @@
   "approvalStillClipped": "The computer still has only part of this request. Review it on that computer.",
   "botMoveKept": "“{{name}}” moved to {{host}}. We kept a copy at {{path}} because some local changes may still be here.",
   "botMoveBusy": "This Bot is already moving. Try again later.",
+  "botMoveSaving": "“{{name}}” is still saving files or settings on this computer. Wait for it to finish, then try the move again.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
   "botMoveHistoryLimit": "Update Yuyu Code on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
   "botMoveUpdate": "Update Yuyu Code on {{host}} before moving. It may leave out these work records: {{ids}}.",

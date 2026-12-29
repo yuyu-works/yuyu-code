@@ -1947,9 +1947,11 @@ export class BotStorage {
   }
 
   /** Ensures the Bot's isolated workspace exists, with a folder for each part of its space. */
-  async ensureWorkspace(botId: string): Promise<string> {
+  async ensureWorkspace(botId: string, deleted?: AbortSignal): Promise<string> {
     const dir = this.workspaceDir(botId)
+    deleted?.throwIfAborted()
     await mkdir(dir, { recursive: true })
+    deleted?.throwIfAborted()
     await Promise.all(
       Object.values(BOT_SPACE_FOLDERS).map((folder) =>
         mkdir(path.join(dir, folder), { recursive: true }).catch(() => {}),
@@ -2114,12 +2116,13 @@ export class BotStorage {
     bytes: Uint8Array,
     platform: Platform,
     mimeType?: string | null,
+    deleted?: AbortSignal,
   ): Promise<BotWorkspaceEntry> {
     const clean = resolveSpaceFileName(name, bytes, mimeType)
     if (bytes.byteLength > BOT_SPACE_ADD_MAX_BYTES) {
       throw invalidParams('File is too large for the Bot space')
     }
-    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const rootReal = await realpath(await this.ensureWorkspace(botId, deleted))
     const inboxReal = await realpath(path.join(rootReal, BOT_SPACE_FOLDERS.inbox))
     if (!withinWorkspaceRoot(inboxReal, rootReal, platform)) {
       throw invalidParams('Path escapes Bot workspace via symlink')
@@ -2141,6 +2144,7 @@ export class BotStorage {
         continue
       }
       try {
+        deleted?.throwIfAborted()
         await writeFile(target, bytes, { flag: 'wx' })
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
@@ -2351,8 +2355,9 @@ export class BotStorage {
     botId: string,
     relPath: string | undefined,
     platform: Platform,
+    deleted?: AbortSignal,
   ): Promise<{ removed: number }> {
-    const rootDir = await this.ensureWorkspace(botId)
+    const rootDir = await this.ensureWorkspace(botId, deleted)
     const rootReal = await realpath(rootDir)
     const segments = splitWorkspaceRelPath(relPath, platform)
 
@@ -2360,6 +2365,7 @@ export class BotStorage {
       const items = await readdir(rootReal, { withFileTypes: true })
       let removed = 0
       for (const item of items) {
+        deleted?.throwIfAborted()
         const full = path.join(rootReal, item.name)
         await rm(full, { recursive: !item.isSymbolicLink(), force: true })
         removed++
@@ -2396,6 +2402,7 @@ export class BotStorage {
       throw error
     }
     if (linkInfo.isSymbolicLink()) {
+      deleted?.throwIfAborted()
       await rm(safeTarget, { force: true })
       this.invalidateWorkspaceBytesCache(botId)
       return { removed: 1 }
@@ -2404,6 +2411,7 @@ export class BotStorage {
     if (!isInside(targetReal, rootReal, platform)) {
       throw invalidParams('Path escapes Bot workspace via symlink')
     }
+    deleted?.throwIfAborted()
     await rm(targetReal, { recursive: true, force: true })
     this.invalidateWorkspaceBytesCache(botId)
     return { removed: 1 }

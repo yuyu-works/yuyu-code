@@ -33,6 +33,8 @@ import { t } from '../i18n'
 
 export interface WriteMoveFilesOptions {
   allowSymlinks?: boolean
+  /** Stop an import if its Bot was deleted while the disk was busy. */
+  signal?: AbortSignal
   /** Injected host platform so permission restoration and symlink errors do not read process globals. */
   platform?: Platform
   /** Overridable symlink creator for tests. */
@@ -255,12 +257,14 @@ export async function writeMoveFiles(
   const platform = options?.platform ?? 'linux'
   const makeSymlink = options?.createSymlink ?? ((target, linkPath) => symlink(target, linkPath))
 
+  options?.signal?.throwIfAborted()
   await mkdir(root, { recursive: true })
 
   // 1. Empty folders first.
   for (const file of files) {
     if (file.kind !== 'dir') continue
     await assertNoSymlinkParents(root, file.path)
+    options?.signal?.throwIfAborted()
     const target = path.join(root, ...file.path.split('/'))
     await mkdir(target, { recursive: true })
   }
@@ -269,10 +273,13 @@ export async function writeMoveFiles(
   for (const file of files) {
     if ((file.kind ?? 'file') !== 'file') continue
     await assertNoSymlinkParents(root, file.path)
+    options?.signal?.throwIfAborted()
     const target = path.join(root, ...file.path.split('/'))
     await mkdir(path.dirname(target), { recursive: true })
+    options?.signal?.throwIfAborted()
     await writeFile(target, Buffer.from(file.data, 'base64'), { flag: 'wx' })
     if (platform !== 'win32' && typeof file.mode === 'number' && Number.isInteger(file.mode)) {
+      options?.signal?.throwIfAborted()
       await chmod(target, file.mode & 0o777)
     }
   }
@@ -281,8 +288,10 @@ export async function writeMoveFiles(
   for (const file of files) {
     if (file.kind !== 'symlink') continue
     await assertNoSymlinkParents(root, file.path)
+    options?.signal?.throwIfAborted()
     const target = path.join(root, ...file.path.split('/'))
     await mkdir(path.dirname(target), { recursive: true })
+    options?.signal?.throwIfAborted()
     try {
       await makeSymlink(file.linkTarget!, target)
     } catch (error) {
