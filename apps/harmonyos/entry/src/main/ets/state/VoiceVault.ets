@@ -1,6 +1,7 @@
 import { asset } from '@kit.AssetStoreKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
-import { AccountViewState, normalizeVoiceCredentials, utf8Decode, utf8Encode, VoiceCredentials, VoicePolish } from '@yuyu/kit';
+import { AccountViewState, newSessionDraftKey, normalizeVoiceCredentials, utf8Decode, utf8Encode,
+  VoiceCredentials, VoicePolish } from '@yuyu/kit';
 
 export const VOLCENGINE_SELECTED = 'voice.volcengine';
 export const VOICE_OWNER_REVISION = 'voice.ownerRevision';
@@ -22,6 +23,8 @@ class VoiceVault {
   private owner: string = '';
   private pendingRemoval: boolean = false;
   private scope?: string;
+  private draftOwner: string = '';
+  private readonly recordings = new Set<(owner: string) => void>();
   private observers: Set<() => void> = new Set();
   revision: number = 0;
 
@@ -32,17 +35,39 @@ class VoiceVault {
     return (): void => { this.observers.delete(cancel); };
   }
 
+  /** Account changes must reach both engines before cloud credential invalidation cancels capture. */
+  watchAccount(stop: (owner: string) => void): () => void {
+    this.recordings.add(stop);
+    return (): void => { this.recordings.delete(stop); };
+  }
+
   private invalidate(): void {
     this.revision++;
     this.observers.forEach((cancel: () => void): void => cancel());
     AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, false);
   }
 
+  willBind(scope: string, state: AccountViewState): void {
+    const switched = this.scope !== undefined && scope !== this.scope;
+    if (state.status === 'loading' && !switched) return;
+    const account = state.status === 'signedIn' ? state.reading?.account.id ?? '' : '';
+    const next = newSessionDraftKey(scope, account);
+    // A switch can publish a loading state before the new sign-in is known. A refresh on the same
+    // server, on the other hand, must not interrupt dictation until it actually changes accounts.
+    if ((switched || scope.startsWith('inst_')) && this.draftOwner && next !== this.draftOwner) {
+      this.recordings.forEach((stop: (owner: string) => void): void => {
+        try { stop(this.draftOwner); } catch { /* A closed editor must not block publication of the new account. */ }
+      });
+    }
+    this.draftOwner = next;
+  }
+
   bind(scope: string, state: AccountViewState): void {
+    this.willBind(scope, state);
     if (state.status === 'loading') return;
+    const switched = this.scope !== undefined && scope !== this.scope;
     const owner = state.error === 'storage' && !state.reading ? '' :
       JSON.stringify([scope, state.reading?.account.id ?? '']);
-    const switched = this.scope !== undefined && scope !== this.scope;
     this.scope = scope;
     if (owner === this.owner && !this.pendingRemoval && !switched) return;
     const changed = this.owner !== '' && owner !== this.owner;

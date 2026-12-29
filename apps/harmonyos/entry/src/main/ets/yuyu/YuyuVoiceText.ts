@@ -51,6 +51,7 @@ export interface VoiceText {
   audio: string;
   readError: string;
   clearError: string;
+  interrupted: string;
   empty: string;
 }
 
@@ -105,6 +106,7 @@ const zh: VoiceText = {
   audio: '无法录音或识别音频，请检查麦克风和流式语音识别的资源 ID。',
   readError: '无法读取本机安全存储中的语音凭据，请解锁设备后重试。',
   clearError: '未能清除本机的火山引擎凭据，请在语音输入设置里再试一次。',
+  interrupted: '语音输入已中断，识别到的文字没有保留。',
   empty: '没听清，请再试一次。',
 };
 
@@ -159,6 +161,7 @@ const en: VoiceText = {
   audio: 'Couldn’t record or recognize audio. Check your microphone and streaming ASR Resource ID.',
   readError: 'Couldn’t read voice credentials from secure storage. Unlock this device and try again.',
   clearError: 'Couldn’t clear Volcengine credentials on this device. Try again in Voice input settings.',
+  interrupted: 'Voice input was interrupted, and the recognized text wasn’t kept.',
   empty: 'No speech detected. Try again.',
 };
 

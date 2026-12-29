@@ -8194,12 +8194,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private selectNewSessionDraft(): void {
     const key = this.newSessionDraftId;
+    const rebound = this.drafts.selectVoiceOwner(key);
+    if (rebound !== null && rebound === this.activeSessionId) this.syncActiveDraftState(rebound);
     if (key === this.selectedNewDraft) return;
     if (this.selectedNewDraft) this.flushDraft(this.selectedNewDraft);
     this.selectedNewDraft = key;
     this.newDraftRevision++;
     this.newTiles = this.attachmentDrafts.get(key)?.items ?? [];
   }
+
+  /** The old editor may be gone by the time storage finishes. Do not write through its replacement. */
+  readonly keepVoice = (owner: string, id: string, before: string, text: string): Promise<boolean> => {
+    return this.drafts.keepVoice(owner, id, before, text);
+  };
 
   // Keep each share apart from ordinary new-session text, options and attachment ids.
   newDraftKey(shareId: string): string {
@@ -15068,6 +15075,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.syncSelection();
     this.restoreCachedThread(id);
     this.syncActiveThread(id);
+    this.drafts.selectVoiceOwner(this.newSessionDraftId);
     const draft = this.drafts.open(id);
     this.showDraft(id, draft);
     this.noteUnsure(id, draft);

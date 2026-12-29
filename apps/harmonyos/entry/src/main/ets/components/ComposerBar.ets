@@ -11,7 +11,7 @@
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
 import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
-import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
+import type { KeepVoice, VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
@@ -205,6 +205,7 @@ export struct ComposerBar {
   currentSession: () => string = (): string => this.session.id;
   currentPrompt: () => string = (): string => this.draftText();
   guardVoiceSend?: () => () => boolean;
+  keepVoice?: KeepVoice;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -378,7 +379,7 @@ export struct ComposerBar {
   }
 
   private voiceDraft(systemOnce: boolean = false): VoiceDraft {
-    return { target: this.currentSession(), text: this.currentPrompt(), caret: this.caret, systemOnce };
+    return { id: this.draftOwner, target: this.currentSession(), text: this.currentPrompt(), caret: this.caret, systemOnce };
   }
 
   private canSendVoice(): boolean {
@@ -1600,6 +1601,7 @@ export struct ComposerBar {
               original: this.voice, target: this.session.id,
               palette: this.palette, language: this.strings.language, editor: this.editor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              keepVoice: this.keepVoice,
               canSendDirectly: this.canSendVoice(), guardSend: this.guardVoiceSend,
               onDirectSend: (text: string): void => this.sendVoice(text),
               onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },

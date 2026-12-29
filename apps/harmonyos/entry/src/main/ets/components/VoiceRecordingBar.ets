@@ -4,11 +4,13 @@ import { backSteps } from '../state/BackSteps';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
 import { VoiceDraft, VoiceInputController, VoiceIssue, VoicePhase } from '../state/VoiceInputController';
+import type { KeepVoice } from '../state/VoiceInputController';
 import type { ThemePalette } from '../theme/Palette';
 import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
 import { VolcengineVoiceInput } from '../state/VolcengineVoiceInput';
 import { voiceFailure, voiceText } from '../yuyu/YuyuVoiceText';
 import { YuyuIcon } from './YuyuIcon';
+import { showAppToast } from './ToastOverlay';
 
 function issueMessage(language: string, issue: VoiceIssue): string {
   if (issue.kind === 'readError') return voiceText(language).readError;
@@ -73,6 +75,7 @@ export struct VoiceRecordingBar {
   @Prop canSendDirectly: boolean = false;
   guardSend?: () => () => boolean;
   onDirectSend?: (text: string) => void;
+  keepVoice?: KeepVoice;
   onReady: (cancel: () => void) => void = () => {};
   onCloudFailure?: (message: string) => void;
   onFailure?: (issue: VoiceIssue) => void;
@@ -89,6 +92,7 @@ export struct VoiceRecordingBar {
   private screens?: commonEventManager.CommonEventSubscriber;
   private screenLocked: boolean = false;
   private unwatchCover?: () => void;
+  private unwatchAccount?: () => void;
   private cloud?: VolcengineVoiceInput;
   private cloudSelected: boolean = false;
   private backStep: number = 0;
@@ -105,6 +109,9 @@ export struct VoiceRecordingBar {
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
     draft: (): VoiceDraft => this.draft(),
+    interrupted: (draft: VoiceDraft, text: string, owner: string): void => {
+      void this.saveInterrupted(draft, text, owner);
+    },
     insert: (text: string, caret: number): void => {
       this.insert(text, caret);
       const target = this.original.target;
@@ -117,6 +124,16 @@ export struct VoiceRecordingBar {
     },
     changed: (): void => this.sync(),
   });
+
+  private async saveInterrupted(draft: VoiceDraft, text: string, owner: string): Promise<void> {
+    const message = voiceText(this.language).interrupted;
+    try {
+      if (draft.id && owner && await this.keepVoice?.(owner, draft.id, draft.text, text)) return;
+    } catch {
+      // The original page may already be gone. Do not fall back to the selected editor.
+    }
+    showAppToast(message);
+  }
 
   private sync(): void {
     this.phase = this.controller.phase;
@@ -188,12 +205,15 @@ export struct VoiceRecordingBar {
       return;
     }
     this.unwatchCover = backSteps.watchCover((): void => this.cancel());
+    this.unwatchAccount = voiceVault.watchAccount((owner: string): void => this.controller.accountChanged(owner));
     this.backStep = backSteps.open((): void => this.cancel(), false, false);
     this.onReady((): void => this.cancel());
     void this.controller.start(this.original);
   }
 
   private stopWatching(): void {
+    this.unwatchAccount?.();
+    this.unwatchAccount = undefined;
     if (this.backStep !== 0) {
       backSteps.close(this.backStep);
       this.backStep = 0;

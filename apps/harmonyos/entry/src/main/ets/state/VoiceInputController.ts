@@ -1,11 +1,15 @@
 import type { AsrFailure } from '../../../../../yuyu_kit/src/main/ets/voice/VolcengineAsrProtocol';
 
 export interface VoiceDraft {
+  /** The storage key at the time the microphone was tapped. A desktop preview has none. */
+  id?: string;
   target: string;
   text: string;
   caret: number;
   systemOnce?: boolean;
 }
+
+export type KeepVoice = (owner: string, id: string, before: string, text: string) => Promise<boolean>;
 
 export interface VoiceIssue {
   kind: 'cloud' | 'system' | 'readError';
@@ -37,6 +41,7 @@ interface VoiceInputPort {
   canCapture(): boolean;
   draft(): VoiceDraft;
   insert(text: string, caret: number): void;
+  interrupted?(original: VoiceDraft, text: string, owner: string): void;
   changed(): void;
 }
 
@@ -49,6 +54,7 @@ export class VoiceInputController {
   hasSpeech: boolean = false;
   failure?: AsrFailure;
   private words: string = '';
+  private preview: string = '';
   private sendAfterInsert?: (text: string) => void;
   private original?: VoiceDraft;
   private port: VoiceInputPort;
@@ -124,11 +130,14 @@ export class VoiceInputController {
           this.port.changed();
         },
         preview: (text: string): void => {
-          if (id === this.generation) this.updateSpeech(this.words.length > 0 || text.trim().length > 0);
+          if (id !== this.generation) return;
+          this.preview = text.trim();
+          this.updateSpeech(this.words.length > 0 || this.preview.length > 0);
         },
         result: (text: string, replace: boolean = false): void => {
           // System finals are clauses. Volcengine revises the entire transcript.
           if (id !== this.generation) return;
+          this.preview = '';
           this.words = replace ? text.trim() : this.words + text.trim();
           this.updateSpeech(this.words.length > 0);
         },
@@ -181,8 +190,24 @@ export class VoiceInputController {
     if (this.active) this.end('idle');
   }
 
+  /** Even during finish-and-send, recover only words already received and never use the new editor. */
+  accountChanged(owner: string): void {
+    const original = this.original;
+    if (!this.active || !original) return;
+    const words = this.words + this.preview;
+    const at = this.insertionPoint(original);
+    const text = original.text.slice(0, at) + words + original.text.slice(at);
+    this.end('idle', true, (): void => {
+      if (words.length > 0) this.port.interrupted?.(original, text, owner);
+    });
+  }
+
+  private insertionPoint(original: VoiceDraft): number {
+    return Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
+  }
+
   private insert(original: VoiceDraft, words: string, send?: (text: string) => void): void {
-    const at = Math.min(original.caret < 0 ? original.text.length : original.caret, original.text.length);
+    const at = this.insertionPoint(original);
     const text = original.text.slice(0, at) + words + original.text.slice(at);
     this.port.insert(text, at + words.length);
     send?.(text);
@@ -207,6 +232,7 @@ export class VoiceInputController {
     this.sendAfterInsert = undefined;
     this.hasSpeech = false;
     this.words = '';
+    this.preview = '';
     this.seconds = 0;
     this.phase = phase;
     if (engine) {

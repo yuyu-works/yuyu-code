@@ -33,8 +33,121 @@ function composer(drafts) {
   return { open: (id) => drafts.open(id), type, back: () => drafts.close(), report: type };
 }
 
+test('interrupted speech belongs only to the original server, account and draft across restarts', async () => {
+  const { start, storage } = device();
+  const alice = kit.newSessionDraftKey('inst_a', 'alice');
+  const bob = kit.newSessionDraftKey('inst_a', 'bob');
+  const other = kit.newSessionDraftKey('inst_b', 'alice');
+  const drafts = start();
+  drafts.selectVoiceOwner(alice);
+  const session = 'mac/session';
+  drafts.open(session);
+  drafts.type(session, 'ab');
+  assert.ok(await drafts.keepVoice(alice, session, 'ab', 'aoneb'));
+  drafts.selectVoiceOwner(bob);
+  assert.equal(drafts.load(session).text, '');
+  assert.ok(await drafts.keepVoice(bob, session, '', 'two'));
+  drafts.selectVoiceOwner(other);
+  assert.equal(drafts.load(session).text, '');
+  const reopened = start();
+  reopened.selectVoiceOwner(alice);
+  assert.equal(reopened.open(session).text, 'aoneb');
+  assert.equal(await reopened.keepVoice(alice, session, 'stale', 'lost'), false);
+  reopened.type(session, '');
+  await reopened.save(session);
+  reopened.selectVoiceOwner(bob);
+  assert.equal(reopened.load(session).text, 'two');
+  const again = start();
+  again.selectVoiceOwner(alice);
+  assert.equal(again.load(session).text, '');
+  again.selectVoiceOwner(bob);
+  assert.equal(again.open(session).text, 'two');
+  storage.failing = true;
+  assert.equal(await again.keepVoice(bob, session, 'two', 'unsaved'), false);
+  assert.equal(again.load(session).text, 'two');
+});
+
+test('new-session and first Bot messages retain their existing owner-specific keys', async () => {
+  const { start } = device();
+  const alice = kit.newSessionDraftKey('inst_a', 'alice');
+  const bob = kit.newSessionDraftKey('inst_a', 'bob');
+  const drafts = start();
+  drafts.selectVoiceOwner(alice);
+  drafts.load(alice);
+  const id = firstMessageDraftId('host', 'bot', 'main');
+  const chat = drafts.firstDraftKey(id, alice);
+  assert.ok(await drafts.keepVoice(alice, chat, '', 'first'));
+  assert.ok(await drafts.keepVoice(alice, alice, '', 'new'));
+  const again = start();
+  assert.equal(again.load(again.firstDraftKey(id, bob)).text, '');
+  assert.equal(again.load(bob).text, '');
+  assert.equal(again.load(again.firstDraftKey(id, alice)).text, 'first');
+  assert.equal(again.load(alice).text, 'new');
+});
+
+test('an account refresh switches the open editor before interrupted speech finishes saving', async () => {
+  const accountSession = { state: { status: 'signedOut' } };
+  const disk = new Map();
+  const { store } = openApp(disk, { accountSession, currentHostStorageScope: () => 'inst_a',
+    relayRegions: { accountChanged() {} } });
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.connections.get('h1').accountChanged = () => {};
+  store.closePairingSheet = store.refreshDevices = () => {};
+  const select = (id) => {
+    accountSession.state = id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+    store.accountChanged();
+  };
+  select('alice');
+  const id = 'h1/s';
+  store.activeSessionId = id;
+  store.drafts.open(id);
+  store.typeDraft(id, 'ab');
+  const saving = store.keepVoice(store.newSessionDraftId, id, 'ab', 'avoiceb');
+  select('bob');
+  assert.equal(store.activeDraft.text, '');
+  assert.ok(await saving);
+  store.typeDraft(id, 'bob text');
+  select('');
+  assert.equal(store.activeDraft.text, '');
+  select('alice');
+  assert.equal(store.activeDraft.text, 'avoiceb');
+  select('bob');
+  assert.equal(store.activeDraft.text, 'bob text');
+  await store.drafts.save(id);
+  assert.equal(disk.get(id).text, '');
+});
+
+test('personal-only session drafts still write the original storage record', async () => {
+  const { saved, start } = device();
+  const drafts = start();
+  drafts.selectVoiceOwner(kit.newSessionDraftKey('official', 'alice'));
+  drafts.open('mac/session');
+  drafts.type('mac/session', 'regular');
+  assert.ok(await drafts.save('mac/session'));
+  assert.deepEqual(JSON.parse(saved.get('mac/session')), { text: 'regular', held: [] });
+  drafts.selectVoiceOwner(kit.newSessionDraftKey('official', 'bob'));
+  assert.equal(drafts.load('mac/session').text, 'regular');
+});
+
 const page = { kind: 'page', id: 'tab-1', name: 'Docs', token: '@page:Docs' };
 const file = { id: 'att-1', name: 'a.png', type: 'image' };
+
+test('an interrupted system share keeps its text with the owner and its original attachment', async () => {
+  const { start } = device();
+  const drafts = start();
+  const owner = kit.newSessionDraftKey('inst_a', 'alice');
+  const id = 'new-session:share';
+  drafts.selectVoiceOwner(owner);
+  drafts.replace(id, { text: 'shared', held: [], attachments: [file], sharedFileIds: [file.id], attachmentHost: 'h1' });
+  assert.ok(await drafts.keepVoice(owner, id, 'shared', 'shared voice'));
+  const reopened = start();
+  reopened.selectVoiceOwner(kit.newSessionDraftKey('inst_a', 'bob'));
+  assert.equal(reopened.load(id).text, '');
+  reopened.selectVoiceOwner(owner);
+  assert.equal(reopened.load(id).text, 'shared voice');
+  assert.deepEqual(reopened.load(id).attachments, [file]);
+  assert.equal(await reopened.keepVoice(owner, 'h1/trial/1', '', 'private'), false);
+});
 
 function pairedDevice() {
   const old = JSON.stringify({ text: 'old', held: [{ id: 'held', text: 'waiting' }], attachments: [file], refs: [page] });

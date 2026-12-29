@@ -54,6 +54,46 @@ function vaultFixture() {
   return { vault, data, out, restart };
 }
 
+test('a company change interrupts before revoking the engine, even for a refreshed profile', () => {
+  const scope = 'inst_0123456789abcdef01234567';
+  for (const [server, next] of [[scope, account('bob')], [scope, { status: 'signedOut' }],
+    ['official', { status: 'loading' }], ['official', account('alice')]]) {
+    const { vault } = vaultFixture();
+    vault.bind(scope, account('alice'));
+    const events = [];
+    vault.watch(() => events.push('revoked'));
+    const stop = vault.watchAccount((owner) => events.push(owner));
+    vault.bind(scope, { status: 'loading' });
+    vault.bind(scope, account('alice'));
+    assert.deepEqual(events, []);
+    vault.willBind(server, next);
+    assert.deepEqual(events, [kit.newSessionDraftKey(scope, 'alice')]);
+    vault.bind(server, next);
+    assert.equal(events.filter(event => event !== 'revoked').length, 1);
+    stop();
+  }
+});
+
+test('losing the active server also stops speech while the server list needs recovery', () => {
+  const { vault } = vaultFixture();
+  const events = [];
+  vault.watchAccount(owner => events.push(owner));
+  vault.bind(kit.RECOVERY_INSTANCE_ID, { status: 'signedOut' });
+  assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice')]);
+});
+
+test('the personal account still uses its original voice reset without draft recovery', () => {
+  const { vault } = vaultFixture();
+  const old = [];
+  const interrupted = [];
+  vault.watch(() => old.push('cancel'));
+  vault.watchAccount(owner => interrupted.push(owner));
+  vault.bind('official', account('bob'));
+  vault.bind('official', { status: 'signedOut' });
+  assert.deepEqual(interrupted, []);
+  assert.deepEqual(old, ['cancel', 'cancel']);
+});
+
 test('the unlocked, device-only asset keeps the selected login and consent, never UI storage', () => {
   const { vault, data, out } = vaultFixture();
   assert.equal(vault.load(), null);
@@ -204,9 +244,11 @@ async function recording(t, options = {}) {
   const controller = new VoiceInputController({
     supported: true, request: async () => true, create: async () => engine,
     draft: () => ({ ...draft }), canCapture: () => !locked,
+    interrupted: options.interrupted,
     insert: text => events.push(text),
     changed: () => { if (controller.phase === 'failed') events.push(controller.failure); },
   });
+  t.after(vault.watchAccount(owner => controller.accountChanged(owner)));
   t.after(() => controller.cancel());
   await controller.start();
   await settle();
@@ -235,6 +277,26 @@ test('no consent or private server means no connection, no microphone, no audio'
     assert.equal(r.state().started, 0);
     assert.equal(r.frames.length, 0);
   }
+});
+
+test('switching to a company server closes cloud capture before sending queued audio and keeps only the last text', async t => {
+  const kept = [];
+  const pending = Promise.withResolvers();
+  const r = await recording(t, { compress: pending.promise,
+    interrupted: (draft, text, owner) => kept.push([draft.target, text, owner]) });
+  r.reply({ result: { text: 'first' } });
+  r.reply({ result: { text: 'revision' } });
+  r.pcm(new Uint8Array(6400));
+  await settle();
+  r.vault.bind('inst_0123456789abcdef01234567', { status: 'loading' });
+  assert.equal(r.controller.active, false);
+  pending.resolve();
+  r.reply({ result: { text: 'late' } }, true);
+  await settle();
+  assert.deepEqual(kept, [['one', 'arevisionb', kit.newSessionDraftKey('official', 'alice')]]);
+  assert.deepEqual(r.frames.map(f => f.sequence), [1]);
+  assert.deepEqual(r.state(), { started: 1, stopped: 1, connections: 1, closed: 1 });
+  assert.deepEqual(r.events, []);
 });
 
 test('flush a partial read once, use only the final revision, and ignore text after isFinal', async t => {

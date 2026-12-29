@@ -290,7 +290,13 @@ export function sharedMessage(text: string, ids: string[], originals: string[]):
   })]);
 }
 
+interface VoiceText {
+  owner: string;
+  text: string;
+}
+
 interface StoredDraft extends SessionDraft {
+  voiceTexts?: VoiceText[];
   shareUnconfirmed?: boolean;
   shareSend?: PendingSend;
 }
@@ -328,6 +334,9 @@ export function decodeDraft(encoded: string): SessionDraft {
 
 function decodeStoredDraft(value: StoredDraft): SessionDraft {
   if (!isObject(value) || typeof value.text !== 'string' || !Array.isArray(value.held) ||
+    (value.voiceTexts !== undefined && (!Array.isArray(value.voiceTexts) ||
+      value.voiceTexts.some((entry: VoiceText): boolean => !isObject(entry) ||
+        !savedString(entry.owner) || typeof entry.text !== 'string'))) ||
     !validRecords(value.attachments) ||
     (value.otherDrafts !== undefined && (!Array.isArray(value.otherDrafts) ||
       value.otherDrafts.some((other: SessionDraft): boolean => !isObject(other) ||
@@ -430,6 +439,10 @@ export class ComposerDrafts {
   private readonly problem: (id: string, problem: DraftProblem) => void;
   private readonly delay: number;
   private readonly drafts: Map<string, SessionDraft> = new Map();
+  // Sessions and shares can have keys without an account. Only a draft with interrupted
+  // dictation needs separate text for each owner. Keep the same storage and pairing generation.
+  private readonly voices = new Map<string, Map<string, string>>();
+  private voiceOwner: string = '';
   private readonly unread: Set<string> = new Set();
   private readonly automaticHosts: Set<string> = new Set();
   private readonly dirty: Set<string> = new Set();
@@ -459,6 +472,13 @@ export class ComposerDrafts {
     } catch {
       this.moveInvalid(id, encoded);
       return undefined;
+    }
+    const texts = (draft as StoredDraft).voiceTexts;
+    if (texts !== undefined) {
+      const owners = new Map<string, string>();
+      for (const entry of texts) owners.set(entry.owner, entry.text);
+      this.voices.set(id, owners);
+      draft = withSessionChanges<StoredDraft>(draft, { text: owners.get(this.voiceOwner) ?? '', voiceTexts: undefined });
     }
     draft = withUnanswered(id, draft);
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
@@ -509,6 +529,48 @@ export class ComposerDrafts {
   }
 
   isUnread(id: string): boolean { return this.unread.has(id); }
+
+  /** Rebind an open session before the next account can see the previous owner's dictation. */
+  selectVoiceOwner(owner: string): string | null {
+    if (owner === this.voiceOwner) return null;
+    let open: string | null = null;
+    this.voices.forEach((texts: Map<string, string>, id: string): void => {
+      const draft = this.drafts.get(id);
+      if (!draft) return;
+      this.rememberText(texts, draft.text);
+      this.drafts.set(id, withSessionChanges(draft, { text: texts.get(owner) ?? '' }));
+      if (id === this.openId) open = id;
+    });
+    this.voiceOwner = owner;
+    return open;
+  }
+
+  private rememberText(texts: Map<string, string>, text: string): void {
+    if (!this.voiceOwner) return;
+    if (text) texts.set(this.voiceOwner, text);
+    else texts.delete(this.voiceOwner);
+  }
+
+  /** Never look up an editor by the new account. New sessions and Bot messages already have owner keys. */
+  async keepVoice(owner: string, id: string, before: string, text: string): Promise<boolean> {
+    const draft = this.drafts.get(id);
+    if (!draft || !owner || !id || this.removing(id) || this.unread.has(id) || this.moves.has(id) ||
+      draft.text !== before || draft.pending !== undefined) return false;
+    const bot = id.includes('/bot-chat/');
+    if (bot && draft.firstOwner !== owner && !id.endsWith('/' + owner)) return false;
+    const separate = !bot && owner !== id;
+    const share = id.startsWith('new-session:') && draft.sharedFileIds !== undefined;
+    if (separate && (this.voiceOwner !== owner || (!share && this.openId !== id))) return false;
+    const texts = this.voices.get(id) ?? new Map<string, string>();
+    if (separate) this.voices.set(id, texts);
+    const edited = withSessionChanges(draft, { text });
+    this.drafts.set(id, edited);
+    if (await this.save(id)) return true;
+    // A delayed failure must not roll back newer edits or publish text into the new account.
+    if (this.drafts.get(id) === edited) this.drafts.set(id, draft);
+    if (separate && texts.get(owner) === text) texts.set(owner, before);
+    return false;
+  }
 
   /** Keep the old chat key for its owner. A second account can have its own draft on the same host. */
   firstDraftKey(id: string, owner: string): string {
@@ -716,6 +778,7 @@ export class ComposerDrafts {
 
   private clear(id: string): void {
     this.cancelTimer(id);
+    this.voices.delete(id);
     this.dirty.delete(id);
     this.unread.delete(id);
     this.automaticHosts.delete(id);
@@ -770,8 +833,16 @@ export class ComposerDrafts {
       const move = this.moves.get(id);
       if (move !== undefined && (!await move || this.removing(id))) return false;
       const draft = this.load(id);
-      const keep = draftHasContent(draft) || isFirstBotSend(id, draft.pending);
-      await this.storage.write(id, keep ? JSON.stringify(draft) : null);
+      const texts = this.voices.get(id);
+      let stored: StoredDraft = draft;
+      if (texts) {
+        this.rememberText(texts, draft.text);
+        const voiceTexts: VoiceText[] = [];
+        texts.forEach((text: string, owner: string): void => { voiceTexts.push({ owner, text }); });
+        stored = withSessionChanges<StoredDraft>(draft, { text: '', voiceTexts });
+      }
+      const keep = draftHasContent(draft) || isFirstBotSend(id, draft.pending) || (texts?.size ?? 0) > 0;
+      await this.storage.write(id, keep ? JSON.stringify(stored) : null);
       if (this.drafts.get(id) === draft) this.dirty.delete(id);
       return true;
     } catch {
