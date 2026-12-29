@@ -4494,7 +4494,10 @@ struct Index {
         store: this.store, palette: this.palette(), strings: this.strings(),
         originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
         onBack: (): void => { this.popRoute(); },
-        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
+        onOpenAgent: (hostId: string, agentId: string): void => {
+          if (route.hostId === hostId && route.agentId === agentId) this.popRoute();
+          else this.openHostAgentDetail(hostId, agentId);
+        },
         onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
       });
     } else if (route.kind === 'host_harnesses') {

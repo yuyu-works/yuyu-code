@@ -456,10 +456,6 @@ export struct UsageTabView {
         if (this.fromAgent()) this.onShowUsage(this.originHost);
       },
       onOpenAgent: (host: string, agent: string) => {
-        if (this.fromAgent() && host === this.originHost && agent === this.originAgent) {
-          this.closeAccount();
-          return;
-        }
         this.accountOpen = false;
         this.onOpenAgent(host, agent);
       },
