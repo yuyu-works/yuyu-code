@@ -4830,7 +4830,8 @@ export class BotManager {
           await this.escalateTrackedPermission(tracked, tracked.waiting ?? {}).catch((error) => {
             this.deps.log('warn', `Could not reopen a held approval: ${String(error)}`)
           })
-          if (tracked.targetHostId !== null && current()) void this.syncRemoteWorkPermissions(request)
+          if (tracked.targetHostId !== null && current())
+            void this.syncRemoteWorkPermissions(request)
         },
       )
       return
@@ -11543,7 +11544,10 @@ export class BotManager {
     return this.remoteHandoffs.acceptInbound(input)
   }
 
-  async readRemoteAgentHandoffResult(id: string, botId?: string): Promise<RemoteAgentHandoffResult> {
+  async readRemoteAgentHandoffResult(
+    id: string,
+    botId?: string,
+  ): Promise<RemoteAgentHandoffResult> {
     await this.load()
     return this.remoteHandoffs.readInboundResult(id, botId)
   }
