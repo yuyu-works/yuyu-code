@@ -1676,6 +1676,20 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   attention: true,
 }
 
+/** Only a snapshot addressed to every owner can be replayed to a later connection. */
+export function isExpiryBroadcast(
+  event: HostAdminEvent,
+  deviceId: string | null,
+  except?: string,
+): boolean {
+  return (
+    deviceId === null &&
+    except === undefined &&
+    event.type === 'attention' &&
+    event.attention?.kind === 'subscription-expiry'
+  )
+}
+
 export function isHostAdminEvent(event: { type?: unknown }): event is HostAdminEvent {
   return typeof event.type === 'string' && Object.hasOwn(EVENTS, event.type)
 }
