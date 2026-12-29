@@ -7744,7 +7744,7 @@ export class AgentManager {
           this.deps.diagnostics.log('warn', `${name}: the plan limits read failed: ${message}`)
         }
       }
-      if (afterSignIn && !viaQuota && wasRequired && !signInVerified) {
+      if (afterSignIn && wasRequired && (viaQuota ? check === undefined : !signInVerified)) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
       }
       if (afterSignIn || (slot.def.id === 'devin' && force)) {

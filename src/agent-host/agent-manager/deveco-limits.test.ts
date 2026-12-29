@@ -160,7 +160,21 @@ describe('DevEco Code sign-in from quota reads', () => {
     const check = await agents.refreshAccount('deveco', afterSignIn)
     expect(await starts()).toBe(1)
     expect(check).toEqual({ signInCheck: 'unverified' })
+    expect(agents.status('deveco').signIn).toBe('unknown')
+  })
+
+  it('clears required after sign-in when quotas are already known to be unsupported', async () => {
+    const { agents, reply, starts } = await setup()
+    reply({}, 404)
+    await agents.refreshAccount('deveco')
+    expect(agents.cachedUsageLimits('deveco')[0]?.limitsUnsupported).toBe(true)
+    agents.authRequired('deveco')
     expect(agents.status('deveco').signIn).toBe('required')
+
+    const check = await agents.refreshAccount('deveco', afterSignIn)
+    expect(check).toEqual({ signInCheck: 'unverified' })
+    expect(agents.status('deveco').signIn).toBe('unknown')
+    expect(await starts()).toBe(1)
   })
 
   it.each([
