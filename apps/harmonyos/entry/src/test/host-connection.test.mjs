@@ -2894,6 +2894,33 @@ test('after a crash reviewing devices cannot promote an unfinished pairing or re
   }
 });
 
+test('only a company denying every self-hosted route explains a connection failure as policy', async () => {
+  const origin = 'https://own.corp.test';
+  const backup = 'https://backup.corp.test';
+  for (const scenario of ['company', 'personal', 'fallback', 'withdrawn']) {
+    const f = pairedFixture();
+    let permitted = scenario === 'withdrawn';
+    if (scenario !== 'personal') f.regions.companyRelays = new kit.OwnRelayAccess(url => permitted || url === backup);
+    const relays = scenario === 'fallback' ? [origin, backup] : [origin];
+    const target = { ...computer.state.host, own: true, ownRelayOrigin: origin, relays,
+      relayEndpoints: relays.map(url => ({ url, own: true })) };
+    await f.store.pairWithComputer({ ...computer, state: { kind: 'connect', host: target } });
+    const pairing = f.pairings[0];
+    if (scenario === 'withdrawn') {
+      await pairing.connect();
+      permitted = false;
+    }
+    pairing.onStep({ kind: 'failed', failure: 'unreachable' });
+    const expected = ['company', 'withdrawn'].includes(scenario) ? 'company_relay' : 'unreachable';
+    assert.equal(f.store.pairing.failure, expected, scenario);
+    const host = { ...desk, addresses: [], relay: { id: target.relayId, urls: relays, owns: relays.map(url => ({ url })) } };
+    assert.equal(f.store.hostSummary(host, 'offline', 'unreachable').connectionReason,
+      expected === 'company_relay' ? expected : undefined);
+    assert.equal(f.store.hostSummary(host, 'offline', 'unreachable', 'removed').connectionReason, 'removed');
+    assert.equal(f.store.hostSummary(host, 'connected', 'connected').connectionReason, undefined);
+  }
+});
+
 test('withdrawing the pairing relay during a pending save keeps the review and leaves the sheet usable', async () => {
   const f = pairedFixture();
   const started = gate();

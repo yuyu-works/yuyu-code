@@ -16711,6 +16711,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
   }
 
+  private ownPairingFailure(target: AccountHost): string {
+    const access = relayRegions.companyRelays;
+    if (access && isOwnRelayDiscoveredHost(target) && target.relays.length > 0 &&
+      target.relays.every(origin => !access.allows(origin))) return 'company_relay';
+    return 'unreachable';
+  }
+
+  private companyBlocksRelay(relay?: HostRelay): boolean {
+    const access = relayRegions.companyRelays;
+    if (!access || !relay || !isOwnRelay(relay, RELAY_URL)) return false;
+    const own = hostOwnRelays(relay, RELAY_URL);
+    return own.length > 0 && own.every(endpoint => !access.allows(endpoint.url));
+  }
+
   private async startPairingMember(round: AccountPairingRound, member: PairingMember,
     group?: DiscoveryPairGroup): Promise<void> {
     const target = member.target;
@@ -16766,7 +16780,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           this.closePairingSheet();
           if (!this.isAppLocked()) {
             this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '',
-              errorMessage: '', failure: member.relayCurrent?.() === false ? 'unreachable' : 'signed_out' };
+              errorMessage: '', failure: member.relayCurrent?.() === false ? this.ownPairingFailure(target) : 'signed_out' };
           }
           return;
         }
@@ -16781,7 +16795,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private failMember(round: AccountPairingRound, member: PairingMember, failure: string): void {
     member.phase = 'failed';
-    member.failure = failure;
+    member.failure = failure === 'unreachable' ? this.ownPairingFailure(member.target) : failure;
     member.pairing?.cancel();
     member.pairing = undefined;
     if (member.review) {
@@ -17380,7 +17394,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const summary: HostSummary = {
       id: host.id, name: shownHostName(host), version: host.version,
       platform: host.platform === 'darwin' ? 'darwin' : host.platform === 'win32' ? 'win32' : 'linux',
-      connection, signal, connectionReason: reason, latencyMs: null, addresses: host.addresses.map((address) => address.host),
+      connection, signal, connectionReason: signal === 'unreachable' && !reason && this.companyBlocksRelay(host.relay)
+        ? 'company_relay' : reason,
+      latencyMs: null, addresses: host.addresses.map((address) => address.host),
       activeSessions: 0, needsYouCount: 0, pairedAt: previous?.pairedAt ?? Date.now(),
       restoredAt: signal === 'connected' && previous?.signal === 'reconnecting' ? Date.now() : previous?.restoredAt,
       cpuPercent: previous?.cpuPercent,
@@ -18391,7 +18407,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         void link.discardPairing();
         if (!current()) return false;
         this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '',
-          errorMessage: 'connection', failure: needsReview ? 'unconfirmed' : '' };
+          errorMessage: !needsReview && this.companyBlocksRelay(parsed.relay) ? 'company_relay' : 'connection',
+          failure: needsReview ? 'unconfirmed' : '' };
       }
       return false;
     }

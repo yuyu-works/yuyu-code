@@ -1184,18 +1184,21 @@ export class InstanceStore {
   private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number): 'changed' | 'same' | 'blocked' {
     if (order <= (this.acceptedRelays.get(active.id) ?? 0)) return 'same';
     const policy = document.policy;
-    if (policy.policyVersion < active.policy.policyVersion) return 'blocked';
-    if (active.policy.policyVersion === policy.policyVersion &&
+    // Omitted policy decodes as version 1 with no permitted relays. It can withdraw access,
+    // but never lower our version floor or restore an address from a superseded policy.
+    if (policy.policyVersion < active.policy.policyVersion && policy.allowedRelayOrigins.length > 0) return 'blocked';
+    const version = Math.max(policy.policyVersion, active.policy.policyVersion);
+    if (active.policy.policyVersion === version &&
       JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) {
       // An unchanged answer still supersedes every earlier request.
       this.acceptedRelays.set(active.id, order);
       return 'same';
     }
     active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
-    active.policy.policyVersion = policy.policyVersion;
+    active.policy.policyVersion = version;
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
     this.acceptedRelays.set(active.id, order);
-    this.observedPolicyVersions.set(active.id, policy.policyVersion);
+    this.observedPolicyVersions.set(active.id, version);
     // Another installation can be moving to pending removal in this same registry. Apply the
     // active list immediately but only persist it together with the result of that transaction.
     if (this.leavingId !== '') this.relaySaveDeferred = true;

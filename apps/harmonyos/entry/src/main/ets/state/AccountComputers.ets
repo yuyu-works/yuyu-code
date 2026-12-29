@@ -53,6 +53,7 @@ export type OwnRelayComputersStatus =
   | 'idle'
   | 'loading'
   | 'ready'
+  | 'companyBlocked'
   | 'keyRefused'
   | 'unsupported'
   | 'unreachable';
@@ -369,7 +370,7 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
   const answers: SingleOwnDiscoveryResult[] = await Promise.all(
     entries.map(async (entry: OwnRelayDiscoveryEntry): Promise<SingleOwnDiscoveryResult> => {
       if (!ownRelayAllowed(entry.url)) {
-        return { entry, status: 'unreachable', hosts: [] };
+        return { entry, status: 'companyBlocked', hosts: [] };
       }
       const accessKey = await ownRelayDiscoveryStore.loadAccessKeyFor(entry.id);
       if (accessKey === null || accessKey.length === 0) {
@@ -402,6 +403,11 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
 
   for (let i = 0; i < answers.length; i++) {
     const answer = answers[i];
+    // A policy refresh can finish while another discovery request is in flight.
+    if (!ownRelayAllowed(answer.entry.url)) {
+      answer.status = 'companyBlocked';
+      answer.hosts = [];
+    }
     const displayLabel = answer.entry.name.length > 0 ? answer.entry.name : answer.entry.label;
     entryStatuses.push({
       id: answer.entry.id,
@@ -469,7 +475,8 @@ export async function refreshOwnRelayComputers(known: KnownHostRef[]): Promise<v
 
   const overallStatus: OwnRelayComputersStatus = anyKeyRefused
     ? 'keyRefused'
-    : (anyUnsupported ? 'unsupported' : 'unreachable');
+    : (anyUnsupported ? 'unsupported' :
+      answers.every(item => item.status === 'companyBlocked') ? 'companyBlocked' : 'unreachable');
   publishOwnRelay({
     status: overallStatus,
     relayLabel: primaryLabel,

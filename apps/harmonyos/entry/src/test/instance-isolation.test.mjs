@@ -1587,6 +1587,55 @@ test('certificate confirmation participates in the same request order as account
   assert.equal(wired.gates.ownRelay(b), false);
 });
 
+test('company relay decisions have a distinct explanation in both languages', () => {
+  assert.equal(yuyuInstanceCopy('zh-CN').ownRelayDenied, '公司没有允许这个中继。');
+  assert.equal(yuyuInstanceCopy('en').ownRelayDenied, 'Your company hasn’t allowed this relay.');
+});
+
+for (const source of ['recheck', 'account']) {
+  test('an omitted policy withdraws previously permitted relays during ' + source, async t => {
+    const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-withdrawn-policy-');
+    const server = renewingServer(wired);
+    const origin = 'https://own.corp.example';
+    const permitted = { policy: { version: 2, allowedRelayOrigins: [origin] } };
+    server.says = permitted;
+    assert.ok(store.switchInstance(company.id).ok);
+    let opened = '';
+    await session.signIn(clientInfo, async url => { opened = url; });
+    assert.ok(await session.completeSignIn(server.browse(opened)));
+    const access = wired.relays.companyRelays;
+    const closed = [];
+    const dialer = { dialRelay: async url => ({
+      close() { closed.push(url); }, onClose() {}, onFrame() {}, async send() {},
+    }) };
+    await access.dial(dialer, origin, 'before');
+    const late = heldReply();
+    wired.probeQueue.push(() => late.reply);
+    const earlier = store.recheckActiveCompanyServer();
+    await settle();
+    if (source === 'recheck') {
+      wired.probeQueue.push(() => probe);
+      await store.recheckActiveCompanyServer();
+    } else {
+      server.says = {};
+      await session.service.signer();
+    }
+    assert.deepEqual(closed, [origin]);
+    assert.equal(wired.gates.ownRelay(origin), false);
+    assert.equal(store.activeInstance().policy.policyVersion, 2);
+    await assert.rejects(access.dial(dialer, origin, 'after'));
+    late.send({ ...probe, discovery: kit.parseInstanceDiscovery(
+      discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, permitted), COMPANY_A_ORIGIN).document });
+    await earlier;
+    assert.equal(access.allows(origin), false);
+    server.says = permitted;
+    await session.service.signer();
+    assert.equal(access.allows(origin), true);
+    assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+    assert.equal(wired.gates.ownRelay(origin), true);
+  });
+}
+
 test('company relay policy precedes the first signed-in reconnect and takes back only withdrawn sockets', async (t) => {
   const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-relay-rules-');
   const server = renewingServer(wired);
@@ -2778,6 +2827,7 @@ test('Zero unguarded openLink calls remain in UI pages/components and AccountCom
   const compSrc = readFileSync(new URL('../main/ets/state/AccountComputers.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
     .replace(/^export /gm, '');
+  const published = [];
   const compBindings = {
     ...kit,
     http: {
@@ -2805,7 +2855,7 @@ test('Zero unguarded openLink calls remain in UI pages/components and AccountCom
       loadAccessKeyFor: async () => 'own-key-secret',
     },
     relayRegions: { relayOn: false, discoveryEndpoints: () => [], officialPinOf: () => undefined },
-    AppStorage: { get: () => undefined, setOrCreate() {} },
+    AppStorage: { get: () => undefined, setOrCreate(_key, state) { published.push(state); } },
   };
   const compMod = new Function(
     ...Object.keys(compBindings),
@@ -2815,6 +2865,12 @@ test('Zero unguarded openLink calls remain in UI pages/components and AccountCom
   compMod.setOwnRelayAllowed((origin) => origin === 'https://allowed-relay.corp.example');
   await compMod.refreshOwnRelayComputers([]);
   assert.deepEqual(fetchedOrigins, ['https://allowed-relay.corp.example/v1/hosts']);
+  assert.equal(published.at(-1).status, 'ready');
+  assert.equal(published.at(-1).entries[1].status, 'companyBlocked');
+  compMod.setOwnRelayAllowed(() => false);
+  await compMod.refreshOwnRelayComputers([]);
+  assert.equal(published.at(-1).status, 'companyBlocked');
+  assert.equal(fetchedOrigins.length, 1);
 
   // 3. Runtime guard: ExternalLinkGuard blocks public URLs (never calls openLink) and opens blocked-link sheet
   const openedLinks = [];

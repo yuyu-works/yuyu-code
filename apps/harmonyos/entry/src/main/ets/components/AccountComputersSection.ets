@@ -27,6 +27,7 @@ import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { ConnectionMark } from './ConnectionMark';
 import { HostMarkTile, platformDisplayName } from './HostIcon';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -105,6 +106,7 @@ export struct AccountComputersSection {
   }
 
   private ownErrorMessage(): string {
+    if (this.ownDevices.status === 'companyBlocked') return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
     if (this.ownDevices.status === 'keyRefused') {
       return this.strings.ownDiscKeyRefused;
     }
@@ -115,7 +117,7 @@ export struct AccountComputersSection {
   }
 
   private isOwnError(): boolean {
-    return this.ownDevices.status === 'keyRefused' ||
+    return this.ownDevices.status === 'companyBlocked' || this.ownDevices.status === 'keyRefused' ||
       this.ownDevices.status === 'unsupported' ||
       this.ownDevices.status === 'unreachable';
   }
