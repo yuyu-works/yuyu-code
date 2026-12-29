@@ -2362,7 +2362,9 @@ describe('fresh re-verification before allowing on the island', () => {
       })
       expect(island.responded).not.toHaveBeenCalled()
       island.setRequestsHandler(() => new Promise(() => {}))
-      expect(await island.answerRaw('allow', 'session')).toBeUndefined()
+      // yuyu: echo the session option as sent, including the app identity on older hosts.
+      const option = island.card().options.find(({ id }) => id === 'session' || id.startsWith('session:'))!
+      expect(await island.answerRaw('allow', option.id)).toBeUndefined()
       expect(await island.answerRaw('deny', 'deny')).toMatchObject({ result: 'answered' })
       await vi.advanceTimersByTimeAsync(3_100)
       expect(island.responded.mock.calls).toEqual([
