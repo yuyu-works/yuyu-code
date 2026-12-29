@@ -589,4 +589,30 @@ struct BareTexTests {
       #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
     }
   }
+
+  @Test func checksNewlineTextArgsAndRejectsOptArgAmpersands() {
+    let rejected = [
+      "\\text\n{A & B} = \\frac{1}{2}",
+      "\\text\n{A # B} = \\frac{1}{2}",
+      "\\text % comment\n{A & B} = \\frac{1}{2}",
+      #"\begin{aligned} \sqrt[a & b]{c} &= 1 \end{aligned}"#,
+      #"\begin{aligned} A \xrightarrow[a & b]{c} B &= 1 \end{aligned}"#,
+      #"\begin{aligned} \smash[a & b]{c} &= 1 \end{aligned}"#,
+    ]
+    for input in rejected {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
+    }
+    let accepted = [
+      "\\text\n{A \\& B} = \\frac{1}{2}",
+      "\\text % comment\n{A \\& B} = \\frac{1}{2}",
+      #"\begin{aligned} [a & b] &= 1 \end{aligned}"#,
+      #"\begin{aligned} \sqrt[3]{x} &= 1 \end{aligned}"#,
+      #"\begin{aligned} \sqrt[a + [b]]{c} &= 1 \end{aligned}"#,
+      #"\begin{aligned} \sqrt[{a + [b]}]{c} &= 1 \end{aligned}"#,
+      #"\begin{aligned} \sqrt[\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}]{x} &= 1 \end{aligned}"#,
+    ]
+    for input in accepted {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
+    }
+  }
 }

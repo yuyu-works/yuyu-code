@@ -235,6 +235,10 @@ const NON_BARE_SCRIPT_COMMANDS: Set<string> = new Set<string>([
   'choose', 'atop', 'over', 'above', 'brace', 'brack',
 ]);
 
+const OPT_BRACKET_ARG_COMMANDS: Set<string> = new Set<string>([
+  'sqrt', 'smash', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
+]);
+
 const DELIMITER_COMMANDS: Set<string> = new Set<string>([
   'langle', 'rangle', 'lfloor', 'rfloor', 'lceil', 'rceil',
   'lvert', 'rvert', 'lVert', 'rVert', 'vert', 'Vert',
@@ -350,6 +354,21 @@ function skipPercentComment(text: string, start: number, end: number): number {
   return i;
 }
 
+function skipWsAndComments(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+    } else if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
+    } else {
+      break;
+    }
+  }
+  return i;
+}
+
 function hasUnescapedHash(text: string, start: number, end: number): boolean {
   let i = start;
   while (i < end) {
@@ -397,19 +416,10 @@ function skipBalancedBraces(text: string, start: number): number {
 }
 
 function skipOptionalBracketArg(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-      i += 1;
-    } else if (ch === '%') {
-      i = skipPercentComment(text, i, text.length);
-    } else {
-      break;
-    }
-  }
+  const i = skipWsAndComments(text, start);
   if (i >= text.length || text[i] !== '[') return start;
   let depth = 0;
+  let braceDepth = 0;
   let j = i;
   while (j < text.length) {
     const ch = text[j];
@@ -421,10 +431,16 @@ function skipOptionalBracketArg(text: string, start: number): number {
       j = skipPercentComment(text, j, text.length);
       continue;
     }
-    if (ch === '[') {
+    if (ch === '{') {
+      braceDepth += 1;
+      j += 1;
+    } else if (ch === '}') {
+      if (braceDepth > 0) braceDepth -= 1;
+      j += 1;
+    } else if (ch === '[' && braceDepth === 0) {
       depth += 1;
       j += 1;
-    } else if (ch === ']') {
+    } else if (ch === ']' && braceDepth === 0) {
       depth -= 1;
       if (depth === 0) return j + 1;
       j += 1;
@@ -436,17 +452,7 @@ function skipOptionalBracketArg(text: string, start: number): number {
 }
 
 function readTexArgEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-      i += 1;
-    } else if (ch === '%') {
-      i = skipPercentComment(text, i, text.length);
-    } else {
-      break;
-    }
-  }
+  const i = skipWsAndComments(text, start);
   if (i >= text.length) return -1;
   const ch = text[i];
   if (ch === '}' || ch === '&') return -1;
@@ -466,17 +472,7 @@ function readTexArgEnd(text: string, start: number): number {
 }
 
 function readDelimiterEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-      i += 1;
-    } else if (ch === '%') {
-      i = skipPercentComment(text, i, text.length);
-    } else {
-      break;
-    }
-  }
+  const i = skipWsAndComments(text, start);
   if (i >= text.length) return -1;
   const ch = text[i];
   if (ch === '(' || ch === ')' || ch === '[' || ch === ']' || ch === '.' || ch === '|' || ch === '/' || ch === '<' || ch === '>') {
@@ -578,6 +574,7 @@ interface EnvFrame {
   allowsAmp: boolean;
   braceDepth: number;
   leftRightDepth: number;
+  optArgDepth: number;
 }
 
 interface ScriptFrame {
@@ -630,6 +627,7 @@ export function validateBareDisplayTex(tex: string): boolean {
 
   let braceDepth = 0;
   const leftRightBraceDepths: number[] = [];
+  const optArgEnds: number[] = [];
   const envStack: EnvFrame[] = [];
   const scriptStack: ScriptFrame[] = [
     { hasSup: false, hasSub: false, primeRun: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup: false },
@@ -670,11 +668,22 @@ export function validateBareDisplayTex(tex: string): boolean {
       i += 1;
       continue;
     }
+    if (ch === ']' && optArgEnds.length > 0 && optArgEnds[optArgEnds.length - 1] === i) {
+      optArgEnds.pop();
+      finishAtom(frame);
+      i += 1;
+      continue;
+    }
     if (ch === '#') return false;
     if (ch === '&') {
       if (frame.pendingScriptArgs > 0 || envStack.length === 0) return false;
       const envTop = envStack[envStack.length - 1];
-      if (!envTop.allowsAmp || envTop.braceDepth !== braceDepth || envTop.leftRightDepth !== leftRightBraceDepths.length) {
+      if (
+        !envTop.allowsAmp ||
+        envTop.braceDepth !== braceDepth ||
+        envTop.leftRightDepth !== leftRightBraceDepths.length ||
+        envTop.optArgDepth !== optArgEnds.length
+      ) {
         return false;
       }
       resetScript(frame);
@@ -745,7 +754,7 @@ export function validateBareDisplayTex(tex: string): boolean {
       }
       if (cmd === 'begin' || cmd === 'end') {
         if (wasScriptArg) return false;
-        while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
+        i = skipWsAndComments(trimmed, i);
         const closeEnv = skipBalancedBraces(trimmed, i);
         if (closeEnv === -1) return false;
         const envName = trimmed.slice(i + 1, closeEnv - 1).trim();
@@ -753,7 +762,7 @@ export function validateBareDisplayTex(tex: string): boolean {
         i = closeEnv;
         if (cmd === 'begin') {
           if (ENV_WITH_EXTRA_ARG.has(envName)) {
-            while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
+            i = skipWsAndComments(trimmed, i);
             const closeExtra = skipBalancedBraces(trimmed, i);
             if (closeExtra === -1) return false;
             i = closeExtra;
@@ -762,13 +771,15 @@ export function validateBareDisplayTex(tex: string): boolean {
             allowsAmp: !NON_AMPERSAND_ENVIRONMENTS.has(envName),
             braceDepth,
             leftRightDepth: leftRightBraceDepths.length,
+            optArgDepth: optArgEnds.length,
           });
         } else {
           const envTop = envStack.pop();
           if (
             envTop === undefined ||
             envTop.braceDepth !== braceDepth ||
-            envTop.leftRightDepth !== leftRightBraceDepths.length
+            envTop.leftRightDepth !== leftRightBraceDepths.length ||
+            envTop.optArgDepth !== optArgEnds.length
           ) {
             return false;
           }
@@ -779,8 +790,7 @@ export function validateBareDisplayTex(tex: string): boolean {
       if (PLAIN_TEXT_ARG_COMMANDS.has(cmd)) {
         if (wasScriptArg && (frame.inBareScriptCmd || !BARE_SCRIPT_TEXT_COMMANDS.has(cmd))) return false;
         if (cmd === 'tag' && i < trimmed.length && trimmed[i] === '*') i += 1;
-        let scan = i;
-        while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
+        const scan = skipWsAndComments(trimmed, i);
         if (scan < trimmed.length && trimmed[scan] === '{') {
           const closeArg = skipBalancedBraces(trimmed, scan);
           if (closeArg === -1) return false;
@@ -798,8 +808,7 @@ export function validateBareDisplayTex(tex: string): boolean {
       }
       if (cmd === 'color') {
         if (wasScriptArg) return false;
-        let scan = i;
-        while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
+        const scan = skipWsAndComments(trimmed, i);
         const colorEnd = skipBalancedBraces(trimmed, scan);
         if (colorEnd === -1) return false;
         i = colorEnd;
@@ -808,17 +817,10 @@ export function validateBareDisplayTex(tex: string): boolean {
       }
       if (cmd === 'textcolor') {
         if (wasScriptArg) return false;
-        let scan = i;
-        while (scan < trimmed.length && (trimmed[scan] === ' ' || trimmed[scan] === '\t')) scan += 1;
+        const scan = skipWsAndComments(trimmed, i);
         const colorEnd = skipBalancedBraces(trimmed, scan);
         if (colorEnd === -1) return false;
-        let bodyStart = colorEnd;
-        while (
-          bodyStart < trimmed.length &&
-          (trimmed[bodyStart] === ' ' || trimmed[bodyStart] === '\t' || trimmed[bodyStart] === '\n' || trimmed[bodyStart] === '\r')
-        ) {
-          bodyStart += 1;
-        }
+        const bodyStart = skipWsAndComments(trimmed, colorEnd);
         if (skipBalancedBraces(trimmed, bodyStart) === -1) return false;
         i = bodyStart;
         resetScript(frame);
@@ -848,8 +850,12 @@ export function validateBareDisplayTex(tex: string): boolean {
         if (cmd === 'operatorname' && i < trimmed.length && trimmed[i] === '*') i += 1;
         let scan = i;
         if (cmd === 'sqrt') {
-          scan = skipOptionalBracketArg(trimmed, scan);
-          if (scan === -1) return false;
+          const optStart = skipWsAndComments(trimmed, scan);
+          if (optStart < trimmed.length && trimmed[optStart] === '[') {
+            scan = skipOptionalBracketArg(trimmed, optStart);
+            if (scan === -1) return false;
+            optArgEnds.push(scan - 1);
+          }
         }
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
@@ -861,6 +867,14 @@ export function validateBareDisplayTex(tex: string): boolean {
         continue;
       }
       if (wasScriptArg && NON_BARE_SCRIPT_COMMANDS.has(cmd)) return false;
+      if (OPT_BRACKET_ARG_COMMANDS.has(cmd)) {
+        const optStart = skipWsAndComments(trimmed, i);
+        if (optStart < trimmed.length && trimmed[optStart] === '[') {
+          const optEnd = skipOptionalBracketArg(trimmed, optStart);
+          if (optEnd === -1) return false;
+          optArgEnds.push(optEnd - 1);
+        }
+      }
       finishAtom(frame);
       continue;
     }
@@ -871,6 +885,7 @@ export function validateBareDisplayTex(tex: string): boolean {
   return (
     braceDepth === 0 &&
     leftRightBraceDepths.length === 0 &&
+    optArgEnds.length === 0 &&
     envStack.length === 0 &&
     scriptStack[0].pendingScriptArgs === 0
   );

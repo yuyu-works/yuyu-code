@@ -686,4 +686,39 @@ class BareTexFencerTest {
             )
         }
     }
+
+    @Test
+    fun `checks newline text args and rejects ampersands inside optional bracket args`() {
+        val rejected = listOf(
+            "\\text\n{A & B} = \\frac{1}{2}",
+            "\\text\n{A # B} = \\frac{1}{2}",
+            "\\text % comment\n{A & B} = \\frac{1}{2}",
+            """\begin{aligned} \sqrt[a & b]{c} &= 1 \end{aligned}""",
+            """\begin{aligned} A \xrightarrow[a & b]{c} B &= 1 \end{aligned}""",
+            """\begin{aligned} \smash[a & b]{c} &= 1 \end{aligned}""",
+        )
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "invalid text/opt-arg TeX must stay plain text: $input",
+            )
+        }
+        val accepted = listOf(
+            "\\text\n{A \\& B} = \\frac{1}{2}",
+            "\\text % comment\n{A \\& B} = \\frac{1}{2}",
+            """\begin{aligned} [a & b] &= 1 \end{aligned}""",
+            """\begin{aligned} \sqrt[3]{x} &= 1 \end{aligned}""",
+            """\begin{aligned} \sqrt[a + [b]]{c} &= 1 \end{aligned}""",
+            """\begin{aligned} \sqrt[{a + [b]}]{c} &= 1 \end{aligned}""",
+            """\begin{aligned} \sqrt[\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}]{x} &= 1 \end{aligned}""",
+        )
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "valid text/opt-arg TeX must stay wrapped: $input",
+            )
+        }
+    }
 }

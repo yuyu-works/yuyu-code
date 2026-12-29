@@ -234,6 +234,10 @@ internal object BareTexFencer {
         "choose", "atop", "over", "above", "brace", "brack",
     )
 
+    private val OPT_BRACKET_ARG_COMMANDS = setOf(
+        "sqrt", "smash", "xrightarrow", "xleftarrow", "xleftrightarrow",
+    )
+
     private val DELIMITER_COMMANDS = setOf(
         "langle", "rangle", "lfloor", "rfloor", "lceil", "rceil",
         "lvert", "rvert", "lVert", "rVert", "vert", "Vert",
@@ -377,6 +381,21 @@ internal object BareTexFencer {
         return i
     }
 
+    private fun skipWsAndComments(text: String, start: Int): Int {
+        var i = start
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                i += 1
+            } else if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
+            } else {
+                break
+            }
+        }
+        return i
+    }
+
     private fun hasUnescapedHash(text: String, start: Int, end: Int): Boolean {
         var i = start
         while (i < end) {
@@ -424,19 +443,10 @@ internal object BareTexFencer {
     }
 
     private fun skipOptionalBracketArg(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length) {
-            val ch = text[i]
-            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
-                i += 1
-            } else if (ch == '%') {
-                i = skipPercentComment(text, i, text.length)
-            } else {
-                break
-            }
-        }
+        val i = skipWsAndComments(text, start)
         if (i >= text.length || text[i] != '[') return start
         var depth = 0
+        var braceDepth = 0
         var j = i
         while (j < text.length) {
             val ch = text[j]
@@ -448,10 +458,16 @@ internal object BareTexFencer {
                 j = skipPercentComment(text, j, text.length)
                 continue
             }
-            if (ch == '[') {
+            if (ch == '{') {
+                braceDepth += 1
+                j += 1
+            } else if (ch == '}') {
+                if (braceDepth > 0) braceDepth -= 1
+                j += 1
+            } else if (ch == '[' && braceDepth == 0) {
                 depth += 1
                 j += 1
-            } else if (ch == ']') {
+            } else if (ch == ']' && braceDepth == 0) {
                 depth -= 1
                 if (depth == 0) return j + 1
                 j += 1
@@ -463,17 +479,7 @@ internal object BareTexFencer {
     }
 
     private fun readTexArgEnd(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length) {
-            val ch = text[i]
-            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
-                i += 1
-            } else if (ch == '%') {
-                i = skipPercentComment(text, i, text.length)
-            } else {
-                break
-            }
-        }
+        val i = skipWsAndComments(text, start)
         if (i >= text.length) return -1
         val ch = text[i]
         if (ch == '}' || ch == '&') return -1
@@ -493,17 +499,7 @@ internal object BareTexFencer {
     }
 
     private fun readDelimiterEnd(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length) {
-            val ch = text[i]
-            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
-                i += 1
-            } else if (ch == '%') {
-                i = skipPercentComment(text, i, text.length)
-            } else {
-                break
-            }
-        }
+        val i = skipWsAndComments(text, start)
         if (i >= text.length) return -1
         val ch = text[i]
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '.' || ch == '|' || ch == '/' || ch == '<' || ch == '>') {
@@ -602,6 +598,7 @@ internal object BareTexFencer {
         val allowsAmp: Boolean,
         val braceDepth: Int,
         val leftRightDepth: Int,
+        val optArgDepth: Int,
     )
 
     private class ScriptFrame(
@@ -644,6 +641,7 @@ internal object BareTexFencer {
 
         var braceDepth = 0
         val leftRightBraceDepths = ArrayList<Int>()
+        val optArgEnds = ArrayList<Int>()
         val envStack = ArrayList<EnvFrame>()
         val scriptStack = ArrayList<ScriptFrame>()
         scriptStack.add(ScriptFrame())
@@ -683,11 +681,22 @@ internal object BareTexFencer {
                 i += 1
                 continue
             }
+            if (ch == ']' && optArgEnds.isNotEmpty() && optArgEnds[optArgEnds.lastIndex] == i) {
+                optArgEnds.removeAt(optArgEnds.lastIndex)
+                finishAtom(frame)
+                i += 1
+                continue
+            }
             if (ch == '#') return false
             if (ch == '&') {
                 if (frame.pendingScriptArgs > 0 || envStack.isEmpty()) return false
                 val envTop = envStack[envStack.lastIndex]
-                if (!envTop.allowsAmp || envTop.braceDepth != braceDepth || envTop.leftRightDepth != leftRightBraceDepths.size) {
+                if (
+                    !envTop.allowsAmp ||
+                    envTop.braceDepth != braceDepth ||
+                    envTop.leftRightDepth != leftRightBraceDepths.size ||
+                    envTop.optArgDepth != optArgEnds.size
+                ) {
                     return false
                 }
                 resetScript(frame)
@@ -758,7 +767,7 @@ internal object BareTexFencer {
                 }
                 if (cmd == "begin" || cmd == "end") {
                     if (wasScriptArg) return false
-                    while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
+                    i = skipWsAndComments(trimmed, i)
                     val closeEnv = skipBalancedBraces(trimmed, i)
                     if (closeEnv == -1) return false
                     val envName = trimmed.substring(i + 1, closeEnv - 1).trim()
@@ -766,7 +775,7 @@ internal object BareTexFencer {
                     i = closeEnv
                     if (cmd == "begin") {
                         if (envName in ENV_WITH_EXTRA_ARG) {
-                            while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
+                            i = skipWsAndComments(trimmed, i)
                             val closeExtra = skipBalancedBraces(trimmed, i)
                             if (closeExtra == -1) return false
                             i = closeExtra
@@ -776,12 +785,17 @@ internal object BareTexFencer {
                                 allowsAmp = envName !in NON_AMPERSAND_ENVIRONMENTS,
                                 braceDepth = braceDepth,
                                 leftRightDepth = leftRightBraceDepths.size,
+                                optArgDepth = optArgEnds.size,
                             ),
                         )
                     } else {
                         if (envStack.isEmpty()) return false
                         val envTop = envStack.removeAt(envStack.lastIndex)
-                        if (envTop.braceDepth != braceDepth || envTop.leftRightDepth != leftRightBraceDepths.size) {
+                        if (
+                            envTop.braceDepth != braceDepth ||
+                            envTop.leftRightDepth != leftRightBraceDepths.size ||
+                            envTop.optArgDepth != optArgEnds.size
+                        ) {
                             return false
                         }
                     }
@@ -791,8 +805,7 @@ internal object BareTexFencer {
                 if (cmd in PLAIN_TEXT_ARG_COMMANDS) {
                     if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_TEXT_COMMANDS)) return false
                     if (cmd == "tag" && i < trimmed.length && trimmed[i] == '*') i++
-                    var scan = i
-                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    val scan = skipWsAndComments(trimmed, i)
                     if (scan < trimmed.length && trimmed[scan] == '{') {
                         val closeArg = skipBalancedBraces(trimmed, scan)
                         if (closeArg == -1) return false
@@ -810,8 +823,7 @@ internal object BareTexFencer {
                 }
                 if (cmd == "color") {
                     if (wasScriptArg) return false
-                    var scan = i
-                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    val scan = skipWsAndComments(trimmed, i)
                     val colorEnd = skipBalancedBraces(trimmed, scan)
                     if (colorEnd == -1) return false
                     i = colorEnd
@@ -820,17 +832,10 @@ internal object BareTexFencer {
                 }
                 if (cmd == "textcolor") {
                     if (wasScriptArg) return false
-                    var scan = i
-                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    val scan = skipWsAndComments(trimmed, i)
                     val colorEnd = skipBalancedBraces(trimmed, scan)
                     if (colorEnd == -1) return false
-                    var bodyStart = colorEnd
-                    while (
-                        bodyStart < trimmed.length &&
-                        (trimmed[bodyStart] == ' ' || trimmed[bodyStart] == '\t' || trimmed[bodyStart] == '\n' || trimmed[bodyStart] == '\r')
-                    ) {
-                        bodyStart++
-                    }
+                    val bodyStart = skipWsAndComments(trimmed, colorEnd)
                     if (skipBalancedBraces(trimmed, bodyStart) == -1) return false
                     i = bodyStart
                     resetScript(frame)
@@ -859,8 +864,12 @@ internal object BareTexFencer {
                     if (cmd == "operatorname" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
                     if (cmd == "sqrt") {
-                        scan = skipOptionalBracketArg(trimmed, scan)
-                        if (scan == -1) return false
+                        val optStart = skipWsAndComments(trimmed, scan)
+                        if (optStart < trimmed.length && trimmed[optStart] == '[') {
+                            scan = skipOptionalBracketArg(trimmed, optStart)
+                            if (scan == -1) return false
+                            optArgEnds.add(scan - 1)
+                        }
                     }
                     if (readTexArgEnd(trimmed, scan) == -1) return false
                     if (wasScriptArg) {
@@ -871,6 +880,14 @@ internal object BareTexFencer {
                     continue
                 }
                 if (wasScriptArg && cmd in NON_BARE_SCRIPT_COMMANDS) return false
+                if (cmd in OPT_BRACKET_ARG_COMMANDS) {
+                    val optStart = skipWsAndComments(trimmed, i)
+                    if (optStart < trimmed.length && trimmed[optStart] == '[') {
+                        val optEnd = skipOptionalBracketArg(trimmed, optStart)
+                        if (optEnd == -1) return false
+                        optArgEnds.add(optEnd - 1)
+                    }
+                }
                 finishAtom(frame)
                 continue
             }
@@ -880,6 +897,7 @@ internal object BareTexFencer {
 
         return braceDepth == 0 &&
             leftRightBraceDepths.isEmpty() &&
+            optArgEnds.isEmpty() &&
             envStack.isEmpty() &&
             scriptStack[0].pendingScriptArgs == 0
     }

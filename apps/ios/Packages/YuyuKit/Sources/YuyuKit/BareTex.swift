@@ -232,6 +232,10 @@ public enum BareTex {
     "choose", "atop", "over", "above", "brace", "brack",
   ]
 
+  private static let optBracketArgCommands: Set<String> = [
+    "sqrt", "smash", "xrightarrow", "xleftarrow", "xleftrightarrow",
+  ]
+
   private static let delimiterCommands: Set<String> = [
     "langle", "rangle", "lfloor", "rfloor", "lceil", "rceil",
     "lvert", "rvert", "lVert", "rVert", "vert", "Vert",
@@ -388,6 +392,21 @@ public enum BareTex {
     return i
   }
 
+  private static func skipWsAndComments(_ scalars: [Unicode.Scalar], start: Int) -> Int {
+    var i = start
+    while i < scalars.count {
+      let ch = scalars[i]
+      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        i += 1
+      } else if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: scalars.count)
+      } else {
+        break
+      }
+    }
+    return i
+  }
+
   private static func hasUnescapedHash(_ scalars: [Unicode.Scalar], start: Int, end: Int) -> Bool {
     var i = start
     while i < end {
@@ -432,19 +451,10 @@ public enum BareTex {
   }
 
   private static func skipOptionalBracketArg(_ scalars: [Unicode.Scalar], start: Int) -> Int {
-    var i = start
-    while i < scalars.count {
-      let ch = scalars[i]
-      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
-        i += 1
-      } else if ch == "%" {
-        i = skipPercentComment(scalars, start: i, end: scalars.count)
-      } else {
-        break
-      }
-    }
+    let i = skipWsAndComments(scalars, start: start)
     guard i < scalars.count, scalars[i] == "[" else { return start }
     var depth = 0
+    var braceDepth = 0
     var j = i
     while j < scalars.count {
       let ch = scalars[j]
@@ -456,9 +466,13 @@ public enum BareTex {
         j = skipPercentComment(scalars, start: j, end: scalars.count)
         continue
       }
-      if ch == "[" {
+      if ch == "{" {
+        braceDepth += 1
+      } else if ch == "}" {
+        if braceDepth > 0 { braceDepth -= 1 }
+      } else if ch == "[" && braceDepth == 0 {
         depth += 1
-      } else if ch == "]" {
+      } else if ch == "]" && braceDepth == 0 {
         depth -= 1
         if depth == 0 { return j + 1 }
       }
@@ -468,17 +482,7 @@ public enum BareTex {
   }
 
   private static func readTexArgEnd(_ scalars: [Unicode.Scalar], start: Int) -> Int {
-    var i = start
-    while i < scalars.count {
-      let ch = scalars[i]
-      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
-        i += 1
-      } else if ch == "%" {
-        i = skipPercentComment(scalars, start: i, end: scalars.count)
-      } else {
-        break
-      }
-    }
+    let i = skipWsAndComments(scalars, start: start)
     guard i < scalars.count else { return -1 }
     let ch = scalars[i]
     if ch == "}" || ch == "&" { return -1 }
@@ -498,17 +502,7 @@ public enum BareTex {
   }
 
   private static func readDelimiterEnd(_ scalars: [Unicode.Scalar], start: Int) -> Int {
-    var i = start
-    while i < scalars.count {
-      let ch = scalars[i]
-      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
-        i += 1
-      } else if ch == "%" {
-        i = skipPercentComment(scalars, start: i, end: scalars.count)
-      } else {
-        break
-      }
-    }
+    let i = skipWsAndComments(scalars, start: start)
     guard i < scalars.count else { return -1 }
     let ch = scalars[i]
     if ch == "(" || ch == ")" || ch == "[" || ch == "]" || ch == "." || ch == "|" || ch == "/" || ch == "<" || ch == ">" {
@@ -615,6 +609,7 @@ public enum BareTex {
     let allowsAmp: Bool
     let braceDepth: Int
     let leftRightDepth: Int
+    let optArgDepth: Int
   }
 
   private struct ScriptFrame {
@@ -657,6 +652,7 @@ public enum BareTex {
     let scalars = Array(trimmed.unicodeScalars)
     var braceDepth = 0
     var leftRightBraceDepths: [Int] = []
+    var optArgEnds: [Int] = []
     var envStack: [EnvFrame] = []
     var scriptStack: [ScriptFrame] = [ScriptFrame(isScriptGroup: false)]
     var i = 0
@@ -693,13 +689,20 @@ public enum BareTex {
         i += 1
         continue
       }
+      if ch == "]" && optArgEnds.last == i {
+        optArgEnds.removeLast()
+        finishAtom(&scriptStack[topIdx])
+        i += 1
+        continue
+      }
       if ch == "#" { return false }
       if ch == "&" {
         if scriptStack[topIdx].pendingScriptArgs > 0 { return false }
         guard let envTop = envStack.last,
           envTop.allowsAmp,
           envTop.braceDepth == braceDepth,
-          envTop.leftRightDepth == leftRightBraceDepths.count
+          envTop.leftRightDepth == leftRightBraceDepths.count,
+          envTop.optArgDepth == optArgEnds.count
         else { return false }
         resetScript(&scriptStack[topIdx])
         i += 1
@@ -771,7 +774,7 @@ public enum BareTex {
         }
         if cmd == "begin" || cmd == "end" {
           if wasScriptArg { return false }
-          while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t") { i += 1 }
+          i = skipWsAndComments(scalars, start: i)
           let closeEnv = skipBalancedBraces(scalars, start: i)
           if closeEnv == -1 { return false }
           let envName = String(String.UnicodeScalarView(scalars[(i + 1)..<(closeEnv - 1)]))
@@ -780,7 +783,7 @@ public enum BareTex {
           i = closeEnv
           if cmd == "begin" {
             if envWithExtraArg.contains(envName) {
-              while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t") { i += 1 }
+              i = skipWsAndComments(scalars, start: i)
               let closeExtra = skipBalancedBraces(scalars, start: i)
               if closeExtra == -1 { return false }
               i = closeExtra
@@ -789,12 +792,14 @@ public enum BareTex {
               EnvFrame(
                 allowsAmp: !nonAmpersandEnvironments.contains(envName),
                 braceDepth: braceDepth,
-                leftRightDepth: leftRightBraceDepths.count
+                leftRightDepth: leftRightBraceDepths.count,
+                optArgDepth: optArgEnds.count
               ))
           } else {
             guard let envTop = envStack.popLast(),
               envTop.braceDepth == braceDepth,
-              envTop.leftRightDepth == leftRightBraceDepths.count
+              envTop.leftRightDepth == leftRightBraceDepths.count,
+              envTop.optArgDepth == optArgEnds.count
             else { return false }
           }
           resetScript(&scriptStack[topIdx])
@@ -805,8 +810,7 @@ public enum BareTex {
             return false
           }
           if cmd == "tag" && i < scalars.count && scalars[i] == "*" { i += 1 }
-          var scan = i
-          while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
+          let scan = skipWsAndComments(scalars, start: i)
           if scan < scalars.count && scalars[scan] == "{" {
             let closeArg = skipBalancedBraces(scalars, start: scan)
             if closeArg == -1 { return false }
@@ -824,8 +828,7 @@ public enum BareTex {
         }
         if cmd == "color" {
           if wasScriptArg { return false }
-          var scan = i
-          while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
+          let scan = skipWsAndComments(scalars, start: i)
           let colorEnd = skipBalancedBraces(scalars, start: scan)
           if colorEnd == -1 { return false }
           i = colorEnd
@@ -834,17 +837,10 @@ public enum BareTex {
         }
         if cmd == "textcolor" {
           if wasScriptArg { return false }
-          var scan = i
-          while scan < scalars.count && (scalars[scan] == " " || scalars[scan] == "\t") { scan += 1 }
+          let scan = skipWsAndComments(scalars, start: i)
           let colorEnd = skipBalancedBraces(scalars, start: scan)
           if colorEnd == -1 { return false }
-          var bodyStart = colorEnd
-          while bodyStart < scalars.count
-            && (scalars[bodyStart] == " " || scalars[bodyStart] == "\t" || scalars[bodyStart] == "\n"
-              || scalars[bodyStart] == "\r")
-          {
-            bodyStart += 1
-          }
+          let bodyStart = skipWsAndComments(scalars, start: colorEnd)
           if skipBalancedBraces(scalars, start: bodyStart) == -1 { return false }
           i = bodyStart
           resetScript(&scriptStack[topIdx])
@@ -877,8 +873,12 @@ public enum BareTex {
           if cmd == "operatorname" && i < scalars.count && scalars[i] == "*" { i += 1 }
           var scan = i
           if cmd == "sqrt" {
-            scan = skipOptionalBracketArg(scalars, start: scan)
-            if scan == -1 { return false }
+            let optStart = skipWsAndComments(scalars, start: scan)
+            if optStart < scalars.count && scalars[optStart] == "[" {
+              scan = skipOptionalBracketArg(scalars, start: optStart)
+              if scan == -1 { return false }
+              optArgEnds.append(scan - 1)
+            }
           }
           if readTexArgEnd(scalars, start: scan) == -1 { return false }
           if wasScriptArg {
@@ -889,6 +889,14 @@ public enum BareTex {
           continue
         }
         if wasScriptArg && nonBareScriptCommands.contains(cmd) { return false }
+        if optBracketArgCommands.contains(cmd) {
+          let optStart = skipWsAndComments(scalars, start: i)
+          if optStart < scalars.count && scalars[optStart] == "[" {
+            let optEnd = skipOptionalBracketArg(scalars, start: optStart)
+            if optEnd == -1 { return false }
+            optArgEnds.append(optEnd - 1)
+          }
+        }
         finishAtom(&scriptStack[topIdx])
         continue
       }
@@ -898,6 +906,7 @@ public enum BareTex {
 
     return braceDepth == 0
       && leftRightBraceDepths.isEmpty
+      && optArgEnds.isEmpty
       && envStack.isEmpty
       && scriptStack[0].pendingScriptArgs == 0
   }

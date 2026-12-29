@@ -572,3 +572,29 @@ test('steps by Unicode code points for non-BMP math symbols', () => {
     assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), `$$\n${input}\n$$`, `valid non-BMP bare TeX must stay wrapped: ${input}`);
   }
 });
+
+test('checks newline text arguments and rejects ampersands inside optional bracket arguments', () => {
+  const rejected = [
+    '\\text\n{A & B} = \\frac{1}{2}',
+    '\\text\n{A # B} = \\frac{1}{2}',
+    '\\text % comment\n{A & B} = \\frac{1}{2}',
+    '\\begin{aligned} \\sqrt[a & b]{c} &= 1 \\end{aligned}',
+    '\\begin{aligned} A \\xrightarrow[a & b]{c} B &= 1 \\end{aligned}',
+    '\\begin{aligned} \\smash[a & b]{c} &= 1 \\end{aligned}',
+  ];
+  for (const input of rejected) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `invalid text/opt-arg TeX must stay plain text: ${input}`);
+  }
+  const accepted = [
+    '\\text\n{A \\& B} = \\frac{1}{2}',
+    '\\text % comment\n{A \\& B} = \\frac{1}{2}',
+    '\\begin{aligned} [a & b] &= 1 \\end{aligned}',
+    '\\begin{aligned} \\sqrt[3]{x} &= 1 \\end{aligned}',
+    '\\begin{aligned} \\sqrt[a + [b]]{c} &= 1 \\end{aligned}',
+    '\\begin{aligned} \\sqrt[{a + [b]}]{c} &= 1 \\end{aligned}',
+    '\\begin{aligned} \\sqrt[\\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}]{x} &= 1 \\end{aligned}',
+  ];
+  for (const input of accepted) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), `$$\n${input}\n$$`, `valid text/opt-arg TeX must stay wrapped: ${input}`);
+  }
+});
