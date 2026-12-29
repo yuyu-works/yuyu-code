@@ -1002,7 +1002,8 @@ function AnswerBody({
         decision: decided,
         hostIds: [hostOfSession(item.summary), item.hostId],
       })
-      if (permission) dismissStaleRequest(item.sessionId, item.entryId, permission.requestId, permission.version)
+      if (permission)
+        dismissStaleRequest(item.sessionId, item.entryId, permission.requestId, permission.version)
       else {
         markRequestAnsweredOptimistic(
           item.sessionId,
@@ -1022,7 +1023,12 @@ function AnswerBody({
             : t('inbox.requests.expired')
         setSettled(message)
         toast(message)
-        dismissStaleRequest(item.sessionId, item.entryId, permission?.requestId, permission?.version)
+        dismissStaleRequest(
+          item.sessionId,
+          item.entryId,
+          permission?.requestId,
+          permission?.version,
+        )
       } else toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
       pendingAnswers.delete(instance)

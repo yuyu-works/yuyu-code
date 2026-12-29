@@ -191,7 +191,11 @@ beforeEach(async () => {
   vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
   const request = (method: string, params: RespondParams) => {
     if (method !== 'permissions.respond') return new Promise(() => {})
-    answers.push({ requestId: params.requestId, optionId: params.optionId, version: params.version })
+    answers.push({
+      requestId: params.requestId,
+      optionId: params.optionId,
+      version: params.version,
+    })
     return Promise.resolve(undefined)
   }
   Object.defineProperty(window, 'kettu', {

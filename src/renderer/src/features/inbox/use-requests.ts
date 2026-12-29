@@ -571,7 +571,8 @@ export function requestInstance(item: InboxRequestItem): string {
 function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const bucket = useInboxRequestsStore.getState().bySession[sessionId]
   const replica = useThreadsStore.getState().replicas[sessionId]?.state
-  const live = replica?.byId[entryId] ?? bucket?.entries.find((candidate) => candidate.id === entryId)
+  const live =
+    replica?.byId[entryId] ?? bucket?.entries.find((candidate) => candidate.id === entryId)
   const matches =
     live === entry ||
     (live &&

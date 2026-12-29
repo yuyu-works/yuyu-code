@@ -204,9 +204,7 @@ async function submitPermission(
   sessionId: string,
   { requestId, version }: PermissionRef,
   answer:
-    | { optionId: string; note?: string }
-    | { answers: QuestionAnswer[] }
-    | { values: FormValues },
+    { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
   targetSessionId = sessionId,
 ): Promise<void> {
   // A cross-host escalation has its own revision on the Bot's computer.

@@ -6,7 +6,12 @@ import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { markHidden } from '@shared/hidden-text'
 import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
-import type { AnsweredQuestion, PendingPermission, PendingQuestion, QuestionAnswer } from '@shared/thread'
+import type {
+  AnsweredQuestion,
+  PendingPermission,
+  PendingQuestion,
+  QuestionAnswer,
+} from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
