@@ -8,7 +8,12 @@ import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
-import com.anzhiyu.yuyucode.kit.model.OverviewBucket
+import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
+import com.anzhiyu.yuyucode.kit.model.LastTurn
+import com.anzhiyu.yuyucode.kit.model.OverviewBucket as Bucket
 import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.RoundView
@@ -105,7 +110,7 @@ class OverviewProjectionTest {
             askedAt = 2_000.0,
         )
         val row = project(state, request).active.single()
-        assertEquals(OverviewBucket.WAITING, row.bucket)
+        assertEquals(Bucket.WAITING, row.bucket)
         assertEquals(task.id, row.task?.id)
         assertEquals("blocking:permission", row.waiting?.parentId)
         assertEquals("Run tests", row.activity)
@@ -124,7 +129,7 @@ class OverviewProjectionTest {
         )
         val active = project(state(working), stale).active.single()
         assertNull(active.waiting)
-        assertEquals(OverviewBucket.RUNNING, active.bucket)
+        assertEquals(Bucket.RUNNING, active.bucket)
         assertEquals("Build", active.activity)
         val finished = working.copy(
             steps = listOf(step.copy(state = StepState.DONE)), status = TaskStatus.DONE, running = false,
@@ -132,7 +137,40 @@ class OverviewProjectionTest {
         val idle = project(state(finished), stale)
         assertTrue(idle.active.isEmpty())
         assertNull(idle.items.single().waiting)
-        assertEquals(OverviewBucket.IDLE, idle.items.single().bucket)
+        assertEquals(Bucket.IDLE, idle.items.single().bucket)
+    }
+
+    @Test
+    fun earlierOpenHandOffWinsOverANewerReportFromTheSameSender() {
+        val open = AgentInboxItem(
+            "open", "s-build", taskId = task.id, title = "Review", kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.APPROVAL,
+        )
+        val report = open.copy(id = "report", kind = AgentInboxKind.REPORT, renderKind = AgentInboxRenderKind.REPORT)
+        val thread = InboxSenderThread(host.id, open.effectiveSender, report, listOf(open), false, true)
+        val working = task.copy(
+            needsYou = false, running = true, needKinds = null, steps = listOf(step.copy(state = StepState.RUNNING)),
+        )
+        val hosts = listOf(host to state(working))
+        val projection = projectOverview(hosts, RequestStore.Snapshot(), emptyList(), listOf(thread))
+        assertEquals("inbox:open", projection.waiting.single().waiting?.parentId)
+        val muted = projectOverview(hosts, RequestStore.Snapshot(), emptyList(), listOf(thread.copy(isMuted = true)))
+        assertTrue(muted.waiting.isEmpty())
+    }
+
+    @Test
+    fun resumeOnlyAppliesToStoppedUserSessions() {
+        val stopped = SessionSummary(
+            id = "s", agentId = "claude-code", projectPath = "/work/app", status = SessionStatus.READY,
+            lastTurn = LastTurn(LastTurn.Reason.CANCELLED, 1_000.0),
+        )
+        val state = state(task, listOf(stopped))
+        val row = project(state).items.single { it.session?.id == stopped.id }
+        assertTrue(row.canResume)
+        assertFalse(row.canStop)
+        assertFalse(row.copy(session = stopped.copy(origin = SessionOrigin.BOT_WORK)).canResume)
+        assertFalse(row.copy(session = stopped.copy(status = SessionStatus.RUNNING)).canResume)
+        assertFalse(project(state).items.single { it.task != null }.canResume)
     }
 
     @Test

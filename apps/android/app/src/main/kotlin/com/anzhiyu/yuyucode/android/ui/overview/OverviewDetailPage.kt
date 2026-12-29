@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -308,6 +309,9 @@ private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView) {
     )
 }
 
+// A send continues on the app scope while this detail page can be closed and reopened.
+private val sendingReplies = mutableStateMapOf<Pair<HostModel, String>, Boolean>()
+
 @Composable
 private fun SessionBody(app: AppModel, item: OverviewWorkItem, onNavigate: (AppRoute) -> Unit) {
     val host = item.host
@@ -341,7 +345,8 @@ private fun SessionBody(app: AppModel, item: OverviewWorkItem, onNavigate: (AppR
     if (online && !session.isBotWork && !session.isBotMain && item.waiting == null) {
         val id = "overview-reply/${session.id}"
         val draft = app.agentInbox.draft(host.id, id, blocking = true)
-        var sending by remember(host, id) { mutableStateOf(false) }
+        val key = host to id
+        val sending = sendingReplies[key] == true
         val label = YuyuStrings.t("Reply")
         NoteBar(
             text = draft.text,
@@ -349,14 +354,24 @@ private fun SessionBody(app: AppModel, item: OverviewWorkItem, onNavigate: (AppR
             placeholder = label, spoken = label, ready = !sending && draft.text.isNotBlank(),
             sending = sending, returnToSend = false,
             send = {
-                if (!sending && draft.text.isNotBlank()) {
-                    sending = true
+                if (key !in sendingReplies && draft.text.isNotBlank()) {
+                    sendingReplies[key] = true
                     val text = draft.text.trim()
+                    val account = app.account
+                    val login = account.sessionGeneration
+                    fun sameOwner() = account === app.account && account.sessionGeneration == login &&
+                        app.hostById(host.id) === host && host.state.value.accountId == item.state.accountId
                     app.launchPersistentAction {
-                        fun arrived() = app.agentInbox.consumeBlockingNote(host.id, id, draft)
+                        fun arrived() {
+                            if (sameOwner()) app.agentInbox.consumeBlockingNote(host.id, id, draft)
+                        }
                         try {
                             host.sendOnce.send(place = id, to = session.id, sent = listOf(text), arrived = { arrived() }) { request ->
-                                check(app.hostById(host.id) === host && host.isOnline && !host.state.value.isSessionArchived(session.id)) {
+                                val state = host.state.value
+                                val live = state.session(session.id)
+                                check(sameOwner() && host.isOnline && live != null && live.createdAt == session.createdAt &&
+                                    !live.isBotMain && !live.isBotWork && !state.isSessionArchived(session.id)
+                                ) {
                                     YuyuStrings.t("Computer is offline")
                                 }
                                 host.client.queue(session.id, listOf(UserContent.Text(text)), requestId = request)
@@ -365,9 +380,9 @@ private fun SessionBody(app: AppModel, item: OverviewWorkItem, onNavigate: (AppR
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            app.showToast(error.message ?: YuyuStrings.t("Failed to send"))
+                            if (sameOwner()) app.showToast(error.message ?: YuyuStrings.t("Failed to send"))
                         } finally {
-                            sending = false
+                            sendingReplies.remove(key)
                         }
                     }
                 }

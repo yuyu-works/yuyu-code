@@ -10,10 +10,12 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.answerStep
 import com.anzhiyu.yuyucode.kit.client.cancelRun
 import com.anzhiyu.yuyucode.kit.client.cancelTask
-import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
+import com.anzhiyu.yuyucode.kit.client.resumeInterruptedIfSupported
 import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.updateTask
+import com.anzhiyu.yuyucode.android.ui.home.hasOpenTurn
+import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import kotlinx.coroutines.CancellationException
@@ -85,9 +87,13 @@ internal fun scheduleOverviewAnswer(
             if (!host.answers.verifyAllow(allows = approve != false)) return@launchPersistentAction
             if (!sameOwner()) return@launchPersistentAction
             var toastId: Long? = null
+            fun clearUndo() {
+                if (toastId != null && app.state.value.toast?.id == toastId) app.dismissToast()
+            }
             val scheduled = coordinator.schedule(
                 key = key,
                 send = {
+                    clearUndo()
                     check(sameOwner() && host.isOnline) { staleRequest() }
                     val fresh = host.client.task(view.id)
                     check(sameOwner() && isCurrentWorkflowAnswer(view, fresh, need)) { staleRequest() }
@@ -100,11 +106,11 @@ internal fun scheduleOverviewAnswer(
                 },
                 onSuccess = {
                     if (sameOwner()) {
-                        if (app.state.value.toast?.id == toastId) app.dismissToast()
                         host.scheduleRefresh()
                         onSuccess()
                     }
                 },
+                onUndo = ::clearUndo,
                 onFailure = { error ->
                     if (sameOwner()) {
                         host.scheduleRefresh()
@@ -112,13 +118,8 @@ internal fun scheduleOverviewAnswer(
                     }
                 },
             )
-            if (scheduled) {
-                app.showToast(
-                    message = YuyuStrings.t("Sending in 5 seconds"),
-                    actionLabel = YuyuStrings.t("Undo"),
-                    onAction = { coordinator.undo(key) },
-                )
-                toastId = app.state.value.toast?.id
+            if (scheduled && coordinator.isPending(key)) {
+                toastId = app.showOverviewUndo(YuyuStrings.t("Sending in 5 seconds")) { coordinator.undo(key) }
             }
         } finally {
             verifying.remove(key)
@@ -241,12 +242,30 @@ internal object OverviewActions {
                     staleRequest()
                 }
                 when {
-                    action == OverviewAction.STOP && item.canStop && live.status.isRunning &&
+                    action == OverviewAction.STOP && item.canStop && live.hasOpenTurn &&
                         (session == null || live.turnStartedAt == session.turnStartedAt) -> host.client.cancel(id)
-                    action == OverviewAction.ARCHIVE && item.canArchive && !live.status.isRunning &&
-                        live.status == session?.status -> host.client.archive(id, subSessions = true)
-                    action == OverviewAction.RESUME && item.canResume && live.interrupted == session?.interrupted ->
-                        check(host.client.resumeInterrupted(id)) { YuyuStrings.t("Open session to resume") }
+                    action == OverviewAction.ARCHIVE && item.canArchive && !live.hasOpenTurn &&
+                        live.status == session?.status -> {
+                        host.client.archive(id, subSessions = true)
+                        app.notifications.cancelForSession(host.id, id)
+                    }
+                    action == OverviewAction.RESUME && item.canResume && session != null &&
+                        !live.hasOpenTurn && live.interrupted == session.interrupted && live.lastTurn == session.lastTurn -> {
+                        // A negative receipt is authoritative. Only an unsupported method may fall back to queue.
+                        val resumed = if (live.isInterrupted) host.client.resumeInterruptedIfSupported(id) else null
+                        if (resumed == null) {
+                            val text = YuyuStrings.t("Continue")
+                            val place = "overview-resume/$id/${live.lastTurn?.endedAt}"
+                            host.sendOnce.send(place, id, listOf(text), arrived = { host.scheduleRefresh() }) { request ->
+                                val current = host.state.value
+                                check(app.hostById(host.id) === host && host.isOnline &&
+                                    current.accountId == state.accountId && !current.isSessionArchived(id) &&
+                                    current.session(id) == live
+                                ) { staleRequest() }
+                                host.client.queue(id, listOf(UserContent.Text(text)), requestId = request)
+                            }
+                        } else check(resumed) { YuyuStrings.t("Open session to resume") }
+                    }
                     else -> error(staleRequest())
                 }
             }

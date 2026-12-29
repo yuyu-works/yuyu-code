@@ -25,7 +25,9 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
+import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.OverviewAwayTracker
@@ -117,7 +119,8 @@ internal data class OverviewWorkItem(
         session != null -> !canStop && bucket != Bucket.WAITING && bucket != Bucket.RUNNING && !session.isBotMain
         else -> false
     }
-    val canResume: Boolean get() = !canStop && session?.isInterrupted == true
+    val canResume: Boolean get() = !canStop && session != null && !session.isBotMain && !session.isBotWork &&
+        bucket == Bucket.STOPPED && (session.isInterrupted || session.endedReason == LastTurn.Reason.CANCELLED)
     val destination: AppRoute? get() = when {
         task != null -> AppRoute.Task(TaskRef(host.id, task.id))
         routine != null -> AppRoute.RoutineDetail(host.id, routine.id)
@@ -182,11 +185,6 @@ private fun WaitingRequestEntry.workId(): String {
     }
 }
 
-private fun InboxSenderThread.workId(): String {
-    val key = OverviewWaitingKey.fromInboxSender(hostId, sender, latest.taskId, latest.routineId, latest.sessionId)
-    return "${key.kind.rawValue}:$hostId/${key.id}"
-}
-
 private fun TaskSummary.bucket(node: HomeNode): Bucket = when {
     status == TaskStatus.CANCELLED -> Bucket.STOPPED
     status == TaskStatus.DONE || status == TaskStatus.DROPPED -> if (unread) Bucket.DONE_UNREAD else Bucket.IDLE
@@ -200,8 +198,9 @@ private fun TaskSummary.bucket(node: HomeNode): Bucket = when {
 private fun SessionSummary.bucket(node: HomeNode?): Bucket = when {
     node?.needsYou == true || (!isBotWork && isWaitingUser) -> Bucket.WAITING
     isInterrupted || attention == SessionAttention.ERROR || status == SessionStatus.FAILED -> Bucket.STOPPED
-    endedReason == LastTurn.Reason.FAILED || endedReason == LastTurn.Reason.LIMIT -> Bucket.STOPPED
     node?.running == true || node?.waitsOnBackground == true || isWorking || isBotWork && isWaitingUser -> Bucket.RUNNING
+    endedReason == LastTurn.Reason.FAILED || endedReason == LastTurn.Reason.LIMIT ||
+        endedReason == LastTurn.Reason.CANCELLED -> Bucket.STOPPED
     node?.isUnread == true || isUnread -> Bucket.DONE_UNREAD
     else -> Bucket.IDLE
 }
@@ -222,9 +221,18 @@ internal fun projectOverview(
         firstEntry.putIfAbsent(entry.workId(), entry)
         waiting.putIfAbsent(entry.workId(), AppRoute.OverviewDetail(entry.host.id, "blocking:${entry.id}"))
     }
-    val handoffs = threads.filter { it.hasWaitingHandOff }.associateBy { it.workId() }
-    for (thread in handoffs.values) {
-        waiting.putIfAbsent(thread.workId(), AppRoute.OverviewDetail(thread.hostId, "inbox:${thread.latest.id}"))
+    val handoffs = linkedMapOf<String, AgentInboxItem>()
+    for (thread in threads) {
+        if (thread.isMuted) continue
+        val open = thread.allItems.firstOrNull {
+            it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN
+        } ?: continue
+        val key = OverviewWaitingKey.fromInboxSender(
+            thread.hostId, thread.sender, open.taskId, open.routineId, open.sessionId,
+        )
+        val id = "${key.kind.rawValue}:${key.hostId}/${key.id}"
+        handoffs.putIfAbsent(id, open)
+        waiting.putIfAbsent(id, AppRoute.OverviewDetail(thread.hostId, "inbox:${open.id}"))
     }
     val live = buildOverviewLiveJobs(hosts, routines)
     val botJobs = live.filter { it.kind == OverviewLiveJobKind.Bot }
@@ -318,7 +326,7 @@ internal fun projectOverview(
         if (id in rows) continue
         val (host, state) = hostById[target.hostId] ?: continue
         val entry = firstEntry[id]
-        val msg = handoffs[id]?.latest
+        val msg = handoffs[id]
         val kind = when (id.substringBefore(':')) {
             "task" -> OverviewKind.WORKFLOW
             "routine" -> OverviewKind.ROUTINE

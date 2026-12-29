@@ -1,9 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,7 +25,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -218,7 +220,10 @@ internal fun OverviewView(
                             if (group.id in folded) continue
                             items(group.items, key = { it.id }) { row ->
                                 OverviewWorkRow(
+                                    app = app,
                                     item = row,
+                                    busy = busy,
+                                    onApply = { action -> apply(action, listOf(row)) },
                                     editing = editing,
                                     checked = row.id in selected,
                                     focused = row.id == detail?.id,
@@ -469,9 +474,13 @@ internal fun OverviewStatus(item: OverviewWorkItem) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OverviewWorkRow(
+    app: AppModel,
     item: OverviewWorkItem,
+    busy: Boolean,
+    onApply: (OverviewAction) -> Unit,
     editing: Boolean,
     checked: Boolean,
     focused: Boolean,
@@ -482,6 +491,7 @@ private fun OverviewWorkRow(
     onOpen: (String?) -> Unit,
 ) {
     val colors = Palette.colors
+    var menu by remember(item.id, editing) { mutableStateOf(false) }
     val shape = RoundedCornerShape(15.dp)
     val type = when (item.kind) {
         OverviewKind.BOT -> YuyuStrings.t("Bot")
@@ -492,7 +502,10 @@ private fun OverviewWorkRow(
     Column(
         Modifier.fillMaxWidth().clip(shape).background(colors.card)
             .border(if (focused) 1.dp else 0.5.dp, if (focused) colors.control else colors.line, shape)
-            .clickable { onOpen(null) }.padding(horizontal = 13.dp, vertical = 12.dp),
+            .combinedClickable(
+                onClick = { onOpen(null) },
+                onLongClick = if (editing) null else ({ menu = true }),
+            ).padding(horizontal = 13.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -512,12 +525,16 @@ private fun OverviewWorkRow(
             OverviewMiniFlowchart(task, item.state, expandedFlow, onStep = onOpen)
         }
         val plan = item.session?.plan
-        val progress = if (plan != null && plan.total > 0) "${plan.done}/${plan.total}" else null
+        val progress = if (plan != null && plan.total > 0) {
+            val current = minOf(plan.total, maxOf(plan.done + 1, (plan.current?.index ?: plan.done) + 1))
+            "$current/${plan.total}"
+        } else null
         val time = item.updatedAt.takeIf { it > 0 }?.let { formatShortAgo(it) }
         Text(
             listOfNotNull(type, item.state.name, progress, time).joinToString(" · "),
             color = colors.ink2, style = YuyuType.tag,
         )
+        if (!editing) OverviewRowMenu(app, item, menu, busy, { menu = false }, onNavigate, onApply)
         if (item.children.isNotEmpty() && !editing) {
             Text(
                 YuyuStrings.tf("Sub-sessions · %lld", item.children.size),

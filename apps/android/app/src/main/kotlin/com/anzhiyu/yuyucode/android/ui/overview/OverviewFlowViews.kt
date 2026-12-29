@@ -92,6 +92,7 @@ internal fun OverviewMiniFlowchart(
         OverviewFlowSummaryLayout.of(
             task = task,
             mode = if (expanded) OverviewFlowSummaryLayout.Mode.EXPANDED else OverviewFlowSummaryLayout.Mode.COMPACT,
+            roundLabel = { YuyuStrings.tf("Round %lld", it) },
             waitingLabel = YuyuStrings.t("Needs you (Inbox)"),
             secondaryLabel = { labels[it.id].orEmpty() },
         )
@@ -182,8 +183,14 @@ internal fun OverviewMiniFlowchart(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    val title = when {
+                        expanded -> step.shownName
+                        step.state == StepState.NEEDS_YOU -> "${step.shownName} · ${step.statusText()}"
+                        step.rounds > 1 -> "${step.shownName} · ${YuyuStrings.tf("Round %lld", step.rounds)}"
+                        else -> step.shownName
+                    }
                     Text(
-                        step.shownName,
+                        title,
                         color = colors.ink,
                         style = YuyuType.tag.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
                         maxLines = 1,

@@ -2,7 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.overview
 
 import kotlinx.coroutines.CancellationException
 
-/** Action rendered at the trailing edge of a Overview Live Work row. */
+/** Action rendered at the trailing edge of an Overview Live Work row. */
 internal enum class OverviewLiveJobRowAction {
     Resume,
     CancelWorkflow,
@@ -10,7 +10,7 @@ internal enum class OverviewLiveJobRowAction {
     None,
 }
 
-/** Resolves the trailing action for a Overview Live Work row. */
+/** Resolves the trailing action for an Overview Live Work row. */
 internal fun resolveOverviewLiveJobRowAction(
     kind: OverviewLiveJobKind,
     canResume: Boolean,
@@ -22,15 +22,8 @@ internal fun resolveOverviewLiveJobRowAction(
     else -> OverviewLiveJobRowAction.None
 }
 
-internal fun resolveOverviewLiveJobRowAction(job: OverviewLiveJob): OverviewLiveJobRowAction =
-    resolveOverviewLiveJobRowAction(
-        kind = job.kind,
-        canResume = job.canResume,
-        canStop = job.canStop,
-    )
-
 /**
- * Pure snapshot of a Overview live job row used by [OverviewWorkflowCancelState] and
+ * Pure snapshot of an Overview live job row used by [OverviewWorkflowCancelState] and
  * [OverviewWorkflowCancelCoordinator] so confirmation and reconciliation logic is unit-testable
  * without Android UI dependencies.
  */
@@ -46,10 +39,9 @@ internal data class OverviewWorkflowCancelCandidate(
 ) {
     /** True only for a running workflow task that can currently be cancelled from Overview. */
     val isCancellableWorkflow: Boolean
-        get() = kind == OverviewLiveJobKind.Workflow &&
-            state == OverviewLiveJobState.Running &&
-            canStop &&
-            taskId.isNotBlank()
+        get() = state == OverviewLiveJobState.Running && taskId.isNotBlank() &&
+            resolveOverviewLiveJobRowAction(kind, canResume = false, canStop = canStop) ==
+            OverviewLiveJobRowAction.CancelWorkflow
 }
 
 internal fun OverviewLiveJob.toWorkflowCancelCandidate(): OverviewWorkflowCancelCandidate =
