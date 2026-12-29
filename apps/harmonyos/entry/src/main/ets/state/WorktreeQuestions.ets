@@ -98,8 +98,8 @@ export function taskWorktreeQuestion(store: AppStore, hostId: string, taskId: st
   const question = new WorktreeQuestion(new WorktreeRemoval(
     (): Promise<WorktreeInspection> => store.inspectTaskWorktree(hostId, taskId, kept.lane),
     async (shown: WorktreeInspection): Promise<WorktreeRemoved> => {
-      await store.endWorktreeTerminals(hostId, kept.path, []);
       const result = await store.removeTaskWorktree(hostId, taskId, kept.lane, shown);
+      if (result.kept.length === 0) await store.endWorktreeTerminals(hostId, kept.path, []);
       const removed: WorktreeRemoved = {
         text: result.kept.length === 0
           ? fillWords(copy.removedOnly, 'title', kept.branch) : fillWords(copy.partKept, 'branch', kept.branch),
