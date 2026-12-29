@@ -233,7 +233,7 @@
       "nameHint": "智能体用这个名字称呼它：小写字母、数字、- 和 _。",
       "nameEmpty": "请填写名称。",
       "nameFormat": "只能用小写字母、数字、- 和 _，并以字母或数字开头。",
-      "nameReserved": "kettu 是 Kettu 自带服务器的名称。",
+      "nameReserved": "这个名字留给应用自带的服务器，请换一个。",
       "nameTaken": "已有服务器使用这个名称。",
       "kind": "连接方式",
       "kindUrl": "URL",

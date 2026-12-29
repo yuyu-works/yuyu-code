@@ -459,3 +459,41 @@ describe('what a plugin’s script adds', () => {
 function skillText(name: string): string {
   return `---\nname: ${name}\ndescription: Something.\n---\nDo it.\n`
 }
+
+it('reserves the app name for new plugin servers and keeps existing names on update', async () => {
+  const h = await installed()
+  await h.plugins.extensions.addServer(h.id, 'yuyu', HTTP)
+  expect(h.names().servers).toContain('yuyu-2')
+  const server = h.settings.servers.find((item) => item.name === 'yuyu-2')!
+  server.name = 'yuyu'
+  await h.plugins.extensions.addServer(h.id, 'yuyu', {
+    ...HTTP,
+    url: 'https://next.example.com/mcp',
+  })
+  expect(h.settings.servers.find((item) => item.id === server.id)?.name).toBe('yuyu')
+})
+
+it('keeps an existing app name when a packaged server is updated or restored', async () => {
+  const h = await installed()
+  for (const version of ['1.1.0', '1.2.0']) {
+    h.market.version = version
+    h.market.files = files(version, undefined, {
+      'mcp.json': JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: { packaged: HTTP, 'yuyu-code': HTTP },
+      }),
+    })
+    const [update] = await h.plugins.checkUpdates()
+    if (update?.held) await h.plugins.applyUpdate(h.id, update.held.updateToken, ['access'])
+    const added = h.settings.servers.find((server) => server.title === 'yuyu-code')!
+    expect(added.version).toBe(version)
+    if (version === '1.1.0') {
+      expect(added.name).toBe('yuyu-code-2')
+      added.name = 'yuyu-code'
+    }
+    expect(added.name).toBe('yuyu-code')
+  }
+  await h.plugins.uninstall(h.id, { undoable: true })
+  await h.plugins.restore(h.id)
+  expect(h.names().servers).toContain('yuyu-code')
+})

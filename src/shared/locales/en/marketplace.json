@@ -238,7 +238,7 @@
       "nameHint": "What agents call it: lowercase letters, digits, - and _.",
       "nameEmpty": "Give it a name.",
       "nameFormat": "Use lowercase letters, digits, - and _, starting with a letter or digit.",
-      "nameReserved": "kettu is the name of Kettu’s own server.",
+      "nameReserved": "This name is reserved for the app. Choose another.",
       "nameTaken": "Another server already has this name.",
       "kind": "Connects through",
       "kindUrl": "A URL",

@@ -239,3 +239,22 @@ describe('MCP discovery and firstOf handling for empty config files', () => {
     expect(await readConfiguredMcpNames(missingFirst)).toEqual(['fallback'])
   })
 })
+
+it('reserves the app name when discovering and importing a server', async () => {
+  const file = fileFor('standard', path.join(await makeTempDir(), 'servers.json'))
+  await writeFile(file.path, JSON.stringify({ mcpServers: { yuyu: { command: 'example' } } }))
+  const service = new McpDiscoveryService({
+    files: () => [file],
+    library: () => [],
+    changed: () => {},
+  })
+  try {
+    const row = (await service.scan()).servers[0]!
+    expect(row.nameConflict).toBe(true)
+    const choice = { id: row.id, agents: [] }
+    expect(() => service.prepare([{ ...choice, name: 'yuyu-code' }])).toThrow(/available/)
+    expect(service.prepare([{ ...choice, name: 'yuyu-2' }])[0]?.server.name).toBe('yuyu-2')
+  } finally {
+    service.stop()
+  }
+})
