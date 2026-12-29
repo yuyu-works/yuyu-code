@@ -1365,7 +1365,7 @@ export function overviewRowStatusLine(
     if (failedInboxItem) {
       return failedInboxItem.times && failedInboxItem.times > 1
         ? t('overview.status.failedTimes', { count: failedInboxItem.times })
-        : failedInboxItem.title
+        : localizeAutoFailedInboxTitle(failedInboxItem)
     }
     if (routine.lastRun?.error?.message) return routine.lastRun.error.message
     if (routine.lastRun?.output) return routine.lastRun.output.split('\n')[0]?.trim() || ''

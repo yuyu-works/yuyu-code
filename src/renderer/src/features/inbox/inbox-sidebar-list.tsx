@@ -22,6 +22,7 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { markSessionsRead } from '@renderer/stores/sessions'
 import { InboxRowMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { useInboxUndoBanner } from './message-actions'
 import { useInboxSenders, type InboxSenderRow } from './senders-model'
 import { formatInboxTime, formatLaterTime } from './time-format'
 
@@ -34,7 +35,7 @@ const INBOX_ROWS_GLIDE = rowGlide(
 /** Bottom-left 6-second Undo banner shared by wide sidebar list and narrow Inbox page. */
 export function InboxUndoBannerBar({ floating = false }: { floating?: boolean }) {
   const { t } = useTranslation('overview')
-  const undoBanner = useInboxUiStore((s) => s.undoBanner)
+  const undoBanner = useInboxUndoBanner()
   const undoPendingCommit = useInboxUiStore((s) => s.undoPendingCommit)
 
   if (!undoBanner) return null
