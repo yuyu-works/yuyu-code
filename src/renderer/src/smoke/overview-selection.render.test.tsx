@@ -174,22 +174,41 @@ it('keeps Run now independent across routine rows and retries a failed start', a
 it('blocks repeat stops only on the row still awaiting a reply', async () => {
   const first = useSessionsStore.getState().byId.running!
   const second = { ...first, id: 'second' }
-  useSessionsStore.getState().setAll([first, second])
+  const cut = useSessionsStore.getState().byId.finished!
+  useSessionsStore
+    .getState()
+    .setAll([first, second, { ...cut, interrupted: { at: Date.now(), reason: 'restart' } }])
   await showPage()
   const pending = Promise.withResolvers<void>()
-  const cancel = vi.spyOn(rpc, 'host').mockReturnValue(pending.promise)
+  const resume = Promise.withResolvers<{ resumed: boolean }>()
+  const cancel = vi
+    .spyOn(rpc, 'host')
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(undefined)
+    .mockReturnValueOnce(resume.promise)
   const stop = (id: string) =>
     document.querySelector<HTMLButtonElement>(`[data-overview-row="session:${id}"] .k-ov-act`)!
   fireEvent.click(stop(first.id))
   expect(stop(first.id).disabled).toBe(true)
   fireEvent.click(stop(first.id))
   fireEvent.click(stop(second.id))
+  const go = document.querySelector<HTMLButtonElement>('.k-ov-go')!
+  fireEvent.click(go)
+  fireEvent.click(go)
+  await settle()
+  expect(stop(first.id).disabled).toBe(true)
+  expect(stop(second.id).disabled).toBe(false)
+  expect(go.disabled).toBe(true)
   expect(cancel.mock.calls).toEqual([
     ['sessions.cancel', { sessionId: first.id }],
     ['sessions.cancel', { sessionId: second.id }],
+    ['sessions.resumeInterrupted', { sessionId: cut.id }],
   ])
   await act(async () => pending.resolve())
   expect(stop(first.id).disabled).toBe(false)
+  expect(go.disabled).toBe(true)
+  await act(async () => resume.resolve({ resumed: false }))
+  expect(go.disabled).toBe(false)
 })
 
 it('keeps a stuck step ahead of parallel work and interrupted sessions out of Running', async () => {
@@ -215,7 +234,7 @@ it('keeps a stuck step ahead of parallel work and interrupted sessions out of Ru
   const row = (key: string) => rows().find((r) => r.dataset.overviewRow === key)!
   expect(row('task:release').querySelector('[data-s="wait"]')).toBeTruthy()
   expect(row('task:release').querySelector('.k-ov-now')?.textContent).toContain('Merge changes')
-  expect(row('task:release').querySelector('.k-ov-act')).toBeNull()
+  expect(row('task:release').querySelector('.k-ov-act:not([data-ic])')).toBeNull()
   expect(row('session:running').querySelector('[data-s="run"]')).toBeTruthy()
   expect(row('session:finished').querySelector('[data-s="cut"]')).toBeTruthy()
   expect(row('session:finished').querySelector('.k-ov-now')?.textContent).toBe('Interrupted')
