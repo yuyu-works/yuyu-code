@@ -8,6 +8,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
+import { readCardDraft } from '@renderer/features/session/composer/drafts'
 import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
 import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { SyncDialogsHost } from '@renderer/features/settings/sync-dialogs'
@@ -151,7 +152,7 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(protectedText()).toContain('a.ts')
   })
 
-  it('protects the plan body and mode choices in the full session', async () => {
+  function renderPlan() {
     const entry: ToolEntry = {
       kind: 'tool',
       id: 'plan-prot',
@@ -171,11 +172,15 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       },
       permissionResult: null,
     } as ToolEntry
-    const { container } = render(
+    return render(
       <TooltipProvider>
         <PlanCard ref={createRef()} sessionId={SESSION} entry={entry} agentName="Agent" />
       </TooltipProvider>,
     )
+  }
+
+  it('protects the plan body and mode choices in the full session', async () => {
+    const { container } = renderPlan()
     await settle()
 
     expect(container.querySelector('.ks-plan')).toBeNull()
@@ -183,6 +188,66 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(queryInProtected('.ks-plan button').length).toBeGreaterThanOrEqual(2)
     expect(protectedText()).toContain('Deploy safely')
   })
+
+  it.each(['feedback', 'approval'])(
+    'locks plan edits during %s and restores them after failure',
+    async (action) => {
+      const { agents } = window.kettu
+      const first = Promise.withResolvers<void>()
+      const retry = Promise.withResolvers<void>()
+      const answers: unknown[] = []
+      const request = (method: string, params: unknown) => {
+        if (method !== 'permissions.respond') return new Promise(() => {})
+        answers.push(params)
+        return answers.length === 1 ? first.promise : retry.promise
+      }
+      Object.assign(window.kettu, { agents: { request } })
+      try {
+        const { unmount } = renderPlan()
+        await settle()
+        const note = () => queryInProtected<HTMLInputElement>('.ks-plan__note')[0]!
+        const mode = () => queryInProtected<HTMLButtonElement>('.ks-plan [role="radio"]')[1]!
+        const submit = () => {
+          if (action === 'feedback') fireEvent.keyDown(note(), { key: 'Enter' })
+          else fireEvent.click(queryInProtected('.ks-plan .ui-apc__approve')[0]!)
+        }
+        const target = { sessionId: SESSION, requestId: 'req-plan' }
+        const answer = (text: string, modeId: string) =>
+          action === 'feedback'
+            ? { ...target, optionId: 'keep', note: text }
+            : { ...target, optionId: modeId }
+
+        fireEvent.change(note(), { target: { value: 'First revision' } })
+        submit()
+        expect(answers).toEqual([answer('First revision', 'exit-plan-auto')])
+        expect(note().readOnly || note().disabled).toBe(true)
+        expect(mode().disabled).toBe(true)
+        fireEvent.click(mode())
+        expect(mode().getAttribute('aria-checked')).toBe('false')
+
+        first.reject(new Error('Try again'))
+        await settle()
+        expect(note().value).toBe('First revision')
+        expect(note().readOnly || note().disabled).toBe(false)
+        expect(mode().disabled).toBe(false)
+        fireEvent.click(mode())
+        fireEvent.change(note(), { target: { value: 'Second revision' } })
+        submit()
+        expect(answers).toEqual([
+          answer('First revision', 'exit-plan-auto'),
+          answer('Second revision', 'exit-plan-default'),
+        ])
+        expect(note().readOnly || note().disabled).toBe(true)
+        expect(mode().disabled).toBe(true)
+        unmount()
+        retry.resolve()
+        await settle()
+        expect(readCardDraft(SESSION, 'req-plan')).toBeNull()
+      } finally {
+        Object.assign(window.kettu, { agents })
+      }
+    },
+  )
 
   it('wraps non-Review task need cards (MergeCard, CircuitBreakerCard, PersonCard) inside ProtectedSurface', async () => {
     const view = {
