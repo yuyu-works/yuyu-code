@@ -283,9 +283,9 @@ export class HostSessions {
   private readonly mediaReadsInFlight = new Map<string, Set<number>>()
   /** Queued `media.read` requests waiting for a concurrency slot on a connected host. */
   private readonly mediaReadQueue = new Map<string, QueuedMediaRead[]>()
-  /** The hosts whose first try is under way, where requests wait rather than fail. */
+  /** The remote host may announce an online connection before it hands us the port. */
   private connecting = new Set<string>()
-  /** Hosts currently waking on demand before their status flips to `connecting`. */
+  /** Hosts waking on demand, from the initial request until the port opens or the attempt ends. */
   private readonly waking = new Set<string>()
   /** One-shot waiters notified when a host's session port opens or waking fails. */
   private readonly openWaiters = new Map<string, Set<(opened: boolean) => void>>()
@@ -321,6 +321,7 @@ export class HostSessions {
     const previous = this.hosts.get(hostId)
     if (previous) this.ended(hostId, previous)
     this.unsupportedMethods.delete(hostId)
+    this.connecting.delete(hostId)
     this.waking.delete(hostId)
     this.hosts.set(hostId, port)
     this.resolveOpenWaiters(hostId, true)
@@ -354,8 +355,15 @@ export class HostSessions {
   connections(hosts: readonly HostStatus[] | null): void {
     const list = hosts ?? []
     const byId = new Map(list.map((h) => [h.id, h]))
+    const previous = this.connecting
     this.connecting = new Set(
-      list.filter((h) => h.connection.state === 'connecting').map((h) => h.id),
+      list
+        .filter(
+          (h) =>
+            h.connection.state === 'connecting' ||
+            (h.connection.state === 'online' && !this.hosts.has(h.id)),
+        )
+        .map((h) => h.id),
     )
     for (const hostId of [...this.waking]) {
       if (this.hosts.has(hostId)) {
@@ -364,7 +372,8 @@ export class HostSessions {
       }
       if (this.connecting.has(hostId)) continue
       const current = byId.get(hostId)
-      if (!current || !isHostOnDemandStandby(current)) {
+      // An idle snapshot can repeat before dialing starts. Returning to idle ends the try.
+      if (previous.has(hostId) || !isHostOnDemandStandby(current)) {
         this.waking.delete(hostId)
         this.resolveOpenWaiters(hostId, false)
       }
@@ -372,6 +381,10 @@ export class HostSessions {
     for (const hostId of [...this.held.keys()]) {
       if (!this.connecting.has(hostId) && !this.waking.has(hostId)) this.failHeld(hostId)
     }
+  }
+
+  private releaseUnusedWake(hostId: string): void {
+    if (!this.held.has(hostId) && !this.openWaiters.has(hostId)) this.waking.delete(hostId)
   }
 
   /** Resolves once `hostId`'s session port is open, or `false` on wake failure / timeout. */
@@ -386,7 +399,10 @@ export class HostSessions {
       const finish = (opened: boolean): void => {
         clearTimeout(timer)
         waiters!.delete(finish)
-        if (waiters!.size === 0) this.openWaiters.delete(hostId)
+        if (waiters!.size === 0) {
+          this.openWaiters.delete(hostId)
+          this.releaseUnusedWake(hostId)
+        }
         resolve(opened)
       }
       const timer = setTimeout(() => finish(false), timeoutMs)
@@ -540,7 +556,10 @@ export class HostSessions {
         return false
       })
       if (kept.length > 0) this.held.set(hostId, kept)
-      else this.held.delete(hostId)
+      else {
+        this.held.delete(hostId)
+        this.releaseUnusedWake(hostId)
+      }
     }
     for (const [hostId, list] of this.mediaReadQueue) {
       const kept = list.filter((entry) => !matches(hostId, entry.asker))
@@ -727,6 +746,10 @@ export class HostSessions {
       const at = waiting?.indexOf(held) ?? -1
       if (at < 0) return
       waiting!.splice(at, 1)
+      if (waiting!.length === 0) {
+        this.held.delete(hostId)
+        this.releaseUnusedWake(hostId)
+      }
       asker.answer({ type: 'error', error: offline() })
     }, this.options.holdMs ?? HOLD_MS)
     const held: Held = { asker, method, params, timer }
