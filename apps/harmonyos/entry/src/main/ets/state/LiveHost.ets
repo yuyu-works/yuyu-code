@@ -1,5 +1,5 @@
 import { asset } from '@kit.AssetStoreKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import {
   CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, encodeBase64Url, DelegatedDaemon,
   EffectiveRelayPolicy, FrameTransport, HostConnection, hostHasPersonalAgentFeature, HostLink,
@@ -445,6 +445,7 @@ export class LiveHost {
       this.checkActive(generation);
       let known = JSON.stringify(host);
       const options: LiveHostOptions = {
+        uploadNow: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
         appVersion: this.options.appVersion,
         osVersion: this.options.osVersion,
         device: this.options.device,
