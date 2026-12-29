@@ -962,7 +962,7 @@ export class RemoteServer {
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    await Promise.all([this.options.devices.flush(), this.options.activity.release()])
   }
 
   note(id: string, event: NewActivity): void {

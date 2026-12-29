@@ -651,6 +651,20 @@ export class JsonFile<T> {
     await this.flushWritten()
   }
 
+  get latestGeneration(): number {
+    return this.generation
+  }
+
+  /** Drain this writer for a handoff. Return the last saved generation without retrying later. */
+  async retire(): Promise<number> {
+    this.readOnly = true
+    await this.flushWritten()
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    this.pending = null
+    return this.persistedGeneration
+  }
+
   /** `flush`, resolving to whether the last write reached the disk. */
   flushWritten(): Promise<boolean> {
     if (this.timer) {
