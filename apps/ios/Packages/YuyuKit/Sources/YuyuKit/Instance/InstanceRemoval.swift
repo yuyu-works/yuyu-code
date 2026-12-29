@@ -57,7 +57,7 @@ struct InstanceRemoval: Sendable {
     attempt {
       // Keep the old list until the last shared cache is handled, even across a restart.
       let file = scope.knownHostsFile(base: base)
-      let removed = try hosts.union(hostIds(file))
+      let removed = try hosts.union(hostIds(file, removing: true))
       if !removed.isEmpty {
         let remaining = try keeping.flatMap { try hostIds($0.knownHostsFile(base: base)) }
         for id in InstanceStorageScope.hostIdsToPurge(removed: removed, remaining: remaining) {
@@ -71,13 +71,20 @@ struct InstanceRemoval: Sendable {
     if let failure { throw failure }
   }
 
-  private func hostIds(_ file: URL) throws -> [String] {
+  private func hostIds(_ file: URL, removing: Bool = false) throws -> [String] {
     let data: Data
-    do { data = try Data(contentsOf: file) } catch  where TeamFiles.isMissing(error) { return [] }
-    // A remaining server with unreadable pairings may still share this host.
-    guard let list = PairingFile(data, previous: []) else { throw InstanceStoreError.removalPending }
-    return try list.entries.map {
-      guard let key = $0.publicKey, key.count == 32 else { throw InstanceStoreError.removalPending }
+    do { data = try Data(contentsOf: file) } catch let error where TeamFiles.isMissing(error) { return [] }
+    // A removed server can no longer repair damaged records. Only purge caches we can identify.
+    // An unknown pairing on a server we keep could share any of them, so wait for it to be repaired.
+    guard let list = PairingFile(data, previous: []) else {
+      if removing { return [] }
+      throw InstanceStoreError.removalPending
+    }
+    return try list.entries.compactMap {
+      guard let key = $0.publicKey, key.count == 32 else {
+        if removing { return nil }
+        throw InstanceStoreError.removalPending
+      }
       return KnownHost.deviceId(key)
     }
   }
@@ -96,6 +103,6 @@ struct InstanceRemoval: Sendable {
   }
 
   private func remove(_ url: URL) throws {
-    do { try FileManager.default.removeItem(at: url) } catch  where TeamFiles.isMissing(error) {}
+    do { try FileManager.default.removeItem(at: url) } catch let error where TeamFiles.isMissing(error) {}
   }
 }

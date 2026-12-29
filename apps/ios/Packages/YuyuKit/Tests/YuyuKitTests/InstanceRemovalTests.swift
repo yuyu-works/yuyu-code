@@ -147,6 +147,11 @@ struct InstanceRemovalTests {
     store.retryCompanyRemovals(afterClosing: server, storage: storage)
     #expect(throws: InstanceStoreError.removalPending) { try save(store) }
     try fm.removeItem(at: personal)
+    // Even one unidentified pairing on a server we keep could share the cache.
+    try Data(#"{"hosts":[{}]}"#.utf8).write(to: personal)
+    store.retryCompanyRemovals(storage: storage)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    try fm.removeItem(at: personal)
     try KnownHostStore(file: personal).save(shared)
     open().retryCompanyRemovals(storage: storage)
     for base in [storage.pictures, storage.artifacts] {
@@ -157,6 +162,48 @@ struct InstanceRemovalTests {
     #expect(!fm.fileExists(atPath: drafts.path))
     #expect(!fm.fileExists(atPath: hosts.file.path))
     try save(open())
+  }
+
+  @Test(arguments: [false, true])
+  func damagedPairingsOnTheRemovedServerDoNotBlockAddingItAgain(_ wholeFile: Bool) throws {
+    let store = open()
+    let server = try save(store)
+    let file = server.storageScope.knownHostsFile(base: folder.url)
+    let fm = FileManager.default
+    try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let host = KnownHost(name: "Desk", publicKey: Data(repeating: 3, count: 32), addresses: [])
+    var list = PairingFile()
+    list.entries = [PairingFile.Entry(bytes: Data("{}".utf8)), try PairingFile.Entry(host, pairing: UUID())]
+    let data = wholeFile ? Data("{".utf8) : list.data
+    try data.write(to: file)
+    let backup = try PairingFile.backup(data, beside: file)
+    let known = PictureCache.diskFolder(for: host.id, under: storage.pictures)
+    let unknown = PictureCache.diskFolder(for: "another-host", under: storage.pictures)
+    for cache in [known, unknown] { try fm.createDirectory(at: cache, withIntermediateDirectories: true) }
+
+    // With no usable rows, only the hosts remembered at removal can be identified.
+    try store.removeCompany(id: server.id, activeHostIds: wholeFile ? [host.id] : [])
+    let restarted = open()
+    restarted.retryCompanyRemovals(storage: storage)
+    #expect(!fm.fileExists(atPath: file.path))
+    #expect(!fm.fileExists(atPath: backup.path))
+    #expect(!fm.fileExists(atPath: known.path))
+    #expect(fm.fileExists(atPath: unknown.path))
+    try save(restarted)
+  }
+
+  @Test func aReadFailureOnTheRemovedServerStillRequiresRetry() throws {
+    let store = open()
+    let server = try save(store)
+    let file = server.storageScope.knownHostsFile(base: folder.url)
+    let fm = FileManager.default
+    try fm.createDirectory(at: file, withIntermediateDirectories: true)
+    try store.removeCompany(id: server.id)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    try fm.removeItem(at: file)
+    store.retryCompanyRemovals(storage: storage)
+    try save(store)
   }
 
   @Test func cannotForgetAJobUntilTheRegistryAcceptsTheChange() throws {
