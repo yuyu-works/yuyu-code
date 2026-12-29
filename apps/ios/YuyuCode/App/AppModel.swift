@@ -505,7 +505,7 @@ final class AppModel {
       // Latch withdrawals before another discovery can restore the list, even for pending pairings.
       account.relayAccess.recheckCompanyRelays()
       pairingLinks.accountChanged()
-      allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
+      allHosts.forEach { host in Task { await host.remote?.companyRelaysChanged() } }
     }
   }
 
@@ -565,12 +565,18 @@ final class AppModel {
   ) throws -> ServerInstance {
     guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
     instanceStore.retryCompanyRemovals()
-    guard let saved = try companyReads.accept(request, save: {
-      try instanceStore.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
-    }) else {
-      guard let current = instanceStore.companyInstances.first(where: {
-        $0.origin == origin && $0.instanceId == discovery.instanceId && $0.pinnedCertificate == pinnedCertificate
-      }) else { throw InstanceStoreError.notFound }
+    guard
+      let saved = try companyReads.accept(
+        request,
+        save: {
+          try instanceStore.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+        })
+    else {
+      guard
+        let current = instanceStore.companyInstances.first(where: {
+          $0.origin == origin && $0.instanceId == discovery.instanceId && $0.pinnedCertificate == pinnedCertificate
+        })
+      else { throw InstanceStoreError.notFound }
       return current
     }
     companyServerRead(saved)
@@ -597,10 +603,13 @@ final class AppModel {
           current.origin == server.origin, current.pinnedCertificate == server.pinnedCertificate,
           !instanceStore.isDistrusted(id: server.id)
         else { throw SignInCancelled() }
-        if let saved = try reads.accept(request, save: {
-          try instanceStore.upsertCompany(
-            discovery: discovery, origin: current.origin, pinnedCertificate: current.pinnedCertificate)
-        }) {
+        if let saved = try reads.accept(
+          request,
+          save: {
+            try instanceStore.upsertCompany(
+              discovery: discovery, origin: current.origin, pinnedCertificate: current.pinnedCertificate)
+          })
+        {
           companyServerRead(saved)
         }
       }

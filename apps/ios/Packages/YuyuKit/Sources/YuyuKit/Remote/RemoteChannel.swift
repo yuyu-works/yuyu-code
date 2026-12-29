@@ -466,6 +466,8 @@ public actor RemoteChannel: HostChannel {
   private var keptTimer: Task<Void, Never>?
   /// A round is under way; its welcome says whether a kept session went on.
   private var attempting = false
+  /// Only the first redial after a withdrawn handoff keeps unsent calls past the UI timeout.
+  private var redialingHandoff = false
   /// When the next round starts, while the loop waits for it after one that failed.
   private var nextRound: ContinuousClock.Instant?
   /// The round under way was given up for the next one, which starts at once.
@@ -1055,14 +1057,19 @@ public actor RemoteChannel: HostChannel {
   /// it to the known-host store, and re-evaluates active or standby connections.
   public func setRelayRoutePreference(_ preference: RelayRoutePreference) async {
     guard host.relayRoutePreference != preference else { return }
+    let previous = usableRoutePreference
     host.relayRoutePreference = preference
-    cancelStandbyJoin()
-    // Explicit user route changes take effect immediately rather than waiting for anti-flap failback.
-    lastMoveAt = .now - timing.failbackCooldown
-    clearFailbackTimer()
+    // An old picker can still offer a withdrawn relay. Persist the choice but leave
+    // existing paths and handshakes alone when the effective preference hasn't changed.
+    let changed = previous != usableRoutePreference
+    if changed {
+      cancelStandbyJoin()
+      lastMoveAt = .now - timing.failbackCooldown
+      clearFailbackTimer()
+    }
     keep()
     continuation.yield(.host(host))
-    guard !stopped, !ended else { return }
+    guard changed, !stopped, !ended else { return }
     if session == nil {
       redial()
     } else {
@@ -1192,9 +1199,17 @@ public actor RemoteChannel: HostChannel {
     wake()
   }
 
-  /// A change of account or company policy withdraws only the paths it no longer permits.
+  /// A list refresh can arrive without a sign-in. It cannot end a local peer or an allowed join.
+  public func companyRelaysChanged() {
+    refreshConnections(accountChanged: false)
+  }
+
   /// Hosts of another account wait and hosts this account may reach are tried again at once.
   public func accountChanged() {
+    refreshConnections(accountChanged: true)
+  }
+
+  private func refreshConnections(accountChanged: Bool) {
     guard !stopped, !ended else { return }
     let signedIn = account()
     relay?.recheckCompanyRelays()
@@ -1218,14 +1233,15 @@ public actor RemoteChannel: HostChannel {
     func mustDrop(_ reach: HostReach, _ account: String?) -> Bool {
       (onKettuRelay(reach) && (signedIn == nil || account != signedIn)) || relay?.barsOwnRelay(reach) == true
     }
-    closeP2pConnections { signedIn == nil || $0.account != signedIn }
+    if accountChanged { closeP2pConnections { signedIn == nil || $0.account != signedIn } }
     if let aside, mustDrop(aside.reach, aside.account) {
       aside.close()
       self.aside = nil
     }
     var closedStandby = false
     let cancelledStandbyJoin =
-      joining && (signedIn == nil || signedIn != standbyJoinAccount || host.belongsElsewhere(signedIn: signedIn))
+      accountChanged && joining
+      && (signedIn == nil || signedIn != standbyJoinAccount || host.belongsElsewhere(signedIn: signedIn))
     if cancelledStandbyJoin { cancelStandbyJoin() }
     if let standby, mustDrop(standby.reach, standby.account) {
       standby.close()
@@ -1383,6 +1399,17 @@ public actor RemoteChannel: HostChannel {
         attempting = true
         result = await attempt(resume: resume, client: client)
         attempting = false
+        if redialingHandoff {
+          redialingHandoff = false
+          // The indicator can already be offline. A failed dial must still settle the queue
+          // even when it will not cause another visible state change.
+          if state == missedState {
+            switch result {
+            case .welcomed: break
+            default: failQueued()
+            }
+          }
+        }
         if interrupted {
           interrupted = false
           let fresh = forceRedial
@@ -1547,6 +1574,7 @@ public actor RemoteChannel: HostChannel {
         var reason: ClosingReason?
         if case .closing(let said) = ending { reason = said }
         // A host that says why ends the session; one that just went keeps it for a while.
+        redialingHandoff = self.session?.awaitingRedial == true
         drop(keepingSession: resumeToken != nil && !ending.isClosing)
         if stopped { return }
         if discardingPairing {
@@ -2272,7 +2300,9 @@ public actor RemoteChannel: HostChannel {
       comparing: current)
     if let preferred, !knownOfficial.contains(preferred), Relay.isOwn(preferred, main: main),
       relay?.barsOwnRelay(at: preferred) == true
-    { return nil }
+    {
+      return nil
+    }
     return preferred
   }
 
@@ -5312,7 +5342,8 @@ public actor RemoteChannel: HostChannel {
       turnUnreachable(at: reconnectingSince + timing.reconnecting)
     }
     switch next {
-    case .unreachable, .hostOffline: failQueued()
+    case .unreachable, .hostOffline:
+      if !redialingHandoff || !attempting { failQueued() }
     case .connecting, .connected, .reconnecting: break
     }
     continuation.yield(.state(next))
