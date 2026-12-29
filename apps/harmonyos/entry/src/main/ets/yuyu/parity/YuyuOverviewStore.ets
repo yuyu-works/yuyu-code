@@ -1,4 +1,5 @@
 import {
+  wordedText, yuyuActivityTitle, yuyuPermissionBody,
   buildHomeGroups, compareOverviewWork, followTaskState, inboxWaitingKey, isActiveBotWork, isBotRequestWorking, isRunFailed, isSessionAtWork, OverviewAwayTracker,
   OverviewBucket, overviewWaitingKey, rawSessionIdOf, routineRowStatus, uniqueOverviewWaitingKeys,
 } from '@yuyu/kit';
@@ -130,11 +131,11 @@ function sessionBucket(s: SessionSummary, node: HomeNode | undefined, unread: bo
   return unread ? OverviewBucket.doneUnread : OverviewBucket.idle;
 }
 
-function sessionActivity(s: SessionSummary, bucket: OverviewBucket, w: OverviewWords): string {
+function sessionActivity(s: SessionSummary, bucket: OverviewBucket, w: OverviewWords, language: AppLanguage): string {
   if (bucket === OverviewBucket.waiting && s.pendingRequestCount === 0 && s.phase !== 'needs_you' && !s.bot) return w.childWaiting;
   if (bucket === OverviewBucket.stopped) return s.lastTurn?.error || (s.interrupted ? w.interrupted : w.stopped);
   if (bucket === OverviewBucket.running || bucket === OverviewBucket.waiting) {
-    return s.activity?.detail || s.plan?.current?.text || s.activity?.title || s.agentName;
+    return s.activity?.detail || s.plan?.current?.text || yuyuActivityTitle(s.activity, language === 'zh-CN') || s.agentName;
   }
   return s.lastTurn?.summary || s.plan?.lastCompleted?.text || s.branch || s.agentName;
 }
@@ -331,7 +332,7 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
     append({
       id, hostId: s.hostId, hostName: s.hostName, online: false, kind: bot ? 'bot' : 'session',
       projectName: s.projectName, projectPath: s.scratch || node?.scratch ? '' : s.projectPath, bucket,
-      title: s.title || s.agentName || w.session, activity: sessionActivity(s, bucket, w), unread, children,
+      title: s.title || s.agentName || w.session, activity: sessionActivity(s, bucket, w, language), unread, children,
       updatedAt: children.reduce((time, child) => Math.max(time, child.updatedAt), s.updatedAt),
       session: s, botName: name, botHostId, botId: s.bot?.botId, botCreatedAt: owner?.createdAt, dispatch, canStop,
       canArchive: !canStop && !dispatch && !isActiveBotWork(s) && s.origin !== 'bot_main' && (!bot || !!owner),
@@ -370,7 +371,9 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
       id: 'dispatch:' + r.hostId + '/' + r.id, hostId: worker, hostName: '', online: false,
       projectPath: r.projectPath || '', projectName: r.projectName, title: r.title || name || r.projectName || w.bot,
       kind: 'bot', bucket: r.status === 'waiting_user' ? OverviewBucket.waiting : OverviewBucket.running,
-      activity: r.waitingTitle || r.prompt || r.agentId, updatedAt: r.updatedAt, unread: false, children: [],
+      activity: wordedText(r.waitingTitleMessage, yuyuPermissionBody(r.waitingTitle ?? '', language === 'zh-CN'),
+        language) || r.prompt || r.agentId,
+      updatedAt: r.updatedAt, unread: false, children: [],
       dispatch: r, botHostId, botId: r.botId, botName: name, botCreatedAt: owner?.createdAt,
       canStop: false, canArchive: false, canResume: false,
     });

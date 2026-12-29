@@ -343,3 +343,15 @@ test('a replacement Bot on the same home computer cannot inherit an archive rece
   assert.deepEqual(opened, []);
   assert.deepEqual(restored, []);
 });
+
+test('session activity and Bot approval summaries use the app display labels', () => {
+  const { store, view } = fixture();
+  const activity = { title: 'kettu: list_sessions', toolKind: 'other' };
+  const waitingTitle = 'Wants to use ' + activity.title;
+  store.sessions = [session('a', 'script', { activity })];
+  store.botRequests = [dispatch({ waitingTitle })];
+  const rows = view().active;
+  assert.equal(rows.find(row => row.session)?.activity, kit.yuyuActivityTitle(activity, false));
+  assert.equal(rows.find(row => row.dispatch)?.activity, kit.yuyuPermissionBody(waitingTitle, false));
+  assert.equal(store.botRequests[0].waitingTitle, waitingTitle);
+});

@@ -666,12 +666,15 @@ const PROVIDERS_LABEL = [
 function patchOverviewStrings(source) {
   return source
     .replace(/^\/\/ Bilingual [^\n]+\n\/\/ & Panorama [^\n]+\n\/\/ [^\n]+\n/, '')
-    .replace(/^  \/\/ (?!Tag labels|Context preview).*\n/gm, '')
-    .replace(/^  (?:title|subtitle\w+|separator|tab\w+|alert\w+|filter\w+|group\w+): .*\n/gm, '')
-    .replace(/^  (?:menu(?!Refresh)\w+|toast(?:ArchivedReports|Refreshed|Stopped|RoutineStarted)): .*\n/gm, '')
-    .replace(/^  queue(?!CaughtUpTitle|EmptyNoSelection)\w+: .*\n/gm, '')
-    .replace(/^  (?:pulse|live(?!StatusWaiting)|delivery|bots|routines|resolved)\w+: .*\n/gm, '')
-    .replace(/^  (?:detailSinceThen|detailReopen|detailFactHost|sheetClose): .*\n/gm, '')
+    .replace(/^ {2}\/\/ (?!Tag labels|Context preview).*\n/gm, '')
+    .replace(/^ {2}(?:title|subtitle\w+|separator|tab\w+|alert\w+|filter\w+|group\w+): .*\n/gm, '')
+    .replace(
+      /^ {2}(?:menu(?!Refresh)\w+|toast(?:ArchivedReports|Refreshed|Stopped|RoutineStarted)): .*\n/gm,
+      '',
+    )
+    .replace(/^ {2}queue(?!CaughtUpTitle|EmptyNoSelection)\w+: .*\n/gm, '')
+    .replace(/^ {2}(?:pulse|live(?!StatusWaiting)|delivery|bots|routines|resolved)\w+: .*\n/gm, '')
+    .replace(/^ {2}(?:detailSinceThen|detailReopen|detailFactHost|sheetClose): .*\n/gm, '')
     .replace(/^export function fmt(?:OverviewDayHeading|ShortCountdown)\([\s\S]*?^}\n/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/\{\n\n/g, '{\n')
@@ -687,9 +690,15 @@ function patchCode(source, path) {
   }
   if (path.endsWith('/Strings.ets')) {
     const text = source
-      .replace(/^  \/\/ Overview screen .*Timeline modes\n/m, '')
-      .replace(/^  ov(?:ModeFlow|ModeTimeline|Ready|AllDone|StepsSuffix|EarlierWindow|Now): .*\n/gm, '')
-      .replace(/^  ov(?:CollapsedRunning|CollapsedStopped|CaughtUpTitle|CaughtUpBody|EmptyTitle|EmptyBody): .*\n/gm, '')
+      .replace(/^ {2}\/\/ Overview screen .*Timeline modes\n/m, '')
+      .replace(
+        /^ {2}ov(?:ModeFlow|ModeTimeline|Ready|AllDone|StepsSuffix|EarlierWindow|Now): .*\n/gm,
+        '',
+      )
+      .replace(
+        /^ {2}ov(?:CollapsedRunning|CollapsedStopped|CaughtUpTitle|CaughtUpBody|EmptyTitle|EmptyBody): .*\n/gm,
+        '',
+      )
     return { text, changed: Number(text !== source) }
   }
   if (path.endsWith('/RoutineStrings.ets')) {
