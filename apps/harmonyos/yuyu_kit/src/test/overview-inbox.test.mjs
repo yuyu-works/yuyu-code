@@ -33,6 +33,18 @@ test('Later moves an open sender behind other senders until the deferral expires
   assert.deepEqual(order([later, other]), ['h1', 'h2']);
 });
 
+test('putting off one hand-off does not postpone a second question from that sender', () => {
+  const now = Date.now();
+  const newer = scoped('h1', { id: 'new', kind: 'hand_off', createdAt: 200, laterAt: now + 60000 });
+  const other = scoped('h2', { createdAt: 50 });
+  const threads = kit.inboxSenderThreads([handed, newer, other]);
+  assert.equal(threads[0].hostId, 'h1');
+  assert.equal(threads[0].waitingHandOff.id, handed.item.id);
+  assert.equal(threads[0].latest.id, 'new');
+  const early = scoped('h1', { kind: 'hand_off', laterAt: now + 30000 });
+  assert.equal(kit.inboxSenderThreads([early, newer])[0].waitingHandOff.id, early.item.id);
+});
+
 test('tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders', () => {
   const list = [handed, scoped('h2', { kind: 'failed' })];
   const muted = new Map([['h1', [sender]]]);

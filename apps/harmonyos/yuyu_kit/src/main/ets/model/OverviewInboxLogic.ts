@@ -90,13 +90,23 @@ export function inboxSenderThreads(
   }
 
   const threads: InboxSenderThread[] = [];
+  const now = Date.now();
+  const deferredUntil = (item: AgentInboxItem): number =>
+    item.status === 'open' && isAgentInboxDeferred(item, now) ? item.laterAt ?? 0 : 0;
   groups.forEach((group: SenderGroup, id: string): void => {
     const allItems = group.items.sort((a: AgentInboxItem, b: AgentInboxItem): number =>
       b.createdAt - a.createdAt || b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
     const latest = allItems[0];
     const muted = mutedByHost?.get(group.hostId);
     const isMuted = muted?.some((s: AgentInboxSender): boolean => s.kind === group.sender.kind && s.id === group.sender.id) === true;
-    const waiting = isMuted ? undefined : allItems.find((it: AgentInboxItem): boolean => it.kind === 'hand_off' && it.status === 'open');
+    let waiting: AgentInboxItem | undefined = undefined;
+    if (!isMuted) {
+      for (const item of allItems) {
+        if (item.kind !== 'hand_off' || item.status !== 'open') continue;
+        if (!waiting || deferredUntil(item) < deferredUntil(waiting)) waiting = item;
+        if (!deferredUntil(item)) break;
+      }
+    }
     threads.push({
       id, hostId: group.hostId, sender: group.sender, allItems, latest, earlier: allItems.slice(1), isMuted,
       supportsSenderActions: muted !== undefined,
@@ -106,13 +116,9 @@ export function inboxSenderThreads(
       sortTimestamp: Math.max(latest.createdAt, latest.done?.at ?? 0),
     });
   });
-  const now = Date.now();
-  const deferredUntil = (thread: InboxSenderThread): number => {
-    const item = thread.waitingHandOff ?? thread.latest;
-    return item.status === 'open' && isAgentInboxDeferred(item, now) ? item.laterAt ?? 0 : 0;
-  };
   return threads.sort((a: InboxSenderThread, b: InboxSenderThread): number =>
-    deferredUntil(a) - deferredUntil(b) || b.sortTimestamp - a.sortTimestamp || a.id.localeCompare(b.id));
+    deferredUntil(a.waitingHandOff ?? a.latest) - deferredUntil(b.waitingHandOff ?? b.latest) ||
+      b.sortTimestamp - a.sortTimestamp || a.id.localeCompare(b.id));
 }
 
 export type InboxTabDot = 'none' | 'waiting' | 'unread';
