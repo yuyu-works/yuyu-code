@@ -32,6 +32,7 @@ import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openOverview, openSession } from '@renderer/stores/view'
@@ -496,6 +497,68 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     ).rejects.toThrow('项目已归档')
     expect(restrictedCalls).toEqual(['agentInbox.answer'])
   })
+
+  it.each(['loading', 'open error', 'archived project', 'unreadable worktree'])(
+    'restores a manual archive directly without a writable composer (%s)',
+    async (reason) => {
+      const archived = useSessionsStore.getState().byId.archived
+      if (!archived) throw new Error('Missing archived session')
+      const id = `manual-${reason.replaceAll(' ', '-')}`
+      const summary: SessionSummary = {
+        ...archived,
+        id,
+        ...(reason === 'unreadable worktree'
+          ? { worktree: { path: '', branch: '', base: '', baseOid: '', state: 'gone' as const } }
+          : {}),
+      }
+      useSessionsStore.getState().upsert(summary, { hydrated: true })
+      if (reason === 'archived project') {
+        useProjectsStore.setState((s) => ({
+          projects: s.projects.map((project) =>
+            project.path === archived.projectPath ? { ...project, archivedAt: 1 } : project,
+          ),
+        }))
+      }
+      const restores: unknown[] = []
+      restoreKettu = installRequestInterceptor((method, params) => {
+        if (method === 'sessions.open') {
+          if (reason === 'open error') return Promise.reject(new Error('Open failed'))
+          if (reason === 'loading') return new Promise(() => {})
+          return Promise.resolve({
+            session: { ...summary, config: [], commands: [], queue: [], pendingInterSession: [] },
+            entries: [],
+            seq: 1,
+            older: null,
+            plan: null,
+          })
+        }
+        if (method === 'sessions.unarchive' || method === 'projects.unarchive') {
+          restores.push({ method, params })
+          return Promise.resolve(undefined)
+        }
+        return undefined
+      })
+      openSession(id, archived.projectPath)
+      const view = render(
+        <TooltipProvider>
+          <SessionView sessionId={id} />
+        </TooltipProvider>,
+      )
+      await settle()
+      if (reason === 'open error') await screen.findByText('Open failed')
+      if (reason === 'archived project' || reason === 'unreadable worktree') {
+        expect(useThreadsStore.getState().replicas[id]?.status).toBe('ready')
+      }
+      expect(view.container.querySelector('[data-kettu-slot="composer-send"]')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+      await settle()
+      expect(restores).toEqual([{ method: 'sessions.unarchive', params: { sessionId: id } }])
+      if (reason === 'unreadable worktree') {
+        act(() => useSessionsStore.getState().upsert({ ...summary, archivedAt: null }))
+        expect(view.container.querySelector('[data-kettu-slot="composer-send"]')).toBeNull()
+      }
+    },
+  )
 
   it('keeps SessionView and Composer mounted with half-typed draft when auto-archived, and supports manual archive reply', async () => {
     const queueCalls: unknown[] = []
