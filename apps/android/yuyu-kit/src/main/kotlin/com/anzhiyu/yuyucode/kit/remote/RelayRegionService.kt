@@ -1035,6 +1035,7 @@ class RelayRegionService(
     /** Recheck the pin, entitlement and grant together after a lookup or renewal. */
     internal suspend fun authorizedForDial(endpoint: RelayEndpoint): RelayEndpoint? {
         if (!endpoint.sendsToken || isBarred(endpoint.origin)) return null
+        if (endpoint.token != null && normalizedOrigin(endpoint.origin) == normalizedOrigin(main)) return null
         return authorized(listOf(endpoint), forDial = true).firstOrNull()
     }
 

@@ -470,6 +470,48 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `a node credential cannot be offered to the main relay by a stale discovery plan`() = withCloud { cloud ->
+        val service = cloud.service
+        val sent = mutableListOf<String>()
+        val result = Discovery.accountHosts(
+            endpoints = listOf(RelayEndpoint(main, token = nodeToken("jp-1"))),
+            token = service.token(), pairedPublicKeys = emptySet(), signedIn = true, regions = service,
+        ) { _, _, token ->
+            sent.add(token)
+            200 to """{"hosts":[]}""".toByteArray()
+        }
+        assertEquals(AccountHosts.Unavailable, result)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a superseded discovery still reports the refused node unless the login changed`() {
+        for (changedLogin in listOf(false, true)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            var current = true
+            val answer = Discovery.accountHosts(
+                endpoints = listOf(node), token = service.token(), pairedPublicKeys = emptySet(), signedIn = true,
+                regions = service, current = { current },
+            ) { _, _, sent ->
+                assertEquals(node.token, sent)
+                if (changedLogin) {
+                    service.setActive(false)
+                    service.setActive(true)
+                    service.token()
+                }
+                current = false
+                cloud.exchangeAvailable = false
+                403 to byteArrayOf()
+            }
+            assertEquals(AccountHosts.Unavailable, answer)
+            assertEquals(if (changedLogin) node.token else null, service.authorizedForDial(node)?.token)
+        }
+    }
+
+    @Test
     fun `a node renewal during open or before joined keeps the authorized socket`() {
         for (duringOpen in listOf(true, false)) withCloud { cloud ->
             val service = cloud.service

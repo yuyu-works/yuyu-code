@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.ByteArrayOutputStream
+import java.net.ProtocolException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -720,11 +722,12 @@ object Discovery {
         signedIn: Boolean = false,
         regions: RelayRegionService? = null,
         current: () -> Boolean = { true },
-        fetch: suspend (endpoint: RelayEndpoint, url: String, token: String) -> Pair<Int, ByteArray> = ::defaultPinnedFetch,
+        fetch: (suspend (endpoint: RelayEndpoint, url: String, token: String) -> Pair<Int, ByteArray>)? = null,
     ): AccountHosts {
         if (!signedIn && (regions != null || token == null)) return AccountHosts.SignedOut
         val official = endpoints.filter { it.sendsToken && (token != null || (regions != null && it.token != null)) }
         if (official.isEmpty()) return AccountHosts.Unavailable
+        val generation = regions?.dialGeneration()
         data class Answer(val index: Int, val list: List<ListedHost>?, val unauthorized: Boolean)
         val completed = ConcurrentHashMap<Int, Answer>()
         val batchJob = SupervisorJob(coroutineContext[Job])
@@ -734,17 +737,31 @@ object Discovery {
                 batchScope.launch {
                     val answer = try {
                         val live = if (regions == null) endpoint else regions.authorizedForDial(endpoint) ?: return@launch
-                        val sent = live.token ?: token?.takeIf { endpoint.token == null }?.let {
+                        val offered = live.token ?: token?.takeIf { endpoint.token == null }?.let {
                             if (regions == null) it else regions.mainTokenForSend(it)
                         } ?: return@launch
-                        if (!current()) return@launch
-                        val (status, body) = fetch(live, live.origin + HOSTS_PATH, sent)
-                        if (regions != null && (status == 401 || status == 403)) withContext(NonCancellable) {
-                            if (current()) {
-                                if (live.token != null) regions.refusedNodeToken(live.origin, sent)
-                                else regions.refusedMainToken(sent)
+                        if (regions?.dialCurrent(generation, offered) == false || !current()) return@launch
+                        val url = live.origin + HOSTS_PATH
+                        val (status, body, sent) = if (fetch != null) {
+                            val (status, body) = fetch(live, url, offered)
+                            Triple(status, body, offered)
+                        } else {
+                            fetchAccountHosts(live, url) {
+                                val credential = if (regions == null) offered else {
+                                    val route = regions.authorizedForDial(live) ?: return@fetchAccountHosts null
+                                    if (route.token?.let(Relay::nodeOfToken) != live.token?.let(Relay::nodeOfToken)) {
+                                        return@fetchAccountHosts null
+                                    }
+                                    route.token ?: regions.mainTokenForSend(offered)
+                                }
+                                credential?.takeIf { regions?.dialCurrent(generation, offered) != false && current() }
                             }
                         }
+                        if (regions != null && (status == 401 || status == 403)) withContext(NonCancellable) {
+                            if (live.token != null) regions.refusedNodeToken(live.origin, sent, generation)
+                            else regions.refusedMainToken(sent, generation)
+                        }
+                        if (!current() || regions?.dialCurrent(generation) == false) return@launch
                         Answer(index, if (status == 200) listed(body) else null, status == 401 && live.token == null)
                     } catch (e: CancellationException) {
                         throw e
@@ -1005,6 +1022,29 @@ object Discovery {
 
     private suspend fun defaultFetch(url: String, token: String): Pair<Int, ByteArray> =
         defaultPinnedFetch(RelayEndpoint(origin = url), url, token)
+
+    private suspend fun fetchAccountHosts(
+        endpoint: RelayEndpoint,
+        url: String,
+        beforeWrite: suspend () -> String?,
+    ): Triple<Int, ByteArray, String> {
+        var sent: String? = null
+        // OkHttp runs this on its network thread, after the TLS and pin checks on each attempt.
+        val client = buildHttpClient(endpoint.pin).newBuilder().addNetworkInterceptor { chain ->
+            val credential = runBlocking { beforeWrite() }
+            if (credential == null) {
+                chain.call().cancel()
+                throw ProtocolException("Relay no longer authorized")
+            }
+            val request = chain.request().newBuilder().header("Authorization", "Bearer $credential").build()
+            sent = credential
+            chain.proceed(request)
+        }.build()
+        return client.executeCancellable(Request.Builder().url(url).get().build()) { response ->
+            val body = if (response.code == 200) response.body?.bytes() else null
+            Triple(response.code, body ?: ByteArray(0), checkNotNull(sent))
+        }
+    }
 
     private suspend fun defaultPinnedFetch(
         endpoint: RelayEndpoint,
