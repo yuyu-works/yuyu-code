@@ -381,6 +381,27 @@ test('withdrawal while creating a tap releases only that computer’s pending su
   assert.equal(send(expired), false);
 });
 
+test('changing the notification owner retires displayed and pending alerts without muting the new login', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const send = (host, event) => app.handleHostSoundEvent('host:attention', event, host);
+  app.syncSubscriptionOwner('first');
+  assert.equal(send(expiryHost, expired), true);
+  await new Promise(setImmediate);
+  const id = phone.notices[0].id;
+  app.syncSubscriptionOwner('first');
+  assert.equal(send(expiryHost, expired), false);
+  assert.equal(send({ ...expiryHost, hostId: 'two' },
+    { ...expired, key: 'second', items: [{ key: 'second' }] }), true);
+  app.syncSubscriptionOwner('second');
+  await new Promise(setImmediate);
+  assert.deepEqual(phone.cancelled, [id]);
+  assert.equal(phone.notices.length, 1);
+  assert.equal(send(expiryHost, expired), true);
+  await new Promise(setImmediate);
+  assert.equal(phone.notices.length, 2);
+});
+
 test('a late tap cannot revive a withdrawn subscription or release its replacement', async () => {
   const phone = controller({ dates: true });
   const app = phone.start();

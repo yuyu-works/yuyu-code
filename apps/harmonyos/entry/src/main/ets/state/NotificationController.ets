@@ -185,6 +185,7 @@ class NotificationController {
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
   private expiryEvents: Set<string> = new Set();
+  private expiryOwner: string = '';
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
   private shownExpiry: Map<number, string[]> = new Map();
   private expirySync: Promise<void> = Promise.resolve();
@@ -706,6 +707,19 @@ class NotificationController {
     const ok = await this.publishRequest(request);
     if (ok && !silent && plan.source === 'theme') void themeSoundPlayer.playScenario(scenario);
     return ok;
+  }
+
+  syncSubscriptionOwner(owner: string): void {
+    if (owner === this.expiryOwner) return;
+    this.expiryOwner = owner;
+    this.expiryEvents.clear();
+    this.pendingExpiry.clear();
+    // A publish may already have reached the system. Withdraw it before the
+    // new login can post another alert under the same computer's id.
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      for (const id of this.shownExpiry.keys()) await this.cancelById(id);
+      this.shownExpiry.clear();
+    });
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
