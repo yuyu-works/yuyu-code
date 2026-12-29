@@ -182,7 +182,13 @@ export interface IslandBridgeDeps {
 }
 
 export type IslandTarget =
-  | { kind: 'session'; hostKey: string; sessionId: string; entryId?: string; sideSessionId?: string }
+  | {
+      kind: 'session'
+      hostKey: string
+      sessionId: string
+      entryId?: string
+      sideSessionId?: string
+    }
   | { kind: 'overview-request'; hostKey: string; sessionId: string; entryId: string }
   | { kind: 'task'; hostKey: string; taskId: string }
   | { kind: 'new-session' }
