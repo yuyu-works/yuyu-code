@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 interface Turn {
   repos: ReadonlySet<string>
   keys: ReadonlySet<string>
-  keyByRepo: ReadonlyMap<string, string>
+  keyByRepo: Map<string, string>
   open: boolean
 }
 
@@ -40,10 +40,8 @@ export function worktreeTurns(keyOf: (repo: string) => Promise<string>): Worktre
     const keys = new Set(keyByRepo.values())
     if (outer) {
       if ([...keys].every((key) => outer.keys.has(key))) {
-        return current.run(
-          { ...outer, keyByRepo: new Map([...outer.keyByRepo, ...keyByRepo]) },
-          run,
-        )
+        for (const [repo, key] of keyByRepo) outer.keyByRepo.set(repo, key)
+        return run()
       }
       // Waiting here could wait for a turn that waits for this one.
       throw new Error('A worktree change cannot take in another repository once it has started')
