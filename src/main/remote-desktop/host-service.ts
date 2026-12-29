@@ -2034,6 +2034,7 @@ export class RemoteDesktopHostService {
           this.pluginState.capabilities.includes('video.rate')
             ? (message) => void this.sendPluginControl(viewer, message).catch(() => {})
             : undefined,
+          sink.media,
         )
         viewer.dataLaneVideo = Object.assign(sink, { controlId: viewer.dataLaneControl?.id })
         if (!wasOnDataLane) {

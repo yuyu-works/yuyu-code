@@ -13,6 +13,7 @@ export class VideoDelivery {
   private readonly budget = new PictureBudget()
   private fastest = Infinity
   private sampleStart = 0
+  private negotiateUntil = 0
   private restoredAt = -Infinity
   private retryAfter = HEALTHY_MS
   private blocked = false
@@ -26,6 +27,7 @@ export class VideoDelivery {
   constructor(
     private readonly requestKey: () => void,
     private readonly rate?: (message: Rate) => void,
+    private readonly supportsMedia = false,
   ) {}
 
   get stalled(): boolean {
@@ -35,6 +37,7 @@ export class VideoDelivery {
   setMedia(open: boolean): void {
     this.media = open
     if (open) {
+      this.negotiateUntil = 0
       this.clear()
       this.blocked = this.draining = this.slow = false
     }
@@ -73,6 +76,12 @@ export class VideoDelivery {
   private resume(): void {
     if (this.blocked || !this.draining || this.flight.length) return
     clearTimeout(this.timeout)
+    const remaining = this.negotiateUntil - performance.now()
+    if (remaining > 0) {
+      this.timeout = setTimeout(() => this.resume(), Math.ceil(remaining))
+      this.timeout.unref?.()
+      return
+    }
     this.draining = false
     this.requestKey()
   }
@@ -143,6 +152,17 @@ export class VideoDelivery {
     }
     if (!last) return
     const elapsed = now - last.at
+    // Only on a stalled first picture: the viewer starts its route probes
+    // after receiving video. Another large key can block all three replies
+    // and the media handshake. Opening media cancels the reliable retry.
+    if (
+      this.supportsMedia &&
+      this.rate &&
+      this.fastest === Infinity &&
+      this.draining &&
+      elapsed >= 1500
+    )
+      this.negotiateUntil = now + 8000
     if (now - this.sampleStart >= 10000) {
       this.sampleStart = now
       this.fastest = Infinity
