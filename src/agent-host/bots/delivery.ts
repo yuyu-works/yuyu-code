@@ -257,7 +257,10 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
  */
 export function deliveryStopped(delivery: BotDelivery, now: number): BotDelivery {
   const marked = { ...delivery, stoppedAt: now }
-  return botDeliveryStuck(marked) && !botDeliveryStuck(delivery) ? marked : delivery
+  if (delivery.stoppedAt !== undefined || !botDeliveryStuck(marked)) return delivery
+  return !botDeliveryStuck(delivery) || delivery.steps.some((step) => step.state === 'running')
+    ? marked
+    : delivery
 }
 
 /**

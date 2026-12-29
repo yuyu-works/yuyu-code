@@ -250,7 +250,9 @@ export class DeliveryActions {
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
-        (delivery.passedInChat && delivery.steps.some((step) => step.state === 'running')) ||
+        (delivery.passedInChat &&
+          delivery.stoppedAt === undefined &&
+          delivery.steps.some((step) => step.state === 'running')) ||
         (request.targetHostId !== null && !BOT_TERMINAL_STATUSES.has(request.status)))
     if (!reworked && !running) return
     this.showDelivery(bot, request)

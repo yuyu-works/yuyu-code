@@ -291,7 +291,9 @@ export function botDeliveryCanAct(delivery: BotDelivery | null | undefined): boo
   }
   if (botDeliveryWaits(delivery)) return true
   if (delivery.passedInChat === true) {
-    return !delivery.steps.some((step) => step.state === 'running')
+    return (
+      delivery.stoppedAt !== undefined || !delivery.steps.some((step) => step.state === 'running')
+    )
   }
   return false
 }

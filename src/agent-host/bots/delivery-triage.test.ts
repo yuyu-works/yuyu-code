@@ -764,4 +764,57 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     })
     await expect(mgr.deliveryAction(work2.id, 'merge')).rejects.toMatchObject({ why: 'reworked' })
   })
+
+  it('keeps a stopped PR actionable after a summary and restart', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-stopped-pr-'))
+    cleanups.push(() => rm(tmp, { recursive: true, force: true }))
+    const h = makeHarness()
+    const mgr = await h.startManager(tmp)
+    const bot = await mgr.create({
+      name: 'Coder',
+      handle: 'coder',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'full' }],
+    })
+    const main = await mgr.ensureMainSession(bot.id)
+    const work = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/local/repo',
+      title: 'Publish',
+      prompt: 'Open a PR',
+      source: { kind: 'main', sessionId: main, hostId: null },
+    })
+    await mgr.reportDelivery(work.sessionId!, {
+      ...STUCK_CI_REPORT,
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'running' },
+      ],
+    })
+    const delivery = async (manager: BotManager) => (await manager.workOf(bot.id))[0]!.delivery!
+    expect(botDeliveryCanAct(await delivery(mgr))).toBe(false)
+    for (const sessionId of [work.sessionId!, main]) {
+      await mgr.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: h.tick(),
+        lastTurnReason: 'end_turn',
+      })
+      if (sessionId !== main) await vi.waitFor(() => expect(h.sent).toHaveLength(1))
+    }
+    await mgr.dispose()
+    const restored = await h.startManager(tmp)
+    const stopped = await delivery(restored)
+    expect(stopped.stoppedAt).toBeDefined()
+    expect(botDeliveryCanAct(stopped)).toBe(true)
+    expect(botDeliveryCanAct({ ...stopped, stoppedAt: undefined })).toBe(false)
+    const result = await restored.deliveryAction(work.id, 'discard')
+    expect(result.delivery?.choice).toBe('discard')
+    // The automatic merge check can also inspect this worktree on restart.
+    const removals = vi.mocked(h.bridge.removeBotWorktree!).mock.calls
+    expect(removals.filter(([, why]) => why === 'discarded')).toHaveLength(1)
+  })
 })
