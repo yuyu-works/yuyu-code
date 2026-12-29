@@ -1122,15 +1122,17 @@ export class ArtifactProjectFiles {
     project: string,
     file: string,
     replace: boolean,
-    expectedStamp?: FileStamp,
+    expectedStamp: FileStamp | undefined,
+    automatic: boolean,
   ): Promise<FileStamp | undefined> {
     let now: FileStamp | null = null
     if (expectedStamp) {
       try {
         now = await this.deps.exportStamp(project, file, expectedStamp.size)
       } catch (error) {
-        const changed = isNotFound(error) || isDirectoryError(error)
-        throw new ExternalChangeConflictError(file, changed ? 'changed' : 'unverified')
+        if (isNotFound(error) || isDirectoryError(error)) throw new ExternalChangeConflictError(file)
+        if (automatic) throw error
+        throw new ExternalChangeConflictError(file, 'unverified')
       }
       if (now?.size !== expectedStamp.size || now.hash !== expectedStamp.hash) {
         throw new ExternalChangeConflictError(file)
@@ -1300,6 +1302,7 @@ export class ArtifactProjectFiles {
     const project = found.artifact.project
     const folder = parentFolderOf(file)
     const { synced, confirmed } = options
+    const automatic = !!options.shouldWrite
     let expectedStamp = synced?.stamp
     if (confirmed !== undefined || (replace && !synced)) {
       // Pin even a legacy explicit replacement to the bytes present when the request arrives.
@@ -1313,16 +1316,17 @@ export class ArtifactProjectFiles {
       expectedStamp = current ?? undefined
       replace = current !== null
     } else if (synced && !expectedStamp?.hash) {
-      expectedStamp = await this.legacyStamp(found, synced, !!options.shouldWrite)
+      expectedStamp = await this.legacyStamp(found, synced, automatic)
+      // A temporarily offline file must still match this export on the next notification.
+      if (options.shouldWrite?.()) {
+        await this.keep(found.artifact.id, file, { ...synced, stamp: expectedStamp })
+      }
     }
     if (options.shouldWrite && !options.shouldWrite()) return undefined
-    const verified = await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
+    const verify = () => this.verifyMarkdownTarget(project, file, replace, expectedStamp, automatic)
+    const verified = await verify()
     if (options.shouldWrite && !options.shouldWrite()) return undefined
-    if (synced && !synced.stamp?.hash && !confirmed && verified) {
-      // Keep the recovered baseline even if writing the next version fails.
-      expectedStamp = verified
-      await this.keep(found.artifact.id, file, { ...synced, stamp: verified })
-    }
+    if (synced && !synced.stamp?.hash && !confirmed && verified) expectedStamp = verified
     const files = await this.deps.markdown(found)
     if (options.shouldWrite && !options.shouldWrite()) return undefined
     const entry = files[0]!
@@ -1358,7 +1362,7 @@ export class ArtifactProjectFiles {
         usedTargetsLower,
       )
       if (options.shouldWrite && !options.shouldWrite()) return undefined
-      await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
+      await verify()
       if (options.shouldWrite && !options.shouldWrite()) return undefined
 
       const writtenPictures: WrittenPicture[] = []
@@ -1440,7 +1444,7 @@ export class ArtifactProjectFiles {
           await this.rollbackPictures(project, writtenPictures)
           return undefined
         }
-        await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
+        await verify()
         if (options.shouldWrite && !options.shouldWrite()) {
           await this.rollbackPictures(project, writtenPictures)
           return undefined
