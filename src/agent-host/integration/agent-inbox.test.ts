@@ -219,12 +219,14 @@ it.each(['report', 'hand_off', 'failed'])(
     await window.open(id)
     await approve()
     const answers = () =>
-      window.entries(id).filter(
-        (entry) =>
-          entry.kind === 'user' &&
-          entry.from?.event?.kind === 'inbox_answer' &&
-          entry.from.event.inboxId === inboxId,
-      )
+      window
+        .entries(id)
+        .filter(
+          (entry) =>
+            entry.kind === 'user' &&
+            entry.from?.event?.kind === 'inbox_answer' &&
+            entry.from.event.inboxId === inboxId,
+        )
     await window.until(() => answers().length > 0)
     await window.untilStatus(id, 'ready')
     expect(answers()).toHaveLength(1)
