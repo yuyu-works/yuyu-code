@@ -606,9 +606,9 @@ object RelayDial {
                     }
                 }
 
-                // A silent last node must leave the fallback some of this round's dial time.
-                fun stagger(next: RelayEndpoint, normal: Long): Long = if (next === fallback) {
-                    minOf(normal, shared.clock.remainingMs(timeoutMs) / 2)
+                // Even if all nodes are silent, leave time for each remaining start and the main join.
+                fun stagger(startsLeft: Int, normal: Long): Long = if (fallback != null) {
+                    minOf(normal, shared.clock.remainingMs(timeoutMs) / (startsLeft + 1))
                 } else normal
 
                 fun startNextAuto() {
@@ -617,7 +617,7 @@ object RelayDial {
                     val startedCount = nextIndex
                     jobs.add(launchAttempt(endpoint))
                     if (nextIndex < ordered.size) {
-                        val wait = stagger(ordered[nextIndex], staggerMs)
+                        val wait = stagger(ordered.size - nextIndex, staggerMs)
                         jobs.add(launch {
                             delay(wait)
                             events.trySend(DialEvent.Stagger(startedCount))
@@ -638,7 +638,7 @@ object RelayDial {
                         jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, mixed = hasEarlyStart, scheduled = scheduled))
                     }
                     if (nextTierIdx < tiers.size) {
-                        val wait = stagger(tiers[nextTierIdx].first(), tierStaggerMs)
+                        val wait = stagger(tiers.size - nextTierIdx, tierStaggerMs)
                         jobs.add(launch {
                             delay(wait)
                             events.trySend(DialEvent.Stagger(tierIdx))
