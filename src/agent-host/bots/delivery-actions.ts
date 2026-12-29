@@ -11,20 +11,11 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-  botDeliveryInto,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
   botDeliveryCanAct,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+  botDeliveryInto,
   botDeliveryMerged,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   botDeliveryWaits,
   isBotDeliveryPendingDecision,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  botDeliveryWaits,
-=======
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   type BotDelivery,
   type BotDeliveryAction,
 } from '@shared/bot-delivery'
@@ -258,6 +249,7 @@ export class DeliveryActions {
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
+        (delivery.passedInChat && delivery.steps.some((step) => step.state === 'running')) ||
         (request.targetHostId !== null && !BOT_TERMINAL_STATUSES.has(request.status)))
     if (!reworked && !running) return
     this.showDelivery(bot, request)
@@ -1002,12 +994,8 @@ export class DeliveryActions {
           kind: 'archive_session',
           hostId: targetHostId,
           sessionId,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-          ...(late ? { ifUnused: true as const } : {}),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
           summary,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+          ...(late ? { ifUnused: true as const } : {}),
         })
         if (!res.ok) {
           this.host.deps.log(
