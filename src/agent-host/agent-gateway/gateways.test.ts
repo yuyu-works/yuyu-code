@@ -41,6 +41,8 @@ async function start(
   request: typeof fetch = fetch,
   firstListMs = 4000,
 ): Promise<AgentGateways> {
+  // A timer left by an earlier test must not reach this one.
+  const heard = told
   const gateways = new AgentGateways({
     file: agentGatewaysFile(folder, () => {}),
     fetch: request,
@@ -48,7 +50,7 @@ async function start(
     agents: () => [AGENT],
     inUse: () => inUse,
     changed: () => {},
-    menuChanged: (agentId) => told.push(agentId),
+    menuChanged: (agentId) => heard.push(agentId),
     now: () => NOW,
     tellMs: 0,
     firstListMs,
