@@ -1105,11 +1105,12 @@ test('a recalled message stays editable after dictation is interrupted', async t
   assert.equal(openApp(disk).store.draftText(id), 'again!');
 });
 
-for (const first of ['hidden', 'disappear', 'cancel']) {
+for (const first of ['hidden', 'disappear', 'cancel', 'owner']) {
   test('the recording bar leaves once with ' + first + ' first', async t => {
     const kept = [];
+    let leave;
     const { bar, preview, complete } = recordingBar(t, {
-      props: { keepVoice: (_, text) => kept.push(text) },
+      props: { keepVoice: (_, text) => kept.push(text), onLeaveReady: stop => { leave = stop; } },
     });
     await settled();
     preview('speech');
@@ -1118,6 +1119,7 @@ for (const first of ['hidden', 'disappear', 'cancel']) {
     assert.deepEqual(kept, []);
     if (first === 'cancel') controls(bar).find(button => button.label === 'Cancel').press();
     if (first === 'disappear') bar.aboutToDisappear();
+    if (first === 'owner') { leave(); assert.deepEqual(kept, ['aspeechb']); }
     visibility(false);
     assert.deepEqual(kept, first === 'cancel' ? [] : ['aspeechb']);
     bar.aboutToDisappear();

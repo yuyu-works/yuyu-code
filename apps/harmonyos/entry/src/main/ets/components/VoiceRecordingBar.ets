@@ -75,6 +75,7 @@ export struct VoiceRecordingBar {
   @Prop canSendDirectly: boolean = false;
   guardSend?: () => () => boolean;
   onDirectSend?: (text: string) => void;
+  onLeaveReady?: (leave: () => void) => void;
   onReady: (cancel: () => void) => void = () => {};
   onCloudFailure?: (message: string) => void;
   onFailure?: (issue: VoiceIssue) => void;
@@ -195,6 +196,7 @@ export struct VoiceRecordingBar {
     this.unwatchCover = backSteps.watchCover((): void => this.leave());
     this.backStep = backSteps.open((): void => this.leave(), false, false);
     this.onReady((): void => this.cancel());
+    this.onLeaveReady?.((): void => this.leave());
     void this.controller.start(this.original);
   }
 

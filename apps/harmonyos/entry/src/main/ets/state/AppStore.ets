@@ -2125,6 +2125,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private coordDraftsLoaded: Set<string> = new Set();
   private readonly sendCoordinator: SessionSendCoordinator = this.createSendCoordinator();
   /** The latest wait for word of each draft's unanswered send; an earlier one stops. */
+  private beforeFirstReceipt: Map<string, () => void> = new Map();
   private sendChecks: Map<string, number> = new Map();
   private sendOnces: Map<string, SendOnce> = new Map();
   private queueSends: Map<string, string> = new Map();
@@ -12307,8 +12308,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** The attachments of a draft that belongs to no session yet, for the page that shows them. */
-  openDraftBox(id: string, hostId: string, changed: (recoveredText?: string) => void): AttachmentDraft {
+  openDraftBox(id: string, hostId: string, changed: (recoveredText?: string) => void,
+    beforeReceipt?: () => void): AttachmentDraft {
     this.tileWatchers.set(id, changed);
+    if (beforeReceipt) this.beforeFirstReceipt.set(id, beforeReceipt);
     const box = this.attachmentBox(id, hostId);
     this.restoreAttachments(id, hostId);
     return box;
@@ -12316,7 +12319,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   closeDraftBox(id: string, changed: (recoveredText?: string) => void): void {
     this.drafts.flush(id);
-    if (this.tileWatchers.get(id) === changed) this.tileWatchers.delete(id);
+    if (this.tileWatchers.get(id) === changed) {
+      this.tileWatchers.delete(id);
+      this.beforeFirstReceipt.delete(id);
+    }
   }
 
   canUpload(hostId: string): boolean {
@@ -12535,9 +12541,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // A removal leaves an empty placeholder in the cache. Never revive it, even for an empty recording base.
     if (!id || !this.knownDraftIds.has(id)) return;
     const host = id.startsWith(NEW_SESSION_DRAFT_PREFIX) ? original.target : undefined;
-    if (!this.drafts.keepVoice(id, original.storedText ?? original.text, text, host)) return;
+    if (!this.drafts.keepVoice(id, original.storedText ?? original.text, text, host, original.caret)) return;
     this.syncActiveDraftState(id);
-    this.tileWatchers.get(id)?.(text);
+    this.tileWatchers.get(id)?.(this.drafts.load(id).text);
   };
 
   setDraft(id: string, text: string): void {
@@ -12693,6 +12699,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** What was written since is another message, and stays. */
   private sendArrived(id: string): void {
+    // Capture speech against the original text before retiring the prefix or moving the draft.
+    this.beforeFirstReceipt.get(id)?.();
     const draft = this.loadDraft(id);
     const delivered = firstBotDelivery(id, draft);
     if (delivered) {

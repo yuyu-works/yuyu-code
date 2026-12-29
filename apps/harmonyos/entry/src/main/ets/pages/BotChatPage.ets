@@ -176,6 +176,7 @@ export struct BotChatPage {
   private lastTrackedSessionId: string = '';
   private appliedDraftQuote: string = '';
   private sessionActionSeq: number = 0;
+  private leaveVoice?: () => void;
   private firstBox: AttachmentDraft | null = null;
   private firstFilesChecked: boolean = false;
   private waitingForFirstUpload: boolean = false;
@@ -361,7 +362,7 @@ export struct BotChatPage {
       this.pickedEffort = options.effort ?? '';
       this.pickedMode = options.mode ?? '';
     }
-    this.firstBox = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged);
+    this.firstBox = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged, (): void => this.leaveVoice?.());
     this.firstTiles = this.firstBox.items.slice();
     this.firstUnsure = this.store.draftIsUnsure(id);
     this.firstConnected = this.hostConnected();
@@ -381,6 +382,7 @@ export struct BotChatPage {
   }
 
   private closeFirstDraft(): void {
+    this.leaveVoice?.();
     this.waitingForFirstUpload = false;
     if (this.firstDraftId.length > 0) this.store.closeDraftBox(this.firstDraftId, this.firstTilesChanged);
     this.firstDraftId = '';
@@ -1897,7 +1899,8 @@ export struct BotChatPage {
                 this.firstCaret = caret;
                 this.setFirstDraft(text);
               },
-              onClose: (): void => { this.voice = null; },
+              onLeaveReady: (leave: () => void): void => { this.leaveVoice = leave; },
+              onClose: (): void => { this.leaveVoice = undefined; this.voice = null; },
             });
           } else if (this.voiceIssue !== null) {
             VoiceErrorBanner({

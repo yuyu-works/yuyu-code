@@ -518,7 +518,7 @@ for (const read of ['immediate', 'retried']) {
   });
 }
 
-async function timedOutFollowUp(t, chatId, sent, added, prepareMain) {
+async function timedOutFollowUp(t, chatId, sent, added, prepareMain, later = 'Two') {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const check = Promise.withResolvers();
   const chats = prepareMain ? [EMPTY_MAIN] : [EMPTY_MAIN, BLANK];
@@ -531,11 +531,11 @@ async function timedOutFollowUp(t, chatId, sent, added, prepareMain) {
   phone.type('One');
   if (sent) phone.page.firstBox.addRecord(sent);
   await phone.send();
-  phone.type('Two');
+  if (later) phone.type(later);
   if (added) phone.page.firstBox.addRecord(added);
   t.mock.timers.tick(30000);
   await settled();
-  assert.equal(phone.view().typed, 'One\n\nTwo');
+  assert.equal(phone.view().typed, later ? 'One\n\n' + later : 'One');
   const sends = () => phone.asked.filter(call => call.method === 'bots.sendChat');
   assert.equal(sends().length, 1);
   assert.equal(phone.disk.get(key).pending.requestId, sends()[0].params.requestId);
@@ -1332,3 +1332,47 @@ test('draft recovery: the first Bot send waits for the user to see recovered tex
     }
   }
 });
+
+function beginSpeech(phone, words) {
+  phone.page.voice = phone.page.voiceDraft();
+  phone.view();
+  const bar = recording;
+  let active = true;
+  const leave = () => {
+    if (!active) return;
+    active = false;
+    const { text, caret } = bar.original;
+    const at = caret < 0 ? text.length : caret;
+    bar.keepVoice(bar.original, text.slice(0, at) + words + text.slice(at));
+    bar.onClose();
+  };
+  bar.onLeaveReady?.(leave);
+  return leave;
+}
+
+for (const order of ['interrupt', 'receipt', 'cleared', 'edited']) {
+  test('first Bot receipt keeps interrupted speech once: ' + order, async t => {
+    const { phone, check, key, sends } = await timedOutFollowUp(t, 'blank', undefined, undefined, undefined,
+      order === 'edited' ? 'Two' : '');
+    const requestId = sends()[0].params.requestId;
+    if (order === 'cleared') phone.type('');
+    phone.page.firstCaret = order === 'edited' ? 6 : -1;
+    const leave = beginSpeech(phone, order === 'cleared' ? 'One' : 'new');
+    const expected = order === 'cleared' ? 'One' : order === 'edited' ? 'Tnewwo' : 'new';
+    if (order !== 'receipt') {
+      leave();
+      await settled();
+      assert.equal(phone.view().typed, order === 'cleared' ? expected : 'One\n\n' + expected);
+      assert.equal(phone.disk.get(key).pending.requestId, requestId);
+      assert.equal(phone.disk.get(key).text, phone.view().typed);
+    }
+    assert.equal(sends().length, 1);
+    await confirmFollowUp(phone, check, order === 'edited' ? 'positive check' : 'late reply',
+      { sessionId: 'sess-blank', bot: botAt(6000, [EMPTY_MAIN, SENT]) }, expected);
+    leave();
+    await settled();
+    assert.equal(phone.store.activeDraft.text, expected);
+    assert.equal(phone.disk.has(key), false);
+    assert.equal(sends().length, 0);
+  });
+}

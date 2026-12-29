@@ -638,7 +638,7 @@ export class ComposerDrafts {
   }
 
   /** Edit the original draft even after its page closes. Return true only for a visible text change. */
-  keepVoice(id: string, before: string, text: string, host?: string): boolean {
+  keepVoice(id: string, before: string, text: string, host?: string, caret: number = -1): boolean {
     const draft = this.drafts.get(id);
     if (!draft || this.removing(id) || this.moves.has(id)) return false;
     // New-session drafts share a key across computers. A host switch can park the original
@@ -653,8 +653,23 @@ export class ComposerDrafts {
       this.autoSave(id);
       return false;
     }
-    if (draft.text !== before || draft.pending) return false;
-    this.change(id, { text });
+    if (draft.text !== before) return false;
+    if (draft.pending) {
+      const delivery = firstBotDelivery(id, draft);
+      if (!delivery || !draft.pending.unsure) return false;
+      const later = delivery.remainingText;
+      // Never insert inside the sent prefix. A cleared or replaced prefix stays gone,
+      // even when the new speech happens to match the original message.
+      const prefix = before.slice(0, before.length - later.length);
+      const at = caret < 0 ? before.length : Math.min(caret, before.length);
+      const words = text.slice(at, at + text.length - before.length);
+      const offset = Math.max(0, at - prefix.length);
+      const followUp = later.slice(0, offset) + words + later.slice(offset);
+      const pending = withSessionChanges(draft.pending, { firstFollowUp: prefix ? followUp : null });
+      this.change(id, { text: prefix ? prefix.trimEnd() + '\n\n' + followUp : followUp, pending });
+    } else {
+      this.change(id, { text });
+    }
     this.flush(id);
     return true;
   }
