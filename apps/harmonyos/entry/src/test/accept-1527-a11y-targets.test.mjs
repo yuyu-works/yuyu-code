@@ -637,3 +637,57 @@ test('SessionSheets, SessionPanelSheets, ArtifactSheets, and ComputerPicker cont
       `ComputerPicker ${name}`);
   }
 });
+
+test('GitSheets, NewBotPage, CloudSyncPage, ModelProvidersPage, SshServersPage, and McpServerPage icon buttons are 48x48 labeled', () => {
+  const gs = readEts('components/GitSheets.ets');
+  const gsClose = [...components(gs, 'Row|Button')].filter(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('this.onClose()'),
+  );
+  assert.equal(gsClose.length, 5, 'Expected 5 close buttons in GitSheets');
+  for (const btn of gsClose) {
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `GitSheets close L${btn.line}`);
+  }
+
+  const nb = readEts('pages/NewBotPage.ets');
+  const nbBack = [...components(nb, 'Button')].find(
+    n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes('this.onBack()'),
+  );
+  assert.ok(nbBack && hitDim(nbBack.attrs, 'width') >= 48 && hitDim(nbBack.attrs, 'height') >= 48 && nbBack.attrs.has('accessibilityText'));
+  const nbRm = [...components(nb, 'Stack')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('botGrantId(g)'),
+  );
+  assert.ok(nbRm && hitDim(nbRm.attrs, 'width') >= 48 && hitDim(nbRm.attrs, 'height') >= 48 && nbRm.attrs.has('accessibilityText'));
+
+  for (const [file, backNeedle, refreshNeedle] of [
+    ['pages/CloudSyncPage.ets', 'this.onBack()', 'this.reload()'],
+    ['pages/ModelProvidersPage.ets', 'this.goBack()', 'this.reloadAll()'],
+    ['pages/SshServersPage.ets', 'this.goBack()', 'this.reloadAll()'],
+  ]) {
+    const s = readEts(file);
+    const back = [...components(s, 'Button')].find(
+      n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes(backNeedle),
+    );
+    assert.ok(back && hitDim(back.attrs, 'width') >= 48 && hitDim(back.attrs, 'height') >= 48 && back.attrs.has('accessibilityText'), `${file} back`);
+    const ref = [...components(s, 'Button')].find(
+      n => n.children.includes("'refresh'") && (n.attrs.get('onClick') ?? '').includes(refreshNeedle),
+    );
+    assert.ok(ref && hitDim(ref.attrs, 'width') >= 48 && hitDim(ref.attrs, 'height') >= 48 && ref.attrs.has('accessibilityText'), `${file} refresh`);
+  }
+
+  const ssh = readEts('pages/SshServersPage.ets');
+  const sshCopy = [...components(ssh, 'Button')].find(
+    n => n.children.includes("'copy'") && (n.attrs.get('onClick') ?? '').includes('this.copyText(fp)'),
+  );
+  assert.ok(sshCopy && hitDim(sshCopy.attrs, 'width') >= 48 && hitDim(sshCopy.attrs, 'height') >= 48 && sshCopy.attrs.has('accessibilityText'));
+
+  const mcp = readEts('pages/McpServerPage.ets');
+  const mcpBack = [...components(mcp, 'Button')].find(
+    n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes('this.goBack()'),
+  );
+  assert.ok(mcpBack && hitDim(mcpBack.attrs, 'width') >= 48 && hitDim(mcpBack.attrs, 'height') >= 48 && mcpBack.attrs.has('accessibilityText'));
+  const mcpMore = [...components(mcp, 'Button')].find(
+    n => n.children.includes("'more'") && (n.attrs.get('bindMenu') ?? '').includes('OverflowMenu'),
+  );
+  assert.ok(mcpMore && hitDim(mcpMore.attrs, 'width') >= 48 && hitDim(mcpMore.attrs, 'height') >= 48 && mcpMore.attrs.has('accessibilityText'));
+});

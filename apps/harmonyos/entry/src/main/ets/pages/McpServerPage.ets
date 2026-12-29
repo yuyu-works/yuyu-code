@@ -2678,6 +2678,10 @@ export struct McpServerPage {
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => this.goBack());
 
         if (this.tab !== 'overview') {
@@ -2693,11 +2697,15 @@ export struct McpServerPage {
         }
 
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.ovMore)
         .enabled(this.server !== null)
         .bindMenu(this.OverflowMenu);
       }
