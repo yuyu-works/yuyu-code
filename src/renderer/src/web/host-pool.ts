@@ -248,9 +248,9 @@ export class HostPool {
     if (!entry.open && !(await this.opens(entry))) throw offline()
     return limited(
       method,
-      (signal, progress) =>
+      (progress) =>
         mediaRequest(entry.link, method, params) ??
-        entry.link.request(method, params, signal, progress),
+        entry.link.request(method, params, undefined, progress),
     )
   }
 

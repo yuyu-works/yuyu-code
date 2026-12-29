@@ -352,6 +352,7 @@ it.each(['detach', 'replace', 'lose'])(
         { type: 'stream.end', stream: 3 },
         { type: 'request', id: 1, method: 'files.write', params: { $stream: 3 } },
       ])
+      links.received({ type: 'response', id: 1, result: true })
     }
     expect(vi.getTimerCount()).toBe(0)
   },

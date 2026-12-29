@@ -328,7 +328,6 @@ export class DirectWindowEvents {
     for (const [directId, pending] of [...this.inFlight]) {
       if (pending.entry !== entry) continue
       this.inFlight.delete(directId)
-      this.options.cancelRequest?.(pending.hostId, directId)
       this.replyError(entry, pending.hostId, pending.clientId, offline())
     }
   }

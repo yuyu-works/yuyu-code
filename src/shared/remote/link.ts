@@ -637,12 +637,8 @@ export class HostLink {
     }
     const adopted = this.options.adopt
     if (adopted) {
-      const route = adopted.route ??
-        this.options.pairedRoute?.(adopted.opened.transport) ?? {
-          key: 'host',
-          relay: false,
-          dial: this.options.dial,
-        }
+      const route =
+        adopted.route ?? this.options.pairedRoute?.(adopted.opened.transport) ?? this.routes()[0]!
       this.times.sample(route.key, adopted.opened.channel.handshakeMs)
       this.welcomed(adopted.opened, adopted.welcome, adopted.later, false, route)
     } else void this.connect()

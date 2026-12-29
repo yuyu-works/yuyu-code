@@ -1086,7 +1086,7 @@ describe('main connection uploads', () => {
   }
 
   it.each(['main-relay', 'own-relay', undefined] as const)(
-    'uses the paired route %s even when a community relay ranks first',
+    'uses paired route %s or falls back to the first ranked route',
     async (kind) => {
       const fake = makeFakeOpened()
       const key = await generateKeyPair()
@@ -1106,8 +1106,8 @@ describe('main connection uploads', () => {
       link.start()
       const answer = link.request('attachments.add', new Uint8Array(50000)).catch(() => {})
       await tick()
-      expect(link.currentRoute?.routeKind).toBe(kind)
-      expect(fake.sentBytes[0]!.data.length).toBe(kind === 'own-relay' ? 8185 : 50000)
+      expect(link.currentRoute?.routeKind).toBe(kind ?? 'community-relay')
+      expect(fake.sentBytes[0]!.data.length).toBe(kind === 'main-relay' ? 50000 : 8185)
       link.stop()
       await answer
     },

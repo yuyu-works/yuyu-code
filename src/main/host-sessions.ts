@@ -510,7 +510,7 @@ export class HostSessions {
         for (const other of this.windows) this.offerSignIn(other, claim)
       }, 500).unref()
     }
-    this.withdraw((_host, asker) => asker.window === window)
+    this.forgetRequests((_host, asker) => asker.window === window, false)
   }
 
   private cancelRequest(hostId: string, id: number): void {
@@ -521,12 +521,15 @@ export class HostSessions {
     }
   }
 
-  private withdraw(matches: (hostId: string, asker: Asker) => boolean): void {
+  private forgetRequests(
+    matches: (hostId: string, asker: Asker) => boolean,
+    cancel: boolean,
+  ): void {
     for (const [mainId, request] of [...this.inFlight]) {
       if (matches(request.hostId, request.asker)) {
         clearTimeout(request.timer)
         this.inFlight.delete(mainId)
-        if (request.uploading) this.cancelRequest(request.hostId, mainId)
+        if (cancel && request.uploading) this.cancelRequest(request.hostId, mainId)
         if (request.method === 'media.read') this.releaseMediaRead(request.hostId, mainId)
       }
     }
@@ -566,8 +569,9 @@ export class HostSessions {
     const { hostId, message } = data as { hostId?: unknown; message?: unknown }
     const { type, id, method, params } = (message ?? {}) as Record<string, unknown>
     if (type === 'cancel' && typeof id === 'number' && Number.isSafeInteger(id)) {
-      return this.withdraw(
+      return this.forgetRequests(
         (host, asker) => host === hostId && asker.window === window && asker.clientId === id,
+        true,
       )
     }
     if (type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id)) {
@@ -804,7 +808,6 @@ export class HostSessions {
       const pending = this.inFlight.get(mainId)
       if (!pending) return
       this.inFlight.delete(mainId)
-      if (pending.uploading) this.cancelRequest(hostId, mainId)
       const released = pending.method === 'media.read' && this.releaseMediaRead(hostId, mainId)
       pending.asker.answer({
         type: 'error',

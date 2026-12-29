@@ -1,5 +1,5 @@
 // One queue per connection. The host counts even completed uploads until it has read
-// their files. Only the reply tells us that the request no longer needs those slots.
+// their files. Give slow replies a bounded hold so one busy agent cannot block other sessions.
 import { BYTES_PER_FRAME } from './channel'
 import { DATA_LANE_IDLE_MS } from './data-lane'
 import { KEEPALIVE_VERSION } from './keepalive'
@@ -8,6 +8,7 @@ import { givesWay, RelayPace, type DataLaneRouteKind, type PaceMemory } from './
 const HIGH_WATER = 256 * 1024
 // Leave two of the host's eight slots free for other connections of this device.
 const MAX_ACTIVE = 6
+const REPLY_HOLD_MS = 30_000
 export const PROGRESS_MS = 1_000
 
 interface UploadOptions {
@@ -32,7 +33,7 @@ interface Job {
 
 interface Turn {
   job: Job
-  posted: boolean
+  replyTimer?: ReturnType<typeof setTimeout>
   controller: AbortController
   streams: number[]
 }
@@ -64,7 +65,7 @@ export class UploadQueue {
       if (this.used && this.used + job.count > MAX_ACTIVE) break
       this.waiting.delete(owner)
       this.used += job.count
-      this.active.set(owner, { job, posted: false, controller: new AbortController(), streams: [] })
+      this.active.set(owner, { job, controller: new AbortController(), streams: [] })
       void job.send()
     }
   }
@@ -72,7 +73,11 @@ export class UploadQueue {
   posted(owner: object): void {
     const turn = this.active.get(owner)
     if (!turn) return
-    turn.posted = true
+    // The host reads the files before dispatching the request. Waiting for an agent
+    // can take much longer. Return only the capacity and leave the request in flight.
+    turn.replyTimer = setTimeout(() => {
+      if (this.release(owner)) this.admit()
+    }, REPLY_HOLD_MS)
     this.checkIdle()
   }
 
@@ -96,13 +101,15 @@ export class UploadQueue {
     const now = performance.now()
     if (now - this.toldAt < PROGRESS_MS) return
     this.toldAt = now
-    for (const turn of this.active.values()) if (!turn.posted) turn.job.progress?.()
+    for (const turn of this.active.values())
+      if (turn.replyTimer === undefined) turn.job.progress?.()
     for (const job of this.waiting.values()) job.progress?.()
   }
 
   private release(owner: object): boolean {
     const turn = this.active.get(owner)
     if (!turn) return false
+    clearTimeout(turn.replyTimer)
     this.used -= turn.job.count
     this.active.delete(owner)
     this.checkIdle()
@@ -124,7 +131,10 @@ export class UploadQueue {
     clearTimeout(this.idle)
     this.pace?.close()
     this.pace = null
-    for (const turn of this.active.values()) turn.controller.abort()
+    for (const turn of this.active.values()) {
+      clearTimeout(turn.replyTimer)
+      turn.controller.abort()
+    }
     this.active.clear()
     this.waiting.clear()
   }
@@ -136,7 +146,7 @@ export class UploadQueue {
   }
 
   get pacing(): boolean {
-    return this.paced && [...this.active.values()].some((turn) => !turn.posted)
+    return this.paced && [...this.active.values()].some((turn) => turn.replyTimer === undefined)
   }
 
   private checkIdle(): void {

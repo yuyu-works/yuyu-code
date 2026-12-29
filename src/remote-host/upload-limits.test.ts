@@ -31,7 +31,7 @@ async function until(done: () => boolean) {
   expect(done()).toBe(true)
 }
 
-async function connection(web: boolean, mbps: number) {
+async function connection(web: boolean, mbps: number, offline = false) {
   const relay = new Relay(mbps)
   const direct: Pass = (_size, arrive) => arrive()
   const up = mbps ? line(relay) : direct
@@ -44,12 +44,15 @@ async function connection(web: boolean, mbps: number) {
   const open = new Set<number>()
   const reading = new Set<number>()
   const requests: number[][] = []
+  const messages: string[] = []
   const cancelled: number[] = []
   const sizes: number[] = []
   const bytes = new Map<number, number>()
   let peak = 0
   let receive: (message: Record<string, unknown>) => void
   let blocked = false
+  let connect: () => void
+  let answerDelay = 0
   let resume: (() => void)[] = []
   const release = (stream: number) => {
     if (open.delete(stream)) counts.release(hostId)
@@ -60,7 +63,7 @@ async function connection(web: boolean, mbps: number) {
       stream: number
       size: number
       id: number
-      params: { $stream: number }[]
+      params: { $stream: number }[] | { content: { text: string }[]; files: { $stream: number }[] }
     }
     up(272, () => {
       if (type === 'ping') down(272, () => receive({ type: 'pong' }))
@@ -84,7 +87,8 @@ async function connection(web: boolean, mbps: number) {
         if (!reading.has(stream)) release(stream)
       }
       if (type !== 'request') return
-      const streams = params.map((p) => p.$stream)
+      if (!Array.isArray(params)) messages.push(params.content[0]!.text)
+      const streams = (Array.isArray(params) ? params : params.files).map((p) => p.$stream)
       requests.push(streams)
       const busy = streams.some((s) => !open.has(s))
       for (const s of streams) reading.add(s)
@@ -94,13 +98,16 @@ async function connection(web: boolean, mbps: number) {
           reading.delete(s)
           release(s)
         }
-        down(272, () =>
-          receive(
-            busy
-              ? { type: 'error', id, error: { code: 'unavailable', message: 'busy' } }
-              : { type: 'response', id, result: 'ok' },
-          ),
-        )
+        const answer = () =>
+          down(272, () =>
+            receive(
+              busy
+                ? { type: 'error', id, error: { code: 'unavailable', message: 'busy' } }
+                : { type: 'response', id, result: 'ok' },
+            ),
+          )
+        if (answerDelay && streams.length) setTimeout(answer, answerDelay)
+        else answer()
       }, 10)
     })
   }
@@ -111,7 +118,7 @@ async function connection(web: boolean, mbps: number) {
     buffered: () => (blocked ? 300000 : 0),
     drained: () => new Promise<void>((resolve) => resume.push(resolve)),
   }
-  let start: (method: string, params: Uint8Array[]) => { answer: Promise<unknown>; cancel(): void }
+  let start: (method: string, params: unknown) => { answer: Promise<unknown>; cancel(): void }
   let stop: () => void
   if (web) {
     const fake = makeFakeOpened()
@@ -131,11 +138,10 @@ async function connection(web: boolean, mbps: number) {
       },
     })
     receive = fake.deliver
-    link.start()
+    connect = () => link.start()
     start = (method, params) => {
       const controller = new AbortController()
-      const answer = limited(method, (signal, progress) => {
-        signal.addEventListener('abort', () => controller.abort())
+      const answer = limited(method, (progress) => {
         return link.request(method, params, controller.signal, progress)
       })
       return { answer, cancel: () => controller.abort() }
@@ -180,10 +186,11 @@ async function connection(web: boolean, mbps: number) {
       { relay: 'https://example.test' },
       'test',
     )
-    links.attach({ ...writer, send, bytes: true, uploads }, 0)
+    connect = () => links.attach({ ...writer, send, bytes: true, uploads }, 0)
     start = (method, params) => client.cancellable(hostId, method, params)
     stop = () => links.lose()
   }
+  if (!offline) connect()
   const results: string[] = []
   const times: number[] = []
   let finished = 0
@@ -191,9 +198,17 @@ async function connection(web: boolean, mbps: number) {
     const index = results.length
     results.push('pending')
     const at = performance.now()
+    const files = Array.from({ length: count }, () => new Uint8Array(size))
     const request = start(
       method,
-      Array.from({ length: count }, () => new Uint8Array(size)),
+      method === 'sessions.queue'
+        ? {
+            sessionId: 's',
+            requestId: String(index),
+            content: [{ type: 'text', text: 'Hello' }],
+            files,
+          }
+        : files,
     )
     void request.answer
       .then(
@@ -209,9 +224,14 @@ async function connection(web: boolean, mbps: number) {
   }
   return {
     add,
+    connect,
+    delayReplies: (ms: number) => {
+      answerDelay = ms
+    },
     results,
     times,
     requests,
+    messages,
     sizes,
     bytes,
     cancelled,
@@ -285,24 +305,97 @@ describe.each(['desktop', 'web'])('%s uploads', (client) => {
     },
     60000,
   )
-  it('cancels stalled streams and removes the waiting file before recovery', async () => {
+  it.each([0, 1])(
+    'delivers a timed-out offline message with %i files exactly once',
+    async (count) => {
+      const c = await connection(client === 'web', 0, true)
+      c.add(100, count, 'sessions.queue')
+      await c.finish()
+      expect(c.results).toEqual(['timeout'])
+      expect(c.requests).toEqual([])
+      c.connect()
+      await tick()
+      vi.advanceTimersByTime(100)
+      await tick()
+      expect(c.messages).toEqual(['Hello'])
+      expect(c.requests).toEqual([count ? [1] : []])
+      expect([...c.bytes.values()]).toEqual(count ? [100] : [])
+      expect(c.cancelled).toEqual([])
+      c.stop()
+    },
+  )
+
+  it('continues stalled and queued uploads after timeout and admits new text and files', async () => {
     const c = await connect()
     c.block()
     for (let i = 0; i < 6; i++) c.add(MiB)
     c.add(MiB, 1, 'bots.spaceAdd')
     await c.finish()
     expect(c.results).toEqual(Array(7).fill('timeout'))
-    const sent = [...c.bytes.values()]
-    c.resume()
-    await tick()
-    expect(c.cancelled).toHaveLength(6)
+    expect(c.cancelled).toEqual([])
     expect(c.requests).toEqual([])
-    expect([...c.bytes.values()]).toEqual(sent)
-    c.add(100, 6)
+    c.add(0, 0, 'sessions.queue')
+    c.add(100)
+    await tick()
+    expect(c.messages).toEqual(['Hello'])
+    expect(c.requests).toEqual([[]])
+    c.resume()
     await c.finish()
-    expect(c.results[7]).toBe('ok')
+    expect(c.results.slice(7)).toEqual(['ok', 'ok'])
+    // A later small file can finish first. Check admission order separately from delivery.
+    expect([...c.bytes.keys()]).toEqual([1, 3, 5, 7, 9, 11, 13, 15])
+    expect(c.requests).toHaveLength(9)
+    expect(c.requests.flat().sort((a, b) => a - b)).toEqual([1, 3, 5, 7, 9, 11, 13, 15])
+    expect(c.times[8]).toBeLessThan(1000)
+    expect([...c.bytes.values()]).toEqual([...Array(7).fill(MiB), 100])
+    expect(c.peak()).toBe(8)
     c.stop()
   })
+
+  it('honors explicit cancellation both mid-upload and in the queue', async () => {
+    const c = await connect()
+    c.block()
+    const cancel = c.add(MiB)
+    for (let i = 0; i < 5; i++) c.add(100)
+    const waiting = c.add(42)
+    await tick()
+    waiting()
+    cancel()
+    c.resume()
+    await c.finish()
+    expect(c.cancelled).toEqual([1])
+    expect(c.sizes).not.toContain(42)
+    expect(c.requests).toEqual([[3], [5], [7], [9], [11]])
+    c.stop()
+  })
+
+  it('returns slots 30 seconds after posting without ending the original request', async () => {
+    const c = await connect()
+    c.delayReplies(60000)
+    c.block()
+    c.add(MiB, 6)
+    c.add(1)
+    await tick()
+    vi.advanceTimersByTime(31000)
+    expect(c.sizes).toEqual([MiB])
+    c.resume()
+    await tick()
+    expect(c.requests).toHaveLength(1)
+    vi.advanceTimersByTime(29999)
+    await tick()
+    expect(c.sizes).toHaveLength(6)
+    c.delayReplies(0)
+    vi.advanceTimersByTime(1)
+    await tick()
+    expect(c.requests).toHaveLength(2)
+    vi.advanceTimersByTime(10)
+    await tick()
+    expect(c.results).toEqual(['pending', 'ok'])
+    await c.finish()
+    expect(c.results).toEqual(['ok', 'ok'])
+    c.stop()
+  })
+
   it('holds a posted request after cancellation until the host replies', async () => {
     const c = await connect()
     const cancel = c.add(1, 6)
