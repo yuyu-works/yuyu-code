@@ -826,3 +826,24 @@ test('Core screen buttons grow vertically for large text instead of clipping at 
   const clr = [...components(arch, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes('this.clearFilters()'));
   assert.ok(clr && !clr.attrs.has('height') && hitDim(clr.attrs, 'height') >= 48, 'ArchivedSessionsPage clearFilters');
 });
+
+test('SessionHeader, AccountComputersSection, AttachmentTray, ContextSheet, and ComposerQueue expand hit targets and text inputs', () => {
+  const sh = readEts('components/SessionHeader.ets');
+  assert.ok(!sh.includes(".padding({ left: 2, right: 2 })\n        .layoutWeight(1)\n        .height(34)"), 'SessionFindBar TextInput should not clip at height(34)');
+  assert.ok(!sh.includes(".width('100%')\n              .height(34)"), 'SessionHeader rename TextInput should not clip at height(34)');
+  assert.ok(!sh.includes("    .height(40)\n    .padding({ left: 12, right: 6 })"), 'SessionFindBar container should grow with large text');
+  assert.ok(sh.includes("earlierMatch)\n      .accessibilityRole(AccessibilityRoleType.BUTTON)"), 'SessionFindBar earlierMatch should have button role');
+
+  const acs = readEts('components/AccountComputersSection.ets');
+  assert.ok(!acs.includes("Button(this.strings.acctConnect)\n                    .height(32)"), 'AccountComputersSection connect button should not clip at height(32)');
+
+  const at = readEts('components/AttachmentTray.ets');
+  assert.ok(at.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })"), 'AttachmentTray remove button should have 48x48 hit target');
+
+  const cs = readEts('components/ContextSheet.ets');
+  assert.ok(cs.includes(".responseRegion({ x: -8, y: -8, width: 48, height: 48 })\n        .accessibilityText(this.strings.back)"), 'ContextSheet detail back button should have 48x48 hit target');
+  assert.ok(cs.includes(".responseRegion({ x: -8, y: -8, width: 48, height: 48 })\n          .accessibilityText(this.t('Close', '关闭'))"), 'ContextSheet main close button should have 48x48 hit target');
+
+  const cq = readEts('components/ComposerQueue.ets');
+  assert.ok(cq.includes(".responseRegion({ x: -10, y: -10, width: 48, height: 48 })\n        .accessibilityText(sessionStrings(this.language).queueRemoveAction)"), 'ComposerQueue remove button should have 48x48 hit target');
+});
