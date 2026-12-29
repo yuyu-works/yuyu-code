@@ -20,6 +20,32 @@ import { Scrim } from './Scrim';
 export const LINK_CONFIRM_KEY: string = 'kettu.pendingLinkUrl';
 export const LINK_CONFIRM_BLOCKED_KEY: string = 'kettu.pendingLinkBlocked';
 
+const MAX_LINK_DISPLAY_CHARS: number = 280;
+const MAX_LINK_PREFIX_CHARS: number = 64;
+const MAX_LOOKALIKE_DISPLAY_CHARS: number = 64;
+
+export function displayLinkPrefix(info: ParsedLinkInfo): string {
+  if (info.prefix.length <= MAX_LINK_PREFIX_CHARS) return info.prefix;
+  const schemeEnd = info.prefix.indexOf('://');
+  if (schemeEnd >= 0 && info.prefix.endsWith('@')) {
+    const keep = Math.max(schemeEnd + 3, MAX_LINK_PREFIX_CHARS - 2);
+    return info.prefix.substring(0, keep) + '…@';
+  }
+  return info.prefix.substring(0, MAX_LINK_PREFIX_CHARS - 1) + '…';
+}
+
+export function displayLinkSuffix(info: ParsedLinkInfo): string {
+  const prefixLen = displayLinkPrefix(info).length;
+  const budget = Math.max(24, MAX_LINK_DISPLAY_CHARS - prefixLen - info.host.length);
+  if (info.suffix.length <= budget) return info.suffix;
+  return info.suffix.substring(0, budget - 1) + '…';
+}
+
+export function displayLinkLookalike(info: ParsedLinkInfo): string {
+  if (info.lookalike.length <= MAX_LOOKALIKE_DISPLAY_CHARS) return info.lookalike;
+  return info.lookalike.substring(0, MAX_LOOKALIKE_DISPLAY_CHARS - 1) + '…';
+}
+
 export interface ParsedLinkInfo {
   valid: boolean;
   url: string;
@@ -216,13 +242,16 @@ export struct LinkConfirmationOverlay {
       .alignItems(VerticalAlign.Center);
 
       Text() {
-        Span(info.prefix).fontColor(this.palette.ink2);
+        Span(displayLinkPrefix(info)).fontColor(this.palette.ink2);
         Span(info.host).fontColor(this.palette.ink).fontWeight(FontWeight.Medium);
-        Span(info.suffix).fontColor(this.palette.ink2);
+        Span(displayLinkSuffix(info)).fontColor(this.palette.ink2);
       }
       .fontSize(scaledFont(12.5, this.textSizeIndex))
       .fontFamily(MONO_FONT_FAMILY)
       .lineHeight(scaledFont(18, this.textSizeIndex))
+      .maxLines(6)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .wordBreak(WordBreak.BREAK_ALL)
       .copyOption(CopyOptions.LocalDevice)
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
@@ -236,10 +265,12 @@ export struct LinkConfirmationOverlay {
           Text(
             this.st().linkLookalikeWarning
               .replace('{site}', info.site)
-              .replace('{lookalike}', info.lookalike),
+              .replace('{lookalike}', displayLinkLookalike(info)),
           )
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.warning)
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
         }
         .width('100%')

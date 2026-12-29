@@ -8,7 +8,7 @@ import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
-import { controls, load, open, textNodes, textOn } from './ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from './ets-page.mjs';
 
 const url = 'https://Docs.example.org:443/task/42/?q=secret#notes';
 const pattern = 'https://docs.example.org/task/{id}';
@@ -274,4 +274,109 @@ test('restricted cards explain the refusal and missing methods disable previews 
   answers[2]([source('new')]);
   await drain();
   assert.equal(store.pluginLinkFor('h1/s', 'h1', url)?.pluginId, 'new');
+});
+
+test('link cards clip oversized text fields and cap badges and fields', () => {
+  const raw = {
+    ok: true,
+    card: {
+      title: 'T'.repeat(300),
+      subtitle: 'S'.repeat(400),
+      body: 'B'.repeat(600),
+      badges: [
+        { text: ' ' },
+        ...Array.from({ length: 6 }, (_, i) => ({ text: `b${i}-` + 'x'.repeat(80), tone: 'success' })),
+      ],
+      fields: [
+        { label: 'Empty', value: ' ' },
+        ...Array.from({ length: 6 }, (_, i) => ({
+          label: `L${i}-` + 'k'.repeat(120),
+          value: `V${i}-` + 'v'.repeat(300),
+          mono: i % 2 === 0,
+        })),
+      ],
+    },
+  };
+  const parsed = protocol.parsePluginLinkResult(raw);
+  assert.ok(parsed.card);
+  assert.equal(parsed.card.title.length, 200);
+  assert.equal(parsed.card.subtitle.length, 300);
+  assert.equal(parsed.card.body.length, 400);
+  assert.equal(parsed.card.badges.length, 4);
+  for (const badge of parsed.card.badges) {
+    assert.ok(badge.text.length <= 40, `badge too long: ${badge.text.length}`);
+    assert.equal(badge.tone, 'success');
+  }
+  assert.equal(parsed.card.fields.length, 4);
+  for (const field of parsed.card.fields) {
+    assert.ok(field.label.length <= 80, `label too long: ${field.label.length}`);
+    assert.ok(field.value.length <= 200, `value too long: ${field.value.length}`);
+  }
+});
+
+test('long link confirmation clips displayed URL while keeping full URL for copy and open', () => {
+  const storage = new Map();
+  const copied = [];
+  const opened = [];
+  const parts = {
+    COMPACT_SPLIT_MIN_VP: 600,
+    BOTTOM_INSET_KEY: 'bottomInset',
+    WINDOW_WIDTH_KEY: 'windowWidth',
+    MONO_FONT_FAMILY: 'mono',
+    scaledFont: size => size,
+    AppStorage: {
+      setOrCreate: (k, v) => storage.set(k, v),
+      get: k => storage.get(k),
+    },
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain',
+      createData: (_, text) => text,
+      getSystemPasteboard: () => ({ setData: async text => { copied.push(text); } }),
+    },
+    openGuardedExternalLink: (_ctx, targetUrl) => { opened.push(targetUrl); },
+    showAppToast() {},
+    yuyuInstanceCopy: () => ({ publicLinkBlockedToast: 'Blocked', actionCopyLink: 'Copy link', actionCopied: 'Copied' }),
+    systemTabletStrings: () => ({
+      linkConfirmTitle: 'Open external link?',
+      linkCopied: 'Copied',
+      linkCopyUrl: 'Copy URL',
+      linkLookalikeWarning: 'Opens {site}, not {lookalike}',
+      linkCancelAction: 'Cancel',
+      linkOpenAction: 'Open',
+    }),
+  };
+  const { LinkConfirmationOverlay } = load('components/LinkConfirmationSheet.ets', parts);
+
+  const longUrl = 'https://docs.example.org/task/42?q=' + 'x'.repeat(2500);
+  const view = open(LinkConfirmationOverlay, { pendingUrl: longUrl, blockedPublic: false, palette: {}, language: 'en', getUIContext: () => ({ getHostContext: () => ({}) }) });
+  const urlText = textNodes(view).find(node => node.set.copyOption !== undefined);
+  assert.ok(urlText, 'expected URL Text node');
+  assert.equal(urlText.set.maxLines?.[0], 6);
+  assert.deepEqual(urlText.set.textOverflow?.[0], { overflow: 'TextOverflow.Ellipsis' });
+  assert.equal(urlText.set.wordBreak?.[0], 'WordBreak.BREAK_ALL');
+  const rendered = textOn(view);
+  assert.ok(rendered.includes('docs.example.org'), rendered);
+  assert.ok(rendered.includes('…'), rendered);
+  assert.ok(rendered.length < 500, `rendered sheet too long: ${rendered.length}`);
+
+  // Copy and Open still receive the complete original URL.
+  const copyBtn = all(view, 'Stack').find(set => set.accessibilityText?.[0] === 'Copy URL');
+  assert.ok(copyBtn?.onClick?.[0]);
+  copyBtn.onClick[0]();
+  assert.deepEqual(copied, [longUrl]);
+  controls(view).find(c => c.label === 'Open').press();
+  assert.deepEqual(opened, [longUrl]);
+
+  // Oversized userinfo prefix still keeps the real host visible and clips the lookalike warning.
+  const spoofUrl = 'https://' + 'a'.repeat(2500) + '@evil.example/path?' + 'b'.repeat(2500);
+  const spoofView = open(LinkConfirmationOverlay, { pendingUrl: spoofUrl, blockedPublic: false, palette: {}, language: 'en', getUIContext: () => ({ getHostContext: () => ({}) }) });
+  const spoofRendered = textOn(spoofView);
+  assert.ok(spoofRendered.includes('evil.example'), spoofRendered);
+  assert.ok(spoofRendered.length < 600, `spoof sheet too long: ${spoofRendered.length}`);
+  const warnNode = textNodes(spoofView).find(node => node.text.startsWith('Opens evil.example'));
+  assert.ok(warnNode);
+  assert.equal(warnNode.set.maxLines?.[0], 3);
+  assert.ok(warnNode.text.length <= 120, warnNode.text);
+  controls(spoofView).find(c => c.label === 'Open').press();
+  assert.equal(opened[1], spoofUrl);
 });
