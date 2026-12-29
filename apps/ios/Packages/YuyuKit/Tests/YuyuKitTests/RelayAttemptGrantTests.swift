@@ -110,6 +110,50 @@ import Testing
     }
   }
 
+  @Test func aLateIndependentNodeReleasesTheWaitingDialBeforeTheExchangeReturns() async throws {
+    let f = Fixture()
+    let original = await f.signedIn()
+    let cache = original.pairingAccount.grants
+    cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
+    f.advance(3700)
+    let store = RelayCredentialTests.Intermittent()
+    let items = f.secrets.secrets.withLock { $0 }
+    store.storage.secrets.withLock { $0 = items }
+    store.paused.withLock { $0 = true }
+    f.blocked.shut()
+    defer {
+      store.gate.signal()
+      f.blocked.open()
+    }
+    let account = f.account(store)
+    let service = f.service(account)
+    await service.hostRegions(
+      Self.host,
+      message: ["type": "relay.regions", "list": f.file.regions.signed, "regions": [["id": "hk-1", "rtt": 12]]])
+    let node = Socket()
+    let main = Socket()
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service,
+      open: { url, _ in url.host() == URL(string: f.node.origin)?.host() ? node : main })
+    let dial = Task {
+      try await access.dial(
+        id: Self.host, timeout: .seconds(2), stagger: .zero,
+        plan: { ([RelayEndpoint(origin: f.main), f.node], .auto) })
+    }
+    try await waitFor { f.blocked.held == 1 }
+    #expect(account.pairingAccount.grants.restoring)
+    store.gate.signal()
+    try await waitFor(within: .seconds(1)) { !node.tokens.isEmpty }
+    #expect(node.tokens == [nodeToken("hk-1", "kr1.short")])
+    #expect(main.tokens.isEmpty)
+    #expect(f.blocked.held == 1)
+    f.blocked.open()
+    let result = try await dial.value
+    guard case .joined(let socket, let origin) = result.result else { Issue.record("Expected a node"); return }
+    socket.close()
+    #expect(origin == f.node.origin)
+  }
+
   @Test(arguments: [false, true])
   func aMainRefusalWaitsForOneExchangeEvenWithOtherNodeGrants(alreadyRenewing: Bool) async throws {
     let f = Fixture()

@@ -812,15 +812,6 @@ public actor RelayRegionService {
       if grants.needsRenewal(main: main, now: now(), within: timing.renew) { renewal() }
       return held.token
     }
-    // A node can outlive the main grant. Its dial needs no account round trip.
-    if mainGrant == nil, relay != nil {
-      askFeatures()
-      // On the first pass the nodes go first. After a main refusal the plan has already
-      // tried its other routes, so join the exchange for the one remaining main attempt.
-      if refusedRelay { return await mainIfNeeded(for: [RelayEndpoint(origin: main)], afterRefusal: true) }
-      renewal()
-      return nil
-    }
     let owner = rdAccount?.pairingAccount
     let epoch = tokenEpoch
     let declined = refusedRelay ? nil : refused
@@ -839,13 +830,22 @@ public actor RelayRegionService {
         for await _ in events {
           guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
           if let held = relayTokenInHand() { return held.token }
-          if mainGrant == nil, relay != nil { return nil }
+          if relay?.token.isEmpty == true { return nil }
         }
         guard !Task.isCancelled else { return nil }
         return await network.value
       }
     }
+    // The read can finish between the first lookup and installing the observer. Recheck
+    // independent nodes as well as the main grant before waiting for the account.
     if let held = relayTokenInHand() { return held.token }
+    if relay?.token.isEmpty == true {
+      askFeatures()
+      // Only a main refusal has already given the other routes their turn.
+      if refusedRelay { return await mainIfNeeded(for: [RelayEndpoint(origin: main)], afterRefusal: true) }
+      renewal()
+      return nil
+    }
     return await requestToken(declined, owner: owner, epoch: epoch)
   }
 
