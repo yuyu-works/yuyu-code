@@ -153,7 +153,7 @@ export function isPendingRemoteStopStillValid(
 /** Verifies an inspected remote session still belongs to `task` on this coordinator host. */
 export function verifyRemoteStopOwnership(
   task: StopOwner,
-  entry: PendingRemoteStop,
+  entry: Pick<PendingRemoteStop, 'sessionId'>,
   selfHostId: string,
   inspect: RemoteSessionInspect,
 ): boolean {
@@ -167,6 +167,42 @@ export function verifyRemoteStopOwnership(
     inspect.remoteStartedBy.hostId === selfHostId &&
     inspect.remoteStartedBy.sessionId === expectedSessionId
   )
+}
+
+/** An archived report must close this round, using only the executing computer's clock. */
+export function isFinalRemoteTurn(
+  round: RoundRecord,
+  inspect: RemoteSessionInspect,
+  baseLastTurnAt?: number | null,
+  archive?: RemoteSessionSummary,
+): boolean {
+  const last = inspect.summary.lastTurn
+  if (
+    !last ||
+    !Number.isFinite(last.endedAt) ||
+    last.endedAt <= (baseLastTurnAt ?? -1) ||
+    last.endedAt < (round.remoteTurn?.startedAt ?? 0) ||
+    last.endedAt < (round.remoteTurn?.userTurnAt ?? 0) ||
+    inspect.runningWork?.length
+  ) {
+    return false
+  }
+  for (const summary of [inspect.summary, archive]) {
+    if (!summary) continue
+    if (
+      ACTIVE_DISPATCH_STATUSES.has(summary.status) ||
+      summary.permissionCount > 0 ||
+      summary.workPending ||
+      summary.stillRunning ||
+      summary.turnStartedAt != null ||
+      (summary.userTurnAt ?? 0) > (round.remoteTurn?.userTurnAt ?? 0) ||
+      summary.lastTurn?.reason === 'cancelled' ||
+      (summary.lastTurn && summary.lastTurn.endedAt !== last.endedAt)
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 export type RemoteStopInspectDecision =

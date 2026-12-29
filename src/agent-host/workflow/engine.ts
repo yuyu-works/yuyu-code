@@ -209,7 +209,13 @@ import {
 } from './remote'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
 import type { WorkflowStopsFile } from './remote-stop-store'
-import { noteRemoteTurn, RemoteStopManager, resetRemoteTurnForSend } from './remote-stops'
+import {
+  isFinalRemoteTurn,
+  noteRemoteTurn,
+  RemoteStopManager,
+  resetRemoteTurnForSend,
+  verifyRemoteStopOwnership,
+} from './remote-stops'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
@@ -676,6 +682,7 @@ interface RemoteRoundRuntime {
   sawActive: boolean
   baseLastTurnAt: number | null
   inspecting: boolean
+  archived?: RemoteSessionSummary
   /** The host came back while the round was being inspected, so what fails then runs again. */
   again?: boolean
   sendToken?: number
@@ -4968,14 +4975,17 @@ export class TaskEngine implements TaskSessionHooks {
         }
 
         const summary = event.summary
-        if (summary.archivedAt != null && LIVE.has(round.state) && round.state !== 'reviewing') {
-          this.interruptedRemoteOnBoot.delete(round.id)
-          this.byRemoteSession.delete(remoteSessionKey(event.hostId, summary.id))
-          this.remoteRuntime.delete(round.id)
-          this.stick(round, 'session_gone', 'Step session was archived.')
-          this.save(task)
-          this.syncRemoteEvents()
-          this.pump()
+        if (summary.archivedAt != null) {
+          const rt = this.remoteRuntime.get(round.id)
+          if (rt?.archived && rt.inspecting) return
+          // Discard an inspection sent before the final reply was archived.
+          this.remoteRuntime.set(round.id, {
+            archived: summary,
+            baseLastTurnAt: rt?.baseLastTurnAt ?? null,
+            sawActive: false,
+            inspecting: true,
+          })
+          void this.inspectAndSettleRemoteRound(task.id, round.id)
           return
         }
         const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
@@ -5458,9 +5468,9 @@ export class TaskEngine implements TaskSessionHooks {
       }
       rt.inspecting = true
       this.remoteRuntime.set(roundId, rt)
-      return { hostId: found.round.hostId!, sessionId: found.round.sessionId! }
+      return rt
     })
-    if (!snapshot) return
+    if (!snapshot || snapshot !== this.remoteRuntime.get(roundId)) return
     await this.inspectAndSettleRemoteRound(taskId, roundId, options)
   }
 
@@ -5472,6 +5482,7 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<void> {
     const remote = this.deps.remote
     if (!remote || this.closed) return
+    const rt = this.remoteRuntime.get(roundId)
     const ref = await this.locked(() => {
       const found = this.roundOf(taskId, roundId)
       const canReconcile =
@@ -5493,7 +5504,12 @@ export class TaskEngine implements TaskSessionHooks {
         round: found.round,
       }
     })
-    if (!ref) return
+    if (!ref || rt !== this.remoteRuntime.get(roundId)) return
+    const bound = () =>
+      !this.closed &&
+      ref.task.status === 'running' &&
+      this.remoteRuntime.get(roundId) === rt &&
+      this.roundOfRemoteSession(ref.hostId, ref.sessionId)?.round === ref.round
 
     const answer = await this.callRemote(
       {
@@ -5503,11 +5519,11 @@ export class TaskEngine implements TaskSessionHooks {
       },
       this.remoteCallTimeoutMs(),
     )
-    if (this.closed) return
+    if (!bound()) return
 
     if (!answer.ok) {
       await this.locked(() => {
-        const rt = this.remoteRuntime.get(roundId)
+        if (!bound()) return
         if (rt) rt.inspecting = false
         const found = this.roundOf(taskId, roundId)
         if (!found || found.task.status !== 'running') return
@@ -5550,31 +5566,35 @@ export class TaskEngine implements TaskSessionHooks {
 
     const inspect = answer.data as RemoteSessionInspect
     const summary = inspect.summary
-    if (summary.archivedAt != null) {
-      await this.locked(() => {
-        const found = this.roundOf(taskId, roundId)
-        const rt = this.remoteRuntime.get(roundId)
-        if (rt) rt.inspecting = false
-        if (!found || found.task.status !== 'running') return
-        if (LIVE.has(found.round.state) && found.round.state !== 'reviewing') {
-          this.interruptedRemoteOnBoot.delete(found.round.id)
-          this.byRemoteSession.delete(remoteSessionKey(ref.hostId, ref.sessionId))
-          this.remoteRuntime.delete(roundId)
-          this.stick(found.round, 'session_gone', 'Step session was archived.')
-          this.save(found.task)
-          this.syncRemoteEvents()
-          this.pump()
-        }
-      })
-      return
-    }
     const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
     const active = ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking
+    const parsed = parseRemoteStepReport(inspect.lastReply ?? '')
+    const question = questionIn(inspect.lastReply)
+    const archived = summary.archivedAt != null || rt?.archived != null
+    if (
+      archived &&
+      (!parsed.ok ||
+        question ||
+        stillAsks(ref.round, summary) ||
+        !isFinalRemoteTurn(ref.round, inspect, rt?.baseLastTurnAt, rt?.archived) ||
+        !verifyRemoteStopOwnership(ref.task, ref, remote.selfHostId(), inspect))
+    ) {
+      return this.locked(() => {
+        if (!bound() || !LIVE.has(ref.round.state) || ref.round.state === 'reviewing') return
+        this.interruptedRemoteOnBoot.delete(roundId)
+        this.byRemoteSession.delete(remoteSessionKey(ref.hostId, ref.sessionId))
+        this.remoteRuntime.delete(roundId)
+        this.stick(ref.round, 'session_gone', 'Step session was archived.')
+        this.save(ref.task)
+        this.syncRemoteEvents()
+        this.pump()
+      })
+    }
     // As for a local step, the question stays open however a turn ends that the user did not write in.
     if (active || stillAsks(ref.round, summary)) {
       await this.locked(() => {
+        if (!bound()) return
         const found = this.roundOf(taskId, roundId)
-        const rt = this.remoteRuntime.get(roundId)
         if (rt) {
           rt.inspecting = false
           rt.sawActive = active
@@ -5600,18 +5620,15 @@ export class TaskEngine implements TaskSessionHooks {
       return
     }
 
-    const parsed = parseRemoteStepReport(inspect.lastReply ?? '')
-    const question = questionIn(inspect.lastReply)
     const outside =
       parsed.ok && !question && summary.lastTurn?.reason !== 'cancelled'
         ? await this.remoteOutsideFiles(ref.task, ref.round)
         : null
-    if (this.closed) return
+    if (!bound()) return
     if (outside?.offline) {
       // The report waits for the computer to come back, as when its session cannot be read.
       const again = await this.locked(() => {
-        const rt = this.remoteRuntime.get(roundId)
-        if (!rt) return false
+        if (!rt || !bound()) return false
         const cameBack = rt.again === true
         rt.inspecting = false
         delete rt.again
@@ -5642,8 +5659,8 @@ export class TaskEngine implements TaskSessionHooks {
 
     const reminderToSend = await this.locked(
       async (): Promise<{ text: string; sendToken: number } | null> => {
+        if (!bound()) return null
         const found = this.roundOf(taskId, roundId)
-        const rt = this.remoteRuntime.get(roundId)
         if (rt) rt.inspecting = false
         if (!found || found.task.status !== 'running') return null
         if (found.task.circuitBreaker?.tripped || found.round.pausedByCircuitBreaker) return null
@@ -5710,7 +5727,7 @@ export class TaskEngine implements TaskSessionHooks {
 
         if (!parsed.ok || documentError) {
           const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
-          if (!round.reminded) {
+          if (!archived && !round.reminded) {
             round.reminded = true
             const sendToken = this.resetRemoteRuntimeForSend(
               round.id,
@@ -5747,7 +5764,7 @@ export class TaskEngine implements TaskSessionHooks {
           this.syncRemoteEvents()
         } else if (!reportResult.accepted) {
           const failures = reportResult.checks.filter((c) => !c.ok).map((c) => c.detail ?? c.check)
-          if (!round.reminded) {
+          if (!archived && !round.reminded) {
             round.reminded = true
             const sendToken = this.resetRemoteRuntimeForSend(
               round.id,
