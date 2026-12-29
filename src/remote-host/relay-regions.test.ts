@@ -734,13 +734,16 @@ describe('a device dialing a node someone shares', () => {
     expect(t.missing).not.toHaveBeenCalled()
   })
 
-  it.each(['slow clock', 'clock rollback', 'sleep'])(
+  it.each(['slow clock', 'clock rollback', 'sleep', 'sleep after rollback'])(
     'honors the node token lifetime despite %s',
     async (mode) => {
       const t = await timedDialer(-day)
       expect(t.loaded.tokenFor(NODE)).toBe(rdVector.ordinary)
-      if (mode === 'clock rollback') vi.setSystemTime(Date.now() - day)
-      if (mode === 'sleep') vi.setSystemTime(Date.now() + hour)
+      if (mode.includes('rollback')) {
+        vi.setSystemTime(Date.now() - day)
+        expect(t.loaded.tokenFor(NODE)).toBe(rdVector.ordinary)
+      }
+      if (mode.includes('sleep')) vi.setSystemTime(Date.now() + hour)
       else vi.advanceTimersByTime(hour)
       expect(t.loaded.tokenFor(NODE)).toBeNull()
       await expect(t.route(NODE)(new AbortController().signal)).rejects.toThrow()

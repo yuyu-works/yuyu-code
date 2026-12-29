@@ -52,6 +52,21 @@ export interface Expiring {
   nodeTokens?: NodeTokens
 }
 
+function timedRelay(fetched: Expiring, now: number): Expiring & RelayDeadline {
+  const deadline = relayDeadline(fetched.expiresAt, now)
+  if (!fetched.nodeTokens) return { ...fetched, ...deadline }
+  // The remote host has its own performance.now() origin. Both Node processes
+  // share the system's monotonic hrtime clock, even across IPC restarts.
+  const tick = Number(process.hrtime.bigint()) / 1e6
+  const nodeTokens = Object.fromEntries(
+    Object.entries(fetched.nodeTokens).map(([id, node]) => {
+      const remaining = (node.localExpiresAt ?? node.expiresAt) - now
+      return [id, { ...node, monotonicUntil: tick + remaining }]
+    }),
+  )
+  return { ...fetched, ...deadline, nodeTokens }
+}
+
 export interface RelayTokenOptions {
   /**
    * A fresh access token and when to stop using it; null while signed out or when none can be had.
@@ -191,8 +206,14 @@ export class RelayToken {
   resume(): void {
     if (this.stopped || this.reading) return
     if (!this.options.signedIn() || !this.options.needed()) return
+    const now = this.now()
+    if (this.relay) relayRemaining(this.relay, now)
     const refused = this.scheduledRefused
-    const wait = this.renewAt ? relayRemaining(this.renewAt, this.now()) : 0
+    const wait = !this.renewAt
+      ? 0
+      : refused !== undefined
+        ? this.renewAt.monotonicUntil - performance.now()
+        : relayRemaining(this.renewAt, now)
     if (wait <= 0) {
       void this.read(refused)
       return
@@ -302,13 +323,8 @@ export class RelayToken {
             if (epoch !== this.epoch) return
             if (fetched) {
               const now = this.now()
-              relay = { ...fetched, ...relayDeadline(fetched.expiresAt, now) }
-              // The remote host has its own performance.now() origin. Both Node processes
-              // share the system's monotonic hrtime clock, even across IPC restarts.
-              const tick = Number(process.hrtime.bigint()) / 1e6
-              for (const node of Object.values(fetched.nodeTokens ?? {})) {
-                node.monotonicUntil = tick + ((node.localExpiresAt ?? node.expiresAt) - now)
-              }
+              if (fetched.expiresAt <= now) failed = true
+              else relay = timedRelay(fetched, now)
             }
             this.rateLimitStreak = 0
             this.rateLimitedUntil = 0

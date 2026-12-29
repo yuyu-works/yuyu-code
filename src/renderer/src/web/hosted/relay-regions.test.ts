@@ -736,8 +736,10 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(await relay.token()).toBe('relay-1')
     at(3_000_001, 3_000_001 - day)
     expect(await relay.token()).toBe('relay-2')
-    // The monotonic clock can pause while the computer sleeps.
-    at(3_000_001, 3_000_001 - day + 12 * 3_600_000)
+    // A second rollback followed by sleep with a paused monotonic clock.
+    at(3_000_001, 3_000_001 - 2 * day)
+    expect(await relay.token()).toBe('relay-2')
+    at(3_000_001, 3_000_001 - 2 * day + 12 * 3_600_000)
     expect(await relay.token()).toBe('relay-3')
   })
 

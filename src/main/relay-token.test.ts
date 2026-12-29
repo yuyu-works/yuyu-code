@@ -503,6 +503,42 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
+  it('notices sleep after the clock has already been corrected backwards', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    vi.setSystemTime(Date.now() - 24 * HOUR)
+    t.token.resume()
+    vi.setSystemTime(Date.now() + 12 * HOUR)
+    t.token.resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    t.token.stop()
+  })
+
+  it('keeps the 4401 cooldown when the wall clock jumps forward', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.token.unauthorized('relay-1')
+    await vi.advanceTimersByTimeAsync(0)
+    t.token.unauthorized('relay-2')
+    vi.setSystemTime(Date.now() + 24 * HOUR)
+    t.token.resume()
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    t.token.stop()
+  })
+
+  it('does not send a token with no lifetime left at receipt', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockResolvedValueOnce({ token: 'expired', expiresAt: Date.now() })
+    await t.token.ready()
+    expect(t.sent).toEqual([['access-1', null]])
+    t.token.stop()
+  })
+
   it('still renews access during a longer relay rate limit', async () => {
     const t = tokens({ relayTokens: true })
     t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 4000 })
