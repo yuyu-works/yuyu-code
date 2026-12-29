@@ -390,13 +390,15 @@ export class RelayToken {
       const baseRetryWait =
         rateWait > 0 ? Math.min(rateWait, Math.max(MIN_WAIT_MS, access.expiresAt - now)) : RETRY_MS
       const retryWait = Math.min(baseRetryWait, Math.max(1, remaining))
-      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait))
+      // Keep a failed exchange eligible for one retry on the new connection, even
+      // while the remote host uses the access token as a fallback.
+      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait), failed ? refused : undefined)
       const pending = this.pendingRefused
       this.pendingRefused = null
       if (pending !== null && pending === this.sentCredential?.token) {
         this.unauthorized(pending)
-        if (reconnect && this.scheduledRefused !== undefined) this.reconnect()
       }
+      if (reconnect && this.scheduledRefused !== undefined) this.reconnect()
     })()
     return this.reading
   }

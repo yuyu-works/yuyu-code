@@ -590,6 +590,39 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
+  it.each([
+    ['offline', new Error('offline'), 0],
+    ['429', { status: 429 }, 60_000],
+    ['Retry-After', { retryAfter: 300 }, 300_000],
+  ] as const)(
+    'coalesces network changes during a failed exchange (%s)',
+    async (_, error, delay) => {
+      const t = tokens({ relayTokens: true })
+      await t.token.ready()
+      const old = Promise.withResolvers<Expiring>()
+      t.exchange.mockReturnValueOnce(old.promise)
+      t.token.unauthorized('relay-1')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.exchange).toHaveBeenCalledTimes(2)
+      t.token.reconnect()
+      t.token.reconnect()
+      old.reject(error)
+      if (delay) {
+        await vi.advanceTimersByTimeAsync(delay - 1)
+        expect(t.exchange).toHaveBeenCalledTimes(2)
+      }
+      await vi.advanceTimersByTimeAsync(delay ? 1 : 0)
+      expect(t.sent).toEqual([
+        ['access-1', 'relay-1'],
+        ['access-2', null],
+        ['access-3', 'relay-2'],
+      ])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(t.exchange).toHaveBeenCalledTimes(3)
+      t.token.stop()
+    },
+  )
+
   it('does not shorten Retry-After on reconnect', async () => {
     const t = tokens({ relayTokens: true })
     t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
