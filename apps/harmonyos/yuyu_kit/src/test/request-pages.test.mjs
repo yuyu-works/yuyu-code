@@ -2,7 +2,6 @@ import { homeWaitingCount } from '../../../entry/src/main/ets/yuyu/YuyuWaitingTe
 import { pendingBotAskDisplayHeadline } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
-import { usageLimitsClosest } from '../../../entry/src/main/ets/state/UsageLimitsModel.ts';
 import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
@@ -31,7 +30,7 @@ const { open, settled, realTimers: useRealTimers } = answerPageClock();
 
 const parts = {
   ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
-  ...needModel, needWords, securityLock: { lockCount: 0 },
+  ...needModel, needWords, securityLock: { lockCount: 0 }, popMenuOptions: () => ({}),
   ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
   LengthMetrics: { vp: n => n },
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
@@ -57,7 +56,6 @@ const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
   clearInterval: () => {},
 });
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', parts);
-const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsClosest });
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
 
@@ -307,21 +305,23 @@ test('Inbox blocks clipped approvals and requires separate review of mandatory o
   }
 });
 
-test('an alert over Overview goes once it is closed, and the next one shows', async () => {
-  const store = {
-    ...waiting(), closed: [], hostRichAgentsByHost: {}, hostUpdateTrackersByHost: {}, usageLimits: { cards: [] },
-    isOverviewAlertDismissed(id) { return this.closed.includes(id); },
-    dismissOverviewAlert(id) { this.closed = [...this.closed, id]; },
+test('Inbox clears each computer warning only when that computer recovers', () => {
+  const store = waiting();
+  store.hosts.push({ id: 'other', name: 'Studio' });
+  store.isHostConnected = id => id === 'mac';
+  const page = inbox(store, { readings: [{ hostId: 'mac', phase: 'failed' }] });
+  const notes = () => {
+    page.update();
+    return page.view.notes.map(row => [row.host.id, row.state]);
   };
-  const strip = open(OverviewAlertStrip, { store, palette: {}, lang: 'en' });
-  assert.equal(textOn(strip), '');
-  Object.assign(store.sessions[0], { status: 'auth_required' });
-  store.hostUpdateTrackersByHost = { mac: { status: { stateKind: 'ready', readyVersion: '9.9.9' } } };
-  assert.match(textOn(strip), /Codex/);
-  await press(strip, 'close');
-  assert.match(textOn(strip), /9\.9\.9/);
-  await press(strip, 'close');
-  assert.equal(textOn(strip), '');
+  assert.deepEqual(notes(), [['mac', 'failed'], ['other', 'offline']]);
+  page.readings = [{ hostId: 'mac', phase: 'ready' }];
+  assert.deepEqual(notes(), [['other', 'offline']]);
+  store.isHostConnected = () => true;
+  assert.deepEqual(notes(), [['other', 'reading']]);
+  page.readings.push({ hostId: 'other', phase: 'ready' });
+  assert.deepEqual(notes(), []);
+  assert.equal(page.view.waiting.length, 3);
 });
 
 test('the task dock answers the need it shows', async () => {

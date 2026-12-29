@@ -241,7 +241,7 @@ test('every answer given on the detail page is checked where it is sent', () => 
     assert.ok(body.includes('this.sendPermissionChoice(sessionId, requestId, optionId, note, check)'), method);
   }
   const page = source('yuyu/parity/YuyuInboxDetailPage.ets');
-  for (const send of ['archiveAgentInbox', 'answerAgentInbox', 'botDeliveryAction', 'replyToCompletedInbox']) {
+  for (const send of ['archiveAgentInbox', 'answerAgentInbox', 'laterAgentInbox', 'botDeliveryAction', 'replyToCompletedInbox']) {
     const calls = page.match(new RegExp(`store\\.${send}\\([^;]*;`, 'g'));
     assert.ok(calls.length > 0 && calls.every((call) => call.includes('this.checkFor(item)')), send);
   }
