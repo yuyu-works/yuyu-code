@@ -17,8 +17,7 @@ enum OverviewDetailRoute: Hashable {
   }
 }
 
-/// One deduplicated item in Overview's waiting queue (shared by the Away card count, Inbox switch
-/// badge, and the step-by-step Review sheet).
+/// One group for Overview's Away count and Inbox badge. Review can step through its requests.
 struct OverviewWaitingEntry: Identifiable {
   enum Kind {
     /// One or more blocking requests (permissions, questions, plans, workflow review, routine run)
@@ -33,6 +32,15 @@ struct OverviewWaitingEntry: Identifiable {
   let title: String
   let updatedAt: Double
   let kind: Kind
+
+  /// Keep the selected request in view when another request for the same work disappears.
+  var reviewPages: [OverviewWaitingEntry] {
+    guard case .need(let items) = kind else { return [self] }
+    return items.map { item in
+      OverviewWaitingEntry(
+        key: key, id: "need:\(item.id)", title: title, updatedAt: item.askedAt, kind: .need([item]))
+    }
+  }
 
   var primaryNeed: NeedItem? {
     if case .need(let items) = kind { items.first } else { nil }
@@ -413,7 +421,7 @@ final class OverviewStore {
 
   /// Deduplicated waiting items across sessions, workflow tasks, routines, and Inbox hand-offs.
   /// Guarantees identical counts across Overview's "Needs you" rows, the "While you were away"
-  /// summary card, the Inbox switcher badge, and the step-by-step Review queue.
+  /// summary card, and the Inbox switcher badge.
   func waitingEntries(in app: AppModel) -> [OverviewWaitingEntry] {
     var blockingOrder: [OverviewWaitingKey] = []
     var blockingNeeds: [OverviewWaitingKey: [NeedItem]] = [:]

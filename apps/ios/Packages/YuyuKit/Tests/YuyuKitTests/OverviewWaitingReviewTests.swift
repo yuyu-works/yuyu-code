@@ -50,6 +50,18 @@ import YuyuKit
     #expect(pause.holds(item.answerKey(hostId: "one")))
   }
 
+  @Test func groupedRequestsHaveIndividualReviewPagesAndStableSelection() throws {
+    let store = try read("Overview/OverviewStore.swift")
+    let drawer = try reviewSource()
+    #expect(store.contains("kind: .need(items)"))
+    #expect(store.contains("guard case .need(let items) = kind else { return [self] }"))
+    #expect(store.contains(#"id: "need:\(item.id)""#))
+    #expect(store.contains("kind: .need([item])"))
+    #expect(drawer.contains(#"waitingEntries(in: app).flatMap(\.reviewPages)"#))
+    #expect(drawer.contains("ids.firstIndex(of: shownId)"))
+    #expect(drawer.contains("entries[next].primaryNeed.map"))
+  }
+
   @Test func blockingRequestsKeepFullReviewAndContentChecks() throws {
     let source = try reviewSource()
     #expect(source.contains("request.scrollKey"))

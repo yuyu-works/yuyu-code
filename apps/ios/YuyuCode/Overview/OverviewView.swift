@@ -1346,7 +1346,7 @@ struct OverviewRequestBody: View {
   }
 }
 
-/// Steps through every deduplicated waiting item across all computers (both blocking requests and
+/// Steps through every waiting item across all computers (both blocking requests and
 /// waiting Inbox hand-offs) starting from item 1, automatically advancing to the next item once the
 /// current one is answered and dismissing cleanly when none remain.
 struct OverviewWaitingReviewDrawer: View {
@@ -1361,7 +1361,7 @@ struct OverviewWaitingReviewDrawer: View {
   @State private var forward = true
 
   var body: some View {
-    let entries = app.overviewStore.waitingEntries(in: app)
+    let entries = app.overviewStore.waitingEntries(in: app).flatMap(\.reviewPages)
     let index = entries.firstIndex { $0.id == shownId } ?? min(place, max(entries.count - 1, 0))
     let entry = entries.indices.contains(index) ? entries[index] : nil
     let primaryNeed = entry?.primaryNeed
