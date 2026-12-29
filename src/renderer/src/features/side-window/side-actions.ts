@@ -35,6 +35,7 @@ import {
   openSideChat,
   setSideDraft,
   sideDraft,
+  sideOverride,
 } from '@renderer/stores/side-chat'
 import { sideChatsOf, useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -47,6 +48,7 @@ import {
 } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
+import { legacySideSend } from './legacy-side-send'
 
 /** A passage of the main conversation, as its selection gives it. */
 export type AskedPassage = DraftQuoteInput & SidePassage
@@ -267,15 +269,26 @@ async function show(
     if (question && request && (bot || options.command)) {
       // Keep the command in its own draft until the host accepts the question.
       openSideChat(sessionId)
+      const side = session?.sideChat
+      let answerAgent = side?.answerAgent
+      if (!bot && side?.route === 'none') {
+        const { agents } = await host('sessions.sideAgents', { sessionId })
+        if (closed() || sideWindowOf(sessionId).setup?.way !== 'old') return
+        const picked = sideOverride(sessionId).agentId ?? answerAgent
+        const selected = agents.find((agent) => agent.agentId === picked) ?? agents[0]
+        if (!selected) return
+        answerAgent = selected.agentId
+      }
       request.sending = true
+      const picks = bot ? null : legacySideSend(sessionId, side, answerAgent)
       await askSide(
         sessionId,
         question,
         null,
+        picks?.agentId,
+        picks?.mode ?? 'queue',
         undefined,
-        'queue',
-        undefined,
-        undefined,
+        picks?.overrides,
         request.accepted,
       )
       request.accepted()

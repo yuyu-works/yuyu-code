@@ -861,6 +861,24 @@ it('does not offer a borrowed agent on a saved page', async () => {
   expect(request.mock.calls.some(([m]) => m === 'sessions.sideAgents')).toBe(false)
 })
 
+it('uses the available answer agent for a first /btw on an older computer', async () => {
+  borrowedChat('gemini' as AgentId)
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sides')
+      throw Object.assign(new Error('old'), { code: 'unknown_method' })
+    if (method === 'sessions.sideAgents') return { agents: [{ agentId: 'codex', name: 'Codex' }] }
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  writeDraft('pinned', '/btw this')
+  openSide('pinned', { command: '/btw this', question: 'this' })
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { sessionId: 'pinned', agentId: 'codex', question: 'this' }],
+  ])
+  expect(readDraft('pinned')).toBe('')
+})
+
 it('asks Codex beside a Cline conversation without opening a separate session', async () => {
   borrowedChat('cline' as AgentId)
   markSessionLocal('side-draft')
