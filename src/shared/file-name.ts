@@ -65,17 +65,16 @@ export function isWindowsReservedName(name: string): boolean {
 }
 
 /**
- * Validates one archive entry or symlink target segment across platforms:
- * rejects colons everywhere (NTFS ADS / macOS portability), rejects segments over 255 UTF-8 bytes
- * everywhere, and enforces Windows trailing dot/space, forbidden character, and reserved device
- * name checks on `win32`.
+ * Validates an archive entry or symlink target segment. Keep the portable byte limit unless
+ * the archive is unpacked only for this computer. Windows name rules apply in either case.
  */
 export function archiveSegmentIssue(
   segment: string,
   platform: Platform,
+  lengthLimit: 'portable' | 'local' = 'portable',
 ): ArchiveSegmentIssue | null {
   if (segment.includes(':')) return 'colon'
-  if (utf8ByteLength(segment) > MAX_SEGMENT_LENGTH) return 'tooLong'
+  if (isSegmentTooLong(segment, lengthLimit === 'local' ? platform : undefined)) return 'tooLong'
   if (platform === 'win32') {
     if (hasWindowsTrailingDotOrSpace(segment)) return 'windowsTrailing'
     if (WINDOWS_FORBIDDEN_CHARS.test(segment)) return 'windowsChars'
