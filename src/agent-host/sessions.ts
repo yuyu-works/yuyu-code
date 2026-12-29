@@ -40638,6 +40638,8 @@ export class SessionManager {
       return this.deps
         .botWorkRequestAnswered(sessionId, requestId, answer, device)
         .then((result) => {
+          // The manager may already have reopened the same request after a failed handoff.
+          if (this.live.get(sessionId)?.workRequests.get(requestId) !== workReq) return
           this.settleBotWorkRequestEntry(sessionId, requestId, result)
           live.answered.set(requestId, device ?? null)
           if (live.answered.size > ANSWERS_KEPT) {

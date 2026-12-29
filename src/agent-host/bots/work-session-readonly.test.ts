@@ -1517,6 +1517,46 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     }
   })
 
+  it('does not let a late answer receipt close a reopened work card', async () => {
+    const { sessions } = createSessionHarness()
+    await sessions.load()
+    const bot = makeBot()
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const requestId = 'retry'
+    const draft: Omit<BotWorkRequestEntry, 'id' | 'after'> = {
+      kind: 'bot_work_request',
+      workSessionId: 'work',
+      workSessionTitle: 'Check',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Check',
+      toolKind: 'execute',
+      locations: [],
+      permission: { requestId, options: ALLOW_AND_DENY, risky: true },
+      permissionResult: null,
+    }
+    const receipt = Promise.withResolvers<NonNullable<ToolEntry['permissionResult']>>()
+    vi.spyOn(sessions['deps'], 'botWorkRequestAnswered').mockReturnValueOnce(receipt.promise)
+    const original = await sessions.addBotWorkRequestEntry(sessionId, draft)
+    const answer = { optionId: 'allow-once' }
+    const result = { ...answer, kind: 'allow_once' as const }
+    const pending = sessions.respond(sessionId, requestId, answer)
+    expect(sessions.settleBotWorkRequestEntry(sessionId, requestId, result)).toBe(true)
+    const retry = await sessions.addBotWorkRequestEntry(sessionId, draft)
+    expect(retry).not.toBe(original)
+    receipt.resolve(result)
+    await pending
+    expect(sessions.summary(sessionId).permissionCount).toBe(1)
+    await sessions.respond(sessionId, requestId, answer)
+    expect(sessions.summary(sessionId).permissionCount).toBe(0)
+  })
+
   it('records device on settleBotWorkRequestEntry so late main-chat responses fail with ALREADY_ANSWERED and clears badge (#4603)', async () => {
     const h = createSessionHarness()
     await h.sessions.load()
