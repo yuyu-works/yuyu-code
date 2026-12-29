@@ -1695,6 +1695,7 @@ class AppModel(val context: Context) {
                 previous.hasServerRelayList != current.hasServerRelayList || previous.blocks != current.blocks
             if (relayChanged && activeScope.instance.isSelfHosted && account.status.value is AccountStatus.SignedIn) {
                 externalPairing.relayPolicyChanged()
+                pairingOwners.values.toList().forEach { it.recheckPairingRelay() }
                 hostModels.values.toList().forEach { it.remote?.accountChanged() }
             }
             syncRegionsActive()

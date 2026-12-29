@@ -446,6 +446,69 @@ class ConnectionRelayP0Test {
     }
 
     @Test
+    fun `QR pairing closes a relay withdrawn while the computer is showing the verification code`() =
+        verifyPairingRelay(beforeWelcome = true)
+
+    @Test
+    fun `link pairing checks the actual relay again before saving a provisional computer`() =
+        verifyPairingRelay(beforeWelcome = false)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun verifyPairingRelay(beforeWelcome: Boolean) = runTest {
+        val key = NoiseKeyPair.generate()
+        val secret = ByteArray(32) { (it + 7).toByte() }
+        val own = OwnRelayEndpoint("https://own.example.com")
+        val relay = HostRelay(Relay.hostId(key.publicKey), listOf(Relay.MAIN), own = own)
+        val (client, host) = MemoryTransport.pair()
+        val confirming = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        backgroundScope.launch {
+            serveHost(key, host, psk = secret, relay = relay, beforeWelcome = { proceed.await() })()
+        }
+        var allowed = true
+        val channel = RemoteChannel(
+            pairingCode = PairingCode.create(key.publicKey, secret, emptyList(), relay),
+            device = PairingDevice("Pixel", "Pixel"),
+            clientProvider = { ClientInfo(version = "0.2.0", account = "company") },
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                allowed = { false }, token = { null },
+                allowsOwnRelay = { it == own.url && allowed },
+                open = { _, _ -> BridgedRelaySocket({}, client) },
+            ),
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val dir = Files.createTempDirectory("pairing-approval").toFile()
+        try {
+            val paired = async { runCatching { channel.pair { confirming.complete(Unit) } } }
+            withTimeout(1_000L) { confirming.await() }
+            channel.accountChanged()
+            assertFalse(host.isClosed)
+            if (beforeWelcome) {
+                allowed = false
+                channel.accountChanged()
+                assertTrue(host.isClosed)
+                assertTrue(withTimeout(1_000L) { paired.await() }.exceptionOrNull() is PairingException.Dropped)
+            } else {
+                proceed.complete(Unit)
+                withTimeout(1_000L) { paired.await() }.getOrThrow()
+                allowed = false
+                val file = dir.resolve("hosts.json")
+                val store = KnownHostStore(file)
+                val failure = runCatching { channel.commitPairing(store, null) }.exceptionOrNull()
+                assertTrue(failure is PairingException.Dropped)
+                assertTrue(KnownHostStore(file).hosts.isEmpty())
+            }
+        } finally {
+            proceed.complete(Unit)
+            channel.stop()
+            host.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `QR pairing starts the own relay beside two pending official routes without a stagger`() = runTest {
         val main = "https://main.relay.test"

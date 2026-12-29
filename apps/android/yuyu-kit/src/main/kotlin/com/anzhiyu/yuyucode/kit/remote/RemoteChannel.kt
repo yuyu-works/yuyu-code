@@ -401,6 +401,10 @@ class RemoteChannel private constructor(
     private var pairedResult: Result<KnownHost>? = null
     // Ownership ends at durable publication. A replaced channel can lose its store again.
     private var provisionalPairing = initialPairing != null && store == null
+    private class PairingRelay(val reach: HostReach.Relay, val transport: Transport) {
+        var withdrawn = false
+    }
+    private var pairingRelay: PairingRelay? = null
     private class PairingRollback {
         val reply = CompletableDeferred<JsonElement?>()
         val result = CompletableDeferred<PairingRollbackOutcome>()
@@ -1013,6 +1017,19 @@ class RemoteChannel private constructor(
         }
     }
 
+    private fun pairingRelayDeniedLocked() = pairingRelay?.let { it.withdrawn || ownRelayWithdrawn(it.reach) } == true
+
+    /** A QR or link pairing can wait indefinitely for approval before there is a session to close. */
+    fun recheckPairingRelay() {
+        val transport = synchronized(lock) {
+            val checking = pairingRelay ?: return
+            if (checking.withdrawn || !ownRelayWithdrawn(checking.reach)) return
+            checking.withdrawn = true
+            checking.transport
+        }
+        transport.close()
+    }
+
     /**
      * Only the original, negotiated code session may ask to undo a grant. Never enqueue
      * this for a reconnect or send a device id. A fresh grant closes with removed, while
@@ -1052,7 +1069,9 @@ class RemoteChannel private constructor(
         synchronized(replacing?.lock ?: lock) {
             synchronized(lock) {
                 check(store == null && pairedResult?.isSuccess == true)
-                if (!provisionalPairing || pairingRollback != null || stopped || ended || _host.wasRemoved) {
+                if (!provisionalPairing || pairingRollback != null || stopped || ended || _host.wasRemoved ||
+                    pairingRelayDeniedLocked()
+                ) {
                     throw PairingException.Dropped()
                 }
                 val prior = destination.hosts.firstOrNull { it.id == _host.id }
@@ -1071,6 +1090,7 @@ class RemoteChannel private constructor(
                     _hostState.value = _host
                 }
                 destination.save(_host)
+                pairingRelay = null
                 provisionalPairing = false
                 publishComputerLiveLocked()
                 replacing?.store = null
@@ -1393,6 +1413,7 @@ class RemoteChannel private constructor(
      *   with the updated `hello.account`.
      */
     fun accountChanged() {
+        recheckPairingRelay()
         val closeProbes = mutableSetOf<Transport>()
         val withdrawnLanes: List<ClientDataLane>
         var closeAsideConn: AsideConnection? = null
@@ -1741,12 +1762,15 @@ class RemoteChannel private constructor(
                     var shouldJoinStandby = false
                     var asidesToClose: List<AsideConnection> = emptyList()
                     var dropStaleWelcome = false
+                    var droppedPairing = false
                     val stoppedNow = synchronized(lock) {
                         if (stopped) return@synchronized true
                         val currentAccount = clientProvider().account
                         val staleOfficial = onKettuRelay(active.reach) &&
                             (officialUnavailable(active.reach) || (pairing == null && active.sentAccount != currentAccount))
-                        if (staleOfficial || ownRelayWithdrawn(active.reach)) {
+                        val staleOwn = ownRelayWithdrawn(active.reach) || pairingRelay?.withdrawn == true
+                        if (staleOfficial || staleOwn) {
+                            droppedPairing = currentPairing != null && staleOwn
                             dropStaleWelcome = true
                             return@synchronized false
                         }
@@ -1833,6 +1857,10 @@ class RemoteChannel private constructor(
                     }
                     if (dropStaleWelcome) {
                         active.transport.close()
+                        if (droppedPairing) {
+                            failPairing(PairingException.Dropped())
+                            return
+                        }
                         continue
                     }
                     relay?.regions?.let(::leaveBarredRelays)
@@ -2261,6 +2289,11 @@ class RemoteChannel private constructor(
                         )
                         if (pairingDev != null) synchronized(lock) {
                             check(!stopped && pairingRollback == null)
+                            val reach = opened.reach
+                            if (reach is HostReach.Relay && !onKettuRelay(reach)) {
+                                pairingRelay = PairingRelay(reach, opened.transport)
+                                if (pairingRelayDeniedLocked()) throw PairingException.Dropped()
+                            }
                             grantPossible = true
                         }
                         for (frame in channel.seal(NoiseChannel.Message.Json(hello))) {
@@ -2268,7 +2301,11 @@ class RemoteChannel private constructor(
                         }
                         if (pairingSecret != null) {
                             val verificationCode = PairingCode.verificationCode(opened.handshakeHash)
-                            synchronized(lock) { pairing?.confirming }?.invoke(verificationCode)
+                            val confirming = synchronized(lock) {
+                                if (pairingRelayDeniedLocked()) throw PairingException.Dropped()
+                                pairing?.confirming
+                            }
+                            confirming?.invoke(verificationCode)
                         }
                         suspend fun readWelcome(): AttemptResult {
                             while (true) {
@@ -6631,6 +6668,7 @@ class RemoteChannel private constructor(
     private fun finishPairingLocked() {
         val waiter = pairing?.waiter
         pairing = null
+        if (!provisionalPairing) pairingRelay = null
         if (waiter != null) {
             pairedResult = Result.success(_host)
             waiter.complete(_host)
