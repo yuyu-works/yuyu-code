@@ -303,6 +303,7 @@ import { keptTree, ProgramKeeper } from './plugin-runtime/program-keeper'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { HostNetwork } from './network'
 import { isTransientOrProxyNetworkError } from './proxy-health'
+import { responseTimeout } from './response-timeout'
 import { ownServerRoute } from '@shared/own-server'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
@@ -1940,7 +1941,7 @@ export class AgentManager {
         })
 
         const abort = new AbortController()
-        let timer: ReturnType<typeof setTimeout> | null = null
+        let cancelTimeout: (() => void) | undefined
         let started: AgentRuntime | null = null
         const lost = new Promise<never>((_, reject) => {
           slot.failStart = (reason) =>
@@ -1964,7 +1965,7 @@ export class AgentManager {
                       reject(geminiOAuthAuthError('missing'))
                     }
                   }
-                  timer = setTimeout(() => {
+                  cancelTimeout = responseTimeout(timeoutMs, () => {
                     abort.abort()
                     reject(
                       geminiUnverifiedOAuth
@@ -1976,11 +1977,11 @@ export class AgentManager {
                             }),
                           ),
                     )
-                  }, timeoutMs)
+                  })
                 }),
                 exitedPromise.then(failExited),
                 lost,
-              ])
+              ]).finally(() => cancelTimeout?.())
           if (slot.launchAbort === launchAbort) slot.launchAbort = null
           this.registeredSlot(agentId)
           if (
@@ -2166,7 +2167,6 @@ export class AgentManager {
         } finally {
           slot.onStartAuthPrompt = null
           slot.failStart = null
-          if (timer) clearTimeout(timer)
         }
       }
     } finally {
@@ -2190,14 +2190,18 @@ export class AgentManager {
     // one that sent something in the first wait gets a second.
     for (let wait = 0; wait < 2; wait++) {
       const { heard } = slot
-      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = Promise.withResolvers<false>()
+      const expired = () => timeout.resolve(false)
+      let cancelTimeout: () => void
+      if (connection.probeLiveness) {
+        const timer = setTimeout(expired, ms)
+        cancelTimeout = () => clearTimeout(timer)
+      } else cancelTimeout = responseTimeout(ms, expired, { deadline: Infinity })
       const answered = await Promise.race([
         lost,
         reading.then(() => true),
-        new Promise<false>((resolve) => {
-          timer = setTimeout(() => resolve(false), ms)
-        }),
-      ]).finally(() => clearTimeout(timer))
+        timeout.promise,
+      ]).finally(cancelTimeout)
       if (answered) return
       const probe = connection.probeLiveness?.().catch(() => true)
       const alive = probe ? await Promise.race([lost, probe]) : slot.heard !== heard
