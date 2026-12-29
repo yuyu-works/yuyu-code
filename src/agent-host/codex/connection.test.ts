@@ -12880,6 +12880,10 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
           id: 'i1',
           server: 'kettu',
           tool: 'read_kettu_guide',
+          status: 'completed',
+          arguments: {},
+          result: null,
+          error: null,
         })
         expect(own).toEqual({
           kind: 'other',
@@ -12891,6 +12895,10 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
           id: 'i2',
           server: 'kettu-fork',
           tool: 'read_kettu_guide',
+          status: 'completed',
+          arguments: {},
+          result: null,
+          error: null,
         })
         expect(other).toEqual({ kind: 'other', title: 'kettu-fork read_kettu_guide' })
 
@@ -12899,8 +12907,6 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
             {
               name: 'kettu',
               tools: { browser_tabs: {} },
-              resources: [],
-              resourceTemplates: [],
               authStatus: 'unsupported',
               runtimeStatus: 'failed',
               toolsError: null,
@@ -12908,8 +12914,6 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
             {
               name: 'kettu-kettu',
               tools: {},
-              resources: [],
-              resourceTemplates: [],
               authStatus: 'unsupported',
               runtimeStatus: 'disabled',
               toolsError: null,
@@ -12917,8 +12921,6 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
             {
               name: 'kettu-fork',
               tools: {},
-              resources: [],
-              resourceTemplates: [],
               authStatus: 'unsupported',
               runtimeStatus: 'connected',
               toolsError: null,

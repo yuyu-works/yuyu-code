@@ -1000,8 +1000,9 @@ describe('built-in tool and server display branding (#2227)', () => {
         status: 'completed',
         locations: [],
         content: [],
-        elicitation: { kind: 'form', server: 'kettu', message: 'Confirm', fields: [] },
-        permissionResult: { kind: 'allow_once' },
+        elicitation: { kind: 'form', server: 'kettu' },
+        permission: null,
+        permissionResult: { optionId: 'accept', kind: 'allow_once' },
       }
       const ownElicitHtml = render(
         createElement(ElicitationSettled, { sessionId: 's-1', entry: ownElicitation }),
@@ -1013,7 +1014,7 @@ describe('built-in tool and server display branding (#2227)', () => {
         ...ownElicitation,
         id: 'elicit-fork',
         title: 'kettu-fork',
-        elicitation: { kind: 'form', server: 'kettu-fork', message: 'Confirm', fields: [] },
+        elicitation: { kind: 'form', server: 'kettu-fork' },
       }
       const forkElicitHtml = render(
         createElement(ElicitationSettled, { sessionId: 's-1', entry: forkElicitation }),
@@ -1029,6 +1030,7 @@ describe('built-in tool and server display branding (#2227)', () => {
         status: 'completed',
         locations: [],
         content: [],
+        permission: null,
         permissionResult: 'cancelled',
       }
       const endedHtml = render(createElement(EndedAsk, { entry: ended }))
@@ -1037,17 +1039,17 @@ describe('built-in tool and server display branding (#2227)', () => {
       expect(endedHtml).not.toMatch(/kettu/i)
 
       const mixedLabel = labelText(
-        toolLabel({
-          kind: 'tool',
-          id: 'exec-json-mixed',
-          title: 'Run kettu.a_tool_added_later, github.search_issues',
-          toolKind: 'execute',
-          status: 'completed',
-          locations: [],
-          rawInput: '{"a":1}',
-          content: [],
-          permissionResult: null,
-        }),
+        toolLabel(
+          {
+            title: 'Run kettu.a_tool_added_later, github.search_issues',
+            toolKind: 'execute',
+            status: 'completed',
+            locations: [],
+            rawInput: '{"a":1}',
+            content: [],
+          },
+          '/repo',
+        ),
       )
       expect(mixedLabel).toContain(appName)
       expect(mixedLabel).toContain('a_tool_added_later')
@@ -1086,7 +1088,7 @@ describe('built-in tool and server display branding (#2227)', () => {
           toolKind: item.kind as ToolKind,
           ...('rawInput' in item ? { rawInput: item.rawInput } : {}),
         })
-        if ('shows' in item) {
+        if ('shows' in item && item.shows) {
           expect(shown, `${item.kind}:${item.title}`).toContain(appName)
           expect(shown, `${item.kind}:${item.title}`).not.toMatch(/kettu/i)
           for (const part of item.shows) expect(shown).toContain(part)
@@ -1110,13 +1112,13 @@ describe('built-in tool and server display branding (#2227)', () => {
           }),
         )
         const text = html.replace(/<[^>]+>/g, '')
-        if ('shows' in item) {
+        if ('shows' in item && item.shows) {
           expect(text, `${item.server ?? 'null'}:${item.name}`).toContain(appName)
           expect(text, `${item.server ?? 'null'}:${item.name}`).not.toMatch(/kettu/i)
           for (const part of item.shows) expect(text).toContain(part)
         } else {
           expect(text, `${item.server ?? 'null'}:${item.name}`).not.toContain(appName)
-          for (const keep of item.keeps) expect(text).toContain(keep)
+          for (const keep of item.keeps ?? []) expect(text).toContain(keep)
         }
       }
       const codexListText = render(

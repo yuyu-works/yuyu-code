@@ -781,8 +781,6 @@ describe('a request in a notification', () => {
     const mixed = workRequestNotice(
       {
         kind: 'bot_work_request',
-        botId: 'b1',
-        botRequestId: 'br1',
         workSessionId: 'ws1',
         workSessionTitle: 'Work',
         workAgentId: 'opencode',

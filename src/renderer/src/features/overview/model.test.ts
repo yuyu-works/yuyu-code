@@ -977,7 +977,16 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
         content: [],
         permission: {
           ...perm,
-          questions: [{ id: 'q1', header: '', prompt: '', options: [] }],
+          questions: [
+            {
+              header: '',
+              question: '',
+              multiSelect: false,
+              options: [],
+              allowsText: false,
+              secret: false,
+            },
+          ],
         },
         permissionResult: null,
       },

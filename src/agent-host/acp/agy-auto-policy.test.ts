@@ -1960,7 +1960,7 @@ describe('agy-auto-policy MCP display labels (#2227)', () => {
       call('mcp_alias_delete_record'),
       makeCtx({
         autoMode: true,
-        mcp: { server: 'kettu', tool: 'delete_record' },
+        mcp: { server: 'kettu', tool: 'delete_record', configured: true },
       }),
     )
     expect(kettuDestructive).toMatchObject({ action: 'ask', risk: 'destructive' })

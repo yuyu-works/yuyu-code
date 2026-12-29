@@ -21,7 +21,7 @@ import {
 const LOCALES = ['en', 'zh-CN'] as const
 
 function activityOf(title: string, toolKind: ToolKind = 'other'): SessionActivity {
-  return { toolKind, title, detail: null }
+  return { entryId: 'e1', toolKind, title, detail: null, startedAt: 0 }
 }
 
 function readLocale(locale: (typeof LOCALES)[number], namespace: string): Record<string, unknown> {
@@ -54,7 +54,7 @@ describe('shared tool name samples (#2227)', () => {
 
       it('brands built-in tools inside mixed script lists while keeping other servers', () => {
         for (const item of samples.lists) {
-          const keeps = 'keeps' in item ? item.keeps : []
+          const keeps = ('keeps' in item ? item.keeps : undefined) ?? []
           for (const shown of [
             displayToolTitle(item.title, locale),
             displayActivityText(activityOf(item.title), locale),
@@ -90,7 +90,7 @@ describe('shared tool name samples (#2227)', () => {
       it('formats Bot MCP grants for built-in tools and keeps third-party grants verbatim', () => {
         for (const item of samples.grants) {
           const shown = displayBotMcpGrant(item, locale)
-          if ('shows' in item) {
+          if ('shows' in item && item.shows) {
             expect(shown, `${item.server}:${item.tool}`).not.toMatch(/kettu/i)
             expect(shown, `${item.server}:${item.tool}`).toContain(appName)
             for (const part of item.shows) {
@@ -98,7 +98,7 @@ describe('shared tool name samples (#2227)', () => {
             }
           } else {
             expect(shown, `${item.server}:${item.tool}`).not.toContain(appName)
-            for (const keep of item.keeps) {
+            for (const keep of item.keeps ?? []) {
               expect(shown, `${item.server}:${item.tool} keeps ${keep}`).toContain(keep)
             }
           }
@@ -109,7 +109,7 @@ describe('shared tool name samples (#2227)', () => {
         for (const item of samples.templates) {
           const shown = templateText({ key: item.key, params: item.params }, locale)
           expect(shown, item.key).not.toBeNull()
-          if ('shows' in item) {
+          if ('shows' in item && item.shows) {
             expect(shown!, item.key).not.toMatch(/kettu/i)
             expect(shown!, item.key).toContain(appName)
             for (const part of item.shows) {
@@ -117,7 +117,7 @@ describe('shared tool name samples (#2227)', () => {
             }
           } else {
             expect(shown!, item.key).not.toContain(appName)
-            for (const keep of item.keeps) {
+            for (const keep of item.keeps ?? []) {
               expect(shown!, `${item.key} keeps ${keep}`).toContain(keep)
             }
           }
@@ -129,7 +129,7 @@ describe('shared tool name samples (#2227)', () => {
           const kind = item.kind as ToolKind
           const rawInput = 'rawInput' in item ? item.rawInput : undefined
           const shown = displayToolTitle(item.title, locale, { toolKind: kind, rawInput })
-          if ('shows' in item) {
+          if ('shows' in item && item.shows) {
             expect(shown, `${kind}:${item.title}`).not.toMatch(/kettu/i)
             expect(shown, `${kind}:${item.title}`).toContain(appName)
             for (const part of item.shows) {
@@ -161,7 +161,7 @@ describe('shared tool name samples (#2227)', () => {
             title: 'Demo',
             body: item.body,
           }).body
-          if ('shows' in item) {
+          if ('shows' in item && item.shows) {
             const expectedApp = item.body.startsWith('Wants to use ')
               ? productName('en')
               : item.body.startsWith('想使用 ')
@@ -187,7 +187,7 @@ describe('shared tool name samples (#2227)', () => {
         for (const item of samples.context) {
           const own = displayContextTool(item.name, item.server, locale)
           const rendered = own ?? (item.server ? `${item.name} · ${item.server}` : item.name)
-          if ('shows' in item) {
+          if ('shows' in item && item.shows) {
             expect(own, `${item.server ?? 'null'}:${item.name}`).not.toBeNull()
             expect(rendered, `${item.server ?? 'null'}:${item.name}`).not.toMatch(/kettu/i)
             expect(rendered, `${item.server ?? 'null'}:${item.name}`).toContain(appName)
@@ -197,7 +197,7 @@ describe('shared tool name samples (#2227)', () => {
           } else {
             expect(own, `${item.server ?? 'null'}:${item.name}`).toBeNull()
             expect(rendered, `${item.server ?? 'null'}:${item.name}`).not.toContain(appName)
-            for (const keep of item.keeps) {
+            for (const keep of item.keeps ?? []) {
               expect(rendered, `${item.name} keeps ${keep}`).toContain(keep)
             }
           }

@@ -155,7 +155,7 @@ function ReportForm({
                     t(`report.kind.${entry.kind}`),
                     entry.target === PLUGIN_ACTIVITY_OTHERS
                       ? t('activity.others')
-                      : entry.kind === 'approval' || entry.kind === 'tool'
+                      : entry.target && (entry.kind === 'approval' || entry.kind === 'tool')
                         ? displayToolTitle(entry.target, currentLocale())
                         : entry.target,
                   ]
