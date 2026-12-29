@@ -8,6 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RelayToken } from '../main/relay-token'
+import { RelayCredentials as ParentCredentials } from '../main/relay-credentials'
 import { blockFileWrites, clearBlockedFileWrites } from '../main/testing/block-write'
 import type { MainToRemoteHost, RemoteHostStatus, RemoteHostToMain } from '@shared/host-control'
 import type { ControlChannel } from '@shared/port-channel'
@@ -451,6 +453,58 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     expect(harness.messages.filter((m) => m.type === 'remote-host:device-removed')).toEqual([
       { type: 'remote-host:device-removed', requestId: 38, removed: false },
     ])
+  })
+
+  it('keeps the joined device and control during a recoverable access refusal', async () => {
+    const { harness } = await createHarness()
+    const parent = new ParentCredentials()
+    const next = Promise.withResolvers<void>()
+    const paused = Promise.withResolvers<void>()
+    let renewing = false
+    const tokens = new RelayToken({
+      current: async () => ({ token: renewing ? 'tok-4' : 'tok-1', expiresAt: Date.now() + 3_600_000 }),
+      exchange: async (_, _current, invalidate) => {
+        if (renewing) {
+          invalidate(true, 'tok-1')
+          await next.promise
+        }
+        return { token: renewing ? 'tok-3' : 'tok-2', expiresAt: Date.now() + 3_600_000 }
+      },
+      signedIn: () => 'acct-1',
+      needed: () => true,
+      send: (...args) => {
+        const message = parent.update(...args)
+        if (message) harness.send(message)
+        if (message?.suspended) paused.resolve()
+      },
+    })
+    cleanups.push(() => tokens.stop())
+    await tokens.ready()
+    const main = harness.relays.relay(MAIN)
+    await expect.poll(() => main.hosts.has(harness.relayId)).toBe(true)
+    const control = main.sockets[0]!
+    const device = harness.relays.openSocket(
+      `${MAIN.replace('https', 'wss')}/v1/hosts/${harness.relayId}/connect`,
+    )
+    device.addEventListener('open', () =>
+      device.send(JSON.stringify({ type: 'connect', protocol: 1, token: 'tok-1' })),
+    )
+    const accepted = () => main.sockets.find((s) => s.url.includes('/accept/'))
+    await expect.poll(() => accepted()?.readyState).toBe(1)
+    const closes = [vi.spyOn(control, 'close'), vi.spyOn(accepted()!, 'close')]
+    renewing = true
+    tokens.nodeTokensMissing()
+    await paused.promise
+    expect(parent.init().token).toBeNull()
+    expect(harness.latestStatus()?.communityRelays?.[0]?.connection.state).toBe('connected')
+    expect(device.readyState).toBe(1)
+    for (const close of closes) expect(close).not.toHaveBeenCalled()
+    next.resolve()
+    await tokens.ready()
+    await expect.poll(() => main.renewed).toContain('tok-3')
+    expect(device.readyState).toBe(1)
+    for (const close of closes) expect(close).not.toHaveBeenCalled()
+    device.close()
   })
 
   it('waits for credentials on cold start and connects communitySwitch on the first token', async () => {

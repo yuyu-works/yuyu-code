@@ -133,6 +133,7 @@ export interface RemoteRegionsOptions {
   /** Whether this process connects to hosts as a device, which times its own leg. */
   device: boolean
   /** The account's access token now; null while the relay may not be used at all. */
+  suspended?(): boolean
   accessToken(): string | null
   /** The relay token now; null where the relays take the access token. */
   relayToken(): string | null
@@ -273,7 +274,10 @@ export class RemoteRegions {
       fetchList: async (url, etag, pin) => {
         // The main relay alone hears who asks, to order the list for the account's plan.
         const account = this.poolAccount
-        const token = url === `${options.main}${regionsPath()}` ? options.relayToken() : null
+        const token =
+          !options.suspended?.() && url === `${options.main}${regionsPath()}`
+            ? options.relayToken()
+            : null
         const response = await relayRequest(url, {
           headers: {
             ...(etag ? { 'if-none-match': etag } : {}),
@@ -470,7 +474,12 @@ export class RemoteRegions {
    * regions `allowed` lets through take the access token; a sponsor node never does. A barred one
    * gets nothing.
    */
+  suspended(): boolean {
+    return this.options.suspended?.() === true
+  }
+
   tokenFor(url: string): string | null {
+    if (this.suspended()) return null
     const relay = this.options.relayToken()
     if (url === this.options.main) return relay ?? this.options.accessToken()
     if (this.barred(url)) return null
@@ -1621,6 +1630,7 @@ export class RemoteRegions {
 
   /** Sends the day before's report, once a day, to a main relay that takes it. */
   private async report(): Promise<void> {
+    if (this.suspended()) return
     const token = this.options.relayToken()
     if (!token || !this.options.relayOn() || !this.features?.includes(REPORTS_FEATURE)) return
     const body = this.stats.due(this.options.app)

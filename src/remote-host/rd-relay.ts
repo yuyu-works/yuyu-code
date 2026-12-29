@@ -24,6 +24,7 @@ import { udpRegistration, type RegisterUdp } from './rd-relay-udp'
 import { openRelaySocket, readRelayInfo } from './relay-net'
 
 export interface RdCatalog {
+  suspended?(): boolean
   rdGrant(regionId?: string, rejected?: string): Promise<RdRelayGrant | null>
   rdCurrent(regionId: string): RdRelayGrant | null
   rdAvailable?(): RdRelayGrant | null
@@ -401,7 +402,7 @@ export class RdRelay {
         if (stopped) return
         const current = this.catalog.rdCurrent(grant.id)
         if (grant.expiresAt <= Date.now() || !matches(grant, current)) return stop('unavailable')
-        if (ready && grant.token !== current.token) {
+        if (ready && !this.catalog.suspended?.() && grant.token !== current.token) {
           if (socket.readyState !== socket.OPEN) return stop()
           socket.send(JSON.stringify({ type: 'token', token: current.token }))
           grant = current
@@ -460,7 +461,7 @@ export class RdRelay {
       socket.addEventListener('close', (event) => stop(refusal(event.code), event.code))
       socket.addEventListener('open', () => {
         if (host || stopped) return
-        if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
+        if (this.catalog.suspended?.() || !matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
           return stop('unavailable')
         signed = true
         socket.send(JSON.stringify(connectMessage(grant.token)))
@@ -483,7 +484,7 @@ export class RdRelay {
             .then(() => signInMessage(host.key, grant.url, id, msg.nonce, grant.token))
             .then((message) => {
               if (stopped || socket.readyState !== socket.OPEN) return
-              if (!matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
+              if (this.catalog.suspended?.() || !matches(grant, this.catalog.rdCurrent(grant.id)) || !valid(grant))
                 return stop('unavailable')
               signed = true
               socket.send(JSON.stringify(message))

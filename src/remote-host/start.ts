@@ -1354,7 +1354,7 @@ export function startRemoteHost(
             hostId: relayId,
             url: pushUrl,
             hostName: () => server.options.host.name,
-            token: () => credentials.access,
+            token: () => (credentials.suspended ? null : credentials.access),
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),
             foreground: (deviceId) => server.foreground(deviceId),
             focusedSessions: (deviceId) => server.focusedSessions(deviceId),
@@ -1838,7 +1838,7 @@ export function startRemoteHost(
         ? {
             relay: {
               main: relayUrl,
-              token: relayCredential,
+              token: () => (credentials.suspended ? null : relayCredential()),
               ownRelay: () => orderedOwnRelays()[0] ?? null,
               ownRelays: () => orderedOwnRelays(),
               openSocket: openRelaySocket,
@@ -2027,6 +2027,7 @@ export function startRemoteHost(
         keys: regionKeys(main, process.env[REGION_KEYS_ENV]),
         app: message.sshPort === undefined ? 'desktop' : 'daemon',
         device: message.device !== undefined,
+        suspended: () => credentials.suspended,
         accessToken: () => credentials.access,
         relayToken: () => credentials.relay,
         unauthorized: reportRelayUnauthorized,
@@ -2117,6 +2118,9 @@ export function startRemoteHost(
   })
 
   function updateTokens(message: Extract<MainToRemoteHost, { type: 'remote-host:token' }>): void {
+    // Hold live transports while refreshing access. New writes must wait for the replacement.
+    credentials.suspended = message.suspended === true
+    if (credentials.suspended) return
     const had = relayCredential()
     const hadOfficial = officialPoolActive()
     const hadCommunity = communityPoolActive()

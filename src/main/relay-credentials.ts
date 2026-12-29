@@ -21,12 +21,14 @@ export class RelayCredentials {
     relayDeadline?: RelayDeadline,
     accessRefused = false,
     ordinary?: RelayGrant,
+    suspended = false,
   ): TokenMessage | null {
     const next: TokenMessage = {
       type: 'remote-host:token',
       token,
       relay,
       nodes,
+      ...(suspended ? { suspended } : {}),
       ...(relayDeadline ? { relayDeadline } : {}),
       ...(ordinary ? { ordinary } : {}),
       ...(accessRefused ? { accessRefused } : {}),

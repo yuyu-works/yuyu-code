@@ -763,18 +763,28 @@ export class Account {
   }
 
   /** A relay token of the signed-in account. Throws `NotSignedIn` when signed out. */
-  async relayToken(invalidate?: () => void, rd = SPONSOR_NODES): ReturnType<AccountApi['relayToken']> {
+  async relayToken(
+    invalidate?: (recovering?: boolean, access?: string) => void,
+    rd = SPONSOR_NODES,
+  ): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
-    const id = this.stored?.profile.id
+    let attempted: string | undefined
+    let retried = false
     const result = await this.withAccessToken(
       (token) => {
-        if (id !== this.stored?.profile.id) throw new NotSignedIn()
+        if (generation !== this.generation) throw new NotSignedIn()
+        attempted = token
         return this.options.api.relayToken(token, rd)
       },
       (error) => {
-        if (id !== this.stored?.profile.id) return false
-        if (isRelaySignInError(error)) invalidate?.()
-        return error instanceof AccountServiceError && error.code === 'invalid_token'
+        if (generation !== this.generation) return false
+        const retry =
+          error instanceof AccountServiceError &&
+          error.status === 401 &&
+          error.code === 'invalid_token'
+        if (isRelaySignInError(error)) invalidate?.(retry && !retried, attempted)
+        retried = true
+        return retry
       },
     )
     if (generation === this.generation && this.stored) {

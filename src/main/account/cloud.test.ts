@@ -154,12 +154,13 @@ describe("the Kettu account with Kettu's services off", () => {
       expect(send.mock.calls.at(-1)?.slice(0, 2)).toEqual(['access-1', 'first'])
       tokens.nodeTokensMissing()
       await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
-      const during = send.mock.calls.at(-1)?.slice(0, 2)
+      const during = send.mock.calls.at(-1)
       refresh.resolve(
         json({ access_token: 'access-2', refresh_token: 'refresh-3', expires_in: 3600 }),
       )
       await tokens.ready()
-      expect(during).toEqual([null, null])
+      expect(during?.slice(0, 2)).toEqual([null, null])
+      expect(during?.[6]).toBe(true)
       expect(send.mock.calls.at(-1)?.slice(0, 2)).toEqual(['access-2', 'replacement'])
       expect(fetch).toHaveBeenCalledTimes(4)
     } finally {

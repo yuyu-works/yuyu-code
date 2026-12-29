@@ -98,7 +98,7 @@ export interface RelayTokenOptions {
   exchange?(
     accessToken: string,
     isCurrent: () => boolean,
-    invalidate: () => void,
+    invalidate: (recovering?: boolean, access?: string) => void,
   ): Promise<Expiring | null>
   ordinary?: RelayTokenOptions['exchange']
   /** The active account id, or a boolean for callers that always sign out between accounts. */
@@ -113,6 +113,7 @@ export interface RelayTokenOptions {
     deadline?: RelayDeadline,
     accessRefused?: boolean,
     ordinary?: RelayGrant,
+    suspended?: boolean,
   ): void
   now?: () => number
 }
@@ -168,7 +169,7 @@ export class RelayFeatures {
   }
 
   exchanges(account: {
-    relayToken(invalidate: () => void, rd: boolean): Promise<Expiring>
+    relayToken(invalidate: (recovering?: boolean, access?: string) => void, rd: boolean): Promise<Expiring>
   }): Pick<RelayTokenOptions, 'exchange' | 'ordinary'> {
     const request = (rd: boolean): NonNullable<RelayTokenOptions['exchange']> =>
       async (_, isCurrent, invalidate) =>
@@ -188,6 +189,7 @@ export class RelayToken {
   /** Goes up when none are handed on any more, so a read from before hands on nothing. */
   private epoch = 0
   private stopped = false
+  private suspended = false
   private account: string | null | boolean = null
   private relay: TimedRelay | null = null
   private ordinary: TimedRelay | null = null
@@ -238,6 +240,7 @@ export class RelayToken {
     this.epoch++
     this.reading = null
     this.account = null
+    this.suspended = false
     this.ordinaryDue = null
     this.unsupported = false
     this.ordinary = null
@@ -448,11 +451,21 @@ export class RelayToken {
         return this.schedule(cooldown, true)
       }
       let failed = false
-      const invalidate = () => {
+      const invalidate = (recovering = false, attempted = access?.token) => {
         if (!isCurrent() || rejected) return
-        rejected = true
         this.relay = this.ordinary = null
-        this.send(null)
+        this.ordinaryDue = null
+        this.suspended = recovering
+        this.refusedAccess = attempted
+        rejected = !recovering
+        if (recovering) {
+          this.access = null
+          this.options.send(null, null, undefined, undefined, false, undefined, true)
+        } else this.send(null)
+      }
+      const recovered = async (): Promise<void> => {
+        access = await this.options.current()
+        if (isCurrent() && access && access.token !== this.refusedAccess) this.suspended = false
       }
       const existingFresh =
         !renew &&
@@ -467,10 +480,9 @@ export class RelayToken {
           try {
             const fetched = await this.options.exchange(access.token, isCurrent, invalidate)
             if (!isCurrent()) return
-            if (rejected && fetched) {
-              access = await this.options.current()
+            if (this.suspended && fetched) {
+              await recovered()
               if (!isCurrent()) return
-              rejected = !access
             }
             if (!fetched) {
               this.relay = this.ordinary = null
@@ -522,10 +534,9 @@ export class RelayToken {
         try {
           const grant = await this.options.ordinary(access.token, isCurrent, invalidate)
           if (!isCurrent()) return
-          if (rejected && grant) {
-            access = await this.options.current()
+          if (this.suspended && grant) {
+            await recovered()
             if (!isCurrent()) return
-            rejected = !access
           }
           const now = this.now()
           const extended = grant && (grant.validUntil ?? 0) > grant.expiresAt
@@ -555,10 +566,14 @@ export class RelayToken {
       if (rejected) {
         this.relay = this.ordinary = null
         this.ordinaryDue = null
-        if (this.access) this.send(null)
+        if (this.access || this.suspended) {
+          this.suspended = false
+          this.send(null)
+        }
         return this.schedule(Math.max(RETRY_MS, this.rateLimitedUntil - performance.now()))
       }
       const now = this.now()
+      if (this.suspended) return this.schedule(RETRY_MS)
       const changed = this.prune(now)
       if (!access) {
         // A temporary access failure leaves unexpired relay credentials usable.
@@ -586,6 +601,7 @@ export class RelayToken {
   }
 
   private send(access: string | null): void {
+    if (this.suspended) return
     const relay = this.relay
     // A refused access token still identifies the account for other nodes and push.
     const standalone = !this.ordinary && !relay?.token && !Object.keys(relay?.nodeTokens ?? {}).length

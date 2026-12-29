@@ -9,6 +9,7 @@ import { RelayRefusals } from '@shared/remote/relay-refusals'
 
 /** The parent renews these. Check them again here when a connection actually needs one. */
 export class RelayCredentials {
+  suspended = false
   access: string | null = null
   rdNodes: NodeTokens = {}
   private ordinary: RelayGrant | undefined
@@ -99,7 +100,7 @@ export class RelayCredentials {
 
   /** A refused access token still identifies the login but must not be sent to the relay. */
   forRelay(token: string | null): string | null {
-    return this.accessRefused && token === this.access ? null : token
+    return this.suspended || (this.accessRefused && token === this.access) ? null : token
   }
 
   refuseMain(token: string): boolean {
