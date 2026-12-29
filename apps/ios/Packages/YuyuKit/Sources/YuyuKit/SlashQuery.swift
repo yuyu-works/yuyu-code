@@ -229,6 +229,13 @@ public struct SlashQuery: Equatable, Hashable, Sendable {
     return prefix + inside
   }
 
+  /// The built-in side question only routes away from the main conversation at the start of a draft.
+  public func matching(_ commands: [SlashCommand], in text: String) -> [SlashCommand] {
+    let matches = Self.matching(commands, query: query)
+    guard start > 0, !text.utf16.prefix(start).allSatisfy(Self.isWhitespace) else { return matches }
+    return matches.filter { $0.source != .kettu || $0.name != "btw" }
+  }
+
   /// Replaces only this `/query` token in `text` with `/name ` (avoiding a double space when a
   /// space already follows the token) and returns the updated text and caret right after the space.
   public func replaced(in text: String, with name: String) -> (text: String, caret: Int) {
