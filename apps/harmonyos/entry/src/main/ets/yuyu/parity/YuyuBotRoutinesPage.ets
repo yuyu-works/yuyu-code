@@ -39,6 +39,13 @@ export struct YuyuBotRoutinesPage {
   @State private busy: string[] = [];
   private visit: number = 0;
 
+  aboutToAppear(): void {
+    if (!this.previewOnly && this.online() && !this.store.routinesLoadedByHost[this.hostId] &&
+      !this.store.routinesUnsupportedByHost?.[this.hostId]) {
+      void this.store.refreshRoutines(this.hostId);
+    }
+  }
+
   aboutToDisappear(): void {
     this.visit++;
     this.busy = [];

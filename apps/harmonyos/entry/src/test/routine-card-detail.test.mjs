@@ -1309,3 +1309,25 @@ for (const afterVerification of [false, true]) {
     assert.deepEqual(sent, [['permissions.respond', afterVerification ? 'yes' : 'no']]);
   });
 }
+
+test('a failed or offline markRoutineSeen surfaces an error and leaves unread runs intact', async t => {
+  for (const mode of ['reject', 'offline']) {
+    const at = Date.now();
+    const { page, store } = await detail(t, {
+      row: { unseen: { ended: 1, failed: 0 } },
+      read: async () => ({ runs: [{ id: '1', routineId: 'daily', status: 'succeeded', seen: false, startedAt: at, output: 'Done' }] }),
+    });
+    delete store.markRoutineSeen;
+    if (mode === 'offline') {
+      store.hostOnline = () => false;
+    } else {
+      store.hostOnline = () => true;
+      store.clients.get('h1').call = async () => { throw new Error('Host rejected'); };
+    }
+    const list = mountedComponent(page, scope.YuyuRoutineResults);
+    await list.read();
+    assert.equal(list.loading, false);
+    assert.equal(store.routines[0].unseen.ended, 1);
+    assert.match(list.error, mode === 'offline' ? /offline/i : /Host rejected/);
+  }
+});

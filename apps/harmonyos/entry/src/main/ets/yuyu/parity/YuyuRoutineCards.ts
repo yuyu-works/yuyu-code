@@ -1,5 +1,5 @@
-// The outer shell has its own rollout. Only a debug demo launch may opt in here.
-export const ROUTINE_CARDS = false;
+// Enabled by default in debug and release builds; debug demo launches may still open sample scenes.
+export const ROUTINE_CARDS = true;
 
 interface RoutineLaunch {
   enabled: boolean;
