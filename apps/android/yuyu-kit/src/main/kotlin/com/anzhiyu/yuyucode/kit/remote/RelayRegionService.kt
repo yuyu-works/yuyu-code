@@ -3052,7 +3052,9 @@ class RelayRegionService(
         val key = fingerprint(token)
         when {
             key in refusedGrants -> null
-            key in recentRelayTokens -> mainGrantLocked()?.token ?: when {
+            key in recentRelayTokens -> mainGrantLocked()?.token?.also {
+                if (consumeLegacy) mainDial?.allows(token, activeGeneration, consume = true)
+            } ?: when {
                 !currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false -> null
                 legacyDial === relay && legacyDial?.token == token -> token
                 mainDial?.allows(token, activeGeneration, consumeLegacy) == true -> token

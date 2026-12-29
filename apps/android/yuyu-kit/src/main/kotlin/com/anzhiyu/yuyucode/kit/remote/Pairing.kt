@@ -710,7 +710,16 @@ object Discovery {
     suspend fun withAccountHostsToken(
         regions: RelayRegionService,
         query: suspend (String?) -> AccountHosts,
-    ): AccountHosts = withContext(MainRelayPermit()) { query(regions.token()) }
+    ): AccountHosts {
+        val permit = MainRelayPermit()
+        return withContext(permit) {
+            val generation = regions.dialGeneration()
+            val token = regions.token()
+            // The phone can cross legacy expiry while OkHttp connects, just as a socket can.
+            if (token != null && regions.legacyMainForDial(token) != null) permit.offer(token, generation)
+            if (token != null && !regions.dialCurrent(generation)) AccountHosts.Unavailable else query(token)
+        }
+    }
 
     /**
      * Queries `GET /v1/hosts` across all available relays concurrently (honoring per-endpoint SPKI

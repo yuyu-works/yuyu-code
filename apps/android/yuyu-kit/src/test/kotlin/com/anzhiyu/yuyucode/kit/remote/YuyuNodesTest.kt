@@ -537,7 +537,8 @@ class YuyuNodesTest {
 
     @Test
     fun `a fast phone lists computers with the freshly issued legacy grant only for this request`() = runBlocking {
-        for (signOut in listOf(false, true)) {
+        for (change in listOf("expired", "expiresDuringOpen", "signOut", "refused")) {
+            val blocked = change == "signOut" || change == "refused"
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
                 server.soTimeout = 4_000
                 val peer = async(Dispatchers.IO) {
@@ -558,8 +559,9 @@ class YuyuNodesTest {
                 val origin = "http://127.0.0.1:${server.localPort}"
                 val session = AtomicLong(1L)
                 val expires = 1_797_500_100_000L + 3_600_000L
+                val clock = AtomicLong(if (change == "expiresDuringOpen") expires - 50L else expires + 50L)
                 val service = RelayRegionService(
-                    main = origin, nowMs = { expires + 50L }, accountSession = session::get,
+                    main = origin, nowMs = clock::get, accountSession = session::get,
                     accessToken = { "access" }, exchangeRelayToken = { RelayToken("kr1.fresh", expires) },
                     fetcher = AccountHttpFetcher {
                         AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
@@ -573,12 +575,14 @@ class YuyuNodesTest {
                             endpoints = endpoints, token = token,
                             signedIn = true, pairedPublicKeys = emptySet(), regions = service,
                             current = {
-                                // End the login after planning, while the HTTP connection is yet to open.
-                                if (signOut) session.incrementAndGet()
+                                // Change conditions between preparing the request and writing headers.
+                                clock.set(expires + 50L)
+                                if (change == "signOut") session.incrementAndGet()
+                                if (change == "refused") runBlocking { service.refusedMainToken("kr1.fresh") }
                                 true
                             },
                         )
-                        if (!signOut) {
+                        if (!blocked) {
                             val repeated = Discovery.accountHosts(
                                 endpoints = endpoints, token = token,
                                 signedIn = true, pairedPublicKeys = emptySet(), regions = service,
@@ -588,7 +592,7 @@ class YuyuNodesTest {
                         first
                     }
                     val headers = peer.await()
-                    if (signOut) {
+                    if (blocked) {
                         assertTrue(headers.isEmpty())
                         assertEquals(AccountHosts.Unavailable, result)
                     } else {
