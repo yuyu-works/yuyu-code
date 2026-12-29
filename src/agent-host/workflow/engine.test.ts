@@ -11935,6 +11935,8 @@ steps:
     ['reconnect', true],
     ['update', true],
     ['archive-during-inspect', true],
+    ['archive-timeout', true],
+    ['archive-offline', false],
     ['newer-archive', false],
     ['new-user-turn', false],
     ['later-start', false],
@@ -11944,6 +11946,8 @@ steps:
     ['cancelled', false],
     ['wrong-session', false],
     ['wrong-owner', false],
+    ['missing-owner', false],
+    ['outside-turn', false],
     ['stale', false],
     ['invalid-outcome', false],
   ] as const)('checks the archived remote step report on %s', async (kind, accepted) => {
@@ -12001,16 +12005,25 @@ steps:
               },
             }
           }
+          if (kind === 'archive-timeout' && inspections === 1) {
+            await held
+            return { ok: false, code: 'offline', message: 'Read timed out' }
+          }
+          if (kind === 'archive-offline' && inspections <= 2) {
+            return { ok: false, code: 'offline', message: 'Host unreachable' }
+          }
           const created = calls.find((c) => c.kind === 'create_session')
           const outcome = kind === 'invalid-outcome' ? 'Unknown' : 'Done'
           return {
             ok: true,
             data: {
               summary: summary(call.sessionId),
+              outside: kind === 'outside-turn',
               remoteStartedBy: {
                 ...created?.params.remoteStartedBy,
                 ...(kind === 'wrong-owner' ? { sessionId: 'another-task' } : {}),
               },
+              ...(kind === 'missing-owner' ? { remoteStartedBy: undefined } : {}),
               lastReply:
                 kind === 'missing'
                   ? null
@@ -12037,7 +12050,7 @@ steps:
       await h.settle()
       expect(inspections).toBe(1)
     }
-    if (kind === 'update' || kind === 'archive-during-inspect' || kind === 'newer-archive') {
+    if (kind === 'update' || kind.startsWith('archive-') || kind === 'newer-archive') {
       const archived = summary(sessionId)
       if (kind === 'newer-archive') archived.lastTurn = { reason: 'end_turn', endedAt: 2_500 }
       h.engine.onRemoteEvent({
@@ -12046,13 +12059,24 @@ steps:
         summary: archived,
       })
       await h.settle()
+      if (kind === 'archive-timeout') {
+        h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+        await h.settle()
+      }
       release()
     } else {
       h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
     }
     await h.settle()
     expect(h.engine.get(id).rounds[0]?.state).toBe(accepted ? 'done' : 'stuck')
-    if (kind === 'archive-during-inspect') expect(inspections).toBe(2)
+    if (kind.startsWith('archive-')) expect(inspections).toBe(2)
+    if (kind === 'archive-offline') {
+      expect(h.engine.get(id).rounds[0]?.sessionId).toBe(sessionId)
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
+      await h.settle()
+      expect(h.engine.get(id).rounds[0]?.state).toBe('done')
+      expect(inspections).toBe(3)
+    }
     expect(calls.filter((c) => c.kind === 'send_session')).toHaveLength(0)
     h.engine.close()
   })

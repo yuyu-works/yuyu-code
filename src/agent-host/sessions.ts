@@ -46528,40 +46528,23 @@ export class SessionManager {
     const descendants = cascade ? this.cascadeDescendants(sessionId) : []
     const subagentRecords = descendants.filter((item) => item.origin === 'subagent')
     const childSessionRecords = descendants.filter((item) => item.origin !== 'subagent')
-    const stoppedSessionIds = new Set<string>([
-      sessionId,
-      ...childSessionRecords.map((item) => item.id),
-    ])
+    const stoppedRecords = [...childSessionRecords, record]
+    const stoppedSessionIds = new Set(stoppedRecords.map((item) => item.id))
 
-    // Invalidate any in-flight report microtasks and drop already-queued completion reports for
-    // stopped sessions so a late report cannot wake the caller after `stop_session`.
+    // Invalidate in-flight reports before clearing anything that could wake a caller.
     const stoppedRetries = new Set<string>()
-    const droppedReports = new Set<string>()
     for (const id of stoppedSessionIds) {
       if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
-      const child = this.live.get(id)?.record ?? this.records.get(id)
-      for (const report of child?.pendingIdleReports ?? []) droppedReports.add(report.starterId)
-      this.idleReports.clearForStop(id)
     }
-    const starterIds = new Set<string>()
-    for (const item of [...childSessionRecords, record]) {
-      if (item.startedBy) starterIds.add(item.startedBy)
-      const itemLive = this.live.get(item.id)
-      if (itemLive?.turn) {
-        for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
-          starterIds.add(target.starterId)
-          droppedReports.add(target.starterId)
-        }
-      }
-    }
+    const { starterIds, droppedReports } = this.idleReports.collectForStop(stoppedRecords)
     for (const starterId of starterIds) {
       if (this.dropPendingReports(starterId, stoppedSessionIds, null)) droppedReports.add(starterId)
     }
 
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
-    for (const item of [...childSessionRecords, record]) {
+    for (const item of stoppedRecords) {
       const cleared = this.clearQueuedForStop(item.id, options.keepOwnQueued)
       if (cleared && item.startedBy) droppedReports.add(item.startedBy)
       clearedQueue += cleared
@@ -47260,10 +47243,6 @@ export class SessionManager {
     if (!this.reportableCallerOf(live, entryId)) return
     const list = (turn.reportEntryIds ??= [])
     if (!list.includes(entryId)) list.push(entryId)
-  }
-
-  private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
-    return this.idleReports.turnReportTargets(live, turn)
   }
 
   private reportTurn(
