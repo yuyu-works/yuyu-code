@@ -17,6 +17,10 @@ export function hostAppIssueText(language: string, issue: string): string {
   return isZh(language) ? '鱼鱼 Code 的窗口没有响应，会话还在跑' : 'The Yuyu Code window is not responding. Your session is still running.';
 }
 
+export function sideAnswerReadyText(language: string): string {
+  return isZh(language) ? '侧聊有新回复' : 'New reply in side chat';
+}
+
 export function closeTerminalHint(language: string): string {
   return isZh(language)
     ? '关闭终端会停止其中正在运行的命令。'
