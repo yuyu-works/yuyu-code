@@ -22,32 +22,35 @@ it.each([
   [600, 50],
   [1000, 0],
   [40, 0, 500],
-])('keeps every picture at %i ms RTT with %i ms jitter (later %s)', (rtt, jitter, later) => {
-  for (const capable of [true, false]) {
-    const key = vi.fn()
-    const rate = vi.fn()
-    const delivery = new VideoDelivery(key, capable ? rate : undefined)
-    let seed = 7
-    let due = 0
-    let sent = 0
-    for (let seq = 1; seq <= 1800; seq++) {
-      vi.advanceTimersByTime(1000 / 30)
-      if (!delivery.accept(seq, seq === 1 ? 120_000 : 8000, false)) continue
-      sent++
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff
-      const delay = seq > 900 ? (later ?? rtt) : rtt
-      due = Math.max(due, performance.now() + delay + (jitter * seed) / 0x7fffffff)
-      setTimeout(() => delivery.ack(seq), due - performance.now())
+])(
+  'keeps every picture at %i ms RTT with %i ms jitter (later %s)',
+  (rtt, jitter, later?: number) => {
+    for (const capable of [true, false]) {
+      const key = vi.fn()
+      const rate = vi.fn()
+      const delivery = new VideoDelivery(key, capable ? rate : undefined)
+      let seed = 7
+      let due = 0
+      let sent = 0
+      for (let seq = 1; seq <= 1800; seq++) {
+        vi.advanceTimersByTime(1000 / 30)
+        if (!delivery.accept(seq, seq === 1 ? 120_000 : 8000, false)) continue
+        sent++
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        const delay = seq > 900 ? (later ?? rtt) : rtt
+        due = Math.max(due, performance.now() + delay + (jitter * seed) / 0x7fffffff)
+        setTimeout(() => delivery.ack(seq), due - performance.now())
+      }
+      vi.runAllTimers()
+      delivery.close()
+      expect({ sent, keys: key.mock.calls.length, rates: rate.mock.calls.length }).toEqual({
+        sent: 1800,
+        keys: 0,
+        rates: 0,
+      })
     }
-    vi.runAllTimers()
-    delivery.close()
-    expect({ sent, keys: key.mock.calls.length, rates: rate.mock.calls.length }).toEqual({
-      sent: 1800,
-      keys: 0,
-      rates: 0,
-    })
-  }
-})
+  },
+)
 
 // A single serial writer: credit stays occupied until the previous write completes.
 // With a receiver, the acknowledgement clock includes both queuing and transit.
@@ -150,7 +153,7 @@ it.each([
   [120000, 8000, 150, 15, 1000],
 ])(
   'drains a %i byte key followed by %i byte deltas at %i B/ms and %i fps (RTT %s)',
-  async (k, d, line, fps, rtt) => {
+  async (k, d, line, fps, rtt?: number) => {
     for (const delay of rtt === undefined ? [undefined, 400] : [rtt]) {
       const result = await simulate(k, d, line, fps, delay)
       expect(result).toMatchObject({ sent: result.offered, keys: 0, stalls: 0, changes: 0 })
