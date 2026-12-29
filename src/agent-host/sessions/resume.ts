@@ -81,8 +81,7 @@ export function startupInterruptions(
       const existing = candidates.get(item.sessionId)
       const waitingForUser = item.waitingForUser || existing?.waitingForUser === true
       const waitingBackground =
-        !waitingForUser &&
-        (item.waitingBackground === true || existing?.waitingBackground === true)
+        !waitingForUser && (item.waitingBackground === true || existing?.waitingBackground === true)
       candidates.set(item.sessionId, {
         at: updateAt,
         reason: 'update',

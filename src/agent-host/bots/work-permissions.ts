@@ -149,12 +149,14 @@ export async function restoreReleasedApprovals(
     void host.sync()
     return true
   }
-  const pending = host.pending?.(request.sessionId).filter(
-    (card) =>
-      card.workSessionId === request.sessionId &&
-      card.botId === request.botId &&
-      (!card.botRequestId || card.botRequestId === request.id),
-  )
+  const pending = host
+    .pending?.(request.sessionId)
+    .filter(
+      (card) =>
+        card.workSessionId === request.sessionId &&
+        card.botId === request.botId &&
+        (!card.botRequestId || card.botRequestId === request.id),
+    )
   if (!pending?.length) return false
   for (const card of pending) {
     if (!current() || BOT_TERMINAL_STATUSES.has(request.status)) break
