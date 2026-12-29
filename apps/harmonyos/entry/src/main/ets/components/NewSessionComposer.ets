@@ -601,14 +601,16 @@ export struct NewSessionComposer {
     if (this.modeOption() !== undefined) {
       Row({ space: 4 }) {
         YuyuIcon({
-          icon: modeIconOf(this.modeChipValue(), this.modeChipName()),
+          icon: modeIconOf(this.modeChipValue(), this.modeChipName(), this.agentId),
           iconSize: 18,
-          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
+          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.agentId)
+            ? this.palette.dangerStrong : this.palette.ink,
         });
         Text(this.modeChipLabel())
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
+          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.agentId)
+            ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: 90 });

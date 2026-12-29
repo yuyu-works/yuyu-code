@@ -220,7 +220,7 @@ export function resolveBotWorkExecutionLevel(
   if (modeVal.length === 0) return undefined;
   const lower = modeVal.toLowerCase();
   if (lower === 'plan' || lower === 'read-only' || lower === 'read') return 'read';
-  if (isBotFullAccessMode(modeVal)) return 'full';
+  if (isBotFullAccessMode(modeVal, agentId)) return 'full';
   const harness = botPermissionHarness(agentId);
   if (harness === 'claude-code') {
     if (modeVal === 'auto') return 'commands';

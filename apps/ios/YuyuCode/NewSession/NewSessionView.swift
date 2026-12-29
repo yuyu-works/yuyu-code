@@ -925,8 +925,11 @@ struct NewSessionView: View {
         .layoutPriority(3)
         .disabled(host == nil)
         .accessibilityLabel("Add")
-      if workflow == nil, let mode {
-        ModeButton(mode: mode) { ModeMenu.items(mode) { pick(mode.id, .string($0)) } }.layoutPriority(1)
+      if workflow == nil, let agent, let mode {
+        ModeButton(mode: mode, agentId: agent) {
+          ModeMenu.items(mode, agentId: agent) { pick(mode.id, .string($0)) }
+        }
+        .layoutPriority(1)
       }
       Spacer(minLength: 0)
       if let place, agent == nil, !place.waitingForSettings, !place.changingAccount,

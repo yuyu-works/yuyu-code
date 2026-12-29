@@ -510,9 +510,9 @@ struct AgentPage: View {
       run { try await admin.update(HostSettingsPatch().startMode(agent.id, mode)) }
     }
     return modeChoices(agent).map { choice in
-      let full = Self.fullAccess.contains(choice.value) || ModeIcon.isFullAccess(choice.value, name: choice.name)
+      let full = BotPermissionMode.isFullAccess(choice.value, agentId: agent.id, name: choice.name)
       return PopItem.row(
-        choice.shownName, icon: Self.modeIcon(choice.value), on: choice.value == stored, danger: full
+        choice.shownName, icon: Self.modeIcon(choice.value, agentId: agent.id), on: choice.value == stored, danger: full
       ) {
         guard choice.value != stored else { return }
         if full {
@@ -539,8 +539,10 @@ struct AgentPage: View {
     return admin.settings?.startModeChoices(entry) ?? []
   }
 
-  private static func modeIcon(_ value: String) -> ImageResource {
-    if fullAccess.contains(value) { return .lock }
+  private static func modeIcon(_ value: String, agentId: String) -> ImageResource {
+    if fullAccess.contains(value) || BotPermissionMode.isKimiAuto(agentId: agentId, mode: value) {
+      return .lock
+    }
     let lower = value.lowercased()
     if lower.contains("plan") || lower.contains("read") { return .plan }
     if lower.contains("accept") || lower.contains("edit") { return .fileEdit }

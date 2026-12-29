@@ -1649,6 +1649,7 @@ export function BotEmptyComposer({
       return Promise.resolve(true)
     },
     {
+      agentId: start.agentId,
       ...(chatCeiling !== 'full'
         ? {
             isDisabled: (choice: string) =>

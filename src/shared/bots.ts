@@ -2110,7 +2110,7 @@ export function resolveBotEmptyPermissionMode(params: {
       choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
     },
   ]
-  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value, agentId))
 
   // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
   const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
@@ -2134,7 +2134,7 @@ export function resolveBotEmptyPermissionMode(params: {
       if (hasChoice(normalizedStart)) {
         return normalizedStart
       }
-      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+      if (ranked && isFullAccessMode(normalizedStart, agentId) && !offersFullAccess) {
         const clamped = resolveWorkflowStepPermission({
           policy: { source: 'explicit', level: 'full-access' },
           targetAgentId: agentId,
@@ -2146,10 +2146,13 @@ export function resolveBotEmptyPermissionMode(params: {
     }
   }
 
+  // yuyu: Kimi has no ranked start mode. Show what it reported until the user picks one.
+  if (harness === 'kimi') return fallbackValue
+
   // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
   const level = botChatLevel(bot, chat)
   if (level === 'full') {
-    const full = findChoice((value) => isFullAccessMode(value))
+    const full = findChoice((value) => isFullAccessMode(value, agentId))
     if (full) return full
     if (ranked) {
       const clamped = resolveWorkflowStepPermission({

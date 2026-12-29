@@ -868,6 +868,44 @@ describe('BotManager & BotTools', () => {
     expect(sessions.syncedIdentities).toHaveLength(2)
   })
 
+  it.each(['full', 'commands'] as const)(
+    'forwards a Kimi mode only within the confirmed %s grant',
+    async (level) => {
+      remoteTargets[0]!.online = true
+      remoteTargets[0]!.agents = [{ id: 'kimi', name: 'Kimi', ready: true, mcp: true }]
+      const bot = await manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'claude-code',
+        grants: [],
+      })
+      const sessionId = await manager.ensureMainSession(bot.id)
+      const ask = vi.fn(async () => ({ kind: 'granted' as const, level, once: true }))
+      const started = await manager.dispatchAsking(
+        {
+          botId: bot.id,
+          targetHostId: 'host-linux',
+          projectPath: '/srv/api',
+          agentId: 'kimi',
+          title: 'Inspect',
+          prompt: 'Inspect the code',
+          source: { kind: 'main', sessionId, hostId: null },
+          mode: 'auto',
+        },
+        sessionId,
+        ask,
+      )
+      expect(ask).toHaveBeenCalledOnce()
+      expect(started).toMatchObject({ ok: true, request: { level, status: 'running' } })
+      const sent = remoteCalls.find((call) => call.kind === 'dispatch_session')
+      expect(sent).toMatchObject({
+        agentId: 'kimi',
+        permissionMode: level === 'full' ? 'full-access' : 'auto',
+      })
+      expect(sent?.mode).toBe(level === 'full' ? 'auto' : undefined)
+    },
+  )
+
   it('dedupes, queues, keeps work for an offline host, starts it on reconnect and merges reports', async () => {
     const bot = await manager.create({
       name: '管家',

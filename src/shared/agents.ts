@@ -316,8 +316,10 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   'bypass_permissions',
 ]
 
-export function isFullAccessMode(value: string | undefined): boolean {
-  return value !== undefined && FULL_ACCESS_MODES.includes(value)
+export function isFullAccessMode(value: string | boolean | undefined, agent?: AgentId): boolean {
+  if (typeof value !== 'string') return false
+  if (value === 'auto' && agent !== undefined && harnessOf(agent) === 'kimi') return true
+  return FULL_ACCESS_MODES.includes(value)
 }
 
 /** Permission modes that disable the sandbox while still asking for approval. */

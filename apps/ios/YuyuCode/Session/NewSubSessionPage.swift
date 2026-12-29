@@ -184,9 +184,11 @@ struct NewSubSessionPage: View {
       AttachMenu(
         attachments: drafts, commands: [], addCommand: { _ in }, choosePhotos: { choosingPhotos = true },
         takePhoto: { takingPhoto = true }, chooseFiles: { choosingFiles = true })
-      if let mode {
-        ModeButton(mode: mode) { ModeMenu.items(mode) { values[mode.id] = .string($0) } }
-          .layoutPriority(1)
+      if let agent, let mode {
+        ModeButton(mode: mode, agentId: agent) {
+          ModeMenu.items(mode, agentId: agent) { values[mode.id] = .string($0) }
+        }
+        .layoutPriority(1)
       }
       Spacer(minLength: 0)
       if let agent {

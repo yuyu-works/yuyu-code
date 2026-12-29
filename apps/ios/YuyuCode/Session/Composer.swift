@@ -418,6 +418,7 @@ struct ComposerArea: View {
         }
         if let pendingSwitch = pendingModeSwitch {
           ModeSwitchTab(
+            agentId: session.agentId,
             option: pendingSwitch.option,
             pending: pendingSwitch.pending,
             online: connected,
@@ -695,7 +696,7 @@ struct ComposerArea: View {
       .layoutPriority(3)
       .offline(!connected)
       if let mode {
-        ModeButton(mode: mode) { modeItems }
+        ModeButton(mode: mode, agentId: agentId) { modeItems }
           .layoutPriority(1)
           .offline(!connected || model.handover != nil)
       }
@@ -1092,7 +1093,7 @@ struct ComposerArea: View {
         : (String(localized: "Settings › Access"), context.onOpenProjects)
     }
     return ModeMenu.items(
-      mode, running: running,
+      mode, agentId: agentId, running: running,
       isDisabled: ceiling == .full
         ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
       limits: limits
@@ -1326,6 +1327,7 @@ struct ComposerArea: View {
 
 /// Notice banner shown over the composer while a permission mode switch waits to apply.
 private struct ModeSwitchTab: View {
+  let agentId: String
   let option: ConfigOption
   let pending: ConfigOption.Pending
   let online: Bool
@@ -1334,10 +1336,10 @@ private struct ModeSwitchTab: View {
   var body: some View {
     let rawModeName = option.choiceName(for: pending.value)
     let shownModeName = option.shownChoiceName(for: pending.value)
-    let dangerous = ModeIcon.isFullAccess(pending.value, name: rawModeName)
+    let dangerous = BotPermissionMode.isFullAccess(pending.value, agentId: agentId, name: rawModeName)
     let message = ModeSwitchCopy.bannerMessage(pending: pending, modeName: shownModeName)
     HStack(alignment: .center, spacing: 9) {
-      Image(icon: ModeIcon.icon(pending.value, name: rawModeName))
+      Image(icon: ModeIcon.icon(pending.value, name: rawModeName, agentId: agentId))
         .font(Typography.icon(16))
         .foregroundStyle(dangerous ? Palette.dangerStrong : Palette.iconInk)
         .accessibilityHidden(true)

@@ -12634,7 +12634,7 @@ export class AgentHost {
             }
             for (const id of modeOptionIds) {
               const raw = params.options[id]
-              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, params.agentId)) {
                 throw new HostError(
                   'restricted',
                   `${this.agents.name(params.agentId)} mode ${raw} exceeds the remote caller's permission ceiling.`,
