@@ -204,6 +204,7 @@ import {
   limitsHoldingModel,
   modelOptionForValue,
 } from '@shared/plan-limits'
+import { isScheduledTask } from '@shared/scheduled-tasks'
 import { reachedLimit } from '@shared/session-groups'
 import { canShowAtTopLevel } from '@shared/session-top-level'
 import { allowedPinScope } from '@shared/session-pin'
@@ -38638,7 +38639,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
     }
     if (capability === 'ask_agent') {
-      if (isQuotaLimitedTurn(live.record.lastTurn, this.now())) {
+      if (isQuotaLimitedTurn(live.record.lastTurn, this.now(), isScheduledTask(task))) {
         throw new HostError(
           'restricted',
           t(

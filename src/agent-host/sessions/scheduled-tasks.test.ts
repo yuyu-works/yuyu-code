@@ -482,4 +482,61 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
     await expect(h.sessions.stopTask(created.id, 'timer-ask-2')).rejects.toThrow(/restart/i)
     expect(h.sentPrompts).toEqual([])
   })
+
+  it('lets a user retry one Antigravity timer cancellation without a known reset time', async () => {
+    let now = Date.UTC(2026, 11, 25, 10)
+    const agentId = 'antigravity'
+    const h = await createScheduledHarness({ agentId, now: () => now })
+    const { id } = await h.sessions.create({
+      agentId,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'Arm a timer' }],
+    })
+    const opened = await h.sessions.open(id)
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+    const target = h.targets.get(opened.session.acpSessionId ?? '')
+    if (!target) throw new Error('Missing timer session')
+    const task: BackgroundTaskView = {
+      id: 'timer-1',
+      kind: 'monitor',
+      title: 'Build reminder',
+      command: 'Timer: 30m',
+      status: 'running',
+      startedAt: now,
+      endedAt: null,
+      summary: null,
+      stopCapability: 'ask_agent',
+      outputReadable: false,
+      schedule: { mode: 'timer', fireAt: now + 1_800_000, recurring: false },
+    }
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'tasks', tasks: [task] },
+        { kind: 'scheduled', jobs: 1, recurring: 0 },
+      ],
+    })
+    h.sentPrompts.length = 0
+    const record = h.sessions['recordOf'](id)
+    record.lastTurn = {
+      endedAt: now,
+      reason: 'limit',
+      failureReason: 'usage_limit',
+      limit: {
+        window: 'five_hour_gemini_models',
+        account: 'Antigravity',
+        label: '5h',
+        resetsAt: null,
+      },
+    }
+    // The quota recovers without a new turn or an updated reset timestamp.
+    now += 60_000
+    expect(h.sessions.summary(id).lastTurn?.reason).toBe('limit')
+    expect(h.sentPrompts).toEqual([])
+    await h.sessions.stopTask(id, task.id)
+    await vi.waitFor(() =>
+      expect(h.sentPrompts).toEqual(['Cancel scheduled job timer-1 using CronDelete.']),
+    )
+    expect(h.nativeStops).toEqual([])
+  })
 })

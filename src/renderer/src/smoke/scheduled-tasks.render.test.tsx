@@ -1,6 +1,6 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotChat, BotView } from '@shared/bots'
 import type { BackgroundTaskView, ThreadState } from '@shared/thread'
@@ -11,6 +11,7 @@ import { BackgroundRow } from '@renderer/features/session/background-dock'
 import { selectScheduleHint, type BackgroundWork } from '@renderer/features/session/live-dock-model'
 import { SessionCard } from '@renderer/features/sidebar/session-card'
 import { SessionIndicator } from '@renderer/features/sidebar/session-indicator'
+import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -192,6 +193,56 @@ describe('scheduled tasks distinction and controls (#11660, #11666)', () => {
     expect(card.textContent).toContain('Scheduled')
     expect(card.textContent).toContain('1 scheduled task')
     expect(card.querySelector('.kettu-dots')).toBeNull()
+  })
+
+  it('retries an Antigravity timer only on a click when reset time is unknown', async () => {
+    const summary = useSessionsStore.getState().byId[SESSION_ID]
+    if (!summary) throw new Error('Missing timer session')
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        [SESSION_ID]: {
+          ...summary,
+          agentId: 'antigravity',
+          lastTurn: {
+            endedAt: Date.now() - 60_000,
+            reason: 'limit',
+            limit: {
+              window: 'five_hour_gemini_models',
+              account: 'Antigravity',
+              label: '5h',
+              resetsAt: null,
+            },
+          },
+        } satisfies SessionSummary,
+      },
+    }))
+    const task = makeScheduledTask({ schedule: { mode: 'timer', fireAt: NEXT_FIRE_AT } })
+    const first = Promise.withResolvers<never>()
+    const host = vi
+      .spyOn(hostApi, 'host')
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementation(() => new Promise<never>(() => {}))
+    try {
+      const board = await mount(<TaskLive sessionId={SESSION_ID} task={task} />)
+      const cancel = within(board).getByRole('button', { name: /Ask agent to cancel/ })
+      expect(host).not.toHaveBeenCalled()
+      fireEvent.click(cancel)
+      fireEvent.click(cancel)
+      expect(host).toHaveBeenCalledExactlyOnceWith('sessions.stopTask', {
+        sessionId: SESSION_ID,
+        taskId: task.id,
+      })
+      await act(async () => {
+        first.reject(new Error('Limit still active'))
+      })
+      expect(within(board).getByRole('alert').textContent).toContain('Limit still active')
+      expect(host).toHaveBeenCalledTimes(1)
+      fireEvent.click(cancel)
+      expect(host).toHaveBeenCalledTimes(2)
+    } finally {
+      host.mockRestore()
+    }
   })
 
   it('withholds Restart session for quota-limited Claude tasks (survivesRestart), offers it for Antigravity timers, and shows Open chat on summary-only Bot rows', async () => {
