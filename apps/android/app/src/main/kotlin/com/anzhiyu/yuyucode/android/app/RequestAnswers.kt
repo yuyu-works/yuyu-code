@@ -350,11 +350,16 @@ class RequestAnswerer(
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
-        val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
-        val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
-            answerCall(fallbackSessionId, request, decision, payload)?.let { fn ->
-                suspend { fn(fallbackClient) }
+        fun reply(receiver: HostClient, sessionId: String): (suspend () -> Any?)? {
+            val call = answerCall(sessionId, request, decision, payload) ?: return null
+            if (botWork == null || receiver === client) return { call(receiver) }
+            return {
+                botWork.submit(receiver, sessionId, request, decision, payload) { beforeSend?.invoke() != false }
             }
+        }
+        val primaryCall = reply(targetClient, targetSessionId) ?: return false
+        val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
+            reply(fallbackClient, fallbackSessionId)
         } else {
             null
         }
@@ -365,7 +370,7 @@ class RequestAnswerer(
             payload = payload,
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
-            call = { primaryCall(targetClient) },
+            call = { primaryCall() },
             linkDecision = decision,
             linkTarget = LinkDestination(targetClient, targetSessionId, botWork),
             linkFallback = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
