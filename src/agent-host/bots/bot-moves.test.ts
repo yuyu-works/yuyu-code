@@ -677,6 +677,37 @@ describe('moving a Bot to another computer', () => {
     ).rejects.toThrow(/is paused/)
   })
 
+  it('stops dispatch when relocation sync pauses the Bot during workspace preparation', async () => {
+    const storage = studio.bots['storage']
+    const prepare = storage.ensureWorkspace.bind(storage)
+    vi.spyOn(storage, 'ensureWorkspace').mockImplementationOnce(async (...args) => {
+      await studio.bots.syncUpsertPersona({
+        ...persona,
+        relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+      })
+      return prepare(...args)
+    })
+    const create = vi.fn<BotSessionBridge['createWorkSession']>()
+    studio.bots['deps'].sessions.createWorkSession = create
+    await expect(
+      studio.bots.dispatch({
+        botId: BOT,
+        title: 'New task',
+        prompt: 'Start a task',
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    expect([...studio.bots['requests'].values()]).toHaveLength(0)
+    expect(create).not.toHaveBeenCalled()
+    const send = vi.fn<BotSessionBridge['sendMessage']>().mockResolvedValue(undefined)
+    studio.bots['deps'].sessions.sendMessage = send
+    await studio.bots.sendChat({ botId: BOT, chatId: 'main', text: 'Hello' })
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['chat-main'])
+  })
+
   it('allows takeover when relocation sync beats the lost reply', async () => {
     deliver = async (bundle) => {
       const { homeClaimedAt } = await laptop.bots.moveIn(bundle, 'studio')

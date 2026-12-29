@@ -12361,12 +12361,7 @@ export class BotManager {
     await this.load()
     await this.requests.recall([params.retryOf, params.after])
     if (params.parentSessionId) await this.recallWorkOf(params.parentSessionId)
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    this.moves.assertCanStart(bot.id, params.source)
-    if (bot.paused) {
-      throw new HostError('conflict', `Bot "${bot.name}" is paused. Resume it before dispatching.`)
-    }
+    const bot = this.moves.dispatchBot(params.botId, params.source)
     if (params.agentId?.startsWith('external~')) throw invalidParams('Unsupported Bot agent.')
     const title = params.title.trim()
     const prompt = params.prompt.trim()
@@ -12748,7 +12743,7 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
-    this.moves.assertCanStart(bot.id, params.source)
+    this.moves.dispatchBot(bot.id, params.source)
     this.requests.set(request.id, request)
     this.freshRequestRev.set(request.id, [
       this.storage.unreadable[0].revision,
@@ -13429,7 +13424,7 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
-    this.moves.assertCanStart(bot.id, params.source)
+    this.moves.dispatchBot(bot.id, params.source)
     this.requests.set(request.id, request)
     this.freshRequestRev.set(request.id, [
       this.storage.unreadable[0].revision,
@@ -14417,6 +14412,7 @@ export class BotManager {
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
       if (request.targetHostId === null) {
+        if (options?.fromDispatch) this.moves.dispatchBot(bot.id, request.source)
         const extraOptions: Record<string, string | boolean> = {}
         if (request.serviceTier) {
           const meta = offeredServiceTierMeta(
@@ -14481,6 +14477,7 @@ export class BotManager {
             : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
         const cancelled = () => request.status === 'cancelled' && request.endedAt !== null
         if (cancelled() || request.supersededBy || this.disposed) return request
+        if (options?.fromDispatch) this.moves.dispatchBot(bot.id, request.source)
         // Keep the final permission check and the send in the same turn.
         if (
           level === 'full' &&

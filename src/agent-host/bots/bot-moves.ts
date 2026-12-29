@@ -249,6 +249,17 @@ export class BotMoves {
     }
   }
 
+  /** Relocation leaves the old chats open, but may pause dispatch during preparation. */
+  dispatchBot(botId: string, source?: BotRequest['source']): Bot {
+    const bot = this.host.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    this.assertCanStart(botId, source)
+    if (bot.paused || bot.relocatedTo) {
+      throw new HostError('conflict', `Bot "${bot.name}" is paused. Resume it before dispatching.`)
+    }
+    return bot
+  }
+
   assertChatOpen(botId: string, release: () => void): void {
     try {
       this.assertCanStart(botId)
