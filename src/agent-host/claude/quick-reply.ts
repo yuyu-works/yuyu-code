@@ -15,7 +15,6 @@ import {
   withdrawMovingSteers,
   type ForegroundSteerState,
 } from './foreground-steer'
-import { resumeTurnActivity, type ResumableTurn } from './round-resume'
 import type { CommandLifecycleMessage, Query, SystemMessage } from './sdk'
 import { followSteer, steersRead, steerUnread, turnSettled } from './unread-steers'
 
@@ -151,7 +150,6 @@ export function markSteersRead(
 /** Handles `command_lifecycle` updates for unread steers and quick-reply records. */
 export function handleCommandLifecycle(
   session: Pick<QuickReplySession, 'quickReplies'>,
-  turn: ResumableTurn | null,
   lifecycle: CommandLifecycleMessage,
 ): void {
   const commandUuid =
@@ -165,14 +163,8 @@ export function handleCommandLifecycle(
     session.quickReplies.delete(commandUuid)
   }
   if (lifecycle.state === 'started' || lifecycle.state === 'completed') {
+    // A receipt can arrive after idle without any further output. Keep the turn's idle timer.
     steersRead(session, [commandUuid])
-    if (
-      turn &&
-      turn.pendingSteers.has(commandUuid) &&
-      (turn.awaitingSteer || turn.resultSettling)
-    ) {
-      resumeTurnActivity(turn, true)
-    }
   }
 }
 

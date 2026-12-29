@@ -2547,7 +2547,7 @@ export class ClaudeConnection implements AgentConnection {
       }
     } else if (message.type === 'command_lifecycle') {
       const lifecycle = message as CommandLifecycleMessage
-      handleCommandLifecycle(session, turn, lifecycle)
+      handleCommandLifecycle(session, lifecycle)
       const { command_uuid: uuid, state } = lifecycle
       if (state === 'cancelled') this.settleHeld(session, uuid, 'unread')
       else if (state === 'completed') this.settleHeld(session, uuid, 'read')

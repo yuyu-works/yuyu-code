@@ -13258,6 +13258,39 @@ describe('the connection', () => {
       }
     }
 
+    it.each(['completed', 'cancelled', 'resumed'])(
+      '[late steer] keeps idle settlement until generation resumes (%s)',
+      async (outcome) => {
+        const s = await answering()
+        await s.after(s.starts, s.takes(s.first), s.streams)
+        const sent = await s.send('Redirect')
+        const receipt = (state: string) => ({
+          type: 'command_lifecycle',
+          command_uuid: sent,
+          state,
+        })
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          await s.after(s.result({ terminal_reason: 'aborted_streaming' }), s.idle)
+          if (outcome === 'completed') await s.after(receipt('completed'))
+          else if (outcome === 'cancelled') await s.after(receipt('started'), receipt('cancelled'))
+          else await s.after(receipt('started'), s.streams)
+
+          await vi.advanceTimersByTimeAsync(15_000)
+          const result = await Promise.race([s.turn, Promise.resolve(null)])
+          if (outcome === 'resumed') {
+            expect(result).toBeNull()
+            await s.after(s.replies(), s.result({ user_message_uuids: [sent] }), s.idle)
+            await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+          } else {
+            expect(result).toMatchObject({ stopReason: 'cancelled' })
+          }
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    )
+
     it('tells of it as of a turn of its own, before the calls it makes in it', async () => {
       const s = await answering()
       const answer = [s.starts, s.takes(s.first), s.streams, s.replies()]
