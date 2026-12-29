@@ -1255,6 +1255,10 @@ class DeviceCache(
     @Volatile
     internal var readTextForTest: ((File) -> String?)? = null
 
+    /** Test hook invoked right before decoding a thread file's JSON text while rebuilding host metadata. */
+    @Volatile
+    internal var onBeforeDecodeThreadForTest: ((File) -> Unit)? = null
+
     /** Counts read-ahead file writes attempted on disk, for deterministic race tests. */
     @Volatile
     internal var readAheadWritesForTest: Int = 0
@@ -1569,18 +1573,23 @@ class DeviceCache(
             } catch (_: IOException) {
                 val gone = try {
                     !file.exists()
-                } catch (_: SecurityException) {
+                } catch (_: Throwable) {
                     false
                 }
                 if (gone) continue
                 return null
-            } catch (_: SecurityException) {
+            } catch (_: Throwable) {
                 return null
             }
-            val note = runCatching {
+            val note = try {
+                onBeforeDecodeThreadForTest?.invoke(file)
                 val decoded = ModelJson.decodeFromString<Envelope<CachedThread>>(text)
                 if (decoded.version == 1) CachedThreadNote.from(decoded.content) else null
-            }.getOrNull()
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: Throwable) {
+                return null
+            }
             if (note != null) notes[name] = note
         }
         return if (notes != saved) keepNotes(hostId, notes) else {

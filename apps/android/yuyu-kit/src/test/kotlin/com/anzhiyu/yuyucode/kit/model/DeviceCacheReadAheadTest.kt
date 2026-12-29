@@ -576,4 +576,41 @@ class DeviceCacheReadAheadTest {
             rebuilt.close()
         }
     }
+
+    @Test
+    fun `an out-of-memory error while decoding a thread file aborts index rebuild without throwing or writing partial threads json`(
+        @TempDir dir: File,
+    ) {
+        val cache = DeviceCache(dir)
+        try {
+            cache.save(thread("healthy-1", updatedAt = 5.0), "host", 10_000L)
+            cache.save(thread("healthy-2", updatedAt = 7.0), "host", 11_000L)
+            cache.flushNow()
+            assertTrue(cache.notesFileForTest("host").delete())
+        } finally {
+            cache.close()
+        }
+
+        val rebuilt = DeviceCache(dir)
+        try {
+            val blocked = rebuilt.threadFileForTest("healthy-2", "host")
+            rebuilt.onBeforeDecodeThreadForTest = { file ->
+                if (file.name == blocked.name) throw OutOfMemoryError("simulated decode OOM")
+            }
+            assertNull(rebuilt.notes("host"))
+            assertFalse(rebuilt.notesFileForTest("host").exists())
+
+            // Once decoding can succeed again, rebuilding indexes every thread and persists threads.json.
+            rebuilt.onBeforeDecodeThreadForTest = null
+            val recovered = rebuilt.notes("host")
+            assertNotNull(recovered)
+            assertEquals(setOf("healthy-1", "healthy-2"), recovered?.keys)
+            assertEquals(5.0, recovered?.get("healthy-1")?.updatedAt)
+            assertEquals(7.0, recovered?.get("healthy-2")?.updatedAt)
+            assertFalse(recovered?.get("healthy-2")?.isReadAhead ?: true)
+            assertTrue(rebuilt.notesFileForTest("host").exists())
+        } finally {
+            rebuilt.close()
+        }
+    }
 }
