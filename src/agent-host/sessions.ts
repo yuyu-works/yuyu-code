@@ -696,6 +696,7 @@ import type {
   ToolSwitchAgentParams,
 } from './session-tools/types'
 import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
+import { responseTimeout } from './response-timeout'
 import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
 import {
@@ -31537,7 +31538,10 @@ export class SessionManager {
     }
     live.agentTurn = false
     delete live.pendingAgentSince
-    if (live.unansweredCancel?.byAgent) live.unansweredCancel = null
+    if (live.unansweredCancel?.byAgent) {
+      live.unansweredCancel.piStop?.resolve()
+      live.unansweredCancel = null
+    }
     const turn = live.turn
     if (!turn?.byAgent || turn.ended) return
     if (effect.phase === 'failed') {
@@ -33113,6 +33117,10 @@ export class SessionManager {
           await this.detachStale(live)
           if (cancelledBeforePrompt()) return
         }
+        if (live.unansweredCancel?.piStop) {
+          await live.unansweredCancel.piStop.promise
+          if (cancelledBeforePrompt()) return
+        }
         const hadConnectionBeforeConnect = live.connection !== null
         connection = await this.connect(
           live,
@@ -33448,6 +33456,7 @@ export class SessionManager {
             },
           )
           .finally(() => {
+            turn.piStop?.resolve()
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
         if (live.turn === turn && !turn.ended && turn.deferredSteers?.size) {
@@ -38482,6 +38491,9 @@ export class SessionManager {
     turn.fallback = setTimeout(() => {
       if (turn.ended) return
       cancelTrace.fallbackTriggered = true
+      const agent = this.deps.agents.name(live.record.agentId)
+      const ms = this.timings.cancelFallbackMs
+      const seconds = String(Math.round(ms / 1000))
       this.emit(live, [
         {
           op: 'entry.add',
@@ -38489,35 +38501,40 @@ export class SessionManager {
             kind: 'notice',
             id: this.nextId(live),
             severity: 'warning',
-            titleTemplate: template('notice.cancelUnconfirmed.title', {
-              agent: this.deps.agents.name(live.record.agentId),
-            }),
-            title: t('notice.cancelUnconfirmed.title', {
-              agent: this.deps.agents.name(live.record.agentId),
-            }),
-            descriptionTemplate: template('notice.cancelUnconfirmed.description', {
-              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
-            }),
-            description: t('notice.cancelUnconfirmed.description', {
-              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
-            }),
-            noticeCopy: {
-              kind: 'cancel_unconfirmed',
-              agent: this.deps.agents.name(live.record.agentId),
-              seconds: String(Math.round(this.timings.cancelFallbackMs / 1000)),
-            },
+            titleTemplate: template('notice.cancelUnconfirmed.title', { agent }),
+            title: t('notice.cancelUnconfirmed.title', { agent }),
+            descriptionTemplate: template('notice.cancelUnconfirmed.description', { seconds }),
+            description: t('notice.cancelUnconfirmed.description', { seconds }),
+            noticeCopy: { kind: 'cancel_unconfirmed', agent, seconds },
             after: agentEntryBefore(live.thread),
           },
         },
       ])
       const runtime = this.deps.agents.runtime(live.record.agentId)
-      if (live.connection && runtime?.init.capabilities.closeSession && this.canReopen(live)) {
-        // Tear down the unresponsive session so the next turn reopens a clean process instead of
-        // remaining wedged with `turnRunning`.
-        void this.detachStale(live)
-      } else {
+      const connection = live.connection
+      if (!connection || !runtime?.init.capabilities.closeSession || !this.canReopen(live)) {
         // The agent may still report the stopped prompt's usage long after the turn is over.
         live.unansweredCancel = turn
+      } else if (harnessOf(live.record.agentId) === 'pi') {
+        // End the visible turn now. A queued Pi result can still save this process.
+        live.unansweredCancel = turn
+        if (turn.byAgent) live.agentTurn = false
+        const stopped = Promise.withResolvers<void>()
+        turn.piStop = stopped
+        const cancel = responseTimeout(
+          ms,
+          () => {
+            if (live.unansweredCancel === turn && live.connection === connection) {
+              live.unansweredCancel = null
+              void this.detachStale(live)
+            }
+            stopped.resolve()
+          },
+          { firstDue: cancelTrace.requestedAt + ms, deadline: Infinity, unref: true },
+        )
+        void stopped.promise.then(cancel)
+      } else {
+        void this.detachStale(live)
       }
       void this.deps.agents
         .probeUnresponsive?.(live.record.agentId, `cancel timed out for ${live.id}`)
@@ -38537,7 +38554,6 @@ export class SessionManager {
         })
       }
     })
-    // Suppress unhandled rejection if fallback closes the query and aborts an in-flight interrupt.
     void cancelling.catch(() => {})
     // Unblock pending approval/question/elicitation requests immediately after dispatching cancel
     // so request-response adapters (e.g. Claude Code SDK's `query.interrupt()` while blocked on

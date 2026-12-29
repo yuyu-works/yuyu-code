@@ -244,6 +244,8 @@ export interface Turn {
   unread?: HeldItem[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
+  /** A new Pi prompt waits for the old one to settle or its process to be detached. */
+  piStop?: PromiseWithResolvers<void>
   fallback: ReturnType<typeof setTimeout> | null
   /** Aborts an in-flight poisoned-process backoff timer immediately on cancel, close, or shutdown. */
   agyPoisonRetryAbort?: (() => void) | null
