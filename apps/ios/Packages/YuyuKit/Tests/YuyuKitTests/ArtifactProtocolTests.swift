@@ -22,6 +22,17 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(summary.projectFilePending == nil)
   }
 
+  @Test func partialProjectFileMetadataKeepsTheArtifactVisible() throws {
+    let summary = try json(
+      """
+      {"id":"a","title":"A","project":"/p","version":1,
+       "projectFile":false,"projectFilePending":{"path":"a.md"}}
+      """
+    ).decode(as: ArtifactSummary.self)
+    #expect(summary.id == "a")
+    #expect(summary.projectFile == nil && summary.projectFilePending == nil)
+  }
+
   @Test func distinguishesSyncedAndPendingProjectFiles() throws {
     let hash = String(repeating: "a", count: 64)
     let summaries = try json(
