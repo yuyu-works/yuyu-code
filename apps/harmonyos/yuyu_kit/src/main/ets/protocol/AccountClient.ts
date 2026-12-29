@@ -1127,6 +1127,8 @@ export interface AccountVault {
 export interface RelayVault {
   read(binding: string): string | null;
   readAsync?: (binding: string) => Promise<string | null>;
+  readInvalidation?: (binding: string) => string | null;
+  writeInvalidation?: (binding: string, marker: string | null) => void;
   write(binding: string, value: string): void;
   remove(): void;
 }
@@ -2003,7 +2005,16 @@ export class AccountSession {
       this.relayVault === vault && this.relay === null && this.saved.reading !== null;
     const accept = (value: string | null): void => {
       if (!current() || value === null) return;
-      this.restoreRecord(value, binding !== this.relayBinding());
+      const marker = vault.readInvalidation?.(binding);
+      if (marker === '*') {
+        this.removeKeptRelay();
+        return;
+      }
+      if (marker) {
+        const until = this.receipt().uptime + MAX_RELAY_LIFETIME_MS;
+        for (const key of marker.split(',')) this.refusedCredentials.set(key, until);
+      }
+      this.restoreRecord(value, !!marker || binding !== this.relayBinding());
       if (vault.readAsync && this.relay !== null) this.onRelayTokenChanged?.();
     };
     const unavailable = (error: Error): void => {
@@ -2078,13 +2089,23 @@ export class AccountSession {
           validUntil: held.validUntil, receipt: this.relayReceipt ?? undefined,
         };
         this.relayVault.write(this.relayBinding(), JSON.stringify(record));
+        this.markInvalid(null);
         return;
       } catch {
-        // A locked vault can still contain a usable grant.
+        // Keep any unrelated credentials. A future read will filter the refused ones and retry the rewrite.
+        if (this.refusedCredentials.size > 0) this.markInvalid(Array.from(this.refusedCredentials.keys()).join(','));
         return;
       }
     }
     this.removeKeptRelay();
+  }
+
+  private markInvalid(marker: string | null): void {
+    try {
+      this.relayVault?.writeInvalidation?.(this.relayBinding(), marker);
+    } catch {
+      // Memory remains authoritative when neither store is writable.
+    }
   }
 
   private removeKeptRelay(): void {
@@ -2096,9 +2117,11 @@ export class AccountSession {
       try {
         this.relayVault?.write(this.relayBinding(), '');
       } catch {
-        // The active session never reads the cache again.
+        this.markInvalid('*');
+        return;
       }
     }
+    this.markInvalid(null);
   }
 
   /** A usable regional route can outlive the credential accepted by the main relay. */

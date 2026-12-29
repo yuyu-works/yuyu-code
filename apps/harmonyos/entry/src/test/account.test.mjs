@@ -1596,6 +1596,9 @@ async function withRelay(extended = false) {
   await f.login();
   const saved = {
     value: null,
+    marker: null,
+    readInvalidation(binding) { return this.markedBinding === binding ? this.marker : null; },
+    writeInvalidation(binding, marker) { this.markedBinding = binding; this.marker = marker; },
     read(binding) {
       if (binding !== this.binding) throw new AccountError('relay_binding');
       return this.value;
@@ -1647,6 +1650,31 @@ test('a slow restore never blocks the first dial and cannot replace the new gran
     pending.resolve(before);
     await tick();
     assert.equal(session.usableRelayToken?.token, action === 'newer' ? 'kr1.new' : undefined);
+  }
+});
+
+test('a failed refusal write is remembered across restart, scoped to the login and repaired on unlock', async () => {
+  for (const what of ['main', 'east', 'disable']) {
+    const { f, saved, response } = await withRelay(true);
+    const before = saved.value;
+    const { write, remove } = saved;
+    saved.write = saved.remove = () => { throw new AccountError('storage'); };
+    if (what === 'east') f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    else if (what === 'main') f.session.refuseRelayCredential(response.token);
+    else f.session.discardRelayToken();
+    assert.equal(saved.value, before);
+    assert.ok(saved.marker && !/kr[12]\.|refresh|access/.test(saved.marker));
+    assert.equal(saved.readInvalidation('other login'), null);
+    const locked = f.reopen();
+    assert.equal(locked.usableRelayToken?.token, what === 'east' ? response.token : undefined);
+    assert.equal(locked.nodeToken('east'), what === 'main' ? response.nodeTokens.east.token : null);
+    saved.remove = remove;
+    saved.write = write;
+    const next = f.reopen();
+    assert.equal(next.nodeToken('east'), what === 'main' ? response.nodeTokens.east.token : null);
+    assert.equal(next.usableRelayToken?.token, what === 'east' ? response.token : undefined);
+    assert.equal(saved.marker, null);
+    assert.ok(!saved.value || !saved.value.includes(what === 'main' ? response.token : response.nodeTokens.east.token));
   }
 });
 
