@@ -34,6 +34,13 @@ function fakeConnection(buffered = 0) {
   }
 }
 
+const attention = (value: object): ChannelMessage => ({
+  kind: 'json',
+  value: { type: 'event', event: { type: 'attention', attention: value } },
+})
+const expiry = (key: string, recovered?: string[]) =>
+  attention({ kind: 'subscription-expiry', key, items: key ? [{ key }] : [], recovered })
+
 it('cancels queued and unacknowledged tab picks only for the rebound session', async () => {
   const outbox = new Outbox({
     acks: true,
@@ -414,6 +421,66 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     expect(conn.sent.map((item) => item.message)).toEqual([
       { kind: 'json', value: { type: 'resync', sessionId: 'a', seq: 3 } },
       { kind: 'json', value: { type: 'resync', sessionId: 'b', seq: 1 } },
+    ])
+  })
+
+  it('replaces only queued expiry snapshots across a visible session resync', async () => {
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.attach(fakeConnection().connection)
+    outbox.showSessions(new Set(['a']))
+    await outbox.push(expiry('received'))
+    outbox.detach()
+
+    const settings = (n: number): ChannelMessage => ({
+      kind: 'json',
+      value: { type: 'event', event: { type: 'settings.changed', settings: { n } } },
+    })
+    const recovery = expiry('', ['group'])
+    const permission = attention({ kind: 'permission', sessionId: 'a' })
+    const ended = attention({ kind: 'turn-ended', sessionId: 'a' })
+    await outbox.push(expiry('overdue'))
+    await outbox.push(settings(1))
+    await outbox.push(recovery)
+    await outbox.push(permission)
+    await outbox.push(patch('a', 300 * 1024))
+    await outbox.push(settings(2))
+    await outbox.push(expiry(''))
+    await outbox.push(ended)
+    await outbox.push(expiry(''))
+
+    const resumed = fakeConnection()
+    outbox.attach(resumed.connection, 1)
+    expect(resumed.sent.map(({ message }) => message)).toEqual([
+      { kind: 'json', value: { type: 'resync', sessionId: 'a', seq: 1 } },
+      settings(1),
+      recovery,
+      permission,
+      settings(2),
+      ended,
+      expiry(''),
+    ])
+  })
+
+  it('keeps the global resync and the latest expiry after queue overflow', async () => {
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {},
+    })
+    outbox.attach(fakeConnection().connection)
+    outbox.detach()
+    await outbox.push(expiry('overdue'))
+    for (let i = 0; i < OUTBOX_LIMITS.queued; i++) await outbox.push(patch(String(i), 1))
+    expect(dropped).toEqual([OUTBOX_LIMITS.queued])
+    await outbox.push(expiry(''))
+    await outbox.push(expiry(''))
+
+    const resumed = fakeConnection()
+    outbox.attach(resumed.connection)
+    expect(resumed.sent.map(({ message }) => message)).toEqual([
+      { kind: 'json', value: { type: 'resync' } },
+      expiry(''),
     ])
   })
 
@@ -1359,6 +1426,39 @@ describe('States waiting for a slow device', () => {
       expect(release()).toEqual(comes)
     },
   )
+
+  it('keeps recovery records and other alerts while replacing queued expiry snapshots', async () => {
+    const { outbox, release } = await heldUp()
+    const recovery = expiry('', ['group'])
+    const permission = attention({ kind: 'permission', sessionId: 's' })
+    const ended = attention({ kind: 'turn-ended', sessionId: 's' })
+    await outbox.push(expiry('first'))
+    await outbox.push(permission)
+    await outbox.push(recovery)
+    await outbox.push(expiry('next', []))
+    await outbox.push(ended)
+    await outbox.push(expiry(''))
+    expect(release()).toEqual([permission, recovery, ended, expiry('')])
+  })
+
+  it('resumes with the latest queued expiry snapshot and preserves cumulative receipts', async () => {
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    const first = fakeConnection()
+    outbox.attach(first.connection)
+    await outbox.push(expiry('received'))
+    expect(first.sent).toHaveLength(1)
+    outbox.detach()
+    await outbox.push(expiry('overdue'))
+    await outbox.push(expiry(''))
+    await outbox.push(expiry(''))
+    const resumed = fakeConnection()
+    outbox.attach(resumed.connection, 1)
+    expect(resumed.sent.map(({ message }) => message)).toEqual([expiry('')])
+    expect(outbox.canResume(2)).toBe(true)
+    expect(outbox.canResume(3)).toBe(false)
+    outbox.ack(2)
+    expect(outbox.canResume(1)).toBe(false)
+  })
 
   it('keeps word of a moved provider ahead of later provider changes', async () => {
     const { outbox, release } = await heldUp()
