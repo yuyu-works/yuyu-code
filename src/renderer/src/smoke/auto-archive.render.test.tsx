@@ -16,8 +16,8 @@ import * as toastMod from '@renderer/components/ui/toast'
 import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
-import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import InboxPage from '@renderer/features/inbox/inbox-page'
+import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -85,8 +85,6 @@ beforeEach(async () => {
     enlargedDecision: null,
     inboxToast: null,
   })
-  useOverviewUiStore.getState().resetForTests()
-  useOverviewUiStore.setState({ tab: 'inbox' })
   useAgentInboxStore.setState({
     byId: {},
     hosts: {},
@@ -205,7 +203,8 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     const toastSpy = vi.spyOn(toastMod, 'toast')
     render(
       <TooltipProvider>
-        <OverviewPage />
+        <InboxSenderList variant="activity" />
+        <InboxPage />
       </TooltipProvider>,
     )
     await settle()
@@ -584,7 +583,8 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
 
     render(
       <TooltipProvider>
-        <OverviewPage />
+        <InboxSenderList variant="activity" />
+        <InboxPage />
       </TooltipProvider>,
     )
     await settle()

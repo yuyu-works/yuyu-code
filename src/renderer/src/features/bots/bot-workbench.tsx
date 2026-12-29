@@ -620,6 +620,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   // Bottom-docked terminal support inside the Bot chat column.
   const terminalHostPath = projectPath ?? (homeHostId ? onHost(homeHostId, '/') : '')
   const terminalAllowed = useTerminalAllowed(terminalHostPath)
+  const terminalOnline = homeHostId === null || home?.connection?.state === 'online'
   const bottomTerminalOpen = useViewStore((s) => s.bottomTerminalOpen[panel] === true)
   const showBottomTerminal =
     showColumnArea && bottomTerminalOpen && !offline && terminalAllowed && Boolean(projectPath)
@@ -628,7 +629,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     homeHostId,
     projectPath,
     showColumnArea,
-    offline,
+    offline: offline || !terminalOnline,
     terminalAllowed,
     showBottomTerminal,
   })
@@ -731,7 +732,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       scene={scene}
       chatSessionId={chatSessionId}
       terminalPanel={panel}
-      terminalAllowed={terminalAllowed}
+      terminalAllowed={terminalAllowed && terminalOnline && !offline}
       terminalOpen={showBottomTerminal}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
