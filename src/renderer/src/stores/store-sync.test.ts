@@ -8895,6 +8895,52 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(reads()).toHaveLength(19)
     })
 
+    it.each(['deferred', 'in flight'] as const)(
+      'keeps a retained card reread when collapsing a jump gap (%s)',
+      async (when) => {
+        const host = farHost()
+        const { setting, changed } = mutableCards()
+        host.add('S', [
+          { kind: 'user', id: 'start', content: [{ type: 'text', text: 'Start' }] },
+          ...texts('old', 0, 599),
+          setting,
+          ...Array.from({ length: 19 }, (_, i) => ({ ...setting, id: `later${i}` })),
+          ...texts('tail', 0, 40),
+        ])
+        const view = await shown('S', 1)
+        const { registerThreadViewport } = await import('./thread-refresh')
+        const viewport = new EventTarget()
+        let visible = false
+        const release = registerThreadViewport(
+          'S',
+          () =>
+            visible
+              ? [{ type: 'entry', key: 'setting', id: 'setting', char: 'o', turnStart: false }]
+              : [],
+          viewport,
+        )
+        host.set('S', changed[0]!)
+        host.add('S', texts('new', 0, 20))
+        await view.reconnect()
+        const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+        expect(reads()).toHaveLength(16)
+        await view.run(view.threads.loadForJump('S', { pos: 0, entryId: 'start' }))
+        expect(view.replica().gap?.beforeEntryId).toBe(setting.id)
+        if (when === 'deferred') view.threads.collapseHistoryGap('S')
+        host.line.bytesPerSecond = 128
+        visible = true
+        viewport.dispatchEvent(new Event('scroll'))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(reads().at(-1)?.entryId).toBe(setting.id)
+        if (when === 'in flight') view.threads.collapseHistoryGap('S')
+        expect(view.held()[0]).toEqual(setting)
+        await vi.advanceTimersByTimeAsync(5_000)
+        release()
+        expect(reads()).toHaveLength(17)
+        expect(view.held()[0]).toEqual(changed[0])
+      },
+    )
+
     it('rereads deferred running tools only once when scrolled into view', async () => {
       const host = farHost()
       host.add(

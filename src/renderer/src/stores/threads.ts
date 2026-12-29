@@ -1550,7 +1550,11 @@ function dropBefore(sessionId: string, { entryId, older }: PageBoundary): void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || !(entryId in replica.state.byId)) return
   const nextState = replacePrefixBefore(replica.state, entryId, [])
-  rereads.delete(sessionId)
+  const pending = rereads.get(sessionId)?.pending
+  if (pending) {
+    for (const id of pending) if (!(id in nextState.byId)) pending.delete(id)
+    if (!pending.size) rereads.delete(sessionId)
+  }
   bumpWindowEpoch(sessionId)
   // A jump under way read what comes before an entry that may be dropped here.
   jumpTokens.delete(sessionId)
