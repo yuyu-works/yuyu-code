@@ -20,7 +20,7 @@ import {
   parseJoined,
   readOnlyHostKeys,
   splitSettingsPatch,
-  withHostSettings,
+  withReportedHostSettings,
   type DiagnosticsStatus,
   type DiagnosticsStopRecordingResult,
   type HostAdminArgs,
@@ -66,6 +66,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   marketPluginsChanged,
   registerMarketplaceStoreForHostResolver,
@@ -615,6 +616,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'market.skillProgress':
       skillProgressed(event, other.scope.useMarketplaceStore)
       break
+    case 'market.pluginProgress':
+      pluginProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
@@ -795,6 +799,14 @@ function overlay(value: unknown, patch: unknown, key = ''): unknown {
       patch as NonNullable<SettingsPatch['marketplace']>,
     )
   }
+  if (key === 'atLimit' && isRecord(value) && isRecord(patch)) {
+    const next: Record<string, unknown> = { ...value }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete next[k]
+      else if (v !== undefined) next[k] = structuredClone(v)
+    }
+    return next
+  }
   if (key === 'proxy' || !isRecord(value) || !isRecord(patch)) return structuredClone(patch)
   const next: Record<string, unknown> = { ...value }
   for (const [k, v] of Object.entries(patch)) {
@@ -835,7 +847,7 @@ function createScope(hostId: string): OtherScope {
   // The window's own keys stay this computer's; the host's come from the host, at their
   // defaults until it answers, never this computer's values in their place.
   const merged = (): SettingsFile =>
-    withHostSettings(
+    withReportedHostSettings(
       useSettingsStore.getState().settings,
       pending.reduce<HostSettingsPart>(
         (shown, patch) => overlay(shown, patch) as HostSettingsPart,
@@ -851,7 +863,9 @@ function createScope(hostId: string): OtherScope {
       if (readOnly.length > 0) {
         throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
       }
-      const split = splitSettingsPatch(patch)
+      const split = splitSettingsPatch(patch, {
+        remoteGeneral: part.getState().part?.general ?? null,
+      })
       if (split.host) {
         const sent = split.host
         pending.push(sent)

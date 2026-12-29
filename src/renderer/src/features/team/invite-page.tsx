@@ -622,7 +622,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
               {tw('teamWorkspace.inviteExtra.webJoinBlocked')}
             </span>
           ) : (
-            <div className="k-ov-dock__spacer" />
+            <div className="flex-1" />
           )}
           <span className="yy-team-dock-actions">
             <Button

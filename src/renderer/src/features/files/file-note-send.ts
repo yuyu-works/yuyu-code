@@ -3,8 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView, UserContent } from '@shared/thread'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendOnce } from '@renderer/lib/send-once'
+import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
 import { followMessage } from '@renderer/stores/sent-messages'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -71,6 +70,14 @@ export function useNoteSendAvailability(sessionId: string | null): NoteSendAvail
   return noteSendAvailability({ sessionId, summary, threadSession })
 }
 
+/** Another device may have started a turn since the user picked the next agent. */
+export function fileMessageMethod(sessionId: string): 'queue-current' | 'queue-file' {
+  const status =
+    useThreadsStore.getState().replicas[sessionId]?.state?.session.status ??
+    useSessionsStore.getState().byId[sessionId]?.status
+  return status === 'running' || status === 'awaiting_permission' ? 'queue-current' : 'queue-file'
+}
+
 export interface SendFileNoteResult {
   outcome: 'sent' | 'queued'
   itemId: string | null
@@ -105,15 +112,17 @@ export async function sendFileSelectionNote({
   const content: UserContent[] = [{ type: 'text', text }]
   const message: { current?: ReturnType<typeof followMessage> } = {}
   try {
-    const { itemId } = await sendOnce({
+    const { itemId } = await sendSessionMessage({
+      sessionId,
+      content,
+      method: fileMessageMethod(sessionId),
       place: 'file-note',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
       sent: text,
-      send: (requestId, again) => {
+      beforeSend: ({ again, switching }) => {
         // One sent again may be in the thread already.
-        message.current = followMessage(sessionId, content, { shown: optimistic && !again })
-        return host('sessions.queue', { sessionId, content, requestId })
+        message.current = followMessage(sessionId, content, {
+          shown: optimistic && !again && !switching,
+        })
       },
       onArrived,
     })

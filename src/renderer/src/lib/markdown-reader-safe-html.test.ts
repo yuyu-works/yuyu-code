@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { INLINE_IMAGE_MAX_BYTES } from '@shared/inline-image'
 import { TABLE_MATH_PIPE_MASK } from '@shared/markdown-table-math'
 import { mediaKindOfName, type MediaGrant } from '@shared/media'
-import { previewImagePath, previewImageReadTargets } from '@renderer/features/files/file-refs'
+import { parseOutsideFileRef } from '@shared/reply-file-link'
+import {
+  mightBeOutsideOrAgentPath,
+  previewImagePath,
+  previewImageReadTargets,
+} from '@renderer/features/files/file-refs'
 import {
   collectReaderImages,
   hasHtmlImages,
@@ -19,9 +24,30 @@ import {
   safeAnchorHref,
 } from '@renderer/features/files/markdown-reader-safe-html'
 import { isLocalImage } from '@renderer/features/session/markdown/local-images'
+import { localLinks, localTarget } from '@renderer/features/session/markdown/local-links'
 import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 
 const codec = new DocumentCodec()
+
+it('passes encoded Windows drive colons in links and inline code to local path checks', () => {
+  for (const link of [true, false]) {
+    for (const drive of ['C%3A', 'C%3a']) {
+      const raw = drive + '/Reports/daily.xlsx'
+      const node = { type: 'link', url: raw }
+      localLinks()(node)
+      const text = link ? localTarget(node.url) : raw
+      expect(mightBeOutsideOrAgentPath(text)).toBe(true)
+      expect(parseOutsideFileRef(text!, ['D:/project'], link, 'win32')?.path).toBe(
+        'C:/Reports/daily.xlsx',
+      )
+      expect(parseOutsideFileRef(text!, ['C:/Reports'], link, 'win32')).toBeNull()
+      expect(parseOutsideFileRef(text!, ['D:/project'], link, 'linux')).toBeNull()
+    }
+  }
+  expect(mightBeOutsideOrAgentPath('C%3A%2FReports/daily.xlsx')).toBe(false)
+  expect(mightBeOutsideOrAgentPath('C%3a%5cReports/daily.xlsx')).toBe(false)
+  expect(mightBeOutsideOrAgentPath('C%3Arelative.txt')).toBe(false)
+})
 
 /** 供 Node 单测无全局污染地验证受控 DOM 构建结果的轻量级 DOM 实现。 */
 interface MockNode {

@@ -62,6 +62,7 @@ export interface ExportProps {
   id: string
   title: string
   version: number
+  head?: number
   /** `version` is the latest, not an earlier one picked in the history. */
   latest: boolean
   /** The version's files: Markdown with pictures, or a page of several, is saved as a folder. */
@@ -90,6 +91,7 @@ export function useExportItems({
   id,
   title,
   version,
+  head,
   latest,
   files,
   type,
@@ -219,6 +221,8 @@ export function useExportItems({
           ? basename(project)
           : undefined
       const blocked = saveBackBlocked(officeFile)
+      const writeBack = (selected: number, sync: boolean) =>
+        saveBack(id, selected, officeFile, sync, latest ? selected : head)
       items.push(
         {
           label: t('saveBack.menu', { file }),
@@ -228,11 +232,7 @@ export function useExportItems({
           disabled: blocked !== undefined,
           description: blocked,
           onSelect: () =>
-            takeVersion(
-              taken,
-              (version) => saveBack(id, version, officeFile, officeFile.sync),
-              failed,
-            ),
+            takeVersion(taken, (version) => writeBack(version, officeFile.sync), failed),
         },
         {
           label: t('saveBack.sync'),
@@ -246,7 +246,7 @@ export function useExportItems({
           onSelect: () =>
             officeFile.sync
               ? stopSaveBackSync(id, officeFile)
-              : takeVersion(taken, (version) => saveBack(id, version, officeFile, true), failed),
+              : takeVersion(taken, (version) => writeBack(version, true), failed),
         },
       )
     }

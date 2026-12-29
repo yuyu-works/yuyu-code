@@ -76,6 +76,19 @@ export function fitsTitle(title: string): boolean {
   return !/[\r\n]/.test(title) && rowsOf(title, TITLE) <= TITLE.rows
 }
 
+/** The common prefix that still fits in the helper's two-line choice button. */
+export function choicePreview(label: string): string {
+  if (rowsOf(label, PLAIN) <= 2) return label
+  let start = 0
+  let end = label.length
+  while (end - start > 1) {
+    const mid = (start + end) >>> 1
+    if (rowsOf(label.slice(0, mid) + '…', PLAIN) <= 2) start = mid
+    else end = mid
+  }
+  return label.slice(0, start) + '…'
+}
+
 /** Whether the card draws all of these lines. */
 export function fitsCard(lines: readonly string[], code: boolean): boolean {
   const style = code ? CODE : PLAIN

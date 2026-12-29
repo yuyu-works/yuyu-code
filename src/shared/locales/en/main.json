@@ -159,6 +159,7 @@
     "testTitle": "Kettu",
     "testBody": "Notifications are on. This is how an agent that needs you will reach you.",
     "onHost": "{{host}} · {{title}}",
+    "directoryUnknown": "Working directory not provided · {{title}}",
     "fromPlugin": "{{plugin}} · {{title}}",
     "allowOnce": "Allow once",
     "open": "Open",
@@ -383,6 +384,8 @@
     "resumeUnsure": "Yuyu Code on {{name}} did not answer when it was asked to go on with this work, and it is too old to say whether it does. Look at the work's session first. Then resume the work, or stop it and run it again to start over. From {{version}} on, Yuyu Code finds this out by itself."
   },
   "island": {
+    "projectUnknown": "Project not provided",
+    "thisComputer": "This computer",
     "openToAllow": "Open the request in Yuyu Code to allow it",
     "notWaiting": "Not a request that waits",
     "answerPending": "An answer to it is already on its way",

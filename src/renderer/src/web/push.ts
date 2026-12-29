@@ -315,17 +315,27 @@ export class WebPush {
   }
 
   private clicked(click: PushClick): void {
+    const { command: target, inboxItemId } = click
+    const command: AppCommand =
+      target.kind === 'open-session' && typeof inboxItemId === 'string' && inboxItemId
+        ? {
+            kind: 'open-inbox-item',
+            itemId: inboxItemId,
+            sessionId: target.sessionId,
+            ...(target.hostId ? { hostId: target.hostId } : {}),
+          }
+        : target
     if (click.host === undefined) {
-      for (const listener of this.opens) listener(click.command)
+      for (const listener of this.opens) listener(command)
       return
     }
-    const elsewhere = this.options.others?.(click.host, click.command)
+    const elsewhere = this.options.others?.(click.host, command)
     const own = this.host
     if (!elsewhere && own === null) {
       this.held = click
       return
     }
     if (!elsewhere && click.host !== own) return
-    for (const listener of this.opens) listener(elsewhere ?? click.command)
+    for (const listener of this.opens) listener(elsewhere ?? command)
   }
 }

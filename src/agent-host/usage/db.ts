@@ -6,7 +6,6 @@ import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
 import type { AgentId, TurnUsage } from '@shared/thread'
 import {
-  addTokenParts,
   DOLLARS,
   type ClockRequest,
   type DayUsage,
@@ -29,6 +28,7 @@ import {
   type SessionUsage,
 } from './gaps'
 import {
+  addUsageParts,
   canonicalModel,
   normalizeModel,
   priceFor,
@@ -45,8 +45,9 @@ import {
 import type { OwnTurn } from './protocol' // yuyu: ours
 import { buildTurnUsage, parseTurnEntryId, type TurnCostRow } from './record'
 import { keepsNewer } from './rows'
+import { detectSessionUnknownUsage, upgradeUsageDbToV11 } from './unknown-usage'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 /** Claude Code's rows, whose sessions are looked up one by one; `claudf` is the next key after them. */
 const CLAUDE_KEYS = "source = 'log' AND key >= 'claude' AND key < 'claudf'"
@@ -155,7 +156,8 @@ const USAGE = `
     cost        REAL,
     currency    TEXT NOT NULL DEFAULT 'USD',
     saved       REAL,
-    model_turn  INTEGER NOT NULL DEFAULT 0
+    model_turn  INTEGER NOT NULL DEFAULT 0,
+    usage_unknown INTEGER NOT NULL DEFAULT 0
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX usage_by_agent ON usage (source, agent_id);
 `
@@ -165,6 +167,7 @@ const SCHEMA = `
   ${BUCKETS}
   -- Upgrade 9 creates the buckets as BUCKETS has them, and upgrade 11 adds this column the same way.
   ALTER TABLE buckets ADD COLUMN model_turns INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE buckets ADD COLUMN unknown_requests INTEGER NOT NULL DEFAULT 0;
   CREATE TABLE cursors (
     id        TEXT PRIMARY KEY,
     agent_id  TEXT NOT NULL,
@@ -613,6 +616,7 @@ function fromKettuV10(db: DatabaseSync): void {
       .all()
       .some((info) => info.name === column)
   if (hasColumn('usage', 'model_turn') && !hasColumn('usage', 'currency')) {
+    const unknown = hasColumn('usage', 'usage_unknown') ? 'usage_unknown' : '0'
     // A renamed table keeps its indexes, whose names the copy needs.
     db.exec(`
       DROP INDEX IF EXISTS usage_by_agent;
@@ -621,23 +625,25 @@ function fromKettuV10(db: DatabaseSync): void {
       ALTER TABLE usage RENAME TO usage_kettu;
       ${USAGE}
       INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
-        reasoning, cache_read, cache_write, cache_write_1h, turn, cost, model_turn)
+        reasoning, cache_read, cache_write, cache_write_1h, turn, cost, model_turn, usage_unknown)
       SELECT key, source, agent_id, session_id, project, model, at, input, output,
-        reasoning, cache_read, cache_write, cache_write_1h, turn, cost, model_turn
+        reasoning, cache_read, cache_write, cache_write_1h, turn, cost, model_turn, ${unknown}
       FROM usage_kettu;
       DROP TABLE usage_kettu;
       ${GAP_SCHEMA}
     `)
   }
   if (hasColumn('buckets', 'model_turns') && !hasColumn('buckets', 'currency')) {
+    const unknown = hasColumn('buckets', 'unknown_requests') ? 'unknown_requests' : '0'
     db.exec(`
       ALTER TABLE buckets RENAME TO buckets_kettu;
       ${BUCKETS}
       ALTER TABLE buckets ADD COLUMN model_turns INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE buckets ADD COLUMN unknown_requests INTEGER NOT NULL DEFAULT 0;
       INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input, output,
-        reasoning, cache_read, cache_write, cache_write_1h, turns, cost, model_turns)
+        reasoning, cache_read, cache_write, cache_write_1h, turns, cost, model_turns, unknown_requests)
       SELECT quarter, source, agent_id, model, project, reported, rows, input, output,
-        reasoning, cache_read, cache_write, cache_write_1h, turns, cost, model_turns
+        reasoning, cache_read, cache_write, cache_write_1h, turns, cost, model_turns, ${unknown}
       FROM buckets_kettu;
       DROP TABLE buckets_kettu;
     `)
@@ -719,6 +725,32 @@ function upgradeToV11(db: DatabaseSync): void {
       )
     }
     models.add(model)
+  }
+}
+
+function upgradeToV12(db: DatabaseSync): void {
+  upgradeUsageDbToV11(db)
+  // The upstream rebuild groups all billed requests in dollars. Restore the billed buckets of
+  // affected agents from their rows, keeping unknown requests in the unpriced bucket.
+  const affected = db
+    .prepare("SELECT DISTINCT agent_id FROM buckets WHERE source = 'log' AND unknown_requests > 0")
+    .all()
+  const remove = db.prepare(
+    "DELETE FROM buckets WHERE source = 'log' AND agent_id = ? AND reported > 0",
+  )
+  const restore = db.prepare(`
+    INSERT INTO buckets (quarter, source, agent_id, model, project, reported, currency, rows,
+      input, output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost, saved, model_turns)
+    SELECT CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+                ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+      source, agent_id, model, COALESCE(project, ''), CASE WHEN saved IS NULL THEN 1 ELSE 2 END,
+      currency, COUNT(*), SUM(input), SUM(output), COALESCE(SUM(reasoning), 0), SUM(cache_read),
+      SUM(cache_write), SUM(cache_write_1h), SUM(turn), SUM(cost), COALESCE(SUM(saved), 0), SUM(model_turn)
+    FROM usage WHERE source = 'log' AND agent_id = ? AND cost IS NOT NULL AND usage_unknown = 0
+    GROUP BY 1, 2, 3, 4, 5, 6, 7`)
+  for (const row of affected) {
+    remove.run(String(row.agent_id))
+    restore.run(String(row.agent_id))
   }
 }
 
@@ -868,6 +900,7 @@ const QUARTERS_A_DAY = 96
 
 /** A row's sums; `byModel` counts the turns that used its model, which other models may share. */
 function parts(row: Row, byModel = false): TokenParts {
+  const unknownRequests = num(row.unknown_requests)
   const sum: TokenParts = {
     input: num(row.input),
     output: num(row.output),
@@ -875,6 +908,7 @@ function parts(row: Row, byModel = false): TokenParts {
     cacheRead: num(row.cache_read),
     cacheWrite: num(row.cache_write),
     requests: num(row.requests),
+    ...(unknownRequests > 0 ? { unknownRequests } : {}),
     turns: num(byModel ? row.model_turns : row.turns),
     // A sum over unpriced rows only is NULL: no model in it had a price.
     cost: row.cost === null || row.cost === undefined ? null : num(row.cost),
@@ -909,6 +943,7 @@ const IN_DOLLARS = `b.currency = '${DOLLARS}'`
 const SUMS = `
   b.currency AS currency,
   SUM(b.rows) AS requests,
+  SUM(b.unknown_requests) AS unknown_requests,
   SUM(b.turns) AS turns,
   SUM(b.model_turns) AS model_turns,
   SUM(b.input) AS input,
@@ -917,7 +952,7 @@ const SUMS = `
   SUM(b.cache_read) AS cache_read,
   SUM(b.cache_write) AS cache_write,
   SUM(CASE WHEN b.reported > 0 AND ${IN_DOLLARS} THEN b.cost
-    WHEN ${PRICED} THEN
+    WHEN ${PRICED} AND b.rows > 0 THEN
       b.input * ${INPUT_PRICE}
       + (b.output + b.reasoning) * ${OUTPUT_PRICE}
       + b.cache_read * ${READ_PRICE}
@@ -951,18 +986,19 @@ function prepareAll(db: DatabaseSync) {
     insertRow: sql(`
       INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
         reasoning, cache_read, cache_write, cache_write_1h, turn, cost, currency, saved,
-        model_turn)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+        model_turn, usage_unknown)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateRow: sql(`
       UPDATE usage SET agent_id = ?, session_id = ?, project = ?, model = ?, at = ?, input = ?, output = ?,
         reasoning = ?, cache_read = ?, cache_write = ?, cache_write_1h = ?, turn = ?, cost = ?,
-        currency = ?, saved = ?, model_turn = ?
+        currency = ?, saved = ?, model_turn = ?, usage_unknown = ?
       WHERE key = ?`),
+    markUnknown: sql('UPDATE usage SET usage_unknown = 1 WHERE key = ?'),
     addBucket: sql(`
       INSERT INTO buckets (quarter, source, agent_id, model, project, reported, currency, rows,
         input, output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost, saved,
-        model_turns)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        model_turns, unknown_requests)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (quarter, source, agent_id, model, project, reported, currency) DO UPDATE SET
         rows = rows + excluded.rows,
         input = input + excluded.input,
@@ -974,11 +1010,12 @@ function prepareAll(db: DatabaseSync) {
         turns = turns + excluded.turns,
         cost = cost + excluded.cost,
         saved = saved + excluded.saved,
-        model_turns = model_turns + excluded.model_turns`),
+        model_turns = model_turns + excluded.model_turns,
+        unknown_requests = unknown_requests + excluded.unknown_requests`),
     dropEmptyBucket: sql(
       `DELETE FROM buckets
       WHERE quarter = ? AND source = ? AND agent_id = ? AND model = ? AND project = ? AND reported = ?
-        AND currency = ? AND rows <= 0`,
+        AND currency = ? AND rows <= 0 AND unknown_requests <= 0`,
     ),
     turnPrice: sql(`
       SELECT currency, input, output, cache_read, cache_write FROM turn_prices
@@ -1017,6 +1054,7 @@ function prepareAll(db: DatabaseSync) {
         SUM(b.cache_write_1h) AS cache_write_1h, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
+        AND b.rows > 0
         AND (? IS NULL OR b.agent_id = ?)
         AND (? IS NULL OR b.source = ?)
         AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))
@@ -1060,7 +1098,8 @@ function prepareAll(db: DatabaseSync) {
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
     stats: sql(`
-      SELECT agent_id, source, SUM(rows) AS rows, MIN(quarter) AS first, MAX(quarter) AS last
+      SELECT agent_id, source, SUM(rows + unknown_requests) AS rows, MIN(quarter) AS first,
+        MAX(quarter) AS last
       FROM buckets GROUP BY agent_id, source`),
     // 使用 `+source` 屏蔽二级索引 `usage_by_agent`，强制命中 WITHOUT ROWID 主键 `key` 范围 B-Tree 索引。
     sessionKettuRows: sql(`
@@ -1224,6 +1263,8 @@ export class UsageDb {
       // Kettu numbers its own upgrades 9 and 10, which are this app's 10 and 11, so a file it wrote
       // may say 9 or 10 without this app's 9. From here each upgrade looks at what the file holds,
       // and one that finds all it adds there is not run again.
+      const hasVersion12 =
+        hasColumn('usage', 'usage_unknown') && hasColumn('buckets', 'unknown_requests')
       fromKettuV10(db)
       const hasVersion9 =
         hasColumn('usage', 'currency') &&
@@ -1232,8 +1273,11 @@ export class UsageDb {
         hasTable('turn_prices') &&
         hasTable('upkeep')
       if (!hasVersion9) upgradeToV9(db)
+      // Replacing usage also drops its partial index, even if both billing tables survived.
+      else db.exec(BILLING)
       if (!hasTable('totals')) upgradeToV10(db)
       if (!hasColumn('usage', 'model_turn')) upgradeToV11(db)
+      if (!hasVersion12) upgradeToV12(db)
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
   }
@@ -1278,7 +1322,8 @@ export class UsageDb {
     const quarter = quarterOf(row.at)
     // A key column cannot be null; '' stands for no project.
     const project = row.project ?? ''
-    const { cost, currency, saved } = billed(row)
+    const unknown = row.usageUnknown === true
+    const { cost, currency, saved } = billed(unknown ? {} : row)
     const reported = cost === null ? 0 : saved === null ? 1 : 2
     // Avoid -0, which node:sqlite binds as REAL and STRICT INTEGER columns reject.
     const delta = (value: number): number => (value === 0 ? 0 : sign * value)
@@ -1290,17 +1335,18 @@ export class UsageDb {
       project,
       reported,
       currency,
-      sign,
-      delta(row.input),
-      delta(row.output),
-      delta(row.reasoning ?? 0),
-      delta(row.cacheRead),
-      delta(row.cacheWrite),
-      delta(row.cacheWrite1h),
-      delta(row.turn),
-      delta(cost ?? 0),
-      delta(saved ?? 0),
-      delta(row.modelTurn ?? row.turn),
+      unknown ? 0 : sign,
+      unknown ? 0 : delta(row.input),
+      unknown ? 0 : delta(row.output),
+      unknown ? 0 : delta(row.reasoning ?? 0),
+      unknown ? 0 : delta(row.cacheRead),
+      unknown ? 0 : delta(row.cacheWrite),
+      unknown ? 0 : delta(row.cacheWrite1h),
+      unknown ? 0 : delta(row.turn),
+      unknown ? 0 : delta(cost ?? 0),
+      unknown ? 0 : delta(saved ?? 0),
+      unknown ? 0 : delta(row.modelTurn ?? row.turn),
+      unknown ? sign : 0,
     )
     if (sign < 0) {
       sql.dropEmptyBucket.run(
@@ -1335,6 +1381,7 @@ export class UsageDb {
       currency,
       saved,
       next.modelTurn ?? next.turn,
+      next.usageUnknown ? 1 : 0,
       next.key,
     )
     this.bucket(sql, previous, -1)
@@ -1430,6 +1477,7 @@ export class UsageDb {
       currency,
       saved,
       row.modelTurn ?? row.turn,
+      row.usageUnknown ? 1 : 0,
     )
     this.bucket(sql, row, 1)
   }
@@ -1702,7 +1750,7 @@ export class UsageDb {
             const agentId = String(row.agent_id) as AgentId
             const key = `${day}\n${agentId}`
             const sum = days.get(key)
-            if (sum) addTokenParts(sum, parts(row, byModel))
+            if (sum) addUsageParts(sum, parts(row, byModel))
             else days.set(key, { day, agentId, ...parts(row, byModel) })
           }
         }
@@ -1712,7 +1760,7 @@ export class UsageDb {
           const model = canonicalModel(String(row.model))
           const key = `${agentId}\n${model}`
           const sum = models.get(key)
-          if (sum) addTokenParts(sum, parts(row, true))
+          if (sum) addUsageParts(sum, parts(row, true))
           else models.set(key, { agentId, model, ...parts(row, true) })
         }
         const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
@@ -1721,7 +1769,7 @@ export class UsageDb {
           const project = row.project === '' ? null : String(row.project)
           const key = `${agentId}\n${project ?? ''}`
           const sum = projects.get(key)
-          if (sum) addTokenParts(sum, parts(row, byModel))
+          if (sum) addUsageParts(sum, parts(row, byModel))
           else projects.set(key, { agentId, project, ...parts(row, byModel) })
         }
         const hours = new Map<string, HourUsage>()
@@ -1738,7 +1786,7 @@ export class UsageDb {
               const agentId = String(row.agent_id) as AgentId
               const key = `${hour}\n${agentId}`
               const sum = hours.get(key)
-              if (sum) addTokenParts(sum, parts(row, byModel))
+              if (sum) addUsageParts(sum, parts(row, byModel))
               else hours.set(key, { hour, agentId, ...parts(row, byModel) })
             }
           })
@@ -1764,7 +1812,7 @@ export class UsageDb {
         .filter((row) => sources[String(row.agent_id) as AgentId] === String(row.source))) {
         const agentId = String(row.agent_id) as AgentId
         const sum = agents.get(agentId)
-        if (sum) addTokenParts(sum, parts(row))
+        if (sum) addUsageParts(sum, parts(row))
         else agents.set(agentId, { agentId, ...parts(row) })
       }
       return [...agents.values()]
@@ -1937,6 +1985,18 @@ export class UsageDb {
         if (!row.key.startsWith(GAP_PREFIX)) messages.push(row)
       }
     }
+    let changed = 0
+    const detectedUnknown = detectSessionUnknownUsage(messages)
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i]!
+      if (msg.usageUnknown || !detectedUnknown.has(msg.key)) continue
+      const next: UsageRow = { ...msg, usageUnknown: true }
+      sql.markUnknown.run(msg.key)
+      this.bucket(sql, msg, -1)
+      this.bucket(sql, next, 1)
+      messages[i] = next
+      changed++
+    }
     const totals = sql.totalsOf.all(sessionId)
     const session: SessionUsage = {
       sessionId,
@@ -1957,7 +2017,6 @@ export class UsageDb {
       })),
       shared: kin.length > 0,
     }
-    let changed = 0
     for (const gap of sessionGaps(session)) {
       // What the messages leave out was billed as they were, at their turn's price when it had one.
       const row = this.atTurnPrice(sql, gap)
@@ -2138,6 +2197,16 @@ export class UsageDb {
     return { autoVacuum, before, after }
   }
 
+  /** Releases unused SQLite page cache memory while idle; safe no-op if closed. */
+  shrinkMemory(): void {
+    if (!this.db) return
+    try {
+      this.db.exec('PRAGMA shrink_memory')
+    } catch {
+      // Ignore closed or unavailable handles during idle memory shrink.
+    }
+  }
+
   close(checkpoint = true): void {
     const db = this.db
     this.db = null
@@ -2183,6 +2252,7 @@ function sameUsage(a: UsageRow, b: UsageRow): boolean {
     a.cacheRead === b.cacheRead &&
     a.cacheWrite === b.cacheWrite &&
     a.cacheWrite1h === b.cacheWrite1h &&
+    Boolean(a.usageUnknown) === Boolean(b.usageUnknown) &&
     billedA.cost === billedB.cost &&
     billedA.currency === billedB.currency &&
     billedA.saved === billedB.saved
@@ -2209,5 +2279,6 @@ function fromRow(row: Row): UsageRow {
     cost: row.cost === null ? null : num(row.cost),
     currency: String(row.currency),
     saved: row.saved === null ? null : num(row.saved),
+    ...(num(row.usage_unknown) === 1 ? { usageUnknown: true } : {}),
   }
 }

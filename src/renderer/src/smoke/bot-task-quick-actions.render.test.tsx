@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { TaskRow } from '@renderer/features/bots/bot-panel'
@@ -7,7 +8,7 @@ import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { mountGuard, seedStores, settle } from './fixtures'
 
-const request = (status: 'running' | 'queued', changes: Partial<BotRequest> = {}): BotRequest =>
+const request = (status: BotRequest['status'], changes: Partial<BotRequest> = {}): BotRequest =>
   ({
     id: `request-${status}`,
     botId: 'release-bot',
@@ -90,6 +91,38 @@ async function show(item: BotRequest, position?: number) {
 }
 
 describe('Bot task quick actions', () => {
+  it('keeps a PR retry on the quiet task row until the work session is reworked', async () => {
+    const delivery: BotDelivery = {
+      summary: 'Update the release notes',
+      checks: [],
+      checksMs: null,
+      rule: 'Open a PR',
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 12 },
+        { kind: 'ci', state: 'failed' },
+      ],
+      base: 'dev',
+      added: 2,
+      removed: 0,
+      files: 1,
+      reportedAt: 1,
+      stoppedAt: 2,
+    }
+    const item = request('delivered', { delivery: { ...delivery, passedInChat: true } })
+    const { container, taskActions } = await show(item)
+    const retry = within(container).getByRole('button', { name: 'Push and open PR' })
+    expect(retry.closest('.kbp-trow')).not.toBeNull()
+    fireEvent.click(retry)
+    expect(taskActions.deliver).toHaveBeenCalledExactlyOnceWith(item, 'push_pr')
+    expect(taskActions.open).not.toHaveBeenCalled()
+
+    cleanup()
+    const reworked = await show(request('delivered', { delivery: { ...delivery, passedAt: 3 } }))
+    const row = within(reworked.container)
+    expect(row.queryByRole('button', { name: 'Push and open PR' })).toBeNull()
+  })
+
   it('keeps cancel actions out of running and queued task rows (#1380)', async () => {
     const running = await show(request('running'))
     expect(

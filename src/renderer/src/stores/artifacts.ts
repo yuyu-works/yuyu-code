@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { CommentAnchor } from '@shared/artifact-comments'
-import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
+import type { ArtifactOfficeFile, OfficeFileStamp } from '@shared/artifact-office-file'
 import type { ProjectFilePending } from '@shared/artifact-project-file'
 import type { ArtifactImportKind, ArtifactImportResult, ArtifactSummary } from '@shared/artifacts'
 import type { HostEvent } from '@shared/agent-host'
@@ -109,6 +109,8 @@ export type ArtifactDialog =
       kind: 'saveBack'
       id: string
       version: number
+      expectedHead: number
+      currentStamp?: OfficeFileStamp
       file: ArtifactOfficeFile
       sync: boolean
       /** The file changed outside Kettu since it was opened or last written. */

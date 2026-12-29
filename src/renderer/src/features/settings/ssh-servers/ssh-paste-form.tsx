@@ -52,7 +52,7 @@ export function SshPasteForm({
   onLoginChange: (login: SshLoginDraft) => void
   servers: ManagedSshServer[]
   savedOptions: SavedLoginOption[]
-  onDeleteSavedLogin: (id: string) => void
+  onDeleteSavedLogin: (id: string) => void | Promise<void>
   onBack: () => void
   onCancel: () => void
   /** `remaining` is the text of the lines still to fix; empty when all were added. */

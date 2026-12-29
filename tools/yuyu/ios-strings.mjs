@@ -417,6 +417,10 @@ function englishPlural(one, other) {
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  [
+    'Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.',
+    'Let agents type provided passwords and codes without asking again; typed input passes through their model provider.',
+  ],
   ['Subscription plan', 'Account limits'],
   ['Run now · %@', 'By hand · %@'],
   ['Sent by %@ · Run now', 'Sent by %@ · By hand'],

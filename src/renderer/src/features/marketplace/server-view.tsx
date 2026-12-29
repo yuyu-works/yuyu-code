@@ -27,7 +27,7 @@ import {
   type MarketServer,
   type McpSpec,
 } from '@shared/marketplace'
-import { changedCount } from '@shared/mcp-insight'
+import { changedCount, type McpServerInsight } from '@shared/mcp-insight'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
@@ -127,6 +127,7 @@ export function ServerView({
   back: ItemBack
 }) {
   const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
+  const { hostId } = useHostScope()
   const flow = useConnectFlow(thing.kept?.id ?? thing.id)
   const [getting, setGetting] = useState<{ hostIds?: (string | null)[] } | null>(null)
   // One that is being connected for the first time is not here yet: it goes again if that fails.
@@ -155,7 +156,13 @@ export function ServerView({
   return (
     <>
       {kept ? (
-        <ServerHere thing={thing} server={kept} back={back} computers={computers} />
+        <ServerHere
+          key={JSON.stringify([hostId, kept.id])}
+          thing={thing}
+          server={kept}
+          back={back}
+          computers={computers}
+        />
       ) : (
         <ServerNew
           thing={thing}
@@ -329,14 +336,20 @@ type Standing =
   | 'ok'
 
 /** What needs the user first, or that nothing does. */
-function useStanding(server: MarketServer): {
+function useStanding(
+  server: MarketServer,
+  insight: McpServerInsight | null,
+): {
   standing: Standing
   problem: string | null
+  previousError: string | null
   waiting: ReturnType<typeof useWaitingSecrets>
   held: ReturnType<typeof useHeldKeys>
 } {
   const { t } = useTranslation('marketplace')
   const check = useMcpState(server)
+  const { useMarketplaceStore } = useHostScope()
+  const checkedAfter = useMarketplaceStore((s) => s.mcpCheckedAfter[server.id])
   const connection = useConnection(server.id)
   const changes = useMcpToolChanges(server.id)
   const waiting = useWaitingSecrets(server)
@@ -345,26 +358,45 @@ function useStanding(server: MarketServer): {
   const unset = useUnsetInput(server)
   const needs =
     held || (check?.state === 'error' && check.held) ? 'held' : lacksSpecKey(server) ? 'key' : unset
+  const checking = check?.state === 'checking'
+  const liveError = !checking && insight?.state.state === 'error' ? insight.state : null
+  const rechecked =
+    check?.state === 'connected' &&
+    liveError !== null &&
+    !liveError.held &&
+    (check.sessionErrorAt ?? checkedAfter) === liveError.at
+  const liveSignIn =
+    !checking && connection?.state !== 'connected' && insight?.state.state === 'needs-sign-in'
   const standing: Standing = !server.on
     ? 'off'
     : waiting
       ? 'secrets'
       : connection?.state === 'needs-reconnect'
         ? 'expired'
-        : check?.state === 'needs-sign-in' || (signsIn && connection?.state === 'disconnected')
+        : check?.state === 'needs-sign-in' ||
+            (signsIn && connection?.state === 'disconnected') ||
+            liveSignIn
           ? 'signed-out'
-          : check?.state === 'error'
+          : check?.state === 'error' || (liveError && !rechecked)
             ? 'error'
             : changes
               ? 'changes'
-              : check?.state === 'checking'
+              : checking
                 ? 'checking'
                 : 'ok'
   const problem =
     check?.state === 'error'
       ? [t(`mcp.fix.${check.reason}`), check.detail].filter(Boolean).join(' ')
-      : null
-  return { standing: server.on && needs ? needs : standing, problem, waiting, held }
+      : liveError
+        ? liveError.reason || null
+        : null
+  return {
+    standing: server.on && needs ? needs : standing,
+    problem,
+    previousError: rechecked ? liveError.reason : null,
+    waiting,
+    held,
+  }
 }
 
 /** Once it is here. */
@@ -386,7 +418,7 @@ function ServerHere({
   const insight = useMcpInsight(server)
   const changes = useMcpToolChanges(server.id)
   const keys = scope.useMarketplaceStore((s) => s.keys?.[server.id])
-  const { standing, problem, waiting, held } = useStanding(server)
+  const { standing, problem, previousError, waiting, held } = useStanding(server, insight)
   const signIn = useSignIn(server)
   const account = connection?.state === 'connected' ? connection.account : null
   const signOut = useSignOut(server, account)
@@ -434,8 +466,9 @@ function ServerHere({
   }
   const check = () => {
     setChecking(true)
-    scope
-      .request('market.checkMcp', { serverId: server.id })
+    scope.useMarketplaceStore
+      .getState()
+      .checkMcp(server.id, insight?.state.state === 'error' ? insight.state.at : undefined)
       .catch(() => toast(t('mcp.checkFailed'), undefined, { tone: 'warning' }))
       .finally(() => setChecking(false))
   }
@@ -467,9 +500,12 @@ function ServerHere({
     error: t('market.is.cannotConnect'),
     changes: t('redesign.installed.toolsChanged', { count: Math.max(changedCount(changes), 1) }),
     checking: t('mcp.state.checking'),
-    ok: account
-      ? t('market.is.connectedAs', { who: account })
-      : t(far ? 'market.is.connected' : 'market.is.on'),
+    ok:
+      previousError !== null
+        ? t('mcp.page.checkPassed')
+        : account
+          ? t('market.is.connectedAs', { who: account })
+          : t(far ? 'market.is.connected' : 'market.is.on'),
   }[standing]
   const tone = {
     held: 'warn',
@@ -633,16 +669,14 @@ function ServerHere({
           ]}
         />
       }
-      state={
-        <>
-          <MarketStatus tone={tone[standing]}>{word}</MarketStatus>
-          <SettingSwitch
-            label={t('listing.switch', { name: thing.name })}
-            checked={server.on}
-            disabled={pluginOff}
-            onChange={turn}
-          />
-        </>
+      state={<MarketStatus tone={tone[standing]}>{word}</MarketStatus>}
+      toggle={
+        <SettingSwitch
+          label={t('listing.switch', { name: thing.name })}
+          checked={server.on}
+          disabled={pluginOff}
+          onChange={turn}
+        />
       }
       facts={said.facts}
       notice={notice}
@@ -659,6 +693,13 @@ function ServerHere({
         parts: { icon: thing.tile('big') },
       }}
     >
+      {standing === 'ok' && previousError !== null && (
+        <ItemNotice
+          icon={TimeScheduleIcon}
+          title={t('mcp.page.lastSessionError')}
+          line={previousError}
+        />
+      )}
       {held ? (
         <McpHeldKeys
           server={server}

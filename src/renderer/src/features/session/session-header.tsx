@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { resolveBotSessionTargetId } from '@shared/bot-nav'
@@ -12,11 +12,9 @@ import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
 import { usePaneDragSource } from '@renderer/features/split/session-drag-model'
 import { PrBarChip } from '@renderer/features/git/pr-bar-chip'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-tools'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
@@ -27,6 +25,7 @@ import type { SourceState } from '@renderer/features/tasks/use-workflow-source'
 import { WorkflowTabs } from '@renderer/features/tasks/workflow-tabs'
 import { HeaderChips } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
+import { GoalChip } from './goal-chip'
 import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
 import { summarizeFamilyTrigger } from './session-family-model'
@@ -79,52 +78,16 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { backToSession } from '@renderer/features/bots/open-bot-chat'
 import { botRequestHost } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
 
+export { ParentLink } from './parent-link'
+
 /** What the bar's hover highlight glides between, in each of its groups. */
 const BAR_ITEMS = '.ks-crumb, .ks-title, .ks-title-more, .ks-chip'
 const BAR_GLIDE = 'rounded-[7px] bg-hover'
-
-/** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
-export function ParentLink({ parent }: { parent: SessionSummary }) {
-  const { t } = useTranslation('session')
-  const title = sessionTitle(parent)
-  const label = t('subSession.back', { title })
-  return (
-    <>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="quiet"
-              size="compact"
-              aria-label={label}
-              className="ks-crumb h-6.5 min-w-16 shrink-1000 justify-start gap-1.5 pr-2 pl-1 font-normal"
-              onClick={() => backToSession(parent)}
-            />
-          }
-        >
-          <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
-          <AgentMark
-            agent={parent.agentId}
-            size={14}
-            hostId={hostOfSession(parent)}
-            className="shrink-0"
-          />
-          <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
-      <span aria-hidden className="mx-1.5 shrink-0 text-ui text-border-strong">
-        /
-      </span>
-    </>
-  )
-}
 
 /** A Bot's work session starts its top bar with the Bot, which goes back to the Bot's page. */
 function BotCrumb({ summary }: { summary: SessionSummary }) {
@@ -300,6 +263,7 @@ export const SessionHeader = memo(function SessionHeader({
 
   const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
     const list: HeaderChipDescriptor[] = []
+    const goal = summary.goal ?? null
     if (swarm.hasSwarm) {
       const both = swarmWorkingCount > 0 && swarmNeedsYouCount > 0
       const active = swarmWorkingCount > 0 || swarmNeedsYouCount > 0
@@ -315,16 +279,32 @@ export const SessionHeader = memo(function SessionHeader({
         compactWidth: both ? 132 : 72,
       })
     }
+    if (goal) {
+      list.push({
+        id: 'goal',
+        priority:
+          goal.status === 'active' || goal.status === 'blocked'
+            ? HEADER_CHIP_PRIORITY.goalActive
+            : goal.status === 'paused'
+              ? HEADER_CHIP_PRIORITY.goalPaused
+              : HEADER_CHIP_PRIORITY.goalComplete,
+        fullWidth: 224,
+        midWidth: 164,
+        compactWidth: 88,
+        iconWidth: 26,
+      })
+    }
     if (planState) {
+      const waiting = planState.tone === 'waiting' && planState.done < planState.total
       list.push({
         id: 'plan',
         priority:
           planState.tone === 'ended'
             ? HEADER_CHIP_PRIORITY.planEnded
             : HEADER_CHIP_PRIORITY.planActive,
-        fullWidth: planState.stepText ? 236 : 56,
-        midWidth: planState.stepText ? 176 : 56,
-        compactWidth: 56,
+        fullWidth: planState.stepText ? (waiting ? 296 : 236) : 56,
+        midWidth: planState.stepText ? (waiting ? 236 : 176) : 56,
+        compactWidth: waiting ? 116 : 56,
         iconWidth: 26,
       })
     }
@@ -401,6 +381,7 @@ export const SessionHeader = memo(function SessionHeader({
     pr,
     planState,
     viewersState,
+    summary.goal,
   ])
 
   const layout = useSessionHeaderLayout(groupRef, {
@@ -551,6 +532,9 @@ export const SessionHeader = memo(function SessionHeader({
               {swarm.hasSwarm && visibleChipSet.has('swarm') && (
                 <SwarmHeaderChip sessionId={summary.id} />
               )}
+              {summary.goal && visibleChipSet.has('goal') && (
+                <GoalChip sessionId={summary.id} goal={summary.goal} />
+              )}
               {session && planEligible && visibleChipSet.has('plan') && (
                 <PlanChip sessionId={summary.id} status={session.status} planState={planState} />
               )}
@@ -594,6 +578,7 @@ export const SessionHeader = memo(function SessionHeader({
                   workspaceModel={workspaceModel}
                   pr={pr}
                   planState={planState}
+                  goal={summary.goal ?? null}
                   viewersState={viewersState}
                   swarmState={swarmOverflowState}
                 />

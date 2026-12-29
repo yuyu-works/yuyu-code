@@ -21,6 +21,7 @@ export class DesktopPermissions {
   private connecting = 0
   private pending = false
   private restarting?: Promise<void>
+  stoppingForGrant = false
 
   constructor(
     private readonly deps: RemoteDesktopHostServiceDeps,
@@ -66,7 +67,12 @@ export class DesktopPermissions {
   }
 
   private async restart(epoch: number): Promise<void> {
-    await this.host.bridge.stop()
+    this.stoppingForGrant = true
+    try {
+      await this.host.bridge.stop()
+    } finally {
+      this.stoppingForGrant = false
+    }
     if (this.host.epoch() === epoch) await this.probe(true)
   }
 

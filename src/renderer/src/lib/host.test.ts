@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { HostEvent } from '@shared/agent-host'
 import { PortRequestError } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/yuyu/brand'
 import {
   botRoutineRunSessionPath,
   botRoutineWorkspaces,
@@ -1532,6 +1533,10 @@ describe('remote Agent inbox routing and qualification', () => {
     expect(agentInboxHost('ibx-remote000002')).toBeNull()
 
     forgetHostSessions(HOST_A)
+    expect(agentInboxHost(remoteItem.id)).toBeNull()
+
+    // A late action receipt has no authority to put a disconnected computer back.
+    fromHost(HOST_A, 'agentInbox.answer', { item: structuredClone(remoteItem) })
     expect(agentInboxHost(remoteItem.id)).toBeNull()
   })
 })
@@ -4537,6 +4542,20 @@ describe('errorMessage empty Error and structured port errors (#11642)', () => {
     )
     expect(errorMessage({})).toBe('Unknown error')
   })
+
+  it('translates raw unknown_method wire errors to a localized upgrade message while keeping custom messages (#13486)', () => {
+    const rawUnknown = new PortRequestError({
+      code: 'unknown_method',
+      message: 'Unknown method "sessions.planContinue"',
+    })
+    expect(errorMessage(rawUnknown)).toContain(`older version of ${PRODUCT_NAME}`)
+    expect(errorMessage(rawUnknown)).not.toContain('Unknown method')
+
+    const custom = Object.assign(new Error('Update Win-PC to 0.1.112'), {
+      code: 'unknown_method',
+    })
+    expect(errorMessage(custom)).toBe('Update Win-PC to 0.1.112')
+  })
 })
 
 describe('strict session host resolution and no silent local fallback (#11158)', () => {
@@ -5302,6 +5321,7 @@ describe('strict session host resolution and no silent local fallback (#11158)',
             ],
           },
           { id: 'check', agentId: 'codex', sessionId: 'elsewhere', hostId: HOST_B },
+          { id: 'pending', agentId: 'codex', sessionId: null },
           { id: 'decide', agentId: null, sessionId: null },
         ],
         needs: [
@@ -5327,7 +5347,8 @@ describe('strict session host resolution and no silent local fallback (#11158)',
             ],
           },
           { sessionId: `kettu-host:${HOST_B}:elsewhere` },
-          { sessionId: null },
+          { id: 'pending', sessionId: null },
+          { id: 'decide', sessionId: null },
         ],
         needs: [
           { sessionId: `kettu-host:${HOST_A}:second` },
@@ -5480,6 +5501,18 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           pluginUiEvt.request.kind === 'session' &&
           pluginUiEvt.request.sessionId,
       ).toBe(`kettu-host:${HOST_A}:sess-1`)
+
+      const pluginComposeEvt = fromHostEvent(HOST_A, {
+        type: 'plugins.ui',
+        pluginId: 'p1',
+        title: 'P1',
+        request: { kind: 'compose', projectPath: '/srv/app', text: 'Hi', focus: true },
+      } as unknown as HostEvent)
+      expect(
+        pluginComposeEvt.type === 'plugins.ui' &&
+          pluginComposeEvt.request.kind === 'compose' &&
+          pluginComposeEvt.request.projectPath,
+      ).toBe(`kettu-host:${HOST_A}:/srv/app`)
 
       // Remote sessions.open qualifies computer_app/computer_setup workSessionId, Swarm members, and pendingInterSession.
       const opened = fromHost(HOST_A, 'sessions.open', {

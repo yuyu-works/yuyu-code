@@ -6,7 +6,12 @@ import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { markHidden } from '@shared/hidden-text'
 import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
-import type { AnsweredQuestion, PendingQuestion, QuestionAnswer } from '@shared/thread'
+import type {
+  AnsweredQuestion,
+  PendingPermission,
+  PendingQuestion,
+  QuestionAnswer,
+} from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -28,7 +33,7 @@ interface Asker {
 export function PersonalAskCard({
   ref,
   sessionId,
-  requestId,
+  permission,
   asker,
   job,
   question,
@@ -36,7 +41,7 @@ export function PersonalAskCard({
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
-  requestId: string
+  permission: PendingPermission
   asker: Asker
   /** The job's name, which leads to its session. */
   job: ReactNode
@@ -53,7 +58,7 @@ export function PersonalAskCard({
   const answer = async (given: Omit<QuestionAnswer, 'question'>) => {
     if (busy) return
     const sent = await send('submit', () =>
-      respondToQuestions(sessionId, requestId, [{ question: 0, ...given }]),
+      respondToQuestions(sessionId, permission, [{ question: 0, ...given }]),
     )
     // The button pressed goes with the card, which would leave the focus on nothing.
     if (sent) emitAppEvent({ kind: 'focus-composer' })

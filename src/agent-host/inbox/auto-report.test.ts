@@ -4,6 +4,7 @@ import enYuyu from '@shared/locales/en/yuyu.json'
 import zhYuyu from '@shared/locales/zh-CN/yuyu.json'
 import { currentLocale, setLocale } from '../i18n'
 import {
+  autoInboxPolicy,
   buildAutoTurnFailure,
   isUnattendedInboxSession,
   type InboxSessionMeta,
@@ -92,6 +93,79 @@ describe('auto-report admission gate and failure builder', () => {
     ).toBe(true)
   })
 
+  it('allows automatic failures only for routines, workflow steps, and Bot chats', () => {
+    // Ordinary user sessions never post automatic reports or failures.
+    expect(autoInboxPolicy({ origin: 'user' })).toBe('never')
+
+    // Routines, workflow steps, and Bot chats keep automatic failures only.
+    expect(
+      autoInboxPolicy({
+        origin: 'routine',
+        routine: { routineId: 'r-1', runId: 'run-1' },
+      }),
+    ).toBe('failed-only')
+    // Bot-owned routine runs still post failures as their routine.
+    expect(
+      autoInboxPolicy({
+        origin: 'routine',
+        routine: { routineId: 'r-2', runId: 'run-2' },
+        bot: { botId: 'bot-1', role: 'work' },
+      }),
+    ).toBe('failed-only')
+    expect(
+      autoInboxPolicy({
+        origin: 'task',
+        task: { taskId: 'task-1' },
+      }),
+    ).toBe('failed-only')
+    expect(
+      autoInboxPolicy({
+        origin: 'bot_main',
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+    ).toBe('failed-only')
+
+    // Bot work sessions, subagents, sub-sessions, side chats, and hidden/prepared sessions never post.
+    expect(
+      autoInboxPolicy({
+        origin: 'bot_work',
+        bot: { botId: 'bot-1', role: 'work', requestId: 'req-1' },
+      }),
+    ).toBe('never')
+    expect(autoInboxPolicy({ origin: 'bot_work' })).toBe('never')
+    expect(autoInboxPolicy({ origin: 'subagent' })).toBe('never')
+    expect(
+      autoInboxPolicy({
+        origin: 'subagent',
+        task: { taskId: 'task-1' },
+      }),
+    ).toBe('never')
+    expect(
+      autoInboxPolicy({
+        origin: 'user',
+        startedBy: 'sess-parent',
+      }),
+    ).toBe('never')
+    expect(
+      autoInboxPolicy({
+        origin: 'user',
+        remoteStartedBy: { hostId: 'h1', sessionId: 's-remote' },
+      }),
+    ).toBe('never')
+    expect(
+      autoInboxPolicy({
+        origin: 'user',
+        side: { at: 1 },
+      }),
+    ).toBe('never')
+    expect(
+      autoInboxPolicy({
+        origin: 'user',
+        prepared: true,
+      }),
+    ).toBe('never')
+  })
+
   it('builds retryable and non-retryable failure items with exit code extraction', () => {
     const retryable = buildAutoTurnFailure({
       meta: META,
@@ -99,7 +173,7 @@ describe('auto-report admission gate and failure builder', () => {
       description: 'Command exited with code 1 while running pnpm test',
       error: 'Command exited with code 1 while running pnpm test',
       retryable: true,
-      branch: 'feat/overview-admission-gate',
+      branch: 'feat/inbox-host',
       unread: true,
     })
     expect(retryable).toMatchObject({
@@ -111,7 +185,7 @@ describe('auto-report admission gate and failure builder', () => {
     expect(retryable.facts).toEqual(
       expect.arrayContaining([
         { label: 'Exit code', value: '1', mono: true },
-        { label: 'Branch', value: 'feat/overview-admission-gate', mono: true },
+        { label: 'Branch', value: 'feat/inbox-host', mono: true },
       ]),
     )
 

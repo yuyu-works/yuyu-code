@@ -201,6 +201,19 @@ export class HostFolderChange {
     const ofRoutines = new Set(routines.map((run) => run.sessionId))
     const tasks = this.host.tasks().startingTasks()
     const change = this.change.state().current
+    // After the first poll the window knows the change id and can show its result.
+    if (
+      change?.waitingFor.length &&
+      routines.some(
+        ({ sessionId }) =>
+          sessionId &&
+          this.host.routines().waitingForChildren(sessionId) &&
+          this.host.sessions().hasOpenRoutineChildSessions(sessionId, 'held'),
+      )
+    ) {
+      this.change.failWaiting([t('routines.busy'), t('project.folderInterrupted')].join(' · '))
+      return []
+    }
     const out: ProjectMoveWait[] = [
       ...this.host
         .sessions()
@@ -247,7 +260,7 @@ export class HostFolderChange {
     const { exit, userDataPath, send } = this.host.options
     if (!exit) throw new Error('This host cannot start itself again.')
     await requestMove(userDataPath, { ...request, at: Date.now() })
-    send({ type: 'host:renewing' })
+    send({ type: 'host:renewing', folderMoveId: request.id })
     await this.host.shutdown().catch((error: unknown) => {
       writeLog('warn', 'host', `Did not stop in order: ${String(error)}`)
     })

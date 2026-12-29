@@ -21,17 +21,22 @@ export function hostsUnanswered(hostRef: string, paused: boolean): HostError {
 }
 
 /**
- * Wakes a standby `on_demand` target through the host bridge, refreshes the matching entry in
- * `cache`, and returns the live target (or `picked` unchanged when no wake was needed).
+ * Wakes a standby `on_demand` target through the host bridge. Only a full response
+ * can replace the cached agents and load.
  */
 export async function wakeStandbyTarget(
   picked: HostBridgeTarget,
   bridge: ((call: HostBridgeCall) => Promise<HostBridgeAnswer>) | undefined,
   cache: HostBridgeTarget[],
+  detail?: 'projects',
 ): Promise<HostBridgeTarget> {
   if (picked.self || picked.online || picked.stale || picked.paused) return picked
   if (!picked.onDemand || !picked.hostId || !bridge) return picked
-  const answer = await bridge({ kind: 'wake_host', hostId: picked.hostId })
+  const answer = await bridge({
+    kind: 'wake_host',
+    hostId: picked.hostId,
+    ...(detail ? { detail } : {}),
+  })
   if (!answer.ok) {
     throw new HostError(
       'unavailable',
@@ -40,6 +45,7 @@ export async function wakeStandbyTarget(
   }
   const woken = answer.data as HostBridgeTarget | null
   if (!woken || typeof woken !== 'object' || woken.hostId !== picked.hostId) return picked
+  if (detail) return woken
   const index = cache.findIndex((item) => item.hostId === woken.hostId)
   if (index >= 0) cache[index] = woken
   return woken
