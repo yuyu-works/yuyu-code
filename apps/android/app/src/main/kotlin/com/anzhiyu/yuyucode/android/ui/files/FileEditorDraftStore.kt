@@ -72,7 +72,8 @@ internal fun resolveFileEditorInitialState(
     val text = restoredDraft.text
     val selStart = restoredDraft.selectionStart.coerceIn(0, text.length)
     val selEnd = restoredDraft.selectionEnd.coerceIn(0, text.length)
-    val versionDrifted = !hostLoaded || restoredDraft.baseVersion != initialVersion
+    val versionDrifted = !hostLoaded || restoredDraft.baseVersion.isNullOrBlank() ||
+        restoredDraft.baseVersion != initialVersion
     return FileEditorInitialState(
         baseText = if (hostLoaded) initialText else "",
         fileVersion = restoredDraft.baseVersion,

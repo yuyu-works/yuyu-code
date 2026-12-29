@@ -14,6 +14,7 @@ import type {
 } from '@shared/market-publish'
 import { setLocale } from '../i18n'
 import { checkPreviewImage } from '../plugins/icon'
+import { KETTU_VERSION, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { MarketCommunityService, checkFileList, safeFilePath, writeFolder } from './community'
 import { MarketIcons } from './icons'
 import { WorkflowLibrary, workflowsFile } from '../workflow/library'
@@ -115,6 +116,7 @@ function service(
     now?: () => number
     icon?: (icon: MarketIcon | null | undefined) => Promise<string | null>
     appVersion?: string
+    kettuVersion?: string
     catalogEnabled?: () => boolean
     wait?: (ms: number) => Promise<void>
   } = {},
@@ -126,6 +128,7 @@ function service(
     wait: extra.wait,
     icon: extra.icon,
     appVersion: extra.appVersion,
+    kettuVersion: extra.kettuVersion,
     catalogEnabled: extra.catalogEnabled,
     account: () => (extra.account === undefined ? ACCOUNT : extra.account),
     kept: () => [],
@@ -1652,7 +1655,50 @@ describe('a listing opened from a link', () => {
     expect(await needs('theme', 'theme.json', {})).toBeNull()
   })
 
-  it('requires Kettu 0.1.109 for workflow listings setting limits.parallel or listing minKettuVersion', async () => {
+  it('matches plugin extensions["sh.kettu"].kettu against kettuVersion while keeping appVersion for themes and listing metadata', async () => {
+    const pluginManifest = (kettu: string) =>
+      JSON.stringify({ extensions: { 'sh.kettu': { kettu } } })
+    const tooNew = fake({
+      listings: { abcdefgh23: listing({ kind: 'agent-plugin' }) },
+      files: { 'plugin.json': pluginManifest('>=0.1.115') },
+    })
+    expect(
+      await service(tooNew, { appVersion: '0.2.18', kettuVersion: KETTU_VERSION }).needs(
+        'abcdefgh23',
+      ),
+    ).toEqual({
+      kettu: '0.1.115',
+      current: KETTU_VERSION,
+    })
+
+    const fits = fake({
+      listings: { abcdefgh23: listing({ kind: 'agent-plugin' }) },
+      files: { 'plugin.json': pluginManifest('^0.1.109') },
+    })
+    expect(
+      await service(fits, { appVersion: '0.2.18', kettuVersion: KETTU_VERSION }).needs(
+        'abcdefgh23',
+      ),
+    ).toEqual({
+      kettu: null,
+      current: '0.2.18',
+    })
+
+    const theme = fake({
+      listings: { abcdefgh23: listing({ kind: 'theme' }) },
+      files: { 'theme.json': JSON.stringify({ minKettuVersion: '0.2.19' }) },
+    })
+    expect(
+      await service(theme, { appVersion: '0.2.18', kettuVersion: KETTU_VERSION }).needs(
+        'abcdefgh23',
+      ),
+    ).toEqual({
+      kettu: '0.2.19',
+      current: '0.2.18',
+    })
+  })
+
+  it('requires Yuyu Code 0.2.18 for workflow listings setting limits.parallel and preserves listing minKettuVersion checks', async () => {
     const parallelYaml = `format: 2
 name: Parallel flow
 description: Runs five steps at once.
@@ -1678,19 +1724,21 @@ steps:
       listings: { abcdefgh23: listing({ kind: 'workflow' }) },
       files: { 'workflow.yaml': parallelYaml },
     })
-    expect(await service(oldHost, { appVersion: '0.1.108' }).needs('abcdefgh23')).toEqual({
-      kettu: '0.1.109',
-      current: '0.1.108',
+    expect(await service(oldHost, { appVersion: '0.2.17' }).needs('abcdefgh23')).toEqual({
+      kettu: SINCE_KETTU_0_1_109,
+      current: '0.2.17',
     })
-    expect(await service(oldHost, { appVersion: '0.1.109' }).needs('abcdefgh23')).toEqual({
-      kettu: null,
-      current: '0.1.109',
-    })
+    expect(await service(oldHost, { appVersion: SINCE_KETTU_0_1_109 }).needs('abcdefgh23')).toEqual(
+      {
+        kettu: null,
+        current: SINCE_KETTU_0_1_109,
+      },
+    )
     await expect(
-      service(oldHost, { appVersion: '0.1.108' }).installWorkflow('abcdefgh23'),
-    ).rejects.toThrow(/0\.1\.109/)
+      service(oldHost, { appVersion: '0.2.17' }).installWorkflow('abcdefgh23'),
+    ).rejects.toThrow(/0\.2\.18/)
 
-    // From listing.minKettuVersion metadata directly
+    // From listing.minKettuVersion metadata directly (both already-published and new listings)
     const listedMin = fake({
       listings: { abcdefgh23: listing({ kind: 'workflow', minKettuVersion: '0.1.109' }) },
       files: { 'workflow.yaml': defaultYaml },
@@ -1698,6 +1746,14 @@ steps:
     expect(await service(listedMin, { appVersion: '0.1.108' }).needs('abcdefgh23')).toEqual({
       kettu: '0.1.109',
       current: '0.1.108',
+    })
+    const listedNewMin = fake({
+      listings: { abcdefgh23: listing({ kind: 'workflow', minKettuVersion: SINCE_KETTU_0_1_109 }) },
+      files: { 'workflow.yaml': defaultYaml },
+    })
+    expect(await service(listedNewMin, { appVersion: '0.2.17' }).needs('abcdefgh23')).toEqual({
+      kettu: SINCE_KETTU_0_1_109,
+      current: '0.2.17',
     })
 
     // Default workflow without limits.parallel requires no minimum version

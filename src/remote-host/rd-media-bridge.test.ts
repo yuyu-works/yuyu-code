@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortError } from '@shared/port-rpc'
-import type { MuxStream } from '@shared/remote/stream-mux'
+import { StreamMux, type MuxStream } from '@shared/remote/stream-mux'
 import {
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
@@ -136,6 +136,81 @@ function bridge(
   }
 }
 
+describe('reliable picture backlog', () => {
+  it.each(['bytes', 'age'])(
+    'sheds whole pictures on %s while control still flows',
+    async (limit) => {
+      vi.useFakeTimers()
+      const b = bridge()
+      const control = await b.open('rd/control')
+      const video = await b.open('rd/video')
+      const received: Uint8Array[] = []
+      let unfinished = 0
+      const mux = new StreamMux({
+        role: 'responder',
+        transport: {
+          sendJson: async () => {},
+          sendBytes: async (_, bytes) => {
+            received.push(bytes)
+          },
+        },
+        onIncoming(request) {
+          const stream = request.accept()
+          video.stream.write = (data, options) => {
+            unfinished += data.length
+            return stream.write(data, options).finally(() => {
+              unfinished -= data.length
+            })
+          }
+        },
+      })
+      onTestFinished(() => {
+        mux.close()
+        b.off()
+        vi.useRealTimers()
+      })
+      mux.handleJson({
+        type: 'lane.open',
+        stream: 1,
+        target: target('rd/video'),
+        initWindow: 1024,
+      })
+      await Promise.resolve()
+      const frame = (kind: 'key' | 'delta', seq: number, bytes = 100) =>
+        encodeRemoteDesktopVideoFrame({ ...picture(kind, seq), payload: new Uint8Array(bytes) })
+      const send = (data: Uint8Array) => video.port.send({ type: 'lane.data', data })
+      const first = frame('key', 1, 2000)
+      send(first.subarray(0, 1500))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(Buffer.concat(received)).toEqual(Buffer.from(first.subarray(0, 1024)))
+      send(Buffer.concat([first.subarray(1500), frame('delta', 2)]))
+      if (limit === 'age') await vi.advanceTimersByTimeAsync(1600)
+      else {
+        send(frame('delta', 3, 1_572_864))
+        for (let i = 4; i < 100; i++) send(frame('delta', i, 41_667))
+      }
+      send(frame('key', 100))
+      const cursor = Uint8Array.of(7)
+      control.port.send({ type: 'lane.data', data: cursor })
+      expect(control.wrote).toEqual([cursor])
+      const pressure = () =>
+        b.messages.filter((m) => (m as { type: string }).type === 'lane.backpressure')
+      expect(unfinished).toBeLessThanOrEqual(256 * 1024)
+      expect(pressure().at(-1)).toMatchObject({ stalled: true, bufferedBytes: unfinished })
+      expect(pressure()).not.toContainEqual(expect.objectContaining({ stalled: false }))
+      mux.handleJson({ type: 'lane.credit', stream: 1, addBytes: 1_048_576 })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(unfinished).toBe(0)
+      expect(Buffer.concat(received)).toEqual(Buffer.from(first))
+      expect(pressure().at(-1)).toMatchObject({ stalled: false })
+      send(frame('delta', 101))
+      send(frame('key', 102))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(Buffer.concat(received)).toEqual(Buffer.concat([first, frame('key', 102)]))
+    },
+  )
+})
+
 describe('existing Remote Desktop traffic', () => {
   it.each<[DataLaneRouteKind, string, boolean]>([
     ['direct', 'desktop', false],
@@ -249,6 +324,60 @@ describe('existing Remote Desktop traffic', () => {
 })
 
 const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
+
+it('reports the outstanding reliable stall again when media falls back before drain', async () => {
+  vi.useFakeTimers()
+  const { peers, link } = path(systemClock)
+  link.loss = 0
+  const media = { peers, stun: [] }
+  const b = bridge(false, media)
+  const show = vi.fn()
+  const viewer = new MediaViewer({ show })
+  const video = await b.open('rd/video', 'p2p', 'desktop', 'one', true)
+  const mux = new StreamMux({
+    role: 'responder',
+    transport: { sendJson: async () => {}, sendBytes: async () => {} },
+    onIncoming(request) {
+      const stream = request.accept()
+      video.stream.write = (bytes, options) => stream.write(bytes, options)
+    },
+  })
+  onTestFinished(() => {
+    viewer.close()
+    mux.close()
+    b.off()
+    vi.useRealTimers()
+  })
+  mux.handleJson({ type: 'lane.open', stream: 1, target: target('rd/video'), initWindow: 1024 })
+  await Promise.resolve()
+  video.port.send(limits)
+  const send = (frame: RemoteDesktopVideoPacket) =>
+    video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(frame) })
+  send(picture('config', 0))
+  send(picture('key', 1))
+  send({ ...picture('delta', 2), payload: new Uint8Array(2000) })
+  send(picture('delta', 3))
+  await vi.advanceTimersByTimeAsync(1600)
+  const stalled = expect.objectContaining({ type: 'lane.backpressure', stalled: true })
+  expect(b.messages).toContainEqual(stalled)
+
+  const signaling = await b.open(MEDIA_CHANNEL, 'p2p')
+  viewer.connect(signaling.viewer, media)
+  vi.advanceTimersByTime(120)
+  send(picture('key', 4))
+  vi.advanceTimersByTime(150)
+  expect(show).toHaveBeenLastCalledWith(picture('key', 4))
+
+  b.messages.length = 0
+  await signaling.stream.cancel()
+  expect(b.messages[0]).toEqual({ type: 'lane.rate' })
+  expect(b.messages.slice(1)).toContainEqual(stalled)
+  const drained = expect.objectContaining({ type: 'lane.backpressure', stalled: false })
+  expect(b.messages).not.toContainEqual(drained)
+  mux.handleJson({ type: 'lane.credit', stream: 1, addBytes: 4096 })
+  await vi.advanceTimersByTimeAsync(50)
+  expect(b.messages).toContainEqual(drained)
+})
 
 describe('the signaling stream belongs to one live video stream', () => {
   const relay = { ...connection, register: async () => null }

@@ -621,3 +621,97 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(view.container.querySelector('details')?.textContent).toContain('unsent legacy text')
   expect(readDraft(id)).toBe('')
 })
+
+it('disables write actions in the side-window menu when viewing kept history or an unsupported agent', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  const side = {
+    ...useSessionsStore.getState().byId[main]!,
+    id,
+    parentId: main,
+    title: 'Saved side',
+    side: { of: main, access: 'read' as const, readAt: 1 },
+  }
+  useSessionsStore.getState().upsert(side)
+  useThreadsStore.setState((s) => ({
+    replicas: {
+      ...s.replicas,
+      [main]: { ...thread(main), kept: true } as never,
+      [id]: thread(id) as never,
+    },
+  }))
+  setSideWindow(main, {
+    open: true,
+    shown: id,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+
+  const view = render(
+    <TooltipProvider>
+      <SideWindow sessionId={main} />
+    </TooltipProvider>,
+  )
+  await settle()
+
+  const readDisabled = async () => {
+    fireEvent.click(view.getByRole('button', { name: 'More' }))
+    await settle()
+    const item = (label: string) =>
+      view.getByRole('menuitem', { name: label }).getAttribute('aria-disabled') === 'true'
+    const state = {
+      rename: item('Rename'),
+      keep: item('Turn into a session'),
+      exportItem: item('Export conversation…'),
+      del: item('Delete'),
+    }
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await settle()
+    return state
+  }
+
+  // Offline / kept main session disables Rename, Turn into a session, and Delete.
+  expect(await readDisabled()).toEqual({
+    rename: true,
+    keep: true,
+    exportItem: false,
+    del: true,
+  })
+
+  // Kept side session alone also disables Rename, Turn into a session, and Delete.
+  act(() => {
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        [main]: thread(main) as never,
+        [id]: { ...thread(id), kept: true } as never,
+      },
+    }))
+  })
+  await settle()
+  expect(await readDisabled()).toEqual({
+    rename: true,
+    keep: true,
+    exportItem: false,
+    del: true,
+  })
+
+  // Online session whose agent cannot ask in the side window disables only Turn into a session.
+  act(() => {
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        [main]: thread(main) as never,
+        [id]: thread(id) as never,
+      },
+    }))
+    setSideWindow(main, { setup: { way: 'separate', readOnly: false, rereads: null } })
+  })
+  await settle()
+  expect(await readDisabled()).toEqual({
+    rename: false,
+    keep: true,
+    exportItem: false,
+    del: false,
+  })
+})

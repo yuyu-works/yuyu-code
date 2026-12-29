@@ -36,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
+import com.anzhiyu.yuyucode.android.system.LiveUpdateReducer
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
 import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
@@ -147,6 +148,7 @@ import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent as rpcInstallAndRegisterAgent
 import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
+import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
 import com.anzhiyu.yuyucode.kit.client.noProject as rpcNoProject
@@ -1353,14 +1355,22 @@ class HostModel(
     private var hasLiveTasks = false
     @Volatile
     private var hasLiveAgents = false
+    /** Keep the original grace deadline across reconnects until a new Bot list arrives. */
+    internal var botListStaleSinceMs: Long? = null
+        private set
     @Volatile
     var hasSyncedBotList: Boolean = false
-        private set
+        private set(value) {
+            if (value) botListStaleSinceMs = null
+            field = value
+        }
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
     private var stayedOnlineSinceSync = false
     private var resuming = false
+    private val sidebarPinsRead = AtomicLong()
+    private var localBotPins = false
     private var loadWatchCount = 0
     private var loadRenewJob: Job? = null
     private data class PendingSessionDeleteDrafts(
@@ -1669,6 +1679,13 @@ class HostModel(
     val hasLiveListsSnapshot: Boolean
         get() = hasLiveLists
 
+    /** Whether this host's Bot list may still contribute to its background work count. */
+    internal fun botListEligibleForKeepAlive(nowMs: Long): Boolean {
+        if (hasSyncedBotList) return true
+        val since = botListStaleSinceMs ?: return false
+        return nowMs - since < LiveUpdateReducer.OFFLINE_GRACE_MS
+    }
+
     /** Whether this computer is still being connected to, and so neither online nor known to be offline. */
     val isConnecting: Boolean
         get() = when (_state.value.effectiveLinkVisual(nowMs())) {
@@ -1932,6 +1949,10 @@ class HostModel(
     }
 
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
+        if (st !is ConnectionState.Online || shouldRefreshIfOnline) {
+            sidebarPinsRead.incrementAndGet()
+            localBotPins = false
+        }
         val visual = when (st) {
             is ConnectionState.Online -> HostLinkVisual.Online
             is ConnectionState.Connecting -> HostLinkVisual.Connecting
@@ -1948,6 +1969,10 @@ class HostModel(
         if (st is ConnectionState.Online) {
             if (shouldRefreshIfOnline) {
                 hasLiveSessions = false
+                if (hasSyncedBotList) {
+                    botListStaleSinceMs = _state.value.disconnectedAtMs ?: nowMs()
+                    hasSyncedBotList = false
+                }
                 readAhead?.connected()
                 sessionWatches.reconnected()
             } else {
@@ -2023,6 +2048,7 @@ class HostModel(
                         sessionViewers = emptyMap(),
                         appIssue = null,
                         connectionEpoch = it.connectionEpoch + 1L,
+                        hasSyncedBots = false,
                         hostSettingsLoaded = false,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
@@ -2049,6 +2075,7 @@ class HostModel(
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
             } else {
+                refreshResumedPins()
                 botScreens.resumed()
                 deviceListWatcher.resumed()
                 clearUnreadForVisibleBots()
@@ -2248,7 +2275,10 @@ class HostModel(
         when (msg) {
             is ChannelMessage.Resumed -> {
                 resuming = !isOnline
-                if (isOnline) syncShownSessions(force = true)
+                if (isOnline) {
+                    refreshResumedPins()
+                    syncShownSessions(force = true)
+                }
             }
             is ChannelMessage.State -> {
                 val shouldRefresh = msg.state is ConnectionState.Online && !resuming
@@ -2318,6 +2348,7 @@ class HostModel(
                     hasLiveTasks = false
                     hasLiveAgents = false
                     hasSyncedBotList = false
+                    botListStaleSinceMs = null
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
@@ -2859,6 +2890,39 @@ class HostModel(
         }
     }
 
+    private suspend fun readNoProject(): NoProject = try {
+        client.rpcNoProject()
+    } catch (error: HostRpcException) {
+        if (!error.isMethodUnavailable) throw error
+        (hostCache.noProject ?: NoProject()).copy(sidebarPins = false)
+    }
+
+    private fun applyNoProject(value: NoProject) {
+        hostCache.loadNoProject(value)
+        val transportPins = remote?.supportsSidebarPins
+        localBotPins = !value.sidebarPins && transportPins != true
+        val advertised = value.sidebarPins && transportPins != false
+        _state.update { it.copy(noProject = value, sidebarPinsEpoch = it.onlineEpoch.takeIf { advertised }) }
+    }
+
+    // A resume keeps connectionEpoch but the transport must see the capability on its new socket.
+    private fun refreshResumedPins() {
+        val read = sidebarPinsRead.incrementAndGet()
+        localBotPins = false
+        _state.update { it.copy(sidebarPinsEpoch = null) }
+        scope.launch {
+            for (attempt in 0..CONFLICT_RETRY_BACKOFF_MS.size) {
+                if (attempt > 0) delay(CONFLICT_RETRY_BACKOFF_MS[attempt - 1])
+                if (!isOnline || sidebarPinsRead.get() != read) return@launch
+                val value = runCatching { readNoProject() }.getOrNull() ?: continue
+                if (!isActive || !isOnline || sidebarPinsRead.get() != read) return@launch
+                // A project event may have changed the sort order while the probe was away.
+                applyNoProject((hostCache.noProject ?: value).copy(sidebarPins = value.sidebarPins))
+                return@launch
+            }
+        }
+    }
+
     /** Fetches all host base lists with partial-failure tolerance and per-domain live-event conflict protection. */
     suspend fun refreshAll() {
         refreshMutex.withLock {
@@ -2889,6 +2953,7 @@ class HostModel(
         var startProvidersRev = 0L
         var startAgentProvidersRev = 0L
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
+        val pinsRead = if (ListDomain.PROJECTS in domains) sidebarPinsRead.incrementAndGet() else null
         val botsAskedAt = hostCache.botChatsTaken
         // Always buffer concurrent session events so high-frequency session.summary updates from active
         // sessions merge cleanly over the baseline snapshot on round 1 instead of discarding sessions.list.
@@ -2936,7 +3001,7 @@ class HostModel(
                     null
                 }
                 val noProjectDeferred = if (ListDomain.PROJECTS in domains) {
-                    async { runCatching { client.rpcNoProject() } }
+                    async { runCatching { readNoProject() } }
                 } else {
                     null
                 }
@@ -3093,11 +3158,8 @@ class HostModel(
                 }
             }
             fetched.noProject?.onSuccess {
-                hostCache.loadNoProject(it)
-                val advertised = it.sidebarPins && remote?.supportsSidebarPins != false
-                _state.update { state ->
-                    state.copy(sidebarPinsEpoch = state.onlineEpoch.takeIf { advertised })
-                }
+                if (sidebarPinsRead.get() != pinsRead) return@onSuccess
+                applyNoProject(it)
                 projectsUpdated = true
                 anyDataApplied = true
             }
@@ -3176,6 +3238,8 @@ class HostModel(
                 botsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                if (!allowFallbackMerge && it !is CancellationException) failedRetryDomains.add(ListDomain.BOTS)
             }
             fetched.botGroups?.onSuccess {
                 hostCache.loadBotGroups(it)
@@ -3232,9 +3296,11 @@ class HostModel(
         pendingConflictDomains.addAll(retryDomains)
         pendingConflictResetGen = resetGen
 
-        // The other lists are live even if the first sessions read failed. Keep the session
-        // baseline pending, including read-ahead and Bot catch-up, until its own read succeeds.
-        if (refreshCycleHasSuccess && pendingConflictDomains.size == 1 && ListDomain.SESSIONS in pendingConflictDomains) {
+        // Session and Bot lists each track their own baseline. A failed read of either
+        // must not prevent the other live lists from keeping the connection open.
+        if (refreshCycleHasSuccess && pendingConflictDomains.isNotEmpty() &&
+            pendingConflictDomains.all { it == ListDomain.SESSIONS || it == ListDomain.BOTS }
+        ) {
             hasLiveLists = true
         }
         val cycleSettled = retryDomains.isEmpty() && pendingConflictDomains.isEmpty()
@@ -3283,9 +3349,11 @@ class HostModel(
         }
 
         if (retryDomains.isNotEmpty()) {
-            // A failed sessions read uses the bounded backoff. An explicit refresh can still
-            // take its place immediately, without racing a second read in this same refresh.
-            val immediate = retryDomains - ListDomain.SESSIONS
+            // Failed session and Bot reads use the bounded backoff. An explicit refresh
+            // can still take their place without racing another read in this refresh.
+            val immediate = retryDomains.filterTo(EnumSet.noneOf(ListDomain::class.java)) {
+                it != ListDomain.SESSIONS && (it != ListDomain.BOTS || it !in failedRetryDomains)
+            }
             if (allowImmediateRetry && immediate.isNotEmpty()) {
                 refreshDomainsLocked(
                     domains = immediate,
@@ -4714,7 +4782,7 @@ class HostModel(
      * host, which tells the other devices. A host that is away takes it once it is back.
      */
     fun setBotOrder(ids: List<String>) {
-        if (hasSyncedBotList && hostCache.botOrder == null) return
+        if ((hasSyncedBotList || botListStaleSinceMs != null) && hostCache.botOrder == null) return
         botOrderUnsent = true
         sendBotOrder(ids)
     }
@@ -4917,6 +4985,12 @@ class HostModel(
         return prev
     }
 
+    private fun canUseLocalBotPins(state: HostUiState): Boolean {
+        if (state.noProject?.sidebarPins == false && (state.onlineEpoch == null || localBotPins)) return true
+        reportActionError(YuyuStrings.tf("Couldn't read %@. Try again.", YuyuStrings.t("Pinned")))
+        return false
+    }
+
     /**
      * Pins [botId] at [scope] (`PinScope.GLOBAL` or `PinScope.SIDEBAR`) or unpins when [scope] is null.
      * - With `sidebarPins`: sends `bots.pin` optimistically (with rollback on failure) and drops
@@ -4932,7 +5006,7 @@ class HostModel(
         val hadLocalPin = app?.isBotLocallyPinned(id, botId) == true
 
         if (!supportsSidebar) {
-            if (scope == PinScope.SIDEBAR) return null
+            if (scope == PinScope.SIDEBAR || !canUseLocalBotPins(stateNow)) return null
             app?.setBotPinned(id, botId, pinned = scope != null)
             return prevHostPin to hadLocalPin
         }
@@ -4975,8 +5049,9 @@ class HostModel(
 
     /** Restores a Bot's previous pin state after an Undo action. */
     fun restoreBotPin(botId: String, previousHostPin: BotPin?, hadLocalPin: Boolean) {
-        val supportsSidebar = _state.value.supportsSidebarPins
-        if (!supportsSidebar) {
+        val stateNow = _state.value
+        if (!stateNow.supportsSidebarPins) {
+            if (!canUseLocalBotPins(stateNow)) return
             app?.setBotPinned(id, botId, pinned = hadLocalPin)
             return
         }
@@ -5883,9 +5958,11 @@ class HostModel(
 
     /** Refreshes the full Bot list, requests, and installed channel plugins (`bots.list`). */
     suspend fun refreshBots(): Result<BotList> = runCatching {
+        val resetGen = refreshResetGeneration.get()
         val previousBots = hostCache.bots.toMap()
         val askedAt = hostCache.botChatsTaken
         val list = client.bots()
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
         hostCache.loadBots(list, askedAt)
         if (isOnline) {
             for (botId in botScreens.shownBotIds) {
@@ -5906,6 +5983,7 @@ class HostModel(
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
         settleBotOrder()
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
         list
     }
 

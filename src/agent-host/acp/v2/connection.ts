@@ -3761,6 +3761,7 @@ export class AcpV2Connection implements AgentConnection {
         idempotencyKey: randomUUID(),
       }),
     )
+    this.flushAgySystemBoundary(sessionId, this.targets.get(sessionId))
     run.echoedUserMessages.add(response.messageId)
     return 'injected'
   }

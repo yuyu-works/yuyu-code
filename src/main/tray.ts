@@ -291,8 +291,10 @@ export class YuyuTray {
   private readonly onNativeThemeUpdated = (): void => {
     void this.readTheme()
   }
-  /** 非 macOS 平台防抖重建托盘右键菜单，避免多会话状态抖动连续调用 Win32/Linux setContextMenu。 */
+  /** Debounces static tray menu rebuilds on Linux SNI; macOS and Windows build menus on demand on right-click. */
   private menuTimer: ReturnType<typeof setTimeout> | null = null
+  /** Guards against re-entrant `popUpContextMenu` while a modal OS popup menu is already open. */
+  private popupInFlight = false
 
   constructor(private readonly deps: TrayDeps) {
     this.platform = deps.platform ?? process.platform
@@ -348,11 +350,21 @@ export class YuyuTray {
       this.tray.on('right-click', () => this.popUpMenu())
       nativeTheme.on('updated', this.onNativeThemeUpdated)
     } else if (this.platform === 'win32' || this.platform === 'linux') {
-      this.tray.on('click', () => this.deps.open())
-      nativeTheme.on('updated', this.onNativeThemeUpdated)
+      this.tray.on('click', () => {
+        try {
+          this.deps.open()
+        } catch (error) {
+          log.error('Tray click handler failed', error)
+        }
+      })
       if (this.platform === 'win32') {
+        // On Windows, pop up the context menu on demand via `right-click` instead of repeatedly
+        // replacing a static `setContextMenu` HMENU on busy/remote updates, so the menu still opens
+        // reliably even if a renderer hangs or closes.
+        this.tray.on('right-click', () => this.popUpMenu())
         systemPreferences.on('accent-color-changed', this.onNativeThemeUpdated)
       }
+      nativeTheme.on('updated', this.onNativeThemeUpdated)
       void this.readTheme()
     }
     this.updateMenu()
@@ -392,11 +404,13 @@ export class YuyuTray {
   }
 
   private scheduleMenuUpdate(): void {
-    if (this.platform === 'darwin' || !this.visible) return
+    // macOS and Windows build the menu on demand when right-clicked; only Linux SNI requires
+    // eager `setContextMenu` updates.
+    if (this.platform !== 'linux' || !this.visible) return
     if (this.menuTimer !== null) clearTimeout(this.menuTimer)
     this.menuTimer = setTimeout(() => {
       this.menuTimer = null
-      if (this.tray && !this.tray.isDestroyed()) this.tray.setContextMenu(this.menu())
+      this.applyStaticContextMenu()
     }, 300)
   }
 
@@ -406,11 +420,81 @@ export class YuyuTray {
       clearTimeout(this.menuTimer)
       this.menuTimer = null
     }
+    if (!this.tray || this.tray.isDestroyed()) return
     // yuyu: so does the name the tooltip gives.
-    if (this.tray && !this.tray.isDestroyed()) this.tray.setToolTip(appName())
-    if (this.platform !== 'darwin' && this.tray && !this.tray.isDestroyed()) {
-      this.tray.setContextMenu(this.menu())
+    this.tray.setToolTip(appName())
+    if (this.platform === 'linux') {
+      this.applyStaticContextMenu()
+    } else if (this.platform === 'win32') {
+      // Pre-validate the menu template eagerly without attaching a static HMENU via setContextMenu.
+      this.buildMenuSafe()
     }
+  }
+
+  private applyStaticContextMenu(): void {
+    if (!this.tray || this.tray.isDestroyed()) return
+    try {
+      this.tray.setContextMenu(this.buildMenuSafe())
+    } catch (error) {
+      log.error('Failed to update tray context menu; applying fallback menu', error)
+      try {
+        this.tray.setContextMenu(this.fallbackMenu())
+      } catch {
+        // Tray was destroyed concurrently.
+      }
+    }
+  }
+
+  private buildMenuSafe(): Menu {
+    try {
+      return this.menu()
+    } catch (error) {
+      log.error('Failed to build tray context menu; using minimal recovery menu', error)
+      return this.fallbackMenu()
+    }
+  }
+
+  /** Minimal recovery menu that never reads shortcuts, host status, or optional builders. */
+  private fallbackMenu(): Menu {
+    // yuyu: Use the localized app name in the recovery menu too.
+    const safeLabel = (
+      key: 'tray.open' | 'tray.reloadWindow' | 'tray.restart' | 'tray.quit',
+      fallback: string,
+    ): string => {
+      try {
+        return t(key, { name: appName() })
+      } catch {
+        return fallback
+      }
+    }
+    return Menu.buildFromTemplate([
+      {
+        label: safeLabel('tray.open', `Open ${appName()}`),
+        click: () => this.deps.open(),
+      },
+      ...(this.deps.reloadWindow
+        ? [
+            {
+              label: safeLabel('tray.reloadWindow', 'Reload window'),
+              click: () => this.deps.reloadWindow?.(),
+            },
+          ]
+        : []),
+      { type: 'separator' },
+      ...(this.deps.restart
+        ? [
+            {
+              id: 'tray.restart',
+              label: safeLabel('tray.restart', `Restart ${appName()}`),
+              click: () => this.deps.restart?.(),
+            },
+          ]
+        : []),
+      {
+        label: safeLabel('tray.quit', `Quit ${appName()}`),
+        click: () => this.deps.quit(),
+      },
+    ])
   }
 
   private menu(): Menu {
@@ -479,9 +563,22 @@ export class YuyuTray {
   }
 
   private popUpMenu(): void {
-    if (!this.tray || this.tray.isDestroyed()) return
-    this.deps.hidePanel?.()
-    this.tray.popUpContextMenu(this.menu())
+    if (!this.tray || this.tray.isDestroyed() || this.popupInFlight) return
+    this.popupInFlight = true
+    try {
+      this.deps.hidePanel?.()
+      const menu = this.buildMenuSafe()
+      try {
+        this.tray.popUpContextMenu(menu)
+      } catch (error) {
+        log.error('Failed to pop up tray context menu; retrying with recovery menu', error)
+        if (!this.tray.isDestroyed()) {
+          this.tray.popUpContextMenu(this.fallbackMenu())
+        }
+      }
+    } finally {
+      this.popupInFlight = false
+    }
   }
 
   private cacheKey(): string {

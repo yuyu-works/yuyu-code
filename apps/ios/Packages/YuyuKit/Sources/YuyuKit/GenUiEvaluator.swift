@@ -451,6 +451,14 @@ public enum GenUiEvaluator {
     return result == 0 ? 0 : result
   }
 
+  /// Clamps a precision argument into `0...6` safely without trapping on `NaN`, infinity, or
+  /// out-of-`Int`-range finite doubles.
+  static func precisionDigits(_ raw: Double) -> Int {
+    guard raw.isFinite else { return 0 }
+    let clamped = Swift.min(6.0, Swift.max(0.0, trunc(raw)))
+    return Int(clamped)
+  }
+
   private static func invokeFunction(_ name: String, args: [GenUiValue]) -> GenUiValue {
     func arg(_ index: Int) -> GenUiValue { index < args.count ? args[index] : .null }
 
@@ -458,9 +466,12 @@ public enum GenUiEvaluator {
     case "round":
       let n = arg(0).numericCoercion
       if args.count < 2 { return .number(jsRound(n)) }
-      let d = Swift.max(0, Swift.min(6, Int(trunc(arg(1).numericCoercion))))
+      let d = precisionDigits(arg(1).numericCoercion)
       let factor = pow(10.0, Double(d))
-      return .number(jsRound(n * factor) / factor)
+      let scaled = n * factor
+      guard scaled.isFinite else { return .number(n) }
+      let rounded = jsRound(scaled) / factor
+      return .number(rounded == 0 ? 0 : rounded)
 
     case "floor":
       return .number(Foundation.floor(arg(0).numericCoercion))
@@ -530,7 +541,7 @@ public enum GenUiEvaluator {
       formatter.numberStyle = .decimal
       formatter.usesGroupingSeparator = true
       if args.count >= 2 {
-        let d = Swift.max(0, Swift.min(6, Int(trunc(arg(1).numericCoercion))))
+        let d = precisionDigits(arg(1).numericCoercion)
         formatter.minimumFractionDigits = d
         formatter.maximumFractionDigits = d
       } else {

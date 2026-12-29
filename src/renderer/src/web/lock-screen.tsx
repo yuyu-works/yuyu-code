@@ -27,6 +27,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { WebLockError, type WebLockManager } from './lock'
 import { RefreshCacheFooter } from './refresh-cache-action'
 import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
+import { subscribePageVisibility } from '@renderer/lib/page-visibility'
 
 /**
  * Full-screen browser lock gate shown before the web client boots or immediately after locking.
@@ -50,12 +51,21 @@ export function WebLockScreen({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    let active = true
-    void lockManager.getCooldownRemainingMs().then((ms) => {
-      if (active && ms > 0) setCooldownMs(ms)
+    // yuyu: The display clock rests while hidden, but the lock's deadline still passes.
+    let read = 0
+    const refresh = () => {
+      const current = ++read
+      void lockManager.getCooldownRemainingMs().then((ms) => {
+        if (read === current) setCooldownMs(ms)
+      })
+    }
+    refresh()
+    const stop = subscribePageVisibility((hidden) => {
+      if (!hidden) refresh()
     })
     return () => {
-      active = false
+      read++
+      stop()
     }
   }, [lockManager])
 

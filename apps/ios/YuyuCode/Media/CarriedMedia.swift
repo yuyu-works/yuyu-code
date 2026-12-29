@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 
 /// The pictures and clips a thread carries as base64, by a key of their session, entry and place,
 /// so a view and the viewer name them without hashing their bytes. Decoded once, when first shown.
@@ -19,7 +19,7 @@ enum CarriedBytes {
   @MainActor private static var kept: [String: Kept] = [:]
   @MainActor private static var keptOrder: [String] = []
   @MainActor private static var keptSize = 0
-  @MainActor private static var files: [String: URL] = [:]
+  @MainActor private static var files: [String: StagedTempMediaFile] = [:]
   private static let decoded: NSCache<NSString, NSData> = {
     let cache = NSCache<NSString, NSData>()
     cache.totalCostLimit = 64 * 1024 * 1024
@@ -42,9 +42,8 @@ enum CarriedBytes {
       let evicted = keptOrder.removeFirst()
       keptSize -= kept.removeValue(forKey: evicted)?.size ?? 0
       decoded.removeObject(forKey: evicted as NSString)
-      if let file = files.removeValue(forKey: evicted) {
-        let folder = file.deletingLastPathComponent()
-        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+      if let staged = files.removeValue(forKey: evicted) {
+        Task.detached(priority: .utility) { TemporaryFiles.remove(staged) }
       }
     }
   }
@@ -72,10 +71,10 @@ enum CarriedBytes {
 
   /// The bytes as a file named `name`, for a player or a share that takes a file.
   @MainActor static func file(_ key: String, name: String) -> URL? {
-    if let url = files[key], FileManager.default.fileExists(atPath: url.path) { return url }
-    guard let data = data(key), let url = try? TemporaryFiles.write(data, name: name) else { return nil }
-    files[key] = url
-    return url
+    if let staged = files[key], FileManager.default.fileExists(atPath: staged.file.path) { return staged.file }
+    guard let data = data(key), let staged = try? TemporaryFiles.writeStaged(data, name: name) else { return nil }
+    files[key] = staged
+    return staged.file
   }
 
   /// The file extension a MIME type takes, such as `png` or `m4a`.
@@ -84,14 +83,19 @@ enum CarriedBytes {
   }
 }
 
-/// Files written for a player or a share, each in a folder of its own so it keeps its own name.
+/// Files written for a player or a share, each in a verified UUID directory strictly inside the
+/// dedicated media temporary cache root so it keeps its sanitized name without risking traversal.
 nonisolated enum TemporaryFiles {
-  static func write(_ data: Data, name: String) throws -> URL {
-    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let file = folder.appending(path: name.isEmpty ? "file" : name)
-    try data.write(to: file)
-    return file
+  static func write(_ data: Data, name: String, fallback: String = "file") throws -> URL {
+    try writeStaged(data, name: name, fallback: fallback).file
+  }
+
+  static func writeStaged(_ data: Data, name: String, fallback: String = "file") throws -> StagedTempMediaFile {
+    try MediaTempStorage.write(data, name: name, fallback: fallback)
+  }
+
+  static func remove(_ staged: StagedTempMediaFile) {
+    MediaTempStorage.remove(staged)
   }
 }
 
@@ -116,7 +120,8 @@ extension MediaItem {
       CarriedBytes.keep(key, base64: data, mimeType: mimeType)
       source = .carried(key: key)
       kind = .video
-      label = name ?? "video." + (CarriedBytes.fileExtension(mimeType) ?? "mov")
+      let fallback = "video." + (CarriedBytes.fileExtension(mimeType) ?? "mov")
+      label = MediaFileSafety.safeFileName(name, fallback: fallback)
     default:
       return nil
     }

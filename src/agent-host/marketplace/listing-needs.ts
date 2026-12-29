@@ -45,7 +45,12 @@ export function neededVersion(wanted: string | null | undefined, current: string
 }
 
 /** The Kettu the manifest asks for when `current` is older; null when it will do or is not said. */
-export function neededKettu(kind: PublishKind, manifest: string, current: string): string | null {
+export function neededKettu(
+  kind: PublishKind,
+  manifest: string,
+  current: string,
+  kettuCurrent = current,
+): string | null {
   try {
     if (kind === 'workflow') {
       return neededVersion(workflowYamlMinKettuVersion(manifest), current)
@@ -56,7 +61,7 @@ export function neededKettu(kind: PublishKind, manifest: string, current: string
       return typeof wanted === 'string' ? neededVersion(wanted, current) : null
     }
     const range = record(record(raw?.extensions)?.[PLUGIN_NAMESPACE])?.kettu
-    return typeof range === 'string' ? firstAbove(range, current) : null
+    return typeof range === 'string' ? firstAbove(range, kettuCurrent) : null
   } catch {
     return null
   }

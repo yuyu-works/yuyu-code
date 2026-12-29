@@ -425,6 +425,24 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(!shown.hasContent)
   }
 
+  @Test func islandMotionDefaultsToStillWithoutAnAppGroupPreference() {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "island-motion-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let stored = AppGroupFile.islandMotion(in: folder).read()
+    #expect(stored == nil)
+    #expect((stored ?? .standard) == .still)
+  }
+
+  @Test(arguments: IslandMotion.allCases)
+  func islandMotionKeepsTheSavedAppGroupPreference(_ choice: IslandMotion) throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "island-motion-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try JSONEncoder().encode(choice).write(to: folder.appending(path: "island-motion.json"))
+    let stored = AppGroupFile.islandMotion(in: folder).read()
+    #expect(stored == choice)
+  }
+
   @Test func retainsRecentLocalTokensAcrossTransitionsAndRejectsUnknownTokens() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "kettu-local-history-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
