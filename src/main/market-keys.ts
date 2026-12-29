@@ -89,6 +89,8 @@ export const MAX_KEY_BYTES = 8192
 const MAX_SERVER_ID = 200
 const MAX_INPUT_NAME = 128
 const MAX_INPUTS = 64
+// Settings allow 200 servers, but Undo and sync can temporarily add more until recovery prunes them.
+const MAX_STORED_MCP_SERVERS = 1000
 /** The most plugins that may keep secrets. */
 const MAX_SECRET_PLUGINS = 1000
 /** The most webhook entries whose secrets may be kept. */
@@ -265,7 +267,7 @@ function inputsOf(spec: McpSpec): Map<string, boolean> {
   return new Map(specInputs(spec).map((input) => [input.name, spec.type === 'http']))
 }
 
-function parseValues(raw: unknown, limit = MAX_MARKET_SERVERS): Keys | null {
+function parseValues(raw: unknown, limit: number): Keys | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
   if (entries.length > limit) return null
@@ -486,7 +488,7 @@ function parseChannelSecrets(raw: unknown): Keys | null {
 function parseOAuth(raw: unknown): Map<string, string> | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
-  if (entries.length > MAX_MARKET_SERVERS) return null
+  if (entries.length > MAX_STORED_MCP_SERVERS) return null
   const oauth = new Map<string, string>()
   for (const [id, state] of entries) {
     if (id.length === 0 || id.length > MAX_SERVER_ID || !isOAuthState(state)) return null
@@ -504,7 +506,7 @@ function parseContents(
   // Without the servers nothing tells what a value from before the lists was for, so it gets none.
   const first = (keys: Keys): Targets => (servers ? firstTargets(keys, servers) : new Map())
   if (version === 1) {
-    const keys = parseValues(raw)
+    const keys = parseValues(raw, MAX_STORED_MCP_SERVERS)
     return (
       keys && {
         keys,
@@ -522,9 +524,9 @@ function parseContents(
     )
   }
   if (!isRecord(raw)) return null
-  const keys = parseValues(raw.values)
+  const keys = parseValues(raw.values, MAX_STORED_MCP_SERVERS)
   const oauth = parseOAuth(raw.oauth)
-  const agentEnv = version === 3 ? parseValues(raw.agentEnv) : new Map()
+  const agentEnv = version === 3 ? parseValues(raw.agentEnv, MAX_MARKET_SERVERS) : new Map()
   // Added within version 3: a file without it holds none.
   const pluginSecrets =
     raw.pluginSecrets === undefined ? new Map() : parseValues(raw.pluginSecrets, MAX_SECRET_PLUGINS)
@@ -1807,11 +1809,6 @@ export class MarketKeys {
       if (!held) continue
       this.held.delete(server.id)
       if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
-      // Sync can fill the last slot before Undo. Keep the file readable on the next start.
-      const full = (entries: ReadonlyMap<string, unknown>): boolean =>
-        entries.size >= MAX_MARKET_SERVERS && !entries.has(server.id)
-      if (held.keys && full(keys ?? this.contents.keys)) continue
-      if (held.oauth && full(oauth ?? this.contents.oauth)) continue
       if (held.targets) {
         // Values that sync brought meanwhile are newer, and so is what they were given for.
         const synced = this.contents.keys.get(server.id)
