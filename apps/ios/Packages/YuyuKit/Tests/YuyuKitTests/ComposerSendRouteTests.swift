@@ -3,6 +3,14 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct ComposerSendRouteTests {
+  @Test func recognizesTheSideChatCommandWithoutAQuestion() {
+    #expect(ComposerSendRoute.isSideQuestion(trimmedText: "/btw", hasSideChat: true, sessionCommands: []))
+    #expect(!ComposerSendRoute.isSideQuestion(trimmedText: "/btw", hasSideChat: false, sessionCommands: []))
+    #expect(!ComposerSendRoute.isSideQuestion(trimmedText: "/btwice", hasSideChat: true, sessionCommands: []))
+    let agent = SlashCommand(name: "btw", description: "Agent command")
+    #expect(!ComposerSendRoute.isSideQuestion(trimmedText: "/btw", hasSideChat: true, sessionCommands: [agent]))
+  }
+
   @Test func tellsASideQuestionFromAMessage() {
     #expect(
       ComposerSendRoute.isSideQuestion(
