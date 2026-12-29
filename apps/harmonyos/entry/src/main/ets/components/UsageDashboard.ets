@@ -1,4 +1,5 @@
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
 import type { DayRange, UsageCurrency, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
@@ -396,12 +397,16 @@ export struct UsageDashboard {
           .layoutWeight(1);
 
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(24)
-          .height(24)
-          .borderRadius(12)
+          .width(28)
+          .height(28)
+          .borderRadius(14)
           .backgroundColor(this.palette.card)
+          .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(stringsFor(this.language).nsClose)
           .onClick((): void => { this.selected = -1; });
         }
         .alignItems(VerticalAlign.Top)

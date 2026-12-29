@@ -129,6 +129,7 @@ export struct YuyuShellTabs {
           .accessibilityLevel('no-hide-descendants');
         if (this.marks[tab]) {
           Text(this.marks[tab] === 'waiting' ? '!' : '×').fontWeight(FontWeight.Bold).fontSize(12)
+            .maxFontScale(1)
             .fontColor(this.marks[tab] === 'waiting' ? this.palette.att : this.palette.dangerStrong)
             .padding({ left: 4, right: 4 }).borderRadius(5).backgroundColor(this.palette.card)
             .translate({ x: 7, y: -5 }).accessibilityLevel('no');

@@ -1246,10 +1246,14 @@ export struct ComposerBar {
       .onClick((): void => this.onToggleSwitchSummarize());
 
       Stack() {
-        YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+          .accessibilityLevel('no-hide-descendants');
       }
-      .width(24)
-      .height(24)
+      .width(28)
+      .height(28)
+      .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(this.strings.nsClose)
       .onClick((): void => this.onCancelSwitchAgent());
     }
     .width('100%')
@@ -1500,8 +1504,16 @@ export struct ComposerBar {
                       .maxLines(1)
                       .constraintSize({ maxWidth: 140 })
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
-                    YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
-                      .onClick((): void => this.removePendingRef(refKey(ref)));
+                    Stack({ alignContent: Alignment.Center }) {
+                      YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
+                    }
+                    .width(22)
+                    .height(22)
+                    .responseRegion({ x: -13, y: -13, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
+                    .onClick((): void => this.removePendingRef(refKey(ref)));
                   }
                   .padding({ left: 8, right: 7, top: 4, bottom: 4 })
                   .borderRadius(9)
@@ -1932,17 +1944,18 @@ export struct ComposerBar {
           YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
           Text(this.speedLabel())
             .fontSize(11)
+            .maxFontScale(1)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control);
         }
-        .padding({ left: 5, right: 5 })
-        .height(18)
+        .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+        .constraintSize({ minHeight: 18 })
         .borderRadius(5)
         .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
       }
       YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
     }
-    .width('auto').height(34)
+    .width('auto').constraintSize({ minHeight: 34 })
     .padding({ left: 4, right: 4 })
     .borderRadius(10)
     .clip(true)

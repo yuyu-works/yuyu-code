@@ -27,6 +27,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import {
   formatExactTimestamp,
@@ -262,10 +263,14 @@ export struct WorkflowDetailPage {
           Stack({ alignContent: Alignment.Center }) {
             BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
+          .width(40)
+          .height(40)
+          .borderRadius(20)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(stringsFor(this.lang).back)
           .onClick((): void => this.onBack());
 
           Text(this.entry() !== undefined
@@ -283,12 +288,15 @@ export struct WorkflowDetailPage {
               if (this.refreshingSource) {
                 TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+                YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink })
+                  .accessibilityLevel('no-hide-descendants');
               }
             }
-            .width(36)
-            .height(36)
+            .width(40)
+            .height(40)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+            .accessibilityText(marketplaceStrings(this.lang).installedMoreActions)
             .bindMenu(this.OverflowMenu);
           }
         }

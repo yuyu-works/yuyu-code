@@ -1699,6 +1699,10 @@ export struct SearchMarketplace {
       .width(40)
       .height(40)
       .backgroundColor(this.palette.card)
+      .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+      .accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(this.strings.back)
       .onClick((): void => this.onBack());
 
       Column({ space: 1 }) {
@@ -1706,7 +1710,8 @@ export struct SearchMarketplace {
           .fontSize(scaledFont(17, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
-          .maxLines(1);
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
 
         Row({ space: 3 }) {
           Text(this.currentHostName())
@@ -1796,7 +1801,7 @@ export struct SearchMarketplace {
             Row() {
               Column()
                 .width('100%')
-                .height(32)
+                .height(38)
                 .borderRadius(9)
                 .backgroundColor(this.palette.card)
                 .shadow({
@@ -1834,18 +1839,22 @@ export struct SearchMarketplace {
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .layoutWeight(1)
-            .height(32)
+            .height(38)
             .borderRadius(9)
             .backgroundColor(!this.segPillReady && this.primarySpace === sp ? this.palette.card : Color.Transparent)
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
+            .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilitySelected(this.primarySpace === sp)
             .onClick((): void => {
               this.selectPrimarySpace(sp);
             });
           }, (sp: MarketplacePrimarySpace): string => sp);
         }
         .width('100%')
-        .height(32);
+        .height(38);
       }
       .width('100%')
       .height(36)
@@ -1982,8 +1991,9 @@ export struct SearchMarketplace {
           : (this.isDiscoverItemInstalled(item) ? `✓ ${this.ms().actionInstalled}` : this.ms().actionInstall),
       )
         .type(ButtonType.Capsule)
-        .height(30)
-        .padding({ left: 12, right: 12 })
+        .constraintSize({ minHeight: 36 })
+        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.isDiscoverItemInstalled(item) ? this.palette.ink2 : this.palette.control)
@@ -2021,11 +2031,15 @@ export struct SearchMarketplace {
                     : this.palette.ink2),
               );
           }
-          .height(32)
-          .padding({ left: 14, right: 14 })
-          .borderRadius(16)
+          .constraintSize({ minHeight: 36 })
+          .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+          .borderRadius(18)
           .backgroundColor(this.discoverCategory === cat ? this.palette.control : this.palette.card)
           .opacity(this.isSearchActive() && cat !== 'all' && this.countForCategory(this.searchCounts(), cat) === 0 ? 0.55 : 1)
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilitySelected(this.discoverCategory === cat)
           .onClick((): void => {
             if (this.isSearchActive() && cat !== 'all' && this.countForCategory(this.searchCounts(), cat) === 0) {
               return;
@@ -2253,8 +2267,9 @@ export struct SearchMarketplace {
                   .layoutWeight(1);
                 Button(this.ms().searchFooterAddManually)
                   .type(ButtonType.Capsule)
-                  .height(32)
-                  .padding({ left: 14, right: 14 })
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                   .fontSize(scaledFont(13, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control)
@@ -2414,8 +2429,9 @@ export struct SearchMarketplace {
 
       Button(this.attentionActionLabel(item))
         .type(ButtonType.Capsule)
-        .height(30)
-        .padding({ left: 14, right: 14 })
+        .constraintSize({ minHeight: 36 })
+        .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+        .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.onFill)
@@ -2565,10 +2581,14 @@ export struct SearchMarketplace {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.installedCategory === cat ? this.palette.onFill : this.palette.ink2);
             }
-            .height(32)
-            .padding({ left: 14, right: 14 })
-            .borderRadius(16)
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .borderRadius(18)
             .backgroundColor(this.installedCategory === cat ? this.palette.control : this.palette.card)
+            .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilitySelected(this.installedCategory === cat)
             .onClick((): void => {
               this.installedCategory = cat;
             });
@@ -2719,8 +2739,9 @@ export struct SearchMarketplace {
 
                     Button(this.updatingAll ? this.ms().installedUpdatingAll : this.ms().installedUpdateAll)
                       .type(ButtonType.Capsule)
-                      .height(30)
-                      .padding({ left: 14, right: 14 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.control)
@@ -2768,8 +2789,9 @@ export struct SearchMarketplace {
 
                     Button(this.ms().installedMoreInAgentsReview)
                       .type(ButtonType.Capsule)
-                      .height(30)
-                      .padding({ left: 14, right: 14 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.control)
@@ -2991,6 +3013,10 @@ export struct SearchMarketplace {
         .width(40)
         .height(40)
         .backgroundColor(this.palette.card)
+        .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => {
           this.expandedSectionId = null;
         });
@@ -3001,7 +3027,8 @@ export struct SearchMarketplace {
           .fontColor(this.palette.ink)
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
-          .maxLines(1);
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
 
         Column().width(40).height(40);
       }
@@ -3050,11 +3077,15 @@ export struct SearchMarketplace {
           .fontColor(this.palette.ink)
           .layoutWeight(1);
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
         }
-        .width(34)
-        .height(34)
+        .width(36)
+        .height(36)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.ms().detailClose)
         .onClick((): void => {
           this.hostSheetOpen = false;
         });

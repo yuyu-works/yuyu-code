@@ -252,6 +252,7 @@ export struct YuyuOverviewDetailPage {
   @Builder
   private ButtonLabel(label: () => string, tap: () => void, danger: boolean = false) {
     Text(label()).fontSize(this.font(14)).fontWeight(500).fontColor(this.palette.ink)
+      .wordBreak(WordBreak.BREAK_WORD)
       .padding({ left: 13, right: 13, top: 9, bottom: 9 }).borderRadius(12)
       .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
       .backgroundColor(danger ? this.palette.dangerTint : this.palette.controlTint)
@@ -411,7 +412,10 @@ export struct YuyuOverviewDetailPage {
       }
     }.width('100%');
     if (this.rename) {
-      TextInput({ text: this.name }).onChange((text: string) => { this.name = text; });
+      TextInput({ text: this.name })
+        .fontSize(this.font(15))
+        .constraintSize({ minHeight: 48 })
+        .onChange((text: string) => { this.name = text; });
       Row({ space: 10 }) {
         this.ButtonLabel(() => this.w().cancel, () => { this.rename = false; });
         if (this.name.trim()) {
@@ -427,6 +431,7 @@ export struct YuyuOverviewDetailPage {
       TextArea({ text: this.draft(), placeholder: this.item.task ? this.w().note : this.w().reply })
         .fontSize(this.font(15)).fontColor(this.palette.ink).placeholderColor(this.palette.ink3)
         .backgroundColor(this.palette.card)
+        .constraintSize({ minHeight: 48 })
         .maxLines(5).enabled(!this.pending()).onChange((text: string) => this.edit(text));
       if (this.pending()) {
         this.Label(() => this.w().pendingReply);

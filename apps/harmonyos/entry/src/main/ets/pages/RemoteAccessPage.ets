@@ -2052,10 +2052,11 @@ export struct RemoteAccessPage {
                         .fontColor(this.palette.control);
                     }
                   }
-                  .height(34)
-                  .padding({ left: 12, right: 12 })
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                   .borderRadius(999)
                   .backgroundColor(this.palette.primaryBg)
+                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                   .enabled(!this.scanningPorts && this.isForwardsEnabled())
                   .onClick(() => { void this.scanLoopbackPorts(); });
 
@@ -2694,12 +2695,15 @@ export struct RemoteAccessPage {
                 icon: 'chevron-up',
                 iconSize: 13,
                 tint: index > 0 ? this.palette.ink2 : this.palette.disabled,
-              });
+              }).accessibilityLevel('no-hide-descendants');
             }
-            .width(24)
-            .height(20)
+            .width(32)
+            .height(26)
             .borderRadius(6)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: -22, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuAppText(this.strings.language).ownMoveUp)
             .enabled(index > 0 && !this.savingToggle)
             .onClick(() => {
               void this.handleReorderSlot(entry.slot, -1);
@@ -2710,12 +2714,15 @@ export struct RemoteAccessPage {
                 icon: 'chevron-down',
                 iconSize: 13,
                 tint: index < total - 1 ? this.palette.ink2 : this.palette.disabled,
-              });
+              }).accessibilityLevel('no-hide-descendants');
             }
-            .width(24)
-            .height(20)
+            .width(32)
+            .height(26)
             .borderRadius(6)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: 0, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuAppText(this.strings.language).ownMoveDown)
             .enabled(index < total - 1 && !this.savingToggle)
             .onClick(() => {
               void this.handleReorderSlot(entry.slot, 1);
@@ -2868,11 +2875,15 @@ export struct RemoteAccessPage {
           });
 
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
         }
-        .width(32)
-        .height(32)
+        .width(36)
+        .height(36)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick(() => {
           this.ownSheetOpen = false;
         });

@@ -54,6 +54,7 @@ import {
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { projectStrings } from '../theme/ProjectStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
@@ -885,13 +886,21 @@ export struct HostViewPage {
                     .padding(0)
                     .onChange((val: string): void => { this.projectQuery = val; });
                   if (this.projectQuery.length > 0) {
-                    YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
-                      .onClick((): void => { this.projectQuery = ''; });
+                    Stack({ alignContent: Alignment.Center }) {
+                      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
+                    }
+                    .width(32)
+                    .height(32)
+                    .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
+                    .onClick((): void => { this.projectQuery = ''; });
                   }
                 }
                 .width('100%')
-                .height(36)
-                .padding({ left: 12, right: 10 })
+                .constraintSize({ minHeight: 40 })
+                .padding({ left: 12, right: 6, top: 4, bottom: 4 })
                 .borderRadius(10)
                 .backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line });
@@ -920,6 +929,9 @@ export struct HostViewPage {
                         }
                         .width(34).height(34).borderRadius(9)
                         .backgroundColor(this.palette.subtle)
+                        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+                        .accessibilityRole(AccessibilityRoleType.BUTTON)
+                        .accessibilityText(projectStrings(this.strings.language).customizeIcon)
                         .onClick((): void => {
                           if (this.online()) { this.iconPickerProject = project; this.showIconPicker = true; }
                         });

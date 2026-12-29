@@ -187,10 +187,12 @@ export struct YuyuOverviewFlowViews {
     Column({ space: 2 }) {
       Text(this.numberOnly(node) ? String(this.task.steps.findIndex(s => s.id === node.id) + 1) : overviewStepName(node.step))
         .fontColor(this.palette.ink).fontWeight(node.step.state === 'not_reached' ? 400 : 600)
-        .fontSize(this.numberOnly(node) ? this.expanded ? 15 : 12 : 13);
+        .fontSize(this.numberOnly(node) ? this.expanded ? 15 : 12 : 13)
+        .maxFontScale(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       if (this.expanded && !this.numberOnly(node)) {
         Text(overviewStepState(node.step, overviewWords(this.language))).fontColor(this.palette.ink2).fontSize(11)
-          .fontWeight(node.step.state === 'running' ? 600 : 400);
+          .fontWeight(node.step.state === 'running' ? 600 : 400)
+          .maxFontScale(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }
     .justifyContent(FlexAlign.Center).width(node.width).height(node.height)
@@ -211,7 +213,7 @@ export struct YuyuOverviewFlowViews {
           .onReady((): void => { this.ready = true; this.draw(); }).onAreaChange((): void => this.draw());
         ForEach(this.chart.edges, (edge: OverviewFlowEdge) => {
           if (edge.label && edge.labelCenter) {
-            Text(edge.label).fontSize(10).fontColor(this.palette.ink2).backgroundColor(this.palette.card)
+            Text(edge.label).fontSize(10).maxFontScale(1).fontColor(this.palette.ink2).backgroundColor(this.palette.card)
               .padding({ left: 3, right: 3 }).borderRadius(5).maxLines(1)
               .constraintSize({ maxWidth: 96 }).textOverflow({ overflow: TextOverflow.Ellipsis })
               .position({ x: edge.labelCenter.x, y: edge.labelCenter.y }).markAnchor({ x: '50%', y: '50%' });
@@ -221,7 +223,7 @@ export struct YuyuOverviewFlowViews {
           this.Node(node);
         }, (node: FlowNode): string => JSON.stringify(node));
         ForEach(this.chart.ends, (end: FlowEnd) => {
-          Text(end.title).fontSize(11).fontColor(this.palette.ink).padding(5).borderRadius(8)
+          Text(end.title).fontSize(11).maxFontScale(1).fontColor(this.palette.ink).padding(5).borderRadius(8)
             .backgroundColor(this.palette.subtle).position({ x: end.x, y: end.y }).markAnchor({ x: '50%', y: '50%' });
         }, (end: FlowEnd): string => JSON.stringify(end));
       }.width(this.chart.width).height(this.chart.height);
@@ -259,9 +261,9 @@ export struct YuyuOverviewFlowViews {
               Text(overviewStepState(step, overviewWords(this.language))).fontColor(this.palette.ink)
                 .fontSize(scaledFont(12, this.textSizeIndex)).backgroundColor(this.fill(step))
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(7);
-            }.width('100%').padding(6).borderRadius(9)
+            }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 8, right: 8, top: 8, bottom: 8 }).borderRadius(9)
             .backgroundColor(this.selected === step.id ? this.palette.selected : Color.Transparent)
-            .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(() => this.onStep(step.id));
+            .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON).onClick(() => this.onStep(step.id));
           }, (step: TaskStepSummary, index: number): string => JSON.stringify([index, step]));
         }
       }

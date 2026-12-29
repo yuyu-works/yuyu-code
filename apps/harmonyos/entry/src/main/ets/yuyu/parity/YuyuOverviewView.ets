@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { AccountViewState, initialAccountState, OverviewAwayTracker, OverviewBucket, SECOND_TAP_MS, TEAM_INSTANCES } from '@yuyu/kit';
 import type {
   ArtifactSummary, HostSummary, InboxSenderThread, OverviewBatchFailure, OverviewKind, SessionSummary, TeamDeskState,
@@ -467,7 +468,7 @@ export struct YuyuOverviewView {
         }.width('100%');
       }
       if (!this.editing && (item.children.length || (item.canResume && item.online))) {
-        Row({ space: 8 }) {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           if (item.children.length) {
             this.Chip(() => this.w().child + ' ' + item.children.length, () => { this.children = toggle(this.children, item.id); });
           }

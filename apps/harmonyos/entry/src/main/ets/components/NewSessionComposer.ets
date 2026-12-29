@@ -46,6 +46,7 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { HostIcon } from './HostIcon';
@@ -354,22 +355,29 @@ export struct NewSessionComposer {
                 .constraintSize({ maxWidth: 130 });
               YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.control });
             }
-            .height(30)
-            .padding({ left: 9, right: 8 })
+            .constraintSize({ minHeight: 30 })
+            .padding({ left: 9, right: 8, top: 4, bottom: 4 })
             .borderRadius(15)
             .backgroundColor(this.palette.controlTint)
             .alignItems(VerticalAlign.Center)
+            .responseRegion({ x: 0, y: -9, width: '100%', height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => this.onTapWorkflow());
           } else {
             this.ModeChip();
             if (this.hasWorkflows) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'flowchart', iconSize: 15, tint: this.palette.threadMuted });
+                YuyuIcon({ icon: 'flowchart', iconSize: 15, tint: this.palette.threadMuted })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(30)
               .height(30)
               .borderRadius(15)
               .backgroundColor(this.palette.subtle)
+              .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(workflowCopy(this.strings.language).workflowsTitle)
               .onClick((): void => this.onTapWorkflow());
             }
           }
@@ -667,17 +675,18 @@ export struct NewSessionComposer {
             YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
             Text(this.speedLabel())
               .fontSize(11)
+              .maxFontScale(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control);
           }
-          .padding({ left: 5, right: 5 })
-          .height(18)
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .constraintSize({ minHeight: 18 })
           .borderRadius(5)
           .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
         }
         YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
       }
-      .width('auto').height(34)
+      .width('auto').constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .clip(true)

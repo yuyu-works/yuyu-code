@@ -200,3 +200,200 @@ test('UsageLimitsSection Use one capsule button can grow vertically for large te
   assert.ok(btn, 'Use one button not found');
   assert.equal(btn.attrs.has('height'), false, 'Use one button should use minHeight instead of fixed height(26)');
 });
+
+function hitDim(attrs, dim) {
+  const base = minDim(attrs, dim);
+  const rr = attrs.get('responseRegion') ?? '';
+  const m = new RegExp(`\\b${dim}\\s*:\\s*(\\d+(?:\\.\\d+)?)`).exec(rr);
+  return Math.max(base, m ? Number(m[1]) : 0);
+}
+
+test('YuyuShellTabs badge caps font scale at 1', () => {
+  const src = readEts('yuyu/parity/YuyuShellTabs.ets');
+  const badge = [...components(src, 'Text')].find(n => n.args.includes("this.marks[tab] === 'waiting'"));
+  assert.ok(badge, 'Tab badge Text not found');
+  assert.equal(badge.attrs.get('maxFontScale')?.trim(), '1');
+});
+
+test('YuyuOverviewFlowViews graph labels cap font scale and step list rows are >= 48 tall', () => {
+  const src = readEts('yuyu/parity/YuyuOverviewFlowViews.ets');
+  const nodeTexts = [...components(src, 'Text')].filter(
+    n => n.args.includes('this.numberOnly(node)') || n.args.includes('overviewStepState(node.step'),
+  );
+  assert.equal(nodeTexts.length, 2);
+  for (const t of nodeTexts) {
+    assert.equal(t.attrs.get('maxFontScale')?.trim(), '1', `Flow node Text L${t.line} needs maxFontScale(1)`);
+    assert.equal(t.attrs.get('maxLines')?.trim(), '1', `Flow node Text L${t.line} needs maxLines(1)`);
+    assert.ok(t.attrs.has('textOverflow'), `Flow node Text L${t.line} needs textOverflow`);
+  }
+  const edgeLbl = [...components(src, 'Text')].find(n => n.args === 'edge.label');
+  assert.ok(edgeLbl && edgeLbl.attrs.get('maxFontScale')?.trim() === '1');
+  const endLbl = [...components(src, 'Text')].find(n => n.args === 'end.title');
+  assert.ok(endLbl && endLbl.attrs.get('maxFontScale')?.trim() === '1');
+  const stepRow = [...components(src, 'Row')].find(
+    n => n.children.includes('overviewStepName(step)') && n.attrs.has('onClick'),
+  );
+  assert.ok(stepRow, 'Accessible step row not found');
+  assert.ok(minDim(stepRow.attrs, 'height') >= 48, 'Accessible step row needs minHeight >= 48');
+  assert.equal(stepRow.attrs.get('accessibilityGroup')?.trim(), 'true');
+});
+
+test('YuyuOverviewView card action chips wrap on narrow screens', () => {
+  const src = readEts('yuyu/parity/YuyuOverviewView.ets');
+  const chipWrap = [...components(src, 'Flex')].find(
+    n => n.children.includes('this.w().child') && n.children.includes('this.w().resume'),
+  );
+  assert.ok(chipWrap, 'Subsessions/Resume chips must be in a wrapping Flex');
+  assert.match(chipWrap.args, /FlexWrap\.Wrap/);
+});
+
+test('YuyuOverviewDetailPage buttons wrap long words and inputs have >= 48 minHeight', () => {
+  const src = readEts('yuyu/parity/YuyuOverviewDetailPage.ets');
+  const btnLabel = [...components(src, 'Text')].find(n => n.args === 'label()');
+  assert.ok(btnLabel && (btnLabel.attrs.get('wordBreak') ?? '').includes('BREAK_WORD'));
+  const renameInput = [...components(src, 'TextInput')].find(n => n.args.includes('this.name'));
+  assert.ok(renameInput && minDim(renameInput.attrs, 'height') >= 48);
+  const replyArea = [...components(src, 'TextArea')].find(n => n.args.includes('this.draft()'));
+  assert.ok(replyArea && minDim(replyArea.attrs, 'height') >= 48);
+});
+
+test('ReplyGalleryCard fallback rows are accessible >= 48 tall buttons with 2-line titles', () => {
+  const src = readEts('components/ReplyGalleryCard.ets');
+  const row = [...components(src, 'Row')].find(
+    n => n.children.includes('fallbackRowLabel') && (n.attrs.get('onClick') ?? '').includes('openFallbackItem'),
+  );
+  assert.ok(row, 'Fallback row not found');
+  assert.ok(minDim(row.attrs, 'height') >= 48, 'Fallback row needs minHeight >= 48');
+  assert.equal(row.attrs.get('accessibilityGroup')?.trim(), 'true');
+  assert.match(row.attrs.get('accessibilityRole') ?? '', /BUTTON/);
+  const title = [...components(src, 'Text')].find(n => n.args === 'this.fallbackRowLabel(item)');
+  assert.ok(title && Number(title.attrs.get('maxLines')) >= 2);
+});
+
+test('ComposerBar and NewSessionComposer icon controls are 48x48 labeled and speed badges do not clip', () => {
+  const cb = readEts('components/ComposerBar.ets');
+  const cancelSwitch = [...components(cb, 'Stack|Row|Button')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('onCancelSwitchAgent'),
+  );
+  assert.ok(cancelSwitch && hitDim(cancelSwitch.attrs, 'width') >= 48 && hitDim(cancelSwitch.attrs, 'height') >= 48);
+  assert.ok(cancelSwitch.attrs.has('accessibilityText'));
+
+  const rmRef = [...components(cb, 'Stack|Row|Button')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('removePendingRef'),
+  );
+  assert.ok(rmRef && hitDim(rmRef.attrs, 'width') >= 48 && hitDim(rmRef.attrs, 'height') >= 48);
+  assert.ok(rmRef.attrs.has('accessibilityText'));
+
+  const cbSpeed = [...components(cb, 'Text')].find(n => n.args === 'this.speedLabel()');
+  assert.ok(cbSpeed && cbSpeed.attrs.get('maxFontScale')?.trim() === '1');
+
+  const nsc = readEts('components/NewSessionComposer.ets');
+  const wfBtn = [...components(nsc, 'Stack')].find(
+    n => n.children.includes("'flowchart'") && (n.attrs.get('onClick') ?? '').includes('onTapWorkflow'),
+  );
+  assert.ok(wfBtn && hitDim(wfBtn.attrs, 'width') >= 48 && hitDim(wfBtn.attrs, 'height') >= 48);
+  assert.ok(wfBtn.attrs.has('accessibilityText'));
+
+  const nscSpeed = [...components(nsc, 'Text')].find(n => n.args === 'this.speedLabel()');
+  assert.ok(nscSpeed && nscSpeed.attrs.get('maxFontScale')?.trim() === '1');
+});
+
+test('UsageDashboard selected bar dismiss button is 48x48 and labeled', () => {
+  const src = readEts('components/UsageDashboard.ets');
+  const btn = [...components(src, 'Stack|Row|Button')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('this.selected = -1'),
+  );
+  assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48);
+  assert.ok(btn.attrs.has('accessibilityText'));
+});
+
+test('SearchMarketplace back/close controls are 48x48 labeled and chips/buttons avoid 30-32vp clipping', () => {
+  const src = readEts('pages/SearchMarketplace.ets');
+  for (const [needle, clickNeedle, name] of [
+    ['BackArrow(', 'this.onBack()', 'TopBar back'],
+    ['BackArrow(', 'expandedSectionId = null', 'SeeAll back'],
+    ["'close'", 'hostSheetOpen = false', 'HostSheet close'],
+  ]) {
+    const btn = [...components(src, 'Button|Stack|Row')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn, `SearchMarketplace ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `SearchMarketplace ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `SearchMarketplace ${name} missing accessibilityText`);
+  }
+  const discChip = [...components(src, 'Row')].find(
+    n => n.children.includes('marketplaceCategoryLabel') && (n.attrs.get('onClick') ?? '').includes('discoverCategory = cat'),
+  );
+  assert.ok(discChip && !discChip.attrs.has('height'), 'Discover category chip should use minHeight, not fixed height(32)');
+  const instChip = [...components(src, 'Row')].find(
+    n => n.children.includes('installedCountForCategory') && (n.attrs.get('onClick') ?? '').includes('installedCategory = cat'),
+  );
+  assert.ok(instChip && !instChip.attrs.has('height'), 'Installed category chip should use minHeight, not fixed height(32)');
+});
+
+test('RemoteAccessPage reorder/close icon controls are 48x48 labeled and scan ports grows with text', () => {
+  const src = readEts('pages/RemoteAccessPage.ets');
+  for (const [icon, clickNeedle, name] of [
+    ["'chevron-up'", 'handleReorderSlot(entry.slot, -1)', 'move up'],
+    ["'chevron-down'", 'handleReorderSlot(entry.slot, 1)', 'move down'],
+    ["'close'", 'ownSheetOpen = false', 'close own relay sheet'],
+  ]) {
+    const btn = [...components(src, 'Stack|Button|Row')].find(
+      n => n.children.includes(icon) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn, `RemoteAccessPage ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `RemoteAccessPage ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `RemoteAccessPage ${name} missing accessibilityText`);
+  }
+  const scanBtn = [...components(src, 'Button')].find(
+    n => (n.attrs.get('onClick') ?? '').includes('scanLoopbackPorts'),
+  );
+  assert.ok(scanBtn && !scanBtn.attrs.has('height'), 'scanLoopbackPorts button should use minHeight instead of fixed height(34)');
+});
+
+test('HostViewPage filter clear and icon picker are 48x48 labeled and filter bar grows with text', () => {
+  const src = readEts('pages/HostViewPage.ets');
+  const clearBtn = [...components(src, 'Stack|Button|Row')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes("projectQuery = ''"),
+  );
+  assert.ok(clearBtn && hitDim(clearBtn.attrs, 'width') >= 48 && hitDim(clearBtn.attrs, 'height') >= 48);
+  assert.ok(clearBtn.attrs.has('accessibilityText'));
+
+  const iconBtn = [...components(src, 'Stack')].find(
+    n => n.children.includes('ProjectIconMark(') && (n.attrs.get('onClick') ?? '').includes('showIconPicker = true'),
+  );
+  assert.ok(iconBtn && hitDim(iconBtn.attrs, 'width') >= 48 && hitDim(iconBtn.attrs, 'height') >= 48);
+  assert.ok(iconBtn.attrs.has('accessibilityText'));
+
+  const filterRow = [...components(src, 'Row')].find(n => n.children.includes('filterProjectsPlaceholder'));
+  assert.ok(filterRow && !filterRow.attrs.has('height'), 'Project filter row should use minHeight instead of fixed height(36)');
+});
+
+test('WorkflowLibraryPage and WorkflowDetailPage header/search icon buttons are 48x48 labeled', () => {
+  const lib = readEts('pages/WorkflowLibraryPage.ets');
+  for (const [needle, clickNeedle, name] of [
+    ['BackArrow(', 'this.onBack()', 'back'],
+    ["'plus'", 'showAddModal = true', 'add'],
+    ["'close'", "searchText = ''", 'clear search'],
+  ]) {
+    const btn = [...components(lib, 'Stack|Button|Row')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn, `WorkflowLibraryPage ${name} not found`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48, `WorkflowLibraryPage ${name} < 48`);
+    assert.ok(btn.attrs.has('accessibilityText'), `WorkflowLibraryPage ${name} missing accessibilityText`);
+  }
+
+  const det = readEts('pages/WorkflowDetailPage.ets');
+  const backBtn = [...components(det, 'Stack|Button|Row')].find(
+    n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes('this.onBack()'),
+  );
+  assert.ok(backBtn && hitDim(backBtn.attrs, 'width') >= 48 && hitDim(backBtn.attrs, 'height') >= 48);
+  assert.ok(backBtn.attrs.has('accessibilityText'));
+
+  const moreBtn = [...components(det, 'Button|Stack|Row')].find(
+    n => n.children.includes("'more'") && n.attrs.has('bindMenu'),
+  );
+  assert.ok(moreBtn && hitDim(moreBtn.attrs, 'width') >= 48 && hitDim(moreBtn.attrs, 'height') >= 48);
+  assert.ok(moreBtn.attrs.has('accessibilityText'));
+});
