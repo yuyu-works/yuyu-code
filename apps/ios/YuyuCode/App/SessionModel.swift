@@ -2551,10 +2551,8 @@ final class SessionModel {
   func selectProvider(_ selection: ModelMenuProviderSelection, extraOptions: [String: ConfigValue] = [:]) {
     guard handover == nil, let currentAgentId = activeSessionAgentId else { return }
     if switched { clearSwitch() }
-    let running = ComposerStagedSwitchRouting.isTurnBusy(
-      isActivelyRunning: session?.isActivelyRunning == true,
-      isWaitingBackground: session?.isWaitingBackground == true
-    )
+    // Selection can be staged while background work drains. Delivery still waits for the switch.
+    let running = session?.isActivelyRunning == true
     let nextView: SessionProviderView? = selection.provider.map { provider in
       SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol)
     }

@@ -1,0 +1,31 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+/// The app target isn't linked into the package. Check the handoff from its actions to the
+/// protocol and state policies exercised in YuyuKit.
+struct AppActionBoundaryTests {
+  private func source(_ file: String, from start: String, to end: String) throws -> Substring {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let text = try String(contentsOf: root.appendingPathComponent("YuyuCode/\(file).swift"), encoding: .utf8)
+    let first = try #require(text.range(of: start), "Missing \(start) in \(file)")
+    let last = try #require(text[first.upperBound...].range(of: end), "Missing \(end) in \(file)")
+    return text[first.lowerBound..<last.lowerBound]
+  }
+
+  @Test func selectingAnAgentDoesNotWaitForBackgroundDelivery() throws {
+    let composer = try source("Session/Composer", from: "AgentPanel(", to: "pickProvider:")
+    let modes = try source("Session/Composer", from: "return ModeMenu.items(", to: "isDisabled:")
+    let provider = try source("App/SessionModel", from: "func selectProvider(", to: "let nextView:")
+    #expect(composer.contains("running: running"))
+    #expect(modes.contains("running: running"))
+    #expect(provider.contains("let running = session?.isActivelyRunning == true"))
+    #expect(
+      ComposerStagedSwitchRouting.shouldHoldSend(
+        isConnected: true, hasHeldMessages: false, hasStagedSwitch: true,
+        isActivelyRunning: false, isWaitingBackground: true))
+  }
+}
