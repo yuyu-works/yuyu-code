@@ -471,6 +471,125 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
       calls.filter((c) => c.args[0] === 'rev-parse' && c.args.includes('--verify')).length,
     ).toBeGreaterThanOrEqual(4)
   })
+
+  it('fails the whole task-folder create when reading an explicit base throws in one of two repositories', async () => {
+    const {
+      root,
+      repo: repoA,
+      commonGitDir: commonA,
+      wtAdminDir: adminA,
+      wtRoot,
+    } = await setupFakeRepo('repo-a')
+    const repoB = path.join(root, 'repo-b')
+    const commonB = path.join(repoB, '.git')
+    const adminB = path.join(commonB, 'worktrees')
+    await mkdir(adminB, { recursive: true })
+
+    const fakeA = createFakeGitExec({ repo: repoA, commonGitDir: commonA, wtAdminDir: adminA })
+    const fakeB = createFakeGitExec({ repo: repoB, commonGitDir: commonB, wtAdminDir: adminB })
+    const addCalls: RecordedCall[] = []
+
+    const exec: Exec = async (file, args, options) => {
+      if (args.includes('worktree') && args.includes('add')) {
+        addCalls.push({ args: [...args], options })
+      }
+      if (options.cwd === repoB && args[0] === 'rev-parse' && args.includes('--verify')) {
+        const rev = args[args.length - 1] ?? ''
+        if (
+          rev === 'refs/heads/origin/dev^{commit}' ||
+          rev === 'refs/remotes/origin/dev^{commit}'
+        ) {
+          return {
+            code: null,
+            stdout: '',
+            stderr: '',
+            failure: 'timeout',
+            message: 'timed out reading explicit base',
+          }
+        }
+      }
+      return options.cwd === repoB
+        ? fakeB.exec(file, args, options)
+        : fakeA.exec(file, args, options)
+    }
+
+    const wtGit = createWorktreeGit({
+      exec,
+      platform: PLATFORM,
+      homeDir: root,
+      checkoutWorkers: 4,
+    })
+
+    await expect(
+      wtGit.create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [repoA, repoB],
+        root: wtRoot,
+        base: 'origin/dev',
+        template: 'yuyu/{slug}',
+        text: 'explicit-base-error',
+      }),
+    ).rejects.toThrow('timed out reading explicit base')
+
+    expect(addCalls).toHaveLength(0)
+  })
+
+  it('uses the local branch if remote ref lookup fails, and throws the remote error when the local branch is absent', async () => {
+    const { repo, commonGitDir, wtAdminDir, wtRoot } = await setupFakeRepo()
+    const baseFake = createFakeGitExec({
+      repo,
+      commonGitDir,
+      wtAdminDir,
+      localBranches: ['main', 'dev'],
+      remoteRefs: {},
+    })
+
+    const exec: Exec = async (file, args, options) => {
+      if (args[0] === 'rev-parse' && args.includes('--verify')) {
+        const rev = args[args.length - 1] ?? ''
+        if (rev === 'refs/remotes/dev^{commit}' || rev === 'refs/remotes/origin/dev^{commit}') {
+          return {
+            code: null,
+            stdout: '',
+            stderr: '',
+            failure: 'timeout',
+            message: 'remote ref lookup timed out',
+          }
+        }
+      }
+      return baseFake.exec(file, args, options)
+    }
+
+    const wtGit = createWorktreeGit({
+      exec,
+      platform: PLATFORM,
+      homeDir: path.dirname(repo),
+      checkoutWorkers: 4,
+    })
+
+    // Local `dev` exists: remote error must not fail creation.
+    const localRec = await wtGit.create({
+      projectPath: repo,
+      root: wtRoot,
+      base: 'dev',
+      template: 'yuyu/{slug}',
+      text: 'local-ignores-remote-err',
+    })
+    expect(localRec.base).toBe('dev')
+    expect(localRec.baseOid).toBe(MAIN_OID)
+
+    // Local `origin/dev` does not exist: remote error must propagate.
+    await expect(
+      wtGit.create({
+        projectPath: repo,
+        root: wtRoot,
+        base: 'origin/dev',
+        template: 'yuyu/{slug}',
+        text: 'missing-local-throws-remote-err',
+      }),
+    ).rejects.toThrow('remote ref lookup timed out')
+  })
 })
 
 describe('real git checkout.workers config precedence, filters, and base resolution', () => {

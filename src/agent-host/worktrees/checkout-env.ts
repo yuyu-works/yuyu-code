@@ -113,15 +113,28 @@ export async function probeCreateRepositories(input: {
   const probed = await mapLimit(targets, TASK_FOLDER_CONCURRENCY, async (repo) => {
     try {
       if (explicitBase !== undefined) {
-        const [inside, matched] = await Promise.all([
+        const [insideResult, matchedResult] = await Promise.allSettled([
           input.isInsideWorkTree(repo),
           input.resolveExplicitBase(repo, explicitBase),
         ])
-        if (!inside) return null
-        if (matched !== null) {
-          probedBases.set(pathKey(repo, platform), { ...matched, matchedPreferred: true })
+        if (insideResult.status === 'rejected' || !insideResult.value) return null
+        if (matchedResult.status === 'fulfilled') {
+          if (matchedResult.value !== null) {
+            probedBases.set(pathKey(repo, platform), {
+              ...matchedResult.value,
+              matchedPreferred: true,
+            })
+            return repo
+          }
+          const resolved = await input.resolveCurrentOrDefaultBase(repo)
+          if (resolved === null) return null
+          probedBases.set(pathKey(repo, platform), { ...resolved, matchedPreferred: false })
           return repo
         }
+        // Keep the repository in `validRepos` if it is otherwise usable, without caching a base,
+        // so `resolveRepoBase` re-reads the explicit base and surfaces the error instead of
+        // silently omitting a repository from the task folder.
+        return (await input.resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
       }
       const resolved = await input.resolveCurrentOrDefaultBase(repo)
       if (resolved === null) return null

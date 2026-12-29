@@ -870,12 +870,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const oid = await resolveCommit(repo, checked)
       return oid !== null ? { base: checked, baseOid: oid } : null
     }
-    const [localOid, remoteDirectOid] = await Promise.all([
+    const [localResult, remoteDirectResult] = await Promise.allSettled([
       resolveCommit(repo, `refs/heads/${checked}`),
       resolveCommit(repo, `refs/remotes/${checked}`),
     ])
-    if (localOid !== null) return { base: checked, baseOid: localOid }
-    if (remoteDirectOid !== null) return { base: checked, baseOid: remoteDirectOid }
+    if (localResult.status === 'rejected') throw localResult.reason
+    if (localResult.value !== null) return { base: checked, baseOid: localResult.value }
+    if (remoteDirectResult.status === 'rejected') throw remoteDirectResult.reason
+    if (remoteDirectResult.value !== null) {
+      return { base: checked, baseOid: remoteDirectResult.value }
+    }
 
     const remote = await primaryRemote(repo)
     if (remote !== null) {
@@ -1175,11 +1179,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return ok(await git(target.repo, ['update-ref', '-d', ref, target.baseOid]))
   }
 
-  /**
-   * Runs `git worktree add`, again after a short wait when it met a worktree that a program
-   * outside Kettu is adding. `target` tells what a new branch's add may clear before that; an add
-   * of an existing branch leaves nothing.
-   */
   /** True when `checkout.workers` is already set in repo/global/system/env config, or cannot be checked. */
   async function hasConfiguredCheckoutWorkers(repo: string): Promise<boolean> {
     if (checkoutWorkers <= 1) return true
@@ -1201,6 +1200,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
   }
 
+  /**
+   * Runs `git worktree add`, again after a short wait when it met a worktree that a program
+   * outside Kettu is adding. `target` tells what a new branch's add may clear before that; an add
+   * of an existing branch leaves nothing.
+   */
   async function runWorktreeAdd(
     repo: string,
     targetPath: string,
