@@ -486,7 +486,8 @@ for (const isBack of [true, false]) {
     if (isBack) bringBack();
     world.isRestoring = false;
     await phone.check();
-    assert.deepEqual(endOf(phone), isBack ? ['approved', '', '', false] : ['none', 'over', 'expired', false]);
+    if (isBack) assert.deepEqual(endOf(phone), ['approved', '', '', false]);
+    else assert.deepEqual([shownOf(phone), phone.team.isRestoring], [asking, false]);
   });
 
   test(`a request whose time is up in a backup waits as well, and the approval ${end}`, async () => {
@@ -521,7 +522,7 @@ test('an approval by code waits as well until it is known who read the code', as
   assert.deepEqual([phone.asking, phone.code, world.alarms], [asking, code, []]);
   world.isRestoring = false;
   await phone.sync.refresh();
-  assert.deepEqual([endOf(phone), world.alarms], [['none', 'over', 'expired', false], []]);
+  assert.deepEqual([phone.asking, phone.code, phone.team.approval, world.alarms], [asking, code, 'none', []]);
 });
 
 test('without a clear answer about a restore no request ends', async () => {
@@ -543,7 +544,7 @@ test('without a clear answer about a restore no request ends', async () => {
   }
   world.answer = null;
   await phone.check();
-  assert.equal(phone.asking.end.reason, 'expired');
+  assert.deepEqual(phone.asking, asking);
 });
 
 test('what the user says while the server is asked about a restore counts', async () => {
@@ -651,7 +652,7 @@ test('an open invitation that a restored server does not know counts until the r
       assert.deepEqual([phone.asking, phone.team.isRestoring], [asking, true]);
       world.isRestoring = false;
       await phone.sync.refresh();
-      assert.deepEqual(endOf(phone), ['none', 'over', 'expired', false]);
+      assert.deepEqual([phone.asking, phone.team.isRestoring], [asking, false]);
       continue;
     }
     world.isRestoring = false;

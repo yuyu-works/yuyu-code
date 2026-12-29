@@ -322,7 +322,9 @@ export class TeamAsker {
       const { code, status } = asTeamRequestError(error);
       if (code === 'team_conflict') {
         // It came through, and only the answer got lost.
-        return (await this.api.request(teamId, request.id)).row.expiresAt;
+        const state = await this.readApplication(request);
+        if (state === null) throw new TeamRequestError('offline', 'network');
+        return state.row.expiresAt;
       }
       if (status !== 400 || request.model.length === 0) {
         throw error;
@@ -466,18 +468,29 @@ export class TeamAsker {
     return false;
   }
 
-  /** Whether the device that approved this one gave the answer to its code. Until that can be read, nothing changes. */
-  private async readAnswer(request: TeamOwnRequest, signer: TeamDevice): Promise<void> {
-    let state: TeamRequestState;
+  /** A missing detail row cannot prove expiry, even once a restore has finished. */
+  private async readApplication(request: TeamOwnRequest, retryMissing: boolean = false): Promise<TeamRequestState | null> {
     try {
-      state = await this.api.request(this.work.teamId, request.id);
+      return await this.api.request(this.work.teamId, request.id);
     } catch (error) {
       const failure = asTeamRequestError(error);
-      if (!failure.isDenial) {
-        throw failure;
+      if (!failure.isDenial) throw failure;
+      if (await this.isRestoring() || this.request !== request) return null;
+      if (retryMissing && failure.status === 404 && request.expiresAt === 0) {
+        // No receipt yet. Send the same request and device again, never a replacement.
+        await this.sendAgain();
+        return null;
       }
-      // The server keeps a request only for a while.
-      await this.expire(request);
+      throw new TeamRequestError('offline', 'network');
+    }
+  }
+
+  /** Whether the device that approved this one gave the answer to its code. Until that can be read, nothing changes. */
+  private async readAnswer(request: TeamOwnRequest, signer: TeamDevice): Promise<void> {
+    const state = await this.readApplication(request);
+    if (state === null || this.request !== request) return;
+    if (state.status === 'expired' || state.status === 'withdrawn' || state.status === 'declined') {
+      await this.close(state, request, true);
       return;
     }
     const id = teamIdText(signer.id);
@@ -494,23 +507,8 @@ export class TeamAsker {
   }
 
   private async readState(request: TeamOwnRequest, record: TeamRecord, isLast: boolean): Promise<boolean> {
-    let state: TeamRequestState;
-    try {
-      state = await this.api.request(this.work.teamId, request.id);
-    } catch (error) {
-      const failure = asTeamRequestError(error);
-      if (!failure.isDenial) {
-        throw failure;
-      }
-      if (request.expiresAt > 0) {
-        await this.expire(request);
-      } else if (!await this.isRestoring()) {
-        // It never got there.
-        await this.sendAgain();
-      }
-      return false;
-    }
-    return this.request === request && await this.take(state, request, record, isLast);
+    const state = await this.readApplication(request, true);
+    return state !== null && this.request === request && await this.take(state, request, record, isLast);
   }
 
   /** Ends a request that nobody can approve any more, unless its approval may come back. */

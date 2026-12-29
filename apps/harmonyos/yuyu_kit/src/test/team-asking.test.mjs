@@ -312,6 +312,67 @@ test('an approval ahead of every record in this pass survives a restart', async 
   assert.deepEqual([phone.team.approval, phone.team.deviceId], ['approved', world.request(requestId).deviceId]);
 });
 
+for (const status of [403, 404]) {
+  for (const stage of ['pending', 'old chain', 'reader']) {
+    test(`a single ${status} while checking an application preserves the device at ${stage}`, async () => {
+      const { world, phone, computer } = await newPhone();
+      await phone.ask(MODEL);
+      const { requestId } = phone.asking;
+      const device = world.request(requestId).deviceId;
+      const approve = async () => {
+        await world.readCode(phone.code, computer);
+        await world.approve(requestId, computer, 1);
+      };
+      if (stage === 'reader') await approve();
+      let record;
+      let denied = false;
+      let queries = 0;
+      world.answer = async (request, who) => {
+        if (stage === 'old chain' && request.path.includes('/chain/from/')) {
+          record ??= await world.route(request, who);
+          return record;
+        }
+        if (!isLooking(request)) return null;
+        if (stage === 'old chain' && ++queries === 1) {
+          await approve();
+          return null;
+        }
+        if (denied) return null;
+        denied = true;
+        return reply(status, { error: status === 403 ? 'forbidden' : 'not_found' });
+      };
+      await phone.sync.refresh();
+      assert.equal(denied, true);
+      assert.equal(phone.asking?.requestId, requestId);
+      assert.equal((await phone.saved()).keys.request.device.id, device);
+      assert.notEqual(phone.team.approval, 'approved');
+      world.answer = null;
+      await phone.restart();
+      if (stage === 'pending') await approve();
+      await phone.sync.refresh();
+      assert.deepEqual([phone.team.approval, phone.team.deviceId, world.requests.length], ['approved', device, 1]);
+    });
+  }
+}
+
+test('a conflict followed by an unreadable application preserves the submitted keys', async () => {
+  const { world, phone } = await newPhone();
+  world.answer = async (request, who) => {
+    if (isAsking(request)) {
+      await world.route(request, who);
+      return reply(409, { error: 'team_conflict' });
+    }
+    return isLooking(request) ? reply(404, { error: 'not_found' }) : null;
+  };
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'unreached');
+  assert.equal(phone.asking?.requestId, world.requests[0].requestId);
+  world.answer = null;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.equal(phone.asking.requestId, world.requests[0].requestId);
+  assert.equal(world.requests.length, 1);
+});
+
 test('an unknown request status cannot expire the device', async () => {
   const { world, phone } = await newPhone();
   await phone.ask(MODEL);
@@ -470,13 +531,18 @@ test('an approval waits until it is known who read the code', async () => {
 });
 
 for (const isApproved of [true, false]) {
-  test(`a request that the server has no more is over${isApproved ? ', also with an approval' : ''}`, async () => {
+  test(`a missing request is not an expiry (approved: ${isApproved})`, async () => {
     const { world, phone, computer } = await newPhone();
     await phone.ask(MODEL);
-    if (isApproved) await world.approve(phone.asking.requestId, computer, 1);
-    world.requests.length = 0;
+    const { requestId } = phone.asking;
+    if (isApproved) await world.approve(requestId, computer, 1);
+    const [row] = world.requests.splice(0);
     await phone.check();
-    assert.deepEqual([phone.team.approval, phone.asking.end.reason, world.alarms], ['none', 'expired', []]);
+    assert.deepEqual([phone.team.approval, phone.asking.requestId, world.alarms], ['none', requestId, []]);
+    // An explicit end from the server still makes room for another device.
+    world.requests.push({ ...row, status: 'expired' });
+    await phone.sync.refresh();
+    assert.equal(phone.asking.end.reason, 'expired');
     await phone.ask(MODEL);
     assert.deepEqual([phone.asking.step, phone.asking.isScannable], ['waiting', true]);
   });
