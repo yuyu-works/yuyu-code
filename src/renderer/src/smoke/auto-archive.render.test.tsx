@@ -14,7 +14,11 @@ import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as toastMod from '@renderer/components/ui/toast'
-import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  inboxUndoQueue,
+  openInboxItem,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'

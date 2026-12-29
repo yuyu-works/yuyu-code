@@ -1214,6 +1214,7 @@ export default function OverviewPage() {
     async (item: AgentInboxItem, answer: AgentInboxAnswer) => {
       if (msgBusyId) return
       const key = messageKey(item.id)
+      const epoch = holdEpochRef.current
       const nextKey = nextReviewKeyAfter(key)
       const archived =
         item.autoArchiveSummary === true &&
@@ -1224,6 +1225,7 @@ export default function OverviewPage() {
           answer === 'archive'
             ? await useAgentInboxStore.getState().archive(item.id)
             : await useAgentInboxStore.getState().answer(item.id, answer)
+        if (!mountedRef.current || holdEpochRef.current !== epoch) return
         const feedback = resolveHomeMessageSentFeedback(item, answer)
         setMessageSentHold({
           key,
@@ -2271,7 +2273,7 @@ export default function OverviewPage() {
   )
 
   const showList = !narrow || narrowView === 'list'
-  const showDetail = narrow === false || narrowView === 'detail'
+  const showDetail = !narrow || narrowView === 'detail'
   const canToggleContext =
     tab === 'review' && !picking && Boolean(selectedReview) && !answeredHold && !messageSentHold
   const canArchiveReports = tab === 'review' && archivableReportsCount > 0
@@ -3143,6 +3145,7 @@ export default function OverviewPage() {
                   ) : (
                     <HomeAgentMessageBody
                       key={selectedReview.key}
+                      visible={narrow !== null}
                       item={selectedReview.item}
                       header={renderSelectedHeader(selectedReview)}
                       contextChips={contextChipsNode}

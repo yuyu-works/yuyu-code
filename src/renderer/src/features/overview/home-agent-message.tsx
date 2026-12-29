@@ -468,10 +468,11 @@ function MessageVisualVariants({
 }
 
 // A picked row can be hidden behind a receipt, the batch controls, or the narrow list.
-function useVisibleMessage({ id, sessionId, unread }: AgentInboxItem) {
+function useVisibleMessage({ id, sessionId, unread }: AgentInboxItem, visible: boolean) {
   const active = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
   const hostId = useAgentInboxStore((s) => s.hosts[id] ?? null)
   useLayoutEffect(() => {
+    if (!visible) return
     const visibleMessage = { id, hostId, sessionId }
     useOverviewUiStore.setState({ visibleMessage })
     return () => {
@@ -479,18 +480,19 @@ function useVisibleMessage({ id, sessionId, unread }: AgentInboxItem) {
         useOverviewUiStore.setState({ visibleMessage: null })
       }
     }
-  }, [id, hostId, sessionId])
+  }, [visible, id, hostId, sessionId])
 
   useEffect(() => {
-    if (!active || !unread) return
+    if (!visible || !active || !unread) return
     const timer = window.setTimeout(() => {
       void useAgentInboxStore.getState().markRead(id, false)
     }, 600)
     return () => window.clearTimeout(timer)
-  }, [active, unread, id, hostId, sessionId])
+  }, [visible, active, unread, id, hostId, sessionId])
 }
 
 export interface HomeAgentMessageBodyProps {
+  visible?: boolean
   item: AgentInboxItem
   header: ReactNode
   contextChips?: ReactNode
@@ -507,6 +509,7 @@ export interface HomeAgentMessageBodyProps {
 
 /** Single-layer body + sticky unified action dock for a non-blocking `agentInbox` item. */
 export function HomeAgentMessageBody({
+  visible = true,
   item,
   header,
   contextChips,
@@ -521,13 +524,14 @@ export function HomeAgentMessageBody({
   onEnlarge,
 }: HomeAgentMessageBodyProps) {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
-  useVisibleMessage(item)
+  useVisibleMessage(item, visible)
   const archived = useSessionsStore(
     (s) =>
       item.autoArchiveSummary === true && isInboxItemSessionArchived(s.byId[item.sessionId], item),
   )
   const displayItem = localizeAutoFailedInboxItem(item, i18n.language)
   const { links, facts } = useMessageDetails(displayItem)
+  if (!visible) return null
   const hasVisualPreviews = Boolean(displayItem.options?.some((o) => Boolean(o.preview)))
   const mode = homeMessageViewModeOf(displayItem)
   const isQuestion = mode === 'question'

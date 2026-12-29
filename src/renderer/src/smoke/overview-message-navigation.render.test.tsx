@@ -182,3 +182,22 @@ it('returns to the list after the last reminder and reads new messages only in d
   await advance()
   expect(mark).toHaveBeenCalledExactlyOnceWith(item.id, false)
 })
+
+it('keeps a newly opened summary when the previous archive finishes late', async () => {
+  expect(openInboxItem('a', null, 'session-a')).toBe(true)
+  const container = await renderOverview(1200)
+  const archive = container.querySelector('[data-ov-primary]')
+  if (!archive) throw new Error('Missing archive button')
+  const pending = Promise.withResolvers<AgentInboxItem>()
+  const save = vi.spyOn(useAgentInboxStore.getState(), 'archive').mockReturnValue(pending.promise)
+  fireEvent.click(archive)
+  expect(save).toHaveBeenCalledOnce()
+  act(() => {
+    expect(openInboxItem('c', null, 'session-c')).toBe(true)
+  })
+  await act(async () => {
+    pending.resolve({ ...summary('a', 3), status: 'done' })
+  })
+  expect(container.querySelector('.k-ov-sent')).toBeNull()
+  expect(container.querySelector('.k-ov-detail-title')?.textContent).toBe('Summary c')
+})
