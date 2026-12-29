@@ -23,7 +23,7 @@ function setup(list, enabled = true) {
     if (method === 'agents.list') return list(host);
     if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: now };
     return null;
-  }, frame => frames.push(frame), () => now, enabled === null ? undefined : enabled);
+  }, frame => frames.push(frame), () => now, enabled);
   const last = () => frames.at(-1);
   const cards = () => last().limits.cards;
   const status = (status, id = one.id) => feed.receive(id, { type: 'event', event: { type: 'agent.status', status } });
@@ -168,8 +168,8 @@ test('login and safe quota errors without windows are visible, never-signed-in a
   feed.close();
 });
 
-test('the default gate leaves a date-only agent out of the old list and sends no extra requests', async () => {
-  const { feed, cards, requests } = setup(() => [agent()], null);
+test('with the gate off, a date-only agent stays out of the old list and sends no extra requests', async () => {
+  const { feed, cards, requests } = setup(() => [agent()], false);
   feed.open([one]);
   await feed.refresh();
   assert.deepEqual(cards(), []);

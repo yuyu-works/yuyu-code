@@ -17,6 +17,10 @@ vi.mock('@shared/yuyu/features', async (original) => ({
   ...(await original<typeof import('@shared/yuyu/features')>()),
   SUBSCRIPTION_ACCOUNTS: true,
 }))
+vi.mock('@shared/subscription-expiry', async (original) => ({
+  ...(await original<typeof import('@shared/subscription-expiry')>()),
+  SUBSCRIPTION_NOTICES: false,
+}))
 
 const { refresh, list, save } = vi.hoisted(() => ({
   refresh: vi.fn(),
