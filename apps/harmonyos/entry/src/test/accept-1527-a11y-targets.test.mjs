@@ -915,3 +915,19 @@ test('Bot management sheets label close buttons with 48x48 hit regions', () => {
     assert.ok(src.includes(".responseRegion({ x: -8, y: -8, width: 48, height: 48 })") && src.includes(".accessibilityRole(AccessibilityRoleType.BUTTON)") && src.includes(".accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')"), `${rel} close button should have 48x48 hit region and Close label`);
   }
 });
+
+test('BotSettingsPage, BotChannelEntryPage, BotWebhookDetailPage, and BotWorkRecordPage label close buttons and grow inputs', () => {
+  const bsp = readEts('pages/BotSettingsPage.ets');
+  assert.ok(!bsp.includes(".layoutWeight(1)\n                .height(38)\n                .padding(0)"), 'BotSettingsPage handle input should grow with large text');
+  assert.ok(bsp.includes(".responseRegion({ x: -6, y: -6, width: 48, height: 48 })\n          .accessibilityRole(AccessibilityRoleType.BUTTON)\n          .accessibilityText(botV2Strings(this.lang()).close)"), 'BotSettingsPage ROLE.md close button should have 48x48 hit target and label');
+
+  const bce = readEts('pages/BotChannelEntryPage.ets');
+  assert.ok(bce.includes(".responseRegion({ x: -9, y: -9, width: 48, height: 48 })\n            .accessibilityRole(AccessibilityRoleType.BUTTON)\n            .accessibilityText(botV2Strings(this.lang()).close)"), 'BotChannelEntryPage close button should have 48x48 hit target and label');
+
+  const bwd = readEts('pages/BotWebhookDetailPage.ets');
+  assert.ok(bwd.includes(".responseRegion({ x: -9, y: -9, width: 48, height: 48 })\n          .accessibilityRole(AccessibilityRoleType.BUTTON)\n          .accessibilityText(botV2Strings(this.lang).close)"), 'BotWebhookDetailPage close button should have 48x48 hit target and label');
+
+  const bwr = readEts('pages/BotWorkRecordPage.ets');
+  assert.ok(!bwr.includes(".layoutWeight(1)\n              .height(34)\n              .padding(0)"), 'BotWorkRecordPage search input should grow with large text');
+  assert.ok(bwr.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })\n              .accessibilityRole(AccessibilityRoleType.BUTTON)\n              .accessibilityText(botV2Strings(this.lang()).close)"), 'BotWorkRecordPage clear search button should have 48x48 hit target and label');
+});

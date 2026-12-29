@@ -1610,6 +1610,9 @@ export struct BotSettingsPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.savingIdentity) this.identitySheetOpen = false; });
           }
           .width('100%')
@@ -1635,8 +1638,8 @@ export struct BotSettingsPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
-                .height(38)
-                .padding(0)
+                .constraintSize({ minHeight: 38 })
+                .padding({ top: 6, bottom: 6 })
                 .onChange((v: string): void => { this.handleDraft = sanitizeBotHandleInput(v); });
             }
             .width('100%')
@@ -1713,6 +1716,9 @@ export struct BotSettingsPage {
           .borderRadius(18)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang()).close)
           .onClick((): void => { this.roleEditorOpen = false; });
 
           Text('ROLE.md')
@@ -1865,6 +1871,9 @@ export struct BotSettingsPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.savingMemory) this.addMemoryOpen = false; });
           }
           .width('100%')
