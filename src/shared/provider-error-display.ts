@@ -37,8 +37,7 @@ export function isStatusOnlyProviderError(
   if (typeof httpStatus !== 'number' || !Number.isFinite(httpStatus) || httpStatus <= 0) {
     return false
   }
-  const normalized =
-    rawMessage?.trim().replace(/\s+/g, ' ').replaceAll(REDACTED_MARKER, '*') ?? ''
+  const normalized = rawMessage?.trim().replace(/\s+/g, ' ').replaceAll(REDACTED_MARKER, '*') ?? ''
   if (!normalized) return true
   const lower = normalized.toLowerCase()
   const code = String(Math.trunc(httpStatus))

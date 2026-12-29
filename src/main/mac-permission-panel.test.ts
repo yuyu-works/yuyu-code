@@ -455,14 +455,14 @@ describe('mac permission panel remoteDesktop readiness', () => {
       },
     ]
     let spawnCount = 0
-    let crashCurrent: (() => void) | null = null
+    const helper: { crash: (() => void) | null } = { crash: null }
     const spawnProcess = vi.fn((): ManagedNativeProcess => {
       const idx = ++spawnCount
       let stdout: (chunk: Uint8Array) => void = () => {}
       let exit: (code: number | null, signal: string | null) => void = () => {}
       const emit = (msg: object) =>
         queueMicrotask(() => stdout(Buffer.from(`${JSON.stringify(msg)}\n`)))
-      crashCurrent = () => exit(1, null)
+      helper.crash = () => exit(1, null)
       return {
         write: (line) => {
           const msg = JSON.parse(line) as { type: string; id?: number }
@@ -566,7 +566,7 @@ describe('mac permission panel remoteDesktop readiness', () => {
       remoteDesktop: true,
     })
 
-    crashCurrent?.()
+    helper.crash?.()
     await vi.advanceTimersByTimeAsync(200)
     expect(desktop.getStatus()).toMatchObject({
       permissionsReady: false,
