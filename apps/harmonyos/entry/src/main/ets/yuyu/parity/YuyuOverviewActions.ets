@@ -57,9 +57,9 @@ export function overviewRevision(item: OverviewWorkItem): string {
   const s = item.session;
   const t = item.task;
   return JSON.stringify([item.id, item.online, item.title, item.projectPath, item.bucket, item.updatedAt,
-    item.unread, s?.createdAt, s?.startedAt, s?.pinnedAt, s?.pinScope, s?.interrupted, s?.bot, t?.createdAt,
+    item.unread, s?.createdAt, s?.startedAt, s?.pinned, s?.pinnedAt, s?.pinScope, s?.interrupted, s?.bot, t?.createdAt,
     t?.status, t?.pinnedAt, t?.pinScope, item.routine?.createdAt, item.routine?.activeRun?.id, item.request?.id,
-    item.botHostId, item.botId, item.dispatch?.id, item.dispatch?.status, item.canStop, item.canArchive,
+    item.botHostId, item.botId, item.botCreatedAt, item.dispatch?.id, item.dispatch?.status, item.canStop, item.canArchive,
     item.handOff?.latest.id, item.children.map(child => [child.id, child.createdAt, child.updatedAt])]);
 }
 
@@ -77,7 +77,17 @@ export class OverviewSelection {
   constructor(store: AppStore, item: OverviewWorkItem) {
     this.store = store;
     this.item = item;
-    this.paired = archiveHost(store, item.hostId);
+    const worker = archiveHost(store, item.hostId);
+    const home = item.botHostId;
+    const pairing = home ? store.hostPairingKey(home) : '';
+    this.paired = (): boolean => {
+      if (!worker()) return false;
+      if (!item.session?.bot) return true;
+      const id = store.resolveBotHomeHost(item.hostId, item.session.bot);
+      if (!home) return !store.hasPairedHost(id);
+      return id === home && store.hasPairedHost(home) && store.hostPairingKey(home) === pairing &&
+        store.botById(home, item.session.bot.botId)?.createdAt === item.botCreatedAt;
+    };
     this.revision = overviewRevision(item);
     if (item.task) this.sameTask = store.taskWriteGuard(item.hostId, item.task.id, item.task);
   }
@@ -96,6 +106,7 @@ export class OverviewSelection {
     if (item.session) {
       const s = this.store.findSession(item.session.id);
       return !!s && sameSession(item.session, s) && s.archivedAt === undefined && s.updatedAt === item.session.updatedAt &&
+        s.projectPath === item.session.projectPath && s.scratch === item.session.scratch && s.pinned === item.session.pinned &&
         s.pinnedAt === item.session.pinnedAt && s.pinScope === item.session.pinScope && s.startedAt === item.session.startedAt &&
         s.phase === item.session.phase && s.status === item.session.status && s.interrupted === item.session.interrupted;
     }
@@ -211,7 +222,7 @@ export class OverviewSelection {
       if (title.trim()) return this.store.updateTask(item.hostId, item.task.id, { title: title.trim() });
     } else if (item.session) {
       if (action === 'remove') return this.store.deleteSession(item.session.id, () => this.current());
-      if (action === 'read') return this.store.markSessionUnread(item.session.id, !item.session.unread);
+      if (action === 'read') return this.store.markSessionUnread(item.session.id, !item.unread);
       if (title.trim()) return this.store.renameSession(item.session.id, title.trim());
     }
     return false;

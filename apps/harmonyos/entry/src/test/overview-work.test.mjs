@@ -302,3 +302,25 @@ test('a pending reply is confirmed by its existing receipt without editing or re
   assert.equal(checks, 1);
   assert.deepEqual(writes, []);
 });
+
+test('a replacement Bot on the same home computer cannot inherit an archive receipt or a stale deep link', async () => {
+  const { store, scope, view, inspect, opened, targets, toasts } = fixture();
+  store.bots[0].createdAt = 10;
+  store.botSessions = [session('b', 'done', {
+    origin: 'bot_work', bot: { botId: 'bot', homeHostId: 'a', requestId: 'finished' },
+    phase: 'idle', status: 'idle', unread: true,
+  })];
+  const [item] = view().active;
+  const openBot = button(inspect(item), 'Open Bot');
+  store.archiveSession = async (id, children, valid) => valid();
+  const restored = [];
+  store.unarchiveSessionRestoringPin = async id => { restored.push(id); return true; };
+  const result = await scope.runOverviewBatch(store, targets([item]), 'archive', 'en');
+  assert.equal(result.succeeded, 1);
+  store.bots[0] = { ...store.bots[0], createdAt: 11 };
+  openBot.press();
+  toasts[0][2]();
+  await tick();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(restored, []);
+});

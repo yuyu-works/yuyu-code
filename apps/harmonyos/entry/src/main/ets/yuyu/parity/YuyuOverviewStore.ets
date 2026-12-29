@@ -35,6 +35,7 @@ export interface OverviewWorkItem extends OverviewWorkOrder {
   botName?: string;
   botHostId?: string;
   botId?: string;
+  botCreatedAt?: number;
   dispatch?: BotRequest;
 }
 
@@ -149,7 +150,8 @@ export function overviewBotTarget(store: AppStore, item: OverviewWorkItem): BotV
   } else if (!item.dispatch || !store.botRequests.some(r => r.id === item.dispatch?.id &&
     r.hostId === item.botHostId && r.botId === item.botId && r.createdAt === item.dispatch?.createdAt &&
     (r.targetHostId || r.hostId) === item.hostId)) return undefined;
-  return store.botById(item.botHostId, item.botId);
+  const bot = store.botById(item.botHostId, item.botId);
+  return bot?.createdAt === item.botCreatedAt ? bot : undefined;
 }
 
 function sessionKey(host: string, id: string): string {
@@ -312,7 +314,8 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
     const bot = s.origin === 'bot_work' || s.origin === 'bot_main';
     const home = s.bot ? store.resolveBotHomeHost(s.hostId, s.bot) : '';
     const botHostId = home && store.hasPairedHost(home) ? home : undefined;
-    const name = s.bot && botHostId ? store.botById(botHostId, s.bot.botId)?.name || s.bot.botName : s.bot?.botName;
+    const owner = s.bot && botHostId ? store.botById(botHostId, s.bot.botId) : undefined;
+    const name = owner?.name || s.bot?.botName;
     const key = JSON.stringify([s.hostId, home, s.bot?.botId]);
     const dispatch = s.bot?.requestId ? byId.get(key + s.bot.requestId) : bySession.get(key + rawSessionIdOf(s.id));
     if (dispatch) {
@@ -330,8 +333,8 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
       projectName: s.projectName, projectPath: s.scratch || node?.scratch ? '' : s.projectPath, bucket,
       title: s.title || s.agentName || w.session, activity: sessionActivity(s, bucket, w), unread, children,
       updatedAt: children.reduce((time, child) => Math.max(time, child.updatedAt), s.updatedAt),
-      session: s, botName: name, botHostId, botId: s.bot?.botId, dispatch, canStop,
-      canArchive: !canStop && !dispatch && !isActiveBotWork(s) && s.origin !== 'bot_main',
+      session: s, botName: name, botHostId, botId: s.bot?.botId, botCreatedAt: owner?.createdAt, dispatch, canStop,
+      canArchive: !canStop && !dispatch && !isActiveBotWork(s) && s.origin !== 'bot_main' && (!bot || !!owner),
       canResume: !bot && bucket === OverviewBucket.stopped && (!!s.interrupted || (s.lastTurn?.reason ?? s.lastTurnReason) === 'cancelled'),
     });
   };
@@ -361,13 +364,15 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
     if (shown.has(r)) continue;
     const worker = r.targetHostId || r.hostId;
     const botHostId = store.hasPairedHost(r.hostId) ? r.hostId : undefined;
-    const name = botHostId ? store.botById(botHostId, r.botId)?.name : undefined;
+    const owner = botHostId ? store.botById(botHostId, r.botId) : undefined;
+    const name = owner?.name;
     append({
       id: 'dispatch:' + r.hostId + '/' + r.id, hostId: worker, hostName: '', online: false,
       projectPath: r.projectPath || '', projectName: r.projectName, title: r.title || name || r.projectName || w.bot,
       kind: 'bot', bucket: r.status === 'waiting_user' ? OverviewBucket.waiting : OverviewBucket.running,
       activity: r.waitingTitle || r.prompt || r.agentId, updatedAt: r.updatedAt, unread: false, children: [],
-      dispatch: r, botHostId, botId: r.botId, botName: name, canStop: false, canArchive: false, canResume: false,
+      dispatch: r, botHostId, botId: r.botId, botName: name, botCreatedAt: owner?.createdAt,
+      canStop: false, canArchive: false, canResume: false,
     });
   }
   const failedRuns = new Map<string, InboxSenderThread>();
