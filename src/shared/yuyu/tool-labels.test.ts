@@ -13,6 +13,7 @@ import {
   displayBotMcpGrant,
   displayContextTool,
   displayExplicitToolTitle,
+  displayNamedTools,
   displayServerName,
   displayToolTitle,
   displayUsageServerName,
@@ -434,5 +435,15 @@ describe('built-in brand and template edge cases (#2227)', () => {
     expect(normalizeBuiltInToolTitle('mcp__kettu__browser_tabs', { toolKind: 'other' })).toBe(
       'mcp__kettu__browser_tabs',
     )
+  })
+
+  it('recognizes only per-segment named tool lists in displayNamedTools (#2227)', () => {
+    for (const locale of LOCALES) {
+      expect(displayNamedTools('kettu.list_sessions, kettu.get_session', locale)).toBe(
+        `${builtinToolTitle('list_sessions', locale)}, ${builtinToolTitle('get_session', locale)}`,
+      )
+      expect(displayNamedTools('kettu.SHORT', locale)).toBeNull()
+      expect(displayNamedTools('kettu.list_sessions, github.search', locale)).toBeNull()
+    }
   })
 })

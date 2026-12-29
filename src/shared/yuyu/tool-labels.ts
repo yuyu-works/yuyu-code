@@ -192,6 +192,24 @@ function displayDottedToolList(title: string, locale: string): string | null {
     .join(', ')
 }
 
+/**
+ * Brands a comma-separated list only when every segment parses as a named tool call (or bare
+ * built-in alias), matching mainline's tool recognition without dotted-list fallback. Returns
+ * null when any segment cannot be parsed as a named tool call.
+ */
+export function displayNamedTools(title: string, locale: string): string | null {
+  if (!title.includes(KETTU_SERVER)) return null
+  const names: string[] = []
+  for (const part of title.split(',')) {
+    const name = part.trim()
+    const call = mcpCallOf(name) ?? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: '))
+    if (call?.server === KETTU_SERVER) names.push(builtinToolTitle(call.tool, locale))
+    else if (call || builtinToolName(name) !== name) names.push(builtinToolName(name))
+    else return null
+  }
+  return names.join(', ')
+}
+
 export function displayToolTitle(
   title: string,
   locale: string,
@@ -201,20 +219,7 @@ export function displayToolTitle(
   if (context && !allowsAmbiguousToolTitle(context.toolKind, context.rawInput)) {
     return displayExplicitToolTitle(title, locale)
   }
-  const parts = title.split(',')
-  const names: string[] = []
-  for (const part of parts) {
-    const name = part.trim()
-    const call = mcpCallOf(name) ?? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: '))
-    if (call?.server === KETTU_SERVER) {
-      names.push(builtinToolTitle(call.tool, locale))
-    } else if (call || builtinToolName(name) !== name) {
-      names.push(builtinToolName(name))
-    } else {
-      return displayDottedToolList(title, locale) ?? title
-    }
-  }
-  return names.join(', ')
+  return displayNamedTools(title, locale) ?? displayDottedToolList(title, locale) ?? title
 }
 
 /** A running call's summary, or the names of all tools in a script when it has no summary. */
