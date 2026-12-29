@@ -409,15 +409,16 @@ function canCarryApproval(
       return true
     }
   }
+  const applied = kind === 'mcp_stdio' ? { ...old, projects: next.projects } : old
   if (
     kind === 'mcp_stdio' &&
     canonicalJson(old.projects) !== canonicalJson(next.projects) &&
-    canonicalJson({ ...old, projects: next.projects }) === canonicalJson(next)
+    canonicalJson(applied) === canonicalJson(next)
   ) {
     return true
   }
   const flag = kind === 'mcp_stdio' ? 'on' : 'enabled'
-  return old[flag] === true && canonicalJson({ ...old, [flag]: false }) === canonicalJson(next)
+  return old[flag] === true && canonicalJson({ ...applied, [flag]: false }) === canonicalJson(next)
 }
 
 /**
