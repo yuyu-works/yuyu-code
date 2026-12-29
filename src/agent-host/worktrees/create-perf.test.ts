@@ -530,7 +530,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
         template: 'yuyu/{slug}',
         text: 'explicit-base-error',
       }),
-    ).rejects.toThrow('timed out reading explicit base')
+    ).rejects.toThrow('git rev-parse: timed out')
 
     expect(addCalls).toHaveLength(0)
   })
@@ -549,13 +549,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
       if (args[0] === 'rev-parse' && args.includes('--verify')) {
         const rev = args[args.length - 1] ?? ''
         if (rev === 'refs/remotes/dev^{commit}' || rev === 'refs/remotes/origin/dev^{commit}') {
-          return {
-            code: null,
-            stdout: '',
-            stderr: '',
-            failure: 'timeout',
-            message: 'remote ref lookup timed out',
-          }
+          return failResult(128, 'fatal: remote ref lookup failed')
         }
       }
       return baseFake.exec(file, args, options)
@@ -588,7 +582,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
         template: 'yuyu/{slug}',
         text: 'missing-local-throws-remote-err',
       }),
-    ).rejects.toThrow('remote ref lookup timed out')
+    ).rejects.toThrow('fatal: remote ref lookup failed')
   })
 })
 
