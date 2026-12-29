@@ -26,19 +26,36 @@ public enum YuyuBrand {
     }
   }
 
+  public static func builtinToolTitle(_ tool: String) -> String {
+    shownName + (showsChinese ? "：" : ": ") + builtinToolName(tool)
+  }
+
+  public static func serverName(_ server: String) -> String {
+    server == "kettu" ? shownName : server
+  }
+
   /// Format only tool titles, preserving the original for routing and permissions.
   public static func toolTitle(_ title: String) -> String {
     guard title.contains("kettu") else { return title }
+    let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    if parts.count > 1,
+      parts.contains(where: { $0.hasPrefix("kettu.") }),
+      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
+    {
+      return parts.map { part in
+        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
+        return builtinToolTitle(String(part.dropFirst("kettu.".count)))
+      }.joined(separator: ", ")
+    }
     var names: [String] = []
-    for part in title.components(separatedBy: ",") {
-      let name = part.trimmingCharacters(in: .whitespaces)
+    for name in parts {
       let parsed =
         SafeTextParsers.parseMcpToolTitle(name)
         ?? ["mcp_kettu_", "mcp__kettu_"]
         .first(where: { name.hasPrefix($0) })
         .flatMap { SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst($0.count)) }
       if parsed?.server == "kettu", let tool = parsed?.tool {
-        names.append(shownName + (showsChinese ? "：" : ": ") + builtinToolName(tool))
+        names.append(builtinToolTitle(tool))
       } else if parsed != nil || builtinToolName(name) != name {
         names.append(builtinToolName(name))
       } else {

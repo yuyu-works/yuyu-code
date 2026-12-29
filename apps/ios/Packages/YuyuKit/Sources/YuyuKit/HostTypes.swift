@@ -352,7 +352,7 @@ public struct SessionActivity: Codable, Hashable, Sendable {
       return parts.map { part in
         guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
         let tool = String(part.dropFirst("kettu.".count))
-        return builtinName(tool) ?? YuyuBrand.toolTitle("mcp__kettu__\(tool)")
+        return builtinName(tool) ?? YuyuBrand.builtinToolTitle(tool)
       }.joined(separator: ", ")
     }
     var names: [String] = []

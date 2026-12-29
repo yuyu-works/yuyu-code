@@ -576,7 +576,7 @@ extension OpenRequest {
     case .mcpAsk(let tool):
       switch tool.permission?.elicitation {
       case .form(let server, _, _), .url(let server, _, _):
-        return Text("\(bold(VisibleText.singleLine(server))) asks for input")
+        return Text("\(bold(VisibleText.singleLine(YuyuBrand.serverName(server)))) asks for input")
       default: return Text(verbatim: tool.displayTitle)
       }
     case .publish(let e):

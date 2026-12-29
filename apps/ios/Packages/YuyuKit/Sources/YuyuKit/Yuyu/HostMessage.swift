@@ -45,6 +45,15 @@ public struct HostMessage: Codable, Hashable, Sendable {
     if key == "permission.setMode", let mode = params["mode"]?.stringValue {
       params["mode"] = HostMessage("claude.mode.\(mode).name").text.map(JSONValue.string)
     }
+    if key != "attention.botSshAccess", params["server"]?.stringValue == "kettu" {
+      params["server"] = .string(YuyuBrand.shownName)
+      if let tool = params["tool"]?.stringValue {
+        params["tool"] = .string(YuyuBrand.builtinToolName(tool))
+      }
+    }
+    if key == "attention.wantsToUse", let tool = params["tool"]?.stringValue {
+      params["tool"] = .string(YuyuBrand.toolTitle(tool))
+    }
     // A pause names its plan window by id, and it and a limit notice say when that resets in
     // milliseconds.
     let isPause = key.hasPrefix("routines.paused")

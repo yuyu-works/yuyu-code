@@ -300,8 +300,9 @@ extension ToolEntry {
     case .read, .edit, .delete, .move:
       if let path { return (verb, Self.relative(path, to: projectPath), true) }
       // A title such as "Read File" says no more than the verb.
-      let same = title.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
-      return (verb, same ? nil : title, false)
+      let shown = displayTitle
+      let same = shown.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
+      return (verb, same ? nil : shown, false)
     case .execute:
       return (verb, target.isEmpty ? nil : target, true)
     default:
