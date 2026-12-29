@@ -199,6 +199,7 @@ class NotificationController {
   private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
+  private publishedDigests: Map<string, string> = new Map();
   /** The same across restarts, so that what an earlier run left in the shade can be taken away. */
   private notices: PublishedNotices = new PublishedNotices((text: string): void => this.writePref(KEY_PUBLISHED, text));
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
@@ -390,6 +391,7 @@ class NotificationController {
     language: AppLanguage,
     activeSessionId: string | null = null,
     known: (notice: PublishedNotice) => boolean = (): boolean => false,
+    contentOf: (item: NeedItem) => string = (): string => '',
   ): Promise<void> {
     const totalWaiting = unifiedWaitingCount(items.length, pendingPairingCount);
     if (totalWaiting !== this.activeWaitingCount) {
@@ -407,19 +409,21 @@ class NotificationController {
       activeKeys.add(items[i].id);
     }
     const leftBehind = this.notices.gone(activeKeys, known);
+    // Capture the posting account and both pairings before a queued publication can change owners.
+    const content = items.map(contentOf);
 
     // A new account can arrive while the system is still accepting the previous notification.
     // Reconcile in order so the next pass can withdraw every completed publication.
     const revision = ++this.waitingRevision;
     const sync = this.waitingSync.then((): Promise<void> =>
-      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind));
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind, content));
     this.waitingSync = sync.catch((): void => {});
     await sync;
   }
 
   private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
     isForeground: boolean, language: AppLanguage, activeSessionId: string | null,
-    activeKeys: Set<string>, leftBehind: PublishedNotice[]): Promise<void> {
+    activeKeys: Set<string>, leftBehind: PublishedNotice[], content: string[]): Promise<void> {
     if (revision !== this.waitingRevision) return;
     await this.syncBadgeNumber(totalWaiting);
 
@@ -438,6 +442,7 @@ class NotificationController {
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
         this.publishedWaitingIds.delete(key);
+        this.publishedDigests.delete(key);
         this.notices.remove(key);
         this.untrackSessionNotification(key);
         await this.cancelById(notifId);
@@ -456,14 +461,14 @@ class NotificationController {
         if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
-        if (alreadyPublished && !languageChanged) {
-          continue;
-        }
+        const digest = await NoticeSubjects.digest(content[i]);
+        if (revision !== this.waitingRevision) return;
+        if (alreadyPublished && !languageChanged && this.publishedDigests.get(item.id) === digest) continue;
         // Skip local alert while the user is actively viewing this exact session in the foreground.
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, language, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, digest, alreadyPublished);
       }
     }
     if (revision !== this.waitingRevision) return;
@@ -830,6 +835,7 @@ class NotificationController {
       const id = this.publishedWaitingIds.get(list[i]);
       if (id !== undefined) {
         this.publishedWaitingIds.delete(list[i]);
+        this.publishedDigests.delete(list[i]);
         this.notices.remove(list[i]);
         await this.cancelById(id);
       }
@@ -868,6 +874,7 @@ class NotificationController {
 
   async cancelAll(): Promise<void> {
     this.publishedWaitingIds.clear();
+    this.publishedDigests.clear();
     this.notices.clear();
     this.publishedSessionKeys.clear();
     this.subjects.clear();
@@ -892,6 +899,7 @@ class NotificationController {
     item: NeedItem,
     language: AppLanguage,
     copy: SystemTabletStrings,
+    digest: string,
     silent: boolean = false,
   ): Promise<void> {
     const revision = this.waitingRevision;
@@ -902,7 +910,8 @@ class NotificationController {
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
     const isQuestion = openReq?.kind === 'questions' && question !== undefined;
-    const isSecretQuestion = isQuestion && question !== undefined && question.secret === true;
+    const isSecretQuestion = isQuestion && question !== undefined &&
+      (question.secret === true || question.prompts?.some(prompt => prompt.secret === true) === true);
 
     const showDetails = this.prefs.showDetails;
     const title = showDetails ? item.title : item.hostName;
@@ -937,8 +946,6 @@ class NotificationController {
       }
     }
 
-    const digest = await NoticeSubjects.digest(NoticeSubjects.content(item));
-    if (revision !== this.waitingRevision) return;
     const tapParams: NotificationDeepLinkParams = { kind: 'overview', inbox: true,
       hostId: item.hostId, itemId: item.id, sessionId: item.sessionId, entryId: openReq?.entryId };
     const tapAgent = await this.createWantAgent(tapParams, notifId);
@@ -952,7 +959,7 @@ class NotificationController {
       id: notifId, itemId: item.id, digest, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
     });
 
-    if (isPermission && permission !== undefined) {
+    if (digest && isPermission && permission !== undefined) {
       const isDestructive = permissionRiskOf(permission) === 'destructive';
       // Destructive commands, redacted notifications, auth-before-allow, requests asking for extra access,
       // missing/truncated/multi-step commands, or requests without a one-time allow option omit Allow once.
@@ -982,9 +989,8 @@ class NotificationController {
         actionButtons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
     } else if (isQuestion && question !== undefined) {
-      const canInlineReply = showDetails &&
-        !isSecretQuestion &&
-        !question.multiSelect &&
+      const canInlineReply = digest.length > 0 && showDetails && !question.submitted && !question.questionEnd &&
+        !isSecretQuestion && !question.multiSelect && !question.prompts?.[0]?.multiSelect &&
         (question.prompts === undefined || question.prompts.length <= 1);
       if (canInlineReply) {
         // Offer up to 2 short option buttons alongside Reply when concise choices exist.
@@ -1070,6 +1076,7 @@ class NotificationController {
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
       this.publishedWaitingIds.set(item.id, notifId);
+      this.publishedDigests.set(item.id, digest);
       const hostIds: string[] = [item.hostId];
       if (item.botHomeHostId !== undefined && item.botHomeHostId !== item.hostId) hostIds.push(item.botHomeHostId);
       this.notices.add({ key: item.id, id: notifId, hostIds, sessionId: item.sessionId ?? '' });

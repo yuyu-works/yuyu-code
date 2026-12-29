@@ -1332,8 +1332,8 @@ struct Index {
   }
 
   syncStatusBar(): void {
-    this.backfillRoutine();
     systemColorMode.show(resolveThemeColorModePolicy(this.store.themePreference, this.pinnedMode()).effectiveOverride);
+    this.backfillRoutine();
     const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
     if (win === undefined) return;
     const dark = this.isDark();
@@ -2623,7 +2623,8 @@ struct Index {
     ): void => {
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
       void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId,
-        (notice: PublishedNotice): boolean => this.store.waitsKnown(notice, items));
+        (notice: PublishedNotice): boolean => this.store.waitsKnown(notice, items),
+        (item: NeedItem): string => NoticeSubjects.content(item, this.store.workflowOwner(), id => this.store.hostPairingKey(id)));
       this.tellGoneRequest();
       void notificationController.syncPairingRequestNotification(pairingSummary, foreground, lang);
     };
@@ -3791,8 +3792,10 @@ struct Index {
     }
     const host = sessionId.split('/')[0];
     const scope = this.store.overviewResolutionScope(host);
+    const contentOf = (item: NeedItem): string => item.hostId === host ?
+      NoticeSubjects.content(item, this.store.workflowOwner(), id => this.store.hostPairingKey(id)) : '';
     const before = noticedRequest(this.store.globalNeedItems(), sessionId, press.requestId);
-    const content = before ? NoticeSubjects.content(before) : '';
+    const content = before ? contentOf(before) : '';
     const verified = !!scope && !!press.digest && content.length > 0 && await NoticeSubjects.digest(content) === press.digest;
     if (this.security.locked || securityLock.isLocked || scope !== this.store.overviewResolutionScope(host)) return;
     const items = this.store.globalNeedItems();
@@ -3800,11 +3803,11 @@ struct Index {
     if (target === undefined && (press.action === 'allow' || press.action === 'deny' || press.action === 'reply')) {
       this.tellIfGone(sessionId, press.requestId);
     }
-    const matches = verified && target?.hostOnline === true && NoticeSubjects.content(target) === content;
+    const matches = verified && target?.hostOnline === true && contentOf(target) === content;
     const check = (id: string): void => {
       const current = noticedRequest(this.store.globalNeedItems(), sessionId, id);
       if (!matches || !current?.hostOnline || id !== press.requestId || this.security.locked || securityLock.isLocked ||
-        scope !== this.store.overviewResolutionScope(host) || NoticeSubjects.content(current) !== content) {
+        scope !== this.store.overviewResolutionScope(host) || contentOf(current) !== content) {
         throw new AnswerNotShown(id);
       }
     };
@@ -3856,13 +3859,10 @@ struct Index {
         }
       }
     }
-    if (scope !== this.store.overviewResolutionScope(host)) return;
+    if (scope !== this.store.overviewResolutionScope(host) || this.security.locked || securityLock.isLocked) return;
+    if (press.action === 'reply' && press.replyText) NoticeSubjects.rememberReply(this.store.inboxNotes, host, press);
     this.pushShell({ kind: 'need', hostId: host,
       targetId: press.itemId || press.requestId || press.entryId || sessionId });
-    if (press.replyText.length > 0) {
-      const draft = this.store.draftText(sessionId);
-      this.store.setDraft(sessionId, draft.length > 0 ? `${draft}\n${press.replyText}` : press.replyText);
-    }
   }
 
   /** A button of a notification found its request gone, or the app has only just started and does not know yet. */

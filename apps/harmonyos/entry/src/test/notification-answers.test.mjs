@@ -108,7 +108,12 @@ function phone(overrides = {}, beforeOpen = () => {}) {
       showToast: (text) => done.push(['toast', text]),
       globalNeedItems: () => items,
       isHostConnected: () => store.online,
-      overviewResolutionScope: id => 'pairing/' + id,
+      owner: 'person-a',
+      pairings: new Map(),
+      inboxNotes: new Map(),
+      workflowOwner: () => store.owner,
+      hostPairingKey: id => store.pairings.get(id) ?? 'pairing/' + id,
+      overviewResolutionScope: id => store.owner + '/' + store.hostPairingKey(id),
       resolvePermissionOutcome: async (id, request, choice, note, check) => {
         check(request);
         done.push(['permission', id, request, choice]);
@@ -168,7 +173,8 @@ function phone(overrides = {}, beforeOpen = () => {}) {
         : { ...want, parameters: { ...want.parameters, key: 'kettuReplyText', data: typed } });
       await deliver();
     };
-    const post = (list) => controller.syncWaitingItems(list, 0, false, 'en');
+    const post = (list) => controller.syncWaitingItems(list, 0, false, 'en', null, undefined,
+      item => answers.NoticeSubjects.content(item, store.workflowOwner(), store.hostPairingKey));
     return { controller, ability, page, store, items, done, drafts, press, post, deliver, pending, settle };
   };
   const button = (title) => {
@@ -244,7 +250,9 @@ test('a reply goes to no other question of the session, and its words are kept',
   app.drafts.set('mac/s1', 'Half a message');
   await app.press(reply, 'the dev branch');
   assert.deepEqual(app.done, [['need', 'mac', 'mac/s1::ask-1']]);
-  assert.equal(app.drafts.get('mac/s1'), 'Half a message\nthe dev branch');
+  assert.equal(app.drafts.get('mac/s1'), 'Half a message');
+  const key = await answers.NoticeSubjects.replyKey(question('ask-1'), app.store.workflowOwner(), app.store.hostPairingKey);
+  assert.equal(app.store.inboxNotes.get(key)?.text, 'the dev branch');
 });
 
 test('a button whose request is gone says so once that is known', async () => {
@@ -268,7 +276,9 @@ test('a reply the computer did not take opens the inbox item with its words', as
   app.drafts.set('mac/s1', 'Half a message');
   await app.press(on.button('notifActionReply'), 'the dev branch');
   assert.deepEqual(app.done, [['question', 'mac/s1', 'ask-1', 'the dev branch'], ['need', 'mac', 'mac/s1::ask-1']]);
-  assert.equal(app.drafts.get('mac/s1'), 'Half a message\nthe dev branch');
+  assert.equal(app.drafts.get('mac/s1'), 'Half a message');
+  const key = await answers.NoticeSubjects.replyKey(question('ask-1'), app.store.workflowOwner(), app.store.hostPairingKey);
+  assert.equal(app.store.inboxNotes.get(key)?.text, 'the dev branch');
 });
 
 test('a reply is read under the name its field was given', async () => {
@@ -409,7 +419,9 @@ test('after a restart the buttons still work, or open the session while nothing 
   const cold = on.start([question('ask-3', 's1', { hostOnline: false })]);
   await cold.press(on.button('notifActionReply'), 'dev');
   assert.deepEqual(cold.done, [['need', 'mac', 'mac/s1::ask-3']], 'its computer is not connected');
-  assert.equal(cold.drafts.get('mac/s1'), 'dev');
+  assert.equal(cold.drafts.size, 0);
+  const key = await answers.NoticeSubjects.replyKey(question('ask-3'), cold.store.workflowOwner(), cold.store.hostPairingKey);
+  assert.equal(cold.store.inboxNotes.get(key)?.text, 'dev');
 
   for (const [key, value] of on.stored) if (typeof value === 'string') on.stored.set(key, '{broken');
   const broken = on.start([permission()]);
@@ -874,7 +886,7 @@ test('a withdrawn notification forgets its NoticeSubjects token so a late tap on
 });
 
 
-test('external deep-link URIs carrying action=allow or action=deny only open the session', async () => {
+test('external deep links carrying an old action and request only open that inbox request', async () => {
   const uris = [
     'com.anzhiyu.yuyucode.harmonyos://notification-action?hostId=mac&sessionId=mac%2Fs1&action=allow&requestId=req-1',
     'com.anzhiyu.yuyucode.harmonyos://notification-action?hostId=mac&sessionId=mac%2Fs1&action=deny&requestId=req-1',
@@ -886,7 +898,7 @@ test('external deep-link URIs carrying action=allow or action=deny only open the
     const app = on.start([permission()]);
     await app.post(app.items);
     await app.press({ uri });
-    assert.deepEqual(app.done, [['open', 'mac/s1', '']], uri);
+    assert.deepEqual(app.done, [['need', 'mac', 'req-1']], uri);
   }
 });
 
@@ -1250,7 +1262,8 @@ for (const state of ['muted', 'visible', 'preparing', 'publishing']) {
     }
     let posted;
     store.onNotificationStateChanged = (items, count) => {
-      posted = controller.syncWaitingItems(items, count, false, 'en');
+      posted = controller.syncWaitingItems(items, count, false, 'en', null, undefined,
+        item => answers.NoticeSubjects.content(item, 'account-a', id => id));
     };
     store.syncNotificationsNow();
     const first = posted;
@@ -1314,4 +1327,71 @@ test('reopening notification storage restores switches and existing notification
   assert.equal(prefs.liveUpdates, false);
   await app.press(deny);
   assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'no']]);
+});
+
+test('a posted permission stays bound to its posting account, worker, Bot home and request incarnation', async () => {
+  for (const changed of ['account', 'pairing', 'home', 'origin', 'time', 'duplicate']) {
+    const on = phone();
+    const app = on.start([permission('req-1', 's1', { botId: 'bot', botHomeHostId: 'home' })]);
+    await app.post(app.items);
+    const allow = on.button('notifActionAllowOnce');
+    if (changed === 'account') app.store.owner = 'person-b';
+    if (changed === 'pairing') app.store.pairings.set('mac', 'paired-again');
+    if (changed === 'home') app.store.pairings.set('home', 'another-home');
+    if (changed === 'origin') app.items[0].botHomeHostId = 'different';
+    if (changed === 'time') app.items[0].askedAt++;
+    if (changed === 'duplicate') app.items.push({ ...app.items[0], id: 'mac/s1::other' });
+    await app.press(allow);
+    assert.deepEqual(app.done, [['need', 'mac', 'mac/s1::req-1']], changed);
+    assert.doesNotMatch(JSON.stringify([...on.stored]), /person-a|pairing\/mac|npm test/);
+  }
+});
+
+test('re-publishing an identical request for a different owner retires the previous buttons', async () => {
+  const on = phone();
+  const app = on.start([permission()]);
+  await app.post(app.items);
+  const old = on.button('notifActionDeny');
+  app.store.owner = 'person-b';
+  await app.post(app.items);
+  const current = on.button('notifActionDeny');
+  assert.notEqual(current.parameters.kettuNotice, old.parameters.kettuNotice);
+  await app.press(old);
+  assert.deepEqual(app.done, [['need', 'mac', 'mac/s1::req-1']]);
+  await app.press(current);
+  assert.deepEqual(app.done[1], ['permission', 'mac/s1', 'req-1', 'no']);
+});
+
+test('a reply entered before the waiting list arrives is only readable on the original question', async () => {
+  const on = phone();
+  const item = question();
+  await on.start().post([item]);
+  const app = on.start();
+  await app.press(on.button('notifActionReply'), 'Only in the original request');
+  assert.equal(app.drafts.size, 0);
+  assert.deepEqual(app.done, [['need', 'mac', item.id]]);
+  const notes = app.store.inboxNotes;
+  const find = async row => notes.get(await answers.NoticeSubjects.replyKey(row,
+    app.store.workflowOwner(), app.store.hostPairingKey))?.text;
+  assert.equal(await find(item), 'Only in the original request');
+  assert.equal(await find(question('another')), undefined);
+  assert.equal(await find({ ...item, askedAt: 2 }), undefined);
+  app.store.owner = 'different';
+  assert.equal(await find(item), undefined);
+  app.store.owner = 'person-a';
+  app.store.pairings.set('mac', 'other');
+  assert.equal(await find(item), undefined);
+});
+
+test('a retired notification format without posting identity cannot answer the current request', async () => {
+  const on = phone();
+  const original = on.start([permission()]);
+  await original.post(original.items);
+  const button = on.button('notifActionAllowOnce');
+  const kept = JSON.parse(on.stored.get('notifSubjects'));
+  delete kept[0].subject.digest;
+  on.stored.set('notifSubjects', JSON.stringify(kept));
+  const later = on.start([permission()]);
+  await later.press(button);
+  assert.deepEqual(later.done, [['need', 'mac', 'mac/s1::req-1']]);
 });
