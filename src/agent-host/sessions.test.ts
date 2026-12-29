@@ -39672,6 +39672,121 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
   })
 
+  it('recomputes reply timing note when retrying a failed inbox answer', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-retry')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    let now = answeredAt
+    const at = (next: number) => {
+      now = next
+      h.setClock(next)
+    }
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => now })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const answer = (inboxId: string, time: number): FromYuyuEvent => ({
+      kind: 'inbox_answer',
+      inboxId,
+      inboxKind: 'hand_off',
+      answeredAt: time,
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+    const entryText = async (sessions: SessionManager, id: string, prefix: string) => {
+      const snap = await sessions.snapshot(id)
+      const entry = snap.entries.find(
+        (e) =>
+          e.kind === 'user' &&
+          e.content
+            .map((p) => (p.type === 'text' ? p.text : ''))
+            .join('')
+            .startsWith(prefix),
+      )
+      return entry?.kind === 'user'
+        ? entry.content.map((p) => (p.type === 'text' ? p.text : '')).join('')
+        : ''
+    }
+    const { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const card = (title: string) =>
+        inbox.add({ sessionId: id, kind: 'hand_off', title, taskTitle: 'Release' })
+      const first = card('Tag the release')
+
+      // 1. Prompt delivery fails (retryInternal path), then retries 30m later with a newer card.
+      failNextPrompt = true
+      const firstTime = formatRetryAtIso(answeredAt)
+      expect(await sessions.deliverInboxAnswer(id, 'Ship it', answer(first.id, answeredAt))).toBe(
+        true,
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      expect(sentText(1)).toBe(`Ship it\n\nReply timing: the user answered at ${firstTime}.`)
+
+      at(answeredAt + 30 * 60_000)
+      const second = card('Publish the notes')
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(2)).toContain(`the user answered at ${firstTime}.`)
+      expect(sentText(2).match(/Reply timing:/g)).toHaveLength(1)
+      expect(sentText(2)).toContain('waited 30 min before it reached you')
+      expect(sentText(2)).toContain(`"Publish the notes" (${second.id})`)
+      expect(await entryText(sessions, id, 'Ship it')).toBe(sentText(2))
+
+      // 2. Connect fails (retryUnsentPrompt path), then retries 45m later with another newer card.
+      await sessions.close(id)
+      const origResume = h.getRuntime('antigravity').connection.resumeSession!
+      let failResume = true
+      h.getRuntime('antigravity').connection.resumeSession = async (...args) => {
+        if (failResume) {
+          failResume = false
+          throw new AgentRequestError('agent_error', 'Process crashed')
+        }
+        return origResume(...args)
+      }
+      const secondAnsweredAt = now
+      const secondTime = formatRetryAtIso(secondAnsweredAt)
+      expect(
+        await sessions.deliverInboxAnswer(
+          id,
+          'Retry after crash',
+          answer(second.id, secondAnsweredAt),
+        ),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('failed'))
+
+      at(secondAnsweredAt + 45 * 60_000)
+      const third = card('Archive release')
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(3)).toContain(`the user answered at ${secondTime}.`)
+      expect(sentText(3).match(/Reply timing:/g)).toHaveLength(1)
+      expect(sentText(3)).toContain('waited 45 min before it reached you')
+      expect(sentText(3)).toContain(`"Archive release" (${third.id})`)
+      expect(await entryText(sessions, id, 'Retry after crash')).toBe(sentText(3))
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('keeps quota failures and history on the selected account until an explicit retry', async () => {
     const repo = path.join(dir, 'repo-quota-switch')
     await mkdir(repo, { recursive: true })
