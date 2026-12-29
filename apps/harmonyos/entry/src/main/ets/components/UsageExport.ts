@@ -1,6 +1,6 @@
 import { emptyParts, partsTotal } from '../state/UsageTypes';
 import type { TokenParts, UsageMetric, UsagePage } from '../state/UsageTypes';
-import { addUsageParts, usageCurrencies, usageDayTotals, usageFigures, usageValue } from './UsageStats';
+import { addUsageParts, usageCurrencies, usageDayTotals, usageFigures, usagePageClock, usageValue } from './UsageStats';
 
 export interface UsageFile { name: string; text: string; }
 export type UsageFileFormat = 'csv' | 'json';
@@ -132,8 +132,11 @@ export function usageExport(page: UsagePage, metric: UsageMetric, agent: string 
       const segments = path.replace(/\\/g, '/').replace(/\/+$/, '').split('/');
       add(projects, path, segments[segments.length - 1], item.agentId, item.parts);
     }
+  }
+  const byHour = usagePageClock(page);
+  if (byHour) {
     for (let i = 0; i < 24; i++) clock.push(emptyParts());
-    for (const item of page.summary.clock) {
+    for (const item of byHour) {
       if (agent === null || agent === item.agentId) addUsageParts(clock[item.hour], item.parts);
     }
   }

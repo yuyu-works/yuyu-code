@@ -125,6 +125,24 @@ nonisolated enum UsageFormat {
     date(at).formatted(.dateTime.hour().minute())
   }
 
+  /// Keep the phone's clock format even when the date has a fixed month-day order.
+  static func lastRead(_ at: Date, now: Date, offline: Bool) -> String {
+    let calendar = Calendar.current
+    let time = clock(at.timeIntervalSince1970 * 1000)
+    let stamp: String
+    if calendar.isDate(at, inSameDayAs: now) {
+      stamp = time
+    } else if ShownLanguage.locale.language.languageCode == "zh" {
+      let month = calendar.component(.month, from: at)
+      let day = calendar.component(.day, from: at)
+      stamp = String(format: "%02d-%02d", month, day) + " " + time
+    } else {
+      let day = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(Locale(identifier: "en_US")).format(at)
+      stamp = day + ", " + time
+    }
+    return offline ? String(localized: "Offline · Last read \(stamp)") : String(localized: "Last read \(stamp)")
+  }
+
   /// When a window resets: the time today, the weekday and time within the week, else the date.
   static func reset(_ at: Double) -> String {
     let date = date(at)

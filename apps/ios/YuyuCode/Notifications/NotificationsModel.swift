@@ -799,9 +799,11 @@ final class NotificationsModel {
 
   /// A background push: a notification that no longer applies is withdrawn.
   func receivedBackground(_ userInfo: [AnyHashable: Any]) async -> Bool {
-    guard let sealed = userInfo["sealed"] as? String, let push = PushOpener.shared()?.open(sealed) else { return false }
+    guard let sealed = userInfo["sealed"] as? String, let opener = PushOpener.shared(), let push = opener.open(sealed)
+    else { return false }
     guard case .withdraw(let sessionId) = push.kind else { return false }
     let removedNotice = await removeDelivered(tag: push.tag)
+    guard opener.withdrawsWaitingActivity(push) else { return removedNotice }
     var clearedActivity = false
     if let host = host(signedAs: push.host), app?.foreground == true, host.isLive {
       syncLiveActivitiesNow(force: true)
