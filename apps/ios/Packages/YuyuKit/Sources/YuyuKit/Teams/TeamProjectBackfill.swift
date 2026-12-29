@@ -179,6 +179,41 @@ extension TeamSync {
     }
   }
 
+  /// Reserve the last head checks, rekey check and upload together. Leave enough room
+  /// after a team batch to start at least one project and check both of its heads.
+  func checkedDelivery(
+    _ batch: [TeamSealedKey], from sender: Data, group: String, held: Held, look: Look, team: TeamRecord,
+    project: TeamRecord?, id: String?
+  ) async throws(TeamServerError) -> Bool {
+    let name = held.place.team
+    let count = TeamServer.deliveryRequests - (id == nil ? 1 : 0)
+    let keep = id == nil ? TeamServer.deliveryRequests + 3 : 0
+    guard look.api.canDeliver(name, project: id), look.api.requestsLeft >= count + keep,
+      saveDelivery(held, look), let reservation = await requests.reserve(count, forSync: true)
+    else {
+      look.retryBackfill = true
+      return false
+    }
+    defer { requests.window.release(reservation.id) }
+    var api = look.api
+    api.finalPass = reservation
+    guard try await api.matches(team, in: name) else {
+      look.retryBackfill = true
+      return false
+    }
+    if let project, try await api.matches(project, in: name, project: id) == false {
+      look.retryBackfill = true
+      return false
+    }
+    guard try await api.rekeys(name).allSatisfy({ $0.projectId != nil && $0.projectId != id }),
+      !isOver, !Task.isCancelled, !held.isPaused(id), requests.isCurrent
+    else {
+      look.retryBackfill = true
+      return false
+    }
+    return try await deliver(batch, from: sender, project: id, group: group, held: held, look: look, api: api)
+  }
+
   /// One bounded batch per project per pass. Failed writes are retried by a fresh read, never by
   /// resending a sealed request after a wait.
   func backfill(
@@ -211,28 +246,9 @@ extension TeamSync {
           team: team, project: project, sender: sender, keys: keys, look: look, plan: plan, retry: true)
       }
       guard !batch.isEmpty else { return }
-      let name = held.saved.detail.id
-      // Reserve the entire final check before it starts. If access expires, a new
-      // pass must verify both heads and removals again before any upload.
-      guard look.api.canDeliver(name, project: id),
-        look.api.requestsLeft >= TeamServer.deliveryRequests, saveDelivery(held, look),
-        let reservation = await requests.reserve(TeamServer.deliveryRequests, forSync: true)
-      else {
-        look.retryBackfill = true
-        return
-      }
-      defer { requests.window.release(reservation.id) }
-      var api = look.api
-      api.finalPass = reservation
-      guard try await api.matches(team, in: name),
-        try await api.matches(project, in: name, project: id),
-        try await api.rekeys(name).allSatisfy({ $0.projectId != nil && $0.projectId != id }),
-        !isOver, !Task.isCancelled, !held.isPaused(id), requests.isCurrent
-      else {
-        look.retryBackfill = true
-        return
-      }
-      guard try await deliver(batch, from: own.id, project: id, group: "", held: held, look: look, api: api)
+      guard
+        try await checkedDelivery(
+          batch, from: own.id, group: "", held: held, look: look, team: team, project: project, id: id)
       else { return }
       progress.delivered(batch)
       held.saved[id].backfill = progress

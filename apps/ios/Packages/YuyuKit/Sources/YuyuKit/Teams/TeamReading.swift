@@ -267,6 +267,8 @@ extension TeamSync {
     let team = Area(
       held: held, look: look, project: nil, record: record,
       reader: TeamReader(record: record, team: nil, keys: teamKeys), effective: nil)
+    // Give the team's own keys their turn even when the project list spans several passes.
+    await handOver(team)
     await keep(\.withdrawn, .withdrawals, id: record.state.scope.team, team) { try TeamText.withdrawn(in: $0) }
 
     let known = held.saved.scopes.filter { !$0.key.isEmpty && !$0.value.isLeft }.map(\.key)
@@ -293,6 +295,7 @@ extension TeamSync {
         // Scheduling changes the order of reads only, never the visible order.
         held.saved.detail.projects.sort { position[$0.id, default: 0] < position[$1.id, default: 0] }
         if isListed, area.mayDeliver {
+          await handOver(area)
           await backfill(held, look, team: record, project: area.record, id: id, keys: area.reader.keys)
         }
       }
@@ -304,8 +307,11 @@ extension TeamSync {
       save(held)
     }
     guard !isOver, !team.isStopped else { return }
-    if !held.saved.owed.isEmpty, saveDelivery(held, look) {
-      await handOver(held, look, [team] + areas)
+    // Only a complete visit can tell us which projects an approval still needs.
+    if look.isWhole, !held.saved.owed.isEmpty {
+      let scopes = [""] + held.saved.detail.projects.map(\.id)
+      held.saved.owed = held.saved.owed.filter { !$0.value.done.isSuperset(of: scopes) }
+      save(held)
     }
 
     // Several projects can use the same version of a skill that the team shares.
@@ -609,11 +615,14 @@ extension TeamSync {
 
   /// Hands the keys that are here over to devices that this phone let in. It is tried again until each of them has all
   /// that its account may have.
-  private func handOver(_ held: Held, _ look: Look, _ areas: [Area]) async {
-    guard let own = held.device, let team = held.record, look.listed != nil, !look.isRestoring,
-      !look.isBehind, !look.gaps.contains(nil), !held.renewals.contains(where: { $0.project == nil })
+  private func handOver(_ area: Area) async {
+    let (held, look, project) = (area.held, area.look, area.project)
+    guard !held.saved.owed.isEmpty, let own = held.device, let team = held.record,
+      area.mayDeliver, look.listed != nil, !look.isRestoring, !look.isBehind, !look.gaps.contains(nil),
+      !held.renewals.contains(where: { $0.project == nil || $0.project == project }),
+      let sender = team.state.devices[own.id], look.allowsDelivery(to: sender, id: TeamIDs.text(own.id))
     else { return }
-    for (id, owed) in held.saved.owed {
+    for (id, owed) in held.saved.owed where !owed.done.contains(project ?? "") {
       let bytes = TeamIDs.bytes(id) ?? Data()
       let known = team.state.devices[bytes]
       guard let device = known, !device.revoked,
@@ -623,51 +632,47 @@ extension TeamSync {
         if known != nil || owed.until <= time.date() { held.saved.owed[id] = nil }
         continue
       }
-      for area in areas where !isOver && !area.isStopped && !owed.done.contains(area.project ?? "") {
-        guard area.mayDeliver, !held.renewals.contains(where: { $0.project == area.project }),
-          look.allowsDelivery(to: device, id: id)
-        else { continue }
-        let state = area.record.state
-        // Whoever is not in a project gets a key of their own once they are.
-        if let first = state.firstKey(for: device, team: team.state) {
-          guard first <= state.epoch else { continue }
-          let scope = area.project ?? ""
-          var delivered = held.saved.owed[id]?.delivered ?? [:]
-          let needed = IndexSet(integersIn: Int(first)...Int(state.epoch))
-          let remaining = needed.subtracting(delivered[scope] ?? [])
-          let plan = held.saved[area.project].deliveryRetries?[id] ?? TeamDeliveryRetry()
-          let epochs = remaining.reversed().map { UInt64($0) }.filter { area.reader.keys[$0] != nil }
-          var sending = epochs.filter { plan.allows(id, $0, retry: false) }
-          if sending.isEmpty, let retry = epochs.first(where: { plan.allows(id, $0, retry: true) }) {
-            sending = [retry]
+      guard !isOver, !look.receiptWriteFailed else { return }
+      guard look.allowsDelivery(to: device, id: id) else { continue }
+      let state = area.record.state
+      // Whoever is not in a project gets a key of their own once they are.
+      if let first = state.firstKey(for: device, team: team.state) {
+        guard first <= state.epoch else { continue }
+        let scope = area.project ?? ""
+        var delivered = held.saved.owed[id]?.delivered ?? [:]
+        let needed = IndexSet(integersIn: Int(first)...Int(state.epoch))
+        let remaining = needed.subtracting(delivered[scope] ?? [])
+        let plan = held.saved[area.project].deliveryRetries?[id] ?? TeamDeliveryRetry()
+        let epochs = remaining.reversed().map { UInt64($0) }.filter { area.reader.keys[$0] != nil }
+        var sending = epochs.filter { plan.allows(id, $0, retry: false) }
+        if sending.isEmpty, let retry = epochs.first(where: { plan.allows(id, $0, retry: true) }) {
+          sending = [retry]
+        }
+        guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: sending) else { continue }
+        do throws(TeamServerError) {
+          for batch in keys.batches(of: plan.limit) {
+            guard
+              try await checkedDelivery(
+                batch, from: own.id, group: id, held: held, look: look, team: team,
+                project: project == nil ? nil : area.record, id: project)
+            else { break }
+            for key in batch { delivered[scope, default: []].insert(Int(key.epoch)) }
+            held.saved.owed[id]?.delivered = delivered
+            guard saveDelivery(held, look) else { return }
           }
-          guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: sending) else { continue }
-          do throws(TeamServerError) {
-            for batch in keys.batches(of: plan.limit) {
-              guard
-                try await deliver(
-                  batch, from: own.id, project: area.project, group: id, held: held, look: look, api: look.api)
-              else { break }
-              for key in batch { delivered[scope, default: []].insert(Int(key.epoch)) }
-              held.saved.owed[id]?.delivered = delivered
-              guard saveDelivery(held, look) else { return }
-            }
-            guard needed.isSubset(of: delivered[scope] ?? []) else {
-              if !sending.isEmpty { look.retryBackfill = true }
-              continue
-            }
-            delivered[scope] = nil
-            held.saved.owed[id]?.delivered = delivered.isEmpty ? nil : delivered
-          } catch {
-            look.retryBackfill = true
-            Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")
+          guard needed.isSubset(of: delivered[scope] ?? []) else {
+            if !sending.isEmpty { look.retryBackfill = true }
             continue
           }
+          delivered[scope] = nil
+          held.saved.owed[id]?.delivered = delivered.isEmpty ? nil : delivered
+        } catch {
+          look.retryBackfill = true
+          Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")
+          continue
         }
-        held.saved.owed[id]?.done.insert(area.project ?? "")
       }
-      let all = [""] + held.saved.detail.projects.map(\.id)
-      if look.isWhole, let done = held.saved.owed[id]?.done, done.isSuperset(of: all) { held.saved.owed[id] = nil }
+      held.saved.owed[id]?.done.insert(project ?? "")
     }
     save(held)
   }
