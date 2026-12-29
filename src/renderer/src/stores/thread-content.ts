@@ -71,6 +71,9 @@ export function sameContent(a: readonly UserContent[], b: readonly UserContent[]
   return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
 }
 
+// Snapshot clock correction ignores small differences, so allow the same drift on echoes.
+export const CLOCK_SKEW_MS = 2000
+
 /** What the window already knew when a message went out. */
 export interface SendPoint {
   sentAt: number
@@ -92,7 +95,8 @@ export function matchesSend(
   if (point.deviceId === null ? entry.device : !entry.device) return false
   if (point.deviceId && entry.device?.id !== point.deviceId) return false
   // Without a device id even a new entry after the old tail can predate the send.
-  if ((!follows || point.deviceId === undefined) && (entry.at ?? 0) < point.sentAt) return false
+  const checkTime = !follows || point.deviceId === undefined
+  if (checkTime && (entry.at ?? 0) < point.sentAt - CLOCK_SKEW_MS) return false
   return sameContent(content, entry.content)
 }
 

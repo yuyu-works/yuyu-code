@@ -155,16 +155,58 @@ describe('messages over a connection that loses answers', () => {
     expect(session.looksFor()).toBe(false)
   })
 
+  async function keepPage() {
+    const { useThreadsStore } = await import('./threads')
+    useThreadsStore.setState(({ replicas }) => ({
+      replicas: { [SESSION]: { ...replicas[SESSION]!, kept: true, status: 'loading' } },
+    }))
+  }
+
+  async function identifyLaptop() {
+    const { useHostsStore } = await import('./hosts')
+    useHostsStore.setState({
+      status: {
+        self: { name: 'Laptop', deviceId: 'd1', platform: 'darwin', version: '1', model: '' },
+        hosts: null,
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+  }
+
+  it.each(['queue', 'kept page', 'live patch'])(
+    'recognizes a send on a host one second behind via a %s',
+    async (source) => {
+      const hostNow = NOW - 1_000
+      held = { ...snapshot(1, [before]), hostNow }
+      if (source === 'live patch') vi.stubGlobal('window', { kettu: { client: 'web' } })
+      const session = await open()
+      if (source !== 'live patch') await identifyLaptop()
+      if (source === 'kept page') await keepPage()
+      const message = session.followMessage(SESSION, text('go on'), { shown: source !== 'queue' })
+      const ours = sentEntry('ours', 'go on', hostNow)
+      if (source === 'queue') {
+        const item = {
+          id: 'q1',
+          content: text('go on'),
+          device: { id: 'd1', name: 'Laptop' },
+          at: hostNow,
+        }
+        await session.reconnect({ ...snapshot(2, [before], [item]), hostNow })
+      } else {
+        if (source === 'live patch') session.patch(2, [{ op: 'entry.add', entry: ours }])
+        else await session.reconnect({ ...snapshot(2, [before, ours]), hostNow })
+        expect(session.ids()).toEqual(['u1', 'ours'])
+      }
+      expect(message.failed(lost)).toBe(false)
+    },
+  )
+
   it.each(['kept', 'ready'])('rejects a recent pre-send echo on a %s page', async (page) => {
     const session = await open()
-    if (page === 'kept') {
-      const { useThreadsStore } = await import('./threads')
-      useThreadsStore.setState(({ replicas }) => ({
-        replicas: { [SESSION]: { ...replicas[SESSION]!, kept: true, status: 'loading' } },
-      }))
-    }
+    if (page === 'kept') await keepPage()
     const message = session.followMessage(SESSION, text('go on'), { shown: true })
-    await session.reconnect(snapshot(2, [before, sentEntry('phone', 'go on', NOW - 1_000)]))
+    await session.reconnect(snapshot(2, [before, sentEntry('phone', 'go on', NOW - 3_000)]))
     expect(message.failed(lost)).toBe(true)
     expect(session.ids()).toEqual(['u1', 'phone'])
   })
@@ -188,20 +230,12 @@ describe('messages over a connection that loses answers', () => {
   })
 
   it('ignores another device until this computer sends the same words', async () => {
-    const { useHostsStore } = await import('./hosts')
-    useHostsStore.setState({
-      status: {
-        self: { name: 'Laptop', deviceId: 'd1', platform: 'darwin', version: '1', model: '' },
-        hosts: null,
-        plainTextKey: false,
-        keyFailed: false,
-      },
-    })
     const session = await open()
+    await identifyLaptop()
     const arrived = vi.fn()
     const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
     const device = { id: 'd2', name: 'Phone' }
-    const phone = { ...sentEntry('other', 'go on', NOW + 1), device }
+    const phone = { ...sentEntry('other', 'go on', NOW - 1_000), device }
     session.patch(2, [{ op: 'entry.add', entry: phone }])
     expect(session.ids()?.at(-1)).toMatch(/^sending-/)
     await session.reconnect(

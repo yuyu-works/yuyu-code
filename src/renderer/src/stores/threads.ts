@@ -91,6 +91,7 @@ import {
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
 import {
+  CLOCK_SKEW_MS,
   echoOf,
   matchesSend,
   isIdleStatus,
@@ -554,8 +555,6 @@ function refreshFailed(sessionId: string, error: unknown): void {
 
 // A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
 // turn's clocks step each time a session is opened.
-const CLOCK_SKEW_MS = 2000
-
 function clockOffsetOf(snapshot: SessionSnapshot): number {
   if (snapshot.hostNow === undefined) return 0
   const offset = Date.now() - snapshot.hostNow
