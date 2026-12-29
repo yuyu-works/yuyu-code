@@ -1743,9 +1743,9 @@ describe('fresh re-verification before allowing on the island', () => {
     })
     const singleUse = item?.entry.permission?.options.filter((o) => o.kind === 'allow_once')
     expect.soft(singleUse?.map((o) => o.id)).toEqual(['allow_once'])
-    expect.soft(item?.entry.permission?.options).toContainEqual(
-      expect.objectContaining({ id: 'cancel', kind: 'reject_once' }),
-    )
+    expect
+      .soft(item?.entry.permission?.options)
+      .toContainEqual(expect.objectContaining({ id: 'cancel', kind: 'reject_once' }))
     const island = await runningMutable(() => entry)
     try {
       const once = island.card().options.find((o) => o.style === 'allow_once')
