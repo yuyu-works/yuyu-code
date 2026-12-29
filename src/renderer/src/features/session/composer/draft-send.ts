@@ -44,14 +44,9 @@ import {
   writeDraft,
   writePendingSend,
 } from './drafts'
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-import { setDraftHostMentions } from './host-mentions'
-import { setDraftModelMentions } from './model-mentions'
-import { setDraftMentions } from './plugin-mentions'
-=======
+import { hydrateDraftHostMentions, setDraftHostMentions } from './host-mentions'
 import { hydrateDraftModelMentions, setDraftModelMentions } from './model-mentions'
 import { hydrateDraftMentions, setDraftMentions } from './plugin-mentions'
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import { normalizeLineBreaks } from './editor-selection'
 import { hydrateDraftSessionMentions, setDraftSessionMentions } from './session-mentions'
 import type { Taken } from './use-prompt-box'
@@ -116,6 +111,7 @@ export function showRestoredDraft(draft: string, hostId: string): void {
   hydrateDraftQuotes(draft)
   hydrateDraftSessionMentions(draft)
   hydrateDraftModelMentions(draft)
+  hydrateDraftHostMentions(draft)
   hydrateDraftArtifactAttachments(draft)
   hydrateDraftBrowserAnnotations(draft)
   hydrateDraftDelegateTarget(draft)

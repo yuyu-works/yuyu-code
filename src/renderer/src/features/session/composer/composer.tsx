@@ -1583,11 +1583,7 @@ function ComposerInner({
     ...(botModeOptions ?? {}),
     isDisabled: (choice) => Boolean(keptPage || handover || botModeOptions?.isDisabled?.(choice)),
     scopeKey: optionScopeKey,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    agentId: pending?.agentId ?? session.agentId,
-=======
     agentId: modeAgentId,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   })
   const modeControl = side?.mode ?? ownModeControl
 
@@ -3782,13 +3778,7 @@ function ComposerInner({
           isScratch={isScratch}
           sessionTitleText={session.title}
           agentId={session.agentId}
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-          originFullAccess={
-            typeof mode?.value === 'string' && isFullAccessMode(mode.value, session.agentId)
-          }
-=======
           originFullAccess={isFullAccessMode(mode?.value, modeAgentId)}
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.

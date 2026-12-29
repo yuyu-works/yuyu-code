@@ -431,6 +431,21 @@ describe('a timed-out send saved before remote session keys', () => {
     },
   )
 
+  it('restores computer chips into a Bot composer already showing the draft', async () => {
+    const ref = { kind: 'host', id: 'h1', hostId: other, name: 'Builder', platform: 'linux' }
+    const text = 'Check [[host:h1]]'
+    stored.set('draft:same', JSON.stringify({ text, attachments: [], hostMentions: [ref] }))
+    const app = await lateBotList()
+    const { draftHostMentions } = await import('./host-mentions')
+    const hide = app.showsDraft(draft, () => '')
+    await app.finish()
+    app.refreshMigratedDraft('same', draft)
+    app.showRestoredDraft(draft, host)
+    expect(app.readDraft(draft)).toBe(text)
+    expect(draftHostMentions(draft)).toEqual([ref])
+    hide()
+  })
+
   it.each(['local', 'unknown', 'second host', 'edit', 'clear', 'live box'])(
     'does not claim a late Bot draft after a conflicting %s',
     async (reason) => {
