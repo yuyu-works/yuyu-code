@@ -424,7 +424,10 @@ async function startHost(
   const heldCleanupTimer = vi
     .spyOn(internal.deliveryActions.heldCleanups, 'arm')
     .mockImplementation(() => {})
-  const wrapTracked = <T extends object, K extends keyof T>(target: T, key: K) => {
+  const wrapTracked = <T extends object, K extends keyof T>(
+    target: T,
+    key: K,
+  ): { mockRestore(): void } => {
     const original = target[key] as unknown as (...args: unknown[]) => Promise<unknown>
     return vi.spyOn(target, key as never).mockImplementation(function (
       this: unknown,
