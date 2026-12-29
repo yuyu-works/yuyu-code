@@ -23,7 +23,7 @@ vi.mock(import('@shared/yuyu/features'), async (original) => ({
 
 vi.mock(import('../storage'), async (original) => ({
   ...(await original()),
-  run: vi.fn(async () => null),
+  run: vi.fn(async () => null as never),
 }))
 
 const MAIN = vectors.regions.main
