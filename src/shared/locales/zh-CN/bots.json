@@ -238,13 +238,13 @@
     "ownTitle": "{{name}} 的{{noun, cjkSpaced}}",
     "oneBot": "一个{{noun, cjkSpaced}}只接一个 Bot，在那里叫它不用写代号。",
     "connectHint": "给 {{name}} 建一个自己的{{noun, cjkSpaced}}，名字和头像用 {{name}} 的，再把凭据填在这里。",
-    "keptOn": "凭据存在 {{home}} 的钥匙串里 · 由 {{home}} 收发",
+    "keptOn": "凭据存在 {{home}} 的系统安全存储里 · 由 {{home}} 收发",
     "changeField": "换 {{field}}",
     "changeCredentials": "换凭据",
     "changeTitle": "换 {{name}} 的{{noun, cjkSpaced}}凭据",
     "connectTitle": "给 {{name}} 连接 {{channel}}",
     "secretKept": "留空就用原来的。",
-    "dialogNote": "保存前会先测一次。凭据只存在 {{home}} 的钥匙串里，不写进插件设置和日志。",
+    "dialogNote": "保存前会先测一次。凭据只存在 {{home}} 的系统安全存储里，不写进插件设置和日志。",
     "save": "保存",
     "cancel": "取消",
     "pairTitle": "绑定你的 {{channel}} 账号",
@@ -2162,7 +2162,7 @@
     }
   },
   "external": {
-    "keyNote": "存进这台电脑的钥匙串。<page>去 Manus 生成一个</page>",
+    "keyNote": "存进这台电脑的系统安全存储。<page>去 Manus 生成一个</page>",
     "kind": {
       "muse": "非官方连接",
       "cue": "官方接口",
@@ -2359,7 +2359,7 @@
       },
       "throughNote": {
         "muse": "开源（MIT），运行在 {{host}} 上，随 Kettu 一起更新",
-        "cue": "用你生成的 key，存在 {{host}} 的钥匙串里",
+        "cue": "用你生成的 key，存在 {{host}} 的系统安全存储里",
         "dots": "实验功能，OpenAI 改版后可能用不了"
       },
       "there": "在 {{name}} 里管理",

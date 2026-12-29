@@ -258,13 +258,13 @@
     "ownTitle": "{{name}}'s {{noun}}",
     "oneBot": "Each {{noun}} serves one Bot, so nobody types a handle there.",
     "connectHint": "Create {{name}}'s own {{noun}}, with {{name}}'s name and picture, then enter its credentials here.",
-    "keptOn": "Credentials kept in {{home}}'s keychain · {{home}} sends and receives",
+    "keptOn": "Credentials kept in the system’s secure storage on {{home}} · {{home}} sends and receives",
     "changeField": "Change {{field}}",
     "changeCredentials": "Change credentials",
     "changeTitle": "Change the credentials of {{name}}'s {{noun}}",
     "connectTitle": "Connect {{channel}} to {{name}}",
     "secretKept": "Leave empty to keep the current one.",
-    "dialogNote": "It is tested before it is saved. Credentials stay only in {{home}}'s keychain, never in plugin settings or logs.",
+    "dialogNote": "It is tested before it is saved. Credentials stay only in the system’s secure storage on {{home}}, never in plugin settings or logs.",
     "save": "Save",
     "cancel": "Cancel",
     "pairTitle": "Pair your {{channel}} account",
@@ -2254,7 +2254,7 @@
     }
   },
   "external": {
-    "keyNote": "Kept in this computer's keychain. <page>Create one at Manus</page>",
+    "keyNote": "Kept in the system’s secure storage on this computer. <page>Create one at Manus</page>",
     "kind": {
       "muse": "Unofficial",
       "cue": "Official API",
@@ -2454,7 +2454,7 @@
       },
       "throughNote": {
         "muse": "Open source (MIT), runs on {{host}}, updated with Kettu",
-        "cue": "With the key you made, kept in the keychain of {{host}}",
+        "cue": "With the key you made, kept in the system’s secure storage on {{host}}",
         "dots": "An experiment, which a change at OpenAI may break"
       },
       "there": "Managed in {{name}}",

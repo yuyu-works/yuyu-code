@@ -157,6 +157,8 @@ export interface SwarmPendingApproval {
   entryId: string;
   requestId: string | null;
   title: string;
+  /** Unbranded original title or activity text used for list keys; never drawn. */
+  rawTitle?: string;
   /** Raw text binds the expanded state and decides whether the whole request fits. */
   ask?: string;
   shownAsk?: string;
@@ -182,6 +184,8 @@ export interface SwarmLaneTask {
   id: string;
   agentId: string;
   title: string;
+  /** Unbranded original title or activity text used for list keys; never drawn. */
+  rawTitle?: string;
   status: SwarmLaneTaskStatus;
   start: number;
   end?: number;
@@ -276,6 +280,7 @@ interface InternalTask {
   agentId: string;
   agentKey: string;
   title: string;
+  rawTitle?: string;
   status: SwarmLaneTaskStatus;
   start: number;
   end?: number;
@@ -1453,6 +1458,7 @@ export function deriveSwarmLanes(
         agentId: member.name,
         agentKey: memberKey,
         title: activeApproval.title.length > 0 ? activeApproval.title : member.name,
+        rawTitle: activeApproval.rawTitle,
         status: 'waiting',
         start,
         approval: activeApproval,
@@ -1596,6 +1602,7 @@ export function deriveSwarmLanes(
       status: internal.status,
       start: internal.start,
     };
+    if (internal.rawTitle !== undefined) out.rawTitle = internal.rawTitle;
     if (internal.end !== undefined) out.end = internal.end;
     if (internal.handoffTo !== undefined) out.handoffTo = internal.handoffTo;
     if (internal.ask !== undefined) out.ask = internal.ask;
@@ -1748,4 +1755,30 @@ export function deriveSwarmBoardMessages(
     out.push(msg);
   }
   return out;
+}
+
+/** List key for a Swarm pending approval row using raw title and UI language. */
+export function swarmApprovalRowKey(approval: SwarmPendingApproval, language: string): string {
+  const rawTitle = approval.rawTitle ?? approval.title;
+  return JSON.stringify([approval.sessionId, approval.entryId, approval.requestId ?? '', rawTitle, language]);
+}
+
+/** List key for the opened Swarm lane popover using raw title and UI language. */
+export function swarmLanePopoverKey(
+  task: SwarmLaneTask,
+  askKey: string,
+  deciding: boolean,
+  language: string,
+): string {
+  const rawTitle = task.rawTitle ?? task.approval?.rawTitle ?? task.title;
+  return JSON.stringify([
+    askKey,
+    task.approval?.sessionId ?? '',
+    task.approval?.entryId ?? '',
+    task.approval?.requestId ?? '',
+    task.status,
+    rawTitle,
+    deciding ? 1 : 0,
+    language,
+  ]);
 }

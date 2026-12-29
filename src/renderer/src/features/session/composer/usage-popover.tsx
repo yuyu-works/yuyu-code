@@ -20,7 +20,7 @@ import { contextKey, type ContextDefinitionEstimate, type ContextReport } from '
 import { changedCount, type McpRunState, type SessionMcpServer } from '@shared/mcp-insight'
 import { McpToolChangesTag } from '@renderer/features/marketplace/mcp-tool-changes'
 import { sessionCostAmounts } from '@shared/turn-usage'
-import { displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayContextTool, displayUsageServerName } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { cacheHitShare } from '@shared/model-requests'
@@ -560,6 +560,7 @@ function McpServerRow({
 
 const SKILLS = /^skills$/i
 const MEMORY_FILES = /^memory files$/i
+const MCP_TOOLS = /^mcp tools$/i
 // What fits a list row of the context card beside its count.
 const PATH_ROOM = 36
 
@@ -878,6 +879,7 @@ function ContextPart({
                   // A skill's source is the agent's own key, such as `syncedSkills`; a plugin's skill
                   // already names its plugin.
                   const bare = SKILLS.test(row.name)
+                  const mcpTools = MCP_TOOLS.test(row.name)
                   const rowContent = (
                     <>
                       <span
@@ -948,7 +950,7 @@ function ContextPart({
                                   </li>
                                 ) : (
                                   list.items.map((item, index) => {
-                                    const own = ownToolLabel(item.name)
+                                    const own = ownToolLabel(item.name, item.detail, mcpTools)
                                     const itemLabel = paths
                                       ? middlePath(item.name)
                                       : own && !bare
@@ -1576,10 +1578,13 @@ function BreakdownError({
   )
 }
 
-/** One of the app's own tools by the names it shows, without its server's beside it; else null. */
-function ownToolLabel(name: string): string | null {
-  const label = displayToolTitle(name, currentLocale())
-  return label === name ? null : label
+/** One of the app's own tools in an MCP tool list, checking server `detail` first; else null. */
+function ownToolLabel(
+  name: string,
+  detail: string | null | undefined,
+  mcpTools: boolean,
+): string | null {
+  return mcpTools ? displayContextTool(name, detail, currentLocale()) : null
 }
 
 interface ListState {
@@ -1587,8 +1592,9 @@ interface ListState {
   onOpenChange: (open: boolean) => void
 }
 
-function ListPart({ list, ...state }: { list: ContextList } & ListState) {
+export function ListPart({ list, ...state }: { list: ContextList } & ListState) {
   const empty = list.items.length === 0
+  const mcpTools = MCP_TOOLS.test(list.name)
   return (
     <Collapsible {...state}>
       <CollapsibleTrigger
@@ -1609,7 +1615,7 @@ function ListPart({ list, ...state }: { list: ContextList } & ListState) {
       <CollapsibleContent className={PANEL}>
         <ul className="mb-1 grid max-h-40 grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 overflow-y-auto pl-4.25 text-small tabular">
           {list.items.map((item, index) => {
-            const own = ownToolLabel(item.name)
+            const own = ownToolLabel(item.name, item.detail, mcpTools)
             return (
               <li key={index} className="contents">
                 <span className="truncate" title={own ?? item.detail ?? item.name}>
@@ -1652,7 +1658,7 @@ function ContextEstimatePart({
   const agent = agentName || t('usage.estimates.agentFallback')
   const servers = estimates?.mcpServers?.map((server) => ({
     ...server,
-    name: displayServerName(server.name, currentLocale()),
+    name: displayUsageServerName(server.name, currentLocale()),
   }))
   const onDemand = servers?.length ? estimates?.toolsOnDemand : undefined
   const mayBeSent = Boolean(servers?.length) && onDemand !== true

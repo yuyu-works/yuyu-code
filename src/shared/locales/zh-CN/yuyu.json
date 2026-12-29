@@ -17,9 +17,9 @@
   "approvalStillClipped": "这次请求仍未显示完整，请到发起请求的电脑上查看。",
   "botMoveBusy": "这个 Bot 正在搬家，请稍后再试。",
   "botMovePending": "「{{name}}」还有 {{count}} 条网页钩子来信在排队或投递中。请等处理完再搬家。",
-  "botMoveHistoryLimit": "请先更新「{{host}}」上的 Kettu 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。",
-  "botMoveUpdate": "请先更新「{{host}}」上的 Kettu 再搬家。当前版本可能漏掉以下工作记录：{{ids}}。",
-  "botMoveUnread": "Kettu 读不出「{{name}}」的一部分工作记录，搬走会丢掉它们，所以没有搬。如果这些记录是新版 Kettu 写的，请先更新这台电脑上的 Kettu，再试一次。",
+  "botMoveHistoryLimit": "请先更新「{{host}}」上的鱼鱼 Code 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。",
+  "botMoveUpdate": "请先更新「{{host}}」上的鱼鱼 Code 再搬家。当前版本可能漏掉以下工作记录：{{ids}}。",
+  "botMoveUnread": "鱼鱼 Code 读不出「{{name}}」的一部分工作记录，搬走会丢掉它们，所以没有搬。如果这些记录是新版鱼鱼 Code 写的，请先更新这台电脑上的鱼鱼 Code，再试一次。",
   "providers": {
     "sponsored": {
       "name": "显示赞助的服务商",
@@ -479,7 +479,7 @@
   },
   "harnesses": {
     "about": {
-      "doubao": "字节跳动官方豆包 Agent 命令行，面向终端与自动化工作流。",
+      "doubao": "字节跳动官方豆包智能体命令行，面向终端与自动化工作流。",
       "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
     },
     "reinstall": {
@@ -1076,8 +1076,8 @@
       "desktopOnlyTitle": "这一步到电脑上做",
       "desktopOnlyBody": "新建团队和项目、邀请、发布资源，都到电脑上的鱼鱼 Code 里做。",
       "webShrinkBanner": "网页上只能看团队、收回权限。其他的到电脑上做，核准设备也可以用手机。",
-      "keyringUnavailableTitle": "系统钥匙串暂时不可用",
-      "keyringUnavailableBody": "团队密钥要存进系统钥匙串。先解锁它，再试一次。",
+      "keyringUnavailableTitle": "系统安全存储暂时不可用",
+      "keyringUnavailableBody": "团队密钥要存进系统安全存储。先解锁它，再试一次。",
       "keyringUnavailableLinux": "团队密钥要存进系统密钥环。先解锁它，没有的话装一个（Secret Service），再试一次。",
       "noPermissionTitle": "你没有这项操作的权限",
       "noPermissionOwnerAdmin": "只有团队所有者或管理员能做这项操作。",
@@ -1511,7 +1511,7 @@
       "waitsLead": "项目「{{project}}」：{{lead}}",
       "waitsLeads": "项目「{{project}}」：{{leads}}，每位都要",
       "waitsNobody": "项目「{{project}}」：没有负责人，怎么处理由公司 IT 决定",
-      "waitsSince": "备份以后换过所有者或负责人的，要换过以后的人来。",
+      "waitsSince": "这里只列出这台电脑看得到的人，实际名单以服务器为准。备份以后换过所有者或负责人的，要换过以后的人来。",
       "waitTitle": "服务器从备份恢复过，暂时还不认识你",
       "waitBody": "密钥和存下的内容都还在这台电脑上，不用重新加入。等更早加入的同事在电脑上核对过记录，团队会自己回来。",
       "nothingMissing": "核对过了，服务器上的记录一条不缺。",
@@ -1555,7 +1555,7 @@
       "errInvalidCodeBody": "请确认已完整粘贴邀请码并选择了对应的服务器，然后重试。"
     },
     "errors": {
-      "keyring_unavailable": "系统钥匙串暂时不可用，请先解锁钥匙串后再试。",
+      "keyring_unavailable": "系统安全存储暂时不可用，请先解锁后再试。",
       "desktop_only": "这一步到电脑上做。",
       "offline_only": "公司恢复分片只能在离线恢复工具中使用。",
       "unauthorized": "你没有这项操作的权限，或需要先重新登录。",
@@ -2312,7 +2312,7 @@
       "computer_busy": "这台电脑正在跑另一单，跑完再接。",
       "duplicate_risk": "上一次可能还在跑，先勾上那一条。",
       "reauth_required": "公司要求重新登录，登录以后再试。",
-      "keyring_unavailable": "系统钥匙串暂时不可用。先解锁它，再试一次。",
+      "keyring_unavailable": "系统安全存储暂时不可用。先解锁它，再试一次。",
       "invalid_input": "有内容发不出去，检查一下再试。",
       "unsupported": "这台服务器还没有任务功能。",
       "service": "没办成，再试一次。"

@@ -770,6 +770,140 @@ describe('a request in a notification', () => {
       expect(botWorkEdit(payload).request).toEqual({ id: 'r-edit-strict' })
     }
   })
+
+  it('brands built-in tool titles in workRequestNotice and fallback requestText without loosening allowOnceOption (#2227)', () => {
+    const permission: PendingPermission = {
+      requestId: 'req-brand-1',
+      options: [
+        { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+        { id: 'reject-once', name: 'Reject', kind: 'reject_once' },
+      ],
+    }
+    const mixed = workRequestNotice(
+      {
+        kind: 'bot_work_request',
+        workSessionId: 'ws1',
+        workSessionTitle: 'Work',
+        workAgentId: 'opencode',
+        workHostId: null,
+        workHostName: null,
+        toolTitle: 'kettu.a_tool_added_later, github.search_issues',
+        toolKind: 'other',
+        locations: [],
+        permission,
+        permissionResult: null,
+      },
+      permission,
+      FOLDER,
+    )
+    expect(mixed.body).toContain('Yuyu Code: a_tool_added_later')
+    expect(mixed.body).toContain('github: search_issues')
+    expect(mixed.body).not.toMatch(/kettu/i)
+    expect(mixed.request).toEqual({ id: 'req-brand-1' })
+
+    const explicitExec = requestText(
+      {
+        kind: 'tool',
+        id: 't-explicit-exec',
+        title: 'kettu: read_kettu_guide',
+        toolKind: 'execute',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission,
+        permissionResult: null,
+      },
+      FOLDER,
+    )
+    expect(explicitExec).toContain('Yuyu Code: read_guide')
+    expect(explicitExec).not.toMatch(/kettu/i)
+
+    const ambiguousExec = requestText(
+      {
+        kind: 'tool',
+        id: 't-ambig-exec',
+        title: 'kettu_sync',
+        toolKind: 'execute',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission,
+        permissionResult: null,
+      },
+      FOLDER,
+    )
+    expect(ambiguousExec).toContain('kettu_sync')
+    expect(ambiguousExec).not.toContain('Yuyu Code')
+
+    const jsonExec = requestText(
+      {
+        kind: 'tool',
+        id: 't-json-exec',
+        title: 'kettu_browser_tabs',
+        toolKind: 'execute',
+        status: 'pending',
+        locations: [],
+        rawInput: '{"tab":1}',
+        content: [],
+        permission,
+        permissionResult: null,
+      },
+      FOLDER,
+    )
+    expect(jsonExec).toContain('Yuyu Code: browser_tabs')
+    expect(jsonExec).not.toMatch(/kettu/i)
+
+    const ambiguousEdit = requestText(
+      {
+        kind: 'tool',
+        id: 't-ambig-edit',
+        title: 'kettu/notes',
+        toolKind: 'edit',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission,
+        permissionResult: null,
+      },
+      FOLDER,
+    )
+    expect(ambiguousEdit).toContain('kettu/notes')
+    expect(ambiguousEdit).not.toContain('Yuyu Code')
+
+    const explicitEdit = requestText(
+      {
+        kind: 'tool',
+        id: 't-explicit-edit',
+        title: 'mcp__kettu__browser_click',
+        toolKind: 'edit',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission,
+        permissionResult: null,
+      },
+      FOLDER,
+    )
+    expect(explicitEdit).toContain('Yuyu Code: browser_click')
+    expect(explicitEdit).not.toMatch(/kettu/i)
+
+    const ambiguousRead = requestText(
+      {
+        kind: 'tool',
+        id: 't-ambig-read',
+        title: 'kettu.log',
+        toolKind: 'read',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission,
+        permissionResult: null,
+      },
+      FOLDER,
+    )
+    expect(ambiguousRead).toContain('kettu.log')
+    expect(ambiguousRead).not.toContain('Yuyu Code')
+  })
 })
 
 describe('side-chat attention suppression (#12214)', () => {

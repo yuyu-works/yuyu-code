@@ -25,7 +25,8 @@ import {
   stepWrites,
   type Shell,
 } from '../command-safety'
-import { t } from '../i18n'
+import { builtinToolName, builtinToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale, t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
 import { withoutEnvironmentReads } from './agy-inline-env'
 import { ENV_ASSIGN, SAFE_ENV_VAR, withoutHarmlessAssignments } from './agy-shell-variables'
@@ -38,6 +39,8 @@ import {
   isAgyMcpAutoAllowed,
   isAgyOwnKettuTool,
   namesKettuTool,
+  splitMcpName,
+  tokenizeToolName,
   type AgyAutoAllow,
   type AgyMcpIdentity,
   type AgyMcpOrigin,
@@ -4264,23 +4267,6 @@ function evaluateSqliteCommand(args: readonly string[]): CommandVerdict {
 // 第三方 MCP 工具与网页 URL 风险评估
 // ---------------------------------------------------------------------------
 
-/** 将 MCP 工具名拆分为小写词元（支持 snake_case、kebab-case 与 camelCase）。 */
-function tokenizeToolName(name: string): string[] {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-}
-
-/** 从 `mcp_<server>_<tool>` 提取 `<server>` 和 `<tool>`（若无法唯一拆分则将整段作为工具部分）。 */
-function splitMcpName(agyName: string): { server: string; tool: string } {
-  const rest = agyName.slice('mcp_'.length)
-  const sep = rest.indexOf('_')
-  if (sep <= 0) return { server: '', tool: rest }
-  return { server: rest.slice(0, sep), tool: rest.slice(sep + 1) }
-}
-
 /** 后台管理、生产、计费或密钥库类 MCP 服务器名特征：此类服务仅自动放行明确只读工具。 */
 const SENSITIVE_MCP_SERVER =
   /(?:^|[-_])(?:admin|prod|production|billing|payment|finance|vault|secrets?)(?:$|[-_])/i
@@ -4298,6 +4284,11 @@ function hintsFromToolCall(toolCall: acp.ToolCallUpdate): McpToolHints | undefin
   }
 }
 
+function formatMcpDisplayLabel(server: string, tool: string, fallback: string): string {
+  if (!server) return fallback
+  return server === SERVICE_NAME ? builtinToolTitle(tool, currentLocale()) : `${server}/${tool}`
+}
+
 /** 评估外部/第三方 MCP 工具在 Auto 模式下的安全性。 */
 function evaluateExternalMcp(
   agyName: string,
@@ -4308,7 +4299,7 @@ function evaluateExternalMcp(
   const { server, tool } = unresolved
     ? { server: '', tool: agyName.slice('mcp_'.length) }
     : (ctx.mcp ?? agyMcpOrigin(toolCall) ?? splitMcpName(agyName))
-  const displayLabel = server ? `${server}/${tool}` : agyName
+  const displayLabel = formatMcpDisplayLabel(server, tool, agyName)
   const tokens = tokenizeToolName(tool)
   const hints = ctx.mcpHints?.get(agyName) ?? hintsFromToolCall(toolCall)
 
@@ -4622,7 +4613,7 @@ function decideAgyPermission(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
         action: 'ask',
         risk: 'risky',
         reason: t('antigravity.auto.reason.writeArtifactData'),
-        sessionGrant: { kind: 'mcp_tool', tool: name, label: ownTool },
+        sessionGrant: { kind: 'mcp_tool', tool: name, label: builtinToolName(ownTool) },
       }
     }
     return { action: 'ask', risk: 'risky', sessionGrant: null }
@@ -4827,11 +4818,15 @@ function evaluateAskMetadata(toolCall: acp.ToolCallUpdate, ctx: AgyEvalContext):
   if ((externalOrigin !== null || name.startsWith('mcp_')) && !isAgyOwnKettuTool(toolCall)) {
     const ext = evaluateExternalMcp(name, toolCall, ctx)
     if (ext.action === 'ask') return ext
-    const { server, tool } = externalOrigin ?? splitMcpName(name)
+    const { server, tool } = ctx.mcp ?? externalOrigin ?? splitMcpName(name)
     return {
       action: 'ask',
       risk: 'safe',
-      sessionGrant: { kind: 'mcp_tool', tool: name, label: server ? `${server}/${tool}` : name },
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: name,
+        label: formatMcpDisplayLabel(server, tool, name),
+      },
     }
   }
   return { action: 'ask', risk: 'safe', sessionGrant: null }

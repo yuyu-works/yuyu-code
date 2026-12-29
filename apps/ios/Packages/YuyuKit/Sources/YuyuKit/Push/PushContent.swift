@@ -192,7 +192,7 @@ public struct PushContent: Hashable, Sendable {
   }
 
   /// The content of version 1, or nil when it is not one or of a kind this version does not know.
-  init?(json: JSONValue, subscriptions: Bool = YuyuBrand.SUBSCRIPTION_DATES) {
+  init?(json: JSONValue, subscriptions: Bool = YuyuBrand.SUBSCRIPTION_NOTICES) {
     guard json["v"]?.intValue == 1, let host = json["host"]?.stringValue, Relay.isHostId(host),
       let hostName = json["hostName"]?.stringValue, let at = json["at"]?.numberValue, at >= 0,
       let tag = json["tag"]?.stringValue, !tag.isEmpty, tag.utf8.count <= 64, let kind = Self.kind(json)
@@ -203,7 +203,7 @@ public struct PushContent: Hashable, Sendable {
     self.at = Date(timeIntervalSince1970: at / 1000)
     self.tag = tag
     title = json["title"]?.stringValue.map { HostMessage(json: json["titleTemplate"])?.text ?? $0 }
-    body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.text ?? $0 }
+    body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.rawText ?? $0 }
     self.kind = kind
     facts = ActivityFacts(json: json)
     if case .subscriptionExpiry(let alert) = kind, !alert.safe(title: title, body: body, hostName: hostName) {

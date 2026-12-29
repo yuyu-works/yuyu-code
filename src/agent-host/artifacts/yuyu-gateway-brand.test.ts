@@ -4,9 +4,12 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { builtinToolName } from '@shared/yuyu/tool-labels'
 import { GUIDE_TOOL } from '../guide/guide'
+import { SSH_TOOLS } from '../ssh/tools'
 import { FIND_TOOL, findTools, GATEWAY_TOOL, type ToolListing } from '../tool-gateway'
 import { ArtifactService, type ArtifactServiceDeps } from './service'
+import { TOOL_GROUPS } from './tool-groups'
 import { ArtifactTypes } from './types/registry'
 
 // Kettu as a word of its own, as brandText replaces it: not kettu://, KETTU_*, X-Kettu-Key or
@@ -187,6 +190,34 @@ describe('what an agent reads about an artifact type', () => {
       for (const text of [type.title, type.summary, type.guidance, ...pages]) {
         expect(text, type.name).not.toMatch(KETTU)
       }
+    }
+  })
+})
+
+describe('built-in tool display aliases (#2227 rule 6)', () => {
+  it('never collides with registered built-in tool names after builtinToolName', async () => {
+    const service = await everythingOn()
+    const { tools = [] } = await call(service, 'tools/list', {})
+    const allNames = [
+      ...new Set([
+        ...tools.map((tool) => tool.name),
+        ...TOOL_GROUPS.keys(),
+        ...SSH_TOOLS.map((tool) => tool.name),
+        GUIDE_TOOL,
+        GATEWAY_TOOL,
+        FIND_TOOL,
+      ]),
+    ]
+    expect(allNames.length).toBeGreaterThan(50)
+    expect(allNames).not.toContain('read_guide')
+    expect(allNames).not.toContain('call_tool')
+
+    const byDisplay = new Map<string, string>()
+    for (const raw of allNames) {
+      const shown = builtinToolName(raw)
+      const existing = byDisplay.get(shown)
+      expect(existing, `display name collision: ${raw} and ${existing} -> ${shown}`).toBeUndefined()
+      byDisplay.set(shown, raw)
     }
   })
 })

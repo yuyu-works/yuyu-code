@@ -18,6 +18,7 @@ import {
 } from '@shared/thread'
 import type { ToolCallCardProps, ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { BrandIcon } from '@renderer/components/brand'
+import { toolTitle } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
@@ -400,7 +401,7 @@ export function StepCard({
           note={note}
           open={open}
           openOnError={openOnError}
-          name={label.verb ?? label.target ?? entry.title}
+          name={label.verb ?? label.target ?? toolTitle(entry)}
           summary={summaryNode}
           trail={
             pictures.length > 0 && !tiles ? (

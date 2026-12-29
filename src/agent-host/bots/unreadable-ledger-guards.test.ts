@@ -1034,7 +1034,7 @@ describe('unreadable Bot ledger guards', () => {
       manager = null
       // Its content does not say whose it is, which the database does.
       putRow('req-broken', '{"id":"req-bro')
-      const reason = 'Kettu can\u2019t read part of Ops\u2019s work record'
+      const reason = 'Yuyu Code can\u2019t read part of Ops\u2019s work record'
       const m = await start()
       await expect(m.moveHome(bot.id, 'laptop')).rejects.toThrow(reason)
 

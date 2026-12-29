@@ -790,7 +790,7 @@ private func dial(
 
 /// A host on the relay as the channel tests reach it: its relay id, the relays, and the account
 /// token the device holds.
-private final class RelaySetup: Sendable {
+final class RelaySetup: Sendable {
   let base: Setup
   let relays = FakeRelays()
   let tokens = Mutex<[String?]>(["token-a"])

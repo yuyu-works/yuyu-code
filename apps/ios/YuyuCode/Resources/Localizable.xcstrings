@@ -11776,10 +11776,16 @@
     },
     "API keys are encrypted in %@'s system keychain and never leave the computer in read requests.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API keys are encrypted in the system’s secure storage on %@ and never leave the computer in read requests."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "API 密钥加密保存在 %@ 的系统钥匙串中，读取配置时绝不会离开电脑。"
+            "value": "API 密钥加密保存在 %@ 的系统安全存储中，读取配置时绝不会离开电脑。"
           }
         }
       }
@@ -26218,10 +26224,16 @@
     },
     "Credentials on %@ are stored without system keychain encryption.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Credentials on %@ are stored without secure storage encryption."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 上的凭据未使用系统钥匙串加密保存。"
+            "value": "%@ 上的凭据未使用系统安全存储加密保存。"
           }
         }
       }
@@ -30396,10 +30408,16 @@
     },
     "Encrypted in %@'s keychain.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypted in the system’s secure storage on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "加密保存在 %@ 的系统钥匙串中。"
+            "value": "加密保存在 %@ 的系统安全存储中。"
           }
         }
       }
@@ -31064,10 +31082,16 @@
     },
     "Every backup is encrypted, its key kept in the keychain.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every backup is encrypted, its key kept in the system’s secure storage."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "所有备份都加密，密钥存在钥匙串里。"
+            "value": "所有备份都加密，密钥存在系统安全存储里。"
           }
         }
       }
@@ -34442,10 +34466,16 @@
     },
     "Hard-coded keys move to the keychain": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hard-coded keys move to secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "写死的密钥会移进钥匙串"
+            "value": "写死的密钥会移进系统安全存储"
           }
         }
       }
@@ -35182,6 +35212,12 @@
     },
     "Host location": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -38460,20 +38496,32 @@
     },
     "Its key moves into the keychain": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Its key moves into secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "密钥移进钥匙串"
+            "value": "密钥移进系统安全存储"
           }
         }
       }
     },
     "Its keys go to %@ over the encrypted channel and stay in its keychain, never on this iPhone.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Its keys go to %@ over the encrypted channel and stay in its secure storage, never on this iPhone."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "密钥经加密通道发到 %@，只存在它的钥匙串里，不留在这台 iPhone 上。"
+            "value": "密钥经加密通道发到 %@，只存在它的系统安全存储里，不留在这台 iPhone 上。"
           }
         }
       }
@@ -39144,10 +39192,16 @@
     },
     "Kept in %@'s keychain": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in %@'s secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在 %@ 的钥匙串里"
+            "value": "存在 %@ 的系统安全存储里"
           }
         }
       }
@@ -41070,10 +41124,16 @@
     },
     "Keychain isolated": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secure storage isolated"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "钥匙串隔离"
+            "value": "系统安全存储隔离"
           }
         }
       }
@@ -50756,6 +50816,12 @@
     },
     "Only the owner of this host can change these from here, unless they let paired devices use its terminal.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the owner of this computer can change these from here, unless they let paired devices use its terminal."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -55132,20 +55198,32 @@
     },
     "Private keys and passwords are encrypted in %@'s system keychain and never leave it.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private keys and passwords are encrypted in the system’s secure storage on %@ and never leave it."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "私钥和密码加密保存在 %@ 的系统钥匙串中，绝不离开电脑。"
+            "value": "私钥和密码加密保存在 %@ 的系统安全存储中，绝不离开电脑。"
           }
         }
       }
     },
     "Private keys and passwords stay encrypted in %@'s keychain.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private keys and passwords stay encrypted in the system’s secure storage on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "私钥与密码均加密保存在 %@ 的钥匙串中。"
+            "value": "私钥与密码均加密保存在 %@ 的系统安全存储中。"
           }
         }
       }
@@ -64342,10 +64420,16 @@
     },
     "Sent directly to %@ over the encrypted channel and stored in its keychain.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent directly to %@ over the encrypted channel and stored in its secure storage."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "经加密通道直接发送至 %@ 并保存在其系统钥匙串中。"
+            "value": "经加密通道直接发送至 %@ 并保存在其系统安全存储中。"
           }
         }
       }
@@ -64402,30 +64486,48 @@
     },
     "Sent to %@ over the encrypted channel and kept in its keychain. Leave a field empty to keep what is there.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent to %@ over the encrypted channel and kept in its secure storage. Leave a field empty to keep what is there."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "经加密通道发到 %@，存在它的钥匙串里。留空的项保持原样。"
+            "value": "经加密通道发到 %@，存在它的系统安全存储里。留空的项保持原样。"
           }
         }
       }
     },
     "Sent to %@ over the encrypted channel and kept in its keychain. Not kept on this iPhone, and not shown again.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent to %@ over the encrypted channel and kept in its secure storage. Not kept on this iPhone, and not shown again."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "经加密通道发到 %@，存在它的钥匙串里。不存在这台 iPhone 上，也不会再显示。"
+            "value": "经加密通道发到 %@，存在它的系统安全存储里。不存在这台 iPhone 上，也不会再显示。"
           }
         }
       }
     },
     "Sent to %@ over the encrypted channel and kept in its keychain. This %@ keeps nothing, and the value is never shown again.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent to %@ over the encrypted channel and kept in its secure storage. This %@ keeps nothing, and the value is never shown again."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "通过加密通道发给 %1$@，保存在它的钥匙串里。这台 %2$@ 不保存任何内容，这个值之后不会再显示。"
+            "value": "通过加密通道发给 %1$@，保存在它的系统安全存储里。这台 %2$@ 不保存任何内容，这个值之后不会再显示。"
           }
         }
       }
@@ -64968,10 +65070,16 @@
     },
     "Set · in the keychain": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set · in secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已设置 · 在钥匙串里"
+            "value": "已设置 · 在系统安全存储里"
           }
         }
       }
@@ -72414,6 +72522,12 @@
     },
     "The plugin host isn’t running on %@.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The plugin service isn’t running on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -74240,10 +74354,16 @@
     },
     "This command runs with your permissions. Its keys go to %@ over the encrypted channel and stay in its keychain, never on this iPhone.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This command runs with your permissions. Its keys go to %@ over the encrypted channel and stay in its secure storage, never on this iPhone."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这个命令以你的权限运行。密钥经加密通道发到 %@，只存在它的钥匙串里，不留在这台 iPhone 上。"
+            "value": "这个命令以你的权限运行。密钥经加密通道发到 %@，只存在它的系统安全存储里，不留在这台 iPhone 上。"
           }
         }
       }
@@ -75550,10 +75670,16 @@
     },
     "This system has no keyring, so the token is stored without the system’s encryption.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer has no secure storage, so the token is stored without the system’s encryption."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此系统没有钥匙串，token 会以不加密的方式保存。"
+            "value": "这台电脑没有系统安全存储，token 会以不加密的方式保存。"
           }
         }
       }
@@ -95752,30 +95878,48 @@
     },
     "Kept in %@'s keychain. Agents never see it.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the system’s secure storage on %@. Agents never see it."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "保存在 %@ 的钥匙串里，智能体看不到。"
+            "value": "保存在 %@ 的系统安全存储里，智能体看不到。"
           }
         }
       }
     },
     "Kept in %@'s keychain. This %@ keeps no copy.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the system’s secure storage on %@. This %@ keeps no copy."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "保存在 %1$@ 的钥匙串里，这台 %2$@ 不留副本。"
+            "value": "保存在 %1$@ 的系统安全存储里，这台 %2$@ 不留副本。"
           }
         }
       }
     },
     "Kept in %@'s keychain. Agents never see them.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the system’s secure storage on %@. Agents never see them."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "保存在 %@ 的钥匙串里，智能体看不到。"
+            "value": "保存在 %@ 的系统安全存储里，智能体看不到。"
           }
         }
       }
@@ -95902,10 +96046,16 @@
     },
     "Keys stay in %@'s keychain.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keys stay in the system’s secure storage on %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "密钥只保存在 %@ 的钥匙串里。"
+            "value": "密钥只保存在 %@ 的系统安全存储里。"
           }
         }
       }
@@ -98546,10 +98696,16 @@
     },
     "%@ has no keychain, so passwords and keys sit in a plain file.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ has no secure storage, so passwords and keys sit in a plain file."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 没有钥匙串，密码和密钥保存在普通文件里。"
+            "value": "%@ 没有系统安全存储，密码和密钥保存在普通文件里。"
           }
         }
       }
@@ -102528,10 +102684,16 @@
     },
     "Tokens and keys stay in the keychain": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tokens and keys stay in secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "令牌和密钥都留在钥匙串里"
+            "value": "令牌和密钥都留在系统安全存储里"
           }
         }
       }
@@ -107148,10 +107310,16 @@
     },
     "Kept in %@'s keychain. Not stored on this iPhone.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the system’s secure storage on %@. Not stored on this iPhone."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在 %@ 的钥匙串里，不存在这台 iPhone 上。"
+            "value": "存在 %@ 的系统安全存储里，不存在这台 iPhone 上。"
           }
         }
       }
@@ -108380,10 +108548,16 @@
     },
     "Stored in %@'s keychain. Not kept on this iPhone.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stored in the system’s secure storage on %@. Not kept on this iPhone."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在 %@ 的钥匙串里，不留在这台 iPhone 上。"
+            "value": "存在 %@ 的系统安全存储里，不留在这台 iPhone 上。"
           }
         }
       }
@@ -110130,10 +110304,16 @@
     },
     "Goes to %@’s keychain over the encrypted channel. This %@ keeps nothing, and it is never shown again.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Goes to the system’s secure storage on %@ over the encrypted channel. This %@ keeps nothing, and it is never shown again."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "会通过加密通道存进 %1$@ 的钥匙串。这台 %2$@ 不保留任何内容，之后也不会再显示。"
+            "value": "会通过加密通道存进 %1$@ 的系统安全存储。这台 %2$@ 不保留任何内容，之后也不会再显示。"
           }
         }
       }
@@ -110406,20 +110586,32 @@
     },
     "Kept in the computer’s keychain, not on this %@.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the computer’s secure storage, not on this %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在电脑的钥匙串里，不存在这台 %@ 上。"
+            "value": "存在电脑的系统安全存储里，不存在这台 %@ 上。"
           }
         }
       }
     },
     "Kept in the keychain of each computer you choose, not on this %@.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the secure storage of each computer you choose, not on this %@."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存在所选每台电脑的钥匙串里，不存在这台 %@ 上。"
+            "value": "存在所选每台电脑的系统安全存储里，不存在这台 %@ 上。"
           }
         }
       }

@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostLink, LinkState } from '@shared/remote/link'
+import { makeFakeOpened } from '@shared/remote/testing-link'
 import { decodeRelayBytes, encodeRelayBytes, importRelayKey } from '@shared/remote/relay'
 import {
   REGIONS_CHANNEL_FEATURE,
@@ -730,6 +731,10 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
         'https://evil.example.com',
       ]),
     ).toEqual([{ url: OFFICIAL_DOMAIN }, { url: REMOTE_OFFICIAL }])
+    const { transport } = makeFakeOpened().opened
+    transport.onClose = (close) => close()
+    officialPairing.track?.(REMOTE_OFFICIAL, transport)
+    expect(proRelay.relayFor(transport)).toBe(REMOTE_OFFICIAL)
     expect(officialPairing.endpoints('unattached-host', [MAIN])).toEqual([{ url: OFFICIAL_DOMAIN }])
     // Does not mutate attached host state for subsequent un-scoped queries.
     expect(proRelay.endpoints('unattached-host', [MAIN]).map((e) => e.url)).toContain(MAIN)

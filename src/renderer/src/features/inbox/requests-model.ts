@@ -31,7 +31,9 @@ import { hostOfSessionKey } from '@shared/session-keys'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import { toolTitle } from '@renderer/lib/host-words'
+import { currentLocale } from '@renderer/lib/i18n'
 import { replyLine, type OverviewRow, type OverviewRowsOptions } from '../overview/model'
 
 export type InboxRequestKind =
@@ -298,7 +300,8 @@ function jsonToolDisplayTitle(
   const strip = (text: string) =>
     entry.toolKind === 'execute' ? text.replace(/^run\s+/i, '').trim() : text.trim()
   const stripped = strip(base)
-  const titled = strip(toolTitle({ ...entry, title: stripped || base })) || base
+  const titled =
+    strip(toolTitle({ ...entry, title: stripped || base })) || toolTitle({ ...entry, title: base })
   const summary = mcpToolSummaryOf(entry.rawInput, [base, stripped, titled].filter(Boolean))
   return { title: summary ?? titled, mono: false }
 }
@@ -310,7 +313,7 @@ function toolDisplayTitle(
   if (entry.toolKind === 'execute') {
     if (parseJsonToolInput(entry.rawInput) !== null) return jsonToolDisplayTitle(entry)
     const raw = entry.rawInput ?? toolTitle(entry).replace(/^run\s+/i, '')
-    return { title: firstLine(raw) || entry.title, mono: true }
+    return { title: firstLine(raw) || toolTitle(entry), mono: true }
   }
   const location = entry.locations[0]?.path
   if (
@@ -320,11 +323,11 @@ function toolDisplayTitle(
       entry.toolKind === 'delete' ||
       entry.toolKind === 'move')
   ) {
-    return { title: relativePath(location, projectPath) || entry.title, mono: false }
+    return { title: relativePath(location, projectPath) || toolTitle(entry), mono: false }
   }
   if (entry.toolKind === 'delete' && entry.rawInput) {
     if (parseJsonToolInput(entry.rawInput) !== null) return jsonToolDisplayTitle(entry)
-    return { title: firstLine(entry.rawInput) || entry.title, mono: true }
+    return { title: firstLine(entry.rawInput) || toolTitle(entry), mono: true }
   }
   return {
     title: toolTitle({ ...entry, title: firstLine(entry.title) || entry.title }),
@@ -371,7 +374,9 @@ export function entryToInboxItem(
       }
     }
     if (permission.elicitation) {
-      const title = firstLine(permission.elicitation.message) || permission.elicitation.server
+      const title =
+        firstLine(permission.elicitation.message) ||
+        displayServerName(permission.elicitation.server, currentLocale())
       return {
         source: 'entry',
         key: `${summary.id}:${entry.id}`,
@@ -396,7 +401,8 @@ export function entryToInboxItem(
       }
     }
     if (permission.questions || entry.question !== undefined) {
-      const q = permission.questions?.[0]?.question ?? entry.question ?? entry.title
+      const fallback = toolTitle(entry)
+      const q = permission.questions?.[0]?.question ?? entry.question ?? fallback
       return {
         source: 'entry',
         key: `${summary.id}:${entry.id}`,
@@ -414,7 +420,7 @@ export function entryToInboxItem(
         batchEligible: false,
         batchOptions: null,
         monoTitle: false,
-        title: firstLine(q) || entry.title,
+        title: firstLine(q) || fallback,
         subtitleSession: sessionName,
         askedAt: waitAt,
         showLastMessage: false,
@@ -502,14 +508,22 @@ export function entryToInboxItem(
         batchEligible: false,
         batchOptions: null,
         monoTitle: false,
-        title: firstLine(permission.elicitation.message) || permission.elicitation.server,
+        title:
+          firstLine(permission.elicitation.message) ||
+          displayServerName(permission.elicitation.server, currentLocale()),
         subtitleSession: sub,
         askedAt: waitAt,
         showLastMessage: false,
       }
     }
     if (permission.questions) {
-      const q = permission.questions[0]?.question ?? entry.toolTitle
+      const fallback = toolTitle({
+        title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
+        toolKind: entry.toolKind,
+        rawInput: entry.rawInput,
+      })
+      const q = permission.questions[0]?.question ?? fallback
       return {
         source: 'entry',
         key: `${summary.id}:${entry.id}`,
@@ -527,7 +541,7 @@ export function entryToInboxItem(
         batchEligible: false,
         batchOptions: null,
         monoTitle: false,
-        title: firstLine(q) || entry.toolTitle,
+        title: firstLine(q) || fallback,
         subtitleSession: sub,
         askedAt: waitAt,
         showLastMessage: false,

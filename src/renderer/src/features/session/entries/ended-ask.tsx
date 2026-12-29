@@ -2,12 +2,13 @@ import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ToolEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { toolTitle } from '@renderer/lib/host-words'
 import { splitQuestion } from './split-question'
 
 /** A question that ended with no answer: why, over the question alone, since its choices are gone. */
 export function EndedAsk({ entry }: { entry: ToolEntry }) {
   const { t } = useTranslation('session')
-  const { title } = splitQuestion(entry.question ?? entry.title)
+  const { title } = splitQuestion(entry.question ?? toolTitle(entry))
   return (
     <div className="ks-answered" data-kind="other">
       <div className="ks-answered__head">

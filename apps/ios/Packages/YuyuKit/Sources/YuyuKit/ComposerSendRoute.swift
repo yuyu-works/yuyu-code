@@ -36,6 +36,15 @@ public enum ComposerSendRoute: Equatable, Sendable {
     hasSideChat: Bool,
     sessionCommands: [SlashCommand]
   ) -> Bool {
-    trimmedText.hasPrefix("/btw ") && hasSideChat && !sessionCommands.contains { $0.name == "btw" }
+    guard trimmedText.hasPrefix("/btw"), hasSideChat, !sessionCommands.contains(where: { $0.name == "btw" })
+    else { return false }
+    return trimmedText.dropFirst(4).first?.isWhitespace ?? true
+  }
+}
+
+extension SessionView {
+  /// Main and user-created Bot chats share the same session origin as channel chats.
+  public func offersBotSideChat(in kind: BotChatKind?) -> Bool {
+    origin == .botMain && (kind == .main || kind == .user) && sideChat != nil
   }
 }

@@ -500,6 +500,7 @@
     "mcpProjectsSaveFailed": "无法保存项目范围。请检查设置文件是否可写后重试。",
     "ownRelayUnset": "先用“使用这个中继”选上自己的中继，让 Kettu 检查它。",
     "tooManySkills": "Kettu 最多保存 {{max}} 个 Skill",
+    "reservedServer": "“{{name}}”留给应用自带的服务器，请换一个名字。",
     "repeatedServer": "已经有一个叫“{{name}}”的服务器",
     "repeatedSkill": "已经有一个叫“{{name}}”的 Skill",
     "pluginItem": "“{{name}}”是随插件装上的，只能随插件一起移除。请移除这个插件。",

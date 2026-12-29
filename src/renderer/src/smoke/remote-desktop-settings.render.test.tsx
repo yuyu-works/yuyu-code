@@ -219,7 +219,7 @@ it('keeps the independent automation switch available while screen sharing is of
   })
   try {
     await popover('This Mac can’t be connected to')
-    const automation = screen.getByRole('switch', { name: 'Allow Agent control' })
+    const automation = screen.getByRole('switch', { name: 'Allow agent control' })
     fireEvent.click(automation)
     expect(save).toHaveBeenCalledWith({
       computerUse: { allowRemoteAgentAutomation: !settings.computerUse.allowRemoteAgentAutomation },

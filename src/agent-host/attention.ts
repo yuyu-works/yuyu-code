@@ -3,7 +3,7 @@
 
 import { template, type MessageTemplate } from '@shared/message-templates'
 import path from 'node:path'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayExplicitToolTitle, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { maskCommand } from '@shared/command-preview'
@@ -76,7 +76,9 @@ function askedCommand(tool: ToolEntry): Asked {
   if (command === null) {
     // The title is the agent's own words, which may be anything but the command.
     const agentWords = cutText(
-      maskCommand(tool.title, tool.commandInput).replace(/\s+/g, ' ').trim(),
+      maskCommand(displayExplicitToolTitle(tool.title, currentLocale()), tool.commandInput)
+        .replace(/\s+/g, ' ')
+        .trim(),
       MAX_AGENT_WORDS,
     )
     return { parts: { kind: 'run', ...(agentWords ? { agentWords } : {}) }, whole: false }
@@ -99,7 +101,12 @@ const FILE_CHANGE_KINDS = new Set<ToolEntry['toolKind']>(['edit', 'delete', 'mov
 function askedFiles(tool: ToolEntry, kind: 'edit' | 'delete' | 'move', projectPath: string): Asked {
   const files = filesOf(tool)
   const [first] = files
-  if (first === undefined) return { parts: { kind, agentWords: tool.title }, whole: false }
+  if (first === undefined) {
+    return {
+      parts: { kind, agentWords: displayExplicitToolTitle(tool.title, currentLocale()) },
+      whole: false,
+    }
+  }
   const file = shown(first, projectPath)
   const moreFiles = files.length - 1
   return {
@@ -124,7 +131,7 @@ function askedOf(tool: ToolEntry | undefined, projectPath: string): Asked {
       return askedFiles(tool, tool.toolKind, projectPath)
   }
   return {
-    parts: { kind: 'use', tool: maskCommand(displayToolTitle(tool.title, currentLocale())) },
+    parts: { kind: 'use', tool: maskCommand(displayToolTitle(tool.title, currentLocale(), tool)) },
     whole: false,
   }
 }
@@ -463,7 +470,7 @@ export function workRequestNotice(
       ? requestText(tool, projectPath, permission.questions)
       : permission.questions?.[0]?.question ||
         permission.commandPreview ||
-        maskCommand(draft.toolTitle) ||
+        maskCommand(displayToolTitle(draft.toolTitle, currentLocale(), draft)) ||
         draft.workSessionTitle,
     parts: acts ? requestParts(tool, projectPath, permission.questions) : null,
     request: {

@@ -260,7 +260,155 @@ export const MOBILE_ACCOUNT_TEXT = [
     DEVICE_LIMIT_RETRY.zh,
   ],
 ]
-const SHARED_MOBILE_TEXT = [...MAC_PERMISSION_TEXT, ...MOBILE_ACCOUNT_TEXT]
+// Computer-side credential storage and host jargon shared by iOS and Android catalogs.
+// iPhone's own Keychain strings stay untouched on iOS and are overridden separately on Android.
+export const COMPUTER_STORAGE_TEXT = [
+  [
+    '%@ has no keychain, so passwords and keys sit in a plain file.',
+    '%@ has no secure storage, so passwords and keys sit in a plain file.',
+    '%@ 没有系统安全存储，密码和密钥保存在普通文件里。',
+  ],
+  [
+    "API keys are encrypted in %@'s system keychain and never leave the computer in read requests.",
+    'API keys are encrypted in the system’s secure storage on %@ and never leave the computer in read requests.',
+    'API 密钥加密保存在 %@ 的系统安全存储中，读取配置时绝不会离开电脑。',
+  ],
+  [
+    'Credentials on %@ are stored without system keychain encryption.',
+    'Credentials on %@ are stored without secure storage encryption.',
+    '%@ 上的凭据未使用系统安全存储加密保存。',
+  ],
+  [
+    "Encrypted in %@'s keychain.",
+    'Encrypted in the system’s secure storage on %@.',
+    '加密保存在 %@ 的系统安全存储中。',
+  ],
+  [
+    'Every backup is encrypted, its key kept in the keychain.',
+    'Every backup is encrypted, its key kept in the system’s secure storage.',
+    '所有备份都加密，密钥存在系统安全存储里。',
+  ],
+  [
+    'Goes to %@’s keychain over the encrypted channel. This %@ keeps nothing, and it is never shown again.',
+    'Goes to the system’s secure storage on %@ over the encrypted channel. This %@ keeps nothing, and it is never shown again.',
+    '会通过加密通道存进 %1$@ 的系统安全存储。这台 %2$@ 不保留任何内容，之后也不会再显示。',
+  ],
+  [
+    'Hard-coded keys move to the keychain',
+    'Hard-coded keys move to secure storage',
+    '写死的密钥会移进系统安全存储',
+  ],
+  ['Its key moves into the keychain', 'Its key moves into secure storage', '密钥移进系统安全存储'],
+  [
+    'Its keys go to %@ over the encrypted channel and stay in its keychain, never on this iPhone.',
+    'Its keys go to %@ over the encrypted channel and stay in its secure storage, never on this iPhone.',
+    '密钥经加密通道发到 %@，只存在它的系统安全存储里，不留在这台 iPhone 上。',
+  ],
+  ["Kept in %@'s keychain", "Kept in %@'s secure storage", '存在 %@ 的系统安全存储里'],
+  [
+    "Kept in %@'s keychain. Agents never see it.",
+    'Kept in the system’s secure storage on %@. Agents never see it.',
+    '保存在 %@ 的系统安全存储里，智能体看不到。',
+  ],
+  [
+    "Kept in %@'s keychain. Agents never see them.",
+    'Kept in the system’s secure storage on %@. Agents never see them.',
+    '保存在 %@ 的系统安全存储里，智能体看不到。',
+  ],
+  [
+    "Kept in %@'s keychain. Not stored on this iPhone.",
+    'Kept in the system’s secure storage on %@. Not stored on this iPhone.',
+    '存在 %@ 的系统安全存储里，不存在这台 iPhone 上。',
+  ],
+  [
+    "Kept in %@'s keychain. This %@ keeps no copy.",
+    'Kept in the system’s secure storage on %@. This %@ keeps no copy.',
+    '保存在 %1$@ 的系统安全存储里，这台 %2$@ 不留副本。',
+  ],
+  [
+    'Kept in the computer’s keychain, not on this %@.',
+    'Kept in the computer’s secure storage, not on this %@.',
+    '存在电脑的系统安全存储里，不存在这台 %@ 上。',
+  ],
+  [
+    'Kept in the keychain of each computer you choose, not on this %@.',
+    'Kept in the secure storage of each computer you choose, not on this %@.',
+    '存在所选每台电脑的系统安全存储里，不存在这台 %@ 上。',
+  ],
+  ['Keychain isolated', 'Secure storage isolated', '系统安全存储隔离'],
+  [
+    "Keys stay in %@'s keychain.",
+    'Keys stay in the system’s secure storage on %@.',
+    '密钥只保存在 %@ 的系统安全存储里。',
+  ],
+  [
+    "Private keys and passwords are encrypted in %@'s system keychain and never leave it.",
+    'Private keys and passwords are encrypted in the system’s secure storage on %@ and never leave it.',
+    '私钥和密码加密保存在 %@ 的系统安全存储中，绝不离开电脑。',
+  ],
+  [
+    "Private keys and passwords stay encrypted in %@'s keychain.",
+    'Private keys and passwords stay encrypted in the system’s secure storage on %@.',
+    '私钥与密码均加密保存在 %@ 的系统安全存储中。',
+  ],
+  [
+    'Sent directly to %@ over the encrypted channel and stored in its keychain.',
+    'Sent directly to %@ over the encrypted channel and stored in its secure storage.',
+    '经加密通道直接发送至 %@ 并保存在其系统安全存储中。',
+  ],
+  [
+    'Sent to %@ over the encrypted channel and kept in its keychain. Leave a field empty to keep what is there.',
+    'Sent to %@ over the encrypted channel and kept in its secure storage. Leave a field empty to keep what is there.',
+    '经加密通道发到 %@，存在它的系统安全存储里。留空的项保持原样。',
+  ],
+  [
+    'Sent to %@ over the encrypted channel and kept in its keychain. Not kept on this iPhone, and not shown again.',
+    'Sent to %@ over the encrypted channel and kept in its secure storage. Not kept on this iPhone, and not shown again.',
+    '经加密通道发到 %@，存在它的系统安全存储里。不存在这台 iPhone 上，也不会再显示。',
+  ],
+  [
+    'Sent to %@ over the encrypted channel and kept in its keychain. This %@ keeps nothing, and the value is never shown again.',
+    'Sent to %@ over the encrypted channel and kept in its secure storage. This %@ keeps nothing, and the value is never shown again.',
+    '通过加密通道发给 %1$@，保存在它的系统安全存储里。这台 %2$@ 不保存任何内容，这个值之后不会再显示。',
+  ],
+  ['Set · in the keychain', 'Set · in secure storage', '已设置 · 在系统安全存储里'],
+  [
+    "Stored in %@'s keychain. Not kept on this iPhone.",
+    'Stored in the system’s secure storage on %@. Not kept on this iPhone.',
+    '存在 %@ 的系统安全存储里，不留在这台 iPhone 上。',
+  ],
+  [
+    'This command runs with your permissions. Its keys go to %@ over the encrypted channel and stay in its keychain, never on this iPhone.',
+    'This command runs with your permissions. Its keys go to %@ over the encrypted channel and stay in its secure storage, never on this iPhone.',
+    '这个命令以你的权限运行。密钥经加密通道发到 %@，只存在它的系统安全存储里，不留在这台 iPhone 上。',
+  ],
+  [
+    'This system has no keyring, so the token is stored without the system’s encryption.',
+    'This computer has no secure storage, so the token is stored without the system’s encryption.',
+    '这台电脑没有系统安全存储，token 会以不加密的方式保存。',
+  ],
+  [
+    'Tokens and keys stay in the keychain',
+    'Tokens and keys stay in secure storage',
+    '令牌和密钥都留在系统安全存储里',
+  ],
+  ['Host location', 'Computer', '所在电脑'],
+  [
+    'Only the owner of this host can change these from here, unless they let paired devices use its terminal.',
+    'Only the owner of this computer can change these from here, unless they let paired devices use its terminal.',
+    '只有这台电脑的主人能在这里改这些设置，除非主人允许已配对的设备使用终端。',
+  ],
+  [
+    'The plugin host isn’t running on %@.',
+    'The plugin service isn’t running on %@.',
+    '%@ 上的插件服务未运行。',
+  ],
+]
+const SHARED_MOBILE_TEXT = [
+  ...MAC_PERMISSION_TEXT,
+  ...MOBILE_ACCOUNT_TEXT,
+  ...COMPUTER_STORAGE_TEXT,
+]
 
 function englishPlural(one, other) {
   const form = (value) => ({ stringUnit: { state: 'translated', value } })

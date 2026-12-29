@@ -10,6 +10,7 @@ import { template } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import type { ConfigOption, PermissionOption, TokenTotals } from '@shared/thread'
 import {
   programFailure,
@@ -54,7 +55,7 @@ import {
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
-import { named, t } from '../i18n'
+import { currentLocale, named, t } from '../i18n'
 import { collectPaginatedItems } from '../mcp-router/pagination'
 import {
   stripSuggestionMarker,
@@ -5850,7 +5851,11 @@ export class CodexConnection implements AgentConnection {
       if (failure.reauthenticate) signIn.add(failure.server)
     }
     for (const name of signIn) {
-      notes.push(t('codex.mcp.signInUnsupported', { name: inlineCode(name) }))
+      notes.push(
+        t('codex.mcp.signInUnsupported', {
+          name: inlineCode(displayServerName(name, currentLocale())),
+        }),
+      )
     }
     if (startup === null) notes.push(t('codex.mcp.stillStarting'))
     const errors = new Map(

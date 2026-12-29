@@ -23,6 +23,7 @@ import kotlin.coroutines.resumeWithException
 class HandoffTransport(
     val inner: Transport,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    internal val joinedGroup: RelayGroup? = null,
 ) : Transport {
     /** 当前读取者被 [release] 主动释放时抛出的内部信号异常。 */
     class ReleasedException : Exception("HandoffTransport 读取权已移交")
@@ -34,6 +35,9 @@ class HandoffTransport(
     private var reader: Continuation<ByteArray>? = null
     private var pumping: Boolean = false
     private var pumpWaiter: Continuation<Unit>? = null
+
+    internal val queuedBytes: Long get() = (inner as? RelayTransport)?.queuedBytes ?: 0L
+    internal val probes = ConnectionPings()
 
     override fun send(message: ByteArray) = inner.send(message)
 
@@ -324,6 +328,8 @@ class AsideConnection(
             throw e
         }
         scope.cancel()
+        // The reader has finished. Replies still in flight precede the new session's pings.
+        transport.probes.handoff(sent.size)
         return transport to handedChannel
     }
 
@@ -380,7 +386,7 @@ class AsideConnection(
             when (msg.value.str("type")) {
                 "ping" -> sendJson(pongMessage())
                 "pong" -> {
-                    if (pings.receive(msg.value)) continue
+                    if (pings.receive(msg.value) || transport.probes.takePrevious()) continue
                     val ping = synchronized(lock) {
                         val first = sent.removeFirstOrNull()
                         if (sent.isEmpty()) pingedAtMs = null

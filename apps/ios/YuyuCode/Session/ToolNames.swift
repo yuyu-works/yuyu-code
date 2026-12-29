@@ -12,16 +12,12 @@ struct McpCall: Equatable {
   let direct: Bool
 
   /// The tools a title names: one, or a comma-separated list as OpenCode titles a script that calls
-  /// several; nil unless every part names one.
-  static func of(_ title: String) -> [McpCall]? {
-    let calls = title.split(separator: ",", omittingEmptySubsequences: false).map { one(String($0)) }
-    guard !calls.isEmpty, calls.allSatisfy({ $0 != nil }) else { return nil }
-    return calls.compactMap(\.self)
-  }
-
-  private static func one(_ title: String) -> McpCall? {
-    guard let parsed = SafeTextParsers.parseMcpToolTitle(title) else { return nil }
-    return McpCall(server: parsed.server, tool: parsed.tool, direct: parsed.direct)
+  /// several; nil unless every part names one. When `strict` is true, ambiguous `kettu[_./]*`
+  /// spellings are rejected so commands and paths stay intact.
+  static func of(_ title: String, strict: Bool = false) -> [McpCall]? {
+    YuyuBrand.parseMcpCalls(title, strict: strict)?.map {
+      McpCall(server: $0.server, tool: $0.tool, direct: $0.direct)
+    }
   }
 }
 
@@ -155,7 +151,8 @@ struct ToolName: Equatable {
 
   /// The name of a call of an MCP tool, nil for any other call. `session` names a session by its id.
   static func of(_ tool: ToolEntry, projectPath: String?, session: (String) -> String?) -> ToolName? {
-    guard let calls = McpCall.of(tool.title), let call = calls.first else { return nil }
+    let strict = !YuyuBrand.allowsAmbiguousToolTitle(kind: tool.toolKind, rawInput: tool.rawInput)
+    guard let calls = McpCall.of(tool.title, strict: strict), let call = calls.first else { return nil }
     if calls.count > 1 {
       // A script that calls several tools is named by them all.
       let names = calls.map { $0.server == McpCall.kettu ? kettuName($0.tool) : "\($0.server): \($0.tool)" }
@@ -300,8 +297,9 @@ extension ToolEntry {
     case .read, .edit, .delete, .move:
       if let path { return (verb, Self.relative(path, to: projectPath), true) }
       // A title such as "Read File" says no more than the verb.
-      let same = title.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
-      return (verb, same ? nil : title, false)
+      let shown = displayTitle
+      let same = shown.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
+      return (verb, same ? nil : shown, false)
     case .execute:
       return (verb, target.isEmpty ? nil : target, true)
     default:

@@ -1220,7 +1220,7 @@
     "refreshProblems": {
       "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Network proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
       "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Network proxy or switch to Environment & system.",
-      "keychain": "The system keychain could not decrypt the saved sign-in right now. Unlock your system keychain and try again, or sign in again."
+      "keychain": "The system’s secure storage could not decrypt the saved sign-in right now. Unlock the system’s secure storage and try again, or sign in again."
     },
     "reasons": {
       "account-page": "This computer was signed out from your account page.",
@@ -1582,7 +1582,7 @@
       "keywords": "computer use desktop apps screen mouse keyboard accessibility automation"
     },
     "allowRemoteAgentAutomation": {
-      "name": "Allow paired computers’ Agents to automate this computer",
+      "name": "Allow paired computers’ agents to automate this computer",
       "description": "Local-only setting. Lets agents on paired computers call Computer use here under the same blocklist and screen indicator.",
       "keywords": "remote agent automation paired computer cross-host computer use",
       "localOnlyNote": "Can only be turned on or off locally on {{host}}.",
@@ -2245,7 +2245,7 @@
       "terminalRow": "Isolated terminal command",
       "terminalRowHint": "Run agy in an external terminal scoped strictly to this account's folder and file token.",
       "openTerminalButton": "Open terminal",
-      "removeSafeHint": "Unlinks the shared <code>~/.gemini/config</code> symlink before moving to Trash; your computer’s config and system keychain stay untouched.",
+      "removeSafeHint": "Unlinks the shared <code>~/.gemini/config</code> symlink before moving to Trash; your computer’s config and the system’s secure storage stay untouched.",
       "loginDialog": {
         "title": "Connect Google account · {{name}}",
         "descriptionIsolated": "Credentials are written only to this account's isolated folder (0600) and never touch the system keyring.",
@@ -4642,12 +4642,12 @@
       "authFailed": {
         "socks-proxy-auth": "Cannot reach the Kettu relay (unsupported proxy)",
         "proxy": "Cannot reach the Kettu relay (proxy error)",
-        "keychain": "Cannot reach the Kettu relay (keychain locked)"
+        "keychain": "Cannot reach the Kettu relay (secure storage locked)"
       },
       "authFailedHint": {
         "socks-proxy-auth": "Authenticated SOCKS proxies aren’t supported, so the relay disconnected. Switch proxy in Settings › Advanced › Network proxy.",
         "proxy": "Account tokens could not be refreshed through the current proxy, so the Kettu relay cannot connect. Check Settings › Advanced › Network proxy; devices on your own network can still connect directly.",
-        "keychain": "The system keychain could not decrypt your saved sign-in right now, so account tokens cannot refresh and the Kettu relay cannot connect. Unlock your system keychain and retry, or sign in again in Settings › Account."
+        "keychain": "The system’s secure storage could not decrypt your saved sign-in right now, so account tokens cannot refresh and the Kettu relay cannot connect. Unlock the system’s secure storage and retry, or sign in again in Settings › Account."
       },
       "conflict": "Another copy of Kettu uses this identity",
       "conflictHint": "Another copy of Kettu signs in to the relay as this computer, as one started from a copied data folder. Quit it, then retry.",
@@ -5940,7 +5940,7 @@
       "methodConfig": "SSH config",
       "passwordPlaceholder": "{{user}}'s password",
       "passwordPlaceholderAny": "Password",
-      "passwordHint": "Kept in this computer's keychain. Agents never see it.",
+      "passwordHint": "Kept in the system’s secure storage on this computer. Agents never see it.",
       "passwordHintRemote": "Kept on that computer. Agents never see it.",
       "show": "Show",
       "hide": "Hide",
@@ -5962,7 +5962,7 @@
       "noKeysHint": "Choose a key file or paste a private key.",
       "keyHint": "The key file stays where it is; Kettu reads it when connecting.",
       "passphrase": "Passphrase",
-      "passphraseHint": "This key has a passphrase. It is kept in the keychain.",
+      "passphraseHint": "This key has a passphrase. It is kept in the system’s secure storage.",
       "agentSystem": "The system's ssh-agent",
       "agentCustom": "Custom socket…",
       "agentSocket": "Agent socket",
@@ -6288,7 +6288,7 @@
         "apiKey": "API key",
         "route": "Route",
         "routeCustom": "Custom",
-        "apiKeyDesc": "Encrypted in this computer’s keychain and injected directly when a session uses this provider.",
+        "apiKeyDesc": "Encrypted in the system’s secure storage on this computer and injected directly when a session uses this provider.",
         "apiKeyDescLocal": "Optional for local proxies. Fill it in if your local proxy (such as Magpie or CLIProxy) requires a token.",
         "keySet": "Set · ends in {{last4}}",
         "keyUnset": "Not set",
@@ -6367,7 +6367,7 @@
       "paste": "Paste",
       "keyPlaceholderNamed": "Paste {{name}} API key",
       "createAtConsole": "Create a key in {{console}}",
-      "keychainNote": "Connects once pasted. The key is stored encrypted in this computer’s keychain",
+      "keychainNote": "Connects once pasted. The key is stored encrypted in the system’s secure storage on this computer",
       "routeLabel": "Route",
       "addressLabel": "Address",
       "addressPlaceholder": "http://127.0.0.1:8317 or https://api.example.com/v1",
@@ -6454,7 +6454,7 @@
       "customTitle": "Custom",
       "customDesc": "Local proxy (Magpie / CLIProxy / Ollama), self-hosted service or company gateway",
       "presetTitle": "Add {{name}}",
-      "presetDesc": "API keys stay encrypted in this computer’s keychain and are passed directly to compatible agents when selected.",
+      "presetDesc": "API keys stay encrypted in the system’s secure storage on this computer and are passed directly to compatible agents when selected.",
       "apiKeyLabel": "API key",
       "apiKeyPlaceholder": "Paste API key",
       "apiKeyHint": "Create one on {{host}}.",
@@ -6747,7 +6747,7 @@
     },
     "crypto": {
       "group": "End-to-end encryption & trust policy",
-      "description": "Your sync master key stays in the OS keychain; servers store ciphertext only and cannot recover it.",
+      "description": "Your sync master key stays in the system’s secure storage. Servers store only ciphertext and cannot recover the key.",
       "keyName": "Sync master key",
       "fingerprintPrefix": "Fingerprint",
       "fingerprintLabel": "Fingerprint {{fingerprint}}",
@@ -6869,7 +6869,7 @@
         "recoveryLabel": "Sync recovery code (256-bit · checksummed)",
         "copyCode": "Copy code",
         "copied": "Copied",
-        "loadingCode": "Reading recovery code from your OS keychain…",
+        "loadingCode": "Reading recovery code from the system’s secure storage…",
         "zeroKnowledgeWarn": "Save in your password manager. Kettu cannot recover it; losing all devices and this code requires resetting the vault.",
         "replaceWithRecoveryCode": "Replace local key with another recovery code",
         "replaceLabel": "Replace this computer’s master key with another recovery code",
@@ -6892,7 +6892,7 @@
         "handoffFromPeerDesc": "Choose an online paired computer that already has sync enabled to perform a one-time transfer over Noise.",
         "receiveWarn": "The transferred key replaces this computer’s sync key. Data encrypted with the old key can then be read only with its recovery code. Local files will not be deleted.",
         "sasHintOutgoing": "Confirm that “{{device}}” shows this same 6-digit security code and approve:",
-        "handoffDone": "Master key transfer completed and saved to your OS keychain.",
+        "handoffDone": "Master key transfer completed and saved to the system’s secure storage.",
         "handoffFailed": "Key transfer did not complete. Retry or use your recovery code instead.",
         "noOnlinePeers": "No paired computers are online right now. Bring an existing computer online or switch to entering your recovery code.",
         "pairHint": "Not paired yet? In Settings › Remote access, connect it under “Other computers on your account”, or choose “Add computer…”.",
@@ -7241,7 +7241,7 @@
       },
       "paseo": {
         "name": "Paseo",
-        "description": "Projects, workspaces and Agent session configs; pick a folder to scan manually"
+        "description": "Projects, workspaces and agent session configs; pick a folder to scan manually"
       }
     },
     "offline": {

@@ -184,6 +184,8 @@ export const YUYU_STRINGS: Strings = {
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
       // The workbenches Kettu names here have no row; see WORKBENCH_MIGRATION.
       'migration.keywords': 'import migrate migration bot role soul memory offline zip',
+      'migration.wizard.stepDownload': 'Preparing migration helper…',
+      'migration.wizard.stepDownloadDone': 'Migration helper ready v{{version}} ({{size}})',
       'providers.add.importLink.placeholder': 'Paste a yuyu://provider/import?... link',
       'remote.devices.emptyHint':
         'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Computers › Add computer…',
@@ -371,7 +373,7 @@ export const YUYU_STRINGS: Strings = {
     remoteDesktop: {
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint': '需先在该电脑的系统设置里允许录屏和控制电脑',
-      'viewer.permissionLostBanner': '宿主机上的录屏或控制电脑权限已被撤销。',
+      'viewer.permissionLostBanner': '那台电脑上的录屏或控制电脑权限已被撤销。',
       'viewer.errors.permissions_missing': `该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开${macScreenPermission('zh-CN')}和${macControlPermission('zh-CN')}。`,
       ...(!PRO_RELAY && {
         'hub.hosts.p2pHint': '官方中继不传输远程画面，连接时会自动尝试 P2P 直连',
@@ -467,6 +469,8 @@ export const YUYU_STRINGS: Strings = {
       'remote.keywords':
         '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
       'migration.keywords': '导入 迁移 import migrate migration bot 角色 记忆 离线包 zip',
+      'migration.wizard.stepDownload': '正在准备迁移工具…',
+      'migration.wizard.stepDownloadDone': '已准备迁移工具 v{{version}}（{{size}}）',
       'providers.add.importLink.placeholder': '粘贴 yuyu://provider/import?... 链接',
       'remote.devices.emptyHint':
         '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',

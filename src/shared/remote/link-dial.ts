@@ -1,6 +1,7 @@
 import { startDeviceChannel, type DeviceChannel } from './device-channel'
 import type { KeyPair } from './noise'
 import type { Hello } from './protocol'
+import type { DataLaneRouteKind } from './relay-pace'
 import type { Transport } from './transport'
 import { webSocketTransport } from './websocket-transport'
 
@@ -36,6 +37,7 @@ export type Dial = (signal?: AbortSignal) => Promise<Transport>
 export interface LinkRoute {
   key: string
   relay: boolean
+  routeKind?: DataLaneRouteKind
   /** Optional server-reported load penalty in ms for relay routes. */
   penaltyMs?: number
   dial: Dial

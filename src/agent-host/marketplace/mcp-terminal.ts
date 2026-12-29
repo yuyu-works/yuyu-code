@@ -6,6 +6,7 @@
 // Backups and the entries an agent had before are sealed with a key kept in the key store, since
 // they may hold the keys the file had written in it.
 
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -238,7 +239,7 @@ export function importName(name: string, taken: ReadonlySet<string>): string {
     .slice(0, 40)
   if (!base) base = 'server'
   const free = (candidate: string) =>
-    MARKET_NAME.test(candidate) && candidate !== 'kettu' && !taken.has(candidate)
+    MARKET_NAME.test(candidate) && !isAppMcpName(candidate) && !taken.has(candidate) // yuyu: app names
   if (free(base)) return base
   for (let n = 2; ; n++) if (free(`${base}-${n}`)) return `${base}-${n}`
 }

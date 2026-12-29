@@ -1929,7 +1929,7 @@
     "loginFailed": "ZCode sign-in failed.",
     "loginCancelled": "ZCode sign-in was cancelled.",
     "loginTimedOut": "ZCode authorization timed out. Please retry sign-in.",
-    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock your OS keychain and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu.",
+    "secureStorageUnavailable": "ZCode could not access system credential storage (CREDENTIAL_SECURE_STORAGE_UNAVAILABLE). Unlock the system’s secure storage and retry, configure ZCODE_CREDENTIAL_SECRET_FILE, or add an isolated ZCode agent in Kettu.",
     "modelNotSelected": "ZCode has no default model selected. Sign in to ZCode again or choose a default model in ZCode, then retry."
   },
   "opencode": {
@@ -2750,7 +2750,7 @@
     "needsUv": "It needs uv, which isn’t on this computer. Install it from https://docs.astral.sh/uv, then try again.",
     "needsCommand": "It needs {{command}}, which isn’t on this computer.",
     "secretArg": "It would put {{title}}, a secret, on the command line, where other users of this computer could read it.",
-    "mixed": "Its {{name}} variable mixes a value you fill in with other text, which Kettu can’t keep in the keychain.",
+    "mixed": "Its {{name}} variable mixes a value you fill in with other text, which Kettu can’t keep in the system’s secure storage.",
     "missing": "Fill in {{title}}.",
     "badValue": "{{title}} isn’t a valid value.",
     "expired": "This install waited too long. Click Install again.",
@@ -3171,7 +3171,7 @@
       "headingExpired": "This sign-in link has expired",
       "factServer": "Server",
       "factStorage": "Credentials",
-      "factStorageValue": "Local keychain (never shared with agents)",
+      "factStorageValue": "The system’s secure storage (never shared with agents)",
       "factProtocol": "Protocol",
       "factStatus": "Status",
       "factReason": "Reason",

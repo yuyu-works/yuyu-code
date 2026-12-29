@@ -278,7 +278,7 @@
       "missingScreenDesc": "Screen Recording permission is still needed",
       "missingAccessibilityDesc": "Accessibility permission is still needed",
       "missingBothDesc": "Screen Recording and Accessibility permissions are still needed",
-      "allowAgent": "Allow Agent control",
+      "allowAgent": "Allow agent control",
       "allowAgentDesc": "Agents on other computers; a top-bar banner stays visible while active",
       "quality": "Incoming quality",
       "screenRecording": "Screen Recording permission",
@@ -317,8 +317,8 @@
       "activeNotice": "The top-of-screen indicator bar stays visible while any device is connected.",
       "disconnectAll": "Disconnect all",
       "manage": "Settings ›",
-      "allowRemoteAgent": "Allow paired computers’ Agents to automate this computer",
-      "allowRemoteAgentDesc": "Off by default and changeable only on this computer. Lets local Agents on paired computers call Computer use here with blocked apps and top-bar notice enforced."
+      "allowRemoteAgent": "Allow paired computers’ agents to automate this computer",
+      "allowRemoteAgentDesc": "Off by default and changeable only on this computer. Lets local agents on paired computers call Computer use here with blocked apps and top-bar notice enforced."
     },
     "state": {
       "live": "Live",

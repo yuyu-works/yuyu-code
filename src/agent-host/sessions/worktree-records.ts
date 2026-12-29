@@ -7,6 +7,7 @@ import {
 } from '@shared/workflow'
 import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext, isLegacyBotWorkRoleContext } from '../bots/delivery'
+import { fetchRepositoriesOnce } from '../bots/delivery-fetch'
 import { invalidParams } from '../errors'
 import { isDirectory, isInside, mappedDrivePath, pathKey } from '../paths'
 import type { PromptPrefixPayload, SessionRecord, WorktreeRecord } from '../storage'
@@ -186,4 +187,37 @@ export function worktreeRepositories(records: Iterable<SessionRecord>): string[]
     if (several.length === 0) repositories.add(projectPath)
   }
   return [...repositories]
+}
+
+/**
+ * Source repository roots used by a session's readable Kettu-managed worktree, or null when the
+ * session has no readable worktree record.
+ */
+export function sessionWorktreeRepositories(
+  record: Pick<SessionRecord, 'projectPath' | 'worktree' | 'externalWorktree'> | undefined,
+): string[] | null {
+  const worktree = record?.worktree
+  if (!worktree || worktree.path === '' || record.externalWorktree || worktree.externalWorktree) {
+    return null
+  }
+  const several = worktree.repositories
+  if (several && several.length > 0) return several.map((entry) => entry.repo)
+  return [record.projectPath]
+}
+
+/** Fetches each repository of a session's worktree, falling back to `record.projectPath`. */
+export async function fetchSessionWorktreeRepositories(
+  git: { fetch(projectPath: string): Promise<unknown> } | null | undefined,
+  record: Pick<SessionRecord, 'projectPath' | 'worktree' | 'externalWorktree'>,
+  platform: Platform,
+  log?: (level: 'info' | 'warn', message: string) => void,
+): Promise<void> {
+  if (!git) return
+  await fetchRepositoriesOnce({
+    projectPath: record.projectPath,
+    worktreeRepositories: sessionWorktreeRepositories(record),
+    platform,
+    fetch: (repoPath) => git.fetch(repoPath),
+    log,
+  })
 }

@@ -313,6 +313,8 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, Remot
     }
   }
 
+  var markedLetters: String? { markedTextRange.flatMap { text(in: $0) } }
+
   func keepLetters() {
     unmarkText()
     changed()

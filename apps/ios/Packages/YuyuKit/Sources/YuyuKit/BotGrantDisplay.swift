@@ -181,10 +181,20 @@ public enum BotGrantDisplay {
     return (VisibleText.singleLine(serverId), nil)
   }
 
+  /// Resolves the display name of an MCP server on a Bot grant row.
+  public static func mcpServerName(_ server: String) -> String {
+    VisibleText.singleLine(YuyuBrand.serverName(server))
+  }
+
+  /// Resolves the display name of a tool on a Bot MCP grant row where the server is shown separately.
+  public static func mcpToolLabel(server: String, tool: String) -> String {
+    VisibleText.singleLine(server == "kettu" ? YuyuBrand.builtinToolName(tool) : tool)
+  }
+
   /// Resolves a persistent MCP tool grant title, sanitizing each segment individually.
   public static func mcpToolName(server: String, tool: String) -> String {
     if server == "kettu" {
-      return VisibleText.singleLine(YuyuBrand.toolTitle("kettu: \(tool)"))
+      return VisibleText.singleLine(YuyuBrand.builtinToolTitle(tool))
     }
     let cleanServer = VisibleText.singleLine(server)
     let cleanTool = VisibleText.singleLine(tool)

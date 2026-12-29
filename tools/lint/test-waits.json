@@ -19,7 +19,6 @@
   "src/agent-host/bots/bot-work-reconciliation.test.ts": 3,
   "src/agent-host/bots/bots.test.ts": 30,
   "src/agent-host/bots/channels/channels.test.ts": 3,
-  "src/agent-host/bots/limit-continue.test.ts": 1,
   "src/agent-host/bots/manager.test.ts": 4,
   "src/agent-host/bots/personal-agent.test.ts": 1,
   "src/agent-host/bots/quiet-work.test.ts": 1,
@@ -211,7 +210,6 @@
   "src/renderer/src/smoke/thread-return.render.test.tsx": 18,
   "src/renderer/src/web/hosted/account.test.ts": 2,
   "src/renderer/src/web/hosted/discovery.test.ts": 2,
-  "src/shared/remote/link.test.ts": 2,
   "src/shared/remote/relay-host.test.ts": 1,
   "src/shared/remote/stream-mux.test.ts": 9,
   "src/terminal-host/terminals.test.ts": 1

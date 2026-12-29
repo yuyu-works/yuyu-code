@@ -498,6 +498,8 @@ export interface BotSessionBridge {
    * ('removed'), ran without a worktree ('none'), or does not exist.
    */
   worktreeState?(sessionId: string): 'active' | 'removed' | 'none' | null
+  /** Source repository roots used by a local session's worktree, or null when unavailable. */
+  worktreeRepositories?(sessionId: string): readonly string[] | null
   /** The active worktree of a Bot's own work session here, and the folder in it the work runs in. */
   botWorktreeOf?(botId: string, sessionId: string): { path: string; dir: string } | null
   /** The origin that work a session sends out now gets; undefined when unknown. */
@@ -664,7 +666,7 @@ export interface BotManagerDeps {
   updateBotGlobalSettings?(patch: Partial<BotGlobalSettings>): Promise<void>
   /** Whether global/project memory is enabled (omitted defaults to true). */
   globalMemoryEnabled?(): boolean
-  /** Fetches a project's remote, so a change merged there is seen as merged here. */
+  /** Fetches a project or repository's remote, so a change merged there is seen as merged here. */
   fetchProject?(projectPath: string): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
   revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>

@@ -152,7 +152,7 @@ final class NotificationsModel {
     }
     set {
       withMutation(keyPath: \.showDetails) { UserDefaults.standard.set(newValue, forKey: Self.detailsKey) }
-      if YuyuBrand.SUBSCRIPTION_DATES { keepPushHosts() }
+      if YuyuBrand.SUBSCRIPTION_NOTICES { keepPushHosts() }
       syncLiveActivitiesNow(force: true)
       syncAll()
     }
@@ -387,7 +387,7 @@ final class NotificationsModel {
   func setChoices(_ update: NotificationsUpdate, on host: HostModel) async throws {
     guard let remote = host.remote else { return }
     if let choice = update.subscriptionExpiry {
-      guard YuyuBrand.SUBSCRIPTION_DATES, host.state.isConnected,
+      guard YuyuBrand.SUBSCRIPTION_NOTICES, host.state.isConnected,
         let before = states[host.id], before.choices.subscriptionExpiry != nil,
         savingExpiry.insert(host.id).inserted
       else { throw PushError.unsupported }
@@ -419,7 +419,7 @@ final class NotificationsModel {
   /// A refresh or a change to another switch may have read the previous expiry choice.
   private func accept(_ state: NotificationsState, on host: HostModel, since revision: Int?) {
     var next = state
-    if YuyuBrand.SUBSCRIPTION_DATES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
+    if YuyuBrand.SUBSCRIPTION_NOTICES, savingExpiry.contains(host.id) || expiryRevision[host.id] != revision,
       let existing = states[host.id], existing.hostId == state.hostId, state.choices.subscriptionExpiry != nil
     {
       next.choices.subscriptionExpiry = existing.choices.subscriptionExpiry
@@ -498,7 +498,7 @@ final class NotificationsModel {
       let revision = expiryRevision[host.id]
       let generation = host.welcomeGeneration
       var state = try await remote.notifications()
-      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      guard !YuyuBrand.SUBSCRIPTION_NOTICES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
       else { return }
       accept(state, on: host, since: revision)
       keepPushHosts()
@@ -524,7 +524,7 @@ final class NotificationsModel {
       }
       guard update != NotificationsUpdate() else { return }
       state = try await remote.setNotifications(update)
-      guard !YuyuBrand.SUBSCRIPTION_DATES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
+      guard !YuyuBrand.SUBSCRIPTION_NOTICES || (generation == host.welcomeGeneration && app?.host(host.id) === host)
       else { return }
       accept(state, on: host, since: revision)
       sent[host.id] = target
@@ -567,7 +567,7 @@ final class NotificationsModel {
     #endif
     guard let app, let folder = AppGroup.container else { return }
     let file = AppGroupFile.pushHosts(in: folder)
-    if YuyuBrand.SUBSCRIPTION_DATES {
+    if YuyuBrand.SUBSCRIPTION_NOTICES {
       let policy = SubscriptionPushPolicy(
         details: showDetails, muted: Set(states.values.filter { $0.choices.subscriptionExpiry == false }.map(\.hostId)))
       pushHostsQueue.async {

@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { MARKET_NAME } from '@shared/marketplace'
+import { nameProblem } from './model'
 import type { McpDiscoveryRow } from '@shared/mcp-discovery'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -92,13 +92,15 @@ export function useServerForm({
   const command = row?.spec.type === 'stdio'
   const ownKey = (row?.sources[0]?.keys.length ?? 0) > 0
   const called = name.trim() || row?.name || ''
-  const nameError = !called
-    ? null
-    : !MARKET_NAME.test(called)
-      ? t('market.add.badName')
-      : called === 'kettu' || kept.some((server) => server.name === called)
-        ? t('mcp.renameConflict')
-        : null
+  const problem = nameProblem(called, kept) // yuyu: include app names
+  const nameError =
+    problem === 'reserved'
+      ? t('dialogs.add.nameReserved')
+      : problem === 'format'
+        ? t('market.add.badName')
+        : problem === 'taken'
+          ? t('mcp.renameConflict')
+          : null
   const keyError =
     command && !ownKey && key.trim() && !/^\s*[A-Za-z_]\w*\s*=\s*\S/.test(key)
       ? t('market.add.badKey')
@@ -119,7 +121,7 @@ export function useServerForm({
         return
       }
       const chosen = name.trim() || only.name
-      if (nameError || keyError || !MARKET_NAME.test(chosen)) return
+      if (nameError || keyError || nameProblem(chosen, kept)) return
       const secret = only.sources[0]?.keys.length ? '' : key.trim()
       const [final] = secret
         ? await scope.request('market.previewMcp', { text: configured(only, chosen, secret) })
