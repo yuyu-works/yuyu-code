@@ -148,6 +148,7 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRestoreMemberInput,
   parseRolledBackItems,
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
@@ -155,6 +156,7 @@ import {
   parseUuidField,
   parseWithdrawResourceInput,
 } from './teams/ipc-validate'
+import { restoreMember } from './teams/restore-member'
 import { TEAM_TASK_CHANNELS, type TeamActionResult, type TeamTaskMethod } from '@shared/teams'
 import {
   beginDaemonPairing,
@@ -2020,6 +2022,10 @@ export function registerIpcHandlers({
     }
     const accountId = parseUuidField(rawAccountId, 'accountId')
     return onTeam(rawTeamId, (teams, teamId) => teams.changeMemberRole(teamId, accountId, newRole))
+  })
+  handle('teams:member-restore', 1, (_, rawInput) => {
+    const input = parseRestoreMemberInput(rawInput)
+    return onTeam(input.teamId, (teams) => restoreMember(teams, requireInstances(), input))
   })
   handle('teams:member-remove-suspend', 1, (_, rawParams) => {
     const params = parseRemoveOrSuspendInput(rawParams)

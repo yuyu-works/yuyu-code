@@ -552,6 +552,11 @@ export interface MembershipScope {
   projectId: string | null
 }
 
+/** Only the team and the suspended member go to the server. */
+export interface RestoreMemberInput extends Omit<MembershipScope, 'projectId'> {
+  accountId: string
+}
+
 export interface LeaveMembershipInput extends MembershipScope {
   /** Null asks what would be left empty. An array confirms exactly those projects. */
   confirmedEmptyProjects: string[] | null
@@ -623,6 +628,8 @@ export interface TeamsApi {
     accountId: string,
     newRole: Exclude<TeamRole, 'owner'>,
   ): Promise<TeamActionResult<void>>
+  /** Available on desktop builds that can restore a suspended team member. */
+  restoreMember?(input: RestoreMemberInput): Promise<TeamActionResult<void>>
   removeOrSuspendMember(params: {
     teamId: string
     accountId: string

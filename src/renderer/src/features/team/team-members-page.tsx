@@ -42,7 +42,7 @@ import {
   personName,
   timeLeftText,
 } from './team-status-format'
-import { isTeamAway, needsTeamDevice, sasGroupsComplete } from './team-ui-model'
+import { canRestoreMember, isTeamAway, needsTeamDevice, sasGroupsComplete } from './team-ui-model'
 import {
   Button,
   GroupNote,
@@ -121,6 +121,14 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
   const away = isTeamAway(detail.summary)
   // A paused team refuses all that signs for it. Taking an invite back does not.
   const blocked = away || detail.summary.lockState.level !== 'none'
+  // A partial read can be showing the previous membership list.
+  const restoreBlocked =
+    blocked ||
+    detail.summary.connection !== 'online' ||
+    detail.summary.rekeyPending ||
+    detail.summary.restoreReplayMode ||
+    detail.summary.missingInRestore ||
+    detail.summary.deviceNotAllowed
   const isOwner = detail.summary.myRole === 'owner'
   const canManage = isOwner || detail.summary.myRole === 'admin'
   const canEscalate = canManage && isApproved
@@ -297,6 +305,29 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
     } finally {
       setBusyKey(null)
     }
+  }
+
+  const askToRestore = (accountId: string, name: string) => {
+    const restore = window.kettu?.teams?.restoreMember
+    if (!restore || busyKey !== null) return
+    // Bind the confirmation to the membership on screen even if the account changes meanwhile.
+    const { instanceId, myAccountId } = detail.summary
+    confirm({
+      title: t('teamWorkspace.members.restoreTitle', { name }),
+      body: t('teamWorkspace.members.restoreNote'),
+      action: t('teamWorkspace.members.restore'),
+      destructive: false,
+      run: async () => {
+        setBusyKey(`restore:${accountId}`)
+        clearNotices()
+        try {
+          const res = await restore({ teamId, instanceId, myAccountId, accountId })
+          if (!res.ok) setError(formatTeamError(t, res.code))
+        } finally {
+          setBusyKey(null)
+        }
+      },
+    })
   }
 
   const handleRemoveOrSuspend = async (
@@ -888,6 +919,12 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
           detail.members.map((member) => {
             const labelName = personName(t, detail, member.accountId)
             const isSelf = member.accountId === detail.summary.myAccountId
+            const canChangeRole =
+              canEscalate && member.status !== 'suspended' && member.role !== 'owner' && !isSelf
+            const canRestore =
+              !isWebShrinkOnly &&
+              Boolean(window.kettu?.teams?.restoreMember) &&
+              canRestoreMember(detail.summary, member)
             // On a computer this takes the team's keys. The web asks the server instead.
             const canShrinkMember =
               canManage &&
@@ -901,6 +938,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 key={member.accountId}
                 mark={<TeamFace name={labelName} />}
                 name={labelName}
+                lines={canRestore && t('teamWorkspace.members.restoreNote')}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
                     {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
@@ -917,7 +955,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                       disabled={away || busyKey !== null}
                     />
                   )}
-                  {canEscalate && member.role !== 'owner' && !isSelf && (
+                  {canChangeRole && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -934,6 +972,16 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         : t('teamWorkspace.members.makeAdmin')}
                     </Button>
                   )}
+                  {canRestore && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={restoreBlocked || busyKey !== null}
+                      onClick={() => askToRestore(member.accountId, labelName)}
+                    >
+                      {t('teamWorkspace.members.restore')}
+                    </Button>
+                  )}
                   {canShrinkMember && member.status !== 'suspended' && (
                     <Button
                       size="sm"
@@ -948,7 +996,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={blocked || busyKey === `remove:${member.accountId}`}
+                      disabled={
+                        blocked ||
+                        busyKey === `remove:${member.accountId}` ||
+                        busyKey === `restore:${member.accountId}`
+                      }
                       onClick={() => askToRemove(member.accountId, labelName, 'remove')}
                     >
                       {t('teamWorkspace.members.remove')}

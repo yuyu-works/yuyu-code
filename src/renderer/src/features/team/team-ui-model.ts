@@ -2,6 +2,7 @@
 
 export {
   buildConfirmedGroups,
+  canRestoreMember,
   isTeamAway,
   isYcrsShareInput,
   needsTeamDevice,

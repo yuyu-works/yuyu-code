@@ -496,6 +496,7 @@ const api: YuyuApi = {
           confirmMethod4Join: (teamId, accept) => invoke('teams:confirm-method4', teamId, accept),
           changeMemberRole: (teamId, accountId, newRole) =>
             invoke('teams:member-role', teamId, accountId, newRole),
+          restoreMember: (input) => invoke('teams:member-restore', input),
           removeOrSuspendMember: (params) => invoke('teams:member-remove-suspend', params),
           togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
             invoke('teams:post-removal-toggle', teamId, memberAccountId, itemId),

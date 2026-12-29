@@ -3,6 +3,7 @@
 import type {
   PreparedRecoveryCode,
   TeamDetailSnapshot,
+  TeamMemberRecord,
   TeamRolledBackItem,
   TeamSummary,
 } from './types'
@@ -42,6 +43,17 @@ export function isYcrsShareInput(raw: string): boolean {
 /** Whether this computer still has to be let into the team, or was put out of it. */
 export function needsTeamDevice({ myDeviceStatus }: Pick<TeamSummary, 'myDeviceStatus'>): boolean {
   return myDeviceStatus !== 'approved' && myDeviceStatus !== 'browser'
+}
+
+/** Restoring grants access, so it requires an approved device and the right to manage the target. */
+export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
+  return (
+    member.status === 'suspended' &&
+    member.accountId !== team.myAccountId &&
+    member.role !== 'owner' &&
+    team.myDeviceStatus === 'approved' &&
+    (team.myRole === 'owner' || (team.myRole === 'admin' && member.role === 'member'))
+  )
 }
 
 /** The user's other devices that the team has let in and that can let this one in. */

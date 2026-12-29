@@ -870,6 +870,10 @@ export interface IpcInvokeContract
     args: [teamId: string, accountId: string, newRole: Parameters<TeamsApi['changeMemberRole']>[2]]
     result: Awaited<ReturnType<TeamsApi['changeMemberRole']>>
   }
+  'teams:member-restore': {
+    args: [input: Parameters<NonNullable<TeamsApi['restoreMember']>>[0]]
+    result: Awaited<ReturnType<NonNullable<TeamsApi['restoreMember']>>>
+  }
   'teams:member-remove-suspend': {
     args: [params: Parameters<TeamsApi['removeOrSuspendMember']>[0]]
     result: Awaited<ReturnType<TeamsApi['removeOrSuspendMember']>>
