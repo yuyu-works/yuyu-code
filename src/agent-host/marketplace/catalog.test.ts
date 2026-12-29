@@ -208,6 +208,16 @@ describe('Marketplace curated catalog', () => {
     ).toBe(true)
   })
 
+  it('keeps an alternate registry endpoint for Exa and its headers', () => {
+    const url = 'https://alternate.example.com/mcp'
+    const entry = registryEntry(EXA_MCP_ID, 'Exa Search', url)
+    const headers = [{ name: 'X-Tenant', value: 'acme' }]
+    Object.assign(entry.server.remotes[0]!, { headers })
+    const sections = catalogSections({ [EXA_MCP_ID]: entry })
+    const search = sections.find((section) => section.id === 'search')
+    expect(search?.items[0]?.spec).toMatchObject({ url, headers })
+  })
+
   it('parses legacy catalog files without ids and preserves valid ids arrays', () => {
     expect(parseCatalogFile({ version: 1, fetchedAt: 1000, entries: {} })).toEqual({
       version: 1,

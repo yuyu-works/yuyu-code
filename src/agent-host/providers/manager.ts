@@ -58,20 +58,16 @@ import {
 import { providerAccess } from './access'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
-import { managedProviderKey, validateBaseUrl, validateModelId, validateSecretToken } from './backup'
-import { clientDiscovery, clientProvider } from './client-view'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { managedProviderKey, validateModelId } from './backup'
-=======
 import {
   managedProviderKey,
   resolveManagedModelBinding,
   stripManagedProviderPrefix,
+  validateBaseUrl,
   validateModelId,
+  validateSecretToken,
 } from './backup'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+import { clientDiscovery, clientProvider } from './client-view'
 import { codexWindow, resolveBindingContextWindow } from './binding-window'
 import { listedModelId } from './disguised-ids'
 import { geminiProviderHome } from './gemini-home'
@@ -1753,8 +1749,7 @@ export class AgentProviderManager {
       ? stripManagedProviderPrefix(params.providerId, params.model)
       : ''
     const resolvedModel =
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      params.model || binding.mainModel || defaultProviderModel(harnessId, provider.models)
+      normalizedParamModel || binding.mainModel || defaultProviderModel(harnessId, provider.models)
     const routeNow = (current: ModelProvider) =>
       resolveRequiredProviderRoute(harnessId, current, binding, routedModel(current, resolvedModel))
     let route = routeNow(provider)
@@ -1783,23 +1778,6 @@ export class AgentProviderManager {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
     const access = providerAccess(provider, protocol, apiKey)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      params.model ||
-      binding.mainModel ||
-      provider.models.find((m) => m.enabled)?.id ||
-      provider.models[0]?.id ||
-      ''
-    const modelMeta = routeModelOf(provider, resolvedModel)
-    const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
-=======
-      normalizedParamModel ||
-      binding.mainModel ||
-      provider.models.find((m) => m.enabled)?.id ||
-      provider.models[0]?.id ||
-      ''
-    const modelMeta = routeModelOf(provider, resolvedModel)
-    const route = resolveRequiredProviderRoute(harnessId, provider, binding, modelMeta)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
     const piUserCompat =
       harnessId === 'pi'

@@ -233,76 +233,12 @@ export class MarketConnectionsService {
     const allowLocalFetch = allowsLocalMcpFetch(server)
     const fetcher = this.fetcherFor(allowLocalFetch)
     const { url } = server.spec
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const options = { url, fetch: fetcher, now: this.now, allowLocalFetch }
     let login: BrowserLogin | DeviceLogin
     if (server.spec.oauth.flow === 'device') {
       login = await deviceLogin({
         ...options,
         ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    try {
-      if (server.spec.oauth.flow === 'device') {
-        const login = await deviceLogin({
-          url,
-          fetch: fetcher,
-          now: this.now,
-          allowLocalFetch,
-          ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-        })
-        this.follow(loginId, { serverId, kind: 'device', login })
-        const { userCode, verificationUri, expiresAt } = login
-        return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
-      }
-      const asked = await probe(url, this.deps.headers(server), fetcher, { allowLocalFetch })
-      if (asked.kind === 'open') {
-        const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
-        // After the answer, so the window knows the login this closes.
-        setImmediate(() => this.save(serverId, sign, loginId))
-        return { loginId, kind: 'open' }
-      }
-      const login = await browserLogin({
-        url,
-        probe: asked,
-        fetch: fetcher,
-        now: this.now,
-        allowLocalFetch,
-        serverTitle: server.title,
-        onCallbackSettled: () => this.deps.focusWindow?.(),
-=======
-    try {
-      if (server.spec.oauth.flow === 'device') {
-        const login = await deviceLogin({
-          url,
-          fetch: fetcher,
-          now: this.now,
-          allowLocalFetch,
-          ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-        })
-        this.follow(loginId, { serverId, kind: 'device', login })
-        const { userCode, verificationUri, expiresAt } = login
-        return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
-      }
-      const probeUrl =
-        server.id === EXA_MCP_ID && server.source === 'registry' && url === EXA_KEYLESS_MCP_URL
-          ? EXA_OAUTH_MCP_URL
-          : url
-      const asked = await probe(probeUrl, this.deps.headers(server), fetcher, { allowLocalFetch })
-      if (asked.kind === 'open') {
-        const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
-        // After the answer, so the window knows the login this closes.
-        setImmediate(() => this.save(serverId, sign, loginId))
-        return { loginId, kind: 'open' }
-      }
-      const login = await browserLogin({
-        url,
-        probe: asked,
-        fetch: fetcher,
-        now: this.now,
-        allowLocalFetch,
-        serverTitle: server.title,
-        onCallbackSettled: () => this.deps.focusWindow?.(),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       })
     } else {
       let headers: Record<string, string>
@@ -312,7 +248,11 @@ export class MarketConnectionsService {
         if (error instanceof SignInInputError) throw error
         throw new SignInError('marketConnect.settings')
       }
-      const asked = await probe(url, headers, fetcher, { allowLocalFetch })
+      const probeUrl =
+        server.id === EXA_MCP_ID && server.source === 'registry' && url === EXA_KEYLESS_MCP_URL
+          ? EXA_OAUTH_MCP_URL
+          : url
+      const asked = await probe(probeUrl, headers, fetcher, { allowLocalFetch })
       if (!this.logins.has(loginId)) throw cancelledStart()
       if (asked.kind === 'open') return { loginId, kind: 'open' }
       login = await browserLogin({
