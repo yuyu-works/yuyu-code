@@ -151,32 +151,51 @@ function validShare(share: PendingSystemShare): boolean {
       item.uri === listed[i].uri && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
 }
 
+function inboxEntries(text: string): PendingSystemShare[] | undefined {
+  try {
+    const saved = JSON.parse(text) as PendingSystemShare[];
+    return Array.isArray(saved) && saved.every(validShare) ? saved : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readInbox(path: string = inboxPath): PendingSystemShare[] | undefined {
   try {
-    const saved = JSON.parse(fileIo.readTextSync(path)) as PendingSystemShare[];
-    return Array.isArray(saved) && saved.every(validShare) ? saved : undefined;
+    return inboxEntries(fileIo.readTextSync(path));
   } catch (error) {
     return (error as BusinessError).code === 13900002 ? [] : undefined;
   }
 }
 
 function writeInbox(next: PendingSystemShare[]): boolean {
-  const temp = inboxPath + '.tmp';
-  if (inbox === undefined || !writeShareFile(temp, next)) return false;
-  try {
-    fileIo.renameSync(temp, inboxPath);
-  } catch {
-    try { fileIo.unlinkSync(temp); } catch { /* No temporary copy. */ }
-    return false;
-  }
+  if (inbox === undefined || !replaceShareFile(inboxPath, next)) return false;
   inbox = next;
   return true;
 }
 
-function writeShareFile(path: string, next: PendingSystemShare[] | string[]): boolean {
+function replaceShareFile(path: string, next: PendingSystemShare[] | string[] | string): boolean {
+  // A complete but uncommitted inbox may contain an independent edit from another owner.
+  let temp = path + '.tmp';
+  try {
+    if (fileIo.accessSync(temp)) temp = path + '.keep';
+  } catch {
+    return false;
+  }
+  if (!writeShareFile(temp, next)) return false;
+  try {
+    fileIo.renameSync(temp, path);
+  } catch {
+    try { fileIo.unlinkSync(temp); } catch { /* No temporary copy. */ }
+    return false;
+  }
+  return true;
+}
+
+function writeShareFile(path: string, next: PendingSystemShare[] | string[] | string): boolean {
   let opened = false;
   try {
-    const bytes = utf8Encode(JSON.stringify(next));
+    const bytes = utf8Encode(typeof next === 'string' ? next : JSON.stringify(next));
     const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
     opened = true;
     try {
@@ -196,10 +215,18 @@ function writeShareFile(path: string, next: PendingSystemShare[] | string[]): bo
 
 // Preferences can fail while the inbox directory is still writable. Only keep the
 // stopped IDs here, never a second queue or a tentative copy of its receipts.
+function storedIds(text: string): string[] | undefined {
+  try {
+    const ids = JSON.parse(text) as string[];
+    return Array.isArray(ids) && ids.every((id: string): boolean => typeof id === 'string') ? ids : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readStoppedIds(path: string): string[] | undefined {
   try {
-    const ids = JSON.parse(fileIo.readTextSync(path)) as string[];
-    return Array.isArray(ids) && ids.every((id: string): boolean => typeof id === 'string') ? ids : undefined;
+    return storedIds(fileIo.readTextSync(path));
   } catch (error) {
     return (error as BusinessError).code === 13900002 ? [] : undefined;
   }
@@ -319,25 +346,27 @@ export function initializeOfflineShares(context: common.Context): void {
   snapshot = undefined;
   botClaims.clear();
   unverified.clear();
-  const queued = restoreShareQueue();
-  if (!queued) {
+  const held = readStoppedIds(inboxPath + '.held');
+  const queued = held && restoreShareQueue(held);
+  if (!queued || !held) {
     // Only new arrivals can be edited until we know which older shares the Bot owns.
     for (const item of inbox ?? []) unverified.add(claimId(item));
     return;
   }
-  sweepStagedFiles(queued);
+  sweepStagedFiles(queued, held);
 }
 
 /** Reconcile receipts and the inbox with the exact queue the app will resume. */
-function restoreShareQueue(): QueuedBotShare[] | undefined {
+function restoreShareQueue(held: string[] | undefined = readStoppedIds(inboxPath + '.held')): QueuedBotShare[] | undefined {
   const saved = readSnapshot();
   if (!saved) return undefined;
   const retained = parseStoredBotShares(saved.claims);
   const queued = parseStoredBotShares(saved.queue);
-  if (!retained || !queued || !readCancellations()) return undefined;
+  if (!retained || !queued || !held || !readCancellations()) return undefined;
   snapshot = saved;
   expectSnapshot = !!saved.queue || !!saved.claims;
   unverified.clear();
+  for (const id of held) if (id.startsWith('[')) unverified.add(id);
   keepInboxClaims(retained.concat(queued));
   if (inbox) {
     // A failed replacement leaves the old inbox in place so the sweep keeps its files.
@@ -349,15 +378,19 @@ function restoreShareQueue(): QueuedBotShare[] | undefined {
 }
 
 /** Removes copies left by a share that was never handed over. Runs before a new share is staged. */
-function sweepStagedFiles(queued: QueuedBotShare[]): void {
+function sweepStagedFiles(queued: QueuedBotShare[], held: string[]): void {
   try {
     if (inbox === undefined) return;
-    const kept = new Set<string>();
+    const files = fileIo.listFileSync(stageDir);
+    if (!files.length) return;
+    const staged = readInbox(inboxPath + '.tmp');
+    if (!staged) return;
+    const kept = new Set<string>(held);
     for (const uri of unfiled.keys()) kept.add(stagedPath(uri));
-    for (const share of inbox) {
+    for (const share of inbox.concat(staged)) {
       for (const item of share.payload.fileItems) kept.add(stagedPath(item.uri ?? ''));
     }
-    const names = fileIo.listFileSync(stageDir).filter((name: string): boolean => !kept.has(stageDir + '/' + name));
+    const names = files.filter((name: string): boolean => !kept.has(stageDir + '/' + name));
     const orphans = orphanStagedShareFiles(names, queued);
     for (let i = 0; i < orphans.length; i++) {
       fileIo.unlink(`${stageDir}/${orphans[i]}`).catch((): void => {});
@@ -542,9 +575,10 @@ async function persistSnapshot(
   queue: string,
   claims: QueuedBotShare[],
   items?: ReadonlyArray<QueuedBotShare>,
+  original?: ShareSnapshot,
 ): Promise<void> {
   const prefs = sharePrefs;
-  const previous = snapshot;
+  const previous = original ?? snapshot;
   if (!prefs || !previous) throw new Error('Share storage is unavailable.');
   // A queue entry is itself a claim. Keep receipts only for shares that left the queue
   // while the inbox still had a copy, in the same flush as the queue.
@@ -631,17 +665,176 @@ function clearShareStops(scope: string, removed: Set<string>, stops: Cancellatio
   for (const id of savedStops) if (belongs(id)) savedStops.delete(id);
 }
 
+// A read error is not evidence of corruption. Only a complete read can be quarantined.
+function removalText(path: string): string {
+  try {
+    const text = fileIo.readTextSync(path);
+    // A cut UTF-8 sequence can decode to a replacement character of a different size.
+    if (!text.includes('\uFFFD') && utf8Encode(text).byteLength !== fileIo.statSync(path).size) {
+      throw new Error('Incomplete share read.');
+    }
+    return text;
+  } catch (error) {
+    if ((error as BusinessError).code === 13900002) return '[]';
+    throw error as Error;
+  }
+}
+
+/** Keep the original bytes outside all delivery paths. A committed value must fail identically
+ * on another cleanup attempt. A partial temporary write never supersedes a readable original. */
+function preserveDamage(source: string, text: string, original: string = '', staged: boolean = false): boolean {
+  const dir = inboxPath.slice(0, inboxPath.lastIndexOf('/'));
+  const prefix = 'shared-' + source + '.';
+  for (const name of fileIo.listFileSync(dir)) {
+    if (name.startsWith(prefix) && name.endsWith('.unreadable') &&
+      fileIo.readTextSync(dir + '/' + name) === text &&
+      (!original || fileIo.statSync(dir + '/' + name).size === fileIo.statSync(original).size)) return true;
+  }
+  const path = dir + '/' + prefix + util.generateRandomUUID() + '.unreadable';
+  if (original) {
+    // Copy bytes, not the lossy text returned by the decoder for a truncated character.
+    const temp = path + '.tmp';
+    fileIo.copyFileSync(original, temp);
+    if (fileIo.statSync(temp).size !== fileIo.statSync(original).size || fileIo.readTextSync(temp) !== text) {
+      throw new Error('Incomplete share backup.');
+    }
+    fileIo.renameSync(temp, path);
+  } else if (!replaceShareFile(path, text) || fileIo.readTextSync(path) !== text) {
+    throw new Error('Could not preserve damaged share storage.');
+  }
+  return staged;
+}
+
+/** A malformed row must not take another owner's complete entry with it. */
+function intactInbox(text: string): PendingSystemShare[] {
+  try {
+    const rows = JSON.parse(text) as PendingSystemShare[];
+    if (Array.isArray(rows)) return rows.filter((row: PendingSystemShare): boolean => {
+      try { return validShare(row); } catch { return false; }
+    });
+  } catch {
+    // The original remains in quarantine, including any incomplete rows.
+  }
+  return [];
+}
+
+function intactShares(text: string): QueuedBotShare[] {
+  const kept: QueuedBotShare[] = [];
+  try {
+    const rows = JSON.parse(text) as QueuedBotShare[];
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const entry = parseStoredBotShares(JSON.stringify([row]));
+        if (entry) kept.push(entry[0]);
+      }
+    }
+  } catch {
+    // Do not load an older queue. A share in it may already have been sent.
+  }
+  return kept;
+}
+
+/** Remember only the files that could not be attributed and the inbox IDs with uncertain
+ * handoffs. A later startup must not sweep those files or offer the same handoff again. */
+function holdUnclassified(
+  shares: PendingSystemShare[], bots: QueuedBotShare[], uncertain: boolean,
+): void {
+  const path = inboxPath + '.held';
+  const prior = readStoppedIds(path);
+  if (!prior) throw new Error('Cannot read retained share references.');
+  const held = new Set<string>(prior);
+  const known = new Set<string>();
+  for (const share of shares) {
+    for (const item of share.payload.fileItems) known.add(stagedPath(item.uri ?? ''));
+    if (uncertain && unverified.has(claimId(share))) held.add(claimId(share));
+  }
+  for (const row of bots) for (const uri of row.fileUris) known.add(stagedPath(uri));
+  for (const uri of unfiled.keys()) known.add(stagedPath(uri));
+  for (const name of fileIo.listFileSync(stageDir)) {
+    const file = stageDir + '/' + name;
+    if (!known.has(file)) held.add(file);
+  }
+  if (held.size !== prior.length && !replaceShareFile(path, Array.from(held))) {
+    throw new Error('Cannot retain unclassified shares.');
+  }
+}
+
+/** Only explicit company removal can retire a persistently damaged record. Queue writes are
+ * serialized with this work. Never publish partial preferences to a page during the repair. */
+async function recoverShareStorage(): Promise<void> {
+  const saved = readSnapshot();
+  if (!saved) throw new Error('Share preferences are unavailable.');
+  const main = removalText(inboxPath);
+  const temp = removalText(inboxPath + '.tmp');
+  const stops = removalText(cancellationsPath);
+  const extra = removalText(cancellationsPath + '.tmp');
+  const committed = inboxEntries(main);
+  const staged = inboxEntries(temp);
+  const stopped = storedIds(stops);
+  const stagedStops = storedIds(extra);
+  const queued = parseStoredBotShares(saved.queue);
+  const retained = parseStoredBotShares(saved.claims);
+  let ready = true;
+  if (!committed && !preserveDamage('inbox', main, inboxPath)) ready = false;
+  if (!queued && !preserveDamage('queue', saved.queue)) ready = false;
+  if (!retained && !preserveDamage('claims', saved.claims)) ready = false;
+  if (!stopped && !preserveDamage('stops', stops, cancellationsPath)) ready = false;
+  if (!staged) preserveDamage('inbox-temp', temp, inboxPath + '.tmp', true);
+  if (!stagedStops) preserveDamage('stops-temp', extra, cancellationsPath + '.tmp', true);
+  if (!ready) throw new Error('Share storage needs another read.');
+
+  const rows = committed ?? intactInbox(main);
+  const edits = staged ?? intactInbox(temp);
+  const queue = queued ?? intactShares(saved.queue);
+  const claims = retained ?? intactShares(saved.claims);
+  if (!committed || !staged || !queued || !retained) {
+    holdUnclassified(rows.concat(edits), queue.concat(claims), !queued || !retained);
+  }
+  if (!stopped || !stagedStops) {
+    // A lost stop may cover any waiting entry. Make the hold durable before retiring either file.
+    const ids = new Set<string>(Array.from(pendingStops).concat(stopped ?? [], stagedStops ?? []));
+    for (const row of queue) {
+      if (row.status === 'waiting_host' || row.failure?.kind === 'not_saved') ids.add(row.id);
+    }
+    if (!replaceShareFile(cancellationsPath, Array.from(ids))) throw new Error('Could not save share stops.');
+    if (!stagedStops) fileIo.unlinkSync(cancellationsPath + '.tmp');
+  }
+  if (!committed && !replaceShareFile(inboxPath, rows)) throw new Error('Could not repair the inbox.');
+  inbox = rows;
+  if (!staged) {
+    if (!edits.length) fileIo.unlinkSync(inboxPath + '.tmp');
+    else if (!replaceShareFile(inboxPath + '.tmp', edits)) throw new Error('Could not keep staged shares.');
+  }
+  if (!queued || !retained) {
+    if (!queued) {
+      for (const row of queue) {
+        if (row.status !== 'waiting_host') continue;
+        row.status = 'failed';
+        row.failure = { kind: 'uncertain' };
+      }
+    }
+    await persistSnapshot(JSON.stringify(queue), claims, queue, saved);
+  }
+  if (!restoreShareQueue()) throw new Error('Could not reopen shared storage.');
+}
+
 async function clearShares(
   scope: string,
   clearDrafts: (scope: string, shareIds: string[]) => Promise<void>,
 ): Promise<void> {
   if (!snapshot) restoreShareQueue();
+  if (inbox === undefined) inbox = readInbox();
+  if (!snapshot || !inbox || !readCancellations() || !readInbox(inboxPath + '.tmp')) {
+    // Clear independently owned drafts now. Unscoped draft IDs need the surviving references first.
+    await clearDrafts(scope, []);
+    await recoverShareStorage();
+  }
   const queue = snapshot && parseStoredBotShares(snapshot.queue);
   const claims = snapshot && parseStoredBotShares(snapshot.claims);
   const stops = readCancellations();
-  if (inbox === undefined) inbox = readInbox();
   const staged = readInbox(inboxPath + '.tmp');
-  if (!inbox || !queue || !claims || !stops || !staged) throw new Error('Share storage is unavailable.');
+  const held = readStoppedIds(inboxPath + '.held');
+  if (!inbox || !queue || !claims || !stops || !staged || !held) throw new Error('Share storage is unavailable.');
   const removed = new Set<string>();
   const ids = new Set<string>();
   const keptIds = new Set<string>();
@@ -684,7 +877,8 @@ async function clearShares(
   // A discard may already have committed its inbox change when deleting the copy failed.
   // Cover the same private copies as the startup sweep, including a copy interrupted by restart.
   for (const name of fileIo.listFileSync(stageDir)) {
-    if (/^[a-f0-9]{12}-[^/\\]+$/i.test(name)) copies.add(fileUri.getUriFromPath(stageDir + '/' + name));
+    const path = stageDir + '/' + name;
+    if (!held.includes(path) && /^[a-f0-9]{12}-[^/\\]+$/i.test(name)) copies.add(fileUri.getUriFromPath(path));
   }
   for (const uri of copies) {
     if (!keptCopies.has(uri)) {
@@ -700,13 +894,21 @@ async function clearShares(
     if (unfiled.get(uri) === scope) unfiled.delete(uri);
   }
   clearShareStops(scope, removed, stops);
-  if ((keptInbox.length !== inbox.length || keptStaged.length !== staged.length) && !writeInbox(keptInbox)) {
+  if (keptInbox.length !== inbox.length && !writeInbox(keptInbox)) {
     throw new Error('Could not clear shared inbox.');
+  }
+  if (keptStaged.length !== staged.length) {
+    if (!keptStaged.length) fileIo.unlinkSync(inboxPath + '.tmp');
+    else if (!replaceShareFile(inboxPath + '.tmp', keptStaged)) throw new Error('Could not clear staged shares.');
   }
   const keptQueue = queue.filter((item: QueuedBotShare): boolean => item.scope !== scope);
   const keptClaims = claims.filter((item: QueuedBotShare): boolean => item.scope !== scope);
   if (keptQueue.length !== queue.length || keptClaims.length !== claims.length) {
     await persistSnapshot(JSON.stringify(keptQueue), keptClaims, keptQueue);
+  }
+  const remaining = held.filter((value: string): boolean => shareIdentity(value, 3)[0] !== scope);
+  if (remaining.length !== held.length && !replaceShareFile(inboxPath + '.held', remaining)) {
+    throw new Error('Could not clear retained share IDs.');
   }
   for (const id of removed) {
     unverified.delete(id);
