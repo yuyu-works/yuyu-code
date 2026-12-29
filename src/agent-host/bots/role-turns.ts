@@ -79,9 +79,13 @@ export class RoleTurns {
     const id = sessions.botRefOf?.(sessionId)?.botId ?? this.host.chat(sessionId)
     const turn = sessions.turnOrigin?.(sessionId)
     if (!id && origin !== 'outside' && turn !== 'outside') return
-    const source = leastTrusted(turn, this.host.origin(sessionId))
+    const work = this.host.origin(sessionId)
+    const source = leastTrusted(turn, work)
     const own = isOwnOrigin(source) && (origin === undefined || isOwnOrigin(origin))
-    const report = source === 'report' && (origin === undefined || origin === 'report')
+    // A verified report from a different session has an unattended turn.
+    const report =
+      (source === 'report' || (turn === 'unattended' && work === 'report')) &&
+      (origin === undefined || origin === 'report')
     if (previous && (own || (report && previous.report))) return previous.ready
     const ids = id && bots.has(id) ? [id] : [...bots.keys()]
     if (!ids.length) return

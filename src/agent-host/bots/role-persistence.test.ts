@@ -133,7 +133,8 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       deleteSession: vi.fn(async () => {}),
       countBotWorkSessions: () => 0,
       isSessionRunning: () => false,
-      turnOrigin: () => origin,
+      // A completion message comes from the work session, even for the owner's work.
+      turnOrigin: () => (origin === 'report' ? 'unattended' : origin),
       workOrigin: () => origin,
       upsertReceiptJob: vi.fn(),
       addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
