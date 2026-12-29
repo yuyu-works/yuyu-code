@@ -78,4 +78,17 @@ struct AppActionBoundaryTests {
     let reconnect = try source("Terminal/TerminalsModel", from: "case .state(let state):", to: "case .event(")
     #expect(reconnect.contains("sessions[shownId]?.shown()"))
   }
+
+  @Test func failedGitReadDoesNotInvalidateLandedWrite() {
+    var order = GitRefreshOrder()
+    let old = order.begin()
+    let write = order.begin()
+    order.applied(write)
+    #expect(!order.canApply(old))
+    let refresh = order.begin()
+    // A read that fails to load files must not supersede the write's in-flight file list.
+    #expect(order.canApply(write))
+    order.applied(refresh)
+    #expect(!order.canApply(write))
+  }
 }
