@@ -86,6 +86,7 @@ import {
   openSession,
   openTask,
   setInboxShownBot,
+  useViewStore,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
@@ -177,7 +178,8 @@ export function OverviewInboxView({
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
-  const inForeground = useWindowForeground()
+  const overviewVisible = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
+  const inForeground = useWindowForeground() && overviewVisible
 
   const selectedInboxItemKey = useInboxUiStore((s) => s.selectedInboxItemKey)
   const pendingMessage = useInboxUiStore((s) => s.pendingMessage)
@@ -382,6 +384,8 @@ export function OverviewInboxView({
 
     if (!sessionNeedsRead && unreadIds.length === 0) return
     const timer = setTimeout(() => {
+      const view = useViewStore.getState()
+      if (!isWindowInForeground() || view.main.kind !== 'overview' || view.settings.open) return
       for (const id of unreadIds) {
         tried.add(id)
         void useAgentInboxStore.getState().markRead(id, false)

@@ -72,6 +72,7 @@ function writeDismissedAway(state: AwayDismissedState): void {
 }
 
 interface OverviewUiState {
+  navBadge: { waiting: number; unread: number }
   tab: OverviewTab
   kind: OverviewFilterKind
   inboxProjectFilter: string | null
@@ -112,6 +113,7 @@ interface OverviewUiState {
 const initialDismissed = readDismissedAway()
 
 export const useOverviewUiStore = create<OverviewUiState>()((set, get) => ({
+  navBadge: { waiting: 0, unread: 0 },
   tab: readStoredTab(),
   kind: 'all',
   inboxProjectFilter: null,
@@ -223,6 +225,7 @@ export const useOverviewUiStore = create<OverviewUiState>()((set, get) => ({
 
   resetForTests() {
     set({
+      navBadge: { waiting: 0, unread: 0 },
       tab: 'overview',
       kind: 'all',
       inboxProjectFilter: null,

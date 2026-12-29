@@ -23,17 +23,15 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import {
+  inboxSenderHostKey,
   inboxUndoQueue,
   openInboxItem,
+  resolveItemSender,
   useInboxUiStore,
 } from '@renderer/features/inbox/inbox-store'
-import {
-  buildInboxSenders,
-  inboxSenderHostKey,
-  resolveItemSender,
-} from '@renderer/features/inbox/senders-model'
+import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
 import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
-import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { OverviewBadgeSource, useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -354,20 +352,26 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
 describe('Overview entry visibility, partial items, 6s undo, and auto-advance', () => {
   it('always keeps Overview entry visible in Activity bar and Classic nav even with zero messages', async () => {
     applyLanguage('en')
+    await settle()
     useSessionsStore.setState((s) => ({
       byId: {
-        ...s.byId,
         waiting: { ...s.byId['waiting']!, status: 'awaiting_permission', permissionCount: 1 },
       },
     }))
 
     function ClassicNavProbe() {
       const { nav } = useSidebarNav()
-      return <div data-testid="classic-nav">{nav?.map((item) => item.id).join(',')}</div>
+      return (
+        <div data-testid="classic-nav">
+          {nav?.map((item) => item.id).join(',')}
+          {nav?.find((item) => item.id === 'overview')?.end}
+        </div>
+      )
     }
 
     const { container } = render(
       <TooltipProvider delay={0}>
+        <OverviewBadgeSource />
         <ActivityBar />
         <ClassicNavProbe />
       </TooltipProvider>,
@@ -376,6 +380,14 @@ describe('Overview entry visibility, partial items, 6s undo, and auto-advance', 
 
     expect(container.querySelector('[data-ab-item="overview"]')).toBeTruthy()
     expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
+    const badge = () =>
+      screen.getByTestId('classic-nav').querySelector('.kettu-overview-badge__pill')
+    expect(badge()?.textContent).toBe('1')
+    act(() => {
+      useSessionsStore.setState({ byId: {} })
+    })
+    await settle()
+    expect(badge()).toBeNull()
 
     act(() => {
       useAgentInboxStore.setState({

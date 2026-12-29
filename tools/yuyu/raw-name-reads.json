@@ -1223,10 +1223,10 @@
     },
     "src/renderer/src/features/inbox/requests-model.ts": {
       "reads": {
-        ".toolTitle": 3,
+        ".toolTitle": 2,
         "elicitation.server": 2,
         "entry.target": 1,
-        "entry.title": 9
+        "entry.title": 8
       },
       "reason": "toolTitle and displayServerName format tool and elicitation labels. Other titles and control targets are user content."
     },

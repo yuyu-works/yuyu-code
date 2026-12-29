@@ -52,12 +52,12 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { openNewSession, openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
-function answerClock() {
+function mockAnswerClock() {
   const now = performance.now.bind(performance)
-  let skipped = 0
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
+  let offset = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + offset)
   return () => {
-    skipped += ANSWER_PAUSE_MS
+    offset += ANSWER_PAUSE_MS + 1
   }
 }
 
@@ -1160,7 +1160,7 @@ describe('OverviewPage render smoke', () => {
       const option = document.querySelector<HTMLButtonElement>('.k-ib-opt')!
       vi.spyOn(document, 'hasFocus').mockReturnValue(true)
       option.focus()
-      const advancePastPause = answerClock()
+      const advancePastPause = mockAnswerClock()
       advancePastPause()
 
       // #12923: held key repeat (`repeat: true`) MUST NOT answer the decision card.
@@ -1677,7 +1677,7 @@ describe('OverviewPage render smoke', () => {
           .find((el) => el.textContent?.includes(label))
       expect(button('允许一次')).toBeUndefined()
       // Loading the request and revealing the command each replace the active controls.
-      const advancePastPause = answerClock()
+      const advancePastPause = mockAnswerClock()
       advancePastPause()
       fireEvent.click(button('查看完整请求')!)
       expect(button('允许一次')).toBeDefined()
