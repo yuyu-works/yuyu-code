@@ -270,8 +270,10 @@ object RelayDial {
         return false
     }
 
-    private fun refusalFromHttpStatus(status: Int?): RelayRefusal? = when (status) {
-        // The WebSocket upgrade carries no credential. A 401 or 403 here is a failed route.
+    private fun refusalFromHttpStatus(status: Int?, sent: Boolean): RelayRefusal? = when (status) {
+        // An upgrade carries no credential. Only a response after connect can reject it.
+        401 -> if (sent) RelayRefusal.UNAUTHORIZED else null
+        403 -> if (sent) RelayRefusal.FORBIDDEN else null
         404 -> RelayRefusal.OFFLINE
         408 -> RelayRefusal.TIMEOUT
         429 -> RelayRefusal.TOO_MANY
@@ -483,7 +485,12 @@ object RelayDial {
                             socket.close()
                             return@launch skip()
                         }
-                        socket.send(RelaySocketMessage.Text(Relay.connectMessage(credential)))
+                        val connect = RelaySocketMessage.Text(Relay.connectMessage(credential))
+                        if (socket is OkHttpRelaySocket) {
+                            if (!socket.enqueue(connect)) throw RelaySocketClosedException(null)
+                        } else {
+                            socket.send(connect)
+                        }
                         if (endpoint.sendsToken && current.token != null) {
                             sentNodeToken = current.token
                             shared.usedNodeToken = true
@@ -495,7 +502,7 @@ object RelayDial {
                         throw e
                     } catch (e: RelaySocketClosedException) {
                         socket.close()
-                        val httpRefusal = refusalFromHttpStatus(e.httpStatus)
+                        val httpRefusal = refusalFromHttpStatus(e.httpStatus, sent = false)
                         if (httpRefusal != null) {
                             events.trySend(DialEvent.Settled(answered(httpRefusal), sendsToken = endpoint.sendsToken, tierIndex = tierIndex))
                         } else {
@@ -547,7 +554,7 @@ object RelayDial {
                         throw e
                     } catch (e: RelaySocketClosedException) {
                         socket.close()
-                        val httpRefusal = refusalFromHttpStatus(e.httpStatus)
+                        val httpRefusal = refusalFromHttpStatus(e.httpStatus, sent = true)
                         if (e.code == null && e.cause != null && httpRefusal == null) {
                             // A transport failure without a WebSocket close code means the network
                             // dropped, not that the relay reported the computer as offline.

@@ -54,6 +54,37 @@ import kotlin.coroutines.CoroutineContext
 class TcpTransportCancellationTest {
 
     @Test
+    fun `a socket closing before connect is queued did not reject the offered token`() = runBlocking {
+        val client = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                val socket = object : WebSocket {
+                    override fun request() = request
+                    override fun queueSize() = 0L
+                    override fun send(text: String): Boolean = false
+                    override fun send(bytes: ByteString): Boolean = false
+                    override fun close(code: Int, reason: String?): Boolean = true
+                    override fun cancel() = Unit
+                }
+                val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(101).message("Switching Protocols").build()
+                listener.onOpen(socket, response)
+                listener.onClosed(socket, 4401, "")
+                return socket
+            }
+        }
+        val lookups = mutableListOf<String?>()
+        val result = RemoteChannel.RelayAccess(
+            token = { prior -> lookups.add(prior); "initial" },
+            open = { url, _ -> OkHttpRelaySocket(url, baseClient = client) },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(RelayEndpoint(Relay.MAIN)) to RelayRoutingMode.AUTO },
+        )
+        assertEquals(RelayDialResult.Unreachable, result.result)
+        assertEquals(listOf<String?>(null), lookups)
+    }
+
+    @Test
     fun `TcpTransport connect 在阻塞建连期间被协程取消应在 500ms 内关闭 socket 并立即返回`() = runBlocking {
         val enteredConnect = CountDownLatch(1)
         val socketClosed = CountDownLatch(1)

@@ -605,14 +605,20 @@ class OkHttpRelaySocket(
     }
 
     override fun send(message: RelaySocketMessage) {
+        enqueue(message)
+    }
+
+    /** A close during the upgrade can win the race with the first connect frame. */
+    internal fun enqueue(message: RelaySocketMessage): Boolean {
         val ws = synchronized(lock) {
             if (closed) null else webSocket
-        } ?: return
+        } ?: return false
         val ok = when (message) {
             is RelaySocketMessage.Text -> ws.send(message.text)
             is RelaySocketMessage.Data -> ws.send(message.data.toByteString())
         }
         if (!ok) close()
+        return ok
     }
 
     override suspend fun receive(): RelaySocketMessage {
