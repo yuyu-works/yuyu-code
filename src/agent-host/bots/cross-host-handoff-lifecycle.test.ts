@@ -168,8 +168,8 @@ function createFakeBridge(prefix: string) {
         (item) => item.sessionId === sessionId && item.entryId === entryId,
       )
       if (!target) return
-      target.status = changes.status
-      target.summary = changes.summary
+      if (changes.status !== undefined) target.status = changes.status
+      if (changes.summary !== undefined) target.summary = changes.summary
       if (changes.endedAt !== undefined) target.endedAt = changes.endedAt
     }),
     deleteBotSessions: vi.fn(async () => []),
@@ -218,7 +218,10 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
     return mgr
   }
 
-  function makeManagerA(getTargetB: () => BotManager): BotManager {
+  function makeManagerA(
+    getTargetB: () => BotManager,
+    onRemoteEventsNeeded?: (needed: boolean) => void,
+  ): BotManager {
     const remote = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
       const targetB = getTargetB()
       if (call.kind === 'list_remote_bots') {
@@ -258,6 +261,7 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
       agents: () => [fakeAgent('claude-code', 'Claude Code')],
       sessions: fakeA.bridge,
       remote,
+      onRemoteEventsNeeded,
       emit: () => {},
       log: () => {},
       now: () => clock,
@@ -469,6 +473,77 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         status: 'completed',
         result: 'Diagnostics complete: Host B is healthy (CPU 18%, memory 42%).',
       })
+    })
+
+    it('queues one summary when two child settlements overlap during persistence', async () => {
+      currentMgrB = makeManagerB()
+      const eventsNeeded = vi.fn()
+      const mgrA = makeManagerA(() => currentMgrB, eventsNeeded)
+      await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+      const botA = await mgrA.create({
+        name: 'Coordinator A',
+        handle: 'coord-a',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+      })
+      const botB = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+      })
+      const remoteBots = await mgrA.remoteHandoffs.listRemoteBots()
+      const targetB = remoteBots[0]!.bots.find((b) => b.id === botB.id)!
+      const root = await mgrA.handoff({
+        byUser: true,
+        botId: botA.id,
+        sessionId: 'user-overlap',
+        text: 'Run two checks',
+      })
+      const sessionId = root.botSessionId!
+      for (const text of ['Check one', 'Check two']) {
+        await mgrA.remoteHandoffs.startRemoteHandoff({
+          target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+          sessionId,
+          text,
+        })
+      }
+      expect(eventsNeeded).toHaveBeenLastCalledWith(true)
+      fakeA.repliesBySession.set(sessionId, 'Both checks dispatched.')
+      await mgrA.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+      await finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'First passed')
+
+      // Let the second report through while the first is waiting for the ledger write.
+      const ledger = mgrA as unknown as { persistHandoffs(): Promise<void> }
+      const persist = ledger.persistHandoffs.bind(ledger)
+      const writing = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      vi.spyOn(ledger, 'persistHandoffs').mockImplementationOnce(async () => {
+        writing.resolve()
+        await resume.promise
+        await persist()
+      })
+      const first = forwardLatestSettledEvent(mgrA)
+      try {
+        await writing.promise
+        await finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[1]!.sessionId, 'Second passed')
+        await forwardLatestSettledEvent(mgrA)
+      } finally {
+        resume.resolve()
+        await first
+      }
+      const saved = JSON.parse(
+        await readFile(path.join(tmpA, 'state', 'bots-handoffs.json'), 'utf8'),
+      ) as { handoffs: Array<{ phase: string; childHandoffs?: unknown[] }> }
+      expect(eventsNeeded).toHaveBeenLastCalledWith(false)
+      expect(saved.handoffs[0]!.phase).toBe('awaiting_summary')
+      expect(saved.handoffs[0]!.childHandoffs).toHaveLength(2)
+      fakeA.repliesBySession.set(sessionId, 'Both checks passed.')
+      await mgrA.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+      expect(fakeA.reports.filter((r) => r.sessionId === 'user-overlap')).toMatchObject([
+        { from: { handoff: { status: 'completed', result: 'Both checks passed.' } } },
+      ])
     })
 
     it('waits for parallel cross-host children, propagates child failure, and settles cleanly if main report delivery is dropped', async () => {
@@ -850,6 +925,60 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
   })
 
   describe('#13179: Stale cross-host child failure after cancel and retry cannot overwrite the new retry', () => {
+    it('does not reattach a cancelled attempt when the remote start acknowledgement arrives late', async () => {
+      currentMgrB = makeManagerB()
+      const mgrA = makeManagerA(() => currentMgrB)
+      await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+
+      const botA = await mgrA.create({
+        name: 'Bot A',
+        handle: 'bot-a',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+      })
+      const botB = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+      })
+      const remoteBots = await mgrA.remoteHandoffs.listRemoteBots()
+      const targetB = remoteBots[0]!.bots.find((b) => b.id === botB.id)!
+
+      const parentReq = await mgrA.dispatch({
+        botId: botA.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Run release verification',
+        prompt: 'Verify release',
+      })
+      const s1 = parentReq.sessionId!
+      const accept = currentMgrB.acceptRemoteAgentHandoff.bind(currentMgrB)
+      vi.spyOn(currentMgrB, 'acceptRemoteAgentHandoff').mockImplementationOnce(async (input) => {
+        const result = await accept(input)
+        await mgrA.cancelRequest(parentReq.id)
+        await mgrA.retryPending(parentReq.id)
+        return result
+      })
+      const receipt = await mgrA.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot: targetB },
+        sessionId: s1,
+        text: 'Run the old check on Host B',
+      })
+      expect(receipt.handoffId).toBeDefined()
+      expect(mgrA.remoteHandoffs.hasActiveOutbound()).toBe(false)
+      expect(fakeA.handoffEntries.some((entry) => entry.entryId === receipt.entryId)).toBe(false)
+      await failWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'Old failure')
+      await forwardLatestSettledEvent(mgrA)
+      const retry = (await mgrA.workOf(botA.id)).find((r) => r.id === parentReq.id)!
+      expect(retry.sessionId).not.toBe(s1)
+      expect(retry.status).toBe('running')
+      expect(fakeA.reports.some((r) => r.sessionId === retry.sessionId)).toBe(false)
+    })
+
     it('detaches old outbound handoff on cancelRequest so late remote failure cannot overwrite retried S2 success', async () => {
       currentMgrB = makeManagerB()
       const mgrA = makeManagerA(() => currentMgrB)
