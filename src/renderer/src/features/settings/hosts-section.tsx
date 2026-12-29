@@ -12,7 +12,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
-import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
@@ -568,12 +568,13 @@ export function HostsNote() {
   const { t } = useTranslation('settings')
   const plain = useHostsStore((s) => s.status?.plainTextKey === true)
   const { hostId } = useHostScope()
+  const selected = useSettingsHostStore((s) => s.hostId)
   const account = useAccountStore((s) =>
     s.status?.state === 'signed-in' ? s.status.account.id : null,
   )
   return (
     <>
-      {!isWeb && hostId === null && <HostKeyRecovery key={account} />}
+      {!isWeb && hostId === null && selected === null && <HostKeyRecovery key={account} />}
       <GroupNote>
         <Trans
           t={t}

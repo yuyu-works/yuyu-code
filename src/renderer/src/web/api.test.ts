@@ -260,6 +260,8 @@ describe('webApi avatars and resync recovery', () => {
       storage: null,
     })
 
+    expect(api.hosts.retryDeviceKey).toBeUndefined()
+    expect(api.hosts.answerDeviceKeyReset).toBeUndefined()
     await expect(
       api.hosts.requestTwoWay({ kind: 'host', id: 'a'.repeat(32) }),
     ).rejects.toMatchObject({

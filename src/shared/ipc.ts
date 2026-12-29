@@ -1178,6 +1178,7 @@ export interface IpcInvokeContract
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
+  'hosts:set-device-key-view': { args: [visible: boolean]; result: void }
   'hosts:retry-device-key': {
     args: [prepareReset: boolean]
     result: 'recovered' | 'failed' | DeviceKeyPrompt
@@ -2070,6 +2071,7 @@ export interface YuyuApi
   /** Other hosts this computer connects to as a device. */
   hosts: {
     status(): Promise<HostsStatus>
+    setDeviceKeyView?(visible: boolean): Promise<void>
     retryDeviceKey?(prepareReset: boolean): Promise<IpcInvokeResult<'hosts:retry-device-key'>>
     answerDeviceKeyReset?(
       answer: AddDecision,

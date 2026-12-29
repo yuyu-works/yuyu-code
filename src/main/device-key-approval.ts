@@ -41,6 +41,7 @@ interface PendingReset {
 }
 
 class DeviceKeyApprovals {
+  private readonly views = new WeakMap<WebContents, () => boolean>()
   private readonly pending = new WeakMap<WebContents, PendingReset>()
 
   constructor(
@@ -49,6 +50,25 @@ class DeviceKeyApprovals {
     private readonly account: () => string | null,
   ) {}
 
+  // Leaving the local settings view also revokes any write still waiting for storage.
+  setView(page: WebContents, visible: unknown): void {
+    if (typeof visible !== 'boolean') throw new Error('Invalid recovery view')
+    this.pending.delete(page)
+    if (!visible) {
+      this.views.delete(page)
+      return
+    }
+    const owner = pairingPage(page)
+    const current = (): boolean => !owner.closed && this.views.get(page) === current
+    this.views.set(page, current)
+  }
+
+  private view(page: WebContents): () => boolean {
+    const current = this.views.get(page)
+    if (!current?.()) throw new Error('Recovery unavailable')
+    return current
+  }
+
   async retry(
     page: WebContents,
     local: () => boolean,
@@ -56,11 +76,11 @@ class DeviceKeyApprovals {
   ): Promise<'recovered' | 'failed' | DeviceKeyPrompt> {
     if (typeof prepare !== 'boolean') throw new Error('Invalid recovery request')
     this.pending.delete(page)
-    const owner = pairingPage(page)
+    const current = this.view(page)
     const account = this.account()
     const epoch = this.host.daemonEpoch
     const active = () =>
-      !owner.closed && local() && this.account() === account && this.host.daemonEpoch === epoch
+      current() && local() && this.account() === account && this.host.daemonEpoch === epoch
     const result = await this.host.recoverDeviceKey(active)
     if (result === 'recovered') return result
     if (!prepare || !(result instanceof DeviceKeyDecryptionError) || !active()) return 'failed'
@@ -81,6 +101,7 @@ class DeviceKeyApprovals {
     answer: unknown,
   ): Promise<'recovered' | 'reset' | 'failed' | 'cancelled'> {
     if (!isDecision(answer, false)) throw new Error('Invalid recovery decision')
+    this.view(page)
     const pending = this.pending.get(page)
     if (!pending || pending.approvalId !== answer.approvalId) return 'failed'
     this.pending.delete(page)
@@ -117,6 +138,9 @@ export function registerDeviceKeyIpc(
     remoteHost,
     () => settings.dataPath,
     () => account.signedIn()?.id ?? null,
+  )
+  handle('hosts:set-device-key-view', 1, ({ event }, visible) =>
+    keyApprovals.setView(event.sender, visible),
   )
   handle('hosts:retry-device-key', 1, (caller, prepare) =>
     keyApprovals.retry(caller.event.sender, localOwner(caller, 'Recovery unavailable'), prepare),

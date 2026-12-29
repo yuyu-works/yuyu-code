@@ -122,7 +122,7 @@ async function loadKey(
   }
   const file = read.kind === 'ok' ? parseFile(read.value) : null
   if (!file) {
-    if (retry) throw new Error('Invalid device key file')
+    if (name === DEVICE_KEY_FILE) throw new Error('Invalid device key file')
     const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
     log.warn(`remote/${name} is invalid${reason}; ${lost}`)
     log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
@@ -199,14 +199,19 @@ export class DeviceKeyDecryptionError extends Error {
 }
 
 async function decryptKey(file: IdentityFile, cipher: IdentityCipher, name: string) {
-  try {
-    const decrypted = await cipher.decrypt(Buffer.from(file.privateKey, 'base64'))
-    if (!isKey(decrypted.result)) throw new Error(`remote/${name} does not decrypt to a key`)
-    return decrypted
-  } catch (error) {
+  const sealed = Buffer.from(file.privateKey, 'base64')
+  if (
+    name === DEVICE_KEY_FILE &&
+    (!sealed.length || sealed.toString('base64') !== file.privateKey)
+  ) {
+    throw new Error('Invalid device key file')
+  }
+  const decrypted = await cipher.decrypt(sealed).catch((error: unknown) => {
     if (name === DEVICE_KEY_FILE) throw new DeviceKeyDecryptionError(file.privateKey)
     throw error
-  }
+  })
+  if (!isKey(decrypted.result)) throw new Error(`remote/${name} does not decrypt to a key`)
+  return decrypted
 }
 
 export async function resetDeviceKey(
@@ -238,7 +243,12 @@ export async function resetDeviceKey(
     `${JSON.stringify(next, null, 2)}\n`,
     async (from, to) => {
       const current = await approvedFile()
-      const recovered = await decryptKey(current, cipher, DEVICE_KEY_FILE).catch(() => null)
+      const recovered = await decryptKey(current, cipher, DEVICE_KEY_FILE).catch(
+        (error: unknown) => {
+          if (error instanceof DeviceKeyDecryptionError) return null
+          throw error
+        },
+      )
       if (recovered || !(await canProtectSecrets(cipher)))
         throw new Error('Reset no longer applicable')
       // System storage can wait for the user while another process restores the file.

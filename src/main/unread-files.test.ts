@@ -805,6 +805,39 @@ describe('outbound device key recovery', () => {
     return { secure, original, path, saved, failure, unlock: () => (locked = false) }
   }
 
+  it('reuses the unlocked key without rewriting or creating files on retry', async () => {
+    const { secure, original, path, saved, unlock } = await setup()
+    unlock()
+    const encrypt = vi.fn(secure.encrypt)
+    const retry = {
+      ...secure,
+      encrypt,
+      decrypt: async () => ({ result: original.privateKey, shouldReEncrypt: true }),
+    }
+    expect(await loadDeviceKey(dir, retry, true)).toEqual(original)
+    expect(encrypt).not.toHaveBeenCalled()
+    expect(await contents(path)).toEqual({ text: saved, beside: ['device-key.json'] })
+  })
+
+  it('preserves an invalid device file on startup and never offers to reset it', async () => {
+    const { secure, path, saved } = await setup()
+    for (const text of [
+      '{',
+      '{}',
+      JSON.stringify({ ...JSON.parse(saved), privateKey: '!' }),
+      JSON.stringify({ ...JSON.parse(saved), privateKey: Buffer.from('bad').toString('base64') }),
+      JSON.stringify({ ...JSON.parse(saved), version: 2 }),
+    ]) {
+      await writeFile(path, text)
+      for (const retry of [false, true]) {
+        const error = await loadDeviceKey(dir, secure, retry).catch((reason: unknown) => reason)
+        expect(error).toBeInstanceOf(Error)
+        expect(error).not.toBeInstanceOf(DeviceKeyDecryptionError)
+        expect(await contents(path)).toEqual({ text, beside: ['device-key.json'] })
+      }
+    }
+  })
+
   it('keeps the old file on unlock, stale approval, unsafe storage or failed rename', async () => {
     const { secure, path, saved, failure, unlock } = await setup()
     const reset = (overrides: Partial<IdentityCipher> = {}, active = true) =>
@@ -834,7 +867,11 @@ describe('outbound device key recovery', () => {
 
   it('keeps a file restored while the system is trying to decrypt the old key', async () => {
     const { secure, path, saved, failure, original } = await setup()
-    const restored = JSON.stringify({ ...JSON.parse(saved), version: 2 })
+    const replacement = Buffer.alloc(32, 7).toString('base64')
+    const restored = JSON.stringify({
+      ...JSON.parse(saved),
+      privateKey: (await secure.encrypt(replacement)).toString('base64'),
+    })
     const slow: IdentityCipher = {
       ...secure,
       decrypt: async (data) => {
@@ -844,6 +881,7 @@ describe('outbound device key recovery', () => {
     }
     await expect(resetDeviceKey(dir, slow, failure, () => true).then(() => true)).rejects.toThrow()
     expect(await readFile(path, 'utf8')).toBe(restored)
+    expect((await loadDeviceKey(dir, secure, true)).privateKey).toBe(replacement)
   })
 
   it('never replaces an unreadable, missing, malformed or future file on retry', async () => {

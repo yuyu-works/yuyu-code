@@ -373,6 +373,7 @@ const api: YuyuApi = {
   },
   hosts: {
     status: () => invoke('hosts:status'),
+    setDeviceKeyView: (visible) => invoke('hosts:set-device-key-view', visible),
     retryDeviceKey: (prepareReset) => invoke('hosts:retry-device-key', prepareReset),
     answerDeviceKeyReset: (answer) => invoke('hosts:answer-device-key-reset', answer),
     onConfirmAdd: (listener) => {

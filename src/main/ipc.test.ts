@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountApi, isDaemonRequestId } from '@shared/account-api'
+import type { DeviceKeyPrompt } from '@shared/remote/hosts'
 import { deviceId } from '@shared/remote/device'
 import { tempFolder } from '../agent-host/testing/temp'
 import { DeviceKeyDecryptionError } from './remote-identity'
@@ -1920,6 +1921,7 @@ describe('outbound device key recovery', () => {
       remoteHost: { recoverDeviceKey: async () => new DeviceKeyDecryptionError('sealed') },
     } as unknown as Parameters<typeof registerIpcHandlers>[0])
     const retry = ipcHandlers.get('hosts:retry-device-key')!
+    await ipcHandlers.get('hosts:set-device-key-view')!(eventFrom(page), true)
     return async (current: string | null) => {
       account = current
       return retry(eventFrom(page), true)
@@ -1959,6 +1961,33 @@ describe('outbound device key recovery', () => {
     expect(await preview(null)).toMatchObject({ names: ['Private', 'Shared'], incomplete: true })
   })
 
+  it('rejects direct recovery calls outside the local computer settings view', async () => {
+    const page = new FakeContents()
+    watch(page)
+    windows.set(page, { webContents: page, isDestroyed: () => false, isFocused: () => true })
+    const recoverDeviceKey = vi.fn(async () => new DeviceKeyDecryptionError('sealed'))
+    const dir = await tempFolder('key-view-')
+    registerIpcHandlers({
+      account: { signedIn: () => null },
+      settings: { dataPath: dir },
+      remoteHost: { recoverDeviceKey },
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const retry = ipcHandlers.get('hosts:retry-device-key')!
+    const answer = ipcHandlers.get('hosts:answer-device-key-reset')!
+    const event = eventFrom(page)
+    await expect(retry(event, true)).rejects.toThrow('Recovery unavailable')
+    const show = ipcHandlers.get('hosts:set-device-key-view')!
+    await show(event, true)
+    const { approvalId } = (await retry(event, true)) as DeviceKeyPrompt
+    await show(event, false)
+    await expect(retry(event, false)).rejects.toThrow('Recovery unavailable')
+    const confirm = () => answer(event, { approvalId, approve: true })
+    await expect(confirm()).rejects.toThrow('Recovery unavailable')
+    await show(event, true)
+    expect(await confirm()).toBe('failed')
+    expect(recoverDeviceKey).toHaveBeenCalledTimes(1)
+  })
+
   it('requires the current local window and consumes only its own approval once', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'key-confirm-'))
     try {
@@ -1979,18 +2008,26 @@ describe('outbound device key recovery', () => {
           return 'reset'
         },
       )
+      const remoteHost = { recoverDeviceKey, daemonEpoch: 1 }
       registerIpcHandlers({
         account: { signedIn: () => ({ id: account }) },
         settings: { dataPath: dir },
-        remoteHost: { recoverDeviceKey },
+        remoteHost,
       } as unknown as Parameters<typeof registerIpcHandlers>[0])
       const retry = ipcHandlers.get('hosts:retry-device-key')!
       const answer = ipcHandlers.get('hosts:answer-device-key-reset')!
       const event = eventFrom(contents)
-      const prepare = async () =>
-        (await retry(event, true)) as { approvalId: string; names: string[]; incomplete: boolean }
+      const show = ipcHandlers.get('hosts:set-device-key-view')!
+      await show(event, true)
+      await show(eventFrom(other), true)
+      const prepare = async () => (await retry(event, true)) as DeviceKeyPrompt
       const decide = (approvalId: string, approve: boolean, page = contents) =>
         answer(eventFrom(page), { approvalId, approve })
+      const web = new FakeContents()
+      web.mainFrame.url = 'https://example.com/'
+      await expect(retry(eventFrom(web), true)).rejects.toThrow('untrusted')
+      await expect(decide('a'.repeat(43), true, web)).rejects.toThrow('untrusted')
+      await expect(retry(event, { hostId: 'other', prepare: true })).rejects.toThrow()
       await expect(retry({ ...event, senderFrame: null }, true)).rejects.toThrow('untrusted')
       focused = false
       await expect(retry(event, true)).rejects.toThrow()
@@ -2022,6 +2059,20 @@ describe('outbound device key recovery', () => {
       account = 'bob'
       await decide(next.approvalId, true)
       account = 'alice'
+      const expired = await prepare()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(expired.expiresAt)
+      try {
+        expect(await decide(expired.approvalId, true)).toBe('failed')
+      } finally {
+        now.mockRestore()
+      }
+      const stale = await prepare()
+      remoteHost.daemonEpoch++
+      expect(await decide(stale.approvalId, true)).toBe('failed')
+      const blurred = await prepare()
+      focused = false
+      await expect(decide(blurred.approvalId, true)).rejects.toThrow('Recovery unavailable')
+      focused = true
       const last = await prepare()
       const frame = contents.addFrame()
       const heldRetry = retry(event, true)

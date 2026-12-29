@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { DeviceKeyPrompt } from '@shared/remote/hosts'
 import {
@@ -22,7 +22,15 @@ export function HostKeyRecovery() {
   const [prompt, setPrompt] = useState<DeviceKeyPrompt | null>(null)
   const [busy, setBusy] = useState<'retry' | 'reset' | null>(null)
   const [notice, setNotice] = useState<'failed' | 'reset' | null>(null)
-  const { retryDeviceKey, answerDeviceKeyReset } = window.kettu.hosts
+  const { setDeviceKeyView, retryDeviceKey, answerDeviceKeyReset } = window.kettu.hosts
+
+  useLayoutEffect(() => {
+    if (!failed || !setDeviceKeyView) return
+    void setDeviceKeyView(true).catch(() => setNotice('failed'))
+    return () => {
+      void setDeviceKeyView(false).catch(() => {})
+    }
+  }, [failed, setDeviceKeyView])
 
   useEffect(() => {
     if (!prompt) return

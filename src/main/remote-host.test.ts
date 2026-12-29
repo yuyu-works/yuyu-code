@@ -1983,6 +1983,20 @@ describe('outbound device key recovery', () => {
     })
   })
 
+  it('invalidates a pending reset when the remote host process exits', async () => {
+    const deviceKey = async () => {
+      throw new DeviceKeyDecryptionError('old')
+    }
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host } = createRemoteHost({ deviceKey, resetDeviceKey })
+    await host.setEnabled(true)
+    const failure = await host.recoverDeviceKey(active)
+    if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
+    fakeHosts.instances[0]!.config.onExit?.(false)
+    expect(await host.recoverDeviceKey(active, failure)).toBe('failed')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
   it('does not offer a reset on a platform failure or use a stale confirmation', async () => {
     let broken = true
     const devicePlatform = async () => {
@@ -1999,6 +2013,7 @@ describe('outbound device key recovery', () => {
     })
     await host.setEnabled(true)
     expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(host.deviceKeyResettable).toBe(false)
     broken = false
     const failure = await host.recoverDeviceKey(active)
     if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
