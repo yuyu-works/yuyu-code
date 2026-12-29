@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -373,6 +375,7 @@ private fun SessionBody(app: AppModel, item: OverviewWorkItem, onNavigate: (AppR
         val draft = app.agentInbox.draft(host.id, id, blocking = true)
         val key = host to id
         val sending = sendingReplies[key] == true
+        var lastSent by remember(key) { mutableLongStateOf(-600L) }
         val label = YuyuStrings.t("Reply")
         NoteBar(
             text = draft.text,
@@ -380,7 +383,11 @@ private fun SessionBody(app: AppModel, item: OverviewWorkItem, onNavigate: (AppR
             placeholder = label, spoken = label, ready = !sending && draft.text.isNotBlank(),
             sending = sending, returnToSend = false,
             send = {
-                if (key !in sendingReplies && draft.text.isNotBlank()) {
+                val now = SystemClock.elapsedRealtime()
+                if (key !in sendingReplies && draft.text.isNotBlank() && now - lastSent >= 600L &&
+                    app.agentInbox.draft(host.id, id, blocking = true) === draft
+                ) {
+                    lastSent = now
                     sendingReplies[key] = true
                     val text = draft.text.trim()
                     val account = app.account

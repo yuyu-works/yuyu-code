@@ -30,25 +30,29 @@ private fun staleRequest() = YuyuStrings.t("This request is no longer waiting, s
 
 /** Re-read the actual review, including its document version and available outcomes, before sending. */
 internal fun isCurrentWorkflowAnswer(seen: TaskView, live: TaskView, need: TaskNeed): Boolean {
-    val round = when (need) {
-        is TaskNeed.Review -> need.roundId
-        is TaskNeed.Person -> need.roundId
+    val (step, round) = when (need) {
+        is TaskNeed.Review -> need.stepId to need.roundId
+        is TaskNeed.Person -> need.stepId to need.roundId
         else -> return false
     }
     if (!live.summary.isActiveWorkflowTask || seen.id != live.id || seen.workflowHash != live.workflowHash ||
-        seen.text != live.text || seen.notes != live.notes || need !in seen.needs || need !in live.needs
+        seen.summary.createdAt != live.summary.createdAt || seen.summary.projectPath != live.summary.projectPath ||
+        seen.summary.branch != live.summary.branch || seen.text != live.text || seen.notes != live.notes ||
+        need !in seen.needs || need !in live.needs
     ) return false
-    val prior = seen.rounds.firstOrNull { it.id == round } ?: return false
-    return live.rounds.firstOrNull { it.id == round } == prior && seen.workflow == live.workflow
+    // Another branch can make progress without invalidating the decision for this step.
+    val prior = seen.rounds.singleOrNull { it.id == round && it.stepId == step } ?: return false
+    return live.rounds.singleOrNull { it.id == round } == prior && seen.workflow == live.workflow &&
+        seen.summary.steps.firstOrNull { it.id == step } == live.summary.steps.firstOrNull { it.id == step }
 }
 
-// The same round can be opened in two views. Reserve it before opening the verification UI.
 internal enum class OverviewAnswerPhase { WAITING, SENDING }
 
 private val answerPhases = mutableStateMapOf<String, OverviewAnswerPhase>()
 
 internal fun overviewAnswerPhase(key: String): OverviewAnswerPhase? = answerPhases[key]
 
+// The same round can be opened in two views. Reserve it before opening the verification UI.
 private val verifying = mutableSetOf<String>()
 private var lastAnswerKey: String? = null
 private var lastAnswerAt = 0L

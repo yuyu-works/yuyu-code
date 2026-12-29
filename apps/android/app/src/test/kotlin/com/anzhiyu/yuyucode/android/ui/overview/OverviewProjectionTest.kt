@@ -194,7 +194,12 @@ class OverviewProjectionTest {
             workflowHash = "v1", rounds = listOf(round), needs = listOf(need),
         )
         assertTrue(isCurrentWorkflowAnswer(seen, seen, need))
+        val other = TaskStepSummary("docs", "Docs", StepState.RUNNING)
+        val parallel = seen.copy(summary = seen.summary.copy(steps = listOf(step, other), updatedAt = 3_000.0))
+        assertTrue(isCurrentWorkflowAnswer(seen, parallel, need))
         val changed = listOf(
+            seen.copy(summary = seen.summary.copy(branch = "other")),
+            seen.copy(summary = seen.summary.copy(steps = listOf(step.copy(sessionId = "other")))),
             seen.copy(text = "Different work"),
             seen.copy(workflowHash = "v2"),
             seen.copy(notes = listOf(TaskNote(3_000.0, "Hold"))),
