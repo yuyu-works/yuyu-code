@@ -323,6 +323,10 @@ internal data class UsagePageUiState(
     val activeGeneration: Long = 0L,
     val effectiveRangeOverride: UsageRange? = null,
 ) {
+    val loadingHours: Boolean
+        get() = loading && pageSnapshot != null && pageSnapshot.hourly == null &&
+            pageSnapshot.calendar.isOneDay(pageSnapshot.range)
+
     /** True when [pageSnapshot] belongs to [targetKey] rather than an earlier range, scope, or host set. */
     fun snapshotMatches(targetKey: UsageLoadKey): Boolean =
         pageSnapshot != null && snapshotKey == targetKey
