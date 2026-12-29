@@ -20,6 +20,7 @@ import { onHost } from '@renderer/lib/host-paths'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import * as archivedSessions from '@renderer/stores/archived-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { sideWindowOf } from '@renderer/stores/sides'
 import { openOverview, openUsage, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -64,6 +65,21 @@ afterEach(() => {
   useInboxUiStore.setState(useInboxUiStore.getInitialState())
   vi.restoreAllMocks()
   useAgentInboxStore.setState(useAgentInboxStore.getInitialState())
+})
+
+it('moves past a detached side chat in a merged notification', () => {
+  const sessions = useSessionsStore.getState()
+  const base = sessions.byId.pinned!
+  sessions.upsert({ ...base, id: 'review', side: { of: 'pinned', access: 'read', readAt: 1 } })
+  sessions.upsert({ ...base, id: 'moved' })
+  const { shown, openLatest } = watchNotices()
+  for (const sideSessionId of ['review', 'moved']) {
+    noticeOf({ kind: 'permission', sessionId: 'pinned', sideSessionId, title: sideSessionId, body: 'Check' })
+  }
+  openLatest()
+  expect(shown.mock.calls.at(-1)?.[0]).toMatchObject({ title: 'review' })
+  openLatest()
+  expect(sideWindowOf('pinned')).toMatchObject({ open: true, shown: 'review' })
 })
 
 it.each([null, 'studio'])(
