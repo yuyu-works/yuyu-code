@@ -2180,24 +2180,23 @@ export class RoutinesManager {
       this.deps.log('info', `Run ${current.run.id} of ${routine.name}: ${current.run.status}`)
     }
 
-    if (initialRoutine.botId && this.deps.bots) {
+    const { botId } = initialRoutine
+    if (botId && this.deps.bots) {
       await runWithBotStartLock(
         this.botStartLocks,
-        initialRoutine.botId,
+        botId,
         (release) => void (live.releaseBotStartLock = release),
         async () => {
           if (this.settleIfStoppedBeforeStart(live, initialRoutine.id)) return
           const current = this.presentOf(initialRoutine.id)
-          if (
-            current.botId !== initialRoutine.botId ||
-            (initialRoutine.enabled && !current.enabled)
-          ) {
+          if (current.botId !== botId || (initialRoutine.enabled && !current.enabled)) {
             this.finish(live, 'skipped', { reason: 'bot_unavailable' })
             return
           }
           const { routine: currentRoutine, hold: currentHold } = applyHold(current)
           await startRun(currentRoutine, currentHold)
         },
+        { live, now: this.now, arm: () => this.arm(live) },
       )
     } else {
       await startRun(initialRoutine, initialHold)
