@@ -26,6 +26,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, FromSession } from '@shared/thread'
 import { BotManager } from './manager'
 import { BotStorage } from './storage'
+import { parseSignedWebhookSeen, SignedWebhookDedup } from './webhook-dedup'
 import { HostError } from '../errors'
 import type { BotSessionBridge } from './manager-deps'
 import {
@@ -223,7 +224,6 @@ function signedCall(
   }
 }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 /** A call as GitHub signs it, over the body alone; one it sends again has the same delivery ID. */
 function githubCall(
   entryId: string,
@@ -244,8 +244,9 @@ function githubCall(
     },
     body: raw,
     receivedAt: Date.now(),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
+  }
+}
+
 function githubSignedCall(
   entryId: string,
   secret: string,
@@ -290,7 +291,6 @@ function giteeSignedCall(
     },
     body: raw,
     receivedAt: timestampMs,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
 }
 
@@ -2136,4 +2136,46 @@ describe('Bot webhook entries', () => {
     expect(await manager.handleWebhookCall(g2)).toEqual({ status: 'accepted' })
     expect(sessions.created).toHaveLength(5)
   })
+})
+
+it('releases only the original joined delivery after restart and forgets retired signatures', async () => {
+  const hookId = 'hook-1'
+  const key = 'webhook:hook-1:session:d-2'
+  const call = githubCall(hookId, 'test-secret', 'd-2')
+  const route = vi.fn(async () => 'opened')
+  const send = (dedup: SignedWebhookDedup<string>, delivery: string | null) =>
+    dedup.resolveCall(
+      hookId,
+      { kind: 'github' },
+      call,
+      () => 1000,
+      route,
+      (outcome) => outcome === 'opened',
+      () => 'repeat',
+      delivery,
+    )
+  const initial = new SignedWebhookDedup<string>(1000)
+  expect(await send(initial, key)).toBe('opened')
+  initial.forgetJoined([key])
+  const saved = initial.snapshot(1000)
+  expect(JSON.stringify(saved)).not.toContain(key)
+  const restored = new SignedWebhookDedup<string>(1000)
+  restored.restore(parseSignedWebhookSeen(saved), 1000)
+  expect(send(restored, 'webhook:hook-1:other:d-2')).toBeNull()
+  expect(send(restored, null)).toBeNull()
+  expect(await send(restored, key)).toBe('opened')
+  expect(send(restored, key)).toBeNull()
+  expect(route).toHaveBeenCalledTimes(2)
+  restored.removeHook(hookId)
+  const pending = send(restored, key)
+  restored.removeHook(hookId)
+  expect(await pending).toBe('opened')
+  expect(restored.snapshot(1000)).toEqual({})
+
+  route.mockResolvedValueOnce('rejected')
+  const first = send(restored, key)
+  const waiting = send(restored, key)
+  restored.removeHook(hookId)
+  expect(await Promise.all([first, waiting])).toEqual(['rejected', 'rejected'])
+  expect(route).toHaveBeenCalledTimes(4)
 })

@@ -8,10 +8,24 @@ import type { WebhookAuthMatch, WebhookCall } from './webhooks'
 
 export const MAX_SIGNED_WEBHOOK_SEEN = 4096
 
-const SIGNED_KEY_RE = /^(?:kettu|github|gitee):([^:\s]{1,64}):[a-f0-9]{64}$/
+// The optional suffix remembers only a digest of the original delivery route. A restart
+// can release a joined delivery without authorizing a replay under a different key.
+const SIGNED_KEY_RE =
+  /^((?:kettu|github|gitee):([^:\s]{1,64}):[a-f0-9]{64})(?::(anonymous|(?:retry-)?[a-f0-9]{64}))?$/
 
-export type SignedWebhookLookup<T> =
-  { kind: 'accepted' } | { kind: 'in_flight'; outcome: Promise<T> } | { kind: 'fresh' }
+interface ReplayMarker {
+  until: number
+  route?: string
+}
+
+interface PendingDelivery<T> {
+  kind: 'in_flight'
+  outcome: Promise<T>
+  route?: string
+  retired?: true
+}
+
+export type SignedWebhookLookup<T> = { kind: 'accepted' } | PendingDelivery<T> | { kind: 'fresh' }
 
 export interface SignedWebhookDedupSpec {
   key: string
@@ -26,7 +40,7 @@ function sha256Hex(...parts: readonly (string | Buffer)[]): string {
 
 function hookIdOfKey(key: string): string | null {
   const match = SIGNED_KEY_RE.exec(key)
-  return match ? match[1]! : null
+  return match ? match[2]! : null
 }
 
 /**
@@ -84,8 +98,8 @@ export function parseSignedWebhookSeen(raw: unknown): Record<string, number> {
 }
 
 export class SignedWebhookDedup<T> {
-  private readonly seen = new Map<string, number>()
-  private readonly inFlight = new Map<string, Promise<T>>()
+  private readonly seen = new Map<string, ReplayMarker>()
+  private readonly inFlight = new Map<string, PendingDelivery<T>>()
   private readonly maxEntries: number
   private readonly onChanged?: () => void
 
@@ -99,7 +113,7 @@ export class SignedWebhookDedup<T> {
 
   private prune(now: number): boolean {
     let changed = false
-    for (const [key, until] of this.seen) {
+    for (const [key, { until }] of this.seen) {
       if (until <= now) {
         this.seen.delete(key)
         changed = true
@@ -110,19 +124,38 @@ export class SignedWebhookDedup<T> {
 
   private trim(): void {
     if (this.seen.size <= this.maxEntries) return
-    const byExpiry = [...this.seen.entries()].sort((a, b) => a[1] - b[1])
+    const byExpiry = [...this.seen.entries()].sort((a, b) => a[1].until - b[1].until)
     const drop = this.seen.size - this.maxEntries
     for (let i = 0; i < drop; i++) {
       this.seen.delete(byExpiry[i]![0])
     }
   }
 
-  lookup(signature: string, now: number): SignedWebhookLookup<T> {
+  lookup(signature: string, now: number, route?: string): SignedWebhookLookup<T> {
     this.prune(now)
-    if (this.seen.has(signature)) return { kind: 'accepted' }
+    const marker = this.seen.get(signature)
+    if (marker) {
+      // GitHub signs only the body. Two independent calls with neither a delivery ID nor
+      // a session key can be identical. Dropping either from a routed call is still a repeat.
+      const independent = route === 'anonymous' && marker.route === 'anonymous'
+      const released = route && marker.route === `retry-${route}`
+      if (!independent && !released) return { kind: 'accepted' }
+    }
     const pending = this.inFlight.get(signature)
-    if (pending) return { kind: 'in_flight', outcome: pending }
+    if (pending) return pending
     return { kind: 'fresh' }
+  }
+
+  /** A restart from the opening prompt drops follow-ups already sent to the old session. */
+  forgetJoined(keys: readonly string[]): void {
+    const dropped = new Set(keys.map((key) => sha256Hex(key)))
+    let changed = false
+    for (const marker of this.seen.values()) {
+      if (!marker.route || !dropped.has(marker.route)) continue
+      marker.route = `retry-${marker.route}`
+      changed = true
+    }
+    if (changed) this.onChanged?.()
   }
 
   track(
@@ -131,29 +164,29 @@ export class SignedWebhookDedup<T> {
     isAccepted: (value: T) => boolean,
     now: () => number,
     ttlMs = this.ttlMs,
+    route?: string,
   ): Promise<T> {
     const tracked = outcome.then(
       (value) => {
-        if (this.inFlight.get(signature) === tracked) {
-          this.inFlight.delete(signature)
-        }
+        if (this.inFlight.get(signature)?.outcome !== tracked) return value
+        this.inFlight.delete(signature)
         if (isAccepted(value)) {
           const ts = now()
           this.prune(ts)
-          this.seen.set(signature, ts + ttlMs)
+          this.seen.set(signature, { until: ts + ttlMs, route })
           this.trim()
           this.onChanged?.()
         }
         return value
       },
       (error: unknown) => {
-        if (this.inFlight.get(signature) === tracked) {
+        if (this.inFlight.get(signature)?.outcome === tracked) {
           this.inFlight.delete(signature)
         }
         throw error
       },
     )
-    this.inFlight.set(signature, tracked)
+    this.inFlight.set(signature, { kind: 'in_flight', outcome: tracked, route })
     return tracked
   }
 
@@ -169,13 +202,30 @@ export class SignedWebhookDedup<T> {
     isAccepted: (value: T) => boolean,
     asRepeat: (value: T) => T,
     ttlMs = this.ttlMs,
+    route?: string,
   ): Promise<T> | null {
-    const seen = this.lookup(signature, now())
+    const seen = this.lookup(signature, now(), route)
     if (seen.kind === 'accepted') return null
     if (seen.kind === 'in_flight') {
-      return seen.outcome.then((value) => (isAccepted(value) ? asRepeat(value) : value))
+      return seen.outcome.then((value) => {
+        if (isAccepted(value)) return asRepeat(value)
+        // Same-ID GitHub redeliveries have always queued behind a failed opening attempt.
+        // Changed or omitted IDs get the actual first answer.
+        if (
+          seen.retired ||
+          !route ||
+          route === 'anonymous' ||
+          route !== seen.route ||
+          !signature.startsWith('github:')
+        ) {
+          return value
+        }
+        return (
+          this.resolve(signature, now, start, isAccepted, asRepeat, ttlMs, route) ?? asRepeat(value)
+        )
+      })
     }
-    return this.track(signature, start(), isAccepted, now, ttlMs)
+    return this.track(signature, start(), isAccepted, now, ttlMs, route)
   }
 
   /**
@@ -190,10 +240,16 @@ export class SignedWebhookDedup<T> {
     start: () => Promise<T>,
     isAccepted: (value: T) => boolean,
     asRepeat: (value: T) => T,
+    deliveryKey?: string | null,
   ): Promise<T> | null {
     const spec = signedWebhookDedupFor(hookId, auth, call)
     if (!spec) return start()
-    return this.resolve(spec.key, now, start, isAccepted, asRepeat, spec.ttlMs)
+    const route = deliveryKey
+      ? sha256Hex(deliveryKey)
+      : auth.kind === 'github' && deliveryKey === null
+        ? 'anonymous'
+        : undefined
+    return this.resolve(spec.key, now, start, isAccepted, asRepeat, spec.ttlMs, route)
   }
 
   /** Restores unexpired replay markers for still-existing webhooks on startup. */
@@ -206,9 +262,9 @@ export class SignedWebhookDedup<T> {
     if (!saved) return
     for (const [key, until] of Object.entries(saved)) {
       if (until <= now) continue
-      const hookId = hookIdOfKey(key)
-      if (!hookId || (keepHook && !keepHook(hookId))) continue
-      this.seen.set(key, until)
+      const match = SIGNED_KEY_RE.exec(key)
+      if (!match || (keepHook && !keepHook(match[2]!))) continue
+      this.seen.set(match[1]!, { until, route: match[3] })
     }
     this.trim()
   }
@@ -216,12 +272,21 @@ export class SignedWebhookDedup<T> {
   /** Serializes unexpired replay markers for runtime persistence. */
   snapshot(now: number): Record<string, number> {
     this.prune(now)
-    return Object.fromEntries(this.seen.entries())
+    const saved: Record<string, number> = {}
+    for (const [key, { route, until }] of this.seen) {
+      saved[route ? `${key}:${route}` : key] = until
+    }
+    return saved
   }
 
   /** Drops stored replay markers for a removed or secret-rotated webhook entry. */
   removeHook(hookId: string): boolean {
     let removed = false
+    for (const [key, pending] of this.inFlight) {
+      if (hookIdOfKey(key) !== hookId) continue
+      pending.retired = true
+      this.inFlight.delete(key)
+    }
     for (const key of [...this.seen.keys()]) {
       if (hookIdOfKey(key) === hookId) {
         this.seen.delete(key)
@@ -234,6 +299,7 @@ export class SignedWebhookDedup<T> {
 
   clear(): void {
     this.seen.clear()
+    for (const pending of this.inFlight.values()) pending.retired = true
     this.inFlight.clear()
   }
 }
