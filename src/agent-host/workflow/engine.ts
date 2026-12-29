@@ -5531,14 +5531,15 @@ export class TaskEngine implements TaskSessionHooks {
       this.remoteRuntime.get(roundId) === rt &&
       this.roundOfRemoteSession(ref.hostId, ref.sessionId)?.round === ref.round
 
-    const answer = await this.callRemote(
-      {
-        kind: 'inspect_session',
-        hostId: ref.hostId,
-        sessionId: ref.sessionId,
-      },
-      this.remoteCallTimeoutMs(),
-    )
+    const read = () =>
+      this.callRemote(
+        { kind: 'inspect_session', hostId: ref.hostId, sessionId: ref.sessionId },
+        this.remoteCallTimeoutMs(),
+      )
+    const first = await read()
+    if (!bound()) return
+    // An archive may be the last update. Retry only the read, never the step.
+    const answer = rt?.archived && !first.ok && first.code === 'offline' ? await read() : first
     if (!bound()) return
 
     if (!answer.ok) {
@@ -5566,14 +5567,18 @@ export class TaskEngine implements TaskSessionHooks {
           this.save(task)
           this.syncRemoteEvents()
           this.pump()
-        } else if (options?.onStartup && round.state === 'working' && !round.question) {
-          // Stale remote step could not be verified on boot; surface as stuck for recovery while
-          // keeping sessionId so a later host_online event can still reconcile it automatically.
+        } else if (
+          round.state === 'working' &&
+          (rt?.archived || (options?.onStartup && !round.question))
+        ) {
+          // Keep the binding so a later host_online event can reconcile the same session.
           const hostLabel = round.hostName ?? ref.hostId
           this.stick(
             round,
             'start_failed',
-            `Interrupted by restart; host "${hostLabel}" was unreachable (${answer.message}).`,
+            rt?.archived
+              ? answer.message
+              : `Interrupted by restart; host "${hostLabel}" was unreachable (${answer.message}).`,
           )
           this.interruptedRemoteOnBoot.add(round.id)
           this.save(task)
@@ -5595,8 +5600,11 @@ export class TaskEngine implements TaskSessionHooks {
       archived &&
       (!parsed.ok ||
         question ||
+        (inspect.outside === true && !ref.task.outside) ||
         stillAsks(ref.round, summary) ||
         !isFinalRemoteTurn(ref.round, inspect, rt?.baseLastTurnAt, rt?.archived) ||
+        // Legacy stop requests allow an absent owner. Advancing a workflow needs a match.
+        !inspect.remoteStartedBy ||
         !verifyRemoteStopOwnership(ref.task, ref, remote.selfHostId(), inspect))
     ) {
       return this.locked(() => {

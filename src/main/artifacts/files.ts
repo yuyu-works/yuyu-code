@@ -3,7 +3,17 @@
 
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm, type FileHandle } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  rm,
+  type FileHandle,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -580,6 +590,8 @@ export class ArtifactFiles {
       if (this.deps.preferredTempDir !== undefined) {
         try {
           await ensurePrivateStagingDir(this.deps.preferredTempDir, security)
+          // A private directory can still be read-only on a restored profile or volume.
+          await access(this.deps.preferredTempDir, fsConstants.W_OK | fsConstants.X_OK)
           return this.deps.preferredTempDir
         } catch {
           // yuyu: the profile volume may not support a private directory. Stage elsewhere.

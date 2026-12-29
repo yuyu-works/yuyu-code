@@ -2134,6 +2134,7 @@ export class SessionManager {
     this.now = clock.now
     this.atLimit = new AtLimitController({
       deps,
+      nonLimitFailedTurns: this.nonLimitFailedTurns,
       records: this.records,
       live: this.live,
       now: this.now,
@@ -29024,6 +29025,7 @@ export class SessionManager {
       delete record.noForkRewind
       delete record.manualContinue
       delete record.cancelledLimit
+      this.nonLimitFailedTurns.delete(live.id)
       this.atLimit.clearSession(live.id)
       if (back) {
         record.acpSessionId = back.acpSessionId
@@ -31722,7 +31724,7 @@ export class SessionManager {
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
       delete live.record.cancelledLimit
       delete live.record.manualContinue
-      this.atLimit.clearContinuation(live.id)
+      this.atLimit.clearSession(live.id)
     } else if (
       byAgent &&
       !live.record.cancelledLimit &&
@@ -31737,7 +31739,8 @@ export class SessionManager {
     // What waits for the user does not hold up what comes while the turn runs.
     const { queue, queuePaused } = live.thread.session
     const goesOn = queuePaused && queue.every((item) => this.waitsForUser(live, item))
-    this.atLimit.clearTurn(live.id)
+    this.nonLimitFailedTurns.delete(live.id)
+    this.atLimit.clearTimer(live.id)
     this.tellStepLimit(live.record)
     if (live.record.origin === 'task') {
       this.deps.task?.current?.turnStarted(live.id, { byUser: !byAgent && live.userTurn })
@@ -35491,6 +35494,18 @@ export class SessionManager {
     this.atLimit.updateLimitResets(status)
   }
 
+  private readonly nonLimitFailedTurns = new Set<string>()
+
+  private recordFailedTurn(live: Live, turn: LastTurn, allowLimit: boolean) {
+    live.record.lastTurn = turn
+    if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
+    // yuyu: remember which account hit the quota, even if the user schedules a retry later.
+    if (turn.reason === 'failed' && turn.failureReason === 'usage_limit') {
+      markPause(live.record, this.deps.limitAccount?.(), turn.endedAt)
+    }
+    return this.atLimit.planContinue(live.record, { notify: true })
+  }
+
   /**
    * Carries a session on once the window that stopped its last turn has reset. A window that still
    * holds the model, such as the weekly one behind the 5-hour one, is waited for instead.
@@ -36698,7 +36713,7 @@ export class SessionManager {
       }
     }
     if (processExited) this.convergeSubagentsOnProcessExit(live)
-    const atLimitOutcome = this.atLimit.recordFailedTurn(live.record, nextLastTurn, allowLimit)
+    const atLimitOutcome = this.recordFailedTurn(live, nextLastTurn, allowLimit)
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
@@ -37216,7 +37231,7 @@ export class SessionManager {
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: turn.interSession } : {}),
     })
-    this.atLimit.recordFailedTurn(live.record, nextConnectLastTurn, allowLimit)
+    this.recordFailedTurn(live, nextConnectLastTurn, allowLimit)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })
     this.decisions.maybeEmitAutoTurnFailedInbox(live, turn, {
@@ -37407,7 +37422,7 @@ export class SessionManager {
       // The turn that set it may be among those taken out.
       delete live.record.ownSince
       this.clearUnseenError(live.id, live.record, false)
-      this.atLimit.clearContinuation(live.id)
+      this.atLimit.clearSession(live.id)
       live.setAside = [...aside, ...(live.setAside ?? [])].sort((a, b) => a.pos - b.pos)
       live.setAsideDirty = true
       if (aside[0]) live.cutAt = Math.min(live.cutAt ?? aside[0].pos, aside[0].pos)
@@ -46513,40 +46528,23 @@ export class SessionManager {
     const descendants = cascade ? this.cascadeDescendants(sessionId) : []
     const subagentRecords = descendants.filter((item) => item.origin === 'subagent')
     const childSessionRecords = descendants.filter((item) => item.origin !== 'subagent')
-    const stoppedSessionIds = new Set<string>([
-      sessionId,
-      ...childSessionRecords.map((item) => item.id),
-    ])
+    const stoppedRecords = [...childSessionRecords, record]
+    const stoppedSessionIds = new Set(stoppedRecords.map((item) => item.id))
 
-    // Invalidate any in-flight report microtasks and drop already-queued completion reports for
-    // stopped sessions so a late report cannot wake the caller after `stop_session`.
+    // Invalidate in-flight reports before clearing anything that could wake a caller.
     const stoppedRetries = new Set<string>()
-    const droppedReports = new Set<string>()
     for (const id of stoppedSessionIds) {
       if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
-      const child = this.live.get(id)?.record ?? this.records.get(id)
-      for (const report of child?.pendingIdleReports ?? []) droppedReports.add(report.starterId)
-      this.idleReports.clearForStop(id)
     }
-    const starterIds = new Set<string>()
-    for (const item of [...childSessionRecords, record]) {
-      if (item.startedBy) starterIds.add(item.startedBy)
-      const itemLive = this.live.get(item.id)
-      if (itemLive?.turn) {
-        for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
-          starterIds.add(target.starterId)
-          droppedReports.add(target.starterId)
-        }
-      }
-    }
+    const { starterIds, droppedReports } = this.idleReports.collectForStop(stoppedRecords)
     for (const starterId of starterIds) {
       if (this.dropPendingReports(starterId, stoppedSessionIds, null)) droppedReports.add(starterId)
     }
 
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
-    for (const item of [...childSessionRecords, record]) {
+    for (const item of stoppedRecords) {
       const cleared = this.clearQueuedForStop(item.id, options.keepOwnQueued)
       if (cleared && item.startedBy) droppedReports.add(item.startedBy)
       clearedQueue += cleared
@@ -47245,10 +47243,6 @@ export class SessionManager {
     if (!this.reportableCallerOf(live, entryId)) return
     const list = (turn.reportEntryIds ??= [])
     if (!list.includes(entryId)) list.push(entryId)
-  }
-
-  private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
-    return this.idleReports.turnReportTargets(live, turn)
   }
 
   private reportTurn(
@@ -48606,6 +48600,7 @@ export class SessionManager {
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.atLimit.clearSession(item.id)
+        this.nonLimitFailedTurns.delete(item.id)
       }
       const ownSentById = new Map(
         all.map((item) => [item.id, sessionOwnSentRefs(item, this.live.get(item.id))]),
@@ -49108,6 +49103,7 @@ export class SessionManager {
     for (const record of orderedRemoved) {
       await this.decisions.withdrawSessionDecisions(record.id)
       this.atLimit.clearSession(record.id)
+      this.nonLimitFailedTurns.delete(record.id)
     }
     if (orderedRemoved.length > 0) {
       const ownSent = this.ownSentRefsOf(orderedRemoved)

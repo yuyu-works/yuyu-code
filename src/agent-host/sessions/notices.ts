@@ -383,6 +383,7 @@ interface AtLimitHost {
   deps: SessionManagerDeps
   records: ReadonlyMap<string, SessionRecord>
   live: ReadonlyMap<string, Live>
+  nonLimitFailedTurns: ReadonlySet<string>
   now(): number
   isArchived(record: SessionRecord): boolean
   assertRegistered(sessionId: string): void
@@ -402,7 +403,6 @@ export function spacedName(name: string, locale: string | undefined): string {
 
 // A quota notice and its continuation always refer to the session's own agent.
 export class AtLimitController {
-  private readonly nonLimitFailedTurns = new Set<string>()
   private readonly continues = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly continueDue = new Map<string, number>()
   private readonly continueRetries = new Map<string, number>()
@@ -418,20 +418,9 @@ export class AtLimitController {
     this.continueDue.clear()
     this.continueRetries.clear()
     this.retryTold.clear()
-    this.nonLimitFailedTurns.clear()
-  }
-
-  clearTurn(sessionId: string): void {
-    this.nonLimitFailedTurns.delete(sessionId)
-    this.clearTimer(sessionId)
   }
 
   clearSession(sessionId: string): void {
-    this.nonLimitFailedTurns.delete(sessionId)
-    this.clearContinuation(sessionId)
-  }
-
-  clearContinuation(sessionId: string): void {
     this.clearTimer(sessionId)
     this.continueRetries.delete(sessionId)
     this.retryTold.delete(sessionId)
@@ -561,7 +550,7 @@ export class AtLimitController {
       (!canUpgradeTurnLimit(last, limit) &&
         !(last.reason === 'limit' && last.limit?.resetsAt == null && limit.resetsAt !== null)) ||
       last.rateLimited ||
-      this.nonLimitFailedTurns.has(sessionId) ||
+      this.host.nonLimitFailedTurns.has(sessionId) ||
       isNonLimitTurnError(last.error) ||
       live?.turn
     ) {
@@ -592,16 +581,6 @@ export class AtLimitController {
     this.host.touch(sessionId)
     this.host.tellStepLimit(record)
     return outcome !== 'none'
-  }
-
-  recordFailedTurn(record: SessionRecord, turn: LastTurn, allowLimit: boolean) {
-    record.lastTurn = turn
-    if (!allowLimit) this.nonLimitFailedTurns.add(record.id)
-    // Remember which account hit the quota, even if the user schedules a retry later.
-    if (turn.reason === 'failed' && turn.failureReason === 'usage_limit') {
-      markPause(record, this.host.deps.limitAccount?.(), turn.endedAt)
-    }
-    return this.planContinue(record, { notify: true })
   }
 
   planContinue(
@@ -903,7 +882,7 @@ export class AtLimitController {
         if (before == null) continue
         record.lastTurn = { ...turn, continuesAt: null }
         delete record.lastTurn.continuePaused
-        this.clearContinuation(record.id)
+        this.clearSession(record.id)
       } else if (before != null || this.planContinue(record) !== 'waiting') {
         continue
       }
