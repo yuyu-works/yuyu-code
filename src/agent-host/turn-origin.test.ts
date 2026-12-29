@@ -263,7 +263,6 @@ const PASSED_ON_IN = [
   'host.ts sendMessage',
   'host.ts sessions.botSend',
   'host.ts sessions.toolSend',
-  'host/session-send-rpcs.ts runSessionQueueRpc',
   'host/session-send-rpcs.ts runSessionSendRpc',
   'sessions.ts adopt',
   'sessions.ts deliverCrossHostReport',
