@@ -157,10 +157,11 @@ export class RoleProposals {
     })
   }
 
-  begin(id: string, sessionId: string) {
+  begin(id: string, sessionId: string, guardLateEdits = true) {
     return this.queue(id, async () => {
       const writers = this.writers.get(id)
       if (writers) {
+        if (guardLateEdits && !this.guarded.has(id)) this.guarded.set(id, new Set())
         writers.add(sessionId)
         return
       }
@@ -172,7 +173,8 @@ export class RoleProposals {
         active: true,
         proposal: this.reviews.get(id)?.proposal,
       }
-      this.guarded.set(id, new Set())
+      // Review edits during an own report without treating later editor saves as outside work.
+      if (guardLateEdits) this.guarded.set(id, new Set())
       this.writers.set(id, new Set([sessionId]))
       this.reviews.set(id, review)
       await this.store(id, review)

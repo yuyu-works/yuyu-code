@@ -17,7 +17,10 @@ interface Host {
 }
 
 export class RoleTurns {
-  private readonly active = new Map<string, { ids: string[]; ready: Promise<void>; own: boolean }>()
+  private readonly active = new Map<
+    string,
+    { ids: string[]; ready: Promise<void>; own: boolean; report: boolean }
+  >()
   private readonly waiting = new Set<string>()
   private readonly pending = new Set<Promise<unknown>>()
   private stopped = false
@@ -67,7 +70,7 @@ export class RoleTurns {
   begin(sessionId: string, origin?: TurnOrigin): Promise<void> | undefined {
     if (this.stopped) return
     const previous = this.active.get(sessionId)
-    if (previous && !previous.own) return previous.ready
+    if (previous && !previous.own && !previous.report) return previous.ready
     const {
       deps: { sessions },
       reviews,
@@ -78,17 +81,18 @@ export class RoleTurns {
     if (!id && origin !== 'outside' && turn !== 'outside') return
     const source = leastTrusted(turn, this.host.origin(sessionId))
     const own = isOwnOrigin(source) && (origin === undefined || isOwnOrigin(origin))
-    if (own && previous) return previous.ready
+    const report = source === 'report' && (origin === undefined || origin === 'report')
+    if (previous && (own || (report && previous.report))) return previous.ready
     const ids = id && bots.has(id) ? [id] : [...bots.keys()]
     if (!ids.length) return
     const starts = own
       ? ids.map((botId) => reviews.beginOwner(botId, sessionId))
       : [
           this.host.settings.begin(sessionId, ids),
-          ...ids.map((botId) => reviews.begin(botId, sessionId)),
+          ...ids.map((botId) => reviews.begin(botId, sessionId, !report)),
         ]
     const ready = Promise.all(starts.map((start) => this.track(start))).then(() => {})
-    this.active.set(sessionId, { ids, ready, own })
+    this.active.set(sessionId, { ids, ready, own, report })
     return ready
   }
 
