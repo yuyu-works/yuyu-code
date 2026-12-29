@@ -847,7 +847,7 @@ describe('RemoteHost disconnects', () => {
     expect(posted).toEqual([{ type: 'remote-host:disconnect-device', id }])
   })
 
-  it('keeps a computer disconnected over a restart of its process', async () => {
+  it('keeps a paired computer disconnected over a restart and lets its owner reconnect it', async () => {
     const { host } = createRemoteHost({ hostsKnown: async () => true })
     await host.setEnabled(false)
     await flushChanges(host)
@@ -874,6 +874,26 @@ describe('RemoteHost disconnects', () => {
     expect(fake.posted).toContainEqual({ type: 'remote-host:disconnect-host', id })
     report({ state: 'offline', disconnected: true })
     expect(restored()).toMatchObject({ disconnectedHosts: [id] })
+    const unknown = { ok: false, reason: 'unknown_host' }
+    expect(await host.manageSshHost('missing', { kind: 'reconnect' })).toEqual(unknown)
+    expect(await host.manageSshHost(id, { kind: 'update' })).toEqual(unknown)
+    expect(fake.posted.some((m) => m.type === 'remote-host:manage-ssh')).toBe(false)
+
+    const reconnect = host.manageSshHost(id, { kind: 'reconnect' })
+    const message = fake.posted.at(-1)
+    expect(message).toMatchObject({
+      type: 'remote-host:manage-ssh',
+      id,
+      action: { kind: 'reconnect' },
+    })
+    if (message?.type === 'remote-host:manage-ssh') {
+      fake.emit({
+        type: 'remote-host:ssh-managed',
+        requestId: message.requestId,
+        result: { ok: true },
+      })
+    }
+    expect(await reconnect).toEqual({ ok: true })
     report({ state: 'connecting' })
     expect(restored()).not.toHaveProperty('disconnectedHosts')
   })
