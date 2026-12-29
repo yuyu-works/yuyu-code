@@ -48,6 +48,15 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
 private val builtinSkillPrefix = Regex("^kettu-")
 
+/** Display-only heading for the built-in MCP server card in the current UI language. */
+internal fun builtinServerDisplayTitle(rawTitle: String?): String {
+    val trimmed = rawTitle?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.equals(YuyuBrand.MCP_SERVER, ignoreCase = true) || trimmed == YuyuBrand.NAME) {
+        return YuyuBrand.shownName(YuyuStrings.isChinese())
+    }
+    return trimmed
+}
+
 // ============================================================================
 // MarketBuiltinScreen: "Built into Kettu" management page (built-in MCP status
 // & retry + built-in kettu-* skills toggles)
@@ -142,7 +151,7 @@ fun MarketBuiltinScreen(
                         MarketYuyuTile(size = 48.dp)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = builtinServer?.title?.takeIf { it.isNotBlank() } ?: YuyuBrand.shownName(YuyuStrings.isChinese()),
+                                text = builtinServerDisplayTitle(builtinServer?.title),
                                 style = YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.ink,
                             )
