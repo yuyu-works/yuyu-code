@@ -1966,12 +1966,7 @@ export struct SearchMarketplace {
             VerifiedBadge({ badgeSize: 12, palette: this.palette });
           }
           if (!kindFiltered || (resolveDiscoverTrustSignal(item).kind === 'installs' && item.installs !== null)) {
-            Text(
-              (!kindFiltered ? `· ${formatItemKindFull(item.kind, this.strings.language)}` : '') +
-              (resolveDiscoverTrustSignal(item).kind === 'installs' && item.installs !== null
-                ? `${!kindFiltered ? ' ' : ''}· ${formatCompactInstalls(item.installs, this.strings.language)}`
-                : ''),
-            )
+            Text(this.discoverMetaSuffix(item, kindFiltered))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .maxLines(1)
@@ -2051,9 +2046,21 @@ export struct SearchMarketplace {
       .padding({ left: 16, right: 16 });
     }
     .scrollable(ScrollDirection.Horizontal)
+    .align(Alignment.Start)
     .scrollBar(BarState.Off)
     .width('100%')
     .margin({ bottom: 12 });
+  }
+
+  private discoverMetaSuffix(item: MarketplaceDiscoverItem, kindFiltered: boolean): string {
+    const parts: string[] = [];
+    if (!kindFiltered) parts.push(formatItemKindFull(item.kind, this.strings.language));
+    if (resolveDiscoverTrustSignal(item).kind === 'installs' && item.installs !== null) {
+      parts.push(formatCompactInstalls(item.installs, this.strings.language));
+    }
+    if (parts.length === 0) return '';
+    const hasLead = formatDiscoverPublisherName(item).length > 0 || isVerifiedDiscoverItem(item);
+    return (hasLead ? '· ' : '') + parts.join(' · ');
   }
 
   @Builder
@@ -2597,6 +2604,7 @@ export struct SearchMarketplace {
         .padding({ left: 16, right: 16 });
       }
       .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
       .scrollBar(BarState.Off)
       .width('100%')
       .margin({ bottom: 12 });

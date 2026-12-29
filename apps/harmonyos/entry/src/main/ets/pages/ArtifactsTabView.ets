@@ -657,19 +657,29 @@ export struct ArtifactsTabView {
   @Builder
   private Tools() {
     Row({ space: 2 }) {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(KINDS, (kind: string) => {
-            Text(this.label(kind)).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
-              .fontColor(this.kind === kind ? this.palette.onFill : this.palette.ink2)
-              .constraintSize({ minWidth: 48, minHeight: 48 }).textAlign(TextAlign.Center)
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 }).borderRadius(20)
-              .backgroundColor(this.kind === kind ? this.palette.inkFill : this.palette.subtle)
-              .accessibilityRole(AccessibilityRoleType.BUTTON)
-              .onClick((): void => { this.kind = kind; });
-          }, (k: string): string => k)
-        }
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1);
+      Stack({ alignContent: Alignment.End }) {
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(KINDS, (kind: string) => {
+              Text(this.label(kind)).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+                .fontColor(this.kind === kind ? this.palette.onFill : this.palette.ink2)
+                .constraintSize({ minWidth: 48, minHeight: 48 }).textAlign(TextAlign.Center)
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 }).borderRadius(20)
+                .backgroundColor(this.kind === kind ? this.palette.inkFill : this.palette.subtle)
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .onClick((): void => { this.kind = kind; });
+            }, (k: string): string => k)
+          }.padding({ right: 20 });
+        }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off);
+        Column()
+          .width(22)
+          .height(48)
+          .linearGradient({
+            angle: 90,
+            colors: [[this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0], [this.palette.app, 1]],
+          })
+          .hitTestBehavior(HitTestMode.None);
+      }.layoutWeight(1);
 
       Stack({ alignContent: Alignment.Center }) {
         Stack({ alignContent: Alignment.Center }) {

@@ -661,7 +661,8 @@ export struct WelcomeView {
 
         Text(this.strings.onbGreeting)
           .constraintSize({ maxWidth: this.greetingMaxWidth() })
-          .fontSize(this.ts(YuyuType.buttonSmall.size))
+          .fontSize(YuyuType.buttonSmall.size)
+          .maxFontScale(1)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })

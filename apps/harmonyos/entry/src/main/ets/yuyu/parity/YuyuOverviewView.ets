@@ -328,6 +328,18 @@ export struct YuyuOverviewView {
   }
 
   @Builder
+  private FilterFade() {
+    Column()
+      .width(22)
+      .height(BarSize.button)
+      .linearGradient({
+        angle: 90,
+        colors: [[this.palette.desk ? '#00' + this.palette.desk.slice(-6) : Color.Transparent, 0], [this.palette.desk, 1]],
+      })
+      .hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   private FilterBar() {
     Row({ space: 8 }) {
       Scroll() {
@@ -335,8 +347,9 @@ export struct YuyuOverviewView {
           ForEach(this.filters(), (kind: OverviewKind) => {
             this.Chip(() => overviewKindName(kind, this.w()) + ' ' + this.count(kind), () => this.filter(kind), this.kind === kind);
           }, (kind: OverviewKind): string => JSON.stringify([kind, this.count(kind), this.kind, this.language]));
-        }
-      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off);
+        }.padding({ right: 20 });
+      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
+      .overlay(this.FilterFade(), { align: Alignment.End });
       if (this.options().length || this.editing) {
         if (this.editing) {
           this.Chip(() => this.w().cancel, () => { if (!this.busy) this.cancel(); });

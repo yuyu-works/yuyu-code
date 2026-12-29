@@ -2490,7 +2490,7 @@ export struct SettingsPage {
               .fontSize(scaledFont(18, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.ink)
-              .maxLines(1)
+              .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             Text(this.signInCardText())
               .fontSize(scaledFont(14, this.store.textSizeIndex))
