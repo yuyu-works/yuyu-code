@@ -614,7 +614,9 @@ import {
   historyOrigin,
   historyView,
   markDeletedHandoffWork,
+  resolveHandoffRequests,
   type HandoffHistoryEntry,
+  type HandoffWorkIds,
 } from './handoff-ledger'
 import { isUnseenFailure, UnseenFailures } from './unseen-failures'
 import { TempRounds } from './temp-rounds'
@@ -685,9 +687,6 @@ const HANDOFF_REPLY_NOTE =
   'If the user has to answer someone with this job, end your answer with the words to send: a ' +
   'short line that says whom they are for and ends with a colon, then exactly those words as one ' +
   'Markdown quote. Otherwise leave both out.'
-
-/** What names the work done for a hand-off, in flight or ended. */
-type HandoffWorkIds = Pick<BotHandoffRecord, 'id' | 'requestId' | 'requestIds'>
 
 /** Who asked for work from outside, and where. */
 type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
@@ -22063,30 +22062,7 @@ export class BotManager {
   }
 
   private resolveHandoffRequests(handoff: HandoffWorkIds): BotRequest[] {
-    const linked: BotRequest[] = []
-    const seen = new Set<string>()
-    const add = (req: BotRequest | undefined): void => {
-      if (!req || seen.has(req.id)) return
-      seen.add(req.id)
-      linked.push(req)
-    }
-    if (handoff.requestId) add(this.requests.get(handoff.requestId))
-    for (const id of handoff.requestIds) add(this.requests.get(id))
-    let grew = true
-    while (grew) {
-      grew = false
-      for (const req of this.requests.values()) {
-        if (seen.has(req.id)) continue
-        if (
-          (req.parentRequestId && seen.has(req.parentRequestId)) ||
-          (req.source.kind === 'handoff' && req.source.handoffId === handoff.id)
-        ) {
-          add(req)
-          grew = true
-        }
-      }
-    }
-    return linked
+    return resolveHandoffRequests(handoff, this.requests)
   }
 
   /** The work done for a hand-off, with a gap for each that the ledger holds no more. */
