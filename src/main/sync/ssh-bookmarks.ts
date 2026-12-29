@@ -128,8 +128,6 @@ export function settleAgreedBookmarks(
   }
 }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
 /** A successful partial write is visible to its user, unlike a failed first write. */
 export function stagedBookmark(entry: PendingApply & { record: CollectionItemRecord }): boolean {
   return (
@@ -176,7 +174,6 @@ export function settleBookmarkLogin(
   clearPendingApply(entry)
 }
 
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 export interface SyncedBookmarkCredentialResolution {
   signIn: SshSignInMode | undefined
   credentialId: string | null | undefined

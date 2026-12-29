@@ -140,14 +140,9 @@ import {
   type PortableThemeItem,
   type PortableWorkflowItem,
 } from './provider'
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-import { SPLIT_SETTINGS, portableAtLimit, splitSetting } from './split-settings'
-import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
-=======
 import { mergeSyncedRelayOrder, portableRelayOrder } from './relay-order'
-import { SPLIT_SETTINGS, splitSetting } from './split-settings'
+import { SPLIT_SETTINGS, portableAtLimit, splitSetting } from './split-settings'
 import { keepsLocalLogin, resolveSyncedBookmarkCredential } from './ssh-bookmarks'
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
 import { withoutLocalChoices } from './local-agents'
 import {
@@ -2494,20 +2489,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
             const keep = !replaces && keepsLocalLogin(existingServer, item.credentialId)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
             const resolved = resolveSyncedBookmarkCredential({
               item,
               existingServer,
               credentials: snap.credentials,
               deletedCredentialIds: deletedCredIds,
             })
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-
-            await this.deps.sshVault.upsertServer(
-=======
             const hint =
               item.credentialId && (keep || resolved.syncCredentialIssue)
                 ? (sshCredentialUpserts.find((c) => c.item.id === item.credentialId)?.item ??
@@ -2517,7 +2505,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 : null
 
             const saved = await this.deps.sshVault.upsertServer(
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
               {
                 id: item.id,
                 alias: item.alias,
@@ -2527,17 +2514,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 groups: item.groups,
                 tier: item.tier,
                 note: item.note,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-                ...(resolved.signIn !== undefined ? { signIn: resolved.signIn } : {}),
-                ...(resolved.credentialId !== undefined
-                  ? { credentialId: resolved.credentialId }
-                  : {}),
-                syncCredentialIssue: resolved.syncCredentialIssue,
-=======
                 signIn: keep ? existingServer?.signIn : resolved.signIn,
                 credentialId: keep ? existingServer?.credentialId : resolved.credentialId,
                 syncCredentialIssue: keep ? null : resolved.syncCredentialIssue,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
                 jumpServerId: item.jumpServerId ?? null,
               },
               {
@@ -2549,10 +2528,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                   : {}),
               },
             )
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-            const outcome: SyncApplyItemOutcome = resolved.deferredReason
-              ? { domain, itemId, status: 'deferred', reason: resolved.deferredReason }
-=======
             const reason = keep ? null : resolved.deferredReason
             const outcome: SyncApplyItemOutcome = reason
               ? {
@@ -2563,7 +2538,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                   // yuyu: The saved bookmark without its login is not a concurrent local edit.
                   pendingLocalChecksum: computeSyncChecksum(sanitizeSshBookmark(saved)),
                 }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
               : { domain, itemId, status: 'applied' }
             applied.set(itemId, { checksum, replaces: replaces === true, outcome })
             upsertOutcomes.push(outcome)

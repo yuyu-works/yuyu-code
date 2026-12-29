@@ -123,11 +123,8 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { isTurnOrigin } from '@shared/turn-origin'
 import { cutText } from '@shared/whole-text'
 import { avatarFileName } from './avatar-files'
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 import { parseBotHandoffRemoteSource, type BotHandoffRemoteSource } from './remote-handoffs'
-=======
 import { restoreSetAsideDir } from './move-files'
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type CommitWrite, type LogFn } from '../storage'
