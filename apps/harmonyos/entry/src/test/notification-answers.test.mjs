@@ -1383,6 +1383,44 @@ test('a reply entered before the waiting list arrives is only readable on the or
   assert.equal(await find(item), undefined);
 });
 
+test('only an accepted Bot reply clears its matching notification draft before advancing', async () => {
+  const Card = part('components/BotThreadCardsV2.ets', '  private finishReply(', '  private async sendPermission(', answers);
+  for (const change of ['accepted', 'edited', 'skipped', 'gone', 'failed', 'closed', 'replaced']) {
+    const calls = [];
+    let text = 'From notification';
+    const card = Object.assign(new Card(), {
+      hostForeground: true, sessionId: 'home/chat', entry: { step: { question: { requestId: 'ask' } } },
+      lang: 'en',
+      questionDraft: {
+        read: () => [{ question: 0, choices: [], text }],
+        discard: () => calls.push('discard'),
+      },
+      store: {
+        submitQuestion: async (sessionId, requestId, submitted) => {
+          assert.equal(sessionId, 'home/chat');
+          assert.equal(requestId, 'ask');
+          assert.equal(submitted[0]?.text, change === 'skipped' ? undefined : text);
+          calls.push('sent');
+          if (change === 'edited') text = 'A later draft';
+          if (change === 'closed') card.closed = true;
+          if (change === 'replaced') card.entry.step.question.requestId = 'different';
+          if (change === 'gone') return { gone: true };
+          if (change === 'failed') return { failure: 'offline' };
+          return {};
+        },
+      },
+      onAnswered: () => calls.push('advance'),
+    });
+    const pending = card.submitWorkQuestion('ask', change === 'skipped' ? [] : card.questionDraft.read());
+    if (change === 'failed') await assert.rejects(pending);
+    else await pending;
+    const expected = ['sent'];
+    if (change === 'accepted') expected.push('discard');
+    if (['accepted', 'edited', 'skipped'].includes(change)) expected.push('advance');
+    assert.deepEqual(calls, expected, change);
+  }
+});
+
 test('a retired notification format without posting identity cannot answer the current request', async () => {
   const on = phone();
   const original = on.start([permission()]);

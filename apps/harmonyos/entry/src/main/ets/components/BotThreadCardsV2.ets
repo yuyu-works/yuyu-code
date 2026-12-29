@@ -129,6 +129,7 @@ import { ElicitationCard } from './ElicitationCards';
 import { JobAvatar } from './PersonalAgentCards';
 import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
+import type { QuestionDraft } from './QuestionCard';
 import { QuestionCard } from './QuestionCard';
 import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { ChoiceMenu } from './ChoiceMenu';
@@ -1851,6 +1852,7 @@ export struct BotWorkRequestCard {
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
   planEdit?: RequestPlanEdit;
+  questionDraft?: QuestionDraft;
   onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
@@ -2092,12 +2094,27 @@ export struct BotWorkRequestCard {
     );
   }
 
-  private finishReply(outcome: AnswerOutcome | void): void {
+  private finishReply(outcome: AnswerOutcome | void, beforeAdvance?: () => void): void {
     // Older calls also return without sending when the host restricts a reply.
     if (typeof outcome !== 'object' || this.closed) return;
     const decision = evaluateAnswerOutcome(outcome, this.lang);
     if (decision.kind === 'failed') throw new Error(decision.message);
-    if (decision.kind === 'accepted') this.onAnswered();
+    if (decision.kind === 'accepted') {
+      beforeAdvance?.();
+      this.onAnswered();
+    }
+  }
+
+  private async submitWorkQuestion(requestId: string, answers: QuestionAnswer[]): Promise<void> {
+    if (this.closed || !this.hostForeground || this.answersWait || this.entry.step?.question?.requestId !== requestId) return;
+    const sessionId = this.sessionId;
+    const draft = this.questionDraft;
+    const submitted = answers.find(answer => answer.question === 0)?.text?.trim();
+    const outcome = await this.store.submitQuestion(sessionId, requestId, answers, this.check);
+    if (sessionId !== this.sessionId || this.entry.step?.question?.requestId !== requestId) return;
+    this.finishReply(outcome, (): void => {
+      if (draft && submitted && draft.read()[0]?.text?.trim() === submitted) draft.discard();
+    });
   }
 
   private async sendPermission(requestId: string, optionId: string, note?: string): Promise<void> {
@@ -2286,18 +2303,15 @@ export struct BotWorkRequestCard {
       if (this.entry.step?.question !== undefined) {
         QuestionCard({
           question: this.entry.step!.question!,
+          draft: this.questionDraft,
           palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,
           online: this.store.isHostConnected(this.hostId),
           isDark: this.isDark,
           nested: true,
-          onSubmit: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
-            if (this.closed || !this.hostForeground || this.answersWait || this.entry.step?.question?.requestId !== requestId) return;
-            const sessionId = this.sessionId;
-            const outcome = await this.store.submitQuestion(sessionId, requestId, answers, this.check);
-            if (sessionId === this.sessionId && this.entry.step?.question?.requestId === requestId) this.finishReply(outcome);
-          },
+          onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
+            this.submitWorkQuestion(requestId, answers),
         });
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
