@@ -102,5 +102,11 @@ export function useRequestPause(current: InboxRequestItem | null) {
     pause.start(card)
     pause.say([current.subtitleSession, current.title].filter(Boolean).join(' · '))
   })
-  return { ref, pause, handlers: pauseHandlers(() => true, pause) }
+  // Retry only reads the failed request. Keep the pause on its replacement answers.
+  const handlers = pauseHandlers(
+    (target) =>
+      current?.source !== 'loading' || !target.closest('[data-kettu-region="inbox-request-error"]'),
+    pause,
+  )
+  return { ref, pause, handlers }
 }

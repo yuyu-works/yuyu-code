@@ -17,6 +17,7 @@ import * as narrow from '@renderer/features/shell/narrow'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import * as sessions from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview, openUsage, useViewStore } from '@renderer/stores/view'
@@ -233,10 +234,14 @@ it('keeps a newly opened summary when the previous archive finishes late', async
 
 it('keeps two safe permission requests separate without a bulk approval button', async () => {
   seedStores()
+  await settle()
   const waiting = sessions.useSessionsStore.getState().byId.waiting
   if (!waiting) throw new Error('Missing waiting session')
   const pair = [waiting, { ...waiting, id: 'other', title: 'Other session' }]
   sessions.useSessionsStore.getState().setAll(pair)
+  await settle()
+  useAgentInboxStore.setState({ byId: {}, hosts: {} })
+  useRoutinesStore.setState({ byId: {}, order: [] })
   for (const { id, projectPath } of pair) {
     useInboxRequestsStore.getState().setBucket(id, {
       signature: id,

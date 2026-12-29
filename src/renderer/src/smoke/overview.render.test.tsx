@@ -39,6 +39,7 @@ import {
   useOverviewUiStore,
 } from '@renderer/features/overview/overview-store'
 import * as teamTasks from '@renderer/features/team/tasks/tasks-nav'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -140,6 +141,7 @@ describe('OverviewPage render smoke', () => {
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
   })
 
   it('keeps notes and a pending send across reader changes without clearing newer edits', async () => {
@@ -1145,13 +1147,18 @@ describe('OverviewPage render smoke', () => {
       // Retry succeeded -> decision card renders!
       expect(document.body.textContent).toContain('Retry strategy?')
 
+      const option = document.querySelector<HTMLButtonElement>('.k-ib-opt')!
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      option.focus()
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
+
       // #12923: held key repeat (`repeat: true`) MUST NOT answer the decision card.
-      fireEvent.keyDown(window, { key: '1', repeat: true })
+      fireEvent.keyDown(option, { key: '1', repeat: true })
       await settle()
       expect(mockRequest.mock.calls.some(([m]) => m === 'decisions.answer')).toBe(false)
 
       // Fresh key press (`repeat: false`) DOES answer the decision card.
-      fireEvent.keyDown(window, { key: '1', repeat: false })
+      fireEvent.keyDown(option, { key: '1', repeat: false })
       await settle()
       expect(mockRequest.mock.calls.some(([m]) => m === 'decisions.answer')).toBe(true)
 
@@ -1652,21 +1659,27 @@ describe('OverviewPage render smoke', () => {
       )
       await settle()
 
-      // Click Allow once -> Undo pill appears optimistically while RPC is still in flight.
-      const allowBtn = await screen.findByRole('button', { name: '允许一次' })
-      fireEvent.click(allowBtn)
+      // A risky command must first be revealed. Only acknowledged answers can offer a pause.
+      const button = (label: string) =>
+        [document.body, ...getProtectedOverlayRoots()]
+          .flatMap((root) => [...root.querySelectorAll('button')])
+          .find((el) => el.textContent?.includes(label))
+      expect(button('允许一次')).toBeUndefined()
+      fireEvent.click(button('查看完整请求')!)
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
+      fireEvent.click(button('允许一次')!)
       await settle()
-      const undoBtn = await screen.findByRole('button', { name: '撤销' })
-
-      // Click Undo BEFORE the original answer settles, then fail the original RPC.
-      fireEvent.click(undoBtn)
+      expect(button('撤销')).toBeUndefined()
+      expect(button('发消息请暂停')).toBeUndefined()
       await act(async () => {
         rejectRespond(new Error('host disconnected'))
         await Promise.resolve()
       })
       await settle()
 
-      expect(calledMethods).toContain('permissions.respond')
+      expect(calledMethods.filter((m) => m === 'permissions.respond')).toHaveLength(1)
+      expect(button('撤销')).toBeUndefined()
+      expect(button('发消息请暂停')).toBeUndefined()
       expect(calledMethods).not.toContain('sessions.queue')
       expect(calledMethods).not.toContain('decisions.undo')
       // Item returns to Waiting after rollback.
