@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -489,8 +490,8 @@ it('copies blocked text on demand and shows only the watched cursor in read-only
   expect(container.querySelector('canvas')?.hasAttribute('data-remote-control')).toBe(false)
 })
 
-function fullscreenViewer(theme = 'light') {
-  const { container } = mount()
+function fullscreenViewer(theme = 'light', props: Partial<RemoteDesktopViewerProps> = {}) {
+  const { container } = mount({}, props)
   const page = container.querySelector('.k-rd-page')!
   container.dataset.theme = theme
   const original = Object.getOwnPropertyDescriptor(document, 'fullscreenElement')
@@ -634,4 +635,90 @@ it('lets the viewer decline the privacy cover without sending a command', async 
   await settle()
   expect(screen.queryByText('Cover screen')).toBeNull()
   expect(toggle).not.toHaveBeenCalled()
+})
+
+it.each(['Move out', 'Move back'])('leaves full screen before %s', async (label) => {
+  const run = vi.fn()
+  const move = { icon: PictureInPictureExitIcon, label, run }
+  const { restore } = fullscreenViewer('light', { move })
+  const original = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
+  const exit = vi.fn(async () => {
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    fireEvent(document, new Event('fullscreenchange'))
+  })
+  Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    await act(async () => {
+      fireEvent.click(button(label))
+    })
+    expect(exit).toHaveBeenCalledBefore(run)
+    expect(run).toHaveBeenCalledOnce()
+  } finally {
+    if (original) Object.defineProperty(document, 'exitFullscreen', original)
+    else Reflect.deleteProperty(document, 'exitFullscreen')
+    restore()
+  }
+})
+
+it('lets the full-screen toolbar choose shortcut capture for after exit', () => {
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { header, restore } = fullscreenViewer()
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    const control = header.querySelector('.k-rd-bar-shortcuts')!
+    const stage = document.querySelector('.k-rd-stage')!
+    const tab = () => {
+      fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })
+      return send.mock.lastCall?.[3]?.captureShortcuts
+    }
+    expect(control.getAttribute('aria-pressed')).toBe('false')
+    expect(tab()).toBe(true)
+    fireEvent.click(control)
+    expect(control.getAttribute('aria-pressed')).toBe('true')
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    fireEvent(document, new Event('fullscreenchange'))
+    expect(tab()).toBe(true)
+    fireEvent.click(control)
+    expect(tab()).toBe(false)
+  } finally {
+    restore()
+  }
+})
+
+it('does not move a busy screen again in full screen', () => {
+  const run = vi.fn()
+  const move = { icon: PictureInPictureExitIcon, label: 'Moving', busy: true, run }
+  const { restore } = fullscreenViewer('light', { move })
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    const moving = button('Moving')
+    expect(moving.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(moving)
+    expect(run).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
+})
+
+it('can opt out of shortcut capture on exit through the folded full-screen toolbar', async () => {
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { header, restore } = fullscreenViewer()
+  vi.useRealTimers()
+  try {
+    fireEvent.click(header.querySelector('.k-rd-bar-shortcuts')!)
+    fireEvent(document, new Event('fullscreenchange'))
+    const menu = within(await narrow())
+    fireEvent.click(menu.getByText(/Capture shortcuts/))
+    await settle()
+    const stage = document.querySelector('.k-rd-stage')!
+    fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })
+    expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(true)
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    fireEvent(document, new Event('fullscreenchange'))
+    fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })
+    expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(false)
+  } finally {
+    restore()
+  }
 })

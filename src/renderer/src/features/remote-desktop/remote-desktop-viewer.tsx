@@ -879,6 +879,13 @@ export function RemoteDesktopViewer({
     folded.includes('privacy')
   const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
+  const moveScreen = async () => {
+    if (fullscreen.active) {
+      blur()
+      await fullscreen.toggle()
+    }
+    move?.run()
+  }
   const openRouteTools = async (tool: 'route' | 'measure') => {
     blur()
     setHudOpen(false)
@@ -937,11 +944,15 @@ export function RemoteDesktopViewer({
     !lockedDark &&
     !screenSaver
 
+  // While control is full screen the toggle edits the preference for when it ends.
+  const captureLabel = fullscreen.active
+    ? `${t('viewer.exitFullscreen')} → ${t('viewer.captureShortcuts')}`
+    : t('viewer.captureShortcuts')
   const captureTooltip = fullscreen.active
-    ? t('viewer.captureShortcutsFullscreen')
+    ? `${captureLabel} · ${t('viewer.captureShortcutsFullscreen')}`
     : t(isMac ? 'viewer.captureShortcutsMac' : 'viewer.captureShortcutsOther')
   const readOnlyTooltip = t('viewer.readOnlyHint')
-  const showMoveButton = Boolean(move && !fullscreen.active)
+  const showMoveButton = Boolean(move)
   const showRightDivider = showMoveButton || fullscreen.available || !hideDisconnect
   const posterUrl =
     !hasBlankOverlay && !heldFrame && paintedSessionKey !== sessionKey
@@ -1140,13 +1151,10 @@ export function RemoteDesktopViewer({
                   <button
                     type="button"
                     className="k-rd-t k-rd-i k-rd-bar-shortcuts"
-                    aria-pressed={capturing}
+                    aria-pressed={captureShortcuts}
                     aria-label={captureTooltip}
-                    aria-disabled={fullscreen.active || undefined}
                     disabled={phase !== 'live' || mode !== 'control'}
-                    onClick={() => {
-                      if (!fullscreen.active) handleToggleCaptureShortcuts()
-                    }}
+                    onClick={handleToggleCaptureShortcuts}
                   />
                 }
               >
@@ -1250,13 +1258,13 @@ export function RemoteDesktopViewer({
                     <DropdownMenuSeparator />
                     {folded.includes('shortcuts') && (
                       <DropdownMenuCheckboxItem
-                        checked={capturing}
-                        disabled={phase !== 'live' || mode !== 'control' || fullscreen.active}
+                        checked={captureShortcuts}
+                        disabled={phase !== 'live' || mode !== 'control'}
                         title={captureTooltip}
                         onCheckedChange={handleToggleCaptureShortcuts}
                       >
                         <Icon icon={CommandIcon} size={15} />
-                        {t('viewer.captureShortcuts')}
+                        {captureLabel}
                       </DropdownMenuCheckboxItem>
                     )}
                     {folded.includes('shortcuts') && showShortcutAccess && <ShortcutAccess menu />}
@@ -1319,7 +1327,7 @@ export function RemoteDesktopViewer({
                       aria-busy={move.busy || undefined}
                       data-busy={move.busy ? '' : undefined}
                       disabled={move.disabled || move.busy}
-                      onClick={move.run}
+                      onClick={() => void moveScreen()}
                     />
                   }
                 >
