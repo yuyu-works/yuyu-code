@@ -30,12 +30,13 @@ struct AppActionBoundaryTests {
   }
 
   @Test func archivedProjectsKeepSessionRecoveryAndRequestActions() throws {
-    let flow = try source("Session/SessionScreen", from: "let replyingToRequest =", to: "StepWaitDock(")
+    let flow = try source("Session/SessionScreen", from: "let replyingToRequest =", to: "ComposerArea(")
     let project = try #require(flow.range(of: "model.host.archivedProject(for:"))
     let before = flow[..<project.lowerBound]
     #expect(before.contains("model.host.isArchived(model.id)"))
     #expect(before.contains("AwayBar(host: model.host"))
     #expect(before.contains("dock(request)"))
+    #expect(before.contains("StepWaitDock("))
     #expect(before.contains("!replyingToRequest, let project"))
     #expect(flow.contains("model.replyingInstead && (model.dockRequest != nil || waitingDecision != nil)"))
   }

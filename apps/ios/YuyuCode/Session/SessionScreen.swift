@@ -1056,14 +1056,16 @@ struct SessionScreen: View {
         } else if let botApprovalDock, !model.replyingInstead {
           botApprovalDock
             .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else if !replyingToRequest, let project = model.host.archivedProject(for: summary) {
-          ArchivedProjectBar(host: model.host, project: project)
         } else {
           StepWaitDock(session: model, step: step) {
-            ComposerArea(
-              model: model, session: session, botContext: botHeader, keyboard: keyboard,
-              isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
-              openBoard: { openWorkbench(.board) })
+            if !replyingToRequest, let project = model.host.archivedProject(for: summary) {
+              ArchivedProjectBar(host: model.host, project: project)
+            } else {
+              ComposerArea(
+                model: model, session: session, botContext: botHeader, keyboard: keyboard,
+                isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
+                openBoard: { openWorkbench(.board) })
+            }
           }
         }
       }
