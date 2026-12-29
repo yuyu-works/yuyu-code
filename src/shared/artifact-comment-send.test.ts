@@ -155,6 +155,63 @@ describe('createCommentSendCoordinator', () => {
     expect(calls).toEqual(['1/A/old', ['2', body, note].join('/')])
   })
 
+  it.each([
+    ['s1', 'A', '1'],
+    ['s1', 'edited', '2'],
+    ['s2', 'A', '2'],
+  ])('retries on a host without checkSend with %s/%s and request %s', async (target, body, id) => {
+    const calls: string[] = []
+    let seq = 0
+    const coordinator = createCommentSendCoordinator({
+      createOpId: () => String(++seq),
+      formatPrompt: (_, threads) => threads[0]!.comments[0]!.body,
+      sendToSession: async (_, session, text, requestId) => {
+        calls.push([session, text, requestId].join('/'))
+        if (calls.length === 1) throw Object.assign(new Error('No receipt'), { code: 'timeout' })
+        return 'sent'
+      },
+      checkDelivery: async (session, requestId) => {
+        calls.push(['check', session, requestId].join('/'))
+        throw Object.assign(new Error('sessions.checkSend'), { code: 'unknown_method' })
+      },
+      markSent: async ({ sessionId, sentComments }) => {
+        calls.push(['mark', sessionId, sentComments![0]!.comments[0]!.body].join('/'))
+      },
+    })
+    const op = coordinator.createOperation(ARTIFACT, [draft(T1, 'A')], 's1')
+    await expect(coordinator.execute(op)).rejects.toMatchObject({ code: 'timeout' })
+    await expect(
+      coordinator.retry(op, { nextTarget: target, artifact: ARTIFACT, threads: [draft(T1, body)] }),
+    ).resolves.toBe('sent')
+    expect(calls).toEqual([
+      's1/A/1',
+      'check/s1/1',
+      `${target}/${body}/${id}`,
+      `mark/${target}/${body}`,
+    ])
+    expect(coordinator.pendingSyncCount()).toBe(0)
+  })
+
+  it.each(['timeout', 'host_offline'])(
+    'keeps the original send when checkSend fails with %s',
+    async (code) => {
+      const sendToSession = vi.fn().mockRejectedValue({ code: 'timeout' })
+      const coordinator = createCommentSendCoordinator({
+        formatPrompt: () => 'A',
+        sendToSession,
+        checkDelivery: async () => {
+          throw Object.assign(new Error(code), { code })
+        },
+        markSent: async () => {},
+      })
+      const op = coordinator.createOperation(ARTIFACT, [draft(T1, 'A')], 's1')
+      await expect(coordinator.execute(op)).rejects.toMatchObject({ code: 'timeout' })
+      await expect(coordinator.retry(op)).rejects.toMatchObject({ code })
+      expect(sendToSession).toHaveBeenCalledTimes(1)
+      expect(coordinator.pendingSyncCount()).toBe(1)
+    },
+  )
+
   it('checks an uncertain send before retrying with an edited draft', async () => {
     const calls: string[] = []
     let pending = true
