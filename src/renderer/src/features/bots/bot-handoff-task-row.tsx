@@ -168,10 +168,9 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
             {assistant ? (
               <AssistantJobState handoff={handoff} ended={timeText} />
             ) : tone === 'needs_you' ? (
-              <>
-                <span className="kbp-fdot" aria-hidden />
-                <span>{t('yuyu:personalAgent.ticket.status.needsYou')}</span>
-              </>
+              <span className="kbp-status-tag" data-tone="attention">
+                {t('yuyu:personalAgent.ticket.status.needsYou')}
+              </span>
             ) : tone === 'waiting_host' ? (
               <>
                 <span>{t('yuyu:personalAgent.ticket.status.waitingHost')}</span>

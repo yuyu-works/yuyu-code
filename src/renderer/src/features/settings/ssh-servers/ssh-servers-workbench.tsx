@@ -1294,7 +1294,6 @@ export function StatusMark({
               : t('sshServers.status.unchecked')
   return (
     <span className="ss-status" data-kind={kind}>
-      <i />
       {text}
     </span>
   )
