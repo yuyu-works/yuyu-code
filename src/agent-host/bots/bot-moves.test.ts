@@ -479,6 +479,23 @@ describe('moving a Bot to another computer', () => {
     limits: { ...DEFAULT_BOT_LIMITS },
   }
 
+  it('allows takeover when relocation sync beats the lost reply', async () => {
+    deliver = async (bundle) => {
+      const { homeClaimedAt } = await laptop.bots.moveIn(bundle, 'studio')
+      await studio.bots.syncUpsertPersona({
+        ...persona,
+        homeClaimedAt,
+        relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+      })
+      return { ok: false, code: 'timeout', message: 'Reply timed out' }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    await quit(laptop)
+    await studio.bots.syncUpsertPersona({ ...persona, forceInstantiate: true })
+    expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+  })
+
   it('allows takeover after sync confirms a pending move', async () => {
     await loseReply()
     const { homeClaimedAt } = await laptop.bots.get(BOT)

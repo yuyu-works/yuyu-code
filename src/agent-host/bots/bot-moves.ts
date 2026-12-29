@@ -204,7 +204,9 @@ export class BotMoves {
         updatedAt: now,
       }
       savedRelocated = await saveBotPatch(this.host.bots, this.host.storage, latest, next)
-      if (savedRelocated) await this.clearPendingAfterRelocation(current.id)
+      if (savedRelocated && !this.isMoving(current.id)) {
+        await this.clearPendingAfterRelocation(current.id)
+      }
     })
     if (!savedRelocated) return { status: 'skipped' }
     await this.host.channels.syncAll()
@@ -229,8 +231,11 @@ export class BotMoves {
     return { status: 'updated' }
   }
 
-  private async clearPendingAfterRelocation(botId: string): Promise<void> {
-    if (this.isMoving(botId)) return
+  private async clearPendingAfterRelocation(botId: string, moveId?: string): Promise<void> {
+    const relocation = this.host.bots.get(botId)?.relocatedTo
+    if (!relocation || relocation.leaving) return
+    const move = await pendingMove(this.pendingFile(botId))
+    if (move?.hostId !== relocation.hostId || (moveId && move.moveId !== moveId)) return
     await rm(this.pendingFile(botId), { force: true })
   }
 
@@ -246,6 +251,7 @@ export class BotMoves {
   }
 
   async checkResume(botId: string): Promise<void> {
+    if (!this.isMoving(botId)) await this.clearPendingAfterRelocation(botId)
     const move = await pendingMove(this.pendingFile(botId))
     if (move) throw new HostError('conflict', tYuyu('botMoveWaiting', { host: move.hostName }))
     if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
@@ -562,15 +568,14 @@ export class BotMoves {
     this.host.bots.set(botId, { ...current, paused: true })
     await this.host.persistBot(botId)
     await this.host.channels.syncAll()
-    const res = await this.host.callRemote({
-      kind: 'move_bot',
-      hostId,
-      bundle: { ...bundle, bot: outgoing },
-    })
+    const res = await this.host
+      .callRemote({ kind: 'move_bot', hostId, bundle: { ...bundle, bot: outgoing } })
+      .finally(() => this.clearPendingAfterRelocation(botId, transfer.moveId))
     if (!res.ok) {
       const local = this.host.bots.get(botId)
       if (
         local &&
+        !local.relocatedTo &&
         !pending &&
         (res.unsent || !['timeout', 'offline', 'failed', 'unsure'].includes(res.code))
       ) {
