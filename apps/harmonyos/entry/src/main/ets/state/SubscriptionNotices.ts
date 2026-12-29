@@ -145,6 +145,38 @@ export class SubscriptionInbox {
   }
 }
 
+// A system notification outlives the process and can outlive its deduplication receipts.
+// Store only the login and member fingerprints and the system notification id.
+export class DisplayedSubscriptions {
+  owner: string = '';
+  readonly members: Map<number, string[]> = new Map();
+
+  constructor(text: string) {
+    const rows = text.split('\n');
+    const header = rows.shift();
+    if (!header || !/^1:[a-f0-9]{32}$/.test(header)) return;
+    this.owner = header.slice(2);
+    for (const row of rows) {
+      const fields = row.split(':');
+      const id = fields.shift();
+      if (!id || !/^[1-7][0-9]{5}$/.test(id) || fields.length === 0 ||
+        !fields.every((field: string): boolean => /^[a-f0-9]{32}$/.test(field))) continue;
+      this.members.set(Number(id), fields);
+    }
+  }
+
+  encode(): string {
+    if (!/^[a-f0-9]{32}$/.test(this.owner)) return '';
+    const rows = ['1:' + this.owner];
+    this.members.forEach((keys: string[], id: number): void => {
+      if (keys.every((key: string): boolean => /^[a-f0-9]{32}$/.test(key))) {
+        rows.push(id.toString() + ':' + keys.join(':'));
+      }
+    });
+    return rows.join('\n');
+  }
+}
+
 const RECEIPT_LIMIT: number = 256;
 const RECEIPT_DAYS: number = 14;
 

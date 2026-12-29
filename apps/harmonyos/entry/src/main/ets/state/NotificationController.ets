@@ -58,7 +58,9 @@ import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
-import { activeSubscriptionKeys, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts } from './SubscriptionNotices';
+import {
+  activeSubscriptionKeys, DisplayedSubscriptions, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts,
+} from './SubscriptionNotices';
 import type { SubscriptionDelivery, SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
@@ -81,6 +83,7 @@ const KEY_REQUESTED_ONCE: string = 'notifRequestedOnce';
 const KEY_SUBJECTS: string = 'notifSubjects';
 const KEY_PUBLISHED: string = 'notifPublished';
 const KEY_EXPIRY: string = 'notifExpiry';
+const KEY_SHOWN_EXPIRY: string = 'notifExpiryShown';
 
 const GROUP_WAITING: string = 'kettu.waiting';
 const GROUP_EVENTS: string = 'kettu.events';
@@ -191,7 +194,7 @@ class NotificationController implements SubscriptionDelivery {
   private expiryEvents?: SubscriptionReceipts;
   private expiryInbox?: SubscriptionInbox;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
-  private shownExpiry: Map<number, string[]> = new Map();
+  private shownExpiry: DisplayedSubscriptions = new DisplayedSubscriptions('');
   private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
@@ -725,6 +728,9 @@ class NotificationController implements SubscriptionDelivery {
     if (this.expiryEvents) {
       this.expiryInbox?.disconnect();
       this.forgetSubscriptions(undefined, hosts);
+    } else {
+      const restored = new DisplayedSubscriptions(this.readText(KEY_SHOWN_EXPIRY));
+      if (restored.owner === fingerprint) this.shownExpiry = restored;
     }
     const saved = this.readText(KEY_EXPIRY);
     this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
@@ -767,12 +773,13 @@ class NotificationController implements SubscriptionDelivery {
     // An in-flight publish can add a displayed id before this turn in the queue.
     this.expirySync = this.expirySync.then(async (): Promise<void> => {
       if (hostId === undefined) {
-        for (const id of this.shownExpiry.keys()) ids.add(id);
+        for (const id of this.shownExpiry.members.keys()) ids.add(id);
       }
       for (const id of ids) {
-        this.shownExpiry.delete(id);
+        this.shownExpiry.members.delete(id);
         await this.cancelById(id);
       }
+      this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
     });
     for (const pending of this.pendingExpiry) {
       if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
@@ -798,10 +805,14 @@ class NotificationController implements SubscriptionDelivery {
         // Check after an in-flight publish. A smaller set may be entirely deduplicated,
         // leaving no replacement for a notification that still lists a renewed account.
         this.expirySync = this.expirySync.then(async (): Promise<void> => {
-          const shown = this.shownExpiry.get(id);
-          if (active.size === 0 || shown?.some((key: string): boolean => !active.has(key))) {
-            this.shownExpiry.delete(id);
+          const shown = this.shownExpiry.members.get(id);
+          const current = new Set<string>();
+          if (shown) {
+            for (const key of active) current.add(this.subscriptionFingerprint(key));
+          }
+          if (active.size === 0 || shown?.some((key: string): boolean => !current.has(key))) {
             await this.cancelById(id);
+            if (this.shownExpiry.members.delete(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
           }
         });
         if (active.size === 0) return false;
@@ -844,10 +855,14 @@ class NotificationController implements SubscriptionDelivery {
       const current = (): boolean => this.pendingExpiry.has(notice);
       if (!current()) return;
       // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
-      const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
-      if (sent) this.shownExpiry.set(id, notice.keys);
-      if (!this.pendingExpiry.delete(notice) || !sent) return;
       const receipts = this.subscriptionReceipts();
+      const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
+      if (sent) {
+        this.shownExpiry.owner = receipts.owner;
+        this.shownExpiry.members.set(id, notice.keys.map((key: string): string => this.subscriptionFingerprint(key)));
+        this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      }
+      if (!this.pendingExpiry.delete(notice) || !sent) return;
       receipts.remember(notice.keys, this.subscriptionFingerprint(notice.link.hostId));
       this.writeText(KEY_EXPIRY, receipts.encode());
     });

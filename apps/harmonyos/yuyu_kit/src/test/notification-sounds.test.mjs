@@ -25,7 +25,7 @@ import { hostModule } from './host-source.mjs';
 const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.meta.url);
 
 /** The app's own controller, with the system's notifications and preferences given by the test. */
-function controller({ themed = [], refuse = () => false, dates = false } = {}) {
+function controller({ themed = [], refuse = () => false, dates = false, failWrite = () => false } = {}) {
   const published = [];
   const notices = [];
   const cancelled = [];
@@ -37,7 +37,11 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
   let ids = 0;
   const preferences = { getPreferencesSync: () => ({
     getSync(key, fallback) { reads.push(stored.get(key)); return stored.get(key) ?? fallback; },
-    putSync(key, value) { writes.push(value); stored.set(key, value); },
+    putSync(key, value) {
+      if (failWrite(key, value)) throw new Error('storage unavailable');
+      writes.push(value);
+      stored.set(key, value);
+    },
     flush: async () => {},
   }) };
   const parts = {
@@ -729,6 +733,49 @@ test('correcting a future clock allows the first new stop and suppresses its rep
     assert.equal(send(), true);
     await tick();
     assert.equal(send(), false);
+    assert.equal(phone.notices.length, 2);
+  }
+});
+
+const stopKey = 'f'.repeat(32);
+const stopped = { ...expired, key: stopKey, items: [{ ...expired.items[0], key: stopKey }] };
+for (const alreadySent of [false, true]) {
+  test(alreadySent ? 'after restart a renewal keeps the accurate single-account alert' :
+    'after restart a renewal retires the mixed alert without sounding again', async () => {
+    const phone = controller({ dates: true });
+    const { app } = livePhone(phone);
+    const soon = reminder();
+    const batch = { kind: stopped.kind, level: 'stopped', key: 'd'.repeat(32), keys: [stopped.key, soon.key],
+      items: [...stopped.items, ...soon.items] };
+    if (alreadySent) {
+      assert.equal(app.handleHostSoundEvent('host:attention', stopped, expiryHost), true);
+      await tick();
+    }
+    assert.equal(app.handleHostSoundEvent('host:attention', batch, expiryHost), true);
+    await tick();
+    const shown = phone.notices.at(-1);
+    assert.equal(shown.content.normal.title === '2 accounts need your attention', !alreadySent);
+    const before = phone.cancelled.length;
+    const restored = livePhone(phone).app;
+    assert.equal(restored.handleHostSoundEvent('host:attention', soon, expiryHost), false);
+    await tick();
+    assert.equal(phone.notices.length, alreadySent ? 2 : 1);
+    assert.deepEqual(phone.cancelled.slice(before), alreadySent ? [] : [shown.id]);
+  });
+}
+
+test('unavailable or unrecognized displayed membership never blocks a new alert or retracts a repeat', async () => {
+  for (const saved of [undefined, 'broken', '2:' + 'a'.repeat(32)]) {
+    const phone = controller({ dates: true, failWrite: key => key === 'notifExpiryShown' && saved === undefined });
+    const { app } = livePhone(phone);
+    assert.equal(app.handleHostSoundEvent('host:attention', stopped, expiryHost), true);
+    await tick();
+    if (saved !== undefined) phone.stored.set('notifExpiryShown', saved);
+    const again = livePhone(phone).app;
+    assert.equal(again.handleHostSoundEvent('host:attention', stopped, expiryHost), false);
+    assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+    await tick();
+    assert.deepEqual(phone.cancelled, []);
     assert.equal(phone.notices.length, 2);
   }
 });
