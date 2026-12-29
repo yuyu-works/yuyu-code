@@ -21,10 +21,12 @@ import {
   ArrowDown01Icon,
   ArrowTurnBackwardIcon,
   ArrowUp01Icon,
+  AtIcon,
   Attachment01Icon,
   Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
+  QuoteDownIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -78,6 +80,21 @@ function heldCount(entry: StashedPrompt): number {
     entry.artifacts.length +
     entry.browserAnnotations.length +
     (entry.comments?.length ?? 0)
+  )
+}
+
+/** Merge plugin words with typed @mentions, ignoring email addresses. The stash already
+ * resolves chip tokens, but two distinct session chips can point to the same session. */
+function mentionCount(entry: StashedPrompt): number {
+  const words = new Set(entry.mentions.map((mention) => mention.word))
+  const inline = /(?:^|[\s([{"'“‘，。、：；！？])[@＠]([^\s@＠]+)/g
+  for (const match of entry.text.matchAll(inline)) words.add(match[1]!)
+  const sessions = new Set(entry.sessionMentions?.map((mention) => mention.sessionId))
+  return (
+    words.size +
+    sessions.size +
+    (entry.modelMentions?.length ?? 0) +
+    (entry.hostMentions?.length ?? 0)
   )
 }
 
@@ -631,12 +648,18 @@ function StashRow({
   const expandLabel = prompt(expanded ? 'routine.collapsePrompt' : 'routine.expandPrompt')
   const text = formatStashedPromptPreview(entry)
   const held = heldParts(entry, t).join(' · ')
+  const mentions = mentionCount(entry)
+  const mentionLabel = `${t('sourceShort.mention', { ns: 'bots' })} · ${mentions}`
+  const quoteLabel = `${t('chips.quotedText')} · ${entry.quotes.length}`
   const names = [
     ...entry.attachments.map(({ attachment }) => attachment.name),
     ...entry.artifacts.map((artifact) => artifact.title),
     ...entry.browserAnnotations.map(browserAnnotationLabel),
   ].join(' · ')
   const details = names ? `${names} · ${held}` : held
+  const summary = [names, mentions > 0 && mentionLabel, entry.quotes.length > 0 && quoteLabel]
+    .filter(Boolean)
+    .join(' · ')
   const [copied, copy] = useCopied()
   const copyLabel = t(copied ? 'stash.copied' : 'stash.copy')
   return (
@@ -645,8 +668,8 @@ function StashRow({
         type="button"
         className="ks-stash-row__main"
         tabIndex={tabIndex}
-        title={names || undefined}
-        aria-label={text && names ? `${text} · ${names}` : undefined}
+        title={summary || undefined}
+        aria-label={text && summary ? `${text} · ${summary}` : undefined}
         aria-disabled={disabled || undefined}
         data-fallback={text ? undefined : ''}
         onClick={() => {
@@ -656,6 +679,23 @@ function StashRow({
         <span className="ks-stash-row__text" dir="auto">
           {text || details}
         </span>
+        {mentions > 0 && (
+          <span
+            className="ks-stash-row__ref"
+            role="img"
+            aria-label={mentionLabel}
+            title={mentionLabel}
+          >
+            <Glyph icon={AtIcon} size={13} />
+            {mentions}
+          </span>
+        )}
+        {entry.quotes.length > 0 && (
+          <span className="ks-stash-row__ref" role="img" aria-label={quoteLabel} title={quoteLabel}>
+            <Glyph icon={QuoteDownIcon} size={13} />
+            {entry.quotes.length}
+          </span>
+        )}
       </button>
       <span className="ks-stash-row__end">
         {text && held && (

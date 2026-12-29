@@ -127,6 +127,61 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     expect(button.title).toContain('Save changes')
   })
 
+  it('counts distinct mentions including computers and shows quotes separately', async () => {
+    const { actions } = await openStash([
+      entry('references', {
+        text: [
+          'Ask team@example.org about @README.md @README.md @issue-1',
+          '[[session:s1]] [[session:s1]] [[model:m1]] [[host:h1]] [[host:h1]]',
+          '[[quote:q1]] [[quote:q1]]',
+        ].join(' '),
+        mentions: [
+          { pluginId: 'issues', source: 'tickets', item: '1', word: 'issue-1', name: 'Issue 1' },
+        ],
+        sessionMentions: [
+          {
+            kind: 'session',
+            id: 's1',
+            sessionId: 'review',
+            hostId: null,
+            projectPath: '/work/app',
+            projectName: 'App',
+            title: 'Review changes',
+          },
+        ],
+        modelMentions: [
+          {
+            kind: 'model',
+            id: 'm1',
+            agentId: 'codex',
+            agentName: 'Codex',
+            harnessId: 'codex',
+            modelId: 'test',
+            modelName: 'Test model',
+          },
+        ],
+        hostMentions: [
+          { kind: 'host', id: 'h1', hostId: 'studio', name: 'Studio', platform: 'darwin' },
+        ],
+        quotes: [{ id: 'q1', text: 'Check before publishing' }],
+      }),
+    ])
+    const row = screen.getByRole('listitem')
+    expect(row.textContent).toContain('@Studio')
+    expect(row.textContent).toContain('“Check before publishing”')
+    // File, plugin, session, model and computer. Neither repeats nor email add a mention.
+    for (const [name, count] of [
+      [`${i18n.t('bots:sourceShort.mention')} · 5`, 5],
+      [`${i18n.t('composer:chips.quotedText')} · 1`, 1],
+    ] as const) {
+      const badge = screen.getByRole('img', { name })
+      expect(badge.textContent).toContain(String(count))
+      expect(badge.title).toBe(name)
+      expect(badge.closest('button')?.title).toContain(name)
+    }
+    for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
+  })
+
   it('expands two similar prompts independently without swapping the current draft', async () => {
     const start = 'The same first line. '.repeat(10)
     const first = `${start}\nRead the report\nSend to A`
@@ -321,10 +376,10 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     expect(screen.getByRole('button', { name: i18n.t('composer:stash.copied') })).toBe(copy)
     expect(document.activeElement).toBe(copy)
     expect(source.text).toBe('Keep editing')
-    expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
-      'Earlier draft',
-      'Next line “Read this”',
-    ])
+    const previews = screen
+      .getAllByRole('listitem')
+      .map((row) => row.querySelector('.ks-stash-row__text')?.textContent)
+    expect(previews).toEqual(['Earlier draft', 'Next line “Read this”'])
     expect(items.map((item) => item.id)).toEqual(['first', 'second'])
     for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
   })
