@@ -19,6 +19,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -282,7 +284,10 @@ import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UserForwardsStatus
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowSettings
-import com.anzhiyu.yuyucode.android.ui.usage.SubscriptionPanel
+import com.anzhiyu.yuyucode.android.ui.usage.PlanDivider
+import com.anzhiyu.yuyucode.android.ui.usage.PlanLinkRow
+import com.anzhiyu.yuyucode.android.ui.usage.formatResetShort
+import com.anzhiyu.yuyucode.kit.model.cardGroups
 import com.anzhiyu.yuyucode.android.ui.usage.badge
 import com.anzhiyu.yuyucode.android.ui.usage.buildPlanCards
 import com.anzhiyu.yuyucode.android.ui.usage.planKey
@@ -7683,6 +7688,7 @@ private fun accountChangeError(failure: Throwable): String =
         YuyuStrings.t("The account list changed. Check the account and confirm again.")
     } else YuyuStrings.t("Could not save setting")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgentDetailScreen(
     app: AppModel,
@@ -7879,6 +7885,16 @@ fun AgentDetailScreen(
                 val isEnabled = if (hostUi.hostSettingsLoaded) a.id !in hostUi.disabledAgentIds else a.disabled != true
                 val label = "${a.account?.email ?: a.name} (${a.id})"
 
+                val removeAccount: @Composable () -> Unit = {
+                    YuyuButton(
+                        text = YuyuStrings.t("Remove from this computer…"),
+                        enabled = canManage,
+                        style = YuyuButtonStyle.Danger,
+                        maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else 3,
+                        onClick = { confirmation = AccountAction.Remove to a },
+                    )
+                }
+
                 // 顶部概览与启用开关
                 item {
                     val onToggleAgentEnabled: (Boolean) -> Unit = { enable ->
@@ -7904,7 +7920,7 @@ fun AgentDetailScreen(
                                     .background(colors.subtle),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AgentMark(agentId = a.id, size = 26.dp)
+                                AgentMark(agentId = a.id, size = 26.dp, color = if (subscriptionPlansEnabled) a.color else null)
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = a.name, style = YuyuType.navTitle, color = colors.ink)
@@ -7934,18 +7950,12 @@ fun AgentDetailScreen(
                                     text = YuyuStrings.t("Set as default for new sessions"),
                                     enabled = canManage,
                                     style = YuyuButtonStyle.Subtle,
-                                    maxLines = 3,
+                                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else 3,
                                     onClick = { changeAccount(AccountAction.Default, a) },
                                 )
                             }
                         }
-                        YuyuButton(
-                            text = YuyuStrings.t("Remove from this computer…"),
-                            enabled = canManage,
-                            style = YuyuButtonStyle.Danger,
-                            maxLines = 3,
-                            onClick = { confirmation = AccountAction.Remove to a },
-                        )
+                        if (!subscriptionPlansEnabled) removeAccount()
 
                         // 自定义名称与颜色标记
                         Spacer(Modifier.height(12.dp))
@@ -7997,11 +8007,7 @@ fun AgentDetailScreen(
                         // 仅支持颜色标记的新增智能体（由宿主下发 color 字段）展示颜色点选择，避免默认智能体点击报错
                         if (!a.color.isNullOrBlank()) {
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
+                            val accents: @Composable () -> Unit = {
                                 Text(text = YuyuStrings.t("Color accent"), style = YuyuType.facts, color = colors.ink2)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     AgentStatus.COLORS.forEach { colorName ->
@@ -8028,6 +8034,14 @@ fun AgentDetailScreen(
                                         )
                                     }
                                 }
+                            }
+                            if (subscriptionPlansEnabled) {
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) { accents() }
+                            } else {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween) { accents() }
                             }
                         }
                     }
@@ -8099,105 +8113,102 @@ fun AgentDetailScreen(
                 item {
                     YuyuSectionHeader(title = YuyuStrings.t("Account & credentials"))
                     Spacer(Modifier.height(4.dp))
-                    if (plan != null) {
-                        SubscriptionPanel(app, plan, onNavigate, inAgent = true)
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = a.account?.label ?: YuyuStrings.t("No account linked"),
-                                    style = YuyuType.rowTitle,
-                                    color = colors.ink,
-                                )
-                                val tier = a.account?.tier?.trim()?.takeIf { it.isNotEmpty() }
-                                if (tier != null) {
-                                    Text(text = tier, style = YuyuType.facts, color = colors.ink3)
-                                }
+                    AgentAccountCard(app, plan, hostUi.name, onNavigate) { integrated ->
+                        val accountEmail = a.account?.email?.trim()?.takeIf { it.isNotEmpty() }
+                        val copyEmail: (String) -> Unit = { email ->
+                            clipboard.setText(AnnotatedString(email))
+                            haptics.confirm()
+                            emailCopied = true
+                            emailCopyJob?.cancel()
+                            emailCopyJob = scope.launch {
+                                delay(1_500L)
+                                emailCopied = false
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            app.showToast(YuyuStrings.t("Copied"))
+                        }
+                        val accountActions: @Composable () -> Unit = {
+                            YuyuButton(
+                                text = YuyuStrings.t("Refresh"),
+                                style = YuyuButtonStyle.Subtle,
+                                compact = true,
+                                enabled = !busy,
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        runCatching {
+                                            host.client.refreshAccount(a.id)
+                                            reload()
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                            )
+                            if (a.canLogout == true) {
                                 YuyuButton(
-                                    text = YuyuStrings.t("Refresh"),
-                                    style = YuyuButtonStyle.Subtle,
+                                    text = YuyuStrings.t("Log out"),
+                                    style = YuyuButtonStyle.Danger,
                                     compact = true,
                                     enabled = !busy,
-                                    onClick = {
-                                        busy = true
-                                        scope.launch {
-                                            runCatching {
-                                                host.client.refreshAccount(a.id)
-                                                reload()
-                                            }.onFailure { error = it.message }
-                                            busy = false
-                                        }
-                                    },
+                                    onClick = { confirmLogout = true },
                                 )
-                                if (a.canLogout == true) {
-                                    YuyuButton(
-                                        text = YuyuStrings.t("Log out"),
-                                        style = YuyuButtonStyle.Danger,
-                                        compact = true,
-                                        enabled = !busy,
-                                        onClick = { confirmLogout = true },
-                                    )
-                                }
                             }
                         }
-
-                        // 账号邮箱行：点击整行复制到剪贴板并展示图标与 Toast 反馈
-                        val accountEmail = a.account?.email?.trim()?.takeIf { it.isNotEmpty() }
-                        if (accountEmail != null) {
-                            Spacer(Modifier.height(10.dp))
-                            HostCardDivider(startIndent = 0.dp)
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(accountEmail))
-                                        haptics.confirm()
-                                        emailCopied = true
-                                        emailCopyJob?.cancel()
-                                        emailCopyJob = scope.launch {
-                                            delay(1_500L)
-                                            emailCopied = false
-                                        }
-                                        app.showToast(YuyuStrings.t("Copied"))
+                        if (integrated) {
+                            AgentPlanIdentity(a.account, accountEmail, emailCopied, copyEmail, accountActions)
+                        } else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = a.account?.label ?: YuyuStrings.t("No account linked"),
+                                        style = YuyuType.rowTitle,
+                                        color = colors.ink,
+                                    )
+                                    val tier = a.account?.tier?.trim()?.takeIf { it.isNotEmpty() }
+                                    if (tier != null) {
+                                        Text(text = tier, style = YuyuType.facts, color = colors.ink3)
                                     }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Text(
-                                    text = YuyuStrings.t("Email"),
-                                    style = YuyuType.rowTitle,
-                                    color = colors.ink,
-                                )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { accountActions() }
+                            }
+                            if (accountEmail != null) {
+                                Spacer(Modifier.height(10.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(6.dp))
                                 Row(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { copyEmail(accountEmail) }
+                                        .padding(vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Text(
-                                        text = accountEmail,
-                                        style = YuyuType.facts,
-                                        color = colors.ink2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.MiddleEllipsis,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        text = YuyuStrings.t("Email"),
+                                        style = YuyuType.rowTitle,
+                                        color = colors.ink,
                                     )
-                                    YuyuIconView(
-                                        icon = if (emailCopied) YuyuIcon.Check else YuyuIcon.Copy,
-                                        size = 14.dp,
-                                        tint = if (emailCopied) colors.success else colors.ink3,
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    ) {
+                                        Text(
+                                            text = accountEmail,
+                                            style = YuyuType.facts,
+                                            color = colors.ink2,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.MiddleEllipsis,
+                                            textAlign = TextAlign.End,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        YuyuIconView(
+                                            icon = if (emailCopied) YuyuIcon.Check else YuyuIcon.Copy,
+                                            size = 14.dp,
+                                            tint = if (emailCopied) colors.success else colors.ink3,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -8230,23 +8241,30 @@ fun AgentDetailScreen(
                             plan?.limits ?: a.limits.takeUnless { a.planUnavailable || a.limitsError != null }.orEmpty()
                         } else a.limits
                         if (limits.isNotEmpty()) {
-                            Spacer(Modifier.height(10.dp))
-                            HostCardDivider(startIndent = 0.dp)
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = YuyuStrings.t("Plan limits"),
-                                style = YuyuType.rowTitle,
-                                color = colors.ink,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            val sortedLimits = limits.sortedWith(
-                                compareByDescending<PlanLimit> { it.state == PlanLimit.State.REACHED }
-                                    .thenByDescending { it.usedPercent ?: -1.0 },
-                            )
+                            val now = System.currentTimeMillis().toDouble()
+                            val sortedLimits = if (integrated) {
+                                limits.cardGroups(now).flatMap { group -> group.windows.map { it.limit } } +
+                                    limits.filter { it.usedPercent == null }
+                            } else {
+                                Spacer(Modifier.height(10.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(10.dp))
+                                Text(text = YuyuStrings.t("Plan limits"), style = YuyuType.rowTitle, color = colors.ink)
+                                Spacer(Modifier.height(8.dp))
+                                limits.sortedWith(
+                                    compareByDescending<PlanLimit> { it.state == PlanLimit.State.REACHED }
+                                        .thenByDescending { it.usedPercent ?: -1.0 },
+                                )
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 sortedLimits.forEach { limit ->
+                                    if (integrated) PlanDivider()
                                     val pct = (limit.usedPercent ?: 0.0).coerceIn(0.0, 100.0)
-                                    val barColor = when (limit.state) {
+                                    val barColor = if (integrated) when {
+                                        pct >= 90 || limit.state == PlanLimit.State.REACHED -> colors.limitBad
+                                        pct >= 70 -> colors.limitWarn
+                                        else -> colors.limitOk
+                                    } else when (limit.state) {
                                         PlanLimit.State.REACHED -> colors.dangerStrong
                                         PlanLimit.State.WARNING -> colors.warning
                                         PlanLimit.State.OK -> colors.control
@@ -8259,16 +8277,17 @@ fun AgentDetailScreen(
                                         ) {
                                             Text(
                                                 text = localizedPlanLimitLabel(limit),
-                                                style = YuyuType.facts,
+                                                style = if (integrated) YuyuType.rowTitle else YuyuType.facts,
                                                 color = colors.ink,
-                                                maxLines = 1,
+                                                maxLines = if (integrated) Int.MAX_VALUE else 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f),
                                             )
                                             Text(
                                                 text = if (limit.usedPercent != null) "${pct.roundToInt()}%" else limit.state.rawValue,
-                                                style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                                                color = if (limit.state == PlanLimit.State.OK) colors.ink2 else barColor,
+                                                style = if (integrated) YuyuType.facts.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                    else YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                                                color = if (integrated) colors.ink else if (limit.state == PlanLimit.State.OK) colors.ink2 else barColor,
                                             )
                                         }
                                         Box(
@@ -8276,7 +8295,7 @@ fun AgentDetailScreen(
                                                 .fillMaxWidth()
                                                 .height(6.dp)
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(colors.line),
+                                                .background(if (integrated) colors.ringTrack else colors.line),
                                         ) {
                                             Box(
                                                 modifier = Modifier
@@ -8291,14 +8310,16 @@ fun AgentDetailScreen(
                                             if (diffMs > 0L) {
                                                 val hours = diffMs / 3_600_000L
                                                 val mins = (diffMs % 3_600_000L) / 60_000L
-                                                val resetText = if (hours >= 24L) {
+                                                val resetText = if (integrated) {
+                                                    YuyuStrings.tf("Plan: Resets %@", formatResetShort(resetsAt, now, YuyuStrings.isChinese()))
+                                                } else if (hours >= 24L) {
                                                     YuyuStrings.tf("Resets in %lldd %lldh", hours / 24L, hours % 24L)
                                                 } else if (hours > 0L) {
                                                     YuyuStrings.tf("Resets in %lldh %lldm", hours, mins)
                                                 } else {
                                                     YuyuStrings.tf("Resets in %lldm", mins.coerceAtLeast(1L))
                                                 }
-                                                Text(text = resetText, style = YuyuType.tag, color = colors.ink3)
+                                                Text(text = resetText, style = if (integrated) YuyuType.facts else YuyuType.tag, color = colors.ink3)
                                             }
                                         }
                                     }
@@ -8307,9 +8328,11 @@ fun AgentDetailScreen(
                         }
 
                         if (subscriptionPlansEnabled && (plan != null || a.account?.kind == "account")) {
-                            Spacer(Modifier.height(10.dp))
-                            HostCardDivider(startIndent = 0.dp)
-                            YuyuButton(
+                            if (!integrated || limits.isNotEmpty() || supportsDeviceCode) Spacer(Modifier.height(10.dp))
+                            if (integrated) PlanDivider() else HostCardDivider(startIndent = 0.dp)
+                            if (integrated) PlanLinkRow(YuyuStrings.t("View usage for this account")) {
+                                onNavigate(AppRoute.Usage(host.id, a.id, a.planKey(host.id)))
+                            } else YuyuButton(
                                 text = YuyuStrings.t("View usage for this account"),
                                 style = YuyuButtonStyle.Subtle,
                                 maxLines = 2,
@@ -8319,7 +8342,7 @@ fun AgentDetailScreen(
 
                         // 单供应商 API Key 表单
                         if (a.apiKey != null) {
-                            Spacer(Modifier.height(12.dp))
+                            if (!integrated) Spacer(Modifier.height(12.dp))
                             HostCardDivider(startIndent = 0.dp)
                             Spacer(Modifier.height(12.dp))
                             Row(
@@ -8357,7 +8380,7 @@ fun AgentDetailScreen(
                                 mono = true,
                             )
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val keyActions: @Composable () -> Unit = {
                                 YuyuButton(
                                     text = YuyuStrings.t("Save key"),
                                     compact = true,
@@ -8399,6 +8422,11 @@ fun AgentDetailScreen(
                                     )
                                 }
                             }
+                            if (integrated) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) { keyActions() }
+                                Spacer(Modifier.height(12.dp))
+                            } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { keyActions() }
                         }
                     }
                 }
@@ -8891,6 +8919,9 @@ fun AgentDetailScreen(
                             }
                         }
                     }
+                }
+                if (subscriptionPlansEnabled) item {
+                    YuyuCard(Modifier.fillMaxWidth()) { removeAccount() }
                 }
             }
         }
