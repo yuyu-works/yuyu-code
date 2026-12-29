@@ -34,6 +34,8 @@ internal class TeamKeyDelivery(
             }
             // A change of authority also yields a conflict. Never count it against this recipient.
             verify(batch, refreshRoster = true)
+            // A user-initiated retry of a full slot is neither a new failure nor our receipt.
+            if (batch.single().let { deferred(it.deviceId, it.epoch!!) }) return false
             val key = batch.single().let { slot(it.deviceId, it.epoch!!) }
             val conflicts = session.saved.conflicts
             session.saved = session.saved.copy(conflicts = conflicts + (key to ((conflicts[key] ?: 0) + 1)))
@@ -79,7 +81,11 @@ internal class TeamKeyDelivery(
         return !page.hasMore && page.commits.isEmpty() && page.head == ledger.head
     }
 
-    private companion object {
-        const val MAX_CONFLICTS = 3
+    companion object {
+        private const val MAX_CONFLICTS = 3
+
+        fun deferredSlots(saved: SavedTeam, project: String? = null) = saved.conflicts.filter { (slot, count) ->
+            count >= MAX_CONFLICTS && (project == null || slot.startsWith("$project/"))
+        }.keys
     }
 }

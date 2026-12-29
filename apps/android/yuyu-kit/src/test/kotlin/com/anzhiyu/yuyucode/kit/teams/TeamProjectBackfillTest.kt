@@ -87,6 +87,44 @@ class TeamProjectBackfillTest {
         replacement.app.refresh()
         assertEquals((3L..7L).toSet(), replacement.keys(team)!!.of(project.id).keys)
         assertTrue(world.alarms.isEmpty())
+
+        val target = "/projects/${project.id}/envelopes"
+        fun posts() = world.asked.count { it.endsWith(target) }
+        val me = TeamIds.text(holder.gear.id)
+        if (approvedHere) {
+            // A failed delivery still blocks removal. A verified full slot does not.
+            world.instead = { if (it.endsWith(target)) TeamWorld.tooMany(30) else null }
+            assertEquals(TeamTrouble.TOO_OFTEN, holder.app.revoke(team.id, me))
+            assertEquals(attempts + 1, posts())
+            assertTrue(!team.isRevoked(holder.gear))
+            world.now += 60_000
+            world.instead = { if (it == "/teams/${team.id}/chain") throw IOException("Offline") else null }
+            assertEquals(TeamTrouble.UNREACHABLE, holder.app.revoke(team.id, me))
+            assertEquals(attempts + 2, posts())
+            assertEquals(3, stored().conflicts["$recipient/7"])
+            assertTrue(7L !in stored().handed[recipient].orEmpty())
+            holder.restart()
+            world.instead = { null }
+            holder.app.refresh()
+            assertEquals(attempts + 2, posts())
+            assertEquals(null, holder.app.revoke(team.id, me))
+            assertTrue(team.isRevoked(holder.gear))
+            assertEquals(attempts + 3, posts())
+            assertTrue(holder.person.account !in team.senders.getValue(latest))
+        } else {
+            val preview = holder.app.checkLeave(team.id) as TeamLeave.Confirmation
+            assertEquals(attempts, posts())
+            world.instead = { if (it.endsWith(target)) throw IOException("Offline") else null }
+            assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), holder.app.confirmLeave(preview))
+            assertEquals(attempts + 1, posts())
+            assertTrue(world.asked.none { it.endsWith("/leave/confirm") })
+            world.instead = { null }
+            team.senders.getValue(latest).clear()
+            val again = holder.app.checkLeave(team.id) as TeamLeave.Confirmation
+            assertEquals(TeamLeave.Left(false), holder.app.confirmLeave(again))
+            assertEquals(attempts + 2, posts())
+            assertTrue(holder.person.account in team.senders.getValue(latest))
+        }
     }
 
     @Test

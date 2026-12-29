@@ -470,8 +470,9 @@ class TeamDirectory internal constructor(
     private suspend fun handAllOver(session: TeamSession) {
         val upkeep = upkeep(session, syncOf(session, isRestoring = false))
         readOn(session, project = null)
-        if (upkeep.letIn.isEmpty()) return
+        if (upkeep.letIn.isEmpty() && TeamKeyDelivery.deferredSlots(session.saved).isEmpty()) return
         readOn(session, project = null, depth = TeamSync.Depth.BEFORE_REVOKE)
+        upkeep.retryDeferred()
         upkeep.finish()
     }
 
@@ -576,6 +577,13 @@ class TeamDirectory internal constructor(
                 }
 
                 currentCoroutineContext().ensureActive()
+                if (TeamKeyDelivery.deferredSlots(session.saved, project).isNotEmpty()) {
+                    confirmation.scope?.checkCurrent()
+                    if (!isLeaveLoginCurrent(confirmation)) return@act TeamTrouble.CHANGED
+                    val upkeep = upkeep(session, syncOf(session, isRestoring = false))
+                    readOn(session, project = null, depth = TeamSync.Depth.BEFORE_REVOKE)
+                    upkeep.retryDeferred(project)
+                }
                 session.sendLeave(api, store, account, confirmation)
             } catch (e: TeamCallException.Refused) {
                 if (project == null && e.status == 409 && e.code == LEAVE_SCOPE_UNAVAILABLE) {
