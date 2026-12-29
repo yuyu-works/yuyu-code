@@ -461,9 +461,9 @@ function livePhone(phone, owner = 'owner', scope = 'official') {
   return { app, store, login, logout: () => login(null) };
 }
 
-function liveConnection(t, dates = true) {
+function liveConnection(t, dates = true, owner = 'owner') {
   const phone = controller({ dates });
-  const { store } = livePhone(phone);
+  const { store, login } = livePhone(phone, owner);
   for (const name of ['refreshHostAgents', 'syncRelayPrefer', 'loadHostList', 'readChangingLists', 'refreshBots',
     'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings', 'refreshStarState',
     'refreshCommands', 'refreshAgentOptions', 'refreshHostRemoteStatus', 'reconcileHostUpdateOnConnect']) {
@@ -477,7 +477,7 @@ function liveConnection(t, dates = true) {
   }, update => store.receiveUpdate('one', update));
   t.after(() => client.close());
   store.clients.set('one', client);
-  const link = { connectionGeneration: 0, pushSupported: false };
+  const link = { connectionGeneration: 0, pushSupported: false, accountChanged() {} };
   store.connections.set('one', link);
   const connect = async ({ resumed = link.connectionGeneration > 0, route = 'direct' } = {}) => {
     link.connectionGeneration++;
@@ -488,7 +488,7 @@ function liveConnection(t, dates = true) {
   };
   const answer = (choices, request = requests.shift()) => client.receive({ type: 'response', id: request.id, result: { choices } });
   const send = raw => client.receive({ type: 'event', event: { type: 'attention', attention: raw } });
-  return { phone, store, connect, send, answer, requests };
+  return { phone, store, connect, send, answer, requests, login };
 }
 
 test('a gated phone without push makes no extra request and keeps no expiry receipt', async t => {
@@ -735,6 +735,38 @@ test('correcting a future clock allows the first new stop and suppresses its rep
     assert.equal(send(), false);
     assert.equal(phone.notices.length, 2);
   }
+});
+
+const vaultUnavailable = { status: 'signedOut', error: 'storage', reading: null };
+for (const resumed of [false, true]) {
+  test(resumed ? 'a resumed route keeps the waiting expiry after owner recovery' :
+    'a fresh session drops the waiting expiry after owner recovery', async t => {
+    const { phone, connect, send, answer, requests, login } = liveConnection(t, true, vaultUnavailable);
+    await connect();
+    send({ ...reminder(), away: true });
+    requests.shift();
+    login('owner');
+    await tick();
+    assert.equal(requests.length, 1);
+    requests.shift();
+    await connect({ resumed, route: 'relay' });
+    assert.equal(phone.notices.length, 0);
+    answer(awayHost.choices);
+    await tick();
+    assert.equal(phone.notices.length, resumed ? 1 : 0);
+  });
+}
+
+test('an early expiry belongs to the first connection and cannot follow a new session', async t => {
+  const { phone, connect, send, answer, requests } = liveConnection(t);
+  send({ ...reminder(), away: true });
+  await connect();
+  const stale = requests.shift();
+  await connect({ resumed: false, route: 'relay' });
+  answer(awayHost.choices, stale);
+  answer(awayHost.choices);
+  await tick();
+  assert.equal(phone.notices.length, 0);
 });
 
 const stopKey = 'f'.repeat(32);

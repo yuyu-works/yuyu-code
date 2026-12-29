@@ -1590,7 +1590,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private publishHostEvent(hostId: string, event: HostWireEvent): void {
-    if (this.subscriptionInbox?.hold(hostId, event, this.hostNotificationsByHost[hostId]?.choices)) return;
+    if (this.subscriptionInbox?.hold(hostId, event, this.connections.get(hostId)?.connectionGeneration ?? 0,
+      this.hostNotificationsByHost[hostId]?.choices)) return;
     this.hostEventListeners.forEach((listener: HostEventListener): void => {
       try {
         listener(hostId, event);
@@ -17696,6 +17697,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // so cancel old watches before anything on the new connection can flush the queue.
     const liveLink = this.connections.get(host.id);
     const nextConnGen = liveLink?.connectionGeneration ?? 0;
+    this.subscriptionInbox?.welcome(host.id, nextConnGen, resumed);
     const previous = this.gitWatchConnections.get(host.id);
     const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextConnGen;
     if (restoreGit) {
@@ -17750,7 +17752,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     const newConnection = this.hostConnectionGenByHost.get(host.id) !== nextConnGen;
     if (newConnection) {
-      if (!resumed && this.hostConnectionGenByHost.has(host.id)) this.subscriptionInbox?.disconnect(host.id);
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
       this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, host.id);
       this.forgetComposerLists(host.id);

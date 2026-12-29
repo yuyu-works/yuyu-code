@@ -64,6 +64,7 @@ export function subscriptionWithdrawal(raw: Object): boolean {
 }
 
 interface WaitingSubscription {
+  generation: number;
   requestId?: number;
   event?: HostWireEvent;
 }
@@ -96,12 +97,22 @@ export class SubscriptionInbox {
     return pending;
   }
 
-  connected(hostId: string, requestId: number): void {
-    // A resumed route has already acknowledged the snapshot. Only its choices need a fresh read.
-    this.waiting.set(hostId, { requestId, event: this.waiting.get(hostId)?.event });
+  // The account can finish loading without replacing the live connection. Track the
+  // snapshot's own generation, including a first packet that beat the welcome callback.
+  welcome(hostId: string, generation: number, resumed: boolean): void {
+    const pending = this.waiting.get(hostId);
+    if (!pending) return;
+    if (!resumed && pending.generation !== 0 && pending.generation !== generation) this.waiting.delete(hostId);
+    else pending.generation = generation;
   }
 
-  hold(hostId: string, event: HostWireEvent, choices?: HostNotificationChoices): boolean {
+  connected(hostId: string, requestId: number): void {
+    const pending = this.waiting.get(hostId);
+    if (pending) pending.requestId = requestId;
+    else this.waiting.set(hostId, { requestId, generation: 0 });
+  }
+
+  hold(hostId: string, event: HostWireEvent, generation: number, choices?: HostNotificationChoices): boolean {
     if (event.type !== 'host:attention' || (event.raw as SubscriptionEvent)?.kind !== 'subscription-expiry') return false;
     const pending = this.waiting.get(hostId);
     // Muted and deferred snapshots still establish that a delivered item is current.
@@ -111,7 +122,7 @@ export class SubscriptionInbox {
     if (choices && !pending && !this.readingOwner) return false;
     // Withdraw immediately, even if the computer never answers.
     const withdraw = subscriptionWithdrawal(event.raw);
-    this.waiting.set(hostId, { requestId: pending?.requestId, event: withdraw ? undefined : event });
+    this.waiting.set(hostId, { generation, requestId: pending?.requestId, event: withdraw ? undefined : event });
     return !withdraw;
   }
 
