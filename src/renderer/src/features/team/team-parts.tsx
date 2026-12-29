@@ -19,6 +19,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { closeUpProductName } from '@shared/yuyu/brand-text'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { useTeamText } from './team-i18n'
 import {
   fingerprintsMatch,
@@ -615,7 +616,7 @@ export function BrowserSignInCard({
   onCancel: () => void
 }) {
   const { t } = useTeamText()
-  const [copiedUrl, setCopiedUrl] = useState(false)
+  const [copiedUrl, setCopiedUrl] = useTimedValue(false, 1800)
   const [showTrouble, setShowTrouble] = useState(() =>
     startedAt ? Date.now() - startedAt >= 60_000 : false,
   )
@@ -633,7 +634,6 @@ export function BrowserSignInCard({
     try {
       await navigator.clipboard.writeText(signInUrl)
       setCopiedUrl(true)
-      window.setTimeout(() => setCopiedUrl(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }

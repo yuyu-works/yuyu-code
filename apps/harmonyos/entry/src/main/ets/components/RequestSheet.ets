@@ -1,6 +1,7 @@
 // Global swipeable RequestSheet modal pager allowing every pending request across all computers
 // to be answered in-place without leaving the current screen.
 
+import type { LinkApproval } from './ElicitationCards';
 import {
   AnswerNotShown,
   AnswerPause,
@@ -101,6 +102,9 @@ export struct RequestSheet {
   @Prop initialItemId: string = '';
   // An inline card never pages to a neighbour, even when its request disappears.
   inlineCurrent?: () => boolean;
+  inlineLinkVisible?: () => boolean;
+  private linkVisit: number = 0;
+  private cleared?: () => boolean;
   onOpenArtifactLink?: (url: string, host: string) => void;
   questionDraft?: QuestionDraft;
   @Prop @Watch('syncProtection') inlineVisible: boolean = true;
@@ -149,6 +153,7 @@ export struct RequestSheet {
 
   aboutToAppear(): void {
     this.closed = false;
+    this.cleared = undefined;
     if (!this.inlineCurrent) this.store.refreshPendingAsks();
     const list = this.items();
     if (this.initialItemId.length > 0) {
@@ -299,6 +304,7 @@ export struct RequestSheet {
   private step(delta: number): void {
     const len = this.items().length;
     if (len <= 1) return;
+    this.linkVisit++;
     this.resetPreview();
     const next = (this.safeIndex() + delta + len) % len;
     this.activeIndex = next;
@@ -424,6 +430,37 @@ export struct RequestSheet {
       this.store.showToast(text, '', undefined, 'alert');
       throw new AnswerNotShown(text);
     };
+  }
+
+  // Only a dismissal caused by the host settling the last request keeps the link alive.
+  private dismissIfClear(): void {
+    if (this.closed || !this.store.requestSheetOpen || this.current()) return;
+    const page = backSteps.page;
+    const tab = backSteps.tab;
+    this.cleared = (): boolean => page === backSteps.page && tab === backSteps.tab;
+    this.onDismiss();
+  }
+
+  private linkPage(): () => boolean {
+    if (this.inlineLinkVisible) return this.inlineLinkVisible;
+    const store = this.store;
+    const sheet = store.requestSheetVisit;
+    const visit = this.linkVisit;
+    return (): boolean => sheet === store.requestSheetVisit && visit === this.linkVisit &&
+      (this.cleared ? this.cleared() : !this.closed && store.requestSheetOpen);
+  }
+
+  private linkFor(item: NeedItem, req: OpenRequest): LinkApproval {
+    const key = this.answerIdOf(item, req);
+    const original = this.askStateFor(item);
+    const pager = this.pagerCurrent;
+    const permission = JSON.stringify(req.entry?.permission);
+    return { store: this.store, sessionId: item.sessionId!, visible: this.linkPage(), check: this.checkFor(item),
+      current: (): boolean => !this.closed && !this.answering && !this.answersWait && this.hostForeground &&
+        (this.inlineCurrent ? this.inlineVisible && this.inlineCurrent() : !IOS_PARITY_UI || pager?.() === true) &&
+        key === this.shownAnswerId() && this.drawn.id === key &&
+        JSON.stringify(this.activeRequestOf(this.current()!)?.entry?.permission) === permission,
+      finish: (): void => this.handleAnswered(item, req, original) };
   }
 
   /** Sends an answer given on a card that does not take the check itself, then moves on. */
@@ -639,6 +676,7 @@ export struct RequestSheet {
       if (!req.answeredInline && item.sessionId !== undefined) {
         RequestDock({
           store: this.store,
+          linkVisible: this.linkPage(),
           sessionId: item.sessionId,
           hostId: item.hostId,
           hostName: item.hostName,
@@ -700,6 +738,7 @@ export struct RequestSheet {
           onRespondOption: (requestId: string, optionId: string): Promise<void> =>
             this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
               this.store.resolvePermission(item.sessionId!, requestId, optionId, undefined, check)),
+          linkApproval: (): LinkApproval => this.linkFor(item, req),
         });
       } else if (req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {
         BotChannelReplyCard({
@@ -717,6 +756,7 @@ export struct RequestSheet {
         item.sessionId !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          linkVisible: this.linkPage(),
           planEdit: this.planEdit(item, req),
           onOpenArtifactLink: this.artifactOpener(item),
           hostId: item.hostId,
@@ -1017,7 +1057,7 @@ export struct RequestSheet {
         .backgroundColor(this.approvalPalette().card)
         .borderRadius({ topLeft: 24, topRight: 24 })
         .onAppear((): void => {
-          setTimeout((): void => this.onDismiss(), 450);
+          setTimeout((): void => this.dismissIfClear(), 450);
         });
       } else {
         Column({ space: 0 }) {

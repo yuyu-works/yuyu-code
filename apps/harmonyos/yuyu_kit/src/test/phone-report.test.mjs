@@ -33,6 +33,16 @@ test('report text removes credentials before truncation and preserves ordinary p
   assert.throws(() => kit.makePhoneReport('界'.repeat(10001), '', []), /report_too_large/);
 });
 
+test('report previews and archives mask paths next to Chinese text and direct host endpoints', () => {
+  const lines = ['无法打开「/Volumes/Work/Plan.pdf」', '保存到/Volumes/Work/notes.txt', '保存在D:\\Work\\notes.txt',
+    'direct laptop 51760'];
+  const ordinary = ['打开/关闭面板', '中文/英文/日文', 'A direct connection works'];
+  const text = [...ordinary, ...lines].join('\n');
+  const report = kit.makePhoneReport(text, '', []);
+  assert.equal(report.description, ordinary.join('\n') + '\n[redacted]'.repeat(lines.length));
+  assert.doesNotMatch(Buffer.from(report.bytes).toString(), /Work|laptop|51760/);
+});
+
 test('ordinary English words and counts stay readable in report text', () => {
   const lines = [
     'My screen turns black after the update',
@@ -155,4 +165,19 @@ test('phone log labels use the filter clock, local midnight and the recorded bou
   assert.deepEqual(kit.phoneLogBounds({ kind: 'span', from: now - 5000, to: now + 1 }, now),
     { from: now - 5000, to: now });
   assert.equal(kit.phoneLogBounds({ kind: 'span' }, now), undefined);
+});
+
+test('report text screens network destinations and local files while preserving versions and times', () => {
+  const status = '2026-12-29T05:09:17.000Z connection connected\nApp 0.1.30';
+  const destinations = [
+    'remote 192.0.2.1:445', 'remote [2001:db8::1]:123', 'remote fe80::f%eth0', 'remote ::1',
+    'host printer.local', 'host desk.ts.net', 'host machine.lan', 'direct my.work.example 1234',
+    'file /tmp/test.png', 'file ~/Desktop/log', 'file D:\\Work\\clip', 'file \\\\shared\\folder',
+  ];
+  const text = [status, ...destinations].join('\n');
+  const report = kit.makePhoneReport(text, text, []);
+  const expected = status + '\n[redacted]'.repeat(destinations.length);
+  assert.equal(report.description, expected);
+  assert.equal(report.log, expected);
+  assert.ok(Buffer.from(report.bytes).includes(expected));
 });

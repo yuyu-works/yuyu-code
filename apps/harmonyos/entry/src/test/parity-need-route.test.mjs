@@ -923,6 +923,22 @@ test('a stale confirmation never transfers to a new owner, connection or reused 
   }
 });
 
+test('batch confirmation shows both wrapping commands in full and rechecks their last character', async t => {
+  const { rows, child, alerts, sent } = approvals(t);
+  const commands = ['echo ' + 'a'.repeat(56), 'echo ' + 'b'.repeat(115)];
+  rows.forEach((row, i) => { row.request.entry.permission.command = commands[i]; });
+  child.textSizeIndex = 4;
+  child.update();
+  assert.equal(child.view.batch.length, 2);
+  child.menu()[0].action();
+  assert.equal(alerts.length, 1);
+  for (const command of commands) assert.ok(alerts[0].message.split('\n').some(line => line.endsWith(command)));
+  rows[1].request.entry.permission.command = commands[1].slice(0, -1) + 'c';
+  alerts[0].secondaryButton.action();
+  await tick();
+  assert.deepEqual(sent, [['a/s', 'token', 'yes']]);
+});
+
 test('unsafe, ambiguous, persistent and cross-computer choices cannot become a batch', t => {
   const { child, alerts, rows } = approvals(t);
   rows[0].request.entry.permission.options[0].optionId = kit.KETTU_ALLOW_SESSION_OPTION_ID;

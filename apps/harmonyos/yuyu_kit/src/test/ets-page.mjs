@@ -153,15 +153,28 @@ function plain(source) {
     .replace(/\bthis\.([A-Z]\w*)\((?=[^){])/g, (_, name, site) => `builder(this, '${name}', ${site})(`);
 }
 
+// Fixtures often load the same pages with different dependencies. Share only the source
+// transformation, never the injected scope, component classes or module state.
+const prepared = new Map();
+
+function prepare(source) {
+  const cached = prepared.get(source);
+  if (cached) return cached;
+  const code = stripTypeScriptTypes(plain(source));
+  const declared = [...code.matchAll(/^(?:const|let|(?:async\s+)?function|class) (\w+)/gm)].map(([, name]) => name);
+  const names = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))].filter(name => !declared.includes(name));
+  const page = { code, declared, names };
+  prepared.set(source, page);
+  return page;
+}
+
 /**
  * What an `.ets` file declares, by name. What it imports from the app is given in `parts`, and in `stored` what is in
  * the app's storage for the components on a page.
  */
 export function load(path, parts = {}, stored = {}) {
-  const code = stripTypeScriptTypes(plain(readFileSync(new URL(path, ets), 'utf8')));
-  const declared = [...code.matchAll(/^(?:const|let|(?:async\s+)?function|class) (\w+)/gm)].map(([, name]) => name);
-  const missing = [...new Set(code.match(/(?<![.\w])[A-Z]\w*/g))]
-    .filter((name) => !declared.includes(name) && !(name in parts) && !(name in globalThis));
+  const { code, declared, names } = prepare(readFileSync(new URL(path, ets), 'utf8'));
+  const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
   const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
     const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };

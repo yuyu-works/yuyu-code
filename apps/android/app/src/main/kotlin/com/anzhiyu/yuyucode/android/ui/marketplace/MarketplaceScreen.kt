@@ -104,7 +104,7 @@ import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.setBuiltInSkillsOff
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.setPluginEnabled
 import com.anzhiyu.yuyucode.kit.client.setWorkflowEnabled
 import com.anzhiyu.yuyucode.kit.client.workflows
@@ -1077,10 +1077,10 @@ fun MarketplaceScreen(
                                 onOpenPluginHome = { plugin -> navigateFromMarketplace(AppRoute.PluginHome(activeHost.id, plugin.id)) },
                                 onOpenPluginById = { pluginId -> navigateFromMarketplace(AppRoute.PluginHome(activeHost.id, pluginId)) },
                                 onToggleSkill = { sk, on ->
-                                    val next = settings.skills.map { if (it.id == sk.id) it.copy(on = on) else it }
+                                    val updatedSkill = sk.copy(on = on)
                                     scope.launch {
                                         runCatching {
-                                            val updatedSettings = activeHost.client.setMarketSkills(next)
+                                            val updatedSettings = activeHost.client.editMarketSkills(put = listOf(updatedSkill))
                                             marketStore.update { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
                                     }
@@ -1092,7 +1092,6 @@ fun MarketplaceScreen(
                                         runCatching {
                                             val updatedSettings = activeHost.client.editMarketServers(
                                                 put = listOf(updatedSrv),
-                                                kept = settings.mcp,
                                             )
                                             marketStore.update { it.copy(settings = updatedSettings) }
                                         }.onFailure { err -> marketStore.showFailure(err) }
@@ -1460,10 +1459,8 @@ private fun MarketplaceModalHost(
                     modals.skillAgentsTargetId = null
                     scope.launch {
                         runCatching {
-                            val updatedList = settings.skills.map {
-                                if (it.id == skId) it.copy(agents = nextAgents) else it
-                            }
-                            onSettingsUpdated(activeHost.client.setMarketSkills(updatedList))
+                            val updated = currentSkill.copy(agents = nextAgents)
+                            onSettingsUpdated(activeHost.client.editMarketSkills(put = listOf(updated)))
                             app.showToast(YuyuStrings.t("Saved"))
                         }.onFailure { onError(it.message) }
                     }

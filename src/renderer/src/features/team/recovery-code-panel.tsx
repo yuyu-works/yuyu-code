@@ -1,9 +1,9 @@
 // Reusable mandatory 4-group recovery code display & verification panel (YTRK / YPRK).
 // Never offers a skip option: callers keep their primary action disabled until all 4 groups match.
 
-import { useState } from 'react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { PreparedRecoveryCode } from '@shared/teams'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { useTeamWorkspaceText } from './team-i18n'
 import { Button, Pill, TeamCard, TeamIcon, TeamLine } from './team-parts'
 import { recoveryAnswersMatch } from './team-ui-model'
@@ -25,7 +25,7 @@ export function RecoveryCodeConfirmPanel({
   inCard = false,
 }: RecoveryCodeConfirmPanelProps) {
   const { t } = useTeamWorkspaceText()
-  const [copiedToken, setCopiedToken] = useState<string | null>(null)
+  const [copiedToken, setCopiedToken] = useTimedValue<string | null>(null, 1800)
   const copied = copiedToken === prepared.draftToken
   const [prefix] = prepared.code.split('-')
   const forProject = prefix === 'YPRK'
@@ -37,7 +37,6 @@ export function RecoveryCodeConfirmPanel({
       await navigator.clipboard.writeText(prepared.code)
       const token = prepared.draftToken
       setCopiedToken(token)
-      window.setTimeout(() => setCopiedToken((prev) => (prev === token ? null : prev)), 1800)
     } catch {
       // Ignore clipboard failures in restricted environments.
     }

@@ -1733,6 +1733,7 @@ class AppModel(val context: Context) {
         val previousHostIds = hostModels.keys.toList()
         for (id in previousHostIds) {
             pairingRequests.onHostDropped(id)
+            agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
@@ -1896,6 +1897,7 @@ class AppModel(val context: Context) {
         for (id in toRemove) {
             val forgotten = knownHostStore.hosts.none { it.id == id }
             pairingRequests.onHostDropped(id)
+            agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
             // Locked down or signed out, a computer is out of reach but still paired, and so is what waits for it.
@@ -2955,6 +2957,28 @@ class AppModel(val context: Context) {
         deliverableHostId: String? = null,
         openArtifactDirectly: Boolean = false,
     ) {
+        whenSessionReady {
+            openExternalBotDeliveryNow(
+                hostId = hostId,
+                botId = botId,
+                sessionId = sessionId,
+                requestId = requestId,
+                artifactId = artifactId,
+                deliverableHostId = deliverableHostId,
+                openArtifactDirectly = openArtifactDirectly,
+            )
+        }
+    }
+
+    private fun openExternalBotDeliveryNow(
+        hostId: String,
+        botId: String?,
+        sessionId: String?,
+        requestId: String?,
+        artifactId: String? = null,
+        deliverableHostId: String? = null,
+        openArtifactDirectly: Boolean = false,
+    ) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
@@ -3247,8 +3271,9 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Clears pending shares when a host forgets this device. */
+    /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
+        agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
     }
@@ -3827,7 +3852,11 @@ class AppModel(val context: Context) {
         externalPairing.clear()
     }
 
+    internal var linkForegroundEpoch = 0L
+        private set
+
     fun onActivityLeavingForeground() {
+        linkForegroundEpoch++
         pausePairing()
         foregroundState.onActivityLeavingForeground()
         companyServerMonitor.setInFront(false)
@@ -4398,6 +4427,7 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterBackground() {
+        linkForegroundEpoch++
         foregroundState.onEnterBackground()
         account.setForeground(false)
         companyServerMonitor.setInFront(false)

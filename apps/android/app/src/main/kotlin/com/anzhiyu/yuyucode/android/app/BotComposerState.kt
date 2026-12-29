@@ -191,7 +191,7 @@ internal fun resolveBotModeOption(
     val ceiling = bot.chatCeiling(chat)
     val effectiveValue = when {
         picked != null && BotPermissionMode.isAllowed(effectiveAgentId, picked, ceiling) -> picked
-        else -> BotPermissionMode.defaultMode(choices, bot.effectiveChatLevel(chat))
+        else -> BotPermissionMode.defaultMode(choices, bot.effectiveChatLevel(chat), effectiveAgentId)
             ?: (baseMode.value as? ConfigValue.Text)?.value
     }
     if (effectiveValue == null) return baseMode

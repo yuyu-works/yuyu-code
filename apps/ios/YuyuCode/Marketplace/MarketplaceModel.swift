@@ -756,7 +756,14 @@ final class MarketplaceModel {
     let revision = accountRevision
     try await host.saves.run("market/skills") { [self] in
       let current = try await settingsForEdit()
-      let changed = put(current.skills)
+      var changed = put(current.skills)
+      // A new version from the catalog has no project scope. Only the computer edits that scope.
+      for index in changed.indices {
+        let id = changed[index].id
+        if let existing = current.skills.first(where: { $0.id == id }) {
+          changed[index].projects = existing.projects
+        }
+      }
       guard !changed.isEmpty || !remove.isEmpty else { throw CancellationError() }
       kept = try await host.client.editMarketSkills(put: changed, remove: remove) {
         self.canEditMarketplace && self.accountRevision == revision

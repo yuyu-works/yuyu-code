@@ -1,11 +1,11 @@
 // Pure ArkTS-strict routing and execution-level helpers for direct in-place approvals in
 // `bot_work` sessions (Kettu#4795, #4023), with transparent `restricted` fallback for older hosts.
 
-import type { SessionConfig } from './DomainModels';
+import type { SessionConfig, ThreadEntry } from './DomainModels';
 import type { BotRequest } from './BotModels';
 import { isBotRequestTerminal } from './BotModels';
-import { botPermissionHarness, isBotFullAccessMode } from './BotModelsV2';
-import type { BotGrantLevel } from './BotModelsV2';
+import { botPermissionHarness, botWorkRequestWaits, isBotFullAccessMode } from './BotModelsV2';
+import type { BotGrantLevel, BotWorkRequestEntry } from './BotModelsV2';
 import type { OpenRequestKind } from './OpenRequests';
 
 /**
@@ -83,6 +83,38 @@ export interface BotWorkApprovalRoute {
   fallbackSessionId?: string;
   /** Also distinguishes jobs that use the same escalation chat. */
   workKey?: string;
+  escalatedEntryId?: string;
+  /** An answer started before bots.list may only go to the original work session. */
+  localOnly?: boolean;
+}
+
+// The Bot adds its reason to the chat's display text and assigns a new request id. Compare
+// the actual step, including form fields, choices and their meanings, before using that id.
+function workStepKey(entry: ThreadEntry, chatReason?: string): string {
+  const q = entry.question;
+  if (q !== undefined && !q.submitted) {
+    return JSON.stringify([entry.kind, q.title, q.header, q.prompt, q.multiSelect, q.allowsText, q.secret, q.choices, q.prompts]);
+  }
+  const p = entry.permission;
+  if (!p || p.resolvedOptionId !== undefined || p.rawInputDigest !== undefined) return '';
+  return JSON.stringify([entry.kind, p.actionKind, p.toolKind, p.title, p.titleMessage,
+    chatReason && p.summary === chatReason ? '' : p.summary,
+    chatReason && p.description === chatReason ? undefined : p.description,
+    p.questionText, p.command, p.commandInput, p.commandPreview, p.rawInput, p.filePath, p.locationPaths,
+    p.mcpTool, p.displayMcpTool, p.risk, p.risky, p.reason, p.texts, p.hasOtherContent, p.diff, p.diffs,
+    p.plan, p.planVersion, p.elicitation, p.askedElicitation, p.options]);
+}
+
+export function botWorkChatRequestId(workSession: string, source: ThreadEntry, entryId: string,
+  card: BotWorkRequestEntry): string | undefined {
+  const step = card.step;
+  const permission = card.permission;
+  if (!step || !permission || !botWorkRequestWaits(card) || !permission.requestId ||
+    card.id !== entryId || step.id !== entryId || !card.workHostId ||
+    card.workHostId + '/' + card.workSessionId !== workSession ||
+    (step.permission?.requestId ?? step.question?.requestId) !== permission.requestId) return undefined;
+  const key = workStepKey(source);
+  return key && key === workStepKey(step, card.reason) ? permission.requestId : undefined;
 }
 
 export interface BotWorkApprovalRecipients {
@@ -162,6 +194,7 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
       targetHostId: resolvedHomeHostId,
       targetSessionId: escalatedSessionId,
       workKey,
+      escalatedEntryId: job.escalatedEntryId,
     };
     return cross;
   }
@@ -183,6 +216,7 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
     targetHostId: input.workHostId,
     targetSessionId: input.workSessionId,
     workKey,
+    escalatedEntryId: job.escalatedEntryId,
     fallbackHostId: hasUsableFallback ? resolvedHomeHostId : undefined,
     fallbackSessionId: hasUsableFallback ? resolvedMainSid : undefined,
   };
@@ -220,7 +254,7 @@ export function resolveBotWorkExecutionLevel(
   if (modeVal.length === 0) return undefined;
   const lower = modeVal.toLowerCase();
   if (lower === 'plan' || lower === 'read-only' || lower === 'read') return 'read';
-  if (isBotFullAccessMode(modeVal)) return 'full';
+  if (isBotFullAccessMode(modeVal, agentId)) return 'full';
   const harness = botPermissionHarness(agentId);
   if (harness === 'claude-code') {
     if (modeVal === 'auto') return 'commands';

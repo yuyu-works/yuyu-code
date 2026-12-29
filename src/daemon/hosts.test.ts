@@ -157,6 +157,30 @@ const sampleMoveBundle: BotMoveBundle = {
 }
 
 describe('Daemon Hosts.runBotRemoteCall', () => {
+  it('keeps readable hosts available but requires a complete list to infer unpairing', async () => {
+    const hosts = makeDaemonHosts()
+    const internal = hosts as unknown as HostsTestView
+    const known = makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online')
+    const unreadable = makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline')
+    const withdraw = () =>
+      hosts.runBotRemoteCall({
+        kind: 'has_bot',
+        hostId: HOST_OFFLINE,
+        botId: sampleMoveBundle.bot.id,
+        moveId: 'abcd1234-1234-1234-1234-123456789abc',
+      })
+    expect(hosts.knownHostsSnapshot()).toBeNull()
+    internal.receiveRemote({
+      type: 'remote-host:hosts',
+      hosts: [known, { ...unreadable, version: 'v'.repeat(65) }],
+    })
+    expect(hosts.knownHostsSnapshot()?.map((host) => host.id)).toEqual([HOST_ONLINE])
+    await expect(withdraw()).resolves.toMatchObject({ ok: false, code: 'offline' })
+
+    internal.receiveRemote({ type: 'remote-host:hosts', hosts: [known] })
+    await expect(withdraw()).resolves.toEqual({ ok: true, data: { unpaired: true } })
+  })
+
   it('routes all remote Bot calls and preserves the requester', async () => {
     const hosts = makeDaemonHosts(async () => 'daemon-access-token')
     const internal = hosts as unknown as HostsTestView

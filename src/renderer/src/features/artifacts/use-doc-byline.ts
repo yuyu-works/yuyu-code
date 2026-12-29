@@ -34,6 +34,9 @@ export function useDocByline(
     }
     parts.push(t('viewer.version', { version }))
     if (summary.projectFile) parts.push(t('doc.byline.synced', { path: summary.projectFile }))
+    else if (summary.projectFilePending) {
+      parts.push(t('saveToProject.pending', { path: summary.projectFilePending.path }))
+    }
     return parts
   }, [version, summary, entry, session, plugin, t, i18n.language])
 }

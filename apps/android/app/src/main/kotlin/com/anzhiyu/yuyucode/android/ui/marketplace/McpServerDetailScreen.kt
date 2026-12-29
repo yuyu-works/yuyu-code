@@ -237,7 +237,7 @@ fun McpServerDetailScreen(
             busy = true
             error = null
             runCatching {
-                settings = host.client.editMarketServers(put = listOf(updated), kept = settings.mcp)
+                settings = host.client.editMarketServers(put = listOf(updated))
                 host.marketplaceState.markInstalledDirty()
                 if (triggerRecheck) {
                     runCatching { host.client.checkMcp(updated.id) }
@@ -766,7 +766,6 @@ fun McpServerDetailScreen(
                                                         runCatching {
                                                             settings = host.client.editMarketServers(
                                                                 put = listOf(action.updatedServer),
-                                                                kept = settings.mcp,
                                                             )
                                                             host.marketplaceState.markInstalledDirty()
                                                         }.onFailure { err ->
@@ -788,7 +787,6 @@ fun McpServerDetailScreen(
                                                             runCatching {
                                                                 settings = host.client.editMarketServers(
                                                                     put = listOf(toEnable),
-                                                                    kept = settings.mcp,
                                                                 )
                                                                 host.marketplaceState.markInstalledDirty()
                                                             }.onFailure { err ->
@@ -1409,7 +1407,7 @@ fun McpServerDetailScreen(
                         confirmRemove = false
                         scope.launch {
                             runCatching {
-                                host.client.editMarketServers(remove = listOf(server.id), kept = settings.mcp)
+                                host.client.editMarketServers(remove = listOf(server.id))
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(YuyuStrings.t("Server removed"))
                                 onBack()

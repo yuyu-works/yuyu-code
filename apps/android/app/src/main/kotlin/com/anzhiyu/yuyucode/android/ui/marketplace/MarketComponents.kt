@@ -14,12 +14,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -47,6 +49,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -121,68 +125,86 @@ internal fun MarketTopBar(
 ) {
     val colors = Palette.colors
     val startAligned = alignTitleStart || hostSwitcher != null
-    Column(
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.app)
             .topSafeInsetPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
+        val stackHostSwitcher = hostSwitcher != null &&
+            (maxWidth < 370.dp || (trailing != null && fontScale > 1.4f && maxWidth < 430.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = if (startAligned) Alignment.Start else Alignment.CenterHorizontally,
-            ) {
-                if (title.isNotEmpty()) {
-                    Text(
-                        text = title,
-                        style = YuyuType.navTitle.copy(
-                            fontSize = if (startAligned) 18.sp else 17.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(colors.card)
+                        .border(0.5.dp, colors.line, CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    YuyuIconView(icon = YuyuIcon.Back, size = 18.dp, tint = colors.ink)
                 }
-                if (hostSwitcher == null && !subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = YuyuType.tag,
-                        color = colors.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = if (startAligned) Alignment.Start else Alignment.CenterHorizontally,
+                ) {
+                    if (title.isNotEmpty()) {
+                        Text(
+                            text = title,
+                            style = YuyuType.navTitle.copy(
+                                fontSize = if (startAligned) 18.sp else 17.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hostSwitcher == null && !subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = YuyuType.tag,
+                            color = colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (hostSwitcher != null && !stackHostSwitcher) {
+                    // Only the inline capsule shares space with the page title.
+                    Box(Modifier.widthIn(max = 155.dp)) { hostSwitcher() }
+                }
+                if (trailing != null) {
+                    trailing()
+                } else if (!startAligned) {
+                    Spacer(Modifier.size(38.dp))
                 }
             }
-            if (hostSwitcher != null) {
-                hostSwitcher()
+            if (hostSwitcher != null && stackHostSwitcher) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    hostSwitcher()
+                }
             }
-            if (trailing != null) {
-                trailing()
-            } else if (!startAligned) {
-                Spacer(Modifier.size(38.dp))
+            if (showDivider) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
             }
-        }
-        if (showDivider) {
-            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         }
     }
 }
@@ -264,12 +286,12 @@ internal fun MarketHostSwitchCapsule(
     val hostUi by host.state.collectAsState()
     Row(
         modifier = Modifier
-            .height(32.dp)
+            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(colors.card)
             .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -280,7 +302,7 @@ internal fun MarketHostSwitchCapsule(
             color = colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 104.dp),
+            modifier = Modifier.weight(1f, fill = false),
         )
         YuyuIconView(icon = YuyuIcon.ChevronDown, size = 12.dp, tint = colors.ink3)
     }
@@ -1128,7 +1150,7 @@ internal fun MarketTonalSmallButton(
     Surface(
         modifier = Modifier
             .yuyuPressScale(pressedScale = 0.96f, enabled = enabled && !loading)
-            .height(34.dp)
+            .heightIn(min = 34.dp)
             .clip(shape)
             .clickable(enabled = enabled && !loading, onClick = onClick),
         shape = shape,
@@ -1280,14 +1302,7 @@ internal fun MarketDiscoverRow(
         }
     }.joinToString(" · ")
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    val content: @Composable () -> Unit = {
         MarketIconTile(
             title = entry.title,
             iconUrl = entry.iconUrl,
@@ -1299,23 +1314,21 @@ internal fun MarketDiscoverRow(
             accentTint = if (quietTile) colors.ink2 else colors.ink,
             useInitialFallback = false,
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = entry.title,
-                    style = YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (entry.verified) {
-                    MarketOfficialBadge(size = 15.dp)
-                }
-            }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = entry.title,
+                style = YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (entry.verified) MarketOfficialBadge(size = 15.dp)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (entry.description.isNotBlank()) {
                 Text(
                     text = entry.description,
@@ -1366,6 +1379,34 @@ internal fun MarketDiscoverRow(
                 loading = installing,
                 onClick = onInstallClick,
             )
+        }
+    }
+    Layout(
+        content = content,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 12.dp),
+    ) { (icon, heading, details, action), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val tile = icon.measure(loose)
+        val button = action.measure(loose)
+        val gap = 14.dp.roundToPx()
+        val textX = tile.width + gap
+        val available = (constraints.maxWidth - textX).coerceAtLeast(0)
+        val inline = available - gap - button.width
+        val stacked = heading.maxIntrinsicWidth(Constraints.Infinity) > inline
+        val textSpace = loose.copy(maxWidth = if (stacked) available else inline)
+        val name = heading.measure(textSpace)
+        val info = details.measure(textSpace)
+        val infoY = name.height + if (info.height > 0) 2.dp.roundToPx() else 0
+        val textHeight = infoY + info.height
+        val rowHeight = maxOf(tile.height, textHeight, if (stacked) 0 else button.height)
+        fun center(height: Int) = Alignment.CenterVertically.align(height, rowHeight)
+        val buttonY = if (stacked) rowHeight + 6.dp.roundToPx() else center(button.height)
+        layout(constraints.maxWidth, maxOf(rowHeight, buttonY + button.height)) {
+            val textY = center(textHeight)
+            tile.placeRelative(0, center(tile.height))
+            name.placeRelative(textX, textY)
+            info.placeRelative(textX, textY + infoY)
+            button.placeRelative(constraints.maxWidth - button.width, buttonY)
         }
     }
 }

@@ -151,6 +151,39 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   #expect(channel.recorded.map(\.method) == ["settings.update"])
 }
 
+@Test(arguments: [false, true]) func editMarketSkillsKeepsProjectScopeWhenToggled(legacy: Bool) async throws {
+  for mode in ["only", "except", nil] {
+    var raw = try #require(try JSONValue(encoding: makeSkill(id: "example/skills:alpha", name: "alpha")).objectValue)
+    if let mode {
+      raw["projects"] = ["mode": .string(mode), "paths": ["/work/alpha", "/work/beta"]]
+    } else {
+      raw.removeValue(forKey: "projects")
+    }
+    let original = JSONValue.object(raw)
+    raw["on"] = false
+    let changed = JSONValue.object(raw)
+    let channel = MarketplaceEditChannel { method, params in
+      if method == "settings.get" {
+        return ["marketplace": ["mcp": [], "skills": [original]]]
+      }
+      #expect(method == "settings.update")
+      let market = params["patch"]?["marketplace"]
+      if legacy, market?["skillsEdit"] != nil {
+        throw HostRequestError(code: "invalid_params", message: #"Unknown setting "marketplace.skillsEdit""#)
+      }
+      let sent = try #require(legacy ? market?["skills"] : market?["skillsEdit"]?["put"])
+      #expect(sent == [changed])
+      return ["marketplace": ["mcp": [], "skills": sent]]
+    }
+
+    let client = HostClient(channel: channel)
+    let settings = try await client.marketplace()
+    var skill = try #require(settings.skills.first)
+    skill.on = false
+    _ = try await client.editMarketSkills(put: [skill])
+  }
+}
+
 @Test func editMarketSkillsLegacyHostReadsAuthoritativeListBeforeMerging() async throws {
   let existing = makeSkill(id: "example/skills:existing", name: "existing")
   let added = makeSkill(id: "example/skills:added", name: "added")

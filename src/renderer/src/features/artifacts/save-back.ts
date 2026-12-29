@@ -60,11 +60,11 @@ export function saveBackBlocked(file: ArtifactOfficeFile): string | undefined {
   })
 }
 
-/**
- * Syncing stopped on its own since the file changed outside Kettu or was not all read in; the file
- * is left as it is.
- */
-export function saveBackSyncStopped(path: string, reason: 'changed' | 'incomplete'): void {
+/** Sync stopped without writing the file. */
+export function saveBackSyncStopped(
+  path: string,
+  reason: 'changed' | 'incomplete' | 'unverified',
+): void {
   const file = path.slice(path.lastIndexOf('/') + 1)
   if (reason === 'incomplete') {
     toast(i18n.t('artifacts:saveBack.syncIncomplete', { file }), undefined, {
@@ -73,7 +73,11 @@ export function saveBackSyncStopped(path: string, reason: 'changed' | 'incomplet
     })
     return
   }
-  toast(i18n.t('artifacts:saveBack.syncStopped', { file }), undefined, {
+  const title =
+    reason === 'unverified'
+      ? i18n.t('artifacts:saveToProject.syncUnverified', { file })
+      : i18n.t('artifacts:saveBack.syncStopped', { file })
+  toast(title, undefined, {
     tone: 'warning',
     description: i18n.t('artifacts:saveBack.syncStoppedDescription'),
   })

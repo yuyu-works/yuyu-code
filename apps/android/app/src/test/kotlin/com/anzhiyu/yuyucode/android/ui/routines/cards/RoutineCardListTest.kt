@@ -113,4 +113,28 @@ class RoutineCardListTest {
         assertTrue(showRoutineComputerPicker(showHost = true, fixed = false, computers = 2, computersWithRoutines = 2, hasSelection = false))
         assertTrue(showRoutineComputerPicker(showHost = true, fixed = false, computers = 2, computersWithRoutines = 1, hasSelection = true))
     }
+
+    @Test
+    fun allOfflineUncachedListDoesNotClaimReadFailure() {
+        assertEquals(
+            null,
+            routineListEmptySummary(zh = true, hasHosts = true, anyReading = false, hasReadyOnline = false, anyOnline = false),
+        )
+        assertEquals(
+            null,
+            routineListEmptySummary(zh = false, hasHosts = true, anyReading = false, hasReadyOnline = false, anyOnline = false),
+        )
+        assertEquals(
+            "没读到",
+            routineListEmptySummary(zh = true, hasHosts = true, anyReading = false, hasReadyOnline = false, anyOnline = true),
+        )
+        assertEquals(
+            "Couldn’t read routines",
+            routineListEmptySummary(zh = false, hasHosts = true, anyReading = false, hasReadyOnline = false, anyOnline = true),
+        )
+        assertEquals(
+            "正在读…",
+            routineListEmptySummary(zh = true, hasHosts = true, anyReading = true, hasReadyOnline = false, anyOnline = false),
+        )
+    }
 }

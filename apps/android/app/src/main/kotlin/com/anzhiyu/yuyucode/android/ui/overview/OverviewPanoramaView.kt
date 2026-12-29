@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +48,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -297,19 +300,22 @@ internal fun OverviewPanoramaView(
         if (jobFilter == null) liveJobs else liveJobs.filter { it.kind == jobFilter }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val available = minOf(1040.dp, maxWidth) - 32.dp
+        val tileWidth = 24.dp + 120.dp * LocalDensity.current.fontScale
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 1040.dp),
+                .widthIn(max = 1040.dp)
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Pulse Grid (2×2 on phone, 4-column single row on wide)
+            // Reserve enough width for both CPU and memory percentages in a load card.
             item(key = "pulse_grid") {
                 val reviewTile: @Composable (Modifier) -> Unit = { m ->
                     PulseReviewCard(
@@ -346,7 +352,14 @@ internal fun OverviewPanoramaView(
                 }
 
                 // The plan card can have a line more than its neighbours; the cards of a row end together.
-                if (isWide) {
+                if (available < tileWidth * 2 + 10.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        reviewTile(Modifier.fillMaxWidth())
+                        liveTile(Modifier.fillMaxWidth())
+                        loadTile(Modifier.fillMaxWidth())
+                        quotaTile(Modifier.fillMaxWidth())
+                    }
+                } else if (isWide && available >= tileWidth * 4 + 30.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -747,8 +760,6 @@ private fun PulseReviewCard(
             },
             style = YuyuType.tag.copy(fontSize = 11.sp),
             color = colors.ink3,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -819,8 +830,6 @@ private fun PulseLiveCard(
             text = breakdown,
             style = YuyuType.tag.copy(fontSize = 11.sp),
             color = colors.ink3,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

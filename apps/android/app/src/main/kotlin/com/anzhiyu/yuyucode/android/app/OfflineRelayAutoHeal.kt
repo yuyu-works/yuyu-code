@@ -107,11 +107,7 @@ object OfflineRelayAutoHeal {
                 if (handle.healOfflineRelay(nextRelay, lastRelay, seededNewRegional)) {
                     healedIds.add(matched.id)
                 }
-            } else {
-                val updated = matched.copy(relay = nextRelay, lastRelay = lastRelay ?: matched.lastRelay)
-                if (updated != matched) {
-                    knownHostStore.save(updated)
-                }
+            } else if (knownHostStore.updateDiscoveredRelay(matched, nextRelay, lastRelay)) {
                 healedIds.add(matched.id)
             }
         }

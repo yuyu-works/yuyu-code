@@ -64,7 +64,7 @@ import com.anzhiyu.yuyucode.kit.client.checkSkillUpdates
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.reloadSkill
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.setSkillTerminal
 import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.skillTerminal
@@ -131,8 +131,7 @@ fun MarketSkillDetailScreen(
             busy = true
             error = null
             runCatching {
-                val next = settings.skills.map { if (it.id == updated.id) updated else it }
-                settings = host.client.setMarketSkills(next)
+                settings = host.client.editMarketSkills(put = listOf(updated))
                 host.marketplaceState.markInstalledDirty()
             }.onFailure { error = it.message }
             busy = false
@@ -732,7 +731,7 @@ fun MarketSkillDetailScreen(
                         scope.launch {
                             busy = true
                             runCatching {
-                                host.client.setMarketSkills(settings.skills.filterNot { it.id == skill.id })
+                                host.client.editMarketSkills(remove = listOf(skill.id))
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(YuyuStrings.t("Skill uninstalled"))
                                 onBack()

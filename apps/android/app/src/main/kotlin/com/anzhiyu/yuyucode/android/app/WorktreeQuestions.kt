@@ -256,10 +256,10 @@ class WorktreeQuestions(private val hostById: (String) -> HostModel?) {
                     blocksLoose = true,
                     inspect = { host.client.inspectTaskWorktree(task.id, kept.lane) },
                     remove = { shown ->
-                        host.endTerminals(kept.path)
                         val result = host.client.removeTaskWorktree(task.id, kept.lane, shown)
                         updated(result.task)
                         val left = result.kept.orEmpty()
+                        if (left.isEmpty()) host.endTerminals(kept.path)
                         WorktreeRemoved(
                             text = YuyuStrings.tf(
                                 if (left.isEmpty()) "Removed the worktree of %@" else "Part of the worktree of %@ was kept",

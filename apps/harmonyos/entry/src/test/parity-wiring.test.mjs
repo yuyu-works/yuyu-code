@@ -1665,6 +1665,16 @@ function waitingRoutine(width = 1366) {
   return { page, store, run, securityLock, accountSession, sent, card, type, cover, back, read, ready, sheet };
 }
 
+test('a routine link belongs to the route after the waiting row goes away', () => {
+  const f = waitingRoutine();
+  const visible = f.sheet().linkPage();
+  f.run.status = 'running';
+  assert.equal(f.sheet(), undefined);
+  assert.equal(visible(), true);
+  f.page.popRoute();
+  assert.equal(visible(), false);
+});
+
 for (const via of ['requests', 'search']) {
   test('an unfinished routine answer survives ' + via + ' but the old sender and secret do not', async () => {
     const f = waitingRoutine();
@@ -1878,6 +1888,20 @@ function routedChat(width, enabled = true) {
   }
   return { page, store, show, link };
 }
+
+test('opening a routine in a Bot chat returns to that chat on Back', () => {
+  for (const width of [390, 1366]) {
+    const { page, show } = routedChat(width);
+    page.openBotChat('b', 'helper', 'side');
+    const source = page.topRoute();
+    show().onOpenRoutine('b', 'weekly');
+    const detail = page.topRoute();
+    assert.deepEqual([detail.kind, detail.hostId, detail.routineId], ['routine_detail', 'b', 'weekly']);
+    page.onBackPress();
+    assert.equal(page.topRoute(), source);
+    assert.equal(show().resolvedFullSessionId(), 'b/sess-side');
+  }
+});
 
 const incomingNotice = { action: 'open', sessionId: 'b/incoming', entryId: 'target', requestId: '', replyText: '' };
 

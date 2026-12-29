@@ -73,7 +73,7 @@ struct MediaViewer: View {
   /// Token unlocking landscape rotation while a video is active (`ios#76`).
   @State private var orientationToken = UUID()
   @State private var landscapeUnlocked = false
-  @State private var downloadingVideo = false
+  @State private var videoExportTask: Task<Void, Never>?
   @State private var videoDownloadProgress: Double?
   @State private var sharedVideo: SharedFileItem?
   @State private var videoExportError: String?
@@ -215,6 +215,9 @@ struct MediaViewer: View {
     .failureAlert($videoExportError)
     .photosPermissionAlert($photoPermissionDenied)
     .onDisappear {
+      videoExportTask?.cancel()
+      videoExportTask = nil
+      videoDownloadProgress = nil
       savedResetTask?.cancel()
       savedResetTask = nil
       if landscapeUnlocked {
@@ -269,10 +272,11 @@ struct MediaViewer: View {
           .accessibilityLabel("Rotate screen")
         }
         Button {
-          Task { await exportCurrentVideo(item) }
+          guard videoExportTask == nil else { return }
+          videoExportTask = Task { await exportCurrentVideo(item) }
         } label: {
           Group {
-            if downloadingVideo {
+            if videoExportTask != nil {
               if let progress = videoDownloadProgress {
                 Text("\(Int(progress * 100))%")
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -285,7 +289,7 @@ struct MediaViewer: View {
           }
           .frame(width: 40, height: 40)
         }
-        .disabled(downloadingVideo)
+        .disabled(videoExportTask != nil)
         .yuyuGlass(in: Circle(), interactive: true, fallback: .darkOverlay)
         .accessibilityLabel("Save or share video")
       } else if let item, isDrawn(item) {
@@ -461,11 +465,13 @@ struct MediaViewer: View {
   /// Downloads the active video to a temp file via `file.read` (falling back to `media.read`) and
   /// opens the iOS share sheet so users can Save Video to Photos or Save to Files (`ios#76`).
   private func exportCurrentVideo(_ media: MediaItem) async {
-    downloadingVideo = true
+    guard !Task.isCancelled, let task = videoExportTask else { return }
     videoDownloadProgress = 0
     defer {
-      downloadingVideo = false
-      videoDownloadProgress = nil
+      if videoExportTask == task {
+        videoExportTask = nil
+        videoDownloadProgress = nil
+      }
     }
     do {
       let fileURL: URL
@@ -474,25 +480,37 @@ struct MediaViewer: View {
         let progress: @Sendable (Int, Int) -> Void = { received, total in
           guard total > 0 else { return }
           let ratio = min(1, Double(received) / Double(total))
-          Task { @MainActor in self.videoDownloadProgress = ratio }
+          Task { @MainActor in
+            if self.videoExportTask == task { self.videoDownloadProgress = ratio }
+          }
         }
+        let prefix: String
         if let url = try await host.client.downloadUnlessLegacy(
           path: path, projectPath: projectPath, onProgress: progress)
         {
           fileURL = url
-          downloadedVideoFiles.append((fileURL, "kettu-dl-"))
+          prefix = "kettu-dl-"
         } else {
           try Task.checkCancellation()
           do {
             fileURL = try await host.client.downloadMediaToTemp(
               name: media.name, projectPath: projectPath, path: path, sessionId: sessionId, onProgress: progress)
-            downloadedVideoFiles.append((fileURL, "kettu-vid-"))
+            prefix = "kettu-vid-"
           } catch let error as HostRequestError where error.code == "incomplete_download" {
             throw HostRequestError(code: "unavailable", message: String(localized: "Couldn't download this video."))
           }
         }
+        // The last write can finish before cancellation reaches the downloader.
+        guard !Task.isCancelled else {
+          Task.detached(priority: .utility) {
+            MediaTempStorage.removeVerifiedTempFile(fileURL, expectedDirectoryPrefix: prefix)
+          }
+          return
+        }
+        downloadedVideoFiles.append((fileURL, prefix))
       case .blob(let sessionId, let hash):
         let blob = try await host.client.blob(sessionId, hash: hash)
+        try Task.checkCancellation()
         let staged = try TemporaryFiles.writeStaged(blob.bytes, name: media.name, fallback: "video.mp4")
         stagedFiles.append(staged)
         fileURL = staged.file
@@ -500,6 +518,7 @@ struct MediaViewer: View {
         guard let bytes = await CarriedBytes.dataAsync(key) else {
           throw MediaFailure.unreadable
         }
+        try Task.checkCancellation()
         let staged = try TemporaryFiles.writeStaged(bytes, name: media.name, fallback: "video.mp4")
         stagedFiles.append(staged)
         fileURL = staged.file
@@ -509,6 +528,7 @@ struct MediaViewer: View {
       sharedVideo = SharedFileItem(url: fileURL, name: media.name)
     } catch is CancellationError {
     } catch {
+      guard !Task.isCancelled else { return }
       videoExportError = error.localizedDescription
     }
   }

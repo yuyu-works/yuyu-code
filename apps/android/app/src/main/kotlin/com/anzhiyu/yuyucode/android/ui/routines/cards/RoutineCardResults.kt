@@ -522,10 +522,11 @@ internal fun LazyListScope.routineResults(
                 }
             }
             if (results.older != null && !results.loading) {
+                val olderTint = if (online) Palette.colors.ink2 else Palette.colors.faint
                 Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button, onClick = onMore)
                     .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(t("Earlier runs"), color = Palette.colors.ink2, style = YuyuType.facts)
-                    YuyuIconView(YuyuIcon.ChevronDown, size = 16.dp, tint = Palette.colors.ink2)
+                    Text(t("Earlier runs"), color = olderTint, style = YuyuType.facts)
+                    YuyuIconView(YuyuIcon.ChevronDown, size = 16.dp, tint = olderTint)
                 }
             }
             if (history.total > 0) Text(history.summary(), style = YuyuType.facts, color = Palette.colors.ink3)
@@ -592,25 +593,32 @@ private fun ResultLinks(
     if (run.changedFiles.isNotEmpty()) {
         Text(tf("^[%lld file](inflect: true) changed", run.changedFiles.size), style = YuyuType.facts, color = colors.ink3)
     }
+    val interactive = online
     run.sessionId?.let { results.artifacts[it] }.orEmpty().forEach { artifact ->
         Row(
             Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 48.dp).clip(routineShape(16.dp))
-                .background(colors.subtle).clickable(enabled = online, role = Role.Button) {
+                .background(colors.subtle).clickable(enabled = interactive, role = Role.Button) {
                     navigate(AppRoute.Artifact(results.host.id, artifact.id, sourceHostId = results.host.id,
                         sourceSessionId = run.sessionId, sourceTitle = artifact.title, sourceArtifactType = artifact.type))
                 }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            YuyuIconView(YuyuIcon.File, size = 18.dp, tint = colors.ink2)
-            Text(artifact.title.ifBlank { t("Artifact") }, Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
-            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.ink3)
+            YuyuIconView(YuyuIcon.File, size = 18.dp, tint = if (interactive) colors.ink2 else colors.ink3)
+            Text(
+                artifact.title.ifBlank { t("Artifact") },
+                Modifier.weight(1f),
+                style = YuyuType.body,
+                color = if (interactive) colors.ink else colors.ink3,
+            )
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = if (interactive) colors.ink3 else colors.faint)
         }
     }
     if (open != null) {
-        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = online, role = Role.Button, onClick = open),
+        val linkTint = if (interactive) colors.control else colors.ink3
+        Row(Modifier.heightIn(min = 48.dp).clickable(enabled = interactive, role = Role.Button, onClick = open),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(t("Open this run"), color = colors.control, style = YuyuType.body)
-            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = colors.control)
+            Text(t("Open this run"), color = linkTint, style = YuyuType.body)
+            YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = linkTint)
         }
     }
 }
