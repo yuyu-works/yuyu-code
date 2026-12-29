@@ -62,16 +62,9 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { useSessionsStore } from '@renderer/stores/sessions'
-=======
-import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
-import { useSessionsStore } from '@renderer/stores/sessions'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { useChartMorph, type ChartRect } from './chart-morph'
 import {
   flowLaneEdges,
@@ -159,15 +152,6 @@ interface StepFacts {
   look: StepLook
 }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts {
-  const step = view.workflow.steps.find((s) => s.id === stepId)!
-  const summary = view.steps.find((s) => s.id === stepId)!
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts {
-  const step = view.workflow.steps.find((s) => s.id === stepId)!
-  const summary = view.steps.find((s) => s.id === stepId)!
-=======
 function fallbackStepState(
   view: TaskView,
   round: RoundView | undefined,
@@ -204,15 +188,25 @@ function fallbackStepState(
   }
 }
 
-function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts | null {
+function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts | null {
   const step = view.workflow.steps.find((s) => s.id === stepId)
   if (!step) return null
   const summary = view.steps.find((s) => s.id === stepId)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   const round = latestRound(view, stepId)
   const waiting = view.waiting.find((w) => w.stepId === stepId)
   const live = round && round.state !== 'stopped' ? round : undefined
   const state = summary?.state ?? fallbackStepState(view, round, waiting)
+  // Use the first round's start time for interrupted steps, just as the host summary does.
+  const displayStep = summary ?? {
+    id: stepId,
+    name: step.name,
+    state,
+    rounds: round?.n ?? 0,
+    agentId: round?.by?.agentId ?? null,
+    sessionId: round?.sessionId ?? null,
+    startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
+    endedAt: round?.endedAt ?? null,
+  }
   return {
     id: stepId,
     name: stepTitle(view.workflow, stepId),
@@ -226,17 +220,9 @@ function factsOf(view: TaskView, stepId: string, locale?: string): StepFacts | n
     pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
     remoteHost: stepHostLabel(view, stepId),
     stepHostId: round?.hostId ?? null,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    word: stepWord(summary, view),
-    state: summary.state,
-    look: stepLook(view, summary, away),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    word: stepWord(summary, view),
-    state: summary.state,
-=======
-    word: stepWord(summary ?? { id: stepId, state }, view),
+    word: stepWord(displayStep, view),
     state,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    look: stepLook(view, displayStep, away),
   }
 }
 
@@ -397,20 +383,12 @@ function Canvas({ view, source, selectedStepId, onSelectStep }: ChartProps) {
   )
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const line = useModelLine()
-  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const who = useAgentOptionsStore(
     useShallow((s) =>
       view.workflow.steps.map((step) => {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         const facts = factsOf(view, step.id, away)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        const facts = factsOf(view, step.id)
-=======
-        const facts = factsOf(view, step.id)
         if (!facts) return ''
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         const effectiveHost = facts.stepHostId ?? hostId
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         const hostProviders = hostProviderStateOf(providersByHost, effectiveHost)?.providers ?? []
         return whoLine(
           facts,
@@ -419,12 +397,6 @@ function Canvas({ view, source, selectedStepId, onSelectStep }: ChartProps) {
           line,
           t,
         )
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick), line, t)
-=======
-        const providers = providersByHost[effectiveHost ?? '__local__']?.providers
-        return whoLine(facts, hostId, modelTextOf(s, effectiveHost, facts.pick, providers), line, t)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       }),
     ),
   )
@@ -811,7 +783,7 @@ function SourcePill({
 const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, away, stepId, index, who, selected, onSelect } = data as StepNodeData
   const { i18n } = useTranslation('tasks')
-  const facts = factsOf(view, stepId, i18n.language)
+  const facts = factsOf(view, stepId, away, i18n.language)
   return (
     <>
       <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
@@ -821,25 +793,6 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
         isConnectable={false}
         className="invisible!"
       />
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      <StepCard
-        view={view}
-        facts={factsOf(view, stepId, away, i18n.language)}
-        index={index}
-        who={who}
-        selected={selected}
-        onSelect={onSelect}
-      />
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      <StepCard
-        view={view}
-        facts={factsOf(view, stepId, i18n.language)}
-        index={index}
-        who={who}
-        selected={selected}
-        onSelect={onSelect}
-      />
-=======
       {facts && (
         <StepCard
           view={view}
@@ -850,7 +803,6 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
           onSelect={onSelect}
         />
       )}
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     </>
   )
 })
