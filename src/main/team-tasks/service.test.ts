@@ -68,6 +68,7 @@ function computer(
     namesKeys: true,
     changes: {} as Partial<TeamProjectScope>,
     summary: {},
+    beforePull: null as (() => Promise<void>) | null,
   }
   const tasks = new TeamTasks({
     enabled: true,
@@ -75,6 +76,7 @@ function computer(
       runContent: async () => null,
       openProject: async (_team, _project, pull = false, renewReceiptKeys = false) => {
         pulls.push(pull)
+        if (pull && state.beforePull) await state.beforePull()
         if (renewReceiptKeys && state.namesKeys) receiptKeys = world.receiptKeys
         const now = { ...world.scope(name, dir, state.changes), receiptKeys }
         if (!state.online) return { ...now, ctx: null, chains: null, receiptKeys: [] }
@@ -648,6 +650,112 @@ describe('a command and the network', () => {
       tasks: [{ title: content.title }],
       creating: [],
     })
+  })
+
+  async function lostCreate() {
+    let member = 'ann'
+    const ann = computer('ann', undefined, { listAccounts: () => [world.account(member)] })
+    const input = { requestId: generateUuidV4(), ...project(), content }
+    world.network = (request) => (request === 'POST /tasks' ? 'answer lost' : 'ok')
+    expect(failed(await ann.tasks.create(input)).code).toBe('unconfirmed')
+    expect(world.tasks.size).toBe(1)
+    const taskId = [...world.tasks.keys()][0]!
+    expect(files(ann.dir, 'outbox')).toHaveLength(1)
+    world.network = () => 'ok'
+    const settle = async () => {
+      await ann.tasks['settleAll'](world.teamId)
+      expect(files(ann.dir, 'outbox')).toEqual([])
+      world.requests.length = 0
+    }
+    const switchTo = (name: string, dir: string) => {
+      member = name
+      ann.state.changes = world.scope(name, dir)
+    }
+    return { ann, input, taskId, settle, switchTo }
+  }
+
+  it('returns the original task when a lost create receipt was settled before retry', async () => {
+    const { ann, input, taskId, settle } = await lostCreate()
+    await settle()
+    const bo = computer('bo')
+    const seen = done(await bo.tasks.get({ ...project(), taskId }))
+    done(await bo.tasks.claim(ask(seen)))
+    world.requests.length = 0
+    const retry = done(await ann.tasks.create({ ...input, content: { ...content } }))
+    expect(retry.task.taskId).toBe(taskId)
+    expect(retry.task.status).toBe('assigned')
+    expect(retry.task.submission).toBeNull()
+    expect(world.tasks.size).toBe(1)
+    expect(writes()).toEqual([])
+  })
+
+  it('requires a new request ID for an edit after a lost create receipt was settled', async () => {
+    const { ann, input, taskId, settle } = await lostCreate()
+    await settle()
+    const edit = { ...input, content: { ...content, title: 'Another' } }
+    expect(failed(await ann.tasks.create(edit)).code).toBe('invalid_input')
+    expect(writes()).toEqual([])
+    const other = done(await ann.tasks.create({ ...edit, requestId: generateUuidV4() }))
+    expect(other.task.taskId).not.toBe(taskId)
+    expect(other.task.title).toBe('Another')
+    expect(world.tasks.size).toBe(2)
+  })
+
+  it('keeps a lost create receipt with its original member after settlement', async () => {
+    const { ann, input, taskId, settle, switchTo } = await lostCreate()
+    await settle()
+    switchTo('bo', computer('bo').dir)
+    expect(failed(await ann.tasks.create(input)).code).toBe('invalid_input')
+    switchTo('ann', ann.dir)
+    expect(done(await ann.tasks.create(input)).task.taskId).toBe(taskId)
+    expect(world.tasks.size).toBe(1)
+    expect(writes()).toEqual([])
+  })
+
+  it('notices a lost create receipt settled while the retry waits for the project', async () => {
+    const { ann, input, taskId, settle } = await lostCreate()
+    const started = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    ann.state.beforePull = () => {
+      started.resolve()
+      return waiting.promise
+    }
+    const retry = ann.tasks.create(input)
+    await started.promise
+    try {
+      await settle()
+    } finally {
+      waiting.resolve()
+    }
+    expect(done(await retry).task.taskId).toBe(taskId)
+    expect(world.tasks.size).toBe(1)
+    expect(writes()).toEqual([])
+  })
+
+  it('keeps the request ID when reading a settled lost create receipt fails', async () => {
+    const { ann, input, taskId, settle } = await lostCreate()
+    await settle()
+    world.network = () => 'lost'
+    expect(failed(await ann.tasks.create(input)).code).toBe('unconfirmed')
+    world.network = () => 'ok'
+    expect(done(await ann.tasks.create(input)).task.taskId).toBe(taskId)
+    expect(world.tasks.size).toBe(1)
+    expect(writes()).toEqual([])
+  })
+
+  it('keeps the request ID while a lost create receipt still cannot be checked', async () => {
+    const { ann, input, taskId } = await lostCreate()
+    world.requests.length = 0
+    ann.state.online = false
+    expect(failed(await ann.tasks.create(input)).code).toBe('unconfirmed')
+    ann.state.online = true
+    world.network = () => 'lost'
+    expect(failed(await ann.tasks.create(input)).code).toBe('unconfirmed')
+    expect(files(ann.dir, 'outbox')).toHaveLength(1)
+    world.network = () => 'ok'
+    expect(done(await ann.tasks.create(input)).task.taskId).toBe(taskId)
+    expect(world.tasks.size).toBe(1)
+    expect(writes()).toEqual([])
   })
 
   it('signs again when a chain has moved on, and not when the task has', async () => {
