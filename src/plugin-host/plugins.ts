@@ -28,6 +28,17 @@ export type ManagerLogSource = PluginLogSource | 'stop'
 
 const LOAD_BACKOFF_INITIAL_MS = 5_000
 const LOAD_BACKOFF_MAX_MS = 60_000
+const TRANSIENT_READ_ERRORS = new Set([
+  'EBUSY',
+  'EAGAIN',
+  'EINTR',
+  'EMFILE',
+  'ENFILE',
+  'ETIMEDOUT',
+  'ETXTBSY',
+  'EACCES',
+  'EPERM',
+])
 
 export interface ScriptStamp {
   mtimeMs: number
@@ -346,6 +357,10 @@ export class PluginManager {
         `The plugin's script cannot be read: ${(error as Error).message}`,
       )
       this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err)
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code && TRANSIENT_READ_ERRORS.has(code) && entry.loadFailure?.error === err) {
+        err.scriptReadRetryAt = entry.loadFailure.retryAt
+      }
       throw err
     }
     if (Buffer.byteLength(source) > PLUGIN_SCRIPT_LIMIT_BYTES) {

@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import {
@@ -7,6 +8,7 @@ import {
   REVIEW_KIT,
 } from '../../agent-host/plugins/sync-fixture'
 import { FakeSyncGateway } from './fake-gateway'
+import { ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import type { ConfigSyncManager } from './manager'
 import { device, manager, removeDevices } from './test-devices'
 import { pluginComputer } from './test-plugins'
@@ -30,28 +32,58 @@ async function approve(sync: ConfigSyncManager) {
   await sync.approveExecutables([waiting[0]!.id])
 }
 
-async function computers() {
+// yuyu: allow reopening the receiver with approval records from an earlier version.
+async function computers(initial = server) {
   const gateway = new FakeSyncGateway()
   const a = await device()
   const b = await device()
   const syncA = manager(a, gateway, 'dev-a', { enabledDomains: ['mcp'] })
   await syncA.initializeNewKey()
   await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
-  const syncB = manager(b, gateway, 'dev-b', {
-    enabledDomains: ['mcp'],
-    requireExecutableGate: true,
-  })
-  const send = async (item: MarketServer) => {
+  const open = () =>
+    manager(b, gateway, 'dev-b', {
+      enabledDomains: ['mcp'],
+      requireExecutableGate: true,
+    })
+  const syncB = open()
+  const send = async (item: MarketServer, receiver = syncB) => {
     a.settings.update({ marketplace: { mcp: [item] } })
-    for (const sync of [syncA, syncB]) {
+    for (const sync of [syncA, receiver]) {
       expect(await sync.sync()).toMatchObject({ status: 'ok', conflicts: [] })
     }
-    return syncB.listPendingApprovals()
+    return receiver.listPendingApprovals()
   }
-  await send(server)
+  await send(initial)
   await approve(syncB)
-  return { b, syncB, send, installed: () => b.settings.get().marketplace.mcp[0]! }
+  return { b, syncB, send, open, installed: () => b.settings.get().marketplace.mcp[0]! }
 }
+
+it('keeps a legacy server approval when only the catalog version changes', async () => {
+  const item: MarketServer = {
+    ...server,
+    id: 'kettu:abcdefgh23',
+    source: 'kettu',
+    version: '1.0.0',
+  }
+  const { b, syncB, send, open, installed } = await computers(item)
+  expect(installed()).toMatchObject(item)
+  const itemId = `server:${item.id}`
+  const previous = syncB.knownItem({ domain: 'mcp', itemId })
+  await syncB.dispose()
+
+  // Reopen with the approval as v0.2.17 stored it, before per-field checksums.
+  const gate = new ExecutableApprovalGate(join(b.dir, 'sync/acc/approvals.json'))
+  const legacy = await gate.evaluate({
+    ...inspectExecutableCandidate('mcp', itemId, previous, 'dev-a')!,
+    fieldChecksums: undefined,
+    payload: { command: 'notes', args: ['serve'], runtime: null, envKeys: [] },
+  })
+  expect(legacy.retriggered).toBe(true)
+  await gate.approve([legacy.approval.id])
+  const updated = { ...item, version: '1.0.1' }
+  expect(await send(updated, open())).toEqual([])
+  expect(installed()).toMatchObject(updated)
+})
 
 it('stops an approved server immediately but holds reactivation for approval', async () => {
   const { send, installed } = await computers()

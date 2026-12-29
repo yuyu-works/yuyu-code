@@ -9,6 +9,7 @@ import {
   type PluginBackgroundDecl,
   type PluginBackgroundInfo,
 } from '@shared/plugin-background'
+import { PluginRequestError } from '@shared/plugin-host'
 
 /** How often the clock is looked at while a schedule waits: a timer stands still in sleep. */
 const LOOK_MS = 30_000
@@ -54,8 +55,8 @@ export interface BackgroundDeps {
   /** Lets go of what was read for a plugin that is off or gone. */
   forget(pluginId: string): void
   state(pluginId: string): 'active' | 'disabled' | 'idle'
-  /** Loads a plugin's script, and tells it of the wake there is. */
-  wake(pluginId: string, wake: WakePayload | null): Promise<void>
+  activate(pluginId: string): Promise<void>
+  deliver(pluginId: string, wake: WakePayload): Promise<void>
   /** What a plugin's page shows changed. */
   changed(): void
   log(message: string): void
@@ -93,6 +94,8 @@ export class BackgroundPlugins {
   private readonly loading = new Map<string, ReturnType<typeof setTimeout> | null>()
   /** How often in a row a plugin that stays loaded did not load. */
   private readonly failures = new Map<string, number>()
+  /** A one-time wake keeps its original due time on disk. Infinity means it is loading. */
+  private readonly waiting = new WeakMap<Schedule, number>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private begun = false
   private ended = false
@@ -271,7 +274,7 @@ export class BackgroundPlugins {
     }
     this.loading.set(pluginId, null)
     try {
-      await this.deps.wake(pluginId, null)
+      await this.deps.activate(pluginId)
       this.loading.delete(pluginId)
       this.failures.delete(pluginId)
       await this.queued(() => this.woke(pluginId))
@@ -290,7 +293,9 @@ export class BackgroundPlugins {
     if (this.ended || !this.begun) return
     const next = Math.min(
       ...[...this.kept].flatMap(([pluginId, kept]) =>
-        this.on(pluginId) ? [...kept.schedules.values()].map((schedule) => schedule.nextAt) : [],
+        this.on(pluginId)
+          ? [...kept.schedules.values()].map((s) => this.waiting.get(s) ?? s.nextAt)
+          : [],
       ),
     )
     if (next === Infinity) return
@@ -305,17 +310,56 @@ export class BackgroundPlugins {
       for (const [name, schedule] of kept.schedules) {
         const { every, nextAt } = schedule
         // Left as it is, so that one that is off hears what it missed once it is on again.
-        if (nextAt > now || !this.on(pluginId)) continue
-        if (every === null) kept.schedules.delete(name)
-        else schedule.nextAt = now + every
-        const missed = every === null ? 0 : Math.floor((now - nextAt) / every)
-        this.deps.wake(pluginId, { name, due: nextAt, missed }).catch((error: unknown) => {
+        if ((this.waiting.get(schedule) ?? nextAt) > now || !this.on(pluginId)) continue
+        const failed = (error: unknown) => {
           this.deps.log(`Could not wake ${pluginId} for ${name}: ${(error as Error).message}`)
-        })
+        }
+        if (every === null) {
+          this.waiting.set(schedule, Infinity)
+          void this.wakeOnce(pluginId, name, schedule).catch(failed)
+          continue
+        }
+        schedule.nextAt = now + every
+        const missed = Math.floor((now - nextAt) / every)
+        void this.deps
+          .activate(pluginId)
+          .then(() => this.deps.deliver(pluginId, { name, due: nextAt, missed }))
+          .catch(failed)
         await this.woke(pluginId)
       }
     }
     this.look()
+  }
+
+  private async wakeOnce(pluginId: string, name: string, schedule: Schedule): Promise<void> {
+    // A script can change its own schedules while loading. Never hold the queue across that wait.
+    let loaded = false
+    let retryAt: number | undefined
+    try {
+      await this.deps.activate(pluginId)
+      loaded = true
+    } catch (error) {
+      if (error instanceof PluginRequestError) retryAt = error.scriptReadRetryAt
+      this.deps.log(`Could not wake ${pluginId} for ${name}: ${(error as Error).message}`)
+    }
+    const deliver = await this.queued(async () => {
+      this.waiting.delete(schedule)
+      const kept = this.kept.get(pluginId)
+      if (this.ended || !this.on(pluginId) || kept?.schedules.get(name) !== schedule) return false
+      if (retryAt !== undefined) {
+        this.waiting.set(schedule, retryAt)
+        this.look()
+        return false
+      }
+      // Consume before dispatch. A failing handler may already have done the work.
+      kept.schedules.delete(name)
+      if (loaded) await this.woke(pluginId)
+      else await this.write(pluginId, kept)
+      return loaded
+    })
+    if (deliver && !this.ended && this.on(pluginId)) {
+      await this.deps.deliver(pluginId, { name, due: schedule.nextAt, missed: 0 })
+    }
   }
 
   private async woke(pluginId: string): Promise<void> {

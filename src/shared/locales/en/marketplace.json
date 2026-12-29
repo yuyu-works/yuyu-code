@@ -2201,6 +2201,8 @@
       "byAgentBanner_one": "{{count}} tool changed on {{date}}. Each agent runs this server itself, so Kettu cannot hold it back.",
       "byAgentBanner_other": "{{count}} tools changed on {{date}}. Each agent runs this server itself, so Kettu cannot hold them back.",
       "reviewChanges": "Review changes",
+      "checkPassed": "Connection check passed",
+      "lastSessionError": "Last session error",
       "secretsLine": "It starts once the plugin it came with has what it needs."
     },
     "heldTag_one": "{{count}} tool changed, held back",
