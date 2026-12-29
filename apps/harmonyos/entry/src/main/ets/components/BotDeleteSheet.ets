@@ -173,6 +173,9 @@ export struct BotDeleteSheet {
           .height(30)
           .borderRadius(15)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => { if (!this.working) this.onDismiss(); });
         }
         .width('100%')

@@ -904,3 +904,14 @@ test('Workbench FilesPage, ChangesPage, SessionPanelSheets, Rename modals, and P
   assert.ok(!pip.includes(".layoutWeight(1)\n          .height(34)\n          .padding(0)"), 'ProjectIconPickerSheet search input should not clip at height(34)');
   assert.ok(pip.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })\n          .accessibilityRole(AccessibilityRoleType.BUTTON)"), 'ProjectIconPickerSheet clear search button should have 48x48 hit target');
 });
+
+test('Bot management sheets label close buttons with 48x48 hit regions', () => {
+  for (const rel of ['components/BotAddResourceSheet.ets', 'components/BotDeleteSheet.ets']) {
+    const src = readEts(rel);
+    assert.ok(src.includes(".responseRegion({ x: -9, y: -9, width: 48, height: 48 })\n          .accessibilityRole(AccessibilityRoleType.BUTTON)\n          .accessibilityText(botV2Strings(this.lang).close)"), `${rel} close button should have 48x48 hit region and close label`);
+  }
+  for (const rel of ['components/BotChannelConfigSheet.ets', 'components/BotEditorSheet.ets', 'components/BotProjectsSheet.ets', 'components/BotQuickDispatchSheet.ets']) {
+    const src = readEts(rel);
+    assert.ok(src.includes(".responseRegion({ x: -8, y: -8, width: 48, height: 48 })") && src.includes(".accessibilityRole(AccessibilityRoleType.BUTTON)") && src.includes(".accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')"), `${rel} close button should have 48x48 hit region and Close label`);
+  }
+});
