@@ -389,6 +389,24 @@ public struct ShareChoices: Codable, Hashable, Sendable {
 
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }
 
+  /// Projects across all hosts with pinned projects first (keeping each host's pin order and
+  /// `hosts` order across computers), followed by unpinned projects sorted by `lastOpenedAt` descending.
+  public func orderedProjects() -> [(host: Host, project: Project)] {
+    var pinned: [(host: Host, project: Project)] = []
+    var unpinned: [(host: Host, project: Project)] = []
+    for host in hosts {
+      for project in host.projects {
+        if project.pinnedAt != nil {
+          pinned.append((host: host, project: project))
+        } else {
+          unpinned.append((host: host, project: project))
+        }
+      }
+    }
+    unpinned.sort { $0.project.lastOpenedAt > $1.project.lastOpenedAt }
+    return pinned + unpinned
+  }
+
   /// Bots ordered with the Personal Agent first, preserving relative order of the rest.
   public var orderedBots: [Bot] {
     Self.sortBots(bots ?? [])
