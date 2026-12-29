@@ -179,20 +179,23 @@ internal fun InboxSenderThread.waitingMessage(nowMs: Long): AgentInboxItem? {
 }
 
 internal fun OverviewReviewItem.target(): InboxTarget = when (this) {
-    is OverviewReviewItem.Blocking -> InboxTarget(
-        key, host.id, entry.sessionId,
-        (entry.needItem.kind as? NeedItem.Kind.Task)?.task?.id
-            ?: (entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.task?.taskId,
-        entry.needItem.bot(mapOf(host.id to hostState))?.botId,
-        setOfNotNull(
-            entry.request?.id, entry.request?.answerKey, entry.suggestion?.id,
-            (entry.request as? ThreadRequest.BotDelivery)?.entry?.requestId,
-        ),
-        entryId = entry.id,
-        parentId = entry.needItem.node?.parentId,
-        placeholderId = if (entry.sessionId == null) null else "${entry.needItem.id}::pending",
-        forwardedWork = (entry.request as? ThreadRequest.BotWorkRequest)?.entry,
-    )
+    is OverviewReviewItem.Blocking -> {
+        val request = entry.request
+        InboxTarget(
+            key, host.id, entry.sessionId,
+            (entry.needItem.kind as? NeedItem.Kind.Task)?.task?.id
+                ?: (entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.task?.taskId,
+            entry.needItem.bot(mapOf(host.id to hostState))?.botId,
+            setOfNotNull(
+                request?.id, request?.answerKey, entry.suggestion?.id,
+                (request as? ThreadRequest.BotDelivery)?.entry?.requestId,
+            ),
+            entryId = entry.id,
+            parentId = entry.needItem.node?.parentId,
+            placeholderId = if (entry.sessionId == null) null else "${entry.needItem.id}::pending",
+            forwardedWork = (request as? ThreadRequest.BotWorkRequest)?.entry,
+        )
+    }
     is OverviewReviewItem.BotWorktreeDelivery -> InboxTarget(
         key, host.id, request.sessionId, null, request.botId, setOf(request.id),
     )

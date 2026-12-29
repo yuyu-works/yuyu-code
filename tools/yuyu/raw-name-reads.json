@@ -192,7 +192,7 @@
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/InboxView.kt": {
       "reads": {
-        "entry.request": 5
+        "entry.request": 3
       },
       "reason": "Read request IDs and types for matching notification targets and tracking selection changes. No names are displayed."
     },
