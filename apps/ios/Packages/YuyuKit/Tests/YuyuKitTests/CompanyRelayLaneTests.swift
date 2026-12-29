@@ -55,7 +55,8 @@ import Testing
   }
 
   private func connect(
-    dataVia origin: String, revokeBeforeJoin: Bool = false, compare: Bool = false, standby: Bool = false
+    dataVia origin: String, revokeBeforeJoin: Bool = false, compare: Bool = false, standby: Bool = false,
+    alternate: String? = nil
   ) async throws -> Connection {
     var company = ServerInstance(
       id: "company", instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab",
@@ -77,10 +78,13 @@ import Testing
     await host.pair(key.publicKey)
     if compare || standby { await host.speak(3) }
     await host.offer(features: [dataLaneFeature, computerLiveFeature] + (standby ? [standbyFeature] : []))
-    let route = HostRelay(id: Relay.hostId(publicKey: host.key.publicKey), urls: [origin])
+    let route = HostRelay(
+      id: Relay.hostId(publicKey: host.key.publicKey), urls: [origin],
+      owns: alternate.map { [OwnRelayEndpoint(url: origin), OwnRelayEndpoint(url: $0)] })
     await host.useRelay(route)
     let relays = FakeRelays()
     relays.own(origin)
+    if let alternate { relays.own(alternate) }
     relays.online(route.id, host: host)
     let access = RemoteChannel.RelayAccess(
       token: { _ in nil }, account: { owner.id }, allowed: { false }, recheckOwnRelay: check,
@@ -167,6 +171,30 @@ import Testing
     await comparison.value
     #expect(try await session.channel.request("echo", "direct") == "direct")
     #expect(session.control.reaches.count == 1)
+    await session.channel.stop()
+  }
+
+  @Test func withdrawnManualChoiceDoesNotReplaceAnApprovedStandby() async throws {
+    let session = try await connect(dataVia: first, standby: true, alternate: second)
+    try await waitFor { await session.channel.hasStandby }
+    let kept = try #require(session.relays.sockets.first)
+    try #require(kept.url.host() == "first.example.com")
+    session.revokeSecond()
+    // A selection made on a page opened before the list changed arrives after withdrawal.
+    await session.channel.setRelayRoutePreference(.preferOwn(origin: second))
+    await session.channel.accountChanged()
+    #expect(await session.channel.hasStandby)
+    #expect(!kept.isClosed)
+    #expect(try await session.channel.request("echo", "direct") == "direct")
+    await session.channel.stop()
+  }
+
+  @Test func withdrawnPreferenceLeavesOnlyAllowedDataRoutes() async throws {
+    let session = try await connect(dataVia: second, alternate: first)
+    session.revokeSecond()
+    await session.channel.setRelayRoutePreference(.preferOwn(origin: second))
+    let context = await session.channel.dataLaneContext()
+    #expect(context.allowedRdRelays.map(\.origin) == [first])
     await session.channel.stop()
   }
 

@@ -190,7 +190,8 @@ extension RemoteChannel.RelayAccess {
     var refreshed = false
     while true {
       try Task.checkCancellation()
-      let (endpoints, mode) = await plan()
+      let (candidates, mode) = await plan()
+      let endpoints = candidates.filter { $0.sendsToken || !barsOwnRelay(at: $0.origin) }
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,

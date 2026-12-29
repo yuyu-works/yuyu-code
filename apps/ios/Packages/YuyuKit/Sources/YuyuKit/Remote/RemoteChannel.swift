@@ -1794,7 +1794,7 @@ public actor RemoteChannel: HostChannel {
     if let regions = access.regions {
       let plan = await regions.rankedPlan(
         for: host.id, hostRelay: hostRelay, includeOfficial: access.canUseOfficial, excluding: excluding,
-        routePreference: host.relayRoutePreference, awaitingToken: true)
+        routePreference: usableRoutePreference, awaitingToken: true)
       guard plan.mode == .auto else { return [] }
       origins = await regions.availableForComparison(plan.endpoints).map(\.origin)
     } else {
@@ -1833,13 +1833,13 @@ public actor RemoteChannel: HostChannel {
     } else {
       owns = hostRelay.ownEndpoints(main: access.main, officialOrigins: knownOfficial)
     }
-    let usableOwns = owns.filter { $0.url != excluding }
+    let usableOwns = owns.filter { $0.url != excluding && !access.barsOwnRelay(at: $0.url) }
     let hasOfficial = hostRelay.mayUseOfficial(main: access.main, officialOrigins: knownOfficial) && access.allowed()
     guard hasOfficial || !usableOwns.isEmpty else { return nil }
 
     let (hostId, timeout, main, lastRelay) = (host.id, timing.attempt, access.main, host.lastRelay)
     let isPairing = pairing != nil
-    let routePreference = host.relayRoutePreference
+    let routePreference = usableRoutePreference
     let regions = access.regions
     let pathTimes = self.times
     let drained: @Sendable (String, Bool, RelayTransport) -> Void = { [weak self] origin, isOwn, source in
@@ -1887,7 +1887,7 @@ public actor RemoteChannel: HostChannel {
             excluding: excluding,
             routePreference: routePreference,
             forPairing: isPairing, awaitingToken: true)
-          resolved = plan.endpoints
+          resolved = plan.endpoints.filter { $0.sendsToken || !access.barsOwnRelay(at: $0.origin) }
           mode = plan.mode
         } else {
           let fallback = Self.fallbackRelayPlan(
@@ -2130,11 +2130,11 @@ public actor RemoteChannel: HostChannel {
     let main = relay?.main ?? Relay.main
     if let regions = relay?.regions {
       let policy = await regions.resolveEffectivePolicy(
-        for: host.id, hostRelay: hostRelay, routePreference: host.relayRoutePreference)
+        for: host.id, hostRelay: hostRelay, routePreference: usableRoutePreference)
       let tier: Int?
       if let origin, policy.mode == .priority {
         tier = await regions.relayTier(
-          for: origin, hostId: host.id, hostRelay: hostRelay, routePreference: host.relayRoutePreference)
+          for: origin, hostId: host.id, hostRelay: hostRelay, routePreference: usableRoutePreference)
       } else {
         tier = nil
       }
@@ -2142,7 +2142,7 @@ public actor RemoteChannel: HostChannel {
     }
     let owns = hostRelay.ownEndpoints(main: main)
     let policy = Self.fallbackEffectivePolicy(
-      hostRelay: hostRelay, ownEndpoints: owns, routePreference: host.relayRoutePreference, main: main)
+      hostRelay: hostRelay, ownEndpoints: owns, routePreference: usableRoutePreference, main: main)
     let tier: Int?
     if let origin, policy.mode == .priority {
       let normalized = Relay.origin(of: origin) ?? origin
@@ -2159,7 +2159,7 @@ public actor RemoteChannel: HostChannel {
     let main = relay?.main ?? Relay.main
     if let regions = relay?.regions {
       return await regions.relayTier(
-        for: origin, hostId: host.id, hostRelay: hostRelay, routePreference: host.relayRoutePreference)
+        for: origin, hostId: host.id, hostRelay: hostRelay, routePreference: usableRoutePreference)
     }
     let normalized = Relay.origin(of: origin) ?? origin
     let owns = hostRelay.ownEndpoints(main: main)
@@ -2226,28 +2226,48 @@ public actor RemoteChannel: HostChannel {
     return !own
   }
 
+  /// Keep the stored choice, but a withdrawn address has no say in routing or standby rotation.
+  private var usableRoutePreference: RelayRoutePreference {
+    let choice = host.relayRoutePreference
+    guard let relay, relay.recheckOwnRelay != nil else { return choice }
+    switch choice {
+    case .preferOwn(let origin):
+      if relay.barsOwnRelay(at: origin) { return .follow }
+    case .own:
+      if let origin = host.relay?.ownEndpoint(main: relay.main)?.url, relay.barsOwnRelay(at: origin) {
+        return .follow
+      }
+    default: break
+    }
+    return choice
+  }
+
   /// Resolves the preferred relay origin for this specific host, or `nil` when neither the per-host
   /// route preference nor the global relay preference matches an available route on this host.
   private func currentPreferredOrigin(comparing current: String? = nil) async -> String? {
     let main = relay?.main ?? Relay.main
     let knownOfficial = await relay?.regions?.officialOrigins() ?? []
-    if case .preferOwn(let targetOrigin) = host.relayRoutePreference {
+    if case .preferOwn(let targetOrigin) = usableRoutePreference {
       let normalized = Relay.origin(of: targetOrigin) ?? targetOrigin
       let owns = host.relay?.ownEndpoints(main: main, officialOrigins: knownOfficial) ?? []
       return owns.contains(where: { $0.url == normalized }) ? normalized : nil
     }
-    if host.relayRoutePreference == .own {
+    if usableRoutePreference == .own {
       return host.relay?.ownEndpoint(main: main, officialOrigins: knownOfficial)?.url
     }
     guard let regions = relay?.regions else { return nil }
     let includeOfficial =
       (relay?.allowed() ?? false) && (host.relay?.isOwn(main: main, officialOrigins: knownOfficial) == false)
-    return await regions.preferredOrigin(
+    let preferred = await regions.preferredOrigin(
       for: host.id,
       hostRelay: host.relay,
       includeOfficial: includeOfficial,
-      routePreference: host.relayRoutePreference,
+      routePreference: usableRoutePreference,
       comparing: current)
+    if let preferred, !knownOfficial.contains(preferred), Relay.isOwn(preferred, main: main),
+      relay?.barsOwnRelay(at: preferred) == true
+    { return nil }
+    return preferred
   }
 
   /// Race to the first authenticated address, using the same path selection as the control lane.
@@ -2696,7 +2716,7 @@ public actor RemoteChannel: HostChannel {
       }
     } else if case .relay(let origin, _, _, _) = current {
       if !lockedOnPreferred {
-        if let preferredOrigin, effectivePolicy.mode == .priority, host.relayRoutePreference == .follow {
+        if let preferredOrigin, effectivePolicy.mode == .priority, usableRoutePreference == .follow {
           if let route = await relayRoute(comparing: round.relays, excluding: origin, onlyPicked: preferredOrigin) {
             candidates.append(Candidate(open: route))
           }
@@ -5027,7 +5047,7 @@ public actor RemoteChannel: HostChannel {
           hostRelay: hostRelay,
           includeOfficial: includeCloud,
           policy: .noCommunity,
-          routePreference: host.relayRoutePreference, awaitingToken: true)
+          routePreference: usableRoutePreference, awaitingToken: true)
         allowedRdRelays = rdPlan.endpoints
         rdRelayMode = rdPlan.mode
       } else {
@@ -5052,6 +5072,7 @@ public actor RemoteChannel: HostChannel {
     } else {
       isOnBlockedRdRelay = false
     }
+    let usable = ownEndpoints.filter { relay?.barsOwnRelay(at: $0.origin) != true }
     return DataLaneContext(
       host: host,
       client: helloClient(),
@@ -5059,9 +5080,9 @@ public actor RemoteChannel: HostChannel {
       addresses: dialableAddresses,
       connect: connect,
       relay: relay,
-      ownRelay: ownEndpoints.first,
-      ownRelays: ownEndpoints,
-      allowedRdRelays: allowedRdRelays,
+      ownRelay: usable.first,
+      ownRelays: usable,
+      allowedRdRelays: allowedRdRelays.filter { $0.sendsToken || relay?.barsOwnRelay(at: $0.origin) != true },
       rdRelayMode: rdRelayMode,
       currentReach: session?.reach,
       isOnOfficialRelay: isOnCloud,
