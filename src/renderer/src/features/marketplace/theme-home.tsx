@@ -928,18 +928,16 @@ function ThemeHomeInner({
   const version = baseInstalled?.marketplace?.version ?? baseTheme?.version ?? null
   const maker: Maker | null = isBuiltIn
     ? KETTU_MAKER
-    : listing
-      ? listingMaker(listing)
-      : baseInstalled?.marketplace?.handle
-        ? listingMaker({
-            handle: baseInstalled.marketplace.handle,
-            official:
-              baseInstalled.marketplace.official === true ||
-              baseInstalled.marketplace.handle === KETTU_HANDLE,
-          })
-        : baseTheme?.author
-          ? { name: baseTheme.author, page: null, shape: 'person' }
-          : null
+    : baseInstalled?.marketplace?.handle
+      ? listingMaker({
+          handle: baseInstalled.marketplace.handle,
+          official:
+            baseInstalled.marketplace.official === true ||
+            baseInstalled.marketplace.handle === KETTU_HANDLE,
+        })
+      : baseTheme?.author
+        ? { name: baseTheme.author, page: null, shape: 'person' }
+        : null
   const source: MarketFact | null = isBuiltIn
     ? { label: t('market.facts.source'), value: t('settings:appearance.theme.builtIn') }
     : baseInstalled?.plugin
@@ -1674,9 +1672,7 @@ function ThemeHomeInner({
                           aria-label={t('marketplace:themes.home.inlineCode.textColorValue')}
                           aria-invalid={!inlineFgValid || undefined}
                           value={shownInlineFg}
-                          onChange={(event) =>
-                            updateInlineCodeInput('fg', event.target.value, false, true)
-                          }
+                          onChange={(event) => updateInlineCodeInput('fg', event.target.value)}
                         />
                       </span>
                     </label>
@@ -1703,9 +1699,7 @@ function ThemeHomeInner({
                           aria-label={t('marketplace:themes.home.inlineCode.bgColorValue')}
                           aria-invalid={!inlineBgValid || undefined}
                           value={shownInlineBg}
-                          onChange={(event) =>
-                            updateInlineCodeInput('bg', event.target.value, false, true)
-                          }
+                          onChange={(event) => updateInlineCodeInput('bg', event.target.value)}
                         />
                       </span>
                     </label>

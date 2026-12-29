@@ -126,22 +126,6 @@ import mimoSvg from '@lobehub/icons-static-svg/icons/xiaomimimo.svg?raw'
 import zenmuxSvg from '@lobehub/icons-static-svg/icons/zenmux.svg?raw'
 import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
-import packycodeUrl from '@renderer/assets/providers/packycode.svg'
-import codecatUrl from '@renderer/assets/providers/codecat.svg'
-import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
-import infistarUrl from '@renderer/assets/providers/infistar.svg'
-=======
-import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
-import packycodeUrl from '@renderer/assets/providers/packycode.svg'
-import codecatUrl from '@renderer/assets/providers/codecat.svg'
-import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
-import infistarUrl from '@renderer/assets/providers/infistar.svg'
-import modelgoUrl from '@renderer/assets/providers/modelgo.svg'
-import nexaUrl from '@renderer/assets/providers/nexa.svg'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import yuyuUrl from '@renderer/assets/providers/yuyu.svg'
 import type { BrandIconKey } from './brand-icons'
 
@@ -220,14 +204,12 @@ export const BRAND_ASSETS: Readonly<Record<BrandIconKey, BrandAsset>> = {
   mimo: { kind: 'inline', svg: mimoSvg },
   minimax: { kind: 'img', src: minimaxUrl },
   mistral: { kind: 'img', src: mistralUrl },
-  modelgo: { kind: 'img', src: modelgoUrl, tile: true },
   modelscope: { kind: 'img', src: modelscopeUrl },
   morph: { kind: 'img', src: morphUrl },
   muse: { kind: 'img', src: museUrl },
   nanobanana: { kind: 'img', src: nanobananaUrl },
   nebius: { kind: 'inline', svg: nebiusSvg },
   newapi: { kind: 'img', src: newapiUrl },
-  nexa: { kind: 'img', src: nexaUrl, tile: true },
   nousresearch: { kind: 'inline', svg: nousresearchSvg },
   nova: { kind: 'img', src: novaUrl },
   novita: { kind: 'img', src: novitaUrl },

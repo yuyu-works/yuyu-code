@@ -140,6 +140,22 @@ describe('Marketplace UI installServer naming for <vendor>/mcp (#13474)', () => 
       { id: 'com.stripe/mcp', name: 'stripe', title: 'Stripe' },
       { id: 'com.cloudflare.mcp/mcp', name: 'cloudflare-docs', title: 'Cloudflare Docs' },
     ])
+
+    // Reinstalling keeps the original handle and the projects it was chosen for.
+    const projects = { mode: 'only' as const, paths: ['/repo'] }
+    kept = kept.map((server) =>
+      server.id === 'com.notion/mcp' ? { ...server, name: 'mcp', projects } : server,
+    )
+    expect(
+      await installServer(
+        scope,
+        catalogEntry('com.notion/mcp', 'Notion', 'https://mcp.notion.com/mcp'),
+        'all',
+        {},
+        { silentToast: true },
+      ),
+    ).toBe(true)
+    expect(kept.find(({ id }) => id === 'com.notion/mcp')).toMatchObject({ name: 'mcp', projects })
   })
 })
 

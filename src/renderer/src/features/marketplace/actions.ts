@@ -187,7 +187,8 @@ export async function installServer(
     const had = keptServers(scope).find((s) => s.id === server.id)
     const entry: MarketServer = {
       id: server.id,
-      name: nameOf(server, kept),
+      name: had?.name ?? nameOf(server, kept),
+      ...(had?.projects && { projects: had.projects }),
       title: server.title,
       source: sourceOf(server),
       version: server.version,
