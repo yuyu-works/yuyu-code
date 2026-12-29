@@ -107,7 +107,7 @@ private let baseSettingsObject: [String: JSONValue] = [
     }
 
     // The app target must offer the global patch even when the host also advertises atLimit.
-    var root = URL(fileURLWithPath: #filePath)
+    var root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
     for _ in 0..<5 { root.deleteLastPathComponent() }
     let page = try String(contentsOf: root.appendingPathComponent("YuyuCode/Hosts/AgentsPages.swift"), encoding: .utf8)
     #expect(page.contains("planRunsOut(settings.general)"))
