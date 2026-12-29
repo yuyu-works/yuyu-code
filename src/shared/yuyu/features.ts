@@ -18,7 +18,7 @@ export const PRIVACY_SCREEN: boolean = false
 export const HOSTED_WEB_APP: boolean = false
 
 /** Subscription dates and account actions in desktop Plan limits and agent details. */
-export const SUBSCRIPTION_ACCOUNTS: boolean = false
+export const SUBSCRIPTION_ACCOUNTS: boolean = true
 
 /** Workspace sync across all backends, including private relays and plugins. */
 export const CLOUD_SYNC: boolean = true
