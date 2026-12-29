@@ -85,7 +85,10 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
               if (round.onMessage) await round.onMessage(wire);
               if (wire.kind !== 'json') continue;
               const message = wire.value;
-              if (message.type === 'hello') {
+              if (message.type === 'hello' && message.standby === 'join') {
+                round.hello = message;
+                await round.send({ type: 'standby' });
+              } else if (message.type === 'hello' || message.type === 'standby.promote') {
                 round.hello = message;
                 await round.send({
                   type: 'welcome', protocol: 4, resume: 'test-token',
@@ -93,7 +96,7 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
                   ...await welcome(rounds.length, message),
                 });
               }
-              if (message.type === 'ping') await round.send({ type: 'pong' });
+              if (message.type === 'ping' && !round.manualPongs) await round.send({ type: 'pong' });
             }
           }
         },
@@ -3461,4 +3464,238 @@ test('the terminal grid follows the latest layout on unlock with the same connec
   page.scheduleResize(true);
   await delay(0);
   assert.equal(peer.requests.length, 2);
+});
+
+async function uploadRoute(t, group, protocol = 4, features = ['bytes']) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { RELAY_URL } = await import('../main/ets/index.ts');
+  const peers = group === 'p2p-capable direct' ? peerSystem() : undefined;
+  if (peers) features = features.concat(peerWelcome().features);
+  let read = 0;
+  const f = await fixture(t, round => ({
+    protocol, features, ...(round > 1 ? { resumed: { request: read } } : {}),
+  }), { getRelayGroup: () => group === 'own' ? 'official' : group }, peers);
+  if (!peers && group !== 'direct') {
+    const target = f.link.makeConnection();
+    const origin = group === 'main' ? RELAY_URL : 'https://relay.invalid';
+    await target.prepare(f.host, f.key, [{
+      key: 'relay ' + origin, kind: 'relay', origin, sendsToken: group !== 'own', delay: 0,
+      dial: f.dialer.dialDirect,
+    }]);
+    assert.equal(await f.link.move(f.link.connection, target, false), true);
+  }
+  const peer = f.rounds.at(-1);
+  if (protocol >= 3) await until(() => peer.began);
+  return { ...f, peer, resumeAfter: id => { read = id; }, chunks: () => peer.wireMessages.filter(m => m.kind === 'bytes') };
+}
+
+for (const [group, protocol] of [
+  ['direct', 4], ['p2p-capable direct', 4], ['main', 4], ['official', 4], ['community', 2],
+]) {
+  test('unpaced upload frames on ' + group + ' protocol ' + protocol, async t => {
+    const { link, peer } = await uploadRoute(t, group, protocol);
+    const bytes = new Uint8Array(MAX_CHANNEL_BYTES + 1).fill(9);
+    const done = link.send(attachment(8), bytes);
+    await until(() => peer.requests.length === 1);
+    assert.deepEqual(peer.wireMessages.slice(1), [
+      { kind: 'json', value: { type: 'stream.open', stream: 1, size: bytes.length } },
+      { kind: 'bytes', stream: 1, data: bytes.slice(0, MAX_CHANNEL_BYTES) },
+      { kind: 'bytes', stream: 1, data: bytes.slice(MAX_CHANNEL_BYTES) },
+      { kind: 'json', value: { type: 'stream.end', stream: 1 } },
+      { kind: 'json', value: JSON.parse(attachment(1, { name: 'image.png', mimeType: 'image/png', bytes: { $stream: 1 } })) },
+    ]);
+    await peer.send({ type: 'response', id: 1, result: {} });
+    await done;
+  });
+}
+
+for (const group of ['community', 'own', undefined]) {
+  test('a short request passes a paced upload on ' + (group ?? 'an unknown relay'), async t => {
+    const { link, peer, chunks } = await uploadRoute(t, group, 3);
+    const bytes = new Uint8Array(9000).fill(7);
+    const sending = link.send(attachment(10), bytes);
+    sending.catch(() => {});
+    await until(() => chunks().length > 0);
+    assert.equal(chunks()[0].data.length, 8185);
+    const short = link.send(JSON.stringify({ type: 'request', id: 11, method: 'sessions.list' }));
+    await until(() => peer.requests.length === 1);
+    assert.equal(peer.requests[0].method, 'sessions.list');
+    assert.ok(!peer.messages.some(m => m.type === 'stream.end'));
+    await peer.send({ type: 'response', id: peer.requests[0].id, result: [] });
+    await short;
+    t.mock.timers.tick(34);
+    await until(() => peer.requests.length === 2);
+    assert.deepEqual(Buffer.concat(chunks().map(m => m.data)), Buffer.from(bytes));
+    assert.ok(peer.requests[1].id > peer.requests[0].id);
+    await peer.send({ type: 'response', id: peer.requests[1].id, result: {} });
+    await sending;
+  });
+}
+
+test('two streams share one turn and cancellation wakes the other sender', async t => {
+  const { link, peer, chunks } = await uploadRoute(t, 'community');
+  const first = assert.rejects(link.send(attachment(20), new Uint8Array(30000)), /cancelled/);
+  await until(() => chunks().length === 1);
+  const second = link.send(attachment(21), Uint8Array.of(1, 2, 3));
+  await until(() => peer.messages.some(m => m.type === 'stream.open' && m.stream === 3));
+  assert.deepEqual(chunks().map(m => m.stream), [1]);
+  link.cancelRequest(20);
+  await first;
+  await until(() => peer.messages.some(m => m.type === 'stream.cancel' && m.stream === 1));
+  t.mock.timers.tick(34);
+  await until(() => peer.requests.length === 1);
+  assert.deepEqual(chunks().map(m => [m.stream, m.data.length]), [[1, 8185], [3, 3]]);
+  assert.deepEqual(peer.messages.filter(m => m.type === 'stream.end').map(m => m.stream), [3]);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await second;
+});
+
+test('a seventh upload waits for a reply and a slow reply only holds capacity for 30 seconds', async t => {
+  const { link, peer } = await uploadRoute(t, 'own');
+  link.setForeground(false);
+  const pending = Array.from({ length: 8 }, (_, i) => link.send(attachment(i + 1), new Uint8Array()));
+  await until(() => peer.requests.length >= 6 && !link.connection.uploads.sending);
+  assert.equal(peer.requests.length, 6);
+  const opens = () => peer.messages.filter(m => m.type === 'stream.open').map(m => m.stream);
+  assert.deepEqual(opens(), [1, 3, 5, 7, 9, 11]);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await until(() => peer.requests.length === 7);
+  t.mock.timers.tick(29999);
+  assert.equal(opens().length, 7);
+  t.mock.timers.tick(1);
+  await until(() => peer.requests.length === 8);
+  assert.deepEqual(opens(), [1, 3, 5, 7, 9, 11, 13, 15]);
+  for (const request of peer.requests.slice(1)) await peer.send({ type: 'response', id: request.id, result: {} });
+  await Promise.all(pending);
+});
+
+for (const action of ['drop', 'move', 'standby']) {
+  test('resume a paced upload overtaken by a read request after ' + action, async t => {
+    const f = await uploadRoute(t, 'community');
+    const { link, peer, chunks } = f;
+    const from = link.connection;
+    const bytes = Uint8Array.from({ length: MAX_CHANNEL_BYTES }, (_, i) => i % 251);
+    const upload = link.send(attachment(21), bytes);
+    await until(() => chunks().length === 1);
+    const short = link.send(JSON.stringify({ type: 'request', id: 22, method: 'sessions.list' }));
+    await until(() => peer.requests.length === 1);
+    const read = peer.requests[0].id;
+    f.resumeAfter(read);
+    if (action === 'drop') peer.drop();
+    else {
+      const target = link.makeConnection();
+      await target.prepare(f.host, f.key, from.routes(f.host, false).filter(r => r.kind === 'direct'));
+      if (action === 'standby') {
+        await target.connectPrepared({ resume: from.resumeCursor, standby: 'join' });
+        assert.ok(target.isStandby);
+        link.standby = target;
+        peer.drop();
+      } else {
+        assert.equal(await link.move(from, target, false), true);
+      }
+    }
+    await until(() => f.rounds[2]?.requests.length === 1);
+    t.mock.timers.tick(100);
+    const next = f.rounds[2];
+    assert.equal(chunks().length, 1);
+    assert.equal(peer.messages.some(m => m.type === 'stream.end'), false);
+    assert.deepEqual(next.requests.map(m => m.params.source.bytes), [{ $stream: 3 }]);
+    assert.deepEqual(next.wireMessages.filter(m => m.kind === 'bytes'), [{ kind: 'bytes', stream: 3, data: bytes }]);
+    await next.send({ type: 'response', id: read, result: [] });
+    await next.send({ type: 'response', id: next.requests[0].id, result: {} });
+    await Promise.all([short, upload]);
+    assert.deepEqual(f.received.map(m => m.id), [22, 21]);
+  });
+}
+
+test('path, padded and upload pongs keep separate timing on the same connection', async t => {
+  const { link, peer, chunks } = await uploadRoute(t, 'own');
+  peer.manualPongs = true;
+  const connection = link.connection;
+  const path = t.mock.method(connection.pings, 'pong');
+  const held = t.mock.method(connection.pings, 'hold');
+  const upload = assert.rejects(link.send(attachment(31), new Uint8Array(100000)), /cancelled/);
+  await until(() => chunks().length === 1);
+  const pace = t.mock.method(connection.uploads.pace.current, 'answered');
+  await peer.send({ type: 'pong', pad: 'late trial' });
+  await peer.send({ type: 'pong' }); // The unanswered ping at welcome.
+  await until(() => path.mock.callCount() === 1);
+  assert.equal(pace.mock.callCount(), 0);
+  await connection.ping(5000, null, false);
+  await peer.send({ type: 'pong', behind: 3000 }); // Upload probe.
+  await until(() => pace.mock.callCount() === 1);
+  assert.equal(path.mock.callCount(), 1);
+  assert.equal(held.mock.callCount(), 1);
+  await peer.send({ type: 'pong' }); // Heartbeat.
+  await until(() => pace.mock.callCount() === 2);
+  assert.equal(path.mock.callCount(), 2);
+  link.cancelRequest(31);
+  await upload;
+});
+
+test('a paused share cannot open its stream after a later file', async t => {
+  const { link, peer } = await uploadRoute(t, 'own');
+  const gate = shareUploadGate();
+  gate.held = true;
+  const share = link.send(attachment(61), new Uint8Array(), undefined, () => true, 'noReplay', gate);
+  await until(() => gate.waiting);
+  const file = link.send(attachment(62), new Uint8Array());
+  const short = link.send(JSON.stringify({ type: 'request', id: 63, method: 'sessions.list' }));
+  await until(() => peer.requests.some(r => r.method === 'sessions.list'));
+  gate.resume();
+  await until(() => peer.requests.length === 3);
+  assert.deepEqual(peer.messages.filter(m => m.type === 'stream.open').map(m => m.stream), [1, 3]);
+  for (const request of peer.requests) await peer.send({ type: 'response', id: request.id, result: {} });
+  await Promise.all([share, file, short]);
+});
+
+test('a failed move resumes the same upload without writing during the move', async t => {
+  const { link, peer, chunks } = await uploadRoute(t, 'own');
+  const bytes = new Uint8Array(9000).fill(11);
+  const sending = link.send(attachment(70), bytes);
+  await until(() => chunks().length === 1);
+  const target = link.makeConnection();
+  const wait = Promise.withResolvers();
+  target.connectPrepared = () => wait.promise;
+  const moved = link.move(link.connection, target, false);
+  t.mock.timers.tick(100);
+  await until(() => link.connection.uploads.streams.get(1)?.wake || chunks().length > 1);
+  assert.equal(chunks().length, 1);
+  wait.reject(new Error('Could not switch'));
+  assert.equal(await moved, false);
+  await until(() => peer.requests.length === 1);
+  assert.deepEqual(chunks().map(m => m.stream), [1, 1]);
+  assert.deepEqual(Buffer.concat(chunks().map(m => m.data)), Buffer.from(bytes));
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await sending;
+});
+
+test('old pongs cannot time a new upload when the same relay returns from standby', async t => {
+  const f = await uploadRoute(t, 'community', 4, ['bytes', 'standby']);
+  const { peer, link, chunks } = f;
+  const relay = link.connection;
+  peer.manualPongs = true;
+  const first = assert.rejects(link.send(attachment(1), new Uint8Array(20000)), /cancelled/);
+  await until(() => chunks().length === 1);
+  link.cancelRequest(1);
+  await first;
+  const direct = link.makeConnection();
+  await direct.prepare(f.host, f.key, relay.routes(f.host, false).filter(r => r.kind === 'direct'));
+  assert.equal(await link.move(relay, direct, false), true);
+  await peer.send({ type: 'standby' });
+  await until(() => relay.isStandby);
+  assert.equal(await link.move(direct, relay, true), true);
+  const path = t.mock.method(relay.pings, 'pong');
+  const second = assert.rejects(link.send(attachment(2), new Uint8Array(20000)), /cancelled/);
+  await until(() => chunks().length === 2);
+  const pace = t.mock.method(relay.uploads.pace.current, 'answered');
+  // Two replies from before standby, then the new handshake check.
+  for (let i = 0; i < 3; i++) await peer.send({ type: 'pong' });
+  await until(() => path.mock.callCount() === 1);
+  assert.equal(pace.mock.callCount(), 0);
+  await peer.send({ type: 'pong' });
+  await until(() => pace.mock.callCount() === 1);
+  assert.equal(path.mock.callCount(), 1);
+  link.cancelRequest(2);
+  await second;
 });
