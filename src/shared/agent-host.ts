@@ -4408,10 +4408,7 @@ export interface HostContract
       /** Create the batch with this send. Never stored in the queued prompt or transcript. */
       commentScopes?: SentThreadScope[]
       language?: string
-      /**
-       * The client's id of this message, as on every other method that sends one: a retry with it
-       * gets the first answer and runs nothing, after a restart of the host too.
-       */
+      /** Retries with this id reuse the first answer without resending, even after a restart. */
       requestId?: string
       unarchive?: boolean
     }
