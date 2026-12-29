@@ -3886,6 +3886,15 @@ class SessionModel(
         onSettled: () -> Unit,
         onAnswered: () -> Unit,
     ) {
+        val inbox = host.app?.agentInbox
+        val draftKey = blockingRequestDraftKey(host.id, ref.sessionId, request.answerKey)
+        val submitted = if (request is ThreadRequest.Permission || request is ThreadRequest.Decision ||
+            request is ThreadRequest.BotWorkRequest
+        ) {
+            inbox?.draft(host.id, draftKey, blocking = true)?.takeIf {
+                it.text.isNotBlank() && it.text.trim() == payload["note"]
+            }
+        } else null
         val sent = host.answers.answer(
             sessionId = ref.sessionId,
             request = request,
@@ -3895,6 +3904,7 @@ class SessionModel(
             onRestrictedFailure = onRestrictedFailure,
             onSettled = onSettled,
             onAnswered = { result ->
+                if (submitted != null) inbox?.consumeBlockingNote(host.id, draftKey, submitted)
                 if (result is WorkflowSuggestion) {
                     applyLiveSuggestion(result)
                 }

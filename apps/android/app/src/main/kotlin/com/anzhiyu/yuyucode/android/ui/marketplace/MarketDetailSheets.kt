@@ -1571,18 +1571,18 @@ internal fun McpImportSheet(
                         }
                     }
 
-                    val reservedName = McpImportPlan.isReservedName(pick.name) ||
-                        (pick.name.isEmpty() && McpImportPlan.isReservedName(row.name))
-                    if (row.nameConflict || pick.copy || reservedName || !McpImportPlan.validName(pick.name)) {
+                    if (McpImportPlan.needsNameField(row, pick)) {
+                        val reservedName = McpImportPlan.isReservedName(pick.name)
+                        val nameInUse = pick.name in keptNames
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = when {
                                 reservedName -> YuyuStrings.t("This name is reserved for the app. Choose another.")
-                                row.nameConflict -> YuyuStrings.t("Name already in use — choose a unique name")
+                                nameInUse -> YuyuStrings.t("Name already in use — choose a unique name")
                                 else -> YuyuStrings.t("Server name")
                             },
                             style = YuyuType.tag,
-                            color = if (reservedName) colors.dangerStrong else colors.ink2,
+                            color = if (reservedName || nameInUse) colors.dangerStrong else colors.ink2,
                         )
                         Spacer(Modifier.height(4.dp))
                         MarketTextField(

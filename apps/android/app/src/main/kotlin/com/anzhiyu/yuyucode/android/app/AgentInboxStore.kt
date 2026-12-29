@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -49,6 +50,15 @@ data class DoneBlockingRecord(
     val answeredAtMs: Long,
 )
 
+/** Suggestions preview a reply separately from a handwritten note. */
+data class InboxReplyDraft(
+    val text: String = "",
+    val suggestion: String? = null,
+    val selectedOptionId: String? = null,
+) {
+    val reply: String get() = suggestion ?: text
+}
+
 /**
  * Multi-host reactive store for non-blocking `agentInbox.*` messages plus ephemeral Overview
  * workbench state (deferred blocking items, locally resolved blocking history, dismissed alerts).
@@ -68,6 +78,29 @@ class AgentInboxStore(
 
     private val _dismissedAlerts = MutableStateFlow<Set<String>>(emptySet())
     val dismissedAlerts: StateFlow<Set<String>> = _dismissedAlerts.asStateFlow()
+
+    // An optimistic answer can close the detail page before the host confirms it.
+    private data class DraftKey(val hostId: String, val itemId: String, val blocking: Boolean = false)
+    private val drafts = mutableStateMapOf<DraftKey, InboxReplyDraft>()
+
+    internal fun draft(hostId: String, itemId: String, blocking: Boolean = false): InboxReplyDraft =
+        drafts[DraftKey(hostId, itemId, blocking)] ?: InboxReplyDraft()
+
+    internal fun editDraft(
+        hostId: String,
+        itemId: String,
+        blocking: Boolean = false,
+        change: (InboxReplyDraft) -> InboxReplyDraft,
+    ) {
+        val key = DraftKey(hostId, itemId, blocking)
+        val next = change(drafts[key] ?: InboxReplyDraft())
+        if (next == InboxReplyDraft()) drafts.remove(key) else drafts[key] = next
+    }
+
+    internal fun consumeBlockingNote(hostId: String, itemId: String, submitted: InboxReplyDraft) {
+        val key = DraftKey(hostId, itemId, blocking = true)
+        if (drafts[key] === submitted) drafts.remove(key)
+    }
 
     /** Loads all open + done non-blocking inbox items from [host] (gracefully empty on legacy hosts). */
     suspend fun load(host: HostModel) {
@@ -101,6 +134,7 @@ class AgentInboxStore(
 
     /** Drops cached inbox items and ephemeral state belonging to a removed host. */
     fun removeHost(hostId: String) {
+        drafts.keys.filter { it.hostId == hostId }.forEach { drafts.remove(it) }
         _state.update { cur -> removeAgentInboxHost(cur, hostId) }
         _recentDoneBlocking.update { list -> list.filterNot { it.hostId == hostId } }
     }
@@ -351,3 +385,7 @@ class AgentInboxStore(
         const val MAX_DONE_BLOCKING_RECORDS = 50
     }
 }
+
+/** Matches the blocking item built from a session's waiting request in Overview. */
+internal fun blockingRequestDraftKey(hostId: String, sessionId: String, answerKey: String): String =
+    "blocking:$hostId/$sessionId::req::$answerKey"

@@ -265,6 +265,30 @@ class ArtifactsAndMcpLogicTest {
     }
 
     @Test
+    fun mcpImportKeepsEditingAnAppNameWhileTypingItsReplacement() {
+        val row = McpDiscoveryRow(id = "server", name = "yuyu", spec = McpSpec(JsonObject(emptyMap())))
+        val pick = McpImportPlan.picks(listOf(row), add = true).single()
+        assertTrue(McpImportPlan.needsNameField(row, pick))
+        assertNull(McpImportPlan.choices(listOf(pick), add = true, keptNames = emptyList()))
+
+        val replacement = "myserver"
+        for (length in 1..replacement.length) {
+            val renamed = pick.copy(name = replacement.take(length))
+            assertTrue(McpImportPlan.needsNameField(row, renamed))
+            assertFalse(McpImportPlan.isReservedName(renamed.name))
+        }
+        val renamed = pick.copy(name = replacement)
+        assertEquals(replacement, McpImportPlan.choices(listOf(renamed), add = true, keptNames = emptyList())?.single()?.name)
+        assertNull(McpImportPlan.choices(listOf(renamed.copy(name = "yuyu-code")), add = true, keptNames = emptyList()))
+
+        val ordinary = row.copy(name = "github")
+        val initial = McpImportPick.from(ordinary, checked = true)
+        assertFalse(McpImportPlan.needsNameField(ordinary, initial))
+        assertTrue(McpImportPlan.needsNameField(ordinary.copy(nameConflict = true), renamed))
+        assertTrue(McpImportPlan.needsNameField(ordinary, renamed.copy(copy = true)))
+    }
+
+    @Test
     fun mcpImportPlanAndMarketServerReserveAllAppNames() {
         val reservedNames = listOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
         for (reserved in reservedNames) {

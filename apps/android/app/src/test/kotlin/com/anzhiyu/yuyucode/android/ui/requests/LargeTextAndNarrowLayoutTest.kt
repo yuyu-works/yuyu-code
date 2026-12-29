@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -19,15 +20,19 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -49,6 +54,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CoroutineScope
@@ -121,6 +127,36 @@ class LargeTextAndNarrowLayoutTest {
             }
             collect(root)
             return result
+        }
+
+        // Layout changes can enqueue more work, including a new frame after the first measure.
+        fun settle(ready: () -> Boolean = { true }) {
+            var previous: List<Pair<Int, Rect>>? = null
+            repeat(32) { frame ->
+                draw()
+                val bounds = allNodes().map { it.id to it.boundsInRoot }
+                if (frame >= 4 && bounds == previous && ready()) return
+                previous = bounds
+            }
+            error("Dock did not settle: ${textNodes().values.map { it.layoutInput.text.text }}")
+        }
+
+        fun hasText(text: String) = textNodes().values.any { it.layoutInput.text.text == text }
+
+        fun editor() = allNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+
+        fun scroller() = allNodes().firstOrNull {
+            val range = it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+            range != null && range.maxValue() > 0f && it.config.getOrNull(SemanticsActions.ScrollBy) != null
+        }
+
+        fun scrollToEnd() {
+            val node = scroller() ?: return
+            val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
+            if (range.value() < range.maxValue()) {
+                assertTrue(node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 10_000f))
+            }
+            settle { !hasText(YuyuStrings.t("Scroll down")) }
         }
 
         fun findTextNode(expected: String): Pair<SemanticsNode, TextLayoutResult> =
@@ -203,7 +239,7 @@ class LargeTextAndNarrowLayoutTest {
                 }
             }
             val scene = Scene(activity.window.decorView as ViewGroup, widthDp, heightDp, frames)
-            scene.draw()
+            scene.settle()
             scene.verify()
         } finally {
             controller.close()
@@ -303,13 +339,14 @@ class LargeTextAndNarrowLayoutTest {
                 }
             },
         ) {
+            scrollToEnd()
             val pickButton = assertButtonOnScreen(YuyuStrings.tf("Pick %@ and go", "A"))
             val noneButton = assertButtonOnScreen(YuyuStrings.t("None of these"))
             val reviseButton = assertButtonOnScreen(YuyuStrings.t("Ask for another version"))
 
             assertTrue(
                 "Secondary buttons should stack vertically at 2.0x text size: none=${noneButton.boundsInRoot} revise=${reviseButton.boundsInRoot}",
-                noneButton.boundsInRoot.bottom <= reviseButton.boundsInRoot.top + 1f,
+                reviseButton.boundsInRoot.bottom <= noneButton.boundsInRoot.top + 1f,
             )
             assertTrue(
                 "Stacked buttons should each span the card width",
@@ -350,12 +387,13 @@ class LargeTextAndNarrowLayoutTest {
                 }
             },
         ) {
+            scrollToEnd()
             assertButtonOnScreen(YuyuStrings.tf("Pick %@ and go", "A"))
             val noneButton = assertButtonOnScreen(YuyuStrings.t("None of these"))
             val reviseButton = assertButtonOnScreen(YuyuStrings.t("Ask for another version"))
             assertTrue(
                 "Long secondary buttons should stack at 320dp: none=${noneButton.boundsInRoot} revise=${reviseButton.boundsInRoot}",
-                noneButton.boundsInRoot.bottom <= reviseButton.boundsInRoot.top + 1f,
+                reviseButton.boundsInRoot.bottom <= noneButton.boundsInRoot.top + 1f,
             )
 
             assertTrue(noneButton.config[SemanticsActions.OnClick].action!!.invoke())
@@ -363,17 +401,18 @@ class LargeTextAndNarrowLayoutTest {
         }
     }
 
-    @Test
-    fun permissionDockButtonsAndRejectWithNoteStayOnScreenAndClickableAtLargestTextSize() {
-        val requests = samplePermissionRequests()
+    private fun withDock(
+        requests: List<ThreadRequest>,
+        fontScale: Float = 2f,
+        onAnswer: (String, Map<String, Any?>) -> Unit = { _, _ -> error("Unexpected answer") },
+        verify: Scene.(setKeyboardHeight: (Int) -> Unit) -> Unit,
+    ) {
         val pause = settledPause(requests)
-        val answers = mutableListOf<Pair<String, Map<String, Any?>>>()
-
+        val keyboard = mutableIntStateOf(0)
         withScene(
             widthDp = 411,
             heightDp = 891,
-            fontScale = 2.0f,
-            locale = "en",
+            fontScale = fontScale,
             content = {
                 Box(modifier = Modifier.fillMaxSize()) {
                     RequestDock(
@@ -383,23 +422,160 @@ class LargeTextAndNarrowLayoutTest {
                         onSelectIndex = {},
                         replyInstead = false,
                         onToggleReplyInstead = {},
-                        onAnswer = { _, decision, payload -> answers += decision to payload },
+                        onAnswer = { _, decision, payload -> onAnswer(decision, payload) },
+                        keyboardInsets = WindowInsets(bottom = keyboard.intValue),
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
             },
         ) {
+            verify(this) { keyboard.intValue = it }
+        }
+    }
+
+    @Test
+    fun unseenDecisionOptionsRequireReviewBeforePicking() {
+        val sample = sampleDecisionRequest().entry
+        val request = ThreadRequest.Decision(
+            sample.copy(options = (1..8).map { n ->
+                DecisionOption(id = "v$n", label = "Version $n", summary = "Consider the changes in version $n.")
+            }),
+        )
+        val answers = mutableListOf<String>()
+        withDock(listOf(request), onAnswer = { action, _ -> answers += action }) {
+            val hint = YuyuStrings.t("Scroll down")
+            val pick = YuyuStrings.tf("Pick %@ and go", "A")
+            assertButtonOnScreen(hint)
+            assertTrue(assertButtonOnScreen(pick).config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
+            assertTrue("Picking must not skip the remaining options", answers.isEmpty())
+            val range = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange]
+            val before = range.value()
+            assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
+            settle { range.value() > before }
+            scrollToEnd()
+            assertFalse(hasText(hint))
+            assertTrue(answers.isEmpty())
+        }
+    }
+
+    @Test
+    fun reviewingPermissionFilesResetsForChangedContentEvenAtTheSameHeight() {
+        val permission = samplePermissionRequests().first().permission.copy(reason = null)
+        fun files(version: String) = ThreadRequest.Permission(
+            tool = ToolEntry(
+                id = "edits",
+                title = "Edit files",
+                toolKind = ToolEntry.Kind.EDIT,
+                content = (1..3).map { index ->
+                    ToolContent.Diff(path = "file$index.txt", newText = "one\ntwo\nthree\nfour\n$version")
+                },
+            ),
+            permission = permission,
+        )
+        val request = mutableStateOf(files("five"))
+        val pause = settledPause(listOf(request.value))
+        val hint = YuyuStrings.t("Scroll down")
+        withScene(
+            widthDp = 411, heightDp = 891, fontScale = 2f,
+            content = {
+                RequestDock(
+                    requests = listOf(request.value),
+                    pause = pause,
+                    activeIndex = 0,
+                    onSelectIndex = {},
+                    replyInstead = false,
+                    onToggleReplyInstead = {},
+                    onAnswer = { _, _, _ -> error("Unread files must not be approved") },
+                )
+            },
+        ) {
+            assertButtonOnScreen(hint)
+            val allow = assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(allow.config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
+            scrollToEnd()
+            assertFalse(hasText(hint))
+            request.value = files("last")
+            settle { hasText(hint) }
+            assertButtonOnScreen(hint)
+            assertEquals(0f, requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+        }
+    }
+
+    @Test
+    fun permissionButtonsStayOnScreenAndDenyAnswersOnce() {
+        val answers = mutableListOf<Pair<String, Map<String, Any?>>>()
+        withDock(samplePermissionRequests(), onAnswer = { action, data -> answers += action to data }) {
             assertButtonOnScreen(YuyuStrings.t("Allow once"))
             assertButtonOnScreen(YuyuStrings.t("Always allow"))
+            assertButtonOnScreen(YuyuStrings.t("Reject with note…"))
             val denyButton = assertButtonOnScreen(YuyuStrings.t("Deny"))
-            val rejectWithNoteButton = assertButtonOnScreen(YuyuStrings.t("Reject with note…"))
-
             assertTrue(denyButton.config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
             assertEquals(listOf("reject_once" to mapOf<String, Any?>("optionId" to "reject_once")), answers)
+        }
+    }
 
-            assertTrue(rejectWithNoteButton.config[SemanticsActions.OnClick].action!!.invoke())
-            draw()
+    private fun Scene.verifyEditorAcrossKeyboard(setKeyboardHeight: (Int) -> Unit) {
+        val field = editor()
+        assertTrue(field.config[SemanticsActions.OnClick].action!!.invoke())
+        fun focused() = editor().config.getOrNull(SemanticsProperties.Focused) == true
+        settle { focused() }
+
+        fun keyboard(height: Int, text: String) {
+            setKeyboardHeight(height)
+            settle()
+            assertEquals("The same editor must keep the input connection", field.id, editor().id)
+            assertTrue("Focus lost at keyboard height $height", focused())
+            assertEquals(text, editor().config[SemanticsProperties.EditableText].text)
+        }
+
+        keyboard(300, "")
+        assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Draft")))
+        settle { editor().config[SemanticsProperties.EditableText].text == "Draft" }
+        keyboard(0, "Draft")
+        keyboard(300, "Draft")
+        assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Draft continued")))
+        settle { editor().config[SemanticsProperties.EditableText].text == "Draft continued" }
+        keyboard(0, "Draft continued")
+    }
+
+    @Test
+    fun rejectingWithANoteKeepsTheEditorAcrossKeyboardChanges() {
+        withDock(samplePermissionRequests()) { keyboard ->
+            val reject = assertButtonOnScreen(YuyuStrings.t("Reject with note…"))
+            assertTrue(reject.config[SemanticsActions.OnClick].action!!.invoke())
+            settle { hasText(YuyuStrings.t("Back")) }
             assertButtonOnScreen(YuyuStrings.t("Back"))
+            verifyEditorAcrossKeyboard(keyboard)
+            assertButtonOnScreen(YuyuStrings.t("Send feedback"))
+        }
+    }
+
+    @Test
+    fun decisionNoteKeepsTheEditorAcrossKeyboardChanges() {
+        withDock(listOf(sampleDecisionRequest()), fontScale = 1f) { keyboard ->
+            verifyEditorAcrossKeyboard(keyboard)
+        }
+    }
+
+    @Test
+    fun decisionRevisionPromptAndTextSurviveKeyboardChanges() {
+        withDock(listOf(sampleDecisionRequest())) { keyboard ->
+            scrollToEnd()
+            val revise = assertButtonOnScreen(YuyuStrings.t("Ask for another version"))
+            assertTrue(revise.config[SemanticsActions.OnClick].action!!.invoke())
+            val prompt = YuyuStrings.t("Describe what to change for another version…")
+            settle { hasText(prompt) }
+            keyboard(300)
+            settle()
+            assertTrue(hasText(prompt))
+            assertTrue(editor().config[SemanticsProperties.Focused])
+            keyboard(0)
+            settle()
+            assertTrue(hasText(prompt))
+            verifyEditorAcrossKeyboard(keyboard)
         }
     }
 

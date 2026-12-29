@@ -316,6 +316,11 @@ object McpImportPlan {
     /** Validates an MCP server short name and rejects reserved app names. */
     fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
 
+    /** Keep the editor for the original name even after the first valid keystroke. */
+    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean =
+        row.nameConflict || pick.copy || !validName(row.name) ||
+            row.sources.any { it.id == pick.sourceId && !validName(it.name) }
+
     /** Builds initial pick rows for the import or add sheet. */
     fun picks(rows: List<McpDiscoveryRow>, add: Boolean, given: String? = null): List<McpImportPick> =
         rows.filter { add || it.existing.isEmpty() || it.id == given }

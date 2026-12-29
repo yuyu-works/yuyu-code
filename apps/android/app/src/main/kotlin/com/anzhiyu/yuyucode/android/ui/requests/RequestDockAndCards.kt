@@ -221,6 +221,7 @@ internal fun RequestDock(
     selectedDecisionOptionId: ((String) -> String?)? = null,
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
+    keyboardInsets: WindowInsets = WindowInsets.ime,
     onOpenWorkSession: ((hostId: String?, sessionId: String) -> Unit)? = null,
 ) {
     if (requests.isEmpty()) return
@@ -230,7 +231,7 @@ internal fun RequestDock(
     val current = requests[safeIndex]
 
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeBottomPx = keyboardInsets.getBottom(density)
     pause.show(
         item = AnswerableItem(
             id = current.answerKey,
@@ -249,11 +250,15 @@ internal fun RequestDock(
     AnnounceItemByItself(pauseView, formatRequestHeaderHeadline(requestHeadline(current, hostState?.name, sessionAgentName)))
 
     val dockShape = RoundedCornerShape(30.dp)
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val config = LocalConfiguration.current
+    val screenHeightDp = config.screenHeightDp
+    val adaptive = canAdaptRequestDock(
+        config.screenWidthDp, screenHeightDp, config.smallestScreenWidthDp, density.fontScale,
+    )
     val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
     val preferredMaxHeight = minOf(
-        resolveRequestDockMaxHeightDp(screenHeightDp, density.fontScale),
+        resolveRequestDockMaxHeightDp(screenHeightDp, if (adaptive) density.fontScale else 1f),
         visibleBudgetDp,
     ).dp
     BoxWithConstraints(
@@ -266,11 +271,6 @@ internal fun RequestDock(
         } else {
             preferredMaxHeight
         }
-        val bodyScrollState = rememberScrollState()
-        LaunchedEffect(current.answerKey, (current as? ThreadRequest.BotTargetAccess)?.entry?.handoff) {
-            bodyScrollState.scrollTo(0)
-        }
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -410,10 +410,6 @@ internal fun RequestDock(
                     }
                 }
 
-                // Keep header pinned and let Decision / Permission cards scroll their details
-                // independently of their answer buttons so actions never clip off-screen at large
-                // text sizes or narrow widths.
-                val canPinActions = imeBottomPx == 0 && resolvedMaxHeight >= 320.dp
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -430,11 +426,14 @@ internal fun RequestDock(
                             .weight(1f, fill = false),
                         label = "requestDockBody",
                     ) { req ->
-                        val reqPinsActions = canPinActions &&
-                            (req is ThreadRequest.Permission || req is ThreadRequest.Decision)
-                        val fallbackScrollState = rememberScrollState()
-                        val reqScrollState = if (req.answerKey == current.answerKey) bodyScrollState else fallbackScrollState
-                        val contentBlock: @Composable () -> Unit = {
+                        val hasSections = req is ThreadRequest.Permission || req is ThreadRequest.Decision
+                        val scrollKey = if (hasSections) req else (req as? ThreadRequest.BotTargetAccess)?.entry?.handoff
+                        val scroll = remember(req.answerKey, scrollKey) { ScrollState(0) }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().then(
+                                if (hasSections) Modifier else Modifier.verticalScroll(scroll),
+                            ),
+                        ) {
                             AnswerPauseScope(pauseView) {
                                 RequestInteractiveContent(
                                     request = req,
@@ -463,19 +462,8 @@ internal fun RequestDock(
                                     selectedDecisionOptionId = selectedDecisionOptionId,
                                     onSelectDecisionOption = onSelectDecisionOption,
                                     onOpenDecisionCompare = onOpenDecisionCompare,
-                                    dockDetailsScrollState = if (reqPinsActions) reqScrollState else null,
+                                    dock = if (hasSections) RequestDockViewport(scroll, adaptive, imeBottomPx > 0) else null,
                                 )
-                            }
-                        }
-                        if (reqPinsActions) {
-                            contentBlock()
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .verticalScroll(reqScrollState),
-                            ) {
-                                contentBlock()
                             }
                         }
                     }
@@ -524,7 +512,7 @@ internal fun RequestInteractiveContent(
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
     inOwnSession: Boolean = false,
-    dockDetailsScrollState: ScrollState? = null,
+    dock: RequestDockViewport? = null,
 ) {
     val haptics = rememberYuyuHaptics()
     val pause = LocalAnswerPause.current?.pause
@@ -543,7 +531,11 @@ internal fun RequestInteractiveContent(
     RequestFoldsScope(folds) {
     when (request) {
         is ThreadRequest.Permission ->
-            PermissionRequestBody(request, compact, hapticOnAnswer, inOwnSession, onOpenSession, dockDetailsScrollState)
+            PermissionRequestBody(
+                request, compact, hapticOnAnswer, inOwnSession, onOpenSession,
+                note = rememberRequestNote(request, host, sessionId),
+                dock = dock,
+            )
         is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, hapticOnAnswer, onOpenSession)
         is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, hapticOnAnswer)
@@ -595,7 +587,10 @@ internal fun RequestInteractiveContent(
         }
         is ThreadRequest.BotSshAccess -> BotSshAccessRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.BotChannelReply -> BotChannelReplyRequestBody(request, compact, hapticOnAnswer)
-        is ThreadRequest.BotWorkRequest -> BotWorkRequestBody(request, compact, hapticOnAnswer, onOpenSession)
+        is ThreadRequest.BotWorkRequest -> BotWorkRequestBody(
+            request, compact, hapticOnAnswer, onOpenSession,
+            note = rememberRequestNote(request, host, sessionId),
+        )
         is ThreadRequest.BotDelivery -> BotDeliveryRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.RoutineChange -> RoutineChangeRequestBody(
             entry = request.entry,
@@ -650,7 +645,8 @@ internal fun RequestInteractiveContent(
             onSelectOption = onSelectDecisionOption?.let { cb -> { optId -> cb(request.entry.id, optId) } },
             onOpenCompare = onOpenDecisionCompare?.let { cb -> { cb(request.entry) } },
             onAnswer = hapticOnAnswer,
-            detailsScrollState = dockDetailsScrollState,
+            note = rememberRequestNote(request, host, sessionId),
+            dock = dock,
         )
         is ThreadRequest.FileAccess -> FileAccessRequestBody(
             entry = request.entry,
@@ -673,13 +669,12 @@ private fun PermissionRequestBody(
     onAnswer: (String, Map<String, Any?>) -> Unit,
     inOwnSession: Boolean,
     onOpenSession: (() -> Unit)?,
-    detailsScrollState: ScrollState? = null,
+    note: RequestNote,
+    dock: RequestDockViewport?,
 ) {
     val colors = Palette.colors
     val tool = request.tool
     val options = request.permission.options
-    var noteMode by remember(request.id) { mutableStateOf(false) }
-    var noteText by remember(request.id) { mutableStateOf("") }
 
     val diffs = remember(tool) {
         tool.content.filterIsInstance<ToolContent.Diff>()
@@ -700,7 +695,7 @@ private fun PermissionRequestBody(
     }
     val presentation = remember(request) { buildPermissionRequestPresentation(request) }
     val folds = LocalRequestFolds.current
-    val folded = folds?.any == true
+    val folded = folds?.sectionsFolded == true
     val allowStep = allowStep(presentation, inOwnSession, folded = folded)
     val mustShowAll = allowStep == AllowStep.SHOW || (allowStep == AllowStep.CONFIRM && folded)
     val orderedOptions = remember(options, risk, allowStep, mustShowAll) {
@@ -726,8 +721,9 @@ private fun PermissionRequestBody(
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val detailsContent: @Composable () -> Unit = {
+    RequestSections(
+        dock = dock,
+        details = {
             // Clarify what kind of permission is being requested above the target preview.
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -762,38 +758,24 @@ private fun PermissionRequestBody(
                 diffPaths = diffPaths,
             )
             AskedAccessRows(tool)
-        }
-
-        if (detailsScrollState != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(detailsScrollState),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                detailsContent()
-            }
-        } else {
-            detailsContent()
-        }
-
+        },
+    ) {
         // Reject-with-note input flow.
-        if (noteMode) {
+        if (note.noteMode) {
             RequestTextInputBox(
-                value = noteText,
-                onValueChange = { noteText = it },
+                value = note.text,
+                onValueChange = { note.text = it },
                 placeholder = YuyuStrings.t("Tell the agent what to do instead…"),
                 singleLine = false,
             )
             AdaptiveRequestActionBar(
                 compact = compact,
                 secondaryText = YuyuStrings.t("Back"),
-                onSecondaryClick = { noteMode = false },
+                onSecondaryClick = { note.noteMode = false },
                 primaryText = YuyuStrings.t("Send feedback"),
                 primaryStyle = YuyuButtonStyle.Danger,
                 primaryIcon = YuyuIcon.Send,
-                primaryEnabled = noteText.isNotBlank(),
+                primaryEnabled = note.text.isNotBlank(),
                 onPrimaryClick = {
                     val rejectOpt = options.firstOrNull { it.note == true }
                         ?: options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
@@ -801,7 +783,7 @@ private fun PermissionRequestBody(
                     val decision = rejectOpt?.kind?.rawValue ?: "reject_once"
                     val payload = buildMap<String, Any?> {
                         if (rejectOpt != null) put("optionId", rejectOpt.id)
-                        put("note", noteText.trim())
+                        put("note", note.text.trim())
                     }
                     onAnswer(decision, payload)
                 },
@@ -813,7 +795,7 @@ private fun PermissionRequestBody(
                     icon = YuyuIcon.External,
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
-                    maxLines = Int.MAX_VALUE,
+                    maxLines = if (dock?.adaptive == true) Int.MAX_VALUE else 1,
                     onClick = onOpenSession,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -823,7 +805,7 @@ private fun PermissionRequestBody(
                     icon = YuyuIcon.ChevronDown,
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
-                    maxLines = Int.MAX_VALUE,
+                    maxLines = if (dock?.adaptive == true) Int.MAX_VALUE else 1,
                     onClick = { folds?.openAll() },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -908,7 +890,7 @@ private fun PermissionRequestBody(
                             .align(Alignment.End)
                             .heightIn(min = 36.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { noteMode = true }
+                            .clickable { note.noteMode = true }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -4564,6 +4546,7 @@ private fun BotWorkRequestBody(
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
     onOpenSession: (() -> Unit)?,
+    note: RequestNote,
 ) {
     val entry = request.entry
     val subRequest = remember(entry) { resolveBotWorkApprovalSubRequest(entry) }
@@ -4581,7 +4564,9 @@ private fun BotWorkRequestBody(
             )
         }
         when (subRequest) {
-            is ThreadRequest.Permission -> PermissionRequestBody(subRequest, compact, onAnswer, false, onOpenSession)
+            is ThreadRequest.Permission -> PermissionRequestBody(
+                subRequest, compact, onAnswer, false, onOpenSession, note, dock = null,
+            )
             is ThreadRequest.Questions -> QuestionsRequestBody(subRequest, compact, onAnswer)
             is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(subRequest, compact, onAnswer, onOpenSession)
             is ThreadRequest.Elicitation -> ElicitationRequestBody(subRequest, compact, onAnswer)
