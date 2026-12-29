@@ -66,9 +66,12 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts/model'
 import {
+  artifactPageRequest,
   clearArtifactScrollForPanelArtifact,
   migrateArtifactScrollPanel,
   setViewerState,
+  type ArtifactPageRequest,
+  type OpenArtifactOptions,
 } from '@renderer/stores/artifact-viewer'
 import {
   allPanes,
@@ -3822,6 +3825,8 @@ export function setArtifactsView(patch: Partial<ViewStore['artifactsView']>): vo
   useViewStore.setState((s) => ({ artifactsView: { ...s.artifactsView, ...patch } }))
 }
 
+export type { ArtifactPageRequest }
+
 /** The page requests of the viewer in the main area, beside each panel's. */
 export const MAIN_ARTIFACT_PANEL = 'main'
 
@@ -3831,36 +3836,17 @@ export const MAIN_ARTIFACT_PANEL = 'main'
  */
 export function openArtifact(
   id: string,
-  {
-    history = false,
-    page,
-    slide,
-    version,
-  }: {
-    history?: boolean
-    page?: string
-    slide?: number
-    version?: number | null
-  } = {},
+  { history = false, page, slide, version }: OpenArtifactOptions = {},
 ): void {
   guardViewChange(() => {
     if (version !== undefined) setViewerState(id, { version })
     useViewStore.setState((s) => {
       const sideArtifactPage = { ...s.sideArtifactPage }
-      if (page)
-        sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
-          artifactId: id,
-          pageId: page,
-          seq: ++pageRequests,
-        }
-      else if (slide)
-        sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
-          artifactId: id,
-          pageId: '',
-          slide,
-          seq: ++pageRequests,
-        }
-      else delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
+      if (page || slide) {
+        sideArtifactPage[MAIN_ARTIFACT_PANEL] = artifactPageRequest(id, page, slide)
+      } else {
+        delete sideArtifactPage[MAIN_ARTIFACT_PANEL]
+      }
       const back = s.main.kind === 'artifact' ? s.main.back : s.main
       const next: MainView = {
         kind: 'artifact',
@@ -4809,19 +4795,6 @@ export function showSidePane(projectPath: string, pane: SidePane): void {
   }
 }
 
-/** A canvas page the artifact pane brings into view once it has laid it out. */
-export interface ArtifactPageRequest {
-  artifactId: string
-  /** A canvas page's id; empty for a deck's slide. */
-  pageId: string
-  /** A deck's slide, from 1. */
-  slide?: number
-  /** Tells a repeated request for the same page from one already handled. */
-  seq: number
-}
-
-let pageRequests = 0
-
 // Per panel, the key of the tab its row shows as selected, which a tab opened from a list in the
 // panel goes after. The row says, since a terminal, page or device is chosen in its own store.
 const selectedKeys = new Map<string, string>()
@@ -5162,7 +5135,7 @@ export function showArtifactPage(
   useViewStore.setState((s) => ({
     sideArtifactPage: {
       ...s.sideArtifactPage,
-      [panel]: { artifactId: id, pageId, seq: ++pageRequests },
+      [panel]: artifactPageRequest(id, pageId),
     },
   }))
 }
