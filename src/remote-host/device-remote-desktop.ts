@@ -448,9 +448,9 @@ export function bridgeRemoteDesktopDataLane(
             .catch(() => {})
           return
         }
-        pictures.push(data, (part, start, continuation) =>
+        pictures.push(data, (part, start) =>
           to
-            .write(part, { signal: dedicated ? leaving.signal : undefined, start, continuation })
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start })
             .then(reportBackpressure),
         )
       }

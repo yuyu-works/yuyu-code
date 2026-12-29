@@ -39,13 +39,9 @@ export class PictureWrites {
     private readonly report: (bytes: number, stalled: boolean, startedSeq?: number) => void,
   ) {}
 
-  push(
-    chunk: Uint8Array,
-    write: (data: Uint8Array, start: () => boolean, continuation: boolean) => Promise<void>,
-  ): void {
+  push(chunk: Uint8Array, write: (data: Uint8Array, start: () => boolean) => Promise<void>): void {
     // Main always holds a split header. A single chunk can end one picture and start another.
     while (chunk.length && !this.closed) {
-      const continuation = !!this.partial
       let picture = this.partial
       if (!picture) {
         const kind = chunk.length >= HEADER && byteToFrameKind(chunk[1]!)
@@ -85,21 +81,17 @@ export class PictureWrites {
         this.writes.delete(entry)
         this.check()
       }
-      void write(
-        data,
-        () => {
-          if (picture.started) return true
-          // The socket can include part of an outstanding write. Either watermark
-          // is enough; adding them would charge the same bytes twice.
-          if (picture.dropped) return false
-          if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
-          if (picture.dropped) return false
-          picture.started = true
-          if (picture.seq !== undefined) this.startedSeq = picture.seq
-          return true
-        },
-        continuation,
-      ).then(done, done)
+      void write(data, () => {
+        if (picture.started) return true
+        // The socket can include part of an outstanding write. Either watermark
+        // is enough; adding them would charge the same bytes twice.
+        if (picture.dropped) return false
+        if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
+        if (picture.dropped) return false
+        picture.started = true
+        if (picture.seq !== undefined) this.startedSeq = picture.seq
+        return true
+      }).then(done, done)
       this.check()
     }
   }

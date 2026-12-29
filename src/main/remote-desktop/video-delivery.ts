@@ -18,8 +18,6 @@ export class VideoDelivery {
   private draining = false
   private media = false
   private timeout?: ReturnType<typeof setTimeout>
-  // Zero once media opens or reliable delivery has proved sustainable.
-  // Until then, a failed media attempt can be followed by another.
   private negotiateUntil?: number
   private slow = false
   private healthySince?: number
@@ -101,7 +99,8 @@ export class VideoDelivery {
     // Even with a quick first ACK, the transport may have accepted a whole
     // credit window before the first local stall. Let that window drain while
     // the viewer negotiates media. Later retries credit time already in flight.
-    const startup = localStall && this.supportsMedia && this.rate && this.negotiateUntil !== 0
+    const startup =
+      localStall && this.supportsMedia && this.rate && this.negotiateUntil === undefined
     const wait = startup ? 3 * RETRY_MS : Math.max(0, IDLE_MS - (performance.now() - first.at))
     this.timeout = setTimeout(() => {
       if (startup) this.negotiateUntil = 0
@@ -150,9 +149,9 @@ export class VideoDelivery {
     if (!last) return
     const now = performance.now()
     const elapsed = now - last.at
-    // Leave room for route probes before another large reliable key.
-    if (this.draining && this.supportsMedia && this.rate && this.negotiateUntil !== 0)
-      this.negotiateUntil = elapsed >= IDLE_MS ? now + RETRY_MS : 0
+    // Leave the first route probes room before another large reliable key.
+    if (this.draining && this.supportsMedia && this.rate)
+      this.negotiateUntil ??= elapsed >= IDLE_MS ? now + RETRY_MS : 0
     if (this.rate && elapsed < IDLE_MS) {
       this.healthySince ??= now
       if (now - this.healthySince >= RETRY_MS) this.negotiateUntil = 0
