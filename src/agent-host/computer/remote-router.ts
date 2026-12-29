@@ -131,6 +131,7 @@ export class ComputerToolsRouter {
   >()
   /** Per-session sequence bumped on each control action to drop stale out-of-order replies. */
   private readonly controlSeq = new Map<string, number>()
+  private readonly lastStop = new Map<string, number>()
   /** Never reuse a token if the same session is unloaded and later resumed. */
   private nextTurnSeq = 1
   private readonly turnSeq = new Map<string, number>()
@@ -186,6 +187,9 @@ export class ComputerToolsRouter {
     if (refusal) return failure('unavailable', refusal, 'session_state')
 
     const callTurnSeq = this.currentTurn(sessionId)
+    const stop = this.lastStop.get(sessionId)
+    const ended = () =>
+      this.turnSeq.get(sessionId) !== callTurnSeq || this.lastStop.get(sessionId) !== stop
     let target: HostBridgeRef
     try {
       target = await this.deps.resolveHost(hostRef)
@@ -194,7 +198,7 @@ export class ComputerToolsRouter {
       return failure('unavailable', message, 'host_offline')
     }
 
-    if (this.turnSeq.get(sessionId) !== callTurnSeq) return stoppedError(target.name)
+    if (ended()) return stoppedError(target.name)
     if (target.self || target.hostId === null) {
       if (isComputerScreenToolName(name)) {
         return this.callLocalScreen(sessionId, name, rest)
@@ -221,7 +225,7 @@ export class ComputerToolsRouter {
     // Ensure any prior turn's release for this host completes (or retries if previously offline)
     // before the new turn's call reaches the target host.
     await this.flushPendingRemoteRelease(sessionId, target.hostId, target.name)
-    if (this.turnSeq.get(sessionId) !== callTurnSeq) return stoppedError(target.name)
+    if (ended()) return stoppedError(target.name)
     if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {
       return stoppedError(target.name)
     }
@@ -307,6 +311,7 @@ export class ComputerToolsRouter {
   /** Forwards Take over / Hand back / Stop from the local composer row or shortcut to remote or local screen holds. */
   async control(sessionId: string, action: 'take-over' | 'hand-back' | 'stop'): Promise<void> {
     const seq = this.bumpControlSeq(sessionId)
+    if (action === 'stop') this.lastStop.set(sessionId, seq)
     const turnSeq = this.turnSeq.get(sessionId) ?? 0
     const tasks: Promise<void>[] = []
 
@@ -423,6 +428,7 @@ export class ComputerToolsRouter {
   /** Releases any remote or local screen hold (including stopped ones) when the turn ends. */
   turnEnded(sessionId: string): void {
     this.turnSeq.delete(sessionId)
+    this.lastStop.delete(sessionId)
     this.bumpControlSeq(sessionId)
     this.appliedControl.delete(sessionId)
     const pending = this.pendingRemote.get(sessionId)
@@ -496,6 +502,7 @@ export class ComputerToolsRouter {
     this.pendingReleaseLocalScreen.clear()
     this.appliedControl.clear()
     this.controlSeq.clear()
+    this.lastStop.clear()
     this.turnSeq.clear()
     this.publishOutgoingHold()
     await Promise.allSettled([
@@ -534,7 +541,9 @@ export class ComputerToolsRouter {
     if (refusal) return failure('unavailable', refusal, 'session_state')
     if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
     const callTurnSeq = this.currentTurn(sessionId)
+    const stop = this.lastStop.get(sessionId)
     await this.flushPendingLocalScreenRelease(sessionId)
+    if (this.lastStop.get(sessionId) !== stop) return stoppedError()
     if (this.turnSeq.get(sessionId) !== callTurnSeq) return stoppedError()
     if (this.stoppedLocalScreen.has(sessionId)) return stoppedError()
     // The bridge switches the live surface to the whole screen, invalidating the window.

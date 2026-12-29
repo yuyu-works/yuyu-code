@@ -195,7 +195,20 @@ async function reportingRun(queueFollowUp = false) {
   }
   finish(first, 'Waiting for the issue.')
   await window.until(() => routines.waitingForChildren(parent))
-  return { window, host, exited, from, to, runId, routineId, parent, child, work, finish, activeTurn }
+  return {
+    window,
+    host,
+    exited,
+    from,
+    to,
+    runId,
+    routineId,
+    parent,
+    child,
+    work,
+    finish,
+    activeTurn,
+  }
 }
 
 it('releases a folder change that would block a queued child turn owed to a routine', async () => {

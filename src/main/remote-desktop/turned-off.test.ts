@@ -267,6 +267,24 @@ describe('turned off while the program is about to start', () => {
 })
 
 describe('turned off while the program runs', () => {
+  it('keeps a window gate during the screen permission restart', async () => {
+    const h = await setUp()
+    await h.bridge.ensureStarted(BINARY)
+    const close = vi.fn()
+    h.service.connectComputerLiveGate({
+      close,
+      onClose: vi.fn(),
+      onMessage: vi.fn(),
+      send: vi.fn(),
+    })
+    await h.service.screenPermissionGranted()
+    expect(h.received).toContain('quit')
+    expect(close).not.toHaveBeenCalled()
+    h.settings.enabled = false
+    h.service.onSettingsChanged(h.settings)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('keeps a new window gate through idle shutdown but closes it on disable', async () => {
     const h = await setUp()
     const stopping = Promise.withResolvers<void>()

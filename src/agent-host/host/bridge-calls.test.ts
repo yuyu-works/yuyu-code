@@ -7,7 +7,7 @@ import { requireReachable } from '../unreachable-host'
 import { stillAway } from '../bots/bot-targets'
 import { BridgeCalls } from './bridge-calls'
 import { mainPausedCheck } from './main-paused'
-import { HOST_BRIDGE_DISCOVERY_TIMEOUT_MS } from './timings'
+import { HOST_BRIDGE_CALL_TIMEOUT_MS, HOST_BRIDGE_DISCOVERY_TIMEOUT_MS } from './timings'
 
 const LAPTOP: HostBridgeTarget = {
   hostId: 'laptop',
@@ -72,6 +72,23 @@ afterEach(() => {
 })
 
 describe('BridgeCalls', () => {
+  it.each([false, true])('keeps a single SSH wake out of full lists (late: %s)', async (late) => {
+    const { sent, calls, lateBotTargets } = setUp()
+    const list = calls.callBots({ kind: 'list_targets' })
+    await vi.advanceTimersByTimeAsync(HOST_BRIDGE_DISCOVERY_TIMEOUT_MS)
+    expect(await list).toMatchObject({ ok: false, code: 'timeout' })
+    const wake = calls.callBots({ kind: 'list_targets', retryHostId: 'laptop' })
+    await vi.advanceTimersByTimeAsync(
+      late ? HOST_BRIDGE_CALL_TIMEOUT_MS : HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
+    )
+    const single = { ok: true, data: [LAPTOP] } as const
+    calls.botResult(sent[1]!.callId, single)
+    expect(await wake).toMatchObject(late ? { ok: false, code: 'timeout' } : single)
+    expect(lateBotTargets).not.toHaveBeenCalled()
+    calls.botResult(sent[0]!.callId, { ok: true, data: ['all'] })
+    expect(lateBotTargets).toHaveBeenCalledWith(['all'])
+  })
+
   it('waits for a cold Bot handoff and adopts a late receipt once by request id', async () => {
     const { sent, calls, lateHandoff, lateDispatch } = setUp()
     const start = (requestId: string) =>
