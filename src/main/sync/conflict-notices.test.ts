@@ -662,6 +662,57 @@ describe('peer conflict notices', () => {
     expect(await b.read('note')).toBe('second')
   })
 
+  it.each(['AAAA', 'AA=='])(
+    'lets only the sender repair an unreadable notice (%s) with a confirmed key',
+    async (placeholder) => {
+      const { gateway, a, syncA, syncB } = await writers()
+      await syncB.sync()
+      const { masterKey } = (await a.keys.loadKey('acc'))!
+      const etag = await rewriteNotice(gateway, masterKey, {})
+      const notice = gateway.item('acc', 'conflict-notice-')
+      notice.blob = Buffer.from(placeholder, 'base64')
+      gateway.requests.length = 0
+      expect((await syncA.sync()).status).toBe('ok')
+      expect.soft((await syncA.getStatus()).issues).toEqual([])
+      expect(gateway.writes('acc', 'settings')).toEqual([])
+      expect((await syncB.sync()).status).toBe('ok')
+      expect.soft((await syncB.getStatus()).issues).toEqual([])
+      expect(gateway.writes('acc', 'settings')).toEqual([`PUT ${notice.itemId}`])
+      expect(gateway.requests.find((r) => r.step === 'put')?.headers['if-match']).toContain(etag)
+      await syncA.sync()
+      expect(await syncA.listPeerConflictNotices()).toMatchObject([{ sourceDeviceId: 'dev-b' }])
+    },
+  )
+
+  it('still checks an unconfirmed key when only an unreadable notice arrives', async () => {
+    const { gateway, a, syncB } = await writers()
+    await syncB.sync()
+    gateway.item('acc', 'conflict-notice-').blob = new Uint8Array(3)
+    gateway.vault('acc').keyId = null
+    const c = await device()
+    await c.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+    const reader = manager(c, gateway, 'dev-c', { enabledDomains: ['themes'] })
+    expect((await reader.sync()).status).toBe('locked')
+    expect((await reader.getStatus()).errorCode).toBe('key_mismatch')
+  })
+
+  it('clears a saved notice error even after the cursor has passed its revision', async () => {
+    const { gateway, a, syncA, syncB } = await writers()
+    await syncB.sync()
+    const notice = gateway.item('acc', 'conflict-notice-')
+    notice.blob = new Uint8Array(3)
+    await syncA.sync()
+    const path = join(a.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(path, 'utf8'))
+    const itemId = notice.itemId
+    const issue = { domain: 'settings', itemId, remoteItemId: itemId, reason: 'undecryptable' }
+    await writeFile(path, JSON.stringify({ ...state, remoteIssues: [issue] }))
+    const restarted = manager(a, gateway, 'dev-a')
+    expect((await restarted.getStatus()).issues).toHaveLength(1)
+    await restarted.sync()
+    expect((await restarted.getStatus()).issues).toEqual([])
+  })
+
   it('ignores a missing notice blob on the recipient and unrelated computers', async () => {
     const { gateway, a, syncA, syncB } = await writers()
     await syncB.sync()
