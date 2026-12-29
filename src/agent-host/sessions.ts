@@ -9777,8 +9777,10 @@ export class SessionManager {
     const existing = live.workRequests.get(requestId)
     if (existing) return existing.entryId
     const entryId = this.nextId(live)
+    const folder = draft.workHostId ? null : this.sessionFolder(draft.workSessionId)
     const entry: BotWorkRequestEntry = {
       ...draft,
+      ...(folder ? { workProjectPath: folder } : {}),
       id: entryId,
       after: agentEntryBefore(live.thread),
     }
@@ -9796,8 +9798,7 @@ export class SessionManager {
     // Its own chat tells the user already.
     if (isExternalAgent(draft.workAgentId)) return entryId
     const permission = draft.permission!
-    const folder = draft.workHostId ? '' : this.sessionFolder(draft.workSessionId)
-    const project = draft.workProjectPath || folder || ''
+    const project = entry.workProjectPath || ''
     const notice = workRequestNotice(draft, permission, project)
     const localized =
       !notice.parts && !permission.questions?.length && draft.toolTitle
@@ -9815,7 +9816,7 @@ export class SessionManager {
     this.deps.events.attention(
       live.id,
       'permission',
-      workRequestTitle(draft, project, this.titleOf(live)),
+      workRequestTitle(entry, project, this.titleOf(live)),
       localized,
       notice.request,
       undefined,

@@ -661,8 +661,9 @@ function workTarget(
       pending.workHostName ||
       pending.workHostId ||
       t('island.thisComputer'),
-    project:
-      pending.workProjectPath || work?.worktree?.cwd || work?.worktree?.path || work?.projectPath || '',
+    project: work?.worktree
+      ? (work.worktree.cwd ?? work.worktree.path)
+      : work?.projectPath || pending.workProjectPath || '',
     agent: (agent && target?.agents.get(agent)?.name) || agent || '',
   }
 }
