@@ -165,7 +165,10 @@ export function filesDomain(
           throw new Error(`files.copy also needs the permission ${READ}`)
         }
         const { from, to, replace } = await pair(context, args[0])
-        await engine().tree.copy(from, to, replace)
+        const skipped = await engine().tree.copy(from, to, replace)
+        if (skipped) {
+          parts().log('warn', `files.copy skipped protected storage.json in ${skipped} skill(s)`)
+        }
         context.record?.({ kind: 'file-write', target: `${targetOf(from)} → ${targetOf(to)}` })
         return { path: to.shown }
       },
