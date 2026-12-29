@@ -48,7 +48,7 @@ import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { templateText } from '@shared/template-text'
+import { templateText, unbrandedTemplateText } from '@shared/template-text'
 import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
@@ -496,6 +496,11 @@ function titleOf(tool: PendingTool): string {
   return worded(tool.title, tool.titleTemplate)
 }
 
+/** The request title filled in `locale` with server/tool params left unbranded, as mainline measures. */
+function rawTitleOf(tool: PendingTool): string {
+  return unbrandedTemplateText(tool.titleTemplate, locale()) ?? tool.title
+}
+
 function activityLine(activity: SessionActivity, projectPath: string): string {
   return toolLine(activity, projectPath)
 }
@@ -825,9 +830,16 @@ function buildRequest(
         lines: string[],
         code: boolean,
         titleIssue: 'hidden' | 'part' | null = null,
+        allowTitleMerge = true,
       ): BuiltRequest => {
         // A long tool name can share the scrollable, read-verified text with its arguments.
-        if (hasAllow && titleIssue === 'part' && text && title.length + 1 + text.length <= room) {
+        if (
+          allowTitleMerge &&
+          hasAllow &&
+          titleIssue === 'part' &&
+          text &&
+          title.length + 1 + text.length <= room
+        ) {
           text = title + '\n' + text
           title = islandT('request.tool.other')
           lines = shortLines(text)
@@ -904,6 +916,7 @@ function buildRequest(
         return permit(heading, paths.join('\n'), paths, false)
       }
       const shownToolTitle = titleOf(tool)
+      const asSentToolTitle = rawTitleOf(tool)
       // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
       if (executeJsonArgs && tool.rawInput) {
         const command = formatInputLines(commandWithDirectory(tool.rawInput))
@@ -916,19 +929,34 @@ function buildRequest(
         const words = clip(shownToolTitle)
         return permit(title, null, words ? [words] : [], false)
       }
-      const namedTitle = shownToolTitle.trim()
-      const originalTitle = tool.title.trim()
-      let cardTitle = namedTitle || title
-      let cardTitleIssue: 'hidden' | 'part' | null = namedTitle
-        ? titleIssueOf(shownToolTitle)
-        : null
-      if (hidesText(tool.title)) {
-        cardTitleIssue = 'hidden'
-      } else if (cardTitleIssue === 'part' && originalTitle && titleIssueOf(tool.title) === null) {
-        cardTitle = originalTitle
-        cardTitleIssue = null
+      const asSent = asSentToolTitle.trim()
+      const shown = shownToolTitle.trim()
+      const hidden =
+        hidesText(tool.title) || hidesText(asSentToolTitle) || hidesText(shownToolTitle)
+      const asSentIssue: 'hidden' | 'part' | null = hidden
+        ? 'hidden'
+        : asSent
+          ? titleIssueOf(asSentToolTitle)
+          : null
+      if (asSentIssue === null) {
+        const cardTitle = shown && titleIssueOf(shownToolTitle) === null ? shown : asSent || title
+        return permit(cardTitle, formatted.text, formatted.lines, true, null)
       }
-      return permit(cardTitle, formatted.text, formatted.lines, true, cardTitleIssue)
+      if (asSentIssue === 'part') {
+        const cardTitle = shown || asSent || title
+        const mergeTitle = asSent || title
+        // Gate scrollable-body inclusion strictly by mainline's `asSent` length so a shorter
+        // branded title never relaxes approval, and fall back to merging `asSent` if `shown` alone
+        // would push past `room`.
+        if (hasAllow && formatted.text && mergeTitle.length + 1 + formatted.text.length <= room) {
+          const merged =
+            cardTitle.length + 1 + formatted.text.length <= room ? cardTitle : mergeTitle
+          const text = merged + '\n' + formatted.text
+          return permit(islandT('request.tool.other'), text, shortLines(text), true, null)
+        }
+        return permit(cardTitle, formatted.text, formatted.lines, true, 'part', false)
+      }
+      return permit(shown || asSent || title, formatted.text, formatted.lines, true, 'hidden')
     }
     case 'origin': {
       const text = pending.origin.trim() ? pending.origin : null
