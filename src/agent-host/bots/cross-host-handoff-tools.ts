@@ -12,7 +12,7 @@ import type { RemoteHandoffCallParams, RemoteHandoffTarget } from './remote-hand
 export interface CrossHostBotToolsLookup {
   list(): Promise<{ bots: BotView[] }>
   canSeeBot?(sessionId: string, botId: string): boolean
-  listRemoteBots?(options?: { host?: string }): Promise<RemoteHostBots[]>
+  listRemoteBots?(options?: { host?: string; background?: boolean }): Promise<RemoteHostBots[]>
   localHostRef?(): { hostId: string; hostName: string }
   canSeeRemoteBot?(sessionId: string, bot: BotView): boolean
 }
@@ -129,7 +129,7 @@ export async function listBotsAcrossHosts(
 
   const [localBots, remoteHosts] = await Promise.all([
     localVisible(),
-    deps.listRemoteBots ? deps.listRemoteBots() : Promise.resolve<RemoteHostBots[]>([]),
+    deps.listRemoteBots?.({ background: true }) ?? [],
   ])
   const lines: string[] = localBots.map((b) => formatBotLine(b))
   const serialized: object[] = listedBots(localBots)
@@ -212,10 +212,9 @@ export async function resolveHandoffTarget(
     }
   }
 
-  const [local, remoteHosts] = await Promise.all([
-    findLocal(),
-    deps.listRemoteBots ? deps.listRemoteBots() : Promise.resolve<RemoteHostBots[]>([]),
-  ])
+  const local = await findLocal()
+  const byLocalId = local?.id === clean && !ref.trim().startsWith('@')
+  const remoteHosts = (await deps.listRemoteBots?.({ background: byLocalId })) ?? []
   const matches: ResolvedHandoffTarget[] = []
   if (local) matches.push({ kind: 'local', bot: local })
   for (const host of remoteHosts) {
@@ -237,6 +236,14 @@ export async function resolveHandoffTarget(
 
   if (matches.length === 0) throw new Error(`Bot ${clean} not found`)
   if (matches.length === 1) return matches[0]!
+  if (
+    local &&
+    !local.paused &&
+    local.handle.toLowerCase() === clean.toLowerCase() &&
+    matches.every((match) => match.kind === 'local' || match.target.bot.paused)
+  ) {
+    return { kind: 'local', bot: local }
+  }
 
   const options = matches
     .map((m) =>

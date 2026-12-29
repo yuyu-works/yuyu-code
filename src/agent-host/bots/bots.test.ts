@@ -2237,6 +2237,53 @@ describe('BotManager & BotTools', () => {
     }
   })
 
+  it.each(['cached', 'missing', 'changed', 'writer'])(
+    'handles a temporary role lock for remote read-only work (%s)',
+    async (scenario) => {
+      remoteTargets[0]!.online = true
+      const level = scenario === 'writer' ? 'commands' : 'read'
+      const bot = await manager.create({
+        name: 'Dev',
+        handle: 'dev',
+        agentId: 'codex',
+        roleMarkdown: '## Work Rules\nCheck the API.',
+        grants: [{ kind: 'computer', hostId: 'host-linux', level }],
+      })
+      const roles = manager['roles']
+      if (scenario === 'missing') roles.delete(bot.id)
+      else roles.set(bot.id, { ...roles.get(bot.id)!, mtimeMs: 0 })
+      const storage = manager['storage']
+      const locked = Object.assign(new Error('Role locked'), { code: 'EACCES' })
+      if (scenario === 'changed') {
+        await writeFile(storage.roleFilePath(bot.id), '## Work Rules\nNew rule.')
+        vi.spyOn(storage, 'readRole').mockRejectedValueOnce(locked)
+      } else {
+        vi.spyOn(storage, 'statRole').mockRejectedValueOnce(locked)
+      }
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-linux',
+        projectPath: '/srv/api',
+        title: 'Inspect the API',
+        prompt: 'Inspect the API',
+        source: { kind: 'routine', routineId: 'rt-1', runId: 'run-1' },
+      })
+      const sent = remoteCalls.filter((c) => c.kind === 'dispatch_session')
+      if (scenario !== 'cached') {
+        expect(work.status).toBe('failed')
+        expect(sent).toHaveLength(0)
+        return
+      }
+      expect(work.status).toBe('running')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toMatchObject({
+        scope: { level: 'read' },
+        worktree: false,
+        context: expect.stringContaining('Check the API.'),
+      })
+    },
+  )
+
   it('tells work on another computer how to deliver, reads its delivery and sends the answer back', async () => {
     remoteTargets[0]!.online = true
     const bot = await manager.create({
@@ -19608,7 +19655,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
     const localSessions = makeFakeSessionBridge()
     let clock = 10_000
     let seq = 0
-    const cardUpdates: Array<{ sessionId: string; requestId: string; passedAt?: number }> = []
+    const cardUpdates: Array<{ sessionId: string; requestId: string; discussed?: true }> = []
     localSessions.bridge.createWorkSession = vi.fn(async () => ({
       sessionId: `work-chat-${++seq}`,
       branch: `kettu/task-${seq}`,
@@ -19629,7 +19676,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         cardUpdates.push({
           sessionId,
           requestId: draft.requestId,
-          passedAt: draft.delivery.passedAt,
+          discussed: draft.delivery.passedInChat,
         })
       }
     })
@@ -19772,14 +19819,16 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       })
       const afterPromptMain = (await mgr.workOf(bot.id)).find((r) => r.id === mainWork.id)!
       const afterPromptSibling = (await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)!
-      expect(afterPromptMain.delivery?.passedAt).toBe(clock)
+      // yuyu: keep the card actionable for paired clients that only know passedAt.
+      expect(afterPromptMain.delivery?.passedAt).toBeUndefined()
+      expect(afterPromptMain.delivery?.passedInChat).toBe(true)
       expect(botDeliveryWaits(afterPromptMain.delivery)).toBe(false)
       expect(botDeliveryWaits(afterPromptSibling.delivery)).toBe(true)
       await vi.waitFor(() => {
         expect(
           cardUpdates.some(
             (u) =>
-              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.passedAt === clock,
+              u.sessionId === mainSessionId && u.requestId === mainWork.id && u.discussed === true,
           ),
         ).toBe(true)
       })
@@ -19835,8 +19884,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         botDeliveryWaits((await mgr.workOf(bot.id)).find((r) => r.id === siblingWork.id)?.delivery),
       ).toBe(false)
 
-      // 6. Remote delivery: chat reply syncs passedAt, re-reading the same remote report preserves
-      //    passedAt, and a newer remote report clears passedAt.
+      // yuyu: a chat reply syncs independently of a rework until a fresh report arrives.
       const remoteWork = await mgr.dispatch({
         botId: bot.id,
         targetHostId: 'host-linux',
@@ -19860,9 +19908,9 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       clock += 1_000
       mgr.onMainUserMessage(mainSessionId)
       await vi.waitFor(() => {
-        expect(remoteSynced.some((d) => d.passedAt === clock)).toBe(true)
+        expect(remoteSynced.some((d) => d.passedInChat && d.passedAt === undefined)).toBe(true)
       })
-      // Re-reading the same reportedAt keeps passedAt intact.
+      // Re-reading the same report keeps its chat marker.
       await mgr.onRemoteEvent({
         kind: 'session_update',
         hostId: 'host-linux',
@@ -19872,10 +19920,11 @@ describe('Bot worktree source base branch delivery target and resilient discard 
         deliveryAt: remoteDelivery.reportedAt,
       })
       const afterSameRemote = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)!
-      expect(afterSameRemote.delivery?.passedAt).toBe(clock)
+      expect(afterSameRemote.delivery?.passedAt).toBeUndefined()
+      expect(afterSameRemote.delivery?.passedInChat).toBe(true)
       expect(botDeliveryWaits(afterSameRemote.delivery)).toBe(false)
 
-      // A newer remote report_delivery supersedes passedAt with its fresh steps.
+      // A newer report supersedes the chat marker with its fresh steps.
       remoteDelivery = {
         ...remoteDelivery,
         steps: [
@@ -19895,6 +19944,7 @@ describe('Bot worktree source base branch delivery target and resilient discard 
       await vi.waitFor(async () => {
         const latest = (await mgr.workOf(bot.id)).find((r) => r.id === remoteWork.id)
         expect(latest?.delivery?.passedAt).toBeUndefined()
+        expect(latest?.delivery?.passedInChat).toBeUndefined()
         expect(latest?.delivery?.steps).toEqual([
           { kind: 'push', state: 'done' },
           { kind: 'pr', state: 'done', pr: 99 },

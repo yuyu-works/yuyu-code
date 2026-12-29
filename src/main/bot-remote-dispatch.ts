@@ -679,12 +679,11 @@ export async function remoteBotWorkDelivery(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, host, callHost } = params
-  // Older hosts drop passedInChat and treat passedAt alone as rework, blocking a later discard.
+  // Older hosts have no chat-only marker and treat passedAt alone as rework.
   // Keep this chat-only update at home without overwriting the work host's own delivery.
   if (
     call.op === 'sync' &&
     call.delivery.passedInChat === true &&
-    call.delivery.passedAt !== undefined &&
     hostKnownSince(host?.version, SINCE_KETTU_0_2_0) === false
   ) {
     return { ok: true, data: {} }

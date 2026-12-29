@@ -1143,7 +1143,7 @@ export interface BotToolsDeps {
   handoffAsk?(params: BotHandoffParams): Promise<BotTargetAccessAsk | null>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
-  listRemoteBots?(options?: { host?: string }): Promise<RemoteHostBots[]>
+  listRemoteBots?(options?: { host?: string; background?: boolean }): Promise<RemoteHostBots[]>
   localHostRef?(): { hostId: string; hostName: string }
   canSeeRemoteBot?(sessionId: string, bot: BotView): boolean
   remoteHandoffAsk?(params: RemoteHandoffCallParams): Promise<BotTargetAccessAsk | null>

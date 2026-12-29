@@ -196,6 +196,64 @@ const STUCK_CI_REPORT = {
 }
 
 describe('Bot-first triage for stuck rule-based deliveries', () => {
+  it('settles only reports read together in the completed chat turn', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-reports-'))
+    cleanups.push(() => rm(tmp, { recursive: true, force: true }))
+    const h = makeHarness()
+    const queued = new Set<string>()
+    h.bridge.awaitsTurn = (_, text) => queued.has(text)
+    const mgr = await h.startManager(tmp)
+    const bot = await mgr.create({
+      name: 'Coder',
+      handle: 'coder',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'full' }],
+    })
+    const main = await mgr.ensureMainSession(bot.id)
+    h.running.add(main)
+    const finish = (sessionId: string, lastTurnEndedAt = h.tick()) =>
+      mgr.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt,
+        lastTurnReason: 'end_turn',
+      })
+    const ids: string[] = []
+    for (let i = 0; i < 6; ++i) {
+      const work = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Fix ' + i,
+        prompt: 'Fix',
+        source: { kind: 'main', sessionId: main, hostId: null },
+      })
+      ids.push(work.id)
+      await mgr.reportDelivery(work.sessionId!, STUCK_CI_REPORT)
+      await finish(work.sessionId!)
+      await vi.waitFor(() => expect(h.sent).toHaveLength(i + 1))
+      queued.add(h.sent[i]!.text)
+    }
+    await finish(main)
+    const pending = async () =>
+      (await mgr.workOf(bot.id)).filter((r) => r.delivery?.triaging).map((r) => r.id)
+    expect(await pending()).toHaveLength(6)
+    // The sixth report cannot share the first five reports' turn.
+    for (const item of h.sent.slice(0, 5)) queued.delete(item.text)
+    const ended = h.tick()
+    await finish(main, ended)
+    expect(await pending()).toEqual([ids[5]])
+    // The next turn takes the final report before a duplicate summary arrives.
+    queued.clear()
+    await finish(main, ended)
+    expect(await pending()).toEqual([ids[5]])
+    await finish(main)
+    expect(await pending()).toEqual([])
+    expect((await mgr.workOf(bot.id)).every((r) => botDeliveryCanAct(r.delivery))).toBe(true)
+  })
+
   it('keeps stuck rule-based delivery out of Waiting for you while Bot main chat handles it, then settles as handled in chat', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-triage-ok-'))
     cleanups.push(() => rm(tmp, { recursive: true, force: true }))
@@ -250,7 +308,7 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect(h.sent.at(-1)?.text).toContain('Delivery stopped at ci (failed)')
     expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
 
-    // Bot main chat finishes handling the report normally -> delivery settles to passedAt.
+    // yuyu: older clients see passedAt as rework and hide the original actions.
     h.tick()
     await mgr.onLocalSessionUpdate({
       sessionId: mainSessionId,
@@ -262,7 +320,9 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     })
     const settledReq = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
     expect(settledReq.delivery?.triaging).toBeUndefined()
-    expect(settledReq.delivery?.passedAt).toBeDefined()
+    expect(settledReq.delivery?.passedAt).toBeUndefined()
+    expect(settledReq.delivery?.passedInChat).toBe(true)
+    expect(botDeliveryCanAct(settledReq.delivery)).toBe(true)
     expect(botDeliveryWaits(settledReq.delivery)).toBe(false)
     expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
     expect(h.notices).toHaveLength(0)
@@ -533,7 +593,9 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     })
     const afterTurn2 = (await mgr.workOf(bot.id)).find((r) => r.id === workQueued.id)!
     expect(afterTurn2.delivery?.triaging).toBeUndefined()
-    expect(afterTurn2.delivery?.passedAt).toBeDefined()
+    // yuyu: a summary alone must keep the card available on older clients.
+    expect(afterTurn2.delivery?.passedInChat).toBe(true)
+    expect(afterTurn2.delivery?.passedAt).toBeUndefined()
 
     // 2. No-rule delivery (rule: null) is NOT auto-triaged and stays in Waiting for you even after main chat replies.
     const workNoRule = await mgr.dispatch({
@@ -647,7 +709,8 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     await vi.waitFor(async () => expect((await mgr.get(bot.id)).needsYouCount).toBe(0))
 
     const afterChatMsg = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
-    expect(afterChatMsg.delivery?.passedAt).toBeDefined()
+    // yuyu: only a prompt in the work session itself marks a rework.
+    expect(afterChatMsg.delivery?.passedAt).toBeUndefined()
     expect(afterChatMsg.delivery?.passedInChat).toBe(true)
     expect(botDeliveryWaits(afterChatMsg.delivery)).toBe(false)
     expect(botDeliveryCanAct(afterChatMsg.delivery)).toBe(true)
@@ -697,7 +760,61 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     await vi.waitFor(async () => {
       const latest = (await mgr.workOf(bot.id)).find((r) => r.id === work2.id)!
       expect(latest.delivery?.passedInChat).toBeUndefined()
+      expect(latest.delivery?.passedAt).toBeDefined()
     })
     await expect(mgr.deliveryAction(work2.id, 'merge')).rejects.toMatchObject({ why: 'reworked' })
+  })
+
+  it('keeps a stopped PR actionable after a summary and restart', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-stopped-pr-'))
+    cleanups.push(() => rm(tmp, { recursive: true, force: true }))
+    const h = makeHarness()
+    const mgr = await h.startManager(tmp)
+    const bot = await mgr.create({
+      name: 'Coder',
+      handle: 'coder',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'full' }],
+    })
+    const main = await mgr.ensureMainSession(bot.id)
+    const work = await mgr.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/local/repo',
+      title: 'Publish',
+      prompt: 'Open a PR',
+      source: { kind: 'main', sessionId: main, hostId: null },
+    })
+    await mgr.reportDelivery(work.sessionId!, {
+      ...STUCK_CI_REPORT,
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'running' },
+      ],
+    })
+    const delivery = async (manager: BotManager) => (await manager.workOf(bot.id))[0]!.delivery!
+    expect(botDeliveryCanAct(await delivery(mgr))).toBe(false)
+    for (const sessionId of [work.sessionId!, main]) {
+      await mgr.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt: h.tick(),
+        lastTurnReason: 'end_turn',
+      })
+      if (sessionId !== main) await vi.waitFor(() => expect(h.sent).toHaveLength(1))
+    }
+    await mgr.dispose()
+    const restored = await h.startManager(tmp)
+    const stopped = await delivery(restored)
+    expect(stopped.stoppedAt).toBeDefined()
+    expect(botDeliveryCanAct(stopped)).toBe(true)
+    expect(botDeliveryCanAct({ ...stopped, stoppedAt: undefined })).toBe(false)
+    const result = await restored.deliveryAction(work.id, 'discard')
+    expect(result.delivery?.choice).toBe('discard')
+    // The automatic merge check can also inspect this worktree on restart.
+    const removals = vi.mocked(h.bridge.removeBotWorktree!).mock.calls
+    expect(removals.filter(([, why]) => why === 'discarded')).toHaveLength(1)
   })
 })

@@ -682,6 +682,67 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
   })
 
   describe('#13178: Cross-host reconnect reconciliation preserves completed results after target host restarts', () => {
+    it.each([false, true])(
+      'retries only the result read after a reconnect timeout (cancelled=%s)',
+      async (cancelled) => {
+        currentMgrB = makeManagerB()
+        const mgrA = makeManagerA(() => currentMgrB)
+        await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+        const botA = await mgrA.create({
+          name: 'Bot A',
+          handle: 'bot-a',
+          agentId: 'claude-code',
+          chatLevel: 'full',
+          grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' }],
+        })
+        const bot = await currentMgrB.create({
+          name: 'Worker B',
+          handle: 'worker-b',
+          agentId: 'claude-code',
+          chatLevel: 'full',
+        })
+        const parent = await mgrA.dispatch({
+          botId: botA.id,
+          targetHostId: null,
+          projectPath: '/Users/dev/app',
+          title: 'Read',
+          prompt: 'Read',
+        })
+        const sessionId = parent.sessionId!
+        await mgrA.remoteHandoffs.startRemoteHandoff({
+          target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot },
+          sessionId,
+          text: 'Check',
+        })
+        await finishWorkTurn(mgrA, fakeA, sessionId, 'Waiting')
+        await finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'Completed')
+        const remote = mgrA['deps'].remote!
+        let reads = 0
+        mgrA['deps'].remote = async (call) => {
+          if (call.kind === 'read_remote_handoff' && ++reads === 1) {
+            return { ok: false, code: 'timeout', message: 'Bridge timed out' }
+          }
+          return remote(call)
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          await mgrA.onRemoteEvent({ kind: 'host_online', hostId: 'host-b', hostName: 'Host B' })
+          expect(reads).toBe(1)
+          if (cancelled) await mgrA.cancelRequest(parent.id)
+          await vi.advanceTimersByTimeAsync(120_000)
+          expect(reads).toBe(cancelled ? 1 : 2)
+        } finally {
+          vi.useRealTimers()
+        }
+        const reports = () => fakeA.reports.filter((report) => report.sessionId === sessionId)
+        if (!cancelled) await vi.waitFor(() => expect(reports()).toHaveLength(1))
+        await forwardLatestSettledEvent(mgrA)
+        expect(reports()).toHaveLength(cancelled ? 0 : 1)
+        expect(fakeB.createdWork).toHaveLength(1)
+        expect(mgrA.remoteHandoffs.hasOpenOutboundForRequest(parent.id)).toBe(false)
+      },
+    )
+
     it('recovers completed summary and files after Host B restarts and keeps follow-up conflict error', async () => {
       currentMgrB = makeManagerB()
       const mgrA = makeManagerA(() => currentMgrB)

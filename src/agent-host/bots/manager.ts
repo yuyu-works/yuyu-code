@@ -586,7 +586,7 @@ import {
   elevateWorkOrder,
   finalizeStoppedWork,
   resolveArchivedWork,
-  settleClosedOrArchivedWaitingState,
+  settleArchivedWork,
   settleDetachedWork,
   type WorkLifecycleHost,
 } from './work-lifecycle'
@@ -1118,6 +1118,7 @@ export class BotManager {
       bots: this.bots,
       requests: this.requests,
       isChatRunning: (sessionId) => this.deps.sessions.isSessionRunning(sessionId),
+      awaitsTurn: deps.sessions.awaitsTurn,
       chatSessionOfRequest: (bot, request) => this.chatCards.sessionOf(bot, request),
       persistRequests: () => this.persistRequests(),
       syncDeliveryCard: (bot, request) => this.syncDeliveryCard(bot, request),
@@ -2064,6 +2065,7 @@ export class BotManager {
     this.cleanedUndeliveredWorktrees.clear()
     this.heldAnswers.clear()
     this.remoteRetries.clear()
+    this.remoteHandoffs.stopResultReads()
     this.pendingRework.clear()
     this.wakeBoundaries.clear()
     this.settlingHandoffs.clear()
@@ -2366,10 +2368,11 @@ export class BotManager {
    */
   private async refreshRole(
     botId: string,
-    options?: { forceRead?: boolean },
+    options?: { forceRead?: boolean; readOnlyLog?: BotManagerDeps['log'] },
   ): Promise<BotRoleSnapshot> {
     const cached = this.roles.get(botId)
-    const fresh = await freshRole(this.storage, botId, options?.forceRead ? undefined : cached)
+    const prior = options?.forceRead ? undefined : cached
+    const fresh = await freshRole(this.storage, botId, prior, options?.readOnlyLog)
     if (fresh === cached) return cached
     // Losing the entire Bot folder is different from deliberately removing just ROLE.md.
     // Keep the live role until sync can put the missing Bot back.
@@ -14460,7 +14463,8 @@ export class BotManager {
           ...workFrom,
           ...(localHostName ? { hostName: localHostName } : {}),
         }
-        const role = (await this.refreshRole(bot.id)).markdown.trim()
+        const readOnlyLog = level === 'read' ? this.deps.log : undefined
+        const role = (await this.refreshRole(bot.id, { readOnlyLog })).markdown.trim()
         const dispatchContext =
           useWorktree && !currentBranch
             ? deliveryContext({ botName: bot.name, botHandle: bot.handle, branch: null, role })
@@ -16038,6 +16042,8 @@ export class BotManager {
       })
     }
     const now = this.now()
+    // Look before detaching handoffs and advancing the request generation.
+    const idle = req.status === 'paused' && !this.hasOpenChildWork(req)
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
     this.heldAnswers.delete(req.id)
     this.pendingRework.delete(req.id)
@@ -16050,7 +16056,7 @@ export class BotManager {
     delete req.cutAt
     delete req.continuesAt
     delete req.reconnectedAt
-    settleClosedOrArchivedWaitingState(req, now)
+    settleArchivedWork(req, now, idle ? this.deps.sessions : undefined)
     this.syncClock(req)
     req.archivedAt = now
     this.remoteRetries.delete(req.id)
@@ -18134,6 +18140,13 @@ export class BotManager {
         const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
         if (turnEnded) this.siblingOpeningTurns.delete(update.sessionId)
         const answer = this.handoffAnswer(update.sessionId, endedTurn)
+        if (turnEnded) {
+          await this.deliveryTriage.onChatTurnEnded(
+            update.sessionId,
+            !turnFailed && update.lastTurnReason !== 'cancelled',
+            update.lastTurnId ?? update.lastTurnEndedAt,
+          )
+        }
         if (wasArmed && !this.isBotInFront(bot)) {
           await this.setBotUnread(mainBotId, true, { emit: false })
         }
@@ -18154,10 +18167,6 @@ export class BotManager {
               reason: t('session.botWork.autoEscalated'),
             })
           }
-          await this.deliveryTriage.onChatTurnEnded(
-            update.sessionId,
-            !turnFailed && update.lastTurnReason !== 'cancelled',
-          )
           await this.answerEndedTurn(bot, update, answer)
         }
       }
@@ -18218,6 +18227,8 @@ export class BotManager {
       archivedAt?: number | null
       origin?: string
       workPending?: boolean
+      lastTurnEndedAt?: number | null
+      lastTurnId?: string
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
     },
   ): Promise<void> {
@@ -18250,9 +18261,17 @@ export class BotManager {
     }
     const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
     const answer = this.handoffAnswer(update.sessionId, endedTurn)
+    // Both readers need the ending turn before the next queued prompt starts.
+    const triage =
+      turnEnded &&
+      this.deliveryTriage.onChatTurnEnded(
+        update.sessionId,
+        !turnFailed && update.lastTurnReason !== 'cancelled',
+        update.lastTurnId ?? update.lastTurnEndedAt,
+      )
     if (chat.kind === 'channel') {
-      await this.channelReplies.onChatTurn(bot, chat, update, turnEnded)
-    }
+      await Promise.all([this.channelReplies.onChatTurn(bot, chat, update, turnEnded), triage])
+    } else if (triage) await triage
     if (turnEnded && this.chatUnreadArmed.delete(update.sessionId) && !this.isBotInFront(bot)) {
       await this.setBotUnread(botId, true, { emit: false })
     }
@@ -18271,10 +18290,6 @@ export class BotManager {
           reason: t('session.botWork.autoEscalated'),
         })
       }
-      await this.deliveryTriage.onChatTurnEnded(
-        update.sessionId,
-        !turnFailed && update.lastTurnReason !== 'cancelled',
-      )
       await this.answerEndedTurn(bot, update, answer)
     }
     await this.emitBotChanged(this.bots.get(botId) ?? bot)
@@ -20203,7 +20218,9 @@ export class BotManager {
         if (request.sessionId) {
           this.clearTrackedWorkPermissionsSync(request, 'cancelled')
         }
-        if (settleClosedOrArchivedWaitingState(request, this.now())) clearedStaleEscalation = true
+        const idle = request.status === 'paused' && !this.hasOpenChildWork(request)
+        const sessions = idle ? this.deps.sessions : undefined
+        clearedStaleEscalation = settleArchivedWork(request, this.now(), sessions, update)
         this.syncClock(request)
       } else if (request.escalatedEntryId || request.escalatedSessionId || request.waitingTitle) {
         if (request.sessionId) {
@@ -21055,9 +21072,8 @@ export class BotManager {
     delete reported.triaging
     // A newer report starts the steps afresh; this computer marks a turn that stopped short.
     delete reported.stoppedAt
-    const keepPassed =
-      previous?.passedAt !== undefined && reported.reportedAt <= previous.reportedAt
-    const keepTriaging = previous?.triaging === true && reported.reportedAt <= previous.reportedAt
+    const prior = previous && reported.reportedAt <= previous.reportedAt ? previous : undefined
+    const keepTriaging = prior?.triaging === true
     if (!keepTriaging) this.deliveryTriage.clear(latest.id)
     const fallbackBase = normalizeWorktreeBaseBranch(latest.worktreeBase ?? latest.baseBranch)
     const resolvedBase =
@@ -21070,8 +21086,9 @@ export class BotManager {
       base: resolvedBase,
       ...(previous?.held ? { held: true as const } : {}),
       ...(previous?.choice ? { choice: previous.choice } : {}),
-      ...(keepPassed ? { passedAt: previous.passedAt } : {}),
-      ...(keepPassed && previous?.passedInChat === true ? { passedInChat: true as const } : {}),
+      ...(prior?.passedAt !== undefined ? { passedAt: prior.passedAt } : {}),
+      ...(prior?.passedInChat ? { passedInChat: true as const } : {}),
+      ...(prior?.stoppedAt !== undefined ? { stoppedAt: prior.stoppedAt } : {}),
       ...(keepTriaging ? { triaging: true as const } : {}),
     }
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
@@ -21501,6 +21518,7 @@ export class BotManager {
       const rollbackTriage = this.deliveryTriage.beforeSend(
         mainSessionId,
         items.map((r) => r.id),
+        reportText,
       )
       try {
         await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
@@ -21534,6 +21552,7 @@ export class BotManager {
     const rollbackTriage = this.deliveryTriage.beforeSend(
       mainSessionId,
       items.map((r) => r.id),
+      reportText,
     )
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
@@ -21592,6 +21611,7 @@ export class BotManager {
     const rollbackTriage = this.deliveryTriage.beforeSend(
       chatSessionId,
       items.map((r) => r.id),
+      reportText,
     )
     try {
       await this.deps.sessions.sendMessage(chatSessionId, [{ type: 'text', text: reportText }], {
@@ -21719,6 +21739,7 @@ export class BotManager {
     const rollbackTriage = this.deliveryTriage.beforeSend(
       fallbackSessionId,
       items.map((r) => r.id),
+      reportText,
     )
     try {
       await this.deps.sessions.sendMessage(
