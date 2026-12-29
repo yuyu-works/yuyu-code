@@ -20,7 +20,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestCard, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
-import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
+import { resetInboxRequestsStore, useInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
   getProtectedOverlayRoots,
@@ -526,7 +526,8 @@ describe('Overview request receipts', () => {
   })
 
   it('undoes only the decision that the host accepted', async () => {
-    const entry = makeDecisionEntry()
+    const entry = { ...makeDecisionEntry(), version: 3 }
+    const answeredAt = NOW + 37
     render(card(entry))
     await settle()
     const pick = button('Binary')!
@@ -534,13 +535,16 @@ describe('Overview request receipts', () => {
     fireEvent.click(pick)
     expect(rpcsOf('decisions.answer')).toHaveLength(1)
     const rpc = rpcsOf('decisions.answer')[0]!
+    expect(button('Undo')).toBeUndefined()
+    // The receipt can arrive before the thread patch. Only the host knows the answer time.
+    await act(async () => rpc.resolve({ answeredAt, undoUntil: answeredAt + 1_200 }))
     expect(rpc.params).toEqual({
       sessionId: SESSION_ID,
       entryId: entry.id,
+      version: entry.version,
       kind: 'pick',
       optionId: 'opt-bin',
     })
-    await act(async () => rpc.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
     expect(button('Ask to pause')).toBeUndefined()
     fireEvent.click(button('Undo')!)
     await settle()
@@ -548,7 +552,28 @@ describe('Overview request receipts', () => {
     expect(rpcsOf('decisions.undo')[0]?.params).toEqual({
       sessionId: SESSION_ID,
       entryId: entry.id,
+      version: entry.version,
+      answeredAt,
     })
+  })
+
+  it('keeps the submitted revision when an Inbox decision changes before its receipt', async () => {
+    const entry = makeDecisionEntry()
+    const onAnswered = vi.fn()
+    render(inlineCard(entry, onAnswered))
+    await settle()
+    fireEvent.click(button('Binary')!)
+    const rpc = rpcsOf('decisions.answer')[0]!
+    act(() => showLiveEntry({ ...entry, version: entry.version + 1 }))
+    expect(onAnswered).not.toHaveBeenCalled()
+    await act(async () => rpc.resolve({ answeredAt: NOW, undoUntil: NOW + 1_200 }))
+    expect(rpc.params.version).toBe(entry.version)
+    expect(useInboxRequestsStore.getState().answeredOptimistic[requestItem(entry).key]).toBeUndefined()
+    expect(onAnswered).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        decision: { version: entry.version, optionId: 'opt-bin', answeredAt: NOW },
+      }),
+    )
   })
 
   it('drops the undo when a later answer belongs to another device', async () => {
