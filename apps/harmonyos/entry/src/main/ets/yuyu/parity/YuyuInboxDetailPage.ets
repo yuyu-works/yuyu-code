@@ -47,6 +47,7 @@ import {
   permissionDiffs,
   permissionOpenKey,
   permissionRiskOf,
+  permissionTarget,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
@@ -57,6 +58,7 @@ import {
   resolveHomeMessageSentFeedback,
   sendAnswer,
   taskNeedKey,
+  textShownWhole,
 } from '@yuyu/kit';
 import type {
   AgentInboxAnswer,
@@ -696,8 +698,16 @@ export struct YuyuInboxDetailPage {
     if (need !== undefined && botWorkEditMissing(need.request, need.kind === 'bot_work')) {
       return 'elsewhere';
     }
-    const step = boxAllowStep(perm, this.targetOpen(perm), false, folder);
-    if (step === 'now' && this.needsReview(perm) && !this.targetOpen(perm)) return 'open';
+    let step = boxAllowStep(perm, this.targetOpen(perm), false, folder);
+    // This page already presents a single request. An explicit prompt still needs a tap
+    // on Allow once, but only folded content needs another tap to reveal it first.
+    if (step === 'open' && (perm.mustAsk || perm.commandInput !== undefined)) {
+      const target = permissionTarget(perm, folder);
+      if (textShownWhole(target.text, false) && textShownWhole(target.detail, false) &&
+        textShownWhole(target.repeatedInput ?? '', false)) {
+        step = 'now';
+      }
+    }
     if (step === 'now' && asksForAccess(perm) && askedAccess(perm, this.lang).length === 0) {
       return 'elsewhere';
     }
@@ -1001,6 +1011,14 @@ export struct YuyuInboxDetailPage {
     }
   }
 
+  private planApprovalId(perm: PermissionRequest): string {
+    if ((perm.clippedDetails?.length ?? 0) > 0) return '';
+    if (!this.needsReview(perm)) return preferredPlanOptionId(perm.options);
+    // A preferred plan mode must not turn an individual approval into a standing grant.
+    return preferredPlanOptionId(perm.options.filter((opt: PermissionOption): boolean =>
+      opt.kind === 'allow_once' && !isSessionApproval(opt.optionId, opt.kind)));
+  }
+
   private async submitPlanDecision(
     item: UnifiedReviewItem,
     need: NeedItem,
@@ -1012,17 +1030,12 @@ export struct YuyuInboxDetailPage {
     const note = this.noteText.trim();
     let optionId = '';
     if (approve) {
-      optionId = preferredPlanOptionId(perm.options);
+      optionId = this.planApprovalId(perm);
     } else {
       const fb = planFeedbackOption(perm.options) ?? batchDenyOption(perm);
       optionId = fb?.optionId ?? '';
     }
     if (optionId.length === 0 || !this.mayAnswer(item)) return;
-    if (approve && (perm.clippedDetails?.length ?? 0) > 0) return;
-    if (approve && this.needsReview(perm) && !this.targetOpen(perm)) {
-      this.setTargetOpen(perm, true);
-      return;
-    }
 
     if (!this.beginAnswer(item)) return;
     const selectedOption: PermissionOption | undefined = perm.options.find(
@@ -2192,8 +2205,9 @@ export struct YuyuInboxDetailPage {
   }
 
   @Builder
-  private PermissionNotice(perm: PermissionRequest) {
-    if ((perm.clippedDetails?.length ?? 0) > 0 || (this.needsReview(perm) && !this.targetOpen(perm))) {
+  private PermissionNotice(perm: PermissionRequest, need?: NeedItem) {
+    if ((perm.clippedDetails?.length ?? 0) > 0 ||
+      (need && this.needsReview(perm) && this.allowStep(perm, need.folder, need) === 'open')) {
       Text((perm.clippedDetails?.length ?? 0) > 0 ? needWords(this.lang).clipped : needWords(this.lang).reviewFirst)
         .fontSize(scaledFont(14, this.textStep())).fontColor(this.approvalPalette().ink)
         .padding(12).borderRadius(12).backgroundColor(this.approvalPalette().dangerTint);
@@ -2203,7 +2217,7 @@ export struct YuyuInboxDetailPage {
   @Builder
   private PlainPermissionBody(item: UnifiedReviewItem, need: NeedItem, perm: PermissionRequest) {
     Column({ space: 14 }) {
-      this.PermissionNotice(perm);
+      this.PermissionNotice(perm, need);
       if (permissionRiskOf(perm) === 'destructive') {
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.approvalPalette().dangerStrong });
@@ -2787,7 +2801,9 @@ export struct YuyuInboxDetailPage {
     if (step !== 'now') {
       const rs = requestStrings(this.lang);
       if (step === 'open') actions.push({ id: 'open', label: rs.targetOpen, tone: 'main' });
-      if (step === 'elsewhere') actions.push({ id: 'open', label: rs.open, tone: 'main' });
+      if ((step === 'elsewhere' || step === 'never') && need.sessionId) {
+        actions.push({ id: 'open_session', label: rs.open, tone: 'main' });
+      }
       return actions;
     }
     const always = this.findAllowAlwaysOption(perm);
@@ -2867,9 +2883,7 @@ export struct YuyuInboxDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => { void this.submitPlanDecision(item, need, perm, false); });
 
-      Text(this.needsReview(perm) && !this.targetOpen(perm)
-        ? requestStrings(this.lang).targetOpen : overviewStrings(this.lang).detailApprovePlan)
-        .enabled((perm.clippedDetails?.length ?? 0) === 0)
+      Text(this.planApprovalId(perm) ? overviewStrings(this.lang).detailApprovePlan : requestStrings(this.lang).open)
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.approvalPalette().onFill)
@@ -2879,7 +2893,13 @@ export struct YuyuInboxDetailPage {
         .borderRadius(11)
         .backgroundColor(this.approvalPalette().control)
         .opacity(this.submitting ? 0.5 : 1)
-        .onClick((): void => { void this.submitPlanDecision(item, need, perm, true); });
+        .onClick((): void => {
+          if (!this.planApprovalId(perm)) {
+            if (need.sessionId) this.onOpenSession(need.sessionId);
+          } else {
+            void this.submitPlanDecision(item, need, perm, true);
+          }
+        });
     }
     .width('100%')
     .alignItems(VerticalAlign.Center);

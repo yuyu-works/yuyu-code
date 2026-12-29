@@ -245,9 +245,9 @@ test('sender read follows foreground and explicit unread until a newer message a
   assert.deepEqual(writes.at(-1), ['after', false]);
 });
 
-test('clipped details never allow, and must-ask and risky requests require expansion before allow once', t => {
-  for (const flag of ['clippedDetails', 'mustAsk', 'risky']) {
-    const row = request('a', flag === 'risky' ? 'risky' : 'safe');
+test('complete individual requests can be allowed once without granting a list or batch action', t => {
+  for (const flag of ['clippedDetails', 'mustAsk', 'risky', 'destructive']) {
+    const row = request('a', ['risky', 'destructive'].includes(flag) ? flag : 'safe');
     const perm = row.request.entry.permission;
     if (flag === 'clippedDetails') perm.clippedDetails = ['command'];
     if (flag === 'mustAsk') perm.mustAsk = true;
@@ -255,7 +255,10 @@ test('clipped details never allow, and must-ask and risky requests require expan
     const { page } = mount(t, { globalNeedItems: () => [row] });
     const detail = detailFor(t, page, row);
     const actions = () => detail.permissionActions(row, perm).map(action => action.id);
-    assert.ok(!actions().some(kind => ['once', 'always'].includes(kind)));
+    assert.equal(actions().includes('once'), flag !== 'clippedDetails', flag);
+    assert.deepEqual(scope.choosePermissions(page.store, [row], true, 'en', () => () => true), []);
+    assert.equal(kit.isBatchSafePermission(row.request), false);
+    if (flag === 'clippedDetails') assert.ok(actions().includes('open_session'));
     detail.setTargetOpen(perm, true);
     assert.equal(actions().includes('once'), flag !== 'clippedDetails');
     assert.ok(!actions().includes('always'));

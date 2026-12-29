@@ -63,12 +63,6 @@ const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
 async function press(page, label) {
   settled(page);
   const button = name => controls(page).find(control => control.label === name);
-  if (['Allow once', '允许一次', 'Approve plan', '批准并执行计划'].includes(label) && !button(label)) {
-    const read = button(parts.requestStrings(page.lang).targetOpen);
-    assert.ok(read, 'an individual review is available before ' + label);
-    read.press();
-    settled(page);
-  }
   const control = button(label);
   assert.ok(control, 'missing ' + label + ' among ' + controls(page).map(c => c.label).join(', '));
   control.press();
@@ -332,29 +326,89 @@ for (const change of ['answered', 'replaced', 'clipped', 'mustAsk']) {
   });
 }
 
-test('Inbox blocks clipped approvals and requires separate review of mandatory or risky requests', async () => {
-  for (const extra of [{ clippedDetails: ['locations'] }, { clippedDetails: ['content'] }, { mustAsk: true }, { risk: 'risky' }]) {
+test('Inbox shows Allow once beside a complete command, but opens the source for clipped requests', async () => {
+  for (const extra of [{ clippedDetails: ['locations'] }, { clippedDetails: ['content'] },
+    { mustAsk: true }, { risk: 'risky' }, { risk: 'destructive' },
+    { mustAsk: true, rawInput: 'pwd', commandInput: JSON.stringify({ command: 'pwd', cwd: '/repo' }) }]) {
     const store = waiting();
     const ask = run('pwd');
     Object.assign(ask.permission, extra);
     store.ask('Inspect', 'r-inspect', 100, ask);
     const rowId = store.globalNeedItems().find(n => n.sessionId === 'mac/Inspect').id;
-    const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en' });
+    const opened = [];
+    const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en', onOpenSession: id => opened.push(id) });
     const labels = () => controls(page).map(control => control.label);
-    assert.ok(!labels().includes('Allow once'));
+    assert.equal(labels().includes('Allow once'), !extra.clippedDetails);
     assert.ok(labels().includes('Deny'));
     if (!extra.clippedDetails) {
-      await press(page, parts.requestStrings('en').targetOpen);
-      assert.deepEqual(store.allowed, []);
+      assert.ok(!labels().includes(parts.requestStrings('en').targetOpen));
       await press(page, 'Allow once');
       assert.deepEqual(store.allowed, ['r-inspect']);
+      assert.deepEqual(opened, []);
     } else {
+      await press(page, parts.requestStrings('en').open);
+      assert.deepEqual(opened, ['mac/Inspect']);
       const item = page.view.item;
       const permission = item.needItem.request.entry.permission;
       await page.submitPlainPermission(item, item.needItem, permission, permission.options[0]);
       assert.deepEqual(store.allowed, []);
     }
   }
+});
+
+test('Inbox accepts a visible plan directly and opens the source for clipped plans', async () => {
+  for (const extra of [{ mustAsk: true }, { risk: 'destructive' }, { risk: 'risky' }, { clippedDetails: ['content'] }]) {
+    const store = waiting();
+    const opened = [];
+    const picked = [];
+    const resolve = store.resolvePermissionOutcome.bind(store);
+    store.resolvePermissionOutcome = (...args) => {
+      picked.push(args[2]);
+      return resolve(...args);
+    };
+    const persistent = extra.risk === 'destructive'
+      ? [{ optionId: 'always', label: 'Always allow', kind: 'allow_always', preferred: true }] : [];
+    store.ask('Plan', 'r-plan', 100, { kind: 'permission', permission: {
+      ...extra, title: 'Ship release', plan: { markdown: '1. Run tests' }, options: [
+        ...persistent,
+        { optionId: 'start', label: 'Approve plan', kind: 'allow_once', tone: 'primary' },
+        { optionId: 'revise', label: 'Request changes', kind: 'reject_once', tone: 'secondary' },
+      ],
+    } });
+    const rowId = store.globalNeedItems().find(row => row.sessionId === 'mac/Plan').id;
+    const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en', onOpenSession: id => opened.push(id) });
+    assert.ok(!controls(page).some(c => c.label === parts.requestStrings('en').targetOpen));
+    if (extra.clippedDetails) {
+      assert.ok(!controls(page).some(c => c.label === 'Approve plan'));
+      await press(page, parts.requestStrings('en').open);
+      assert.deepEqual(opened, ['mac/Plan']);
+      assert.deepEqual(store.allowed, []);
+    } else {
+      await press(page, 'Approve plan');
+      assert.deepEqual(store.allowed, ['r-plan']);
+      assert.deepEqual(picked, ['start']);
+      assert.deepEqual(opened, []);
+    }
+  }
+});
+
+test('unfolding a long mandatory command still pauses before allowing it', async t => {
+  const store = waiting();
+  const ask = run('echo ' + 'input '.repeat(500));
+  ask.permission.mustAsk = true;
+  store.ask('Long', 'r-long', 100, ask);
+  const rowId = store.globalNeedItems().find(row => row.sessionId === 'mac/Long').id;
+  const page = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en' });
+  const once = () => controls(page).find(c => c.label === 'Allow once');
+  assert.equal(once(), undefined);
+  await press(page, parts.requestStrings('en').targetOpen);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS - 1);
+  assert.equal(once(), undefined);
+  assert.deepEqual(store.allowed, []);
+  t.mock.timers.tick(1);
+  once().press();
+  await new Promise(setImmediate);
+  assert.deepEqual(store.allowed, ['r-long']);
 });
 
 test('Inbox clears each computer warning only when that computer recovers', () => {
@@ -611,8 +665,7 @@ test('Overview keeps a failed note banner past 60s and other toasts, isolated fr
   // No banner when there is no failed note.
   assert.doesNotMatch(textOn(page), /Send note/);
 
-  // Review before intercepting timers for the failing note.
-  await press(page, parts.requestStrings('en').targetOpen);
+  settled(page);
   // Approve A with a note that fails to deliver.
   const write = text => all(page, 'TextInput')[0].onChange[0](text);
   const timers = [];
@@ -1011,14 +1064,9 @@ test('YuyuInboxDetailPage never fakes Allow once without allow_once and hides Al
     store: storeDestructive, rowId: storeDestructive.globalNeedItems()[0].id, palette: {}, lang: 'en',
   });
   const actions = () => controls(pageDestructive).map(c => c.label);
-  assert.ok(!actions().includes('Allow once'));
   assert.ok(!actions().includes('Always allow'));
-  await press(pageDestructive, parts.requestStrings('en').targetOpen);
-  // Opening the details arms a fresh pause so a second tap cannot approve the command.
-  t.mock.timers.tick(kit.OPEN_PAUSE_MS - 1);
-  assert.ok(!actions().includes('Allow once'));
+  assert.ok(!actions().includes(parts.requestStrings('en').targetOpen));
   assert.deepEqual(answers, []);
-  t.mock.timers.tick(1);
   const destrLabels = actions();
   assert.ok(!destrLabels.includes('Always allow'), `must hide Always allow on destructive permission, got: ${destrLabels}`);
   assert.ok(destrLabels.includes('Allow once'), 'Allow once remains available when allow_once exists');
