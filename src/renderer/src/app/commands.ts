@@ -24,12 +24,7 @@ import { eventToast, toast } from '@renderer/components/ui/toast'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { openInboxRequest } from '@renderer/features/inbox/inbox-store'
-=======
-import { openInboxItem, openInboxRequest } from '@renderer/features/inbox/inbox-store'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+import { openInboxItem } from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
@@ -86,7 +81,6 @@ import { sharedWebglPolicy } from '@renderer/features/terminal/webgl-policy'
 import { newSession, newSessionNoProject, openProjectDialog } from './actions'
 import { takeAreaCaptures } from './area-capture'
 import { setWindowHidden } from './bootstrap'
-import { disableTerminalWebgl } from '@renderer/features/terminal/xterm-registry'
 import { closeCurrent } from './close'
 import { navigateHistory, toggleHistory } from './history'
 import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions'
@@ -433,7 +427,16 @@ export function useAppCommands(): void {
           break
         case 'open-inbox-item':
           coordinator.cancel()
-          openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)
+          if (
+            !openInboxItem(command.itemId, command.hostId ?? null, command.sessionId) &&
+            command.sessionId
+          ) {
+            coordinator.submit({
+              kind: 'open-session',
+              sessionId: command.sessionId,
+              ...(command.hostId ? { hostId: command.hostId } : {}),
+            })
+          }
           break
         case 'open-routines':
           coordinator.cancel()
@@ -533,12 +536,7 @@ export function useAppCommands(): void {
           setWindowHidden(false)
           break
         case 'gpu-crashed':
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
           sharedWebglPolicy.disableForSession('gpu-process-crashed')
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-          disableTerminalWebgl('gpu-process-crashed')
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
           break
         case 'import-provider':
           coordinator.cancel()
