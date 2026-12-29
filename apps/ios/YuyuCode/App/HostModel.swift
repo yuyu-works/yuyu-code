@@ -270,6 +270,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
+  /// Keep the pre-upgrade registrations apart from cache writes triggered by reconnecting.
+  @ObservationIgnored private(set) var previousShareAgents: (savedAt: Date, agents: [AgentStatus])?
   /// Saves the threads of the sessions likely to be opened next, while the user waits for nothing.
   @ObservationIgnored private var readAhead: ThreadReadAhead?
   /// The channel of `client`, which knows what the user waits for.
@@ -649,6 +651,7 @@ final class HostModel: Identifiable {
     self.deviceCache = deviceCache
     self.drafts = drafts
     if let saved = deviceCache?.lists(info.id) {
+      if saved.known?.contains(.agents) != false { previousShareAgents = (saved.savedAt, saved.agents) }
       cache.load(saved)
       cachedAt = saved.savedAt
       // Its assistant stays marked and first until the computer says what it has.
@@ -713,6 +716,7 @@ final class HostModel: Identifiable {
   func discardCaches(deleteSharedDiskCaches: Bool = true) {
     readAhead?.stop()
     readAhead = nil
+    previousShareAgents = nil
     deviceCache = nil
     drafts = nil
     client.artifactCache.discard(deleteDisk: deleteSharedDiskCaches)
@@ -728,6 +732,7 @@ final class HostModel: Identifiable {
     readAhead = nil
     hasLiveBotsSync = false
     deviceCache?.remove(id)
+    previousShareAgents = nil
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
@@ -931,6 +936,7 @@ final class HostModel: Identifiable {
   /// Keeps which account the host belongs to, its relay id, and dual-relay endpoints from KnownHost.
   func remember(_ known: KnownHost) {
     if account != known.account {
+      if account != nil { previousShareAgents = nil }
       // Reset delta sync cursor when the host switches accounts so cursors are never reused across accounts.
       if account != nil || known.account != nil {
         cache.resetSessionsRevision()

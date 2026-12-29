@@ -4,6 +4,42 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct ShareChoicesTests {
+  @Test func legacyProjectShareChecksTheLoginBeforeAndAfterTheShare() throws {
+    let raw: JSONValue = [
+      "id": .string(UUID().uuidString), "sharedAt": 1000, "text": "Keep this", "files": [],
+      "destination": ["newSession": ["hostId": "mac", "projectPath": "/p", "agentId": "agent"]],
+      "action": "draft", "accountId": "owner",
+    ]
+    let share = try raw.decode(as: PendingShare.self)
+    let registration: JSONValue = [
+      "id": "agent", "name": "Work", "state": "available", "registered": true, "signIn": "signed-in",
+      "limits": [], "account": ["kind": "account", "label": "Work", "id": "original"],
+    ]
+    let first = try registration.decode(as: AgentStatus.self)
+    var changed = first
+    changed.account?.id = "replacement"
+    let saved = (savedAt: share.sharedAt.addingTimeInterval(-1), agents: [first])
+    func login(_ live: [AgentStatus], host: String = "mac", owner: String = "owner") -> String? {
+      share.restoredProjectLogin(on: host, owner: owner, previous: saved, live: live)
+    }
+    #expect(login([]) == nil)
+    #expect(login([first]) == "original")
+    #expect(login([changed]) == nil)
+    #expect(login([first, changed]) == nil)
+    #expect(login([first], owner: "someone else") == nil)
+    #expect(login([first], host: "other") == nil)
+    let later = (savedAt: share.sharedAt.addingTimeInterval(1), agents: [first])
+    #expect(share.restoredProjectLogin(on: "mac", owner: "owner", previous: later, live: [first]) == nil)
+    #expect(share.restoredProjectLogin(on: "mac", owner: "owner", previous: nil, live: [first]) == nil)
+    var noID = first
+    noID.account?.id = nil
+    let weak = (savedAt: saved.savedAt, agents: [noID])
+    #expect(share.restoredProjectLogin(on: "mac", owner: "owner", previous: weak, live: [noID]) == nil)
+    var disabled = first
+    disabled.disabled = true
+    #expect(login([disabled]) == nil)
+  }
+
   private let mac = HostInfo(id: "mac", name: "Mac", kind: .laptop, system: "macOS")
   private let box = HostInfo(id: "box", name: "Box", kind: .server, system: "Linux")
   private let agents = [
