@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
 
 /** Only the request identity and exact comment ranges survive a restart, never comment bodies. */
 @Serializable
@@ -70,14 +72,23 @@ class CommentDeliveryStore(
         if (Files.notExists(file.toPath())) return@access emptyList()
         val contents = file.readText()
         try {
-            val batches = ModelJson.decodeFromString<List<CommentBatch>>(contents)
-            require(batches.isNotEmpty() && batches.all { batch ->
+            // A broken batch must not discard a neighboring receipt and queue its text again.
+            val rows = ModelJson.parseToJsonElement(contents)
+            require(rows is JsonArray)
+            val batches = rows.mapNotNull { row ->
+                try {
+                    ModelJson.decodeFromJsonElement<CommentBatch>(row)
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }.filter { batch ->
                 batch.send.scope.isNotBlank() && batch.send.requestId.isNotBlank() && batch.threads.isNotEmpty() &&
                     batch.threads.all { thread ->
                         thread.id.isNotBlank() && thread.legacyCount >= 0 &&
                             (thread.comments.isNotEmpty() || thread.history != null || thread.legacyFingerprint != null)
                     }
-            })
+            }
+            require(batches.isNotEmpty())
             batches
         } catch (_: IllegalArgumentException) {
             Files.deleteIfExists(file.toPath())

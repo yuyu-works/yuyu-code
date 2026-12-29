@@ -418,6 +418,19 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `a damaged reservation cannot discard a neighboring confirmed delivery`() = runTest {
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().post() }.isFailure)
+        val file = folder.walkTopDown().single { it.extension == "comments" }
+        file.writeText(file.readText().dropLast(1) + """,{"broken":true}]""")
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
+        assertFalse(file.exists())
+    }
+
+    @Test
     fun `an unreadable reservation blocks a new send`() = runTest {
         channel.fail("artifacts.markSent", "host_offline")
         assertTrue(runCatching { open().post() }.isFailure)
