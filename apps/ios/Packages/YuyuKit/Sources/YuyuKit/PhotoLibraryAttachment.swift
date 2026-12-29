@@ -1,5 +1,7 @@
+import CoreGraphics
 import CoreTransferable
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Media classification for an item picked from the system photo library.
@@ -24,6 +26,17 @@ public struct StagedAttachmentFile: Hashable, Sendable {
   /// Removes the staging directory and its copied file; safe to call multiple times.
   public func cleanup() {
     try? FileManager.default.removeItem(at: directory)
+  }
+}
+
+/// Re-encoded image bytes stripped of EXIF, GPS, IPTC, TIFF, MakerApple, and XMP metadata.
+public struct SanitizedImage: Hashable, Sendable {
+  public let data: Data
+  public let fileExtension: String
+
+  fileprivate init(data: Data, fileExtension: String) {
+    self.data = data
+    self.fileExtension = fileExtension
   }
 }
 
@@ -328,6 +341,57 @@ public enum PhotoLibraryAttachment {
         return .failed(message: error.localizedDescription)
       }
     }
+  }
+
+  /// Re-encodes `data` into a fresh PNG (when the source is PNG or has an alpha channel) or JPEG
+  /// with orientation baked into the pixel buffer and all EXIF, GPS, TIFF, IPTC, MakerApple, and
+  /// XMP metadata stripped. Returns `nil` when the input cannot be decoded cleanly (fail-closed).
+  public static func stripImageMetadata(
+    from data: Data,
+    maxPixelSize: Int = 4096,
+    jpegQuality: Double = 0.88
+  ) -> SanitizedImage? {
+    let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
+      CGImageSourceGetCount(source) > 0
+    else { return nil }
+
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+    let pixelWidth = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+    let pixelHeight = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+    let longest = max(pixelWidth, pixelHeight)
+    let clampedSide = max(1, min(longest > 0 ? longest : maxPixelSize, maxPixelSize))
+
+    let thumbOptions: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: clampedSide,
+      kCGImageSourceShouldCacheImmediately: true,
+    ]
+    // yuyu: Do not bypass the size limit or orientation transform on a decoding failure.
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+      return nil
+    }
+
+    let sourceTypeId = CGImageSourceGetType(source) as String?
+    let hasAlphaChannel: Bool =
+      switch cgImage.alphaInfo {
+      case .none, .noneSkipFirst, .noneSkipLast: false
+      default: true
+      }
+    let encodeAsPNG = sourceTypeId == UTType.png.identifier || hasAlphaChannel
+    let destType: UTType = encodeAsPNG ? .png : .jpeg
+    let fileExtension = encodeAsPNG ? "png" : "jpg"
+
+    let out = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(out, destType.identifier as CFString, 1, nil) else {
+      return nil
+    }
+    let destOptions: CFDictionary? =
+      encodeAsPNG ? nil : [kCGImageDestinationLossyCompressionQuality: jpegQuality] as CFDictionary
+    CGImageDestinationAddImage(destination, cgImage, destOptions)
+    guard CGImageDestinationFinalize(destination), out.length > 0 else { return nil }
+    return SanitizedImage(data: out as Data, fileExtension: fileExtension)
   }
 
   /// Sniffs common video container signatures from the first 12 bytes of a file.

@@ -3312,7 +3312,8 @@ final class SessionModel {
   func refreshModels() {
     Task { [host, id] in
       do { try await host.client.refreshModels(id) } catch {
-        Logger.models.error("Could not read the agent's models again: \(error.localizedDescription, privacy: .public)")
+        Logger.models.error(
+          "Could not read the agent's models again: \(DiagnosticRedaction.errorSummary(error), privacy: .public)")
       }
     }
   }
