@@ -315,15 +315,13 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           </div>
         )}
         <div className="k-wfp__foot" hidden={!writes}>
-          {task.status === 'running' && (
-            <StepActionComposer
-              key={task.id}
-              task={task}
-              view={view}
-              selectedStepId={effectiveStepId}
-              disabled={away}
-            />
-          )}
+          <StepActionComposer
+            key={task.id}
+            task={task}
+            view={view}
+            selectedStepId={effectiveStepId}
+            disabled={away}
+          />
         </div>
       </div>
     </div>

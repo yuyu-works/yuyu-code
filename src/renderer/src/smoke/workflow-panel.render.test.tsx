@@ -8,12 +8,19 @@ import {
   collectSessionCommandRuns,
   type SessionCommandRun,
 } from '@renderer/features/board/command-runs-model'
+import TaskPage from '@renderer/features/tasks/task-page'
 import { TaskInspector } from '@renderer/features/tasks/task-inspector'
+import { learnTaskHost } from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const requests: {
+  method: string
+  hostId: string | null
   params: unknown
   resolve: (value: unknown) => void
   reject: (error: Error) => void
@@ -21,17 +28,27 @@ const requests: {
 const copies: { text: string; end: (copied: boolean) => void }[] = []
 
 const { kettu } = window
-/** Takes the requests that complete a step or read an entry whole; every other one stays unanswered, as in all of these. */
+/** Hold workflow actions and log reads until the test answers. */
 function takeCompletions() {
-  const request = (method: string, params: unknown) =>
-    method === 'tasks.completeStep' || method === 'sessions.entry'
-      ? new Promise((resolve, reject) => requests.push({ params, resolve, reject }))
+  const request = (method: string, params: unknown, hostId: string | null = null) => {
+    if (method === 'attachments.add') return Promise.resolve({ id: 'image', mimeType: 'image/png' })
+    const held = ['tasks.completeStep', 'tasks.retriggerStep', 'sessions.entry', 'sessions.queue']
+    return held.includes(method)
+      ? new Promise((resolve, reject) => requests.push({ method, hostId, params, resolve, reject }))
       : kettu.agents.request(method as never, params as never)
+  }
   const agents = new Proxy(kettu.agents, {
     get: (target, key) => (key === 'request' ? request : Reflect.get(target, key)),
   })
+  const remote = (id: string, method: string, params: unknown) => request(method, params, id)
+  const hosts = new Proxy(kettu.hosts, {
+    get: (target, key) => (key === 'request' ? remote : Reflect.get(target, key)),
+  })
   const patched = new Proxy(kettu, {
-    get: (target, key) => (key === 'agents' ? agents : Reflect.get(target, key)),
+    get: (target, key) => {
+      if (key === 'hosts') return hosts
+      return key === 'agents' ? agents : Reflect.get(target, key)
+    },
   })
   Object.defineProperty(window, 'kettu', { value: patched, configurable: true })
 }
@@ -137,6 +154,97 @@ describe('completing one of two parallel steps (#9813)', () => {
       from: null,
     } as unknown as TaskView
   }
+  afterEach(() => {
+    for (const status of ['done', 'cancelled']) {
+      useTasksStore.getState().removed(`rerun-${status}`)
+      learnTaskHost(`rerun-${status}`, null)
+    }
+    useHostsStore.setState({ status: null, kept: [] })
+  })
+
+  function openTask(status: 'done' | 'cancelled', hostId: string | null, online = true) {
+    const view = taskOf(`rerun-${status}`)
+    view.status = status
+    view.end = status === 'done' ? 'done' : null
+    view.agents = []
+    view.steps[0]!.state = 'done'
+    view.rounds[0]!.state = 'done'
+    view.steps[1]!.state = status === 'done' ? 'done' : 'not_reached'
+    view.rounds[1]!.state = status === 'done' ? 'done' : 'stopped'
+    if (hostId) {
+      view.projectPath = onHost(hostId, view.projectPath)
+      useHostsStore.setState({
+        status: null,
+        kept: [
+          {
+            id: hostId,
+            name: 'Studio',
+            version: '0.2.17',
+            platform: 'darwin',
+            lastOnlineAt: 1,
+            connection: online ? { state: 'online', peer: true } : { state: 'offline' },
+          },
+        ],
+      })
+    }
+    useTasksStore.getState().receive(view, hostId)
+    render(
+      <TooltipProvider>
+        <TaskPage taskId={view.id} flow={false} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    return view
+  }
+
+  const pairedHost = 'a'.repeat(32)
+  it.each([
+    ['done', null],
+    ['cancelled', pairedHost],
+  ] as const)(
+    'reruns the selected step of a %s workflow once with text and an image',
+    async (status, hostId) => {
+      const view = openTask(status, hostId)
+      fireEvent.click(screen.getByRole('button', { name: /Backend/ }))
+      fireEvent.click(screen.getByRole('button', { name: /Run this step again/ }))
+      const input = screen.getByRole('textbox', { name: /retrigger.*Backend/ })
+      fireEvent.change(input, { target: { value: 'Use this image' } })
+      const image = new File(['image'], 'sample.png', { type: 'image/png' })
+      fireEvent.change(document.querySelector('input[type="file"]')!, {
+        target: { files: [image] },
+      })
+      await screen.findByText('sample.png')
+      const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Retrigger with input' })
+      await act(async () => fireEvent.click(send))
+      expect(send.disabled).toBe(true)
+      fireEvent.click(send)
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({
+        hostId,
+        method: 'tasks.retriggerStep',
+        params: {
+          taskId: view.id,
+          stepId: 'back',
+          text: 'Use this image',
+          attachments: [{ kind: 'image', name: 'sample.png', attachmentId: 'image' }],
+          requestId: expect.any(String),
+        },
+      })
+      await act(async () => requests[0]!.resolve(view))
+      guard.expectNoCrash('TaskPage')
+    },
+  )
+
+  it('keeps a completed step read-only while the paired host is offline', () => {
+    openTask('done', pairedHost, false)
+    const step = screen.getByRole<HTMLButtonElement>('button', { name: /Backend/ })
+    expect(step.disabled).toBe(true)
+    fireEvent.click(step)
+    expect(screen.queryByRole('button', { name: /Run this step again/ })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: /retrigger/ })).toBeNull()
+    expect(requests).toHaveLength(0)
+  })
+
   const panel = (view: TaskView, stepId: string) => (
     <TooltipProvider>
       <TaskInspector
