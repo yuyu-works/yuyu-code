@@ -162,11 +162,16 @@ test('waiting requests and team devices stay visible without granting anything o
     const a = request('a');
     a.request.entry.permission.clippedDetails = ['command'];
     const b = request('b', 'destructive');
+    b.request.entry.permission.clippedDetails = ['command'];
     const { page, calls } = fixture({ palette, teamState, isWide: true, textSizeIndex: 5 },
       { globalNeedItems: () => [a, b] });
     const text = textOn(page);
     assert.match(text, /Alex/);
-    assert.ok(text.includes(words.needWords('en').clipped));
+    assert.ok(!text.includes(words.needWords('en').clipped));
+    const labels = scope.overviewStrings('en');
+    const status = host => page.view.waiting.find(row => row.hostId === host).status;
+    assert.equal(status('a'), labels.tagPermission);
+    assert.equal(status('b'), labels.tagPermissionDestructive);
     assert.equal(page.view.waiting.length, 2);
     assert.deepEqual(calls, []);
     assert.equal(page.onBatch, undefined);

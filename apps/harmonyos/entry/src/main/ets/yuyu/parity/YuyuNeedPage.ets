@@ -67,14 +67,11 @@ export struct YuyuNeedPage {
 
   private review(item: UnifiedReviewItem): NeedReview {
     const need = item.needItem;
-    const request = need?.request?.asks ?? need?.request;
-    const permission = request?.entry?.permission;
-    const tag = permission?.clippedDetails?.length ? needWords(this.language).clipped : reviewItemTagLabel(item, this.language);
     const detail = [reviewItemSubtitle(item, true), formatRelativeTimestamp(item.askedAt, this.language)];
     return {
       hostId: item.hostId, key: item.key, kind: item.kind, title: reviewItemTitle(item, this.language),
       detail: detail.filter(s => !!s).join(' · '), at: item.askedAt, need,
-      revision: reviewItemRevision(item, this.language), unread: false, status: tag,
+      revision: reviewItemRevision(item, this.language), unread: false, status: reviewItemTagLabel(item, this.language),
       danger: reviewItemTone(item) === 'danger',
     };
   }
