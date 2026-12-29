@@ -87,7 +87,7 @@ interface HostOptions {
   continueAfterLimit?: boolean
   now?: () => number
   limits?: PlanLimit[]
-  maxConcurrent?: number
+  maxConcurrent?: number | null
   remoteHandler?: (call: BotRemoteCall) => Promise<unknown>
 }
 
@@ -228,6 +228,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     }) as unknown as SessionEvents,
     settings: () => ({ ...DEFAULT_SETTINGS, continueAfterLimit }) as never,
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
+    reserveBotLimitSlot: (id, wake) => bots.reserveLimitSlot(id, wake),
     botWorkHasUnfinishedRequest: (sessionId) => bots.hasUnfinishedRequestForWorkSession(sessionId),
     botWorkSuperseded: (sessionId) => bots.isWorkSessionSuperseded(sessionId),
   } as ConstructorParameters<typeof SessionManager>[0])
@@ -313,7 +314,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
       ({
         ...DEFAULT_SETTINGS,
         continueAfterLimit,
-        bots: { maxConcurrent: opts.maxConcurrent ?? 6 },
+        bots: { maxConcurrent: opts.maxConcurrent === undefined ? 6 : opts.maxConcurrent },
       }) as never,
     projects: () => projects.list(),
     projectsScanned: () => projects.listScanned(),
@@ -446,11 +447,16 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
   }
 }
 
-async function createBot(h: Awaited<ReturnType<typeof startHost>>, repo: string) {
+async function createBot(
+  h: Awaited<ReturnType<typeof startHost>>,
+  repo: string,
+  maxConcurrent: number | null = null,
+) {
   const bot = await h.bots.create({
     name: 'IssueBot',
     handle: 'issuebot',
     agentId: 'codex',
+    limits: { maxConcurrent },
     grants: [
       { kind: 'project', hostId: null, path: repo, level: 'commands' },
       { kind: 'project', hostId: 'far', path: '/srv/api', level: 'commands' },
@@ -461,7 +467,7 @@ async function createBot(h: Awaited<ReturnType<typeof startHost>>, repo: string)
 }
 
 describe('Bot work plan-limit automatic continuation (#11759)', () => {
-  it('keeps clean worktree, branch, and after-waiter while waiting for limit reset, continues after reset, and cleans up after completion', async () => {
+  it('waits for a free slot after reset and keeps the worktree, branch, and after-waiter', async () => {
     const { dir, repo } = await makeRepo()
     let clock = 1_800_000_000_000
     const resetsAt = clock + 2 * 3_600_000
@@ -553,19 +559,9 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect(existsSync(wtPath)).toBe(true)
     expect(branchExists(repo, branch)).toBe(true)
 
-    // Finish the independent job and wait for its worktree cleanup before resuming the first job.
+    // The limit resets while the independent job still holds the only slot.
     await h.waitForPendingTurn()
     expect(h.pendingTurns.length).toBe(1)
-    h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
-    const doneIndependent = await h.waitForRequest(
-      bot.id,
-      independent.id,
-      (req) => req.status === 'delivered',
-    )
-    expect(doneIndependent.status).toBe('delivered')
-    await h.waitForWorktreeRemoved(doneIndependent.sessionId!)
-
-    // The 5-hour limit resets and automatic continuation resumes the same session & worktree.
     clock = resetsAt + 60_000
     h.setLimits([
       {
@@ -578,6 +574,20 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       },
     ])
     await h.triggerContinue(first.sessionId!)
+    const work = await h.bots.workOf(bot.id)
+    expect(work.filter(holdsBotSlot).map((req) => req.id)).toEqual([independent.id])
+    expect(h.pendingTurns).toHaveLength(1)
+    expect(h.sessions.summary(first.sessionId!).lastTurn?.continuesAt).toBe(resetsAt)
+    expect(work.find((req) => req.id === dependent.id)?.waitsFor).toBe(first.id)
+
+    h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    const doneIndependent = await h.waitForRequest(
+      bot.id,
+      independent.id,
+      (req) => req.status === 'delivered',
+    )
+    expect(doneIndependent.status).toBe('delivered')
+    await h.waitForWorktreeRemoved(doneIndependent.sessionId!)
 
     await h.waitForPendingTurn()
     expect(h.pendingTurns.length).toBe(1)
@@ -600,6 +610,81 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       (req) => req.status === 'running',
     )
     expect(runningDependent.status).toBe('running')
+  })
+
+  it.each([1, null])('honors a per-Bot cap of %s for simultaneous resets', async (cap) => {
+    const { dir, repo } = await makeRepo()
+    let clock = 1_800_000_000_000
+    const resetsAt = clock + 2 * 3_600_000
+    const h = await startHost(dir, repo, {
+      now: () => clock,
+      maxConcurrent: null,
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: clock,
+        },
+      ],
+    })
+    const bot = await createBot(h, repo, cap)
+    const sessions: string[] = []
+    for (const title of ['A', 'B']) {
+      const req = await h.bots.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: repo,
+        title,
+        prompt: title,
+        worktree: true,
+      })
+      await h.waitForPendingTurn()
+      sessions.push(req.sessionId!)
+      h.pendingTurns
+        .shift()!
+        .reject(
+          new AgentRequestError(
+            'agent_error',
+            'You have reached your usage limit for the 5-hour window.',
+          ),
+        )
+      await h.waitForRequest(bot.id, req.id, isBotRequestWaitingLimit)
+    }
+
+    clock = resetsAt + 60_000
+    h.setLimits([])
+    if (cap === 1) {
+      // A transition must not leave a prompt behind that can start without its slot.
+      const switching = (h.sessions as unknown as { branchSwitches: Map<string, Promise<void>> })
+        .branchSwitches
+      const id = sessions[0]!
+      switching.set(id, Promise.resolve())
+      try {
+        await h.triggerContinue(id)
+        expect((await h.sessions.snapshot(id)).session.queue).toEqual([])
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(resetsAt)
+      } finally {
+        switching.delete(id)
+      }
+    }
+    await Promise.all(sessions.map(h.triggerContinue))
+    const work = await h.bots.workOf(bot.id)
+    expect(work.filter(holdsBotSlot)).toHaveLength(cap ?? 2)
+    await vi.waitFor(() => expect(h.pendingTurns).toHaveLength(cap ?? 2))
+    const waiting = work.filter(isBotRequestWaitingLimit)
+    expect(waiting).toHaveLength(cap === null ? 0 : 1)
+    for (const req of waiting) await h.sessions.cancelContinue(req.sessionId!)
+    for (const turn of h.pendingTurns.splice(0)) {
+      turn.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    }
+    for (const req of work) {
+      const status = waiting.includes(req) ? 'failed' : 'delivered'
+      await h.waitForRequest(bot.id, req.id, (item) => item.status === status)
+    }
+    expect(h.getPromptCount()).toBe(2 + (cap ?? 2))
   })
 
   it('marks request failed, removes clean worktree, and fails after-waiter once user cancels continue', async () => {

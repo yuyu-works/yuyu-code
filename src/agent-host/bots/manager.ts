@@ -51,7 +51,6 @@ import {
   appendIgnoredRemoteSessionId,
   canDeleteBotRequest,
   countsTowardBotDailyLimit,
-  holdsBotSlot,
   isBotRequestWaitingLimit,
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
@@ -545,6 +544,7 @@ import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import { BotWorkOrigins, originOfSource, remoteWorkRequests } from './work-origins'
 import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
+import { WorkSlots } from './work-slots'
 import { OnceGrants } from './once-grants'
 import {
   outsideReason,
@@ -908,8 +908,17 @@ export class BotManager {
   private readonly webhookTraffic = new WebhookTraffic()
   /** The sessions webhook calls with a key go on in. */
   private readonly webhookSessions = new WebhookSessions(this.webhookSessionsHost())
-  /** Work whose session is being created, by request ID. */
+  /** Work whose session is being created or resuming after a limit, by request ID. */
   private readonly launching = new Set<string>()
+  private readonly slots = new WorkSlots({
+    bots: this.bots,
+    requests: this.requests,
+    launching: this.launching,
+    reserved: this.webhookSessions.reserved,
+    globalLimit: () => this.globalSettings().maxConcurrent,
+    runsHeld: () => this.deps.runsHeld?.() ?? false,
+    released: (req) => this.drainAfter(req, 'slot'),
+  })
   /** Work whose session's latest state is being recorded, by request ID, with how often at once. */
   private readonly recordingState = new Map<string, number>()
   /** Tracked pending permission/question/plan/elicitation requests from Bot work sessions. */
@@ -1953,6 +1962,7 @@ export class BotManager {
     this.startupAutoResuming.clear()
     this.resumingInFlight.clear()
     this.queuedResumeOptions.clear()
+    this.slots.clear()
     this.chatTitleTokens.clear()
     this.startupSettling = false
     this.drainQueuedResumesAgain = false
@@ -13496,6 +13506,7 @@ export class BotManager {
 
   /** 统一调度跨 Bot 待恢复中断任务与目标 Bot 的普通排队任务，确保待恢复队列严格按全局优先级补位。 */
   private scheduleDrainForBots(botIds: Iterable<string>): void {
+    this.slots.wake()
     const ids = [...new Set(botIds)]
     if (ids.length === 0) return
     const run = () => {
@@ -13531,7 +13542,7 @@ export class BotManager {
   private drainAfter(request: BotRequest, change: QueueChange = 'work'): void {
     const limit = this.globalSettings().maxConcurrent
     const queues = queuesAfter(request, this.requests.values(), limit, change)
-    if (change !== 'slot' || queues.size) this.scheduleDrainForBots(queues)
+    this.scheduleDrainForBots(queues)
     if (change !== 'slot') this.wakeWaitingMessages()
   }
 
@@ -13828,7 +13839,7 @@ export class BotManager {
   }
 
   private limited(bot: Bot): boolean {
-    return bot.limits.maxConcurrent !== null || this.globalSettings().maxConcurrent !== null
+    return this.slots.limited(bot)
   }
 
   /** A keyed follow-up can be ready before the queue finishes looking up its targets. */
@@ -13855,25 +13866,14 @@ export class BotManager {
     return false
   }
 
+  /** Hold the slot across the send until the running summary takes over. */
+  reserveLimitSlot(sessionId: string, wake: () => void): false | (() => void) | undefined {
+    if (!this.loaded || this.disposed || this.isStoppingSession(null, sessionId)) return false
+    return this.slots.reserve(this.findLatestRequestForSession(null, sessionId), wake)
+  }
+
   private hasConcurrencySlot(bot: Bot, options?: { excludeIds?: ReadonlySet<string> }): boolean {
-    if (this.deps.runsHeld?.()) return false
-    const botLimit = bot.limits.maxConcurrent
-    const globalLimit = this.globalSettings().maxConcurrent
-    if (botLimit === null && globalLimit === null) return true
-    const excludeIds = options?.excludeIds
-    let botRunning = 0
-    let globalRunning = 0
-    for (const r of this.requests.values()) {
-      if (excludeIds?.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
-      if (holdsBotSlot(r) || this.launching.has(r.id) || this.webhookSessions.reserved.has(r.id)) {
-        globalRunning++
-        if (r.botId === bot.id) botRunning++
-      }
-    }
-    return (
-      (botLimit === null || botRunning < botLimit) &&
-      (globalLimit === null || globalRunning < globalLimit)
-    )
+    return this.slots.available(bot, options?.excludeIds)
   }
 
   /** Records a replaced remote session ID on the request so retries and restarts never re-adopt it. */
@@ -18582,7 +18582,7 @@ export class BotManager {
         const activeInPlaceFolders = new Set<string>()
         for (const r of this.requests.values()) {
           if (pendingIds.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
-          if (holdsBotSlot(r)) {
+          if (this.slots.holds(r)) {
             globalRunning++
             botRunningMap.set(r.botId, (botRunningMap.get(r.botId) ?? 0) + 1)
           }
