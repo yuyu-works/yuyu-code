@@ -2002,16 +2002,17 @@ export struct YuyuInboxDetailPage {
             this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
               const key = this.questionDraftKey;
               const submitted = key ? this.store.inboxNotes.get(key) : undefined;
-              const original = this.store.pendingAsksBySession[need.sessionId!];
+              const question = JSON.stringify(req.entry?.question);
               const outcome = await this.store.submitQuestion(need.sessionId!, requestId, answers, check);
               if (!this.store.isCurrentOverviewResolution(item) || !this.acceptCardAnswer(outcome)) return false;
               if (key && submitted && this.store.inboxNotes.get(key) === submitted &&
                 answers.find(answer => answer.question === 0)?.text?.trim() === submitted.text.trim()) {
                 this.store.inboxNotes.delete(key);
               }
-              // The entry ID can survive a new question. Only edit the list that was answered.
-              if (original === this.store.pendingAsksBySession[need.sessionId!] && original?.requests.some(row =>
-                row.id === req.id && (row.asks ?? row).entry?.question?.requestId === requestId)) {
+              // The list may gain a sibling while the same entry may also receive a different prompt.
+              const live = this.store.pendingAsksBySession[need.sessionId!];
+              if (live && !live.loading && live.requests.some(row => row.id === req.id &&
+                row.entry?.question?.requestId === requestId && JSON.stringify(row.entry?.question) === question)) {
                 this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
               }
               return true;

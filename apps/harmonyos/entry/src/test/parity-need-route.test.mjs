@@ -2217,13 +2217,13 @@ for (const kind of ['permission', 'question']) {
   });
 }
 
-test('a receipt for an earlier question leaves its replacement on the same entry open and selected', async t => {
+test('a question receipt leaves the replacement or parallel question open and selected', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const question = requestId => kit.waitingOpenRequests([{
-    id: 'entry', kind: 'question', createdAt: 100,
+  const question = (requestId, id = 'entry') => kit.waitingOpenRequests([{
+    id, kind: 'question', createdAt: 100,
     question: { requestId, prompt: 'Next?', choices: [] },
   }]);
-  for (const drawn of [false, true]) {
+  for (const change of ['before redraw', 'after redraw', 'parallel']) {
     const { store, review, sent, finish } = overviewBatch(t, 1);
     const original = store.pendingAsksBySession['h1/s'];
     original.requests = question('first');
@@ -2240,13 +2240,14 @@ test('a receipt for an earlier question leaves its replacement on the same entry
     page.BlockingRequestView(item, item.needItem, item.needItem.request);
     const sending = questionCards[0].onSubmit('first', [{ question: 0, choices: [], text: 'yes' }]);
     assert.equal(sent[0].canSend(), true);
-    store.pendingAsksBySession['h1/s'] = { ...original, requests: question('second') };
-    if (drawn) page.refreshQueue();
+    const requests = change === 'parallel' ? question('first').concat(question('second', 'other')) : question('second');
+    store.pendingAsksBySession['h1/s'] = { ...original, requests };
+    if (change !== 'before redraw') page.refreshQueue();
     finish(0);
     await sending;
     assert.deepEqual(review().map(row => row.needItem.request.entry.question.requestId), ['second']);
     assert.equal(page.view.item?.needItem.request.entry.question.requestId, 'second');
-    assert.deepEqual(navigation, []);
+    if (change !== 'parallel') assert.deepEqual(navigation, []);
   }
 });
 
