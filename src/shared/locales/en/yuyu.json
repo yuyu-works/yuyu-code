@@ -1281,6 +1281,7 @@
       "suspend": "Suspend",
       "restore": "Restore",
       "restoreTitle": "Restore {{name}}’s membership?",
+      "restoreDisabled": "The company has disabled this account.",
       "restorePending": "Membership restored. The member list hasn’t refreshed yet.",
       "restoreNote": "They return as a regular member. Admin and project lead roles and project access aren’t restored. Their devices need approval again.",
       "remove": "Remove",

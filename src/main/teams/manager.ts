@@ -3539,11 +3539,13 @@ export class TeamManager {
       const deviceCount = deviceRows.filter(
         ([, d]) => !d.revoked && d.kind <= 2 && d.account === hex,
       ).length
+      const accountStatus = (row ?? before)?.accountStatus
       const suspended = (row ?? before)?.status === 'suspended'
       const pending = row?.status === 'pending' || before?.status === 'pending-confirm'
       return {
         accountId,
         displayName: nameOf(accountId),
+        ...(accountStatus && { accountStatus }),
         ...(before?.restorePending && { restorePending: true as const }),
         role:
           state.owner === hex

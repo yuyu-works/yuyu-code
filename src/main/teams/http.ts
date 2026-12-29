@@ -147,6 +147,7 @@ export interface WireTeamSummary {
 
 export interface WireMemberRecord {
   accountId: string
+  accountStatus?: 'active' | 'disabled'
   displayName?: string | null
   role: 'owner' | 'admin' | 'member'
   status: string

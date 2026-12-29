@@ -42,7 +42,7 @@ import {
   personName,
   timeLeftText,
 } from './team-status-format'
-import { canRestoreMember, isTeamAway, needsTeamDevice, sasGroupsComplete } from './team-ui-model'
+import { isTeamAway, needsTeamDevice, sasGroupsComplete, showRestoreMember } from './team-ui-model'
 import {
   Button,
   GroupNote,
@@ -921,10 +921,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
             const isSelf = member.accountId === detail.summary.myAccountId
             const canChangeRole =
               canEscalate && member.status !== 'suspended' && member.role !== 'owner' && !isSelf
-            const canRestore =
+            const showRestore =
               !isWebShrinkOnly &&
               Boolean(window.kettu?.teams?.restoreMember) &&
-              canRestoreMember(detail.summary, member)
+              showRestoreMember(detail.summary, member)
+            const disabledAccount = member.accountStatus === 'disabled'
             // On a computer this takes the team's keys. The web asks the server instead.
             const canShrinkMember =
               canManage &&
@@ -941,7 +942,12 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 lines={
                   member.restorePending
                     ? t('teamWorkspace.members.restorePending')
-                    : canRestore && t('teamWorkspace.members.restoreNote')
+                    : showRestore &&
+                      t(
+                        disabledAccount
+                          ? 'teamWorkspace.members.restoreDisabled'
+                          : 'teamWorkspace.members.restoreNote',
+                      )
                 }
                 badge={
                   <span className="inline-flex items-center gap-1.5">
@@ -976,11 +982,11 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                         : t('teamWorkspace.members.makeAdmin')}
                     </Button>
                   )}
-                  {canRestore && (
+                  {showRestore && (
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={restoreBlocked || busyKey !== null}
+                      disabled={disabledAccount || restoreBlocked || busyKey !== null}
                       onClick={() => askToRestore(member.accountId, labelName)}
                     >
                       {t('teamWorkspace.members.restore')}

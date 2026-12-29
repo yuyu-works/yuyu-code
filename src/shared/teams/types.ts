@@ -175,6 +175,8 @@ export interface TeamMemberRecord {
   displayName: string | null
   role: TeamRole
   status: TeamMemberStatus
+  /** Older company servers omit the account's status. */
+  accountStatus?: 'active' | 'disabled'
   /** The server accepted the restoration but this computer still has the previous member list. */
   restorePending?: true
   deviceCount: number

@@ -26,7 +26,7 @@ afterEach(() => {
 async function show(
   supported: boolean,
   membersCurrent = true,
-  member: { restorePending?: true } = {},
+  member: { accountStatus?: 'active' | 'disabled'; restorePending?: true } = {},
 ) {
   await applyLanguage('en')
   seedStores()
@@ -100,4 +100,14 @@ it('omits Restore for a cached list even when the desktop supports it', async ()
   const { view } = await show(true, false)
   expect(view.getByText('Alex')).toBeTruthy()
   expect(view.queryByRole('button', { name: 'Restore' })).toBeNull()
+})
+
+it('disables Restore and explains when the company has disabled the account', async () => {
+  const { view, restoreMember } = await show(true, true, { accountStatus: 'disabled' })
+  const button = view.getByRole('button', { name: 'Restore' })
+  expect(button.hasAttribute('disabled')).toBe(true)
+  expect(view.getByText('The company has disabled this account.')).toBeTruthy()
+  fireEvent.click(button)
+  expect(view.queryByRole('alertdialog')).toBeNull()
+  expect(restoreMember).not.toHaveBeenCalled()
 })

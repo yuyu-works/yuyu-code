@@ -2,7 +2,6 @@
 
 export {
   buildConfirmedGroups,
-  canRestoreMember,
   isTeamAway,
   isYcrsShareInput,
   needsTeamDevice,
@@ -12,6 +11,7 @@ export {
   restoreWaitsFor,
   rolledBackItems,
   sasGroupsComplete,
+  showRestoreMember,
   teamDevicesAttentionCount,
   teamSwitcherStatusKind,
 } from '@shared/teams'

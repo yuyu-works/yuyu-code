@@ -46,7 +46,7 @@ export function needsTeamDevice({ myDeviceStatus }: Pick<TeamSummary, 'myDeviceS
 }
 
 /** Restoring grants access, so it requires an approved device and the right to manage the target. */
-export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
+export function showRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
   return (
     member.status === 'suspended' &&
     !member.restorePending &&
@@ -56,6 +56,11 @@ export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): b
     team.myDeviceStatus === 'approved' &&
     (team.myRole === 'owner' || (team.myRole === 'admin' && member.role === 'member'))
   )
+}
+
+// A team administrator cannot lift a company suspension. Older servers omit this field.
+export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
+  return showRestoreMember(team, member) && member.accountStatus !== 'disabled'
 }
 
 /** The user's other devices that the team has let in and that can let this one in. */
