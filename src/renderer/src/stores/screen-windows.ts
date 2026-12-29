@@ -181,6 +181,7 @@ function receive(list: readonly ScreenWindowState[]): void {
       )
     } else {
       // Closed before taking over (e.g. cancelled or failed).
+      if (prev.requestId && pendingOpens.get(prev.hostId)?.requestId !== prev.requestId) continue
       const pending = clearPendingOpen(prev.hostId)
       if (pending?.ownedConnect) {
         disconnectRemoteDesktopSession(prev.hostId, 'user')
