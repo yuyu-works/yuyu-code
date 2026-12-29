@@ -2562,6 +2562,48 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
     await realBridge.dispose()
   })
+
+  it('still accepts a remote viewer connection while remoteDesktop.probePermissions is in flight', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.runState = { state: 'running' }
+    const probeDeferred = Promise.withResolvers<RemoteDesktopPluginState>()
+    let probeCalls = 0
+    bridge.probe = () =>
+      ++probeCalls === 1 ? probeDeferred.promise : Promise.resolve(structuredClone(bridge.state))
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/fake/rd-bin',
+      bridge,
+    })
+
+    const localPort = createMemoryPortPair()
+    service.connectLocalPort(localPort.host)
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'dddddddddddddddddddddddddddddddd', deviceName: 'iPad', via: 'direct' },
+      remotePort.host,
+    )
+
+    const probing = localPort.rpc('remoteDesktop.probePermissions', {})
+    await Promise.resolve()
+
+    expect(service.getStatus().permissionsReady).toBe(true)
+    const opened = (await remotePort.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+      displays: RemoteDesktopDisplay[]
+    }
+    expect(opened.viewerId).toBeTruthy()
+    expect(opened.displays).toEqual(TEST_DISPLAYS)
+
+    probeDeferred.resolve(structuredClone(bridge.state))
+    await expect(probing).resolves.toMatchObject({ permissionsReady: true })
+
+    await service.dispose()
+  })
 })
 
 const REAL_RD_BIN = process.env.KETTU_RD_BIN?.trim() || ''

@@ -435,9 +435,6 @@ export class RemoteDesktopHostService {
       busy: () => this.viewers.size > 0 || this.openingViewers > 0 || this.privacy.cover.busy,
       state: () => this.pluginState,
       update: (state, probed) => {
-        if (this.bridge.runState.state === 'failed' || this.bridge.runState.state === 'starting') {
-          return
-        }
         this.pluginState = state
         for (const viewer of this.viewers.values()) {
           this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
@@ -452,7 +449,6 @@ export class RemoteDesktopHostService {
     this.pluginState = this.bridge.state
     this.hasProbedState = this.pluginState.version !== null
     this.unsubBridgeState = this.bridge.onStateChange((state) => {
-      if (this.permissions.isProbing || this.bridge.runState.state === 'failed') return
       this.pluginState = state
       for (const viewer of this.viewers.values()) {
         this.setViewerDisplay(viewer, viewer.displayIndex, state.displays)
@@ -464,10 +460,8 @@ export class RemoteDesktopHostService {
       this.broadcastStatus()
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
-      if (runState.state === 'failed' || runState.state === 'off' || runState.state === 'starting') {
-        this.invalidatePluginState()
-      }
       if (runState.state === 'failed' || runState.state === 'off') {
+        this.invalidatePluginState()
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
         } else if (this.windowGates.size > 0) {
@@ -3338,13 +3332,6 @@ export class RemoteDesktopHostService {
   private effectivePermissions(): { screenRecording: boolean; accessibility: boolean } {
     if (this.platform !== 'darwin') {
       return { screenRecording: true, accessibility: true }
-    }
-    if (
-      this.bridge.runState.state === 'failed' ||
-      this.bridge.runState.state === 'starting' ||
-      this.permissions.isProbing
-    ) {
-      return { screenRecording: false, accessibility: false }
     }
     return { ...this.pluginState.permissions }
   }

@@ -455,12 +455,14 @@ describe('mac permission panel remoteDesktop readiness', () => {
       },
     ]
     let spawnCount = 0
+    let crashCurrent: (() => void) | null = null
     const spawnProcess = vi.fn((): ManagedNativeProcess => {
       const idx = ++spawnCount
       let stdout: (chunk: Uint8Array) => void = () => {}
       let exit: (code: number | null, signal: string | null) => void = () => {}
       const emit = (msg: object) =>
         queueMicrotask(() => stdout(Buffer.from(`${JSON.stringify(msg)}\n`)))
+      crashCurrent = () => exit(1, null)
       return {
         write: (line) => {
           const msg = JSON.parse(line) as { type: string; id?: number }
@@ -537,7 +539,7 @@ describe('mac permission panel remoteDesktop readiness', () => {
 
     // User grants Screen Recording -> restarts helper (#2), which emits rd.ready(true, true) then exits on rd.probe.
     mocks.recording.mockResolvedValue(true)
-    await vi.advanceTimersByTimeAsync(5500)
+    await vi.advanceTimersByTimeAsync(3400)
 
     expect(spawnCount).toBe(2)
     expect(realBridge.runState.state).toBe('failed')
@@ -545,23 +547,34 @@ describe('mac permission panel remoteDesktop readiness', () => {
       permissionsReady: false,
       permissions: { screenRecording: false, accessibility: false },
     })
-    const states = sentStates(win)
-    expect(states.some((state) => state.stage === 'done')).toBe(true)
-    expect(states.some((state) => state.remoteDesktop)).toBe(false)
+    expect(sentStates(win).at(-1)).toMatchObject({
+      stage: 'done',
+      remoteDesktop: false,
+    })
 
-    // Once a healthy helper (#3) starts and finishes probing, permissions become ready,
-    // and stopping it invalidates them again.
+    // Once a healthy helper (#3) starts and reports both permissions true, the panel allows remote
+    // control; when that helper exits, the panel stops claiming control and both permissions clear.
     await desktop.handleRequest(
       { kind: 'local', deviceId: 'local', deviceName: 'This Mac', via: 'local' },
       'remoteDesktop.probePermissions',
       {},
     )
+    await vi.advanceTimersByTimeAsync(200)
     expect(desktop.getStatus().permissionsReady).toBe(true)
+    expect(sentStates(win).at(-1)).toMatchObject({
+      stage: 'done',
+      remoteDesktop: true,
+    })
 
-    await realBridge.stop()
+    crashCurrent?.()
+    await vi.advanceTimersByTimeAsync(200)
     expect(desktop.getStatus()).toMatchObject({
       permissionsReady: false,
       permissions: { screenRecording: false, accessibility: false },
+    })
+    expect(sentStates(win).at(-1)).toMatchObject({
+      stage: 'done',
+      remoteDesktop: false,
     })
   })
 })
