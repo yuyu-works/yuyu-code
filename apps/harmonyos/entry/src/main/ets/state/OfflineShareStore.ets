@@ -607,6 +607,11 @@ async function persistSnapshot(
   // A queue entry is itself a claim. Keep receipts only for shares that left the queue
   // while the inbox still had a copy, in the same flush as the queue.
   const queued = new Set<string>((items ?? []).map((item: QueuedBotShare): string => item.id));
+  // An older sheet can finish submitting after recovery. A confirmed receipt
+  // can retire the draft, but an uncertain handoff cannot start another send.
+  if (!original && inbox?.some(share => share.reviewHandoff === true && queued.has(claimId(share)))) {
+    throw new Error('Share handoff needs review.');
+  }
   const retained = claims.filter((item: QueuedBotShare): boolean => !queued.has(item.id));
   const next: ShareSnapshot = { queue, claims: retained.length ? JSON.stringify(retained) : '' };
   writingClaims = queued;

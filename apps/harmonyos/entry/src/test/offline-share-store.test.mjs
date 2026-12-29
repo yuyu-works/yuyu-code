@@ -1670,6 +1670,16 @@ for (const damaged of ['claims', 'queue']) {
     assert.equal(pending.length, 1);
     assert.equal(pending[0].reviewHandoff, true);
     assert.equal(pending[0].payload.combinedText, item.payload.combinedText);
+    const app = offlineApp(cold);
+    app.hosts[0].signal = 'connected';
+    app.canUpload = () => true;
+    const sheet = sharePage(cold, app, pending[0].payload).sheet();
+    assert.ok(sheet.canSaveDraft());
+    assert.equal(sheet.canSubmitNow(), false);
+    await sheet.submitHandToIt();
+    // A submission queued before the repair may still finish after the sheet closes.
+    const id = JSON.stringify(['official', '', item.payload.id]);
+    await assert.rejects(cold.writeOfflineShares([{ id, hostId: 'h1', botId: 'bot-a', promptText: 'First' }]));
     assert.deepEqual(cold.readOfflineShares(), []);
     assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
     assert.ok(cold.removePendingShare(item.payload.id, true));
