@@ -1456,13 +1456,45 @@ test('a relay update during device revocation preserves the pending removal acro
   store.onServerRemoved = async () => { throw new Error('locked'); };
   assert.equal(await store.removeCompanyServer(company.id), true);
   assert.deepEqual(saved().pendingRemovals, [company.id]);
-  assert.equal(answer, 'policy_blocked');
+  assert.equal(answer.instanceId, COMPANY_A_ID, 'the device can still check its revocation receipt');
   const again = restart(wired, dir);
   assert.equal(again.switchInstance(company.id).ok, false);
   const cleared = [];
   again.onServerRemoved = async scope => { cleared.push(scope); };
   await again.retryRemovals();
   assert.deepEqual(cleared, [company.id]);
+});
+
+test('relay changes on the active server cannot undo removal of a different installation', async t => {
+  const { wired, store, company, session, dir } = await wiredWithCompany(t, 'yuyu-remove-other-');
+  const probe = await companyProbe(dir, 'unrelated', COMPANY_B_ORIGIN, COMPANY_B_ID);
+  const other = await addCompany(wired, store, probe, COMPANY_B_ORIGIN);
+  const server = renewingServer(wired);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  const relay = 'https://removed.example';
+  server.says = { policy: { version: 1, allowedRelayOrigins: [relay] } };
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  assert.ok(wired.gates.ownRelay(relay));
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const flush = store.prefs.flush;
+  store.prefs.flush = async () => {
+    store.prefs.flush = flush;
+    entered.resolve();
+    await resume.promise;
+  };
+  const removing = store.removeCompanyServer(other.id);
+  await entered.promise;
+  server.says = { policy: { version: 1, allowedRelayOrigins: [] } };
+  await session.service.signer();
+  assert.equal(wired.gates.ownRelay(relay), false);
+  resume.resolve();
+  assert.equal(await removing, true);
+  const disk = wired.prefs.get('registryJson');
+  assert.ok(!disk.includes(COMPANY_B_ORIGIN));
+  assert.ok(!disk.includes(relay));
 });
 
 test('account discovery and manual rechecks order relay lists by request, even when the list is empty', async t => {

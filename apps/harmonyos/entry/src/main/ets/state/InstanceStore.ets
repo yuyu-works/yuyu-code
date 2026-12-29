@@ -309,6 +309,7 @@ export class InstanceStore {
   private certAlert: RuntimeCertificateAlert | null = null;
   private leavingId: string = '';
   private readonly clearing = new Map<string, Promise<void>>();
+  private relaySaveDeferred: boolean = false;
   private removalWrites: Promise<void> = Promise.resolve();
   // The account service and manual rechecks share the order in which they started.
   private relayRequest: number = 0;
@@ -1008,6 +1009,10 @@ export class InstanceStore {
       if (!await this.recordRemoval(id, true)) return false;
     } finally {
       this.leavingId = '';
+      if (this.relaySaveDeferred) {
+        this.relaySaveDeferred = false;
+        this.persistRegistry();
+      }
       this.publish();
     }
     for (const scope of scopes) await this.retryRemoval(scope);
@@ -1070,8 +1075,9 @@ export class InstanceStore {
       prefs.putSync(KEY_REGISTRY_JSON, updated);
       await prefs.flush();
       // A switch while finishing cleanup can write the old retry list even if it picked the same server.
-      saved = prefs.getSync(KEY_REGISTRY_JSON, '') === updated && this.registry.serialize() === before &&
-        (!starting || this.mayRemove(scope));
+      // While leaving, only the relay list of a different installation can change in memory.
+      const unchanged = this.registry.serialize() === before || (starting && this.relaySaveDeferred);
+      saved = prefs.getSync(KEY_REGISTRY_JSON, '') === updated && unchanged && (!starting || this.mayRemove(scope));
     } catch {
       // getSync can still see an unflushed value. Replace it before another preference is written.
     }
@@ -1163,7 +1169,10 @@ export class InstanceStore {
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
     this.acceptedRelayRequest = order;
     this.observedPolicyVersions.set(active.id, policy.policyVersion);
-    this.persistRegistry();
+    // Another installation can be moving to pending removal in this same registry. Apply the
+    // active list immediately but only persist it together with the result of that transaction.
+    if (this.leavingId !== '') this.relaySaveDeferred = true;
+    else this.persistRegistry();
     return 'changed';
   }
 
@@ -1197,12 +1206,14 @@ export class InstanceStore {
           // must not repopulate an old registry entry or change who may use an already-open socket.
           if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
           if (generation !== accountSession.sessionGeneration) return;
-          if (this.isLeaving(boundRecord.id)) throw new AccountError('policy_blocked');
           const active = this.registry.activeInstance();
           if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
             active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
             throw new AccountError('instance_mismatch');
           }
+          // Device revocation can still need the server's receipt keys. Only the old registry
+          // write has to stop while leaving this installation.
+          if (this.isLeaving(boundRecord.id)) return;
           const result = this.updateRelayOrigins(active, document, order);
           if (result === 'blocked') throw new AccountError('policy_blocked');
           if (result === 'changed') this.publish();
