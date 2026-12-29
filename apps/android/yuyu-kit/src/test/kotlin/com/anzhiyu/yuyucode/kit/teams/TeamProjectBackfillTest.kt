@@ -52,6 +52,8 @@ class TeamProjectBackfillTest {
     }
 
     private val expected get() = listOf(4L, 3L).map { Triple(project.id, it, replacement.gear.hex) }
+    private val recipient get() = SavedTeam.handedName(project.id, TeamIds.text(replacement.gear.id))
+    private fun stored() = SavedTeam.decode(holder.store.read(holder.person.account, team.id, TeamSession.STATE)!!)
 
     @Test
     fun aFourthSenderCanStillGiveTheMemberTheOlderKeys() = runTest { fourthSender(approvedHere = false) }
@@ -76,6 +78,8 @@ class TeamProjectBackfillTest {
             holder.app.refresh()
         }
         val attempts = world.asked.count { it.endsWith("/projects/${project.id}/envelopes") }
+        assertEquals(3, stored().conflicts["$recipient/7"])
+        assertTrue(7L !in stored().handed[recipient].orEmpty())
         holder.restart()
         holder.app.refresh()
         assertEquals(attempts, world.asked.count { it.endsWith("/projects/${project.id}/envelopes") })
@@ -92,7 +96,10 @@ class TeamProjectBackfillTest {
         world.instead = { path ->
             if (!path.endsWith("/envelopes")) null else when (++calls) {
                 1 -> TeamWorld.refusal(409, TeamCallException.CONFLICT)
-                3 -> throw IOException("Interrupted")
+                3 -> {
+                    assertEquals(setOf(4L), stored().handed[recipient])
+                    throw IOException("Interrupted")
+                }
                 else -> null
             }
         }
