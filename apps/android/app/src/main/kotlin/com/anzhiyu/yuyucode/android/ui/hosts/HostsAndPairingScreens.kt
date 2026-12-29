@@ -163,6 +163,8 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.instances.signInFailureText
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.client.renameDevice
+import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.model.FleetOverallPhase
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.LoadLevel
@@ -693,8 +695,9 @@ fun HostsListScreen(
     var activeAccountPair by remember { mutableStateOf<AccountHost?>(null) }
     var activeGroupPair by remember { mutableStateOf<List<AccountHost>?>(null) }
     var accountPairError by remember { mutableStateOf<String?>(null) }
-    var ownRelayResult by remember { mutableStateOf<OwnRelayHosts?>(null) }
-    var ownRelayLoading by remember { mutableStateOf(false) }
+    val ownRelayScope = ownRelayDiscoveryKey(ui.activeInstance, currentAccountId, ui.instancePolicy)
+    var ownRelayResult by remember(ownRelayScope) { mutableStateOf<OwnRelayHosts?>(null) }
+    var ownRelayLoading by remember(ownRelayScope) { mutableStateOf(false) }
     var ownRelayPairError by remember { mutableStateOf<String?>(null) }
     var showOwnRelaySetupSheet by remember { mutableStateOf(false) }
     var editingOwnRelaySummary by remember { mutableStateOf<OwnRelayDiscoverySummary?>(null) }
@@ -758,7 +761,7 @@ fun HostsListScreen(
         loadAccountComputers()
     }
 
-    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size) {
+    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size, ownRelayScope) {
         loadOwnRelayHosts()
     }
 
@@ -1430,6 +1433,26 @@ internal fun filterUndiscoveredAccountComputers(
     true
 }
 
+/** Discard pending reads and their UI state together when the applicable company policy changes. */
+internal data class OwnRelayDiscoveryKey(
+    val server: String,
+    val account: String? = null,
+    val allowed: Set<String>? = null,
+    val listed: Boolean = false,
+    val locked: Boolean = false,
+)
+
+internal fun ownRelayDiscoveryKey(
+    server: ServerInstance,
+    account: String?,
+    policy: EffectiveInstancePolicy,
+): OwnRelayDiscoveryKey {
+    if (!server.isSelfHosted || account == null) return OwnRelayDiscoveryKey(server.key)
+    return OwnRelayDiscoveryKey(
+        server.key, account, policy.allowedRelayOrigins, policy.hasServerRelayList, policy.isLockedDown,
+    )
+}
+
 /**
  * 过滤自建中继发现的在线主机列表，排除当前设备已配对的电脑（按公钥派生 ID 或 relayId 匹配）。
  */
@@ -1765,8 +1788,9 @@ fun AddComputerScreen(
     var loadingDiscovery by remember { mutableStateOf(false) }
 
     // 自建中继免账号发现状态（无论是否登录官方账号均可使用）
-    var ownRelayResult by remember { mutableStateOf<OwnRelayHosts?>(null) }
-    var loadingOwnRelay by remember { mutableStateOf(false) }
+    val ownRelayScope = ownRelayDiscoveryKey(ui.activeInstance, currentAccountId, ui.instancePolicy)
+    var ownRelayResult by remember(ownRelayScope) { mutableStateOf<OwnRelayHosts?>(null) }
+    var loadingOwnRelay by remember(ownRelayScope) { mutableStateOf(false) }
     var ownRelayPairError by remember { mutableStateOf<String?>(null) }
     var showOwnRelaySetupSheet by remember { mutableStateOf(false) }
     var editingOwnRelaySummary by remember { mutableStateOf<OwnRelayDiscoverySummary?>(null) }
@@ -1839,7 +1863,7 @@ fun AddComputerScreen(
         if (isSignedIn) loadAccountComputers()
     }
 
-    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size) {
+    LaunchedEffect(ui.ownRelayDiscoveries, knownHosts.size, ownRelayScope) {
         loadOwnRelayHosts()
     }
 

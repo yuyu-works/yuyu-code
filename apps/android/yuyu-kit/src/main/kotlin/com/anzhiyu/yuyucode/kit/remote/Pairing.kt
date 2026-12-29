@@ -908,7 +908,10 @@ object Discovery {
                         OwnRelayHosts.Unreachable
                     }
                 }
-            }.awaitAll().sortedBy { it.first }.map { it.second }
+            }.awaitAll().sortedBy { it.first }.map { (index, result) ->
+                // A fast relay can lose permission while a slower one is still answering.
+                if (allowsOwnRelay(links[index].url)) result else OwnRelayHosts.Unreachable
+            }
         }
         val listedLists = results.filterIsInstance<OwnRelayHosts.Listed>()
         if (listedLists.isEmpty()) {
