@@ -160,4 +160,31 @@ describe('the thinking levels the provider extension gives OMP', () => {
     expect(third.mock.calls[0]![0]).toBe('kettu_magpie-1234')
     expect(third.mock.calls[0]![1].apiKey).toBe('KETTU_PROVIDER_KEY')
   })
+
+  it('keeps reloaded provider settings private to each run', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'kettu-extension-runs-'))
+    roots.push(root)
+    const load = async (run: string) => {
+      const file = path.join(root, 'node_modules', run, PROVIDER_EXTENSION_FILE)
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, PROVIDER_EXTENSION_SOURCE)
+      const url = pathToFileURL(file).href + '?reload=1'
+      return ((await import(/* @vite-ignore */ url)) as { default: Extension }).default
+    }
+    const first = await load('first')
+    const second = await load('second')
+    const registerProvider = vi.fn()
+    vi.stubEnv(
+      PROVIDER_EXTENSION_VARIABLE,
+      JSON.stringify([{ providerKey: 'kettu_first', headers: { 'X-Tenant': 'first' } }]),
+    )
+    await first({ registerProvider })
+    expect(registerProvider).toHaveBeenCalledWith(
+      'kettu_first',
+      expect.objectContaining({ headers: { 'X-Tenant': 'first' } }),
+    )
+    expect(Reflect.get(globalThis, Symbol.for('kettu.modelProviders'))).toBeUndefined()
+    await second({ registerProvider })
+    expect(registerProvider).toHaveBeenCalledOnce()
+  })
 })

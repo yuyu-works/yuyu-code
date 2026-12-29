@@ -1,15 +1,13 @@
 import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { describe, expect, it, vi } from 'vitest'
-import type { MarketServer } from '@shared/marketplace'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { describe, expect, it } from 'vitest'
-=======
-import { describe, expect, it } from 'vitest'
-import { EXA_KEYLESS_MCP_URL, EXA_MCP_ID, EXA_OAUTH_MCP_URL } from '@shared/marketplace'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+import {
+  EXA_KEYLESS_MCP_URL,
+  EXA_MCP_ID,
+  EXA_OAUTH_MCP_URL,
+  type MarketServer,
+} from '@shared/marketplace'
 import { publicLookup } from '../plugin-runtime/network'
 import { MarketConnectionsService } from './connections'
 import { createPublicFetch } from './mcp-fetch'

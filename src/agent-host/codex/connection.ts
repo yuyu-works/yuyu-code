@@ -758,12 +758,8 @@ export class CodexConnection implements AgentConnection {
   private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   private readonly turnClosers = new Set<() => void>()
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
   private readonly accountReadTimeoutMs: number
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   private readonly kettuMcpStartupWaitMs: number | undefined
   private readonly kettuMcpCloseWaitMs: number | undefined
   private readonly toolLoopAbortCap: () => number | null

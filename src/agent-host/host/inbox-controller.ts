@@ -230,28 +230,25 @@ export class HostInboxController {
     if (!meta) {
       throw new HostError('not_found', `Session "${sessionId}" is not available for Inbox summary.`)
     }
-    return this.deps.store.upsertAutoArchiveSummary(
-      {
-        ...meta,
-        // Keep each Bot work summary as its own session-scoped row (displaying the Bot avatar via
-        // `botId` and work title via `taskTitle`) instead of collapsing into the Bot's main chat.
-        ...(options?.botWork ? { sender: { kind: 'session', id: sessionId } } : {}),
-        kind: 'report',
-        renderKind: 'report',
-        title: req.title,
-        context: req.context,
-        ...(req.notDone !== undefined ? { notDone: req.notDone } : {}),
-        ...(req.facts && req.facts.length > 0 ? { facts: req.facts } : {}),
-        ...(req.artifacts && req.artifacts.length > 0 ? { artifacts: req.artifacts } : {}),
-        ...(req.link ? { link: req.link } : {}),
-        ...(req.suggestions && req.suggestions.length > 0 ? { suggestions: req.suggestions } : {}),
-        ...(req.finished ? { finished: req.finished } : {}),
-        autoArchiveSummary: true,
-        sessionArchived: false,
-        unread: true,
-      },
-      options?.botWork ? { reuseOpenSessionItem: true } : undefined,
-    )
+    return this.deps.store.upsertAutoArchiveSummary({
+      ...meta,
+      // Keep each Bot work summary as its own session-scoped row (displaying the Bot avatar via
+      // `botId` and work title via `taskTitle`) instead of collapsing into the Bot's main chat.
+      ...(options?.botWork ? { sender: { kind: 'session', id: sessionId } } : {}),
+      kind: 'report',
+      renderKind: 'report',
+      title: req.title,
+      context: req.context,
+      ...(req.notDone !== undefined ? { notDone: req.notDone } : {}),
+      ...(req.facts && req.facts.length > 0 ? { facts: req.facts } : {}),
+      ...(req.artifacts && req.artifacts.length > 0 ? { artifacts: req.artifacts } : {}),
+      ...(req.link ? { link: req.link } : {}),
+      ...(req.suggestions && req.suggestions.length > 0 ? { suggestions: req.suggestions } : {}),
+      ...(req.finished ? { finished: req.finished } : {}),
+      autoArchiveSummary: true,
+      sessionArchived: false,
+      unread: true,
+    })
   }
 
   /** Writes a Bot work auto-archive summary durably first, then runs `doArchive`; never archives on write failure. */

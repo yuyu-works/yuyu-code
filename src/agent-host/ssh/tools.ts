@@ -2682,139 +2682,6 @@ export class SshTools {
     bot: BotSshContext,
   ): Promise<CallToolResult> {
     const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    if (sessionInfo.unattended) {
-      return failed('Unattended sessions cannot open SSH port forwards in MVP.')
-    }
-    const needsForwardLease = !bot && !this.mayRead(caller.sessionId, server, sessionInfo.tier)
-    if (needsForwardLease && !directAccess(sessionInfo.tier, [server])) {
-      return failed(
-        `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
-      )
-    }
-
-    // 严守仅转发远端回环地址防内网穿透，命中拦截时同步写入安全阻断审计日志。
-    if (!remoteHost) {
-      this.deps.audit({
-        id: randomUUID(),
-        timestamp: Date.now(),
-        hostName: this.deps.hostName(),
-        sessionId: caller.sessionId,
-        agentName: sessionInfo.agentName,
-        action: 'blocked',
-        servers: [server.alias],
-        tier: server.tier,
-        summary: `Blocked non-loopback SSH port forward target (${rawRemoteHost}:${remotePort})`,
-        approvedByDevice: 'Policy gate',
-        ok: false,
-      })
-      return failed(
-        `Refused to forward non-loopback remoteHost "${rawRemoteHost}". Only remote loopback addresses (127.0.0.1, ::1, localhost) are allowed to prevent internal network pivoting.`,
-        { code: 'non_loopback', server: server.alias, remoteHost: rawRemoteHost },
-      )
-    }
-
-    if (localPortError) {
-      return failed(localPortError, { code: 'invalid_port' })
-    }
-
-    const generation = this.disconnects
-    const trusted = await this.pool.isServerHostTrusted(server)
-    if (generation !== this.disconnects) return turnedOff()
-    if (this.accessChanged(caller.sessionId, sessionInfo)) {
-      return failed('SSH permissions changed while checking the host.')
-    }
-    if (!trusted) {
-      this.deps.recordAlert(caller.sessionId, {
-        alertKind: 'unverified_host',
-        serverId: server.id,
-        alias: server.alias,
-        endpoint: formatEndpoint(server),
-      })
-      return failed(
-        `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings › SSH Servers first.`,
-        { status: 'unverified_host', server: server.alias },
-      )
-    }
-    if (needsForwardLease && directAccess(sessionInfo.tier, [server])) {
-      this.grantFullAccessLease({
-        sessionId: caller.sessionId,
-        agentName: sessionInfo.agentName,
-        servers: [server],
-        level: 'read',
-        durationMinutes: 0,
-      })
-    }
-
-    try {
-      const open = async () => {
-        const started = await this.portForwards.start({
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (sessionInfo.unattended && sessionInfo.mode !== 'full_access') {
-      return failed('Unattended sessions cannot open SSH port forwards in MVP.')
-    }
-    const needsForwardLease = !bot && !this.mayRead(caller.sessionId, server, sessionInfo.tier)
-    if (needsForwardLease && !directAccess(sessionInfo.tier, [server])) {
-      return failed(
-        `No active SSH access lease for "${server.alias}". Call ssh_request_access first.`,
-      )
-    }
-
-    // 严守仅转发远端回环地址防内网穿透，命中拦截时同步写入安全阻断审计日志。
-    if (!remoteHost) {
-      this.deps.audit({
-        id: randomUUID(),
-        timestamp: Date.now(),
-        hostName: this.deps.hostName(),
-        sessionId: caller.sessionId,
-        agentName: sessionInfo.agentName,
-        action: 'blocked',
-        servers: [server.alias],
-        tier: server.tier,
-        summary: `Blocked non-loopback SSH port forward target (${rawRemoteHost}:${remotePort})`,
-        approvedByDevice: 'Policy gate',
-        ok: false,
-      })
-      return failed(
-        `Refused to forward non-loopback remoteHost "${rawRemoteHost}". Only remote loopback addresses (127.0.0.1, ::1, localhost) are allowed to prevent internal network pivoting.`,
-        { code: 'non_loopback', server: server.alias, remoteHost: rawRemoteHost },
-      )
-    }
-
-    if (localPortError) {
-      return failed(localPortError, { code: 'invalid_port' })
-    }
-
-    const generation = this.disconnects
-    const trusted = await this.pool.isServerHostTrusted(server)
-    if (generation !== this.disconnects) return turnedOff()
-    if (!trusted) {
-      this.deps.recordAlert(caller.sessionId, {
-        alertKind: 'unverified_host',
-        serverId: server.id,
-        alias: server.alias,
-        endpoint: formatEndpoint(server),
-      })
-      return failed(
-        `Server "${server.alias}" has no trusted host fingerprint. Verify it in Settings › SSH Servers first.`,
-        { status: 'unverified_host', server: server.alias },
-      )
-    }
-    if (needsForwardLease && directAccess(sessionInfo.tier, [server])) {
-      this.grantFullAccessLease({
-        sessionId: caller.sessionId,
-        agentName: sessionInfo.agentName,
-        tier: sessionInfo.tier,
-        servers: [server],
-        level: 'read',
-        durationMinutes: 0,
-      })
-    }
-
-    try {
-      const open = async () => {
-        const started = await this.portForwards.start({
-=======
     return runHandleForwardPort({
       sessionId: caller.sessionId,
       args,
@@ -2828,14 +2695,13 @@ export class SshTools {
       botAccess: this.botAccess,
       sessionInfo,
       disconnects: () => this.disconnects,
+      accessChanged: () => this.accessChanged(caller.sessionId, sessionInfo),
       formatEndpoint,
       toEntryTargets,
       grantExecLease: (server) =>
         this.grantFullAccessLease({
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
           sessionId: caller.sessionId,
           agentName: sessionInfo.agentName,
-          tier: sessionInfo.tier,
           servers: [server],
           level: 'exec',
           durationMinutes: 0,

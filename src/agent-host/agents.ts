@@ -1561,19 +1561,11 @@ export class AgentManager {
       if (slot.stopping) await slot.stopping
       else if (h.installing) await h.installing.catch(() => {})
       else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       else if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
         await this.stopProcess(slot)
-      } else if (slot.runtime) return slot.runtime
-      else if (slot.starting) return slot.starting
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      else if (slot.runtime) return slot.runtime
-      else if (slot.starting) return slot.starting
-=======
-      else if (slot.runtime) {
+      } else if (slot.runtime) {
         if (!(await this.configWatch.checkSystemProxyBeforeReuse(slot))) return slot.runtime
       } else if (slot.starting) return slot.starting
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       else if (detected || slot.state === 'failed') {
         return this.start(slot, startSpec(slot, this.stopped))
       } else {

@@ -130,27 +130,8 @@ interface Harness {
   notes: string[]
 }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 function harness(overrides?: Partial<ComputerUseDeps>): Harness {
   const driver = overrides?.driver instanceof FakeDriver ? overrides.driver : new FakeDriver()
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-function harness(
-  overrides?: Partial<
-    Pick<ComputerUseDeps, 'platform' | 'osRelease' | 'userIdleMs' | 'readPublisher'>
-  > & { driver?: FakeDriver },
-): Harness {
-  const driver = overrides?.driver ?? new FakeDriver()
-=======
-function harness(
-  overrides?: Partial<
-    Pick<
-      ComputerUseDeps,
-      'platform' | 'osRelease' | 'userIdleMs' | 'readPublisher' | 'turnRefusal' | 'hostName'
-    >
-  > & { driver?: FakeDriver },
-): Harness {
-  const driver = overrides?.driver ?? new FakeDriver()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   const h: Omit<Harness, 'service'> = {
     driver,
     settings: {
@@ -173,8 +154,7 @@ function harness(
     driver,
     self: { pids: [13], ids: ['sh.kettu.app'] },
     settings: () => h.settings,
-    turnRefusal: overrides?.turnRefusal ?? (() => null),
-    ...(overrides?.hostName ? { hostName: overrides.hostName } : {}),
+    turnRefusal: () => null,
     sessionTitle: (sessionId) => `Title of ${sessionId}`,
     asked: (sessionId, requestId, app) => h.asked.push({ sessionId, requestId, app }),
     settled: (requestId, answer) => h.settled.push([requestId, answer]),
@@ -1415,6 +1395,55 @@ describe('cross-host computer use (#5903)', () => {
     expect(afterOff.structuredContent?.code).toBe('unavailable')
   })
 
+  it('keeps a newer takeover or stop when an earlier remote turn arrives late', async () => {
+    const h = remoteHarness()
+    const read = (turnId: string) =>
+      h.service.callRemote('dev-1', { ...CALLER, turnId }, 'computer_get_window_state', READ)
+    const key = remoteComputerSessionKey('dev-1', CALLER.sourceSessionId)
+    expect((await read('router:10')).isError).toBeUndefined()
+    h.service.takeOver(key)
+    expect((await read('router:9')).structuredContent?.code).toBe('stopped')
+    expect(h.holds.at(-1)?.control).toBe('you')
+    h.service.stop(key)
+    expect((await read('router:9')).structuredContent?.reason).toBe('user_stopped')
+    h.service.controlRemote('dev-1', CALLER.sourceSessionId, 'release')
+    expect((await read('router:10')).structuredContent?.code).toBe('stopped')
+    expect((await read('router:11')).isError).toBeUndefined()
+    expect((await read('restarted:1')).isError).toBeUndefined()
+    h.service.stop(key)
+    expect((await read('router:12')).structuredContent?.code).toBe('stopped')
+    expect(h.driver.acted()).toEqual(['get_window_state', 'get_window_state', 'get_window_state'])
+  })
+
+  it('does not take the computer after a remote permission check outlives its turn', async () => {
+    const first = Promise.withResolvers<null>()
+    let waiting = true
+    const h = harness({ permissions: async () => (waiting ? first.promise : null) })
+    h.settings.allowRemoteAgentAutomation = true
+    const read = (turnId: string) =>
+      h.service.callRemote('dev-1', { ...CALLER, turnId }, 'computer_get_window_state', READ)
+    const pending = read('router:1')
+    waiting = false
+    expect((await read('router:2')).isError).toBeUndefined()
+    h.service.stop(remoteComputerSessionKey('dev-1', CALLER.sourceSessionId))
+    first.resolve(null)
+    expect((await pending).structuredContent?.code).toBe('stopped')
+    expect(h.holds.at(-1)).toBeNull()
+    expect(h.driver.acted()).toEqual(['get_window_state'])
+  })
+
+  it('honors stop before the first remote permission check has settled', async () => {
+    const h = harness()
+    h.settings.allowRemoteAgentAutomation = true
+    const read = () =>
+      h.service.callRemote('dev-1', { ...CALLER, turnId: 'router:1' }, 'computer_list_apps', {})
+    const pending = read()
+    h.service.controlRemote('dev-1', CALLER.sourceSessionId, 'stop')
+    expect((await pending).structuredContent?.reason).toBe('user_stopped')
+    expect((await read()).structuredContent?.reason).toBe('user_stopped')
+    expect(h.driver.calls).toHaveLength(0)
+  })
+
   it('routes local vs remote calls in ComputerToolsRouter, enforces local turnRefusal, and syncs view/control lifecycle', async () => {
     const localH = remoteHarness({ allowRemote: false })
     let refusal: string | null = null
@@ -1516,6 +1545,12 @@ describe('cross-host computer use (#5903)', () => {
     refusal = null
     const offline = await router.call('s1', 'computer_list_apps', { host: 'offline-mac' })
     expect(code(offline)).toBe('unavailable')
+    expect(bridgeCalls).toHaveLength(0)
+
+    // Host discovery must not stamp a finished turn's call with the next turn's token.
+    const late = router.call('s1', 'computer_list_apps', { host: 'Studio Mac' })
+    router.forget('s1')
+    expect(code(await late)).toBe('stopped')
     expect(bridgeCalls).toHaveLength(0)
 
     // 3. Online remote target routes over HostBridge and updates local session view with remoteHost.

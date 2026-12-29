@@ -115,7 +115,7 @@ function isDirectoryError(error: unknown): boolean {
 
 class ExternalChangeConflictError extends HostError {
   constructor(file: string) {
-    super('conflict', `${file} changed outside Kettu`)
+    super('conflict', `${file} changed outside ${PRODUCT_NAME}`)
   }
 }
 
