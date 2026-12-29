@@ -393,8 +393,11 @@ final class AppModel {
     self.instancePolicy = policy()
     self.knownHosts = KnownHostStore(file: scope.knownHostsFile())
     self.ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
-    self.deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
-    self.draftStore = DraftStore(folder: scope.draftsFolder())
+    let cache = DeviceCache(folder: scope.deviceCacheFolder())
+    let drafts = DraftStore(folder: scope.draftsFolder())
+    self.deviceCache = cache
+    self.draftStore = drafts
+    if teamEnabled && !sample { store.trackWrites(for: active, cache: cache, drafts: drafts) }
     self.hostOrder =
       sample ? [] : (UserDefaults.standard.stringArray(forKey: scope.hostOrderDefaultsKey) ?? [])
     let accountModel = AccountModel(
@@ -659,10 +662,8 @@ final class AppModel {
     remoteDesktop = nil
     newSession = nil
     if discardingCurrent {
-      // Stop writes now. Removal checks which other servers share each cache before deleting it.
+      // The registry retired the stores. Their queues drain before shared caches are cleared.
       previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: false) }
-      previousCache.discard()
-      previousDrafts.discard()
     } else {
       previousCache.flush()
       previousDrafts.flush()
@@ -697,6 +698,7 @@ final class AppModel {
     ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
     deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
     draftStore = DraftStore(folder: scope.draftsFolder())
+    if teamInstancesEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     ownRelayDiscoveryRevision += 1
     hostFilter = defaults.string(forKey: scope.hostFilterDefaultsKey)

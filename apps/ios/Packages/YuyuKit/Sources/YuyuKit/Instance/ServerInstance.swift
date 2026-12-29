@@ -1024,6 +1024,17 @@ public final class InstanceStore: Sendable {
     var removedCompanies: [String: Set<String>]?
   }
 
+  // A queued write keeps its store alive. Do not retain every session after switching servers.
+  private struct Writers: Sendable {
+    weak var cache: DeviceCache?
+    weak var drafts: DraftStore?
+  }
+
+  private struct Closing {
+    let queues: DispatchGroup
+    var waitingForTeams = true
+  }
+
   private struct State {
     var activeInstanceId: String
     var hasSelectedInstance: Bool
@@ -1032,7 +1043,8 @@ public final class InstanceStore: Sendable {
     var unreadable: Bool = false
     var removedCompanies: [String: Set<String>] = [:]
     /// Only this process can still have writers of the previous session.
-    var closing: Set<String> = []
+    var writers: [String: [Writers]] = [:]
+    var closing: [String: Closing] = [:]
   }
 
   public static let recoveryBlockedId = "recovery-blocked"
@@ -1355,10 +1367,23 @@ public final class InstanceStore: Sendable {
     return trust(saved)
   }
 
+  /// Each visit creates fresh stores. Earlier visits to this same server can still be saving.
+  public func trackWrites(for server: ServerInstance, cache: DeviceCache, drafts: DraftStore) {
+    guard server.isPrivate else { return }
+    let key = server.storageScope.instanceKey
+    state.withLock { current in
+      current.writers[key, default: []].removeAll { $0.cache == nil && $0.drafts == nil }
+      current.writers[key, default: []].append(Writers(cache: cache, drafts: drafts))
+    }
+  }
+
   /// Records what must go in the same write that removes the server. A restart can interrupt any later step.
   @discardableResult
   public func removeCompany(id: String, activeHostIds: Set<String> = []) throws -> ServerInstance {
-    let removed = try mutate { current in
+    let queues = DispatchGroup()
+    queues.enter()
+    defer { queues.leave() }
+    let (removed, writers) = try mutate { current in
       guard id != ServerInstance.officialId else {
         throw InstanceStoreError.cannotRemoveOfficial
       }
@@ -1368,7 +1393,7 @@ public final class InstanceStore: Sendable {
       let removed = current.companyInstances.remove(at: index)
       let key = removed.storageScope.instanceKey
       current.removedCompanies[key] = activeHostIds
-      current.closing.insert(key)
+      current.closing[key] = Closing(queues: queues)
       if current.activeInstanceId == id {
         if managedConfig?.allowOfficial != false {
           current.activeInstanceId = ServerInstance.officialId
@@ -1378,7 +1403,12 @@ public final class InstanceStore: Sendable {
           current.activeInstanceId = Self.unconfiguredId
         }
       }
-      return removed
+      return (removed, current.writers.removeValue(forKey: key) ?? [])
+    }
+    // Retire the stores only once the registry has accepted the removal.
+    for writer in writers {
+      writer.cache?.stopWriting(in: queues)
+      writer.drafts?.stopWriting(in: queues)
     }
     return trust(removed)
   }
@@ -1389,8 +1419,10 @@ public final class InstanceStore: Sendable {
     retryCompanyRemovals(afterClosing: server, storage: .device)
   }
 
-  func retryCompanyRemovals(afterClosing server: ServerInstance? = nil, storage: InstanceRemoval) {
-    let keys = state.withLock { current -> Set<String> in
+  func retryCompanyRemovals(
+    afterClosing server: ServerInstance? = nil, storage: InstanceRemoval, timeout: DispatchTimeInterval = .seconds(2)
+  ) {
+    let jobs = state.withLock { current -> [(String, DispatchGroup?)] in
       do {
         try reloadIfNeeded(&current)
       } catch {
@@ -1398,21 +1430,30 @@ public final class InstanceStore: Sendable {
       }
       if let server {
         let key = server.storageScope.instanceKey
-        return current.closing.remove(key) != nil ? [key] : []
+        guard let closing = current.closing[key] else { return [] }
+        current.closing[key]?.waitingForTeams = false
+        return [(key, closing.queues)]
       }
-      return Set(current.removedCompanies.keys).subtracting(current.closing)
+      return current.removedCompanies.keys.compactMap { key in
+        guard current.closing[key]?.waitingForTeams != true else { return nil }
+        return (key, current.closing[key]?.queues)
+      }
     }
-    for key in keys {
+    // Wait off the registry lock. Startup and add only take jobs whose writers have finished.
+    let deadline = server == nil ? DispatchTime.now() : .now() + timeout
+    for (key, queues) in jobs {
+      guard queues?.wait(timeout: deadline) != .timedOut else { continue }
       do {
         try mutate { current in
           // Serialize with adding the server again. Forget a job only if both cleanup and persistence succeed.
-          guard let hosts = current.removedCompanies[key], !current.closing.contains(key),
+          guard let hosts = current.removedCompanies[key], current.closing[key]?.queues === queues,
             let scope = InstanceStorageScope(removedCompanyKey: key)
           else { return }
           let keeping = current.companyInstances.map(\.storageScope) + [ServerInstance.official().storageScope]
           guard !keeping.contains(where: { $0.instanceKey == key }) else { return }
           try storage.clear(scope, hosts: hosts, keeping: keeping)
           current.removedCompanies[key] = nil
+          current.closing[key] = nil
         }
       } catch {
         Logger.account.error("Will retry clearing a removed company's data.")

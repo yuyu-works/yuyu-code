@@ -743,8 +743,8 @@ public final class DraftStore: Sendable {
     }
   }
 
-  /// Stops every scheduled, running, or future write and deletes everything this store kept on disk.
-  public func discard() {
+  /// Cancel delayed saves now. The marker follows any write already inside the queue.
+  func stopWriting(in group: DispatchGroup? = nil) {
     state.withLock { state in
       state.discarded = true
       state.cleared += 1
@@ -753,6 +753,12 @@ public final class DraftStore: Sendable {
       state.pending = [:]
       state.scheduled = false
     }
+    if let group { queue.async(group: group) {} }
+  }
+
+  /// Stops every scheduled, running, or future write and deletes everything this store kept on disk.
+  public func discard() {
+    stopWriting()
     let target = folder
     queue.sync {
       guard FileManager.default.fileExists(atPath: target.path) else { return }

@@ -245,7 +245,9 @@ final class TeamsModel {
     change = Task { [weak self, before = change] in
       await before?.value
       self?.elsewhere[server.id] = nil
-      store.retryCompanyRemovals(afterClosing: server)
+      await Task.detached(priority: .utility) {
+        store.retryCompanyRemovals(afterClosing: server)
+      }.value
     }
   }
 

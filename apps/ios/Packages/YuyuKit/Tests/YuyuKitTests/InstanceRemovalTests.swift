@@ -90,6 +90,87 @@ struct InstanceRemovalTests {
     try save(restarted)
   }
 
+  @Test func waitsForBothStoresAfterSwitchingAway() throws {
+    let store = open()
+    let server = try save(store)
+    let scope = server.storageScope
+    try store.select(id: server.id)
+    let writingCache = DispatchSemaphore(value: 0)
+    let writingDraft = DispatchSemaphore(value: 0)
+    let releaseCache = DispatchSemaphore(value: 0)
+    let releaseDraft = DispatchSemaphore(value: 0)
+    defer {
+      releaseCache.signal()
+      releaseDraft.signal()
+    }
+    let cache = DeviceCache(
+      folder: scope.deviceCacheFolder(base: folder.url),
+      beforeWrite: { _ in
+        writingCache.signal()
+        releaseCache.wait()
+      }, schedule: nil)
+    let drafts = DraftStore(
+      folder: scope.draftsFolder(base: folder.url),
+      beforeWrite: { _ in
+        writingDraft.signal()
+        releaseDraft.wait()
+      }, schedule: nil)
+    store.trackWrites(for: server, cache: cache, drafts: drafts)
+    cache.save(avatar: Data([1]), as: "avatar", of: "bot", on: "host")
+    drafts.save(SessionDraft(text: "Old draft"), for: "session", on: "host", immediate: true)
+    try store.select(id: ServerInstance.officialId)
+    cache.flush()
+    drafts.flush()
+    try #require(writingCache.wait(timeout: .now() + 5) == .success)
+    try #require(writingDraft.wait(timeout: .now() + 5) == .success)
+    try store.removeCompany(id: server.id)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage, timeout: .milliseconds(10))
+    #expect(cache.isDiscarded && drafts.isDiscarded)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    releaseCache.signal()
+    cache.waitForQueue()
+    store.retryCompanyRemovals(storage: storage)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    releaseDraft.signal()
+    drafts.waitForQueue()
+    let restarted = open()
+    restarted.retryCompanyRemovals(storage: storage)
+    try save(restarted)
+    #expect(!FileManager.default.fileExists(atPath: cache.folder.path))
+    #expect(!FileManager.default.fileExists(atPath: drafts.folder.path))
+  }
+
+  @Test func onlyACommittedRemovalStopsAllVisitsToThatCompany() throws {
+    let store = open()
+    let server = try save(store)
+    let other = try save(store, number: 2)
+    func visit(_ item: ServerInstance) -> (DeviceCache, DraftStore) {
+      let cache = DeviceCache(folder: item.storageScope.deviceCacheFolder(base: folder.url))
+      let drafts = DraftStore(folder: item.storageScope.draftsFolder(base: folder.url))
+      store.trackWrites(for: item, cache: cache, drafts: drafts)
+      return (cache, drafts)
+    }
+    let first = visit(server)
+    let second = visit(server)
+    let separate = visit(other)
+    let personal = visit(.official())
+    let fm = FileManager.default
+    let before = folder.url.appending(path: "before.json")
+    try fm.moveItem(at: registry, to: before)
+    try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+    #expect(throws: (any Error).self) { try store.removeCompany(id: server.id) }
+    #expect(!first.0.isDiscarded && !second.1.isDiscarded)
+    try fm.removeItem(at: registry)
+    try fm.moveItem(at: before, to: registry)
+    try store.removeCompany(id: server.id)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    try save(store)
+    #expect(first.0.isDiscarded && first.1.isDiscarded)
+    #expect(second.0.isDiscarded && second.1.isDiscarded)
+    #expect(!separate.0.isDiscarded && !separate.1.isDiscarded)
+    #expect(!personal.0.isDiscarded && !personal.1.isDiscarded)
+  }
+
   @Test func cannotReuseCompanyStorageUntilTheLastWriterEnds() throws {
     let store = open()
     let server = try save(store)
