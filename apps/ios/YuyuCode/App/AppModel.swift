@@ -1279,6 +1279,7 @@ final class AppModel {
       previousCache.flush()
       previousDrafts.flush()
     }
+    previousAccount.pairingAccount.clearRelayCredentials()
     previousAccount.stop()
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
@@ -1439,6 +1440,7 @@ final class AppModel {
   func setRelay(_ on: Bool) {
     guard account.relayOn != on else { return }
     account.relayOn = on
+    if !on { account.pairingAccount.clearRelayCredentials() }
     let active = instancePolicy.allowsOfficialRelay && phase == .main && account.isSignedIn && on
     Task { await account.regions.setActive(active) }
     allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
@@ -1860,16 +1862,19 @@ final class AppModel {
     guard instancePolicy.allowsOfficialRelay else { return .unavailable }
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
-    let token = await access.token(nil)
-    var endpoints = token == nil ? [] : await account.regions.discoveryEndpoints()
-    guard access.allowed() else { return .unavailable }
+    let owner = account.pairingAccount
+    let regions = account.regions
+    let (token, endpoints) = await regions.discoveryCredentials()
+    guard access.allowed(), owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
     var result = await Discovery.accountHosts(
-      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [])
-    if let token, result == .signedOut, let fresh = await access.token(token), fresh != token {
-      endpoints = await account.regions.discoveryEndpoints()
-      guard access.allowed() else { return .unavailable }
-      result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [])
+      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [], regions: regions)
+    if let token, result == .signedOut, owner === account.pairingAccount, owner.isCurrent, access.allowed() {
+      let (fresh, endpoints) = await regions.discoveryCredentials(refused: token)
+      guard let fresh, fresh != token else { return result }
+      guard access.allowed(), owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
+      result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [], regions: regions)
     }
+    guard owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
     if case .listed(let discovered) = result {
       await healOfflineHosts(from: discovered)
     }

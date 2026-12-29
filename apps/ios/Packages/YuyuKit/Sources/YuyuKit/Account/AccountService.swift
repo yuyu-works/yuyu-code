@@ -374,7 +374,7 @@ public struct AccountService: Sendable {
     _ = try await send(request, path: "/api/v1/me/clients/current")
   }
 
-  /// A relay token for the access token: only the relays take it, and only for about an hour, so
+  /// A relay token for the access token: only the relays take it, so
   /// the relays never hold anything that can act on the account.
   public func relayToken(_ accessToken: String, remoteDesktop: Bool = false) async throws -> RelayToken {
     let url = base.appending(path: "api/v1/relay/token")
@@ -384,6 +384,7 @@ public struct AccountService: Sendable {
     request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
     let body = try await send(request, path: "/api/v1/relay/token")
     guard let token = body?["token"]?.stringValue, (1...Relay.maxAccessToken).contains(token.utf8.count),
+      remoteDesktop || !token.hasPrefix("kr2."),
       let expiresAt = body?["expiresAt"]?.intValue, expiresAt >= 0
     else { throw unexpected("/api/v1/relay/token") }
     let parsedGroups =
@@ -391,11 +392,13 @@ public struct AccountService: Sendable {
       ?? Relay.parseRelayGroups(body?["relay_groups"])
       ?? Relay.relayTokenGroups(token)
     let groups = parsedGroups.flatMap { $0.isEmpty ? nil : $0 }
+    let received = remoteDesktop ? nil : now()
+    let expiry = Date(timeIntervalSince1970: Double(expiresAt) / 1000)
     return RelayToken(
-      token: token,
-      expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000),
+      token: token, expiresAt: expiry,
+      validUntil: RelayToken.deadline(body?["validUntil"], expiry: expiry, received: received),
       relayGroups: groups,
-      nodeTokens: RelayToken.nodeTokens(body?["nodeTokens"]))
+      nodeTokens: RelayToken.nodeTokens(body?["nodeTokens"], received: received))
   }
 
   /// The active app language as an `Accept-Language` tag (`zh-CN` or `en`).
@@ -594,27 +597,43 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   }
 }
 
-/// A token only the relays take, in place of the access token, until `expiresAt`.
-public struct RelayToken: Hashable, Sendable {
+/// Renew at the usual time even when a relay accepts its credential for longer.
+public struct RelayToken: Hashable, Codable, Sendable, CustomStringConvertible {
+  public var description: String { "RelayToken" }
   public var token: String
   public var expiresAt: Date
+  public var validUntil: Date?
+  var deadline: Date { validUntil ?? expiresAt }
   /// Cloud relay groups authorized for this token (from response `relayGroups` or `kr1.` `g` claim).
   public var relayGroups: [RelayGroup]?
   /// The tokens one listed node alone takes each, by region id; `token` never goes to a node.
   public var nodeTokens: [String: NodeToken]
 
-  public struct NodeToken: Hashable, Sendable {
+  public struct NodeToken: Hashable, Codable, Sendable, CustomStringConvertible {
+    public var description: String { "NodeToken" }
     public var token: String
     public var expiresAt: Date
 
-    public init(token: String, expiresAt: Date) {
+    public var validUntil: Date?
+    var deadline: Date { validUntil ?? expiresAt }
+
+    public init(token: String, expiresAt: Date, validUntil: Date? = nil) {
+      self.validUntil = validUntil
       self.token = token
       self.expiresAt = expiresAt
     }
   }
 
+  static let maximumLife: TimeInterval = 24 * 60 * 60
+
+  static func deadline(_ value: JSONValue?, expiry: Date, received: Date?) -> Date? {
+    guard let received, let ms = value?.intValue else { return nil }
+    let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+    return date >= expiry && date.timeIntervalSince(received) <= maximumLife ? date : nil
+  }
+
   /// The node tokens of an answer; one that is not its node's own is left out.
-  static func nodeTokens(_ json: JSONValue?) -> [String: NodeToken] {
+  static func nodeTokens(_ json: JSONValue?, received: Date? = nil) -> [String: NodeToken] {
     guard case .object(let entries)? = json else { return [:] }
     var kept: [String: NodeToken] = [:]
     for (id, entry) in entries where kept.count < RelayRegions.maxListed {
@@ -622,14 +641,19 @@ public struct RelayToken: Hashable, Sendable {
         token.utf8.count <= Relay.maxAccessToken, let expiresAt = entry["expiresAt"]?.intValue,
         Relay.nodeOfToken(token) == id
       else { continue }
-      kept[id] = NodeToken(token: token, expiresAt: Date(timeIntervalSince1970: Double(expiresAt) / 1000))
+      let expiry = Date(timeIntervalSince1970: Double(expiresAt) / 1000)
+      kept[id] = NodeToken(
+        token: token, expiresAt: expiry,
+        validUntil: deadline(entry["validUntil"], expiry: expiry, received: received))
     }
     return kept
   }
 
   public init(
-    token: String, expiresAt: Date, relayGroups: [RelayGroup]? = nil, nodeTokens: [String: NodeToken] = [:]
+    token: String, expiresAt: Date, validUntil: Date? = nil, relayGroups: [RelayGroup]? = nil,
+    nodeTokens: [String: NodeToken] = [:]
   ) {
+    self.validUntil = validUntil
     self.nodeTokens = nodeTokens
     self.token = token
     self.expiresAt = expiresAt

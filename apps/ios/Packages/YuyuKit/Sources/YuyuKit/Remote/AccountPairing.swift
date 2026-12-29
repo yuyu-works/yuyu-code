@@ -345,9 +345,12 @@ extension Discovery {
   /// endpoint's origin and optional SPKI pin.
   public static func accountHosts(
     endpoints: [RelayEndpoint], token: String?, signedIn: Bool = false, paired: Set<Data>,
-    fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
+    regions: RelayRegionService? = nil, fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
   ) async -> AccountHosts {
-    guard let token else { return signedIn ? .unavailable : .signedOut }
+    guard token != nil || (regions != nil && endpoints.contains(where: { $0.token != nil })) else {
+      return signedIn ? .unavailable : .signedOut
+    }
+    let owner = regions?.relayOwner
     var uniqueEndpoints: [RelayEndpoint] = []
     for endpoint in endpoints where endpoint.sendsToken {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
@@ -364,12 +367,19 @@ extension Discovery {
     let answers = await withTaskGroup(of: (Int, [ListedHost]?, Bool).self) { group in
       for (index, endpoint) in uniqueEndpoints.enumerated() {
         group.addTask {
-          guard let url = URL(string: endpoint.origin + hostsPath),
-            let (status, body) = try? await fetch(endpoint, url, endpoint.token ?? token)
+          let credential: String?
+          if let regions {
+            credential = await regions.credential(for: endpoint, offered: token, owner: owner)
+          } else {
+            credential = endpoint.token ?? token
+          }
+          guard let credential, owner?.isCurrent != false, let url = URL(string: endpoint.origin + hostsPath),
+            let (status, body) = try? await fetch(endpoint, url, credential), owner?.isCurrent != false
           else {
             return (index, nil, false)
           }
-          return (index, status == 200 ? listed(body) : nil, status == 401)
+          if status == 401 || status == 403 { await regions?.refuse(credential) }
+          return (index, status == 200 ? listed(body) : nil, status == 401 && (regions == nil || endpoint.token == nil))
         }
       }
       var answers: [(Int, [ListedHost]?, Bool)] = []

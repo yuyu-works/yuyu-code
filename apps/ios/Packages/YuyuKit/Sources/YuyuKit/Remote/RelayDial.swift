@@ -168,16 +168,16 @@ extension RemoteChannel.RelayAccess {
     comparing: Bool = false,
     attempted: @escaping @Sendable (String, RelayAttempt, Bool) -> Void = { _, _, _ in }
   ) async throws -> (result: RelayDialResult, endpoints: [RelayEndpoint], hadToken: Bool) {
-    @Sendable func credential() async -> String? {
-      guard canUseOfficial else { return nil }
-      return await token(nil)
-    }
-
     let shared = DialToken(timeout: timeout, waiting: waiting)
     var refreshed = false
     while true {
       try Task.checkCancellation()
       let (endpoints, mode) = await plan()
+      @Sendable func credential() async -> String? {
+        guard canUseOfficial else { return nil }
+        if let main = await token(nil) { return main }
+        return await regions?.mainIfNeeded(for: endpoints)
+      }
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
@@ -256,17 +256,19 @@ extension Relay {
     }
 
     // Waiting for an account or a node grant does not mean the endpoint failed.
+    let owner = regions?.relayOwner
     let startedDials = OSAllocatedUnfairLock(initialState: Set<Int>())
     @Sendable func attempt(
       _ endpoint: RelayEndpoint, tierIndex: Int, attemptId: Int, mixed: Bool, scheduled: ContinuousClock.Instant
     ) async -> Event {
       let relay = endpoint.origin
-      let credential: String?
-      let nodeToken: String?
+      var credential: String?
+      let offered: String?
       if endpoint.sendsToken {
-        guard allowed(), let token = await shared.value(token) else {
+        guard allowed() else {
           return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
         }
+        offered = await shared.value(token)
         if let start = await shared.sponsorStart(
           for: endpoint, scheduled: scheduled, mixed: mixed, hasRegions: regions != nil)
         {
@@ -280,16 +282,15 @@ extension Relay {
           return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
         }
         if let regions {
-          guard let current = await regions.authorizedForDial(endpoint), !Task.isCancelled, allowed() else {
-            return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
-          }
-          nodeToken = current.token
+          credential = await regions.credential(for: endpoint, offered: offered, owner: owner)
         } else {
-          nodeToken = endpoint.token
+          credential = offered == nil ? nil : endpoint.token ?? offered
         }
-        credential = nodeToken ?? token
+        guard credential != nil, allowed() else {
+          return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+        }
       } else {
-        nodeToken = nil
+        offered = nil
         credential = nil
       }
       guard !Task.isCancelled else {
@@ -311,7 +312,11 @@ extension Relay {
         socket.close()
         return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
-      guard !Task.isCancelled, !endpoint.sendsToken || allowed() else {
+      if endpoint.sendsToken, let regions {
+        credential = await regions.credential(for: endpoint, offered: offered, owner: owner)
+      }
+      guard !Task.isCancelled, !endpoint.sendsToken || (allowed() && owner?.isCurrent != false && credential != nil)
+      else {
         socket.close()
         return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
@@ -332,7 +337,11 @@ extension Relay {
         // A relay that closed without a reason answered, but said nothing of the host.
         var refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
         // What a node says of its own token says nothing of the account or the host.
-        let nodeRefused = nodeToken != nil && (refusal == .unauthorized || refusal == .forbidden)
+        let rejected = refusal == .unauthorized || refusal == .forbidden
+        if rejected, endpoint.sendsToken, let credential, owner?.isCurrent != false {
+          await regions?.refuse(credential)
+        }
+        let nodeRefused = rejected && (endpoint.token != nil || credential?.hasPrefix("kr2.") == true)
         if nodeRefused { refusal = .offline }
         return .settled(
           SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken),

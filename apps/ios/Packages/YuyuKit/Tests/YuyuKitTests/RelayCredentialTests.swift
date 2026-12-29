@@ -1,0 +1,426 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct RelayCredentialTests {
+  private struct Unavailable: SecretStore {
+    func read(account: String) throws -> Data? { throw CocoaError(.fileReadNoPermission) }
+    func write(_ secret: Data, account: String) throws { throw CocoaError(.fileWriteNoPermission) }
+    func add(_ secret: Data, account: String) throws -> Data { throw CocoaError(.fileWriteNoPermission) }
+    func delete(account: String) throws { throw CocoaError(.fileWriteNoPermission) }
+  }
+
+  private final class Fixture: Sendable {
+    let login = FakeAccountService()
+    let secrets = MemorySecrets()
+    let clock = Mutex(Date(timeIntervalSince1970: 1_763_200_000))
+    let blocked = Latch()
+    let available = Mutex(true)
+    let canExchange = Mutex(true)
+    let calls = Mutex(0)
+    let file = RegionVectors.file!
+    var now: Date { clock.withLock { $0 } }
+    var main: String { file.regions.main }
+    var node: RelayEndpoint { RelayEndpoint(origin: file.regions.list.regions.first { $0.id == "hk-1" }!.url) }
+
+    func account(_ storage: (any SecretStore)? = nil) -> YuyuAccount {
+      YuyuAccount(
+        service: login.service, store: AccountStore(store: storage ?? secrets),
+        client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
+    }
+
+    func signedIn() async -> YuyuAccount {
+      let account = account()
+      _ = await account.signIn { [self] in login.approve($0) }
+      return account
+    }
+
+    func restart() -> MemorySecrets {
+      let next = MemorySecrets()
+      let snapshot = secrets.secrets.withLock { $0 }
+      next.secrets.withLock { $0 = snapshot }
+      return next
+    }
+
+    func answer(
+      _ name: String, valid: JSONValue? = nil, nodeValid: JSONValue? = nil, rd: Bool = false
+    ) async throws -> RelayToken {
+      let start = now
+      let ms = Int(start.timeIntervalSince1970 * 1000)
+      let expiry = JSONValue.int(ms + 3_600_000)
+      let body: JSONValue = [
+        "token": .string(name), "expiresAt": expiry, "validUntil": valid ?? .int(ms + 43_200_000),
+        "relayGroups": ["community"],
+        "nodeTokens": [
+          "hk-1": [
+            "token": .string(nodeToken("hk-1", name)), "expiresAt": expiry,
+            "validUntil": nodeValid ?? .int(ms + 43_200_000),
+          ],
+          "sh-1": ["token": .string(nodeToken("sh-1")), "expiresAt": expiry],
+        ],
+      ]
+      return try await AccountService(
+        fetch: { request in
+          (
+            try JSONEncoder().encode(body),
+            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+          )
+        }, now: { start }
+      ).relayToken("access", remoteDesktop: rd)
+    }
+
+    func service(_ account: YuyuAccount? = nil, main origin: String? = nil) -> RelayRegionService {
+      RelayRegionService(
+        main: origin ?? main, keys: file.keys, file: nil,
+        accessToken: { [self] _ in available.withLock { $0 } ? "access" : nil },
+        exchange: { [self] in
+          let number = calls.withLock {
+            $0 += 1; return $0
+          }
+          await blocked.pass()
+          guard available.withLock({ $0 }), canExchange.withLock({ $0 }) else { throw URLError(.timedOut) }
+          return try await answer("kr1.\(number)")
+        },
+        fetch: { [self] request in
+          let url = request.url!
+          let info: JSONValue = [
+            "relay": "kettu", "protocol": 1, "regions": [], "features": ["regions", "relay-tokens"],
+          ]
+          let body = url.path == Relay.infoPath ? info : file.regions.signed
+          return (
+            try JSONEncoder().encode(body),
+            HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+          )
+        }, ping: { _ in 1 }, now: { [self] in now }, rdAccount: account, active: true)
+    }
+  }
+
+  @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
+    let f = Fixture()
+    let service = f.service()
+    await service.setForeground(true)
+    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1") }
+    await service.setForeground(false)
+    f.clock.withLock { $0 += 3700 }
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    let reply = Mutex<String?>(nil)
+    let ask = Task {
+      let value = await service.token(refused: nil)
+      reply.withLock { $0 = value }
+    }
+    try await waitFor { f.blocked.held == 1 }
+    #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1"))
+    try await waitFor { reply.withLock { $0 == "kr1.1" } }
+    let relays = FakeRelays()
+    let setup = await Setup(addresses: [])
+    let id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    relays.online(id, host: setup.host)
+    let result = try await Relay.dial(
+      relays: [f.node], id: id, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service, open: relays.open)
+    guard case .joined(let socket, let origin) = result else { Issue.record("Expected the nearby node"); return }
+    defer { socket.close() }
+    #expect(origin == f.node.origin)
+    #expect(relays.connects.first?.token == nodeToken("hk-1", "kr1.1"))
+    f.blocked.open()
+    await ask.value
+    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.2") }
+    #expect(await service.token(refused: nil) == "kr1.2")
+    #expect(relays.connects.count == 1)
+  }
+
+  @Test func aRestartCanDialWithoutReachingTheAccountService() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let first = f.service(account)
+    #expect(await first.token(refused: nil) == "kr1.1")
+    await first.setActive(false)
+    f.available.withLock { $0 = false }
+    f.clock.withLock { $0 += 3700 }
+    let restarted = f.service(f.account(f.restart()))
+    #expect(await restarted.token(refused: nil) == "kr1.1")
+    f.clock.withLock { $0 += 43_200 - 3700 }
+    #expect(await restarted.token(refused: nil) == nil)
+  }
+
+  @Test func aRestartCanJoinThroughANodeThatOutlivesTheMainGrant() async throws {
+    let f = Fixture()
+    let original = await f.signedIn()
+    let cache = original.pairingAccount.grants
+    cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
+    f.available.withLock { $0 = false }
+    f.clock.withLock { $0 += 3700 }
+    let service = f.service(f.account(f.restart()))
+    await service.setForeground(true)
+    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.short") }
+    await service.setForeground(false)
+    let (main, endpoints) = await service.discoveryCredentials()
+    #expect(main == nil)
+    #expect(!endpoints.contains { $0.origin == f.main })
+    #expect(endpoints.contains { $0.origin == f.node.origin && $0.token == nodeToken("hk-1", "kr1.short") })
+    let relays = FakeRelays()
+    let setup = await Setup(addresses: [])
+    let id = Relay.hostId(publicKey: setup.host.key.publicKey)
+    relays.online(id, host: setup.host)
+    let result = try await Relay.dial(
+      relays: [f.node], id: id, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service, open: relays.open)
+    guard case .joined(let socket, _) = result else { Issue.record("The node is still authorized"); return }
+    socket.close()
+    #expect(relays.connects.first?.token == nodeToken("hk-1", "kr1.short"))
+    f.clock.withLock { $0 += 43_200 }
+    #expect(await service.credential(for: f.node, offered: nil, owner: service.relayOwner) == nil)
+  }
+
+  @Test func aLongLivedNodeNeedNotWaitInTheLastSecondsOfAShortMainGrant() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
+    let service = f.service(account)
+    f.clock.withLock { $0 += 3580 }
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    let reply = Mutex<String?>(nil)
+    let ask = Task {
+      let value = await service.token(refused: nil)
+      reply.withLock { $0 = value }
+    }
+    try await waitFor { f.blocked.held == 1 }
+    try await waitFor { reply.withLock { $0 == "kr1.short" } }
+    f.blocked.open()
+    await ask.value
+  }
+
+  @Test func anUnlistedNodeCannotBlockAccessToALegacyMainRelay() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
+    let service = f.service(account)
+    f.clock.withLock { $0 += 3700 }
+    f.canExchange.withLock { $0 = false }
+    let endpoint = RelayEndpoint(origin: f.main)
+    #expect(await service.mainIfNeeded(for: [endpoint]) == "access")
+    let (token, routes) = await service.discoveryCredentials()
+    #expect(token == "access")
+    #expect(routes.map(\.origin) == [f.main])
+    #expect(await service.credential(for: f.node, offered: token, owner: service.relayOwner) == nil)
+  }
+
+  @Test func aClockChangeCannotBringBackAnExpiredGrant() async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.available.withLock { $0 = false }
+    f.clock.withLock { $0 -= 7200 }
+    #expect(await service.token(refused: nil) == nil)
+    f.clock.withLock { $0 += 7200 }
+    #expect(await service.token(refused: nil) == nil)
+    #expect(await f.service(f.account(f.restart())).token(refused: nil) == nil)
+  }
+
+  @Test func unavailableSecureStorageStillAllowsInMemoryRenewal() async throws {
+    let f = Fixture()
+    let cache = RelayCredentials(
+      vault: .init(secrets: Unavailable(), item: "test"),
+      binding: .init(instance: f.login.service.instance, account: "a", refresh: "test"))
+    #expect(cache.current(main: f.main, now: f.now) == nil)
+    let first = try await f.answer("kr1.first")
+    cache.accept(first, main: f.main, now: f.now, revision: cache.revision)
+    let held = try #require(cache.current(main: f.main, now: f.now + 3700))
+    #expect(held.token == first.token)
+    #expect(held.nodeTokens["sh-1"] == nil)
+    #expect(held.nodeTokens["hk-1"] != nil)
+    cache.clear()
+    #expect(cache.current(main: f.main, now: f.now + 3700) == nil)
+  }
+
+  @Test func discoveryRemembersANodeRefusalEvenWhenTheMainRelayAnswers() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    await service.setForeground(true)
+    try await waitFor { await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1") }
+    await service.setForeground(false)
+    f.available.withLock { $0 = false }
+    let endpoints = await service.authorized([f.node, RelayEndpoint(origin: f.main)])
+    let result = await Discovery.accountHosts(
+      endpoints: endpoints, token: "kr1.1", paired: [], regions: service,
+      fetch: { endpoint, _, credential in
+        if endpoint.origin == f.main {
+          #expect(credential == "kr1.1")
+          return (200, Data(#"{"hosts":[]}"#.utf8))
+        }
+        #expect(credential == nodeToken("hk-1", "kr1.1"))
+        return (401, Data())
+      })
+    #expect(result == .listed([]))
+    let kept = try #require(f.account(f.restart()).pairingAccount.grants.current(main: f.main, now: f.now))
+    #expect(kept.token == "kr1.1")
+    #expect(kept.nodeTokens["hk-1"] == nil)
+  }
+
+  @Test func signOutAndReplacementDropTheGrantAndAnyLateRenewal() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    #expect(f.secrets.secrets.withLock { $0.keys.contains("kettu-account.relay-v1") })
+    f.clock.withLock { $0 += 3100 }
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    #expect(await service.token(refused: nil) == "kr1.1")
+    try await waitFor { f.blocked.held == 1 }
+    await account.signOut()
+    #expect(!f.secrets.secrets.withLock { $0.keys.contains("kettu-account.relay-v1") })
+    f.login.state.withLock { $0.id = "account-b" }
+    _ = await account.signIn { f.login.approve($0) }
+    f.blocked.open()
+    #expect(await service.token(refused: nil) == "kr1.3")
+    f.available.withLock { $0 = false }
+    #expect(await f.service(f.account(f.restart())).token(refused: nil) == "kr1.3")
+  }
+
+  @Test func aRefusedMainCannotReturnAfterARestartOrAnOverlappingExchange() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.clock.withLock { $0 += 3100 }
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    #expect(await service.token(refused: nil) == "kr1.1")
+    try await waitFor { f.blocked.held == 1 }
+    f.available.withLock { $0 = false }
+    #expect(await service.token(refused: "kr1.1") == nil)
+    #expect(await f.service(f.account(f.restart())).token(refused: nil) == nil)
+    f.available.withLock { $0 = true }
+    f.blocked.open()
+    #expect(await service.token(refused: nil) == "kr1.3")
+  }
+
+  @Test func aStoredGrantBelongsToOneLoginAndOneMainRelay() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.available.withLock { $0 = false }
+    let other = f.service(f.account(f.restart()), main: "https://other.example")
+    #expect(await other.token(refused: nil) == nil)
+    let copy = f.restart()
+    let newLogin = Fixture()
+    _ = await newLogin.signedIn()
+    let different = try #require(try newLogin.secrets.read(account: "kettu-account"))
+    try copy.write(different, account: "kettu-account")
+    #expect(await f.service(f.account(copy)).token(refused: nil) == nil)
+    let damaged = f.restart()
+    try damaged.write(Data([1]), account: "kettu-account.relay-v1")
+    #expect(await f.service(f.account(damaged)).token(refused: nil) == nil)
+  }
+
+  @Test func eachCredentialUsesOnlyItsOwnBoundedDeadline() async throws {
+    let f = Fixture()
+    let start = Int(f.now.timeIntervalSince1970 * 1000)
+    let answer = try await f.answer("kr1.good", valid: .int(start + 86_400_000))
+    #expect(answer.expiresAt == f.now + 3600)
+    #expect(answer.deadline == f.now + 86_400)
+    #expect(answer.nodeTokens["hk-1"]?.deadline == f.now + 43_200)
+    #expect(answer.nodeTokens["sh-1"]?.deadline == f.now + 3600)
+    for invalid in [JSONValue.null, .bool(true), .string("later"), .int(start + 1000), .int(start + 86_400_001)] {
+      let legacy = try await f.answer("kr1.old", valid: invalid, nodeValid: invalid)
+      #expect(legacy.deadline == legacy.expiresAt)
+      #expect(legacy.nodeTokens["hk-1"]?.deadline == legacy.expiresAt)
+    }
+    let rd = try await f.answer("kr1.rd", rd: true)
+    #expect(rd.deadline == rd.expiresAt)
+    #expect(rd.nodeTokens["hk-1"]?.deadline == rd.expiresAt)
+  }
+
+  @Test func rotatingTheSignInKeepsTheGrantWithoutStoringAnotherRefreshToken() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    let access = try #require(await account.accessToken(refused: nil))
+    _ = try #require(await account.accessToken(refused: access))
+    let stored = try #require(try AccountStore(store: f.secrets).read()?.refreshToken)
+    let data = try #require(try f.secrets.read(account: "kettu-account.relay-v1"))
+    #expect(data.range(of: Data(stored.utf8)) == nil)
+    f.available.withLock { $0 = false }
+    #expect(await f.service(f.account(f.restart())).token(refused: nil) == "kr1.1")
+  }
+
+  @Test func aRefusedNodeDisappearsFromOtherDialsAndTheKeychainButItsNeighborsStay() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let first = f.service(account)
+    let concurrent = f.service(account)
+    await first.setForeground(true)
+    try await waitFor { await first.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.1") }
+    await first.setForeground(false)
+    f.available.withLock { $0 = false }
+    let relays = FakeRelays()
+    relays.set(.refusing(4403), for: f.node.origin)
+    let result = try await Relay.dial(
+      relays: [f.node], id: "aaaaaaaaaaaaaaaaaaaaaaaaaa", token: { await first.token(refused: nil) },
+      timeout: .seconds(2), regions: first, open: relays.open)
+    guard case .offline = result else { Issue.record("Expected a refusal from one node"); return }
+    #expect(await concurrent.token(refused: nil) == "kr1.1")
+    let copy = f.restart()
+    let restarted = f.service(f.account(copy))
+    #expect(await restarted.token(refused: nil) == "kr1.1")
+    let grant = try #require(f.account(copy).pairingAccount.grants.current(main: f.main, now: f.now))
+    #expect(grant.nodeTokens["hk-1"] == nil)
+    #expect(grant.nodeTokens["sh-1"]?.token == nodeToken("sh-1"))
+  }
+
+  @Test func aRefusalCannotReviveTheLastNodeOrDeleteItsReplacement() async throws {
+    let f = Fixture()
+    let cache = RelayCredentials()
+    let short = try await f.answer("kr1.first", valid: .null)
+    cache.accept(short, main: f.main, now: f.now, revision: cache.revision)
+    let renewal = cache.revision
+    f.clock.withLock { $0 += 3601 }
+    let nodes = try #require(cache.current(main: f.main, now: f.now))
+    #expect(nodes.token.isEmpty)
+    #expect(nodes.nodeTokens["hk-1"] != nil)
+    #expect(nodes.nodeTokens["sh-1"] == nil)
+    #expect(cache.current(main: f.main, now: f.now - 5)?.token.isEmpty == true)
+    #expect(cache.refuse(nodeToken("hk-1", "kr1.first"), main: f.main, now: f.now))
+    #expect(cache.current(main: f.main, now: f.now) == nil)
+    let fresh = try await f.answer("kr1.second")
+    cache.accept(fresh, main: f.main, now: f.now, revision: renewal)
+    #expect(cache.current(main: f.main, now: f.now) == nil)
+    cache.accept(fresh, main: f.main, now: f.now, revision: cache.revision)
+    #expect(!cache.refuse(nodeToken("hk-1", "kr1.first"), main: f.main, now: f.now))
+    #expect(cache.current(main: f.main, now: f.now) == fresh)
+  }
+
+  @Test func naturalExpiryDuringRenewalStillAdmitsTheNewAnswer() async throws {
+    let f = Fixture()
+    let cache = RelayCredentials()
+    cache.accept(try await f.answer("kr1.first"), main: f.main, now: f.now, revision: cache.revision)
+    let revision = cache.revision
+    f.clock.withLock { $0 += 43_200 }
+    #expect(cache.current(main: f.main, now: f.now) == nil)
+    let fresh = try await f.answer("kr1.second")
+    cache.accept(fresh, main: f.main, now: f.now, revision: revision)
+    #expect(cache.current(main: f.main, now: f.now) == fresh)
+  }
+
+  @Test func nodeCredentialsCannotBeReassignedToMainOrAnotherNode() async throws {
+    let f = Fixture()
+    await #expect(throws: AccountServiceError.self) { try await f.answer(nodeToken("hk-1")) }
+    var answer = try await f.answer("kr1.first")
+    answer.nodeTokens["hk-1"] = answer.nodeTokens["sh-1"]
+    let cache = RelayCredentials()
+    cache.accept(answer, main: f.main, now: f.now, revision: cache.revision)
+    let held = try #require(cache.current(main: f.main, now: f.now))
+    #expect(held.nodeTokens["hk-1"] == nil)
+    #expect(held.nodeTokens["sh-1"]?.token == nodeToken("sh-1"))
+  }
+}
