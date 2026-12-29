@@ -76,7 +76,10 @@ export async function restoreMember(
     .syncTeam(instanceId, teamId, undefined, undefined, scope)
     .catch(() => null)
   if (!scope.current()) return pending
-  const row = refreshed?.ok && refreshed.data.members.find((m) => m.accountId === accountId)
+  const row =
+    refreshed?.ok &&
+    refreshed.data.summary.membersCurrent &&
+    refreshed.data.members.find((m) => m.accountId === accountId)
   if (row && row.status !== 'suspended') return { ok: true, data: undefined }
   teams.noteRestorePending(scope, teamId, accountId)
   return pending

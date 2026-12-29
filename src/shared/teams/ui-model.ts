@@ -50,6 +50,7 @@ export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): b
   return (
     member.status === 'suspended' &&
     !member.restorePending &&
+    team.membersCurrent === true &&
     member.accountId !== team.myAccountId &&
     member.role !== 'owner' &&
     team.myDeviceStatus === 'approved' &&

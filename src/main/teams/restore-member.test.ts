@@ -23,6 +23,7 @@ function setup() {
       myRole: 'admin',
       myDeviceStatus: 'approved',
       connection: 'online',
+      membersCurrent: true,
       lockState: { level: 'none' },
     },
     members: [{ accountId, role: 'member', status: 'suspended' }],
@@ -131,6 +132,7 @@ describe('restoring a suspended team member', () => {
 
   it.each([
     { connection: 'partial' },
+    { membersCurrent: false },
     { lockState: { level: 'locked' } },
     { myDeviceStatus: 'pending-enroll' },
     { restoreReplayMode: true },

@@ -23,7 +23,11 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
 })
 
-async function show(supported: boolean, member: { restorePending?: true } = {}) {
+async function show(
+  supported: boolean,
+  membersCurrent = true,
+  member: { restorePending?: true } = {},
+) {
   await applyLanguage('en')
   seedStores()
   const restoreMember = vi.fn(async () => ({ ok: true, data: null }))
@@ -34,6 +38,7 @@ async function show(supported: boolean, member: { restorePending?: true } = {}) 
   const detail = {
     summary: {
       ...current,
+      membersCurrent,
       name: 'Example',
       myRole: 'owner',
       myDeviceStatus: 'approved',
@@ -85,8 +90,14 @@ it('omits Restore when the host lacks the API', async () => {
 })
 
 it('shows a confirmed restoration while the list catches up', async () => {
-  const { view } = await show(true, { restorePending: true })
+  const { view } = await show(true, true, { restorePending: true })
   expect(view.getByText('Membership restored. The member list hasn’t refreshed yet.')).toBeTruthy()
   expect(view.queryByText('Suspended')).toBeNull()
+  expect(view.queryByRole('button', { name: 'Restore' })).toBeNull()
+})
+
+it('omits Restore for a cached list even when the desktop supports it', async () => {
+  const { view } = await show(true, false)
+  expect(view.getByText('Alex')).toBeTruthy()
   expect(view.queryByRole('button', { name: 'Restore' })).toBeNull()
 })

@@ -140,6 +140,8 @@ export interface TeamSummary {
   recoveryMode: TeamRecoveryMode
   companyRecoveryFingerprint: string | null
   memberCount: number
+  /** True only for a member list read from this server in the current pass. */
+  membersCurrent?: boolean
   projectCount: number
   myDeviceId: string | null
   myDeviceFingerprint: string | null

@@ -2134,6 +2134,11 @@ export class TeamManager {
       return { ok: true, data: detail }
     } catch (err) {
       if (!currentSync()) return { ok: false, code: 'unauthorized' }
+      // A local read error may leave the previous online snapshot on screen.
+      const shown = this.details.get(teamId)
+      if (shown?.summary.membersCurrent && sameMembership(shown.summary, account)) {
+        this.show({ ...shown, summary: { ...shown.summary, membersCurrent: false } })
+      }
       if (err instanceof ReceiptKeysUnreadError) {
         const local = await this.readLocal(account, teamId)
         if (!local.localState.leftVoluntarily)
@@ -2892,7 +2897,10 @@ export class TeamManager {
         }
       }
     }
-    return { detail: applyLocks(detail, localState), behind: pass.behind }
+    // This is evidence from the current response. Never put it in the offline cache.
+    const visible = applyLocks(detail, localState)
+    visible.summary.membersCurrent = membersRes.ok
+    return { detail: visible, behind: pass.behind }
   }
 
   private async readLocal(
@@ -3076,6 +3084,7 @@ export class TeamManager {
         ...last,
         summary: {
           ...last.summary,
+          membersCurrent: false,
           ...this.ownDevice(local),
           instanceName: account.name,
           method4Confirmation: localState.method4Confirmation,
