@@ -15,6 +15,7 @@ import {
   setProviderSwitch,
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
+import { withBotStashRestore } from '@renderer/stores/bots'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { buildStagedOwnConfig, ownModelOptionId } from './composer/staged-own-model'
@@ -116,7 +117,7 @@ export function isLegacyUnarchiveFallbackError(error: unknown): boolean {
     return true
   }
   if (code === 'invalid_params' && /unarchive/i.test(msg)) return true
-  if (code === 'unknown_method' || code === 'not_implemented') return true
+  // The retry uses the same method. A missing method cannot be fixed by restoring the session.
   if (code === 'restricted' && !/project|项目/i.test(msg) && /archived|已归档/i.test(msg)) {
     return true
   }
@@ -135,13 +136,21 @@ export async function withLegacyUnarchiveFallback<T>(
   sendWithoutUnarchive: () => Promise<T>,
 ): Promise<T> {
   if (!unarchive) return sendWithoutUnarchive()
-  try {
-    return await sendWithUnarchive()
-  } catch (caught) {
-    if (!isLegacyUnarchiveFallbackError(caught)) throw caught
-    await host('sessions.unarchive', { sessionId })
-    return sendWithoutUnarchive()
+  const restoreAndSend = async () => {
+    try {
+      return await sendWithUnarchive()
+    } catch (caught) {
+      if (!isLegacyUnarchiveFallbackError(caught)) throw caught
+      await host('sessions.unarchive', { sessionId })
+      return sendWithoutUnarchive()
+    }
   }
+  // Restoring a personal chat can replace an empty default chat, just as manual restore does.
+  const summary = useSessionsStore.getState().byId[sessionId]
+  if (summary?.origin === 'bot_main' && summary.bot && !summary.bot.homeHostId) {
+    return withBotStashRestore(summary.bot.botId, { sessionId }, restoreAndSend)
+  }
+  return restoreAndSend()
 }
 
 const activeRestoreSends = new Set<string>()

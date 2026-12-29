@@ -666,6 +666,8 @@ function SessionBody({
 
   // Treat null and undefined identically as the default composer so selection actions match it.
   const hasCustomComposer = composer !== null && composer !== undefined
+  const archivedFooter =
+    archivedBar !== undefined || isLeftBotChat(summary) || isSubagent || hasCustomComposer
 
   let body
   if (!session && away) {
@@ -875,8 +877,7 @@ function SessionBody({
                         )
                       ) : isBotWork ? (
                         <BotWorkBar summary={summary} />
-                      ) : sessionIsArchived &&
-                        (archivedBar !== undefined || summary.botMoved === true) ? (
+                      ) : sessionIsArchived && archivedFooter ? (
                         archivedBar !== undefined ? (
                           archivedBar
                         ) : isLeftBotChat(summary) ? (
@@ -906,12 +907,8 @@ function SessionBody({
                               sessionId={sessionId}
                               agentName={name}
                               mustSwitch={agentRemoved || agentOff}
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
                               line={composerLine}
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
                               archivedRestore={sessionIsArchived}
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
                               swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
                               trayState={sessionIsArchived ? null : stateRow}
                               trayAgentId={summary.agentId}
