@@ -40,6 +40,7 @@ import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { pageIsKept } from '@renderer/stores/kept-page'
+import { registerThreadViewport } from '@renderer/stores/thread-refresh'
 import { isThreadWidthDragging, onThreadWidthDragEnd } from '@renderer/stores/thread-width'
 import {
   collapseHistoryGap,
@@ -1205,6 +1206,25 @@ export const Thread = memo(function Thread({
     },
     [sessionId],
   )
+  const visibleRange = useCallback(
+    (view: HTMLElement, column: HTMLElement) =>
+      findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
+        allowHitTest: true,
+        heightAt,
+      }),
+    [keyToIndex, shownFrom, items.length, heightAt],
+  )
+  useLayoutEffect(
+    () =>
+      registerThreadViewport(sessionId, () => {
+        const view = viewport.current
+        const column = content.current
+        if (!view || !column || view.clientHeight <= 0) return []
+        const range = visibleRange(view, column)
+        return range ? items.slice(range.start, range.end + 1) : []
+      }),
+    [sessionId, items, visibleRange],
+  )
   useLayoutEffect(() => {
     itemsRef.current = items
     shownFromRef.current = shownFrom
@@ -1546,10 +1566,7 @@ export const Thread = memo(function Thread({
     if (!view || !column || view.clientHeight <= 0) return
     if (isThreadWidthDragging() || isShellResizing(column)) return
 
-    const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-      allowHitTest: true,
-      heightAt,
-    })
+    const visible = visibleRange(view, column)
     if (!visible) return
 
     const next = computeIdleWindow(
@@ -1600,9 +1617,8 @@ export const Thread = memo(function Thread({
     selected,
     returnPending,
     held,
-    keyToIndex,
+    visibleRange,
     windowConfig,
-    heightAt,
     measureBeforeEvict,
     captureScrollAnchor,
   ])
@@ -1678,10 +1694,7 @@ export const Thread = memo(function Thread({
     if (gapOpenRef.current && returnPositioned && !held && revealing.current === null) {
       const { gap: curGap, start: gStart, end: gEnd } = gapBoundsRef.current
       if (curGap && gStart >= 0 && gStart < gEnd) {
-        const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-          allowHitTest: true,
-          heightAt,
-        })
+        const visible = visibleRange(view, column)
         if (visible) {
           const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
           const decision = advanceGapForViewport(
@@ -1733,10 +1746,7 @@ export const Thread = memo(function Thread({
 
     const prev = windowStateRef.current
     if (prev === null && !gapOpenRef.current && renderedCount > windowConfig.hardCapMounted) {
-      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-        allowHitTest: true,
-        heightAt,
-      })
+      const visible = visibleRange(view, column)
       const next =
         visible && expandWindowForScroll(null, visible, shownFrom, items.length, windowConfig)
       if (next) {
@@ -1751,10 +1761,7 @@ export const Thread = memo(function Thread({
       }
     }
     if (prev !== null) {
-      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-        allowHitTest: true,
-        heightAt,
-      })
+      const visible = visibleRange(view, column)
       if (visible) {
         const tailCutoff = items.length - windowConfig.pinTail
         const hasUnpinnedVisible = visible.start < tailCutoff
@@ -1818,9 +1825,8 @@ export const Thread = memo(function Thread({
     selected,
     returnPending,
     held,
-    keyToIndex,
+    visibleRange,
     windowConfig,
-    heightAt,
     measureBeforeEvict,
     captureScrollAnchor,
     scheduleIdleEvict,

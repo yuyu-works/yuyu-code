@@ -75,7 +75,7 @@ import {
   type ThreadFlushMode,
 } from './frame-batch'
 import { useSessionsStore } from './sessions'
-import { gapAfter, joinLatestPage } from './thread-refresh'
+import { gapAfter, joinLatestPage, MAX_REREADS } from './thread-refresh'
 import { reconcilePendingSwitch } from './agent-switch'
 import {
   KEEP_OBSERVED_DESKTOP,
@@ -667,7 +667,7 @@ async function rereadKept(
   const current = (): boolean =>
     isCurrentReplicaGen(sessionId, gen) && rereads.get(sessionId) === unsure
   let retries = 0
-  while (unsure.length > 0) {
+  for (let left = MAX_REREADS; left > 0 && unsure.length > 0; left--) {
     const entryId = unsure[0]!
     const before = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
     if (!before) {

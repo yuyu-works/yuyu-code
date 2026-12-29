@@ -6,6 +6,7 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
+import type { Item } from '@shared/thread-items'
 import type { HistoryGap, Replica } from './threads'
 
 // Joins the latest page of a thread to what the window had loaded before it, so a refresh asks for
@@ -20,9 +21,50 @@ export interface JoinedPage extends Loaded {
   page: { entryId: string; older: number } | null
   /**
    * The kept entries that the page says nothing of and that the host may have changed or taken back
-   * since they were loaded, the latest first, to be read again.
+   * since they were loaded, in the order to read them again.
    */
   unsure: string[]
+}
+
+export const MAX_REREADS = 16
+type Viewport = () => readonly Item[]
+const viewports = new Map<string, Set<Viewport>>()
+
+/** Sample the mounted panes only on refresh, without tracking every scroll in the store. */
+export function registerThreadViewport(sessionId: string, read: Viewport): () => void {
+  const panes = viewports.get(sessionId) ?? new Set<Viewport>()
+  panes.add(read)
+  viewports.set(sessionId, panes)
+  return () => {
+    panes.delete(read)
+    if (!panes.size) viewports.delete(sessionId)
+  }
+}
+
+function prioritize(sessionId: string, candidates: string[], verifyTail: boolean): string[] {
+  const panes = viewports.get(sessionId)
+  if (!panes || candidates.length < 2) return candidates.slice(0, MAX_REREADS)
+  const visible = new Set<string>()
+  for (const read of panes) {
+    for (const item of read()) {
+      if (item.type === 'entry') visible.add(item.id)
+      if ('ids' in item) {
+        for (const id of item.ids) visible.add(id)
+      }
+      if ('endId' in item && item.endId) visible.add(item.endId)
+    }
+  }
+  // Verify the boundary first: a rewind there invalidates the entire kept prefix.
+  const selected = new Set<string>(verifyTail ? [candidates[0]!] : [])
+  for (const id of candidates) {
+    if (visible.has(id)) selected.add(id)
+    if (selected.size === MAX_REREADS) break
+  }
+  for (const id of candidates) {
+    if (selected.size === MAX_REREADS) break
+    selected.add(id)
+  }
+  return [...selected]
 }
 
 /** `unread` are those an earlier page left unsure that were not read again since. */
@@ -78,7 +120,7 @@ export function joinLatestPage(
     older: previous.older,
     gap,
     page: { entryId: first, older: snapshot.older },
-    unsure: unsure.reverse(),
+    unsure: prioritize(snapshot.session.id, unsure.reverse(), joint < 0),
   }
 }
 
@@ -116,6 +158,18 @@ const OPEN: ReadonlySet<unknown> = new Set([
 
 /** Whether more may come to the entry: it still streams, runs or waits, or can be asked anew. */
 function mayChange(entry: ThreadEntry): boolean {
+  if (entry.kind === 'artifact') return entry.action !== 'delete'
+  if (entry.kind === 'turn_end') return entry.usage === undefined
+  if (
+    entry.kind === 'settings_change' ||
+    entry.kind === 'mcp_change' ||
+    entry.kind === 'extension_change'
+  ) {
+    const outcome = entry.outcome
+    if (!outcome) return true
+    if (outcome.kind !== 'changed' && outcome.kind !== 'done') return false
+    return !outcome.undone && !outcome.stale
+  }
   // The agent can put an answered card back to waiting under the same id.
   if (entry.kind === 'decision' || entry.kind === 'genui') return true
   if (entry.kind === 'bot_handoff') return entry.status === 'sent'

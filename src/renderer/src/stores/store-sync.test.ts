@@ -8766,6 +8766,81 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.held()).toEqual(host.entries('S'))
     })
 
+    it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
+      const host = farHost()
+      const setting: ThreadEntry = {
+        kind: 'settings_change',
+        id: 'setting',
+        items: [],
+        asked: false,
+        expiresAt: null,
+        outcome: { kind: 'changed' },
+        after: null,
+      }
+      const artifact: ThreadEntry = {
+        kind: 'artifact',
+        id: 'card',
+        title: 'Chart',
+        artifactId: 'chart',
+        action: 'create',
+        writes: 1,
+        version: 1,
+        after: null,
+      }
+      const end: ThreadEntry = {
+        kind: 'turn_end',
+        id: 'end',
+        stopReason: 'end_turn',
+        durationMs: 10,
+      }
+      const applied = {
+        action: 'switch' as const,
+        items: [],
+        restore: [],
+        expiresAt: 1,
+        outcome: { kind: 'done' as const },
+        after: null,
+      }
+      const mcp: ThreadEntry = { ...applied, kind: 'mcp_change', id: 'mcp', server: null }
+      const extension: ThreadEntry = {
+        ...applied,
+        kind: 'extension_change',
+        id: 'extension',
+        install: null,
+      }
+      const cards = [setting, artifact, end, mcp, extension]
+      host.add('S', [...cards, ...texts('later', 0, 10)])
+      const view = await shown('S', 1)
+      host.set('S', { ...setting, outcome: { kind: 'changed', undone: true } })
+      host.set('S', { ...artifact, writes: 2, version: 2 })
+      host.set('S', { ...end, usage: { models: [], costUsd: null } })
+      host.set('S', { ...mcp, outcome: { kind: 'done', stale: true } })
+      host.set('S', { ...extension, outcome: { kind: 'done', undone: true } })
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      expect(view.replica().gap).not.toBeNull()
+      expect(view.held().slice(0, cards.length)).toEqual(host.entries('S').slice(0, cards.length))
+    })
+
+    it('limits rereads and prioritizes visible cards after the gap boundary', async () => {
+      const host = farHost()
+      host.add('S', Array.from({ length: PAGE }, (_, i) => tool(`run${i}`, 'in_progress')))
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const release = registerThreadViewport('S', () => [
+        { type: 'entry', key: 'run1', id: 'run1', char: 't', turnStart: false },
+        { type: 'group', key: 'group', ids: ['run2', 'run3'] },
+      ])
+      host.set('S', tool('run1', 'completed'))
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      release()
+      const reads = host.asked.filter((q) => q.method === 'sessions.entry')
+      expect(reads).toHaveLength(16)
+      expect(reads.slice(0, 4).map((q) => q.entryId)).toEqual(['run59', 'run3', 'run2', 'run1'])
+      expect(view.held()[1]).toEqual(tool('run1', 'completed'))
+    })
+
     it('drops pages the other computer took back while the connection was gone', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 150))
