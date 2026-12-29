@@ -424,6 +424,54 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `an unreachable independent node falls back to the main access token without waiting for renewal`() {
+        for (mode in listOf(RelayRoutingMode.AUTO, RelayRoutingMode.PRIORITY)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+            val expiry = cloud.clock.get() + 3_600_000L
+            val grant = RelayToken.NodeToken(nodeToken("jp-1"), expiry, validUntilMs = expiry + 3_600_000L)
+            cloud.grants.set(cloud.grants.get() + ("jp-1" to grant))
+            service.token(service.token())
+            val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+            cloud.exchangeAvailable = false
+            cloud.clock.set(expiry)
+            val attempted = mutableListOf<String>()
+            val sent = mutableListOf<String>()
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { url, _ ->
+                    if (url.startsWith("wss" + node.origin.removePrefix("https"))) {
+                        object : RelaySocket by RefusingSocket(4404, sent) {
+                            override suspend fun receive(): RelaySocketMessage =
+                                throw RelaySocketClosedException(null, cause = java.io.IOException())
+                            override fun send(message: RelaySocketMessage) {
+                                sent.add((message as RelaySocketMessage.Text).text)
+                            }
+                        }
+                    } else {
+                        object : RelaySocket by JoiningSocket(0) {
+                            override fun send(message: RelaySocketMessage) {
+                                sent.add((message as RelaySocketMessage.Text).text)
+                            }
+                        }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 250,
+                plan = { listOf(RelayEndpoint(main, tier = 0), node.copy(tier = 1)) to mode },
+                attempted = { origin, _, _ -> attempted.add(origin) },
+            )
+            val joined = outcome.result as RelayDialResult.Joined
+            joined.socket.close()
+            assertEquals(main, joined.relay)
+            assertFalse(outcome.tokenTimedOut)
+            assertEquals(listOf(node.origin, main), attempted)
+            assertEquals(listOf(Relay.connectMessage(node.token), Relay.connectMessage("access")), sent)
+        }
+    }
+
+    @Test
     fun `a listed node can join and list hosts with only its own credential`() = withCloud { cloud ->
         val service = cloud.service
         service.setForeground(false)

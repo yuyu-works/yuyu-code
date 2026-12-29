@@ -1086,6 +1086,20 @@ class RelayRegionService(
 
     internal fun dialGeneration(): Long = activeGeneration
 
+    /** The main relay alone can fall back to access without waiting for a pending grant exchange. */
+    suspend fun mainRelayFallback(): String? {
+        val generation = mutex.withLock {
+            if (!currentLoginLocked()) return null
+            mainGrantLocked()?.let { return it.token }
+            activeGeneration
+        }
+        val access = accessToken(null)
+        return mutex.withLock {
+            if (generation != activeGeneration || !currentLoginLocked()) return null
+            mainGrantLocked()?.token ?: access?.also { accessFingerprint = fingerprint(it) }
+        }
+    }
+
     /** Renewing a grant does not end a sign-in or invalidate a socket already using it. */
     internal suspend fun dialCurrent(generation: Long?, sent: String? = null): Boolean = mutex.withLock {
         generation == activeGeneration && currentLoginLocked() &&

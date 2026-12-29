@@ -201,8 +201,16 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     while (true) {
         currentCoroutineContext().ensureActive()
         val (endpoints, mode) = plan()
+        val fallback = endpoints.firstOrNull { it.sendsToken && it.origin == main }?.takeIf {
+            !refreshed && regions != null && canUseOfficial && regions.hasIndependentNodeToken()
+        }
+        if (fallback != null) {
+            shared = DialToken(clock, tokenTimeoutMs, waiting) {
+                if (canUseOfficial && regions?.dialCurrent(generation) == true) regions.mainRelayFallback() else null
+            }
+        }
         val result = RelayDial.dial(
-            relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs,
+            relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs, fallback = fallback,
             staggerMs = autoStaggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
             expiredResult = expiredResult, generation = generation,
             allowAfterToken = { endpoint ->
@@ -214,7 +222,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         val refused = result is RelayDialResult.Forbidden ||
             (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
         val current = shared.refusedMainToken
-        if (refused && !refreshed && current != null && canUseOfficial && clock.remainingMs(timeoutMs) > 0) {
+        if (refused && !refreshed && fallback == null && current != null && canUseOfficial && clock.remainingMs(timeoutMs) > 0) {
             val renewal = credential(current)
             val fresh = renewal.value()
             if (fresh != null && fresh != current) {
@@ -313,13 +321,18 @@ object RelayDial {
         attempted: (String, RelayAttempt) -> Unit,
         expiredResult: RelayDialResult = RelayDialResult.Unreachable,
         generation: Long? = regions?.dialGeneration(),
+        fallback: RelayEndpoint? = null,
         allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     ): RelayDialResult {
         if (shared.clock.remainingMs(timeoutMs) <= 0) return expiredResult
         if (relays.isEmpty()) return RelayDialResult.Unreachable
 
+        // Keep the account credential out of the node race, including under a main-first policy.
+        val first = if (fallback == null) relays else relays - fallback
+        val ordered = if (fallback == null) relays else first + fallback
         val priorityTiers: List<List<RelayEndpoint>>? = if (mode == RelayRoutingMode.PRIORITY) {
-            buildPriorityTiers(relays, isCoolingDown)
+            val tiers = buildPriorityTiers(first, isCoolingDown)
+            if (fallback == null) tiers else tiers + listOf(listOf(fallback))
         } else {
             null
         }
@@ -398,8 +411,8 @@ object RelayDial {
                         if (!allowed()) return@launch skip()
                         val token = try {
                             // A node can outlive the main credential. It need not wait for the account service.
-                            val independent = regions?.hasIndependentNodeToken() == true &&
-                                authorized(endpoint)?.token != null
+                            val independent = if (fallback != null) endpoint !== fallback else
+                                regions?.hasIndependentNodeToken() == true && authorized(endpoint)?.token != null
                             if (independent) null else shared.value()
                         } catch (e: CancellationException) {
                             currentCoroutineContext().ensureActive()
@@ -586,14 +599,20 @@ object RelayDial {
                     }
                 }
 
+                // A silent last node must leave the fallback some of this round's dial time.
+                fun stagger(next: RelayEndpoint, normal: Long): Long = if (next === fallback) {
+                    minOf(normal, shared.clock.remainingMs(timeoutMs) / 2)
+                } else normal
+
                 fun startNextAuto() {
-                    if (nextIndex >= relays.size) return
-                    val endpoint = relays[nextIndex++]
+                    if (nextIndex >= ordered.size) return
+                    val endpoint = ordered[nextIndex++]
                     val startedCount = nextIndex
                     jobs.add(launchAttempt(endpoint))
-                    if (nextIndex < relays.size) {
+                    if (nextIndex < ordered.size) {
+                        val wait = stagger(ordered[nextIndex], staggerMs)
                         jobs.add(launch {
-                            delay(staggerMs)
+                            delay(wait)
                             events.trySend(DialEvent.Stagger(startedCount))
                         })
                     }
@@ -612,8 +631,9 @@ object RelayDial {
                         jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, mixed = hasEarlyStart, scheduled = scheduled))
                     }
                     if (nextTierIdx < tiers.size) {
+                        val wait = stagger(tiers[nextTierIdx].first(), tierStaggerMs)
                         jobs.add(launch {
-                            delay(tierStaggerMs)
+                            delay(wait)
                             events.trySend(DialEvent.Stagger(tierIdx))
                         })
                     }

@@ -149,8 +149,9 @@ internal suspend fun listAccountHosts(
     val mainOrigin = Relay.origin(regions.main) ?: regions.main
     val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
         .associateByTo(LinkedHashMap()) { it.origin }
-    suspend fun query(token: String?): AccountHosts {
-        val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
+    suspend fun query(token: String?, mainOnly: Boolean = false): AccountHosts {
+        val origins = if (mainOnly) listOf(mainOrigin) else endpointsByOrigin.keys.toList()
+        val allowedOrigins = regions.allowed(origins)
         val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
         if (!current()) return AccountHosts.Unavailable
         return discover?.invoke(endpoints, token) ?: Discovery.accountHosts(
@@ -165,8 +166,8 @@ internal suspend fun listAccountHosts(
     val local = if (regions.hasIndependentNodeToken()) query(null) else null
     if (!current()) return AccountHosts.Unavailable
     val result = if (local is AccountHosts.Listed) local else {
-        val token = regions.token()
-        if (local != null && token == null) local else query(token)
+        val token = if (local != null) regions.mainRelayFallback() else regions.token()
+        if (local != null && token == null) local else query(token, mainOnly = local != null)
     }
     if (!current()) return AccountHosts.Unavailable
     if (result is AccountHosts.Listed) {
