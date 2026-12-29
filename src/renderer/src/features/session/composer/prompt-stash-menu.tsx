@@ -21,10 +21,12 @@ import {
   ArrowDown01Icon,
   ArrowTurnBackwardIcon,
   ArrowUp01Icon,
+  AtIcon,
   Attachment01Icon,
   Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
+  QuoteDownIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -78,6 +80,21 @@ function heldCount(entry: StashedPrompt): number {
     entry.artifacts.length +
     entry.browserAnnotations.length +
     (entry.comments?.length ?? 0)
+  )
+}
+
+/** Merge plugin words with typed @mentions, ignoring email addresses. The stash already
+ * resolves chip tokens, but two distinct session chips can point to the same session. */
+function mentionCount(entry: StashedPrompt): number {
+  const words = new Set(entry.mentions.map((mention) => mention.word))
+  const inline = /(?:^|[\s([{"'“‘，。、：；！？])[@＠]([^\s@＠]+)/g
+  for (const match of entry.text.matchAll(inline)) words.add(match[1]!)
+  const sessions = new Set(entry.sessionMentions?.map((mention) => mention.sessionId))
+  return (
+    words.size +
+    sessions.size +
+    (entry.modelMentions?.length ?? 0) +
+    (entry.hostMentions?.length ?? 0)
   )
 }
 
@@ -154,6 +171,14 @@ export const PromptStashControl = memo(function PromptStashControl({
   const trigger = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
+  const [clearTargets, setClearTargets] = useState<readonly StashedPrompt[] | null>(null)
+  // A draft added or swapped after the question appeared was never confirmed.
+  const confirming =
+    open &&
+    clearTargets !== null &&
+    clearTargets.length === items.length &&
+    clearTargets.every((item, index) => item === items[index])
+  if (clearTargets && !confirming) setClearTargets(null)
   // The input's width when the menu opened, which the menu never exceeds.
   const [inputWidth, setInputWidth] = useState(0)
   const [prevScope, setPrevScope] = useState(scopeKey)
@@ -267,6 +292,18 @@ export const PromptStashControl = memo(function PromptStashControl({
         open={open}
         onOpenChange={(next, details) => {
           if (next) return show()
+          // Removing the focused confirmation button can report a late focus-out even
+          // though focus is already back inside the menu.
+          if (details.reason === 'focus-out' && popup.current?.contains(document.activeElement)) {
+            details.cancel()
+            return
+          }
+          if (details.reason === 'escape-key' && confirming) {
+            details.cancel()
+            popup.current?.focus({ preventScroll: true })
+            setClearTargets(null)
+            return
+          }
           setOpen(false)
           // A click elsewhere leaves the focus where it lands.
           if (details.reason === 'escape-key' || details.reason === 'trigger-press') focusComposer()
@@ -329,6 +366,8 @@ export const PromptStashControl = memo(function PromptStashControl({
             phone={phone}
             onRestore={restore}
             onRemove={onRemove}
+            confirming={confirming}
+            setConfirming={(next) => setClearTargets(next ? items : null)}
             onClearAll={onClearAll}
           />
         </PopoverContent>
@@ -355,6 +394,8 @@ function StashMenu({
   swaps,
   disabled,
   phone,
+  confirming,
+  setConfirming,
   onRestore,
   onRemove,
   onClearAll,
@@ -363,6 +404,8 @@ function StashMenu({
   /** Whether the box holds something, which taking an entry then puts in its place. */
   swaps: boolean
   phone: boolean
+  confirming: boolean
+  setConfirming: (confirming: boolean) => void
 }) {
   const { t } = useTranslation('composer')
   const root = useRef<HTMLDivElement>(null)
@@ -542,16 +585,43 @@ function StashMenu({
           {(undoButtons || count > 1) && (
             <div className="ks-stash-foot">
               {undoButtons}
-              {count > 1 && (
+              {confirming ? (
+                <div className="ks-stash-confirm">
+                  <span role="alert">{t('stash.regionLabel', { count })}</span>
+                  <button
+                    type="button"
+                    className="ks-stash-end ks-stash-clear"
+                    onClick={() => {
+                      setConfirming(false)
+                      change(0, onClearAll)
+                    }}
+                  >
+                    {t('stash.clearAll')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ks-stash-end"
+                    onClick={() => {
+                      rest()
+                      setConfirming(false)
+                    }}
+                  >
+                    {t('actions.cancel', { ns: 'common' })}
+                  </button>
+                </div>
+              ) : count > 1 ? (
                 <button
                   type="button"
                   className="ks-stash-end ks-stash-clear"
-                  onClick={() => change(0, onClearAll)}
+                  onClick={() => {
+                    rest()
+                    setConfirming(true)
+                  }}
                 >
                   <Glyph icon={Delete02Icon} size={15} />
                   <span>{t('stash.clearAll')}</span>
                 </button>
-              )}
+              ) : null}
             </div>
           )}
         </>
@@ -584,12 +654,18 @@ function StashRow({
   const expandLabel = prompt(expanded ? 'routine.collapsePrompt' : 'routine.expandPrompt')
   const text = formatStashedPromptPreview(entry)
   const held = heldParts(entry, t).join(' · ')
+  const mentions = mentionCount(entry)
+  const mentionLabel = `${t('sourceShort.mention', { ns: 'bots' })} · ${mentions}`
+  const quoteLabel = `${t('chips.quotedText')} · ${entry.quotes.length}`
   const names = [
     ...entry.attachments.map(({ attachment }) => attachment.name),
     ...entry.artifacts.map((artifact) => artifact.title),
     ...entry.browserAnnotations.map(browserAnnotationLabel),
   ].join(' · ')
   const details = names ? `${names} · ${held}` : held
+  const summary = [names, mentions > 0 && mentionLabel, entry.quotes.length > 0 && quoteLabel]
+    .filter(Boolean)
+    .join(' · ')
   const [copied, copy] = useCopied()
   const copyLabel = t(copied ? 'stash.copied' : 'stash.copy')
   return (
@@ -598,8 +674,8 @@ function StashRow({
         type="button"
         className="ks-stash-row__main"
         tabIndex={tabIndex}
-        title={names || undefined}
-        aria-label={text && names ? `${text} · ${names}` : undefined}
+        title={summary || undefined}
+        aria-label={text && summary ? `${text} · ${summary}` : undefined}
         aria-disabled={disabled || undefined}
         data-fallback={text ? undefined : ''}
         onClick={() => {
@@ -609,6 +685,23 @@ function StashRow({
         <span className="ks-stash-row__text" dir="auto">
           {text || details}
         </span>
+        {mentions > 0 && (
+          <span
+            className="ks-stash-row__ref"
+            role="img"
+            aria-label={mentionLabel}
+            title={mentionLabel}
+          >
+            <Glyph icon={AtIcon} size={13} />
+            {mentions}
+          </span>
+        )}
+        {entry.quotes.length > 0 && (
+          <span className="ks-stash-row__ref" role="img" aria-label={quoteLabel} title={quoteLabel}>
+            <Glyph icon={QuoteDownIcon} size={13} />
+            {entry.quotes.length}
+          </span>
+        )}
       </button>
       <span className="ks-stash-row__end">
         {text && held && (

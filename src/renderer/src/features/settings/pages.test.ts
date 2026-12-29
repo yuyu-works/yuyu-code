@@ -101,10 +101,10 @@ async function readSettings(client: { platform: string; client?: 'web'; hosts?: 
 const page = (pages: SectionDef[], id: string) => pages.find((p) => p.id === id)!
 const ids = (section: SectionDef) => section.rows.map((row) => row.id)
 
-// Settings reaches most of the renderer, which takes a while to load the first time.
+// The first import transforms most of the renderer. Give just that cold load extra time.
 beforeAll(async () => {
   await readSettings({ platform: 'darwin' })
-}, 60_000)
+}, 180_000)
 
 beforeEach(() => {
   vi.resetModules()

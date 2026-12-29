@@ -106,7 +106,8 @@ function prefill(name: string): BotPrefillDraft {
 }
 
 describe('New Bot', () => {
-  it('keeps its fields for Back and for opening it again', async () => {
+  // Only the first mount pays for loading the workbench and the lazy form pages.
+  it('keeps its fields for Back and for opening it again', { timeout: 180_000 }, async () => {
     await mountWorkbench()
     await go(() => openBotEditor(null))
     fill('Name', 'Draft Check')
