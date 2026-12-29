@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { ExitInfo, SpawnedAgent } from '../agent-process'
 import { AgentManager } from '../agents'
@@ -52,6 +53,8 @@ async function setUp(def: AgentDefinition = CODEX) {
     detections: 0,
     /** What each detection waits for. */
     detecting: Promise.resolve(),
+    initialize: null as (() => Promise<void>) | null,
+    readAuthStatus: null as (() => Promise<void>) | null,
     /** Why `initialize` fails, while it does. */
     failure: null as string | null,
   }
@@ -63,14 +66,16 @@ async function setUp(def: AgentDefinition = CODEX) {
       },
       closed: new Promise<void>(() => {}),
       initialize: async (): Promise<AgentInit> => {
+        if (state.initialize) await state.initialize()
         if (state.failure) throw new Error(state.failure)
         return {
           name: def.name,
           version: '1.0.0',
           authMethods: [],
-          capabilities: {},
+          capabilities: state.readAuthStatus ? { authStatus: true } : {},
         } as unknown as AgentInit
       },
+      readAuthStatus: state.readAuthStatus ?? undefined,
       close: () => {
         launch.closed = true
       },
@@ -173,6 +178,96 @@ const messageOf = (start: Promise<unknown>): Promise<string | null> =>
     () => null,
     (error: Error) => `${error.constructor.name}: ${error.message}`,
   )
+
+describe('AgentManager startup across host pauses', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function waitingFor(step: 'initialize' | 'readAuthStatus') {
+    const { agents, launches, state } = await setUp(CROW_CLI)
+    const sent = gate()
+    const reply = gate()
+    state[step] = () => {
+      sent.open()
+      return reply.opened
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const start = messageOf(agents.ensureReady(CROW_CLI.id))
+    await sent.opened
+    return { start, launch: launches[0]!, answer: reply.open }
+  }
+
+  it.each(['initialize', 'readAuthStatus'] as const)(
+    'keeps the process when the host reads the queued %s answer after the timer fires',
+    async (step) => {
+      const { start, launch, answer } = await waitingFor(step)
+      // The timer runs synchronously, before the next read of the pipe.
+      const read = nextTurn().then(answer)
+      vi.advanceTimersByTime(30_000)
+      await read
+      await nextTurn()
+      await vi.advanceTimersByTimeAsync(5)
+      expect(await start).toBeNull()
+      expect(launch).toMatchObject({ closed: false, stopped: false })
+    },
+  )
+
+  it.each([false, true])(
+    'stops a silent startup at its deadline (repeated host pauses: %s)',
+    async (paused) => {
+      const { start, launch } = await waitingFor('initialize')
+      const now = performance.now.bind(performance)
+      let lag = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + lag)
+      try {
+        if (paused) {
+          // Two 10 s pauses leave only 10 s of the overall 90 s startup budget.
+          for (let i = 0; i < 2; i++) {
+            lag += 10_000
+            vi.advanceTimersByTime(30_000)
+            await nextTurn()
+            await nextTurn()
+            expect(launch.closed).toBe(false)
+          }
+        }
+        await vi.advanceTimersByTimeAsync((paused ? 10_000 : 30_000) - 1)
+        expect(launch.closed).toBe(false)
+        vi.advanceTimersByTime(1)
+        await nextTurn()
+        await nextTurn()
+        expect(launch.closed).toBe(true)
+        // The fake launcher takes another 5 ms to stop.
+        await vi.advanceTimersByTimeAsync(5)
+        expect(await start).toMatch(/^HostError:/)
+        expect(launch.stopped).toBe(true)
+      } finally {
+        clock.mockRestore()
+      }
+    },
+  )
+
+  it('allows an account reply a full quiet window after consecutive host pauses', async () => {
+    const { start, launch, answer } = await waitingFor('readAuthStatus')
+    const now = performance.now.bind(performance)
+    let lag = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + lag)
+    try {
+      for (let i = 0; i < 2; i++) {
+        lag += 10_000
+        vi.advanceTimersByTime(30_000)
+        await nextTurn()
+        await nextTurn()
+      }
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(launch.closed).toBe(false)
+      answer()
+      expect(await start).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
 
 describe('AgentManager.ensureReady for callers at the same time', () => {
   it.each([CODEX, CROW_CLI])(
