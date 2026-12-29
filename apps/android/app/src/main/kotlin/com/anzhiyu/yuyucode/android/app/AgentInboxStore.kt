@@ -55,6 +55,8 @@ data class InboxReplyDraft(
     val text: String = "",
     val suggestion: String? = null,
     val selectedOptionId: String? = null,
+    /** A note first typed in Overview has no explicit choice of editor mode yet. */
+    val editingNote: Boolean? = null,
 ) {
     val reply: String get() = suggestion ?: text
 }

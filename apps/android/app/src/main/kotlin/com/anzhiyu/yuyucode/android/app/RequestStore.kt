@@ -304,7 +304,8 @@ internal fun unpassedBotWorkRequests(
 
 /** The same request can appear under a Bot or routine before its session summary loads. */
 internal val ThreadRequest.hasSharedNote: Boolean
-    get() = this is ThreadRequest.Permission || this is ThreadRequest.Decision || this is ThreadRequest.BotWorkRequest
+    get() = this is ThreadRequest.Permission || this is ThreadRequest.PlanApproval ||
+        this is ThreadRequest.Decision || this is ThreadRequest.BotWorkRequest
 
 private fun sessionRequestId(hostId: String, sessionId: String, answerKey: String): String =
     "$hostId/$sessionId::req::$answerKey"

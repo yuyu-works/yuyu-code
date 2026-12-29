@@ -13,7 +13,7 @@ import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.blockingRequestDraftKey
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 
-/** Only editor presentation is local. Overview and the session edit the same note. */
+/** The last card can leave composition while its answer is in flight. */
 @Stable
 internal class RequestNote(
     private val inbox: AgentInboxStore,
@@ -26,7 +26,12 @@ internal class RequestNote(
         get() = inbox.draft(hostId, key, blocking = true).text
         set(value) = inbox.editDraft(hostId, key, blocking = true) { it.copy(text = value) }
 
-    var noteMode by mutableStateOf(text.isNotEmpty())
+    var noteMode: Boolean
+        get() = inbox.draft(hostId, key, blocking = true).let { it.editingNote ?: it.text.isNotEmpty() }
+        set(value) = inbox.editDraft(hostId, key, blocking = true) { draft ->
+            draft.copy(editingNote = if (value || draft.text.isNotEmpty()) value else null)
+        }
+
     var requireNoteHint by mutableStateOf(false)
 }
 

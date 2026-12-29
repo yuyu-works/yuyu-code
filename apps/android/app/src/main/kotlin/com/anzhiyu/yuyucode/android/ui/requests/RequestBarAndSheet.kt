@@ -1003,7 +1003,7 @@ private fun RequestSheetPage(
                             }
                             SheetThreadRequestBody(
                                 request = explicitRequest,
-                                host = targetHost,
+                                host = item.host,
                                 failure = effectiveFailure,
                                 hostState = item.hostState,
                                 sessionId = item.sessionId,

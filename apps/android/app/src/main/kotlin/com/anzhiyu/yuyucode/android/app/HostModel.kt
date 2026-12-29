@@ -1596,6 +1596,7 @@ class HostModel(
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
         currentHost = { _state.value },
+        agentInbox = { app?.agentInbox },
         currentRequest = { sessionId, requestId ->
             // Read the underlying requests even while an optimistic answer hides a card.
             val model = sessionModels[sessionId]

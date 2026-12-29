@@ -537,7 +537,10 @@ internal fun RequestInteractiveContent(
                 dock = dock,
             )
         is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, hapticOnAnswer)
-        is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, hapticOnAnswer, onOpenSession)
+        is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(
+            request, compact, hapticOnAnswer, onOpenSession,
+            note = rememberRequestNote(request, host, sessionId),
+        )
         is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.DeviceAccess -> DeviceAccessRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.ProjectMcp -> ProjectMcpRequestBody(
@@ -1185,6 +1188,7 @@ private fun PlanApprovalRequestBody(
     compact: Boolean,
     onAnswer: (String, Map<String, Any?>) -> Unit,
     onOpenSession: (() -> Unit)?,
+    note: RequestNote,
 ) {
     val colors = Palette.colors
     val plan = request.plan
@@ -1203,8 +1207,6 @@ private fun PlanApprovalRequestBody(
                 ?: "",
         )
     }
-    var writingFeedback by remember(request.id) { mutableStateOf(false) }
-    var feedbackText by remember(request.id) { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (hasDiff) {
@@ -1278,25 +1280,25 @@ private fun PlanApprovalRequestBody(
             }
         }
 
-        if (writingFeedback) {
+        if (note.noteMode) {
             RequestTextInputBox(
-                value = feedbackText,
-                onValueChange = { feedbackText = it },
+                value = note.text,
+                onValueChange = { note.text = it },
                 placeholder = YuyuStrings.t("What should change?"),
                 singleLine = false,
             )
             AdaptiveRequestActionBar(
                 compact = compact,
                 secondaryText = YuyuStrings.t("Back"),
-                onSecondaryClick = { writingFeedback = false },
+                onSecondaryClick = { note.noteMode = false },
                 primaryText = YuyuStrings.t("Send feedback"),
                 primaryStyle = YuyuButtonStyle.Primary,
                 primaryIcon = YuyuIcon.Send,
-                primaryEnabled = feedbackText.isNotBlank(),
+                primaryEnabled = note.text.isNotBlank(),
                 onPrimaryClick = {
                     val payload = buildMap<String, Any?> {
                         if (noteOpt != null) put("optionId", noteOpt.id)
-                        put("note", feedbackText.trim())
+                        put("note", note.text.trim())
                     }
                     onAnswer(noteOpt?.kind?.rawValue ?: "reject_once", payload)
                 },
@@ -1352,7 +1354,7 @@ private fun PlanApprovalRequestBody(
                     compact = compact,
                     secondaryText = YuyuStrings.t("Keep planning…"),
                     secondaryIcon = YuyuIcon.Edit,
-                    onSecondaryClick = { writingFeedback = true },
+                    onSecondaryClick = { note.noteMode = true },
                     primaryText = approveLabel,
                     primaryIcon = YuyuIcon.Check,
                     onPrimaryClick = onApprove,
@@ -4568,7 +4570,7 @@ private fun BotWorkRequestBody(
                 subRequest, compact, onAnswer, false, onOpenSession, note, dock = null,
             )
             is ThreadRequest.Questions -> QuestionsRequestBody(subRequest, compact, onAnswer)
-            is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(subRequest, compact, onAnswer, onOpenSession)
+            is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(subRequest, compact, onAnswer, onOpenSession, note)
             is ThreadRequest.Elicitation -> ElicitationRequestBody(subRequest, compact, onAnswer)
             else -> {
                 if (!entry.reason.isNullOrBlank()) RequestReasonQuote(entry.reason!!)
