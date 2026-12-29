@@ -65,6 +65,7 @@ import { toolFileChange } from '@renderer/features/session/media/tool-changes'
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
+import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -224,6 +225,7 @@ const observedLimits = () =>
 const watched: string[] = [] // most recent last
 const observed: string[] = [] // secondary card observers, disjoint from `watched`
 const rewatches = new KeepTrying()
+const refreshQueue = createConcurrencyQueue(3)
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
 let pinnedSet = new Set<string>()
@@ -1970,8 +1972,8 @@ export function observeSession(sessionId: string): Promise<void> {
 
 /**
  * After the agent host restarts, every watched session is watched again from a new snapshot; with
- * `only`, the sessions it picks, as those on a host whose connection opened again. They go one
- * after another, those on screen first, so that a slow line shows what the user looks at soonest;
+ * `only`, the sessions it picks, as those on a host whose connection opened again. On-screen
+ * sessions refresh together up to the queue limit, then background sessions one at a time;
  * one opened meanwhile is read at once. The patches that wait for a frame or a snapshot go: the
  * new snapshot has what they changed, and a restarted host counts from the start again, so they
  * could pass for the next ones after it.
@@ -1998,23 +2000,29 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
       return { sessionId, gen }
     })
   void (async () => {
+    const foreground: Promise<void>[] = []
     for (const { sessionId, gen } of turns) {
+      const visible = isShown(sessionId)
+      if (!visible && foreground.length) await Promise.all(foreground.splice(0))
       if (!isCurrentReplicaGen(sessionId, gen) || !awaitingTurn.has(sessionId)) continue
-      const shown = (): boolean =>
-        isCurrentReplicaGen(sessionId, gen) &&
-        (watched.includes(sessionId) || observed.includes(sessionId))
-      await rewatches.start(
-        sessionId,
-        async () => {
-          if (!shown()) return
-          const problems: unknown[] = []
-          const note = (error: unknown): void => void problems.push(error)
-          await fetchSnapshot(sessionId, 'sessions.snapshot', note)
-          const lost = problems.find(timedOut)
-          if (lost !== undefined) throw lost
-        },
-        { again: timedOut },
-      )
+      let first = true
+      const read = async (): Promise<void> => {
+        if (!isCurrentReplicaGen(sessionId, gen)) return
+        if (!watched.includes(sessionId) && !observed.includes(sessionId)) return
+        // Opening a pane while it waited already requested its first snapshot.
+        if (first && !awaitingTurn.has(sessionId)) return
+        first = false
+        const problems: unknown[] = []
+        const note = (error: unknown): void => void problems.push(error)
+        await fetchSnapshot(sessionId, 'sessions.snapshot', note)
+        const lost = problems.find(timedOut)
+        if (lost !== undefined) throw lost
+      }
+      // Retries share slots with first attempts, including across reconnects.
+      const start = () => refreshQueue.enqueue(read).promise
+      const run = rewatches.start(sessionId, start, { again: timedOut })
+      if (visible) foreground.push(run)
+      else await run
     }
   })()
 }

@@ -8911,6 +8911,31 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(asked()).toEqual([])
     })
 
+    it('times out three visible panes together and bounds refreshes including retries', async () => {
+      const host = farHost()
+      const ids = ['A', 'B', 'C', 'D']
+      for (const id of ids) {
+        sessionHosts.set(id, 'mac')
+        host.add(id, texts(id, 0, 1))
+      }
+      const threads = await import('./threads')
+      threads.keepWatched(ids)
+      await vi.advanceTimersByTimeAsync(0)
+      host.most.snapshots = 0
+      host.line.bytesPerSecond = 1
+      threads.rewatchHost('mac')
+      await vi.advanceTimersByTimeAsync(30_000)
+      const { replicas } = threads.useThreadsStore.getState()
+      for (const id of ids.slice(1)) {
+        expect(replicas[id]).toMatchObject({ status: 'error', error: 'timed out' })
+      }
+      expect(replicas.A?.status).toBe('ready')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(host.most.snapshots).toBe(3)
+      await vi.advanceTimersByTimeAsync(29_000)
+      expect(threads.useThreadsStore.getState().replicas.A?.status).toBe('error')
+    })
+
     it('takes a message shown as sending for arrived when the gap holds it', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 100))
