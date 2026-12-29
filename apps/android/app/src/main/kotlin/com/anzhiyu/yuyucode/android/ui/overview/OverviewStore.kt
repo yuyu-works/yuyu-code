@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
@@ -208,14 +209,17 @@ private fun SessionSummary.bucket(node: HomeNode?): Bucket = when {
 /** Project the shared Home tree, live Bot dispatches and Inbox senders without per-row network calls. */
 internal fun projectOverview(
     hosts: List<Pair<HostModel, HostUiState>>,
-    routines: Map<String, List<Routine>>,
+    requests: RequestStore.Snapshot,
     entries: List<WaitingRequestEntry>,
     threads: List<InboxSenderThread>,
 ): OverviewProjection {
+    val routines = requests.routinesByHost
     val hostById = hosts.associateBy { it.first.id }
     val rows = linkedMapOf<String, OverviewWorkItem>()
     val waiting = linkedMapOf<String, AppRoute.OverviewDetail>()
+    val firstEntry = linkedMapOf<String, WaitingRequestEntry>()
     for (entry in entries.filter(::isOverviewBlockingWaitingEntry)) {
+        firstEntry.putIfAbsent(entry.workId(), entry)
         waiting.putIfAbsent(entry.workId(), AppRoute.OverviewDetail(entry.host.id, "blocking:${entry.id}"))
     }
     val handoffs = threads.filter { it.hasWaitingHandOff }.associateBy { it.workId() }
@@ -258,9 +262,15 @@ internal fun projectOverview(
         val activeStep = task.steps.firstOrNull { it.state == StepState.NEEDS_YOU }
             ?: task.steps.firstOrNull { it.state == StepState.RUNNING }
         val bucket = if (id in handoffs) Bucket.WAITING else task.bucket(node)
+        val stepName = activeStep?.shownName ?: task.shownWorkflowName
+        val activity = if (bucket == Bucket.WAITING) {
+            firstEntry[id]?.takeIf { it.request != null }?.let { resolveInboxRowTitle(it, requests).first }
+                ?: activeStep?.question?.takeIf(String::isNotBlank)
+                ?: YuyuStrings.tf("%@ is waiting for you", stepName)
+        } else stepName
         rows[id] = OverviewWorkItem(
             id, node.host, node.hostState, task.projectPath.takeUnless { node.scratch || it.isBlank() },
-            OverviewKind.WORKFLOW, bucket, node.title, activeStep?.shownName ?: task.shownWorkflowName,
+            OverviewKind.WORKFLOW, bucket, node.title, activity,
             node.hostState.phoneTime(task.updatedAt), task = task, job = liveById[id],
             waiting = waiting[id]?.takeIf { bucket == Bucket.WAITING }, unread = task.unread,
         )
@@ -307,8 +317,8 @@ internal fun projectOverview(
     for ((id, target) in waiting) {
         if (id in rows) continue
         val (host, state) = hostById[target.hostId] ?: continue
-        val entry = entries.firstOrNull { it.workId() == id }
-        val msg = threads.firstOrNull { it.workId() == id }?.latest
+        val entry = firstEntry[id]
+        val msg = handoffs[id]?.latest
         val kind = when (id.substringBefore(':')) {
             "task" -> OverviewKind.WORKFLOW
             "routine" -> OverviewKind.ROUTINE

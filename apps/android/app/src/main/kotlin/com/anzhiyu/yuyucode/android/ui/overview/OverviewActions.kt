@@ -33,7 +33,7 @@ internal fun isCurrentWorkflowAnswer(seen: TaskView, live: TaskView, need: TaskN
         else -> return false
     }
     if (!live.summary.isActiveWorkflowTask || seen.id != live.id || seen.workflowHash != live.workflowHash ||
-        seen.text != live.text || need !in seen.needs || need !in live.needs
+        seen.text != live.text || seen.notes != live.notes || need !in seen.needs || need !in live.needs
     ) return false
     val prior = seen.rounds.firstOrNull { it.id == round } ?: return false
     return live.rounds.firstOrNull { it.id == round } == prior && seen.workflow == live.workflow
@@ -57,7 +57,11 @@ internal fun scheduleOverviewAnswer(
 ) {
     val roundId = when (need) {
         is TaskNeed.Review -> if (approve != null) need.roundId else return
-        is TaskNeed.Person -> if (outcome != null) need.roundId else return
+        is TaskNeed.Person -> {
+            val step = view.workflow.steps.firstOrNull { it.id == need.stepId } ?: return
+            if (approve != null || step.outcomes.none { it.name == outcome }) return
+            need.roundId
+        }
         else -> return
     }
     val key = "${host.id}/${view.id}/$roundId"

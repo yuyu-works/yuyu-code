@@ -1,0 +1,159 @@
+package com.anzhiyu.yuyucode.android.ui.overview
+
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.OverviewBucket
+import com.anzhiyu.yuyucode.kit.model.Pace
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.RoundView
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.TaskNeed
+import com.anzhiyu.yuyucode.kit.model.TaskNote
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.TaskView
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.Workflow
+import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.Dispatchers
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class OverviewProjectionTest {
+    private val host = HostModel(
+        knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 11 }),
+        channel = FixtureChannel(),
+        deviceCache = null,
+        dispatcher = Dispatchers.Unconfined,
+    )
+    private val step = TaskStepSummary(
+        "build", "Build", StepState.NEEDS_YOU, rounds = 1, sessionId = "s-build", startedAt = 1_000.0,
+    )
+    private val task = TaskSummary(
+        id = "task-1", projectPath = "/work/app", title = "Ship feature",
+        workflowId = "wf-1", workflowName = "Feature flow", status = TaskStatus.RUNNING,
+        steps = listOf(step), needsYou = true, needKinds = listOf("asking"),
+        createdAt = 1_000.0, updatedAt = 2_000.0,
+    )
+
+    @AfterEach
+    fun tearDown() {
+        host.stop()
+    }
+
+    private fun state(t: TaskSummary, sessions: List<SessionSummary> = emptyList()) = HostUiState(
+        id = host.id, name = host.knownHost.name, linkVisual = HostLinkVisual.Online,
+        sessions = sessions, tasks = listOf(t), loaded = true,
+    )
+
+    private fun project(state: HostUiState, vararg entries: WaitingRequestEntry) =
+        projectOverview(listOf(host to state), RequestStore.Snapshot(), entries.toList(), emptyList())
+
+    @Test
+    fun humanReviewWaitsWithOrWithoutARequestRow() {
+        val review = TaskStepSummary("review", "Review", StepState.NEEDS_YOU, rounds = 1)
+        val t = task.copy(needKinds = listOf("review"), steps = listOf(step.copy(state = StepState.DONE), review))
+        val state = state(t)
+        val node = buildOverviewNodes(listOf(host to state)).single()
+        assertTrue(node.ownWaits)
+        assertTrue(node.needsYou)
+        assertFalse(node.running)
+        val request = WaitingRequestEntry(
+            "review", NeedItem(host, state, node, NeedItem.Kind.Task(t), null, 2_000.0), askedAt = 2_000.0,
+        )
+        val waiting = project(state, request).waiting.single()
+        assertEquals("blocking:review", waiting.waiting?.parentId)
+        val fallback = project(state).waiting.single()
+        assertNull(fallback.waiting)
+        for (row in listOf(waiting, fallback)) {
+            assertEquals(YuyuStrings.tf("%@ is waiting for you", "Review"), row.activity)
+            assertEquals(listOf(StepState.DONE, StepState.NEEDS_YOU), row.task?.steps?.map { it.state })
+        }
+    }
+
+    @Test
+    fun aStepPermissionCountsOnceAndPointsToTheStepRequest() {
+        val session = SessionSummary(
+            id = "s-build", agentId = "claude-code", projectPath = "/work/app", title = "Build",
+            status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1, attention = SessionAttention.PERMISSION,
+            origin = SessionOrigin.TASK, createdAt = 1_000.0, updatedAt = 2_000.0,
+        )
+        val state = state(task, listOf(session))
+        val node = buildOverviewNodes(listOf(host to state)).single()
+        assertFalse(node.ownWaits)
+        assertTrue(node.needsYou)
+        val request = WaitingRequestEntry(
+            "permission", NeedItem(host, state, node, NeedItem.Kind.Session(session), null, 2_000.0),
+            request = ThreadRequest.Permission(ToolEntry("run", "Run tests"), PendingPermission("permission")),
+            askedAt = 2_000.0,
+        )
+        val row = project(state, request).active.single()
+        assertEquals(OverviewBucket.WAITING, row.bucket)
+        assertEquals(task.id, row.task?.id)
+        assertEquals("blocking:permission", row.waiting?.parentId)
+        assertEquals("Run tests", row.activity)
+        assertEquals(YuyuStrings.tf("%@ is waiting for you", "Build"), project(state).waiting.single().activity)
+    }
+
+    @Test
+    fun staleWaitingRowsCannotOverrideLiveRunningOrFinishedTasks() {
+        val previous = state(task)
+        val node = buildOverviewNodes(listOf(host to previous)).single()
+        val stale = WaitingRequestEntry(
+            "old", NeedItem(host, previous, node, NeedItem.Kind.Task(task), null, 1_500.0), askedAt = 1_500.0,
+        )
+        val working = task.copy(
+            steps = listOf(step.copy(state = StepState.RUNNING)), needsYou = false, running = true, needKinds = null,
+        )
+        val active = project(state(working), stale).active.single()
+        assertNull(active.waiting)
+        assertEquals(OverviewBucket.RUNNING, active.bucket)
+        assertEquals("Build", active.activity)
+        val finished = working.copy(
+            steps = listOf(step.copy(state = StepState.DONE)), status = TaskStatus.DONE, running = false,
+        )
+        val idle = project(state(finished), stale)
+        assertTrue(idle.active.isEmpty())
+        assertNull(idle.items.single().waiting)
+        assertEquals(OverviewBucket.IDLE, idle.items.single().bucket)
+    }
+
+    @Test
+    fun deferredAnswersRequireTheExactRoundAndDecisionStillOnScreen() {
+        val need = TaskNeed.Review("build", "r")
+        val round = RoundView("r", "build", 1)
+        val seen = TaskView(
+            task.copy(needKinds = listOf("review")), "Please review", Pace.BALANCED,
+            workflow = Workflow(name = "Flow", steps = listOf(WorkflowStep("build", "Build"))),
+            workflowHash = "v1", rounds = listOf(round), needs = listOf(need),
+        )
+        assertTrue(isCurrentWorkflowAnswer(seen, seen, need))
+        val changed = listOf(
+            seen.copy(text = "Different work"),
+            seen.copy(workflowHash = "v2"),
+            seen.copy(notes = listOf(TaskNote(3_000.0, "Hold"))),
+            seen.copy(rounds = listOf(round.copy(note = "New review"))),
+            seen.copy(needs = listOf(TaskNeed.Person("build", "r"))),
+            seen.copy(summary = task.copy(status = TaskStatus.DONE)),
+            seen.copy(needs = emptyList()),
+        )
+        for (live in changed) assertFalse(isCurrentWorkflowAnswer(seen, live, need))
+    }
+}

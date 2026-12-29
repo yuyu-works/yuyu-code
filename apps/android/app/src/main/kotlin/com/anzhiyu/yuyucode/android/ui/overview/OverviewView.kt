@@ -104,7 +104,7 @@ internal fun OverviewView(
                 taskIdForSession = { h, id -> states[h]?.session(id)?.task?.taskId },
             )
         }
-        projectOverview(hosts, requests.routinesByHost, entries, threads)
+        projectOverview(hosts, requests, entries, threads)
     }
 
     var kind by rememberSaveable { mutableStateOf(OverviewKind.ALL) }
