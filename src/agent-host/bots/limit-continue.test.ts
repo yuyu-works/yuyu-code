@@ -908,7 +908,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect(branchExists(repo, branch)).toBe(false)
   })
 
-  it('handles remote host limit continuation, reconnect, cancel, and older peers without continuesAt', async () => {
+  it.each(['event', 'lookup'])('handles remote limit waits via %s', async (via) => {
     const { dir, repo } = await makeRepo()
     const clock = 1_800_000_000_000
     const resetsAt = clock + 2 * 3_600_000
@@ -956,14 +956,20 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
             ],
           }
         }
-        if (call.kind === 'dispatch_session') {
-          remoteSessionNum += 1
+        if (call.kind === 'dispatch_session' || call.kind === 'find_request_session') {
+          if (call.kind === 'dispatch_session') {
+            remoteSessionNum += 1
+            if (via === 'lookup') return { ok: false, code: 'timeout', message: 'timeout' }
+          }
           return {
             ok: true,
             data: {
               sessionId: `far-${remoteSessionNum}`,
               branch: `kettu/far-${remoteSessionNum}`,
               worktree: true,
+              ...(call.kind === 'find_request_session'
+                ? { createdAt: clock, state: remoteState }
+                : {}),
             },
           }
         }
@@ -1024,6 +1030,13 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       prompt: 'Remote A',
       worktree: true,
     })
+    if (via === 'lookup') {
+      expect(remoteWork).toMatchObject({
+        sessionId: 'far-1',
+        status: 'running',
+        continuesAt: resetsAt,
+      })
+    }
     const remoteWaiter = await h.bots.dispatch({
       botId: bot.id,
       targetHostId: 'far',
@@ -1034,7 +1047,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       after: remoteWork.id,
     })
 
-    await h.bots.onRemoteEvent(updateEvent)
+    if (via === 'event') await h.bots.onRemoteEvent(updateEvent)
     const waitingRemote = await h.requestOf(bot.id, remoteWork.id)
     expect(waitingRemote.status).toBe('running')
     expect(waitingRemote.continuesAt).toBe(resetsAt)
@@ -1085,17 +1098,15 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       prompt: 'Legacy peer work',
       worktree: true,
     })
-    await h.bots.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'far',
-      sessionId: legacyWork.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      error: 'Plan limit reached.',
-      lastTurnEndedAt: clock + 200,
-      lastTurnReason: 'limit',
-      workPending: false,
-    })
+    if (via === 'event') {
+      await h.bots.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'far',
+        sessionId: legacyWork.sessionId!,
+        ...remoteState,
+        lastTurnEndedAt: clock + 200,
+      })
+    }
     const failedLegacy = await h.waitForRequest(
       bot.id,
       legacyWork.id,
