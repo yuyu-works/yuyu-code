@@ -316,6 +316,10 @@ final class RelayCredentials: Sendable {
     }
   }
 
+  var isRateLimited: Bool {
+    state.withLock { $0.uptime().seconds < $0.rateLimitedUntil }
+  }
+
   /// A foreground dial without a grant and the legacy handshake must never wait on backoff.
   func startRenewal(immediate: Bool) -> Bool {
     state.withLock { state in
@@ -331,15 +335,17 @@ final class RelayCredentials: Sendable {
 
   func finishRenewal(revision: UUID, succeeded: Bool, retryAfter: TimeInterval?) {
     state.withLock { state in
-      guard state.revision == revision, state.record?.grant.hasValidity == true else { return }
+      guard !state.ended, state.record?.grant.hasValidity == true else { return }
       let now = state.uptime().seconds
-      state.rateLimitedUntil = now + (retryAfter ?? 0)
+      // A server wait belongs to the sign-in even if another service replaced the grant.
+      if let retryAfter { state.rateLimitedUntil = max(state.rateLimitedUntil, now + retryAfter) }
+      guard state.revision == revision else { return }
       state.nextRenewal = now + (succeeded ? 60 : state.failureDelay)
       state.failureDelay = succeeded ? 60 : min(state.failureDelay * 2, 600)
     }
   }
 
-  /// A result that predates a refusal, replacement or explicit reset cannot restore it.
+  /// Replacements and resets invalidate earlier exchanges. Individual refusals filter their answers.
   func accept(_ grant: RelayToken, main: String, now: Date, revision: UUID) {
     state.withLock { state in
       guard !state.ended, revision == state.revision else { return }
@@ -404,7 +410,13 @@ final class RelayCredentials: Sendable {
         return false
       }
       if state.pending?.isEmpty != true { state.mark((state.pending ?? []).union([key])) }
-      state.revision = UUID()
+      // A renewal already in flight can still supply a replacement for the surviving batch.
+      // Its answer goes through the same rejected fingerprints as any later renewal.
+      if state.record?.grant.hasValidity != true
+        || (state.record?.lostMain == true && state.record?.grant.nodeTokens.isEmpty == true)
+      {
+        state.revision = UUID()
+      }
       if held.token == token { state.nextRenewal = 0 }
       state.save()
       return true

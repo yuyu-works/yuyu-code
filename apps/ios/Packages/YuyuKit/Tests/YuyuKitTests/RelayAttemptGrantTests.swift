@@ -110,6 +110,121 @@ import Testing
     }
   }
 
+  @Test(arguments: [false, true])
+  func aMainRefusalWaitsForOneExchangeEvenWithOtherNodeGrants(alreadyRenewing: Bool) async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    try await f.loadList(service)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    if alreadyRenewing {
+      f.advance(3100)
+      #expect(await service.token(refused: nil) == "kr1.1")
+      try await waitFor { f.blocked.held == 1 }
+    }
+    let first = Socket(answering: { throw RelaySocketClosed(code: 4401) })
+    let second = Socket()
+    let opened = Mutex<[String]>([])
+    let main = RelayEndpoint(origin: f.main)
+    let plan = alreadyRenewing ? [main] : [f.node, main]
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service,
+      open: { url, _ in
+        opened.withLock { $0.append(url.host() ?? "") }
+        if url.host() == URL(string: f.node.origin)?.host() { throw URLError(.cannotConnectToHost) }
+        return first.tokens.isEmpty ? first : second
+      })
+    let dial = Task {
+      try await access.dial(
+        id: Self.host, timeout: .seconds(2), stagger: .seconds(1), plan: { (plan, .auto) })
+    }
+    try await waitFor { account.pairingAccount.grants.wasRefused("kr1.1") && f.blocked.held > 0 }
+    f.blocked.open()
+    let result = try await dial.value
+    #expect(first.tokens == ["kr1.1"])
+    #expect(second.tokens == ["kr1.2"])
+    #expect(opened.withLock { $0 } == (plan + [main]).compactMap { URL(string: $0.origin)?.host() })
+    #expect(f.calls.withLock { $0 } == 2)
+    guard case .joined(let socket, _) = result.result else { Issue.record("Expected a retry on main"); return }
+    socket.close()
+  }
+
+  @Test func theMainCanUseAccessIfTheReplacementExchangeFails() async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.canExchange.withLock { $0 = false }
+    let first = Socket(answering: { throw RelaySocketClosed(code: 4401) })
+    let second = Socket()
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service,
+      open: { _, _ in first.tokens.isEmpty ? first : second })
+    let result = try await access.dial(
+      id: Self.host, timeout: .seconds(2), stagger: .zero, plan: { ([RelayEndpoint(origin: f.main)], .auto) })
+    #expect(first.tokens == ["kr1.1"])
+    #expect(second.tokens == ["access"])
+    #expect(f.calls.withLock { $0 } == 2)
+    guard case .joined(let socket, _) = result.result else { Issue.record("Expected an access retry"); return }
+    socket.close()
+  }
+
+  @Test(arguments: [401, 403])
+  func discoveryRetriesTheRefusedMainOnceAfterTheNodesFail(status: Int) async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    try await f.loadList(service)
+    let endpoints = await service.authorized([f.node, RelayEndpoint(origin: f.main)])
+    let main = Mutex<[String]>([])
+    let nodes = Mutex<[String]>([])
+    let result = await Discovery.accountHosts(
+      endpoints: endpoints, token: "kr1.1", signedIn: true, paired: [], regions: service,
+      fetch: { endpoint, _, sent in
+        if endpoint.origin != f.main {
+          nodes.withLock { $0.append(sent) }
+          throw URLError(.timedOut)
+        }
+        main.withLock { $0.append(sent) }
+        if sent == "kr1.1" { return (status, Data()) }
+        return (200, Data(#"{"hosts":[]}"#.utf8))
+      })
+    #expect(result == .listed([]))
+    #expect(main.withLock { $0 } == ["kr1.1", "kr1.2"])
+    #expect(nodes.withLock { $0 } == [nodeToken("hk-1", "kr1.1")])
+    #expect(f.calls.withLock { $0 } == 2)
+  }
+
+  @Test(arguments: [false, true])
+  func aLateRetryAfterSurvivesARefusalOfOneGrant(node: Bool) async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.advance(3100)
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    f.retryAfter.withLock { $0 = 900 }
+    #expect(await service.token(refused: nil) == "kr1.1")
+    try await waitFor { f.blocked.held == 1 }
+    let pending = try #require(await service.exchanging)
+    let refused = node ? nodeToken("hk-1", "kr1.1") : "kr1.1"
+    await service.refuse(refused)
+    f.blocked.open()
+    _ = await pending.value
+    f.retryAfter.withLock { $0 = nil }
+    for delta: TimeInterval in [0, 899, 1] {
+      f.advance(delta)
+      await service.networkChanged()
+      _ = await service.token(refused: nil)
+      _ = await service.exchanging?.value
+      #expect(f.calls.withLock { $0 } == (delta == 1 ? 3 : 2))
+      #expect(account.pairingAccount.grants.wasRefused(refused))
+    }
+    #expect(await service.token(refused: nil) == "kr1.3")
+  }
+
   @Test func aMainRefusalCannotBypassRetryAfterWhileANodeStillWorks() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())

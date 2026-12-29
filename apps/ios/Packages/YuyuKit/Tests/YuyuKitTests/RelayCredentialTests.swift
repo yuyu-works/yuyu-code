@@ -807,8 +807,9 @@ import Testing
     #expect(await service.token(refused: nil) == "kr1.1")
     try await waitFor { f.blocked.held == 1 }
     f.available.withLock { $0 = false }
-    #expect(await service.token(refused: "kr1.1") == nil)
-    try await waitFor { f.blocked.held == 2 }
+    await service.refuse("kr1.1")
+    #expect(await service.token(refused: nil) == nil)
+    #expect(f.blocked.held == 1)
     let restored = try await f.restored()
     let kept = try #require(restored.pairingAccount.grants.current(main: f.main, now: f.now))
     #expect(kept.token.isEmpty)
@@ -818,8 +819,11 @@ import Testing
     #expect(await offline.service(restored).token(refused: nil) == nil)
     f.available.withLock { $0 = true }
     f.blocked.open()
-    try await waitFor { await service.token(refused: nil) == "kr1.3" }
-    #expect(await service.token(refused: nil) == "kr1.3")
+    try await waitFor { await service.token(refused: nil) == "kr1.2" }
+    #expect(f.calls.withLock { $0 } == 2)
+    #expect(account.pairingAccount.grants.wasRefused("kr1.1"))
+    let reopened = try await f.restored()
+    #expect(reopened.pairingAccount.grants.current(main: f.main, now: f.now)?.token == "kr1.2")
   }
 
   @Test func aStoredGrantBelongsToOneLoginAndOneMainRelay() async throws {

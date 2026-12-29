@@ -188,10 +188,14 @@ extension RemoteChannel.RelayAccess {
     let shared = DialToken(timeout: timeout, waiting: waiting)
     let owner = regions?.relayOwner
     @Sendable func allowedNow() -> Bool { canUseOfficial && owner?.isCurrent != false }
-    var refreshed = false
+    var retryOrigins: Set<String>?
     while true {
       try Task.checkCancellation()
-      let (endpoints, mode) = await plan()
+      let (candidates, mode) = await plan()
+      let endpoints =
+        retryOrigins.map { origins in
+          candidates.filter { $0.sendsToken && origins.contains($0.origin) }
+        } ?? candidates
       @Sendable func credential() async -> String? {
         guard allowedNow() else { return nil }
         if let main = await token(nil) { return main }
@@ -202,11 +206,13 @@ extension RemoteChannel.RelayAccess {
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
         allowed: allowedNow, regions: regions, roundExpired: roundExpired, comparing: comparing, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
-      if result.isOfficialAuthRefusal, !refreshed, allowedNow(), await !shared.triedMainAccess,
+      if result.isOfficialAuthRefusal, retryOrigins == nil, allowedNow(), await !shared.triedMainAccess,
         let current = await shared.refused,
         let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
       {
-        refreshed = true
+        // A main grant is only sent to the fixed main relay. The other routes already had a turn.
+        retryOrigins =
+          regions != nil && current.hasPrefix(Relay.relayTokenPrefix) ? official.intersection([main]) : official
         continue
       }
       // The policy or drain state may have changed while joining.

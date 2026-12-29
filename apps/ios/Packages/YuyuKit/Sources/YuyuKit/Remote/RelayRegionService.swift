@@ -815,6 +815,9 @@ public actor RelayRegionService {
     // A node can outlive the main grant. Its dial needs no account round trip.
     if mainGrant == nil, relay != nil {
       askFeatures()
+      // On the first pass the nodes go first. After a main refusal the plan has already
+      // tried its other routes, so join the exchange for the one remaining main attempt.
+      if refusedRelay { return await mainIfNeeded(for: [RelayEndpoint(origin: main)], afterRefusal: true) }
       renewal()
       return nil
     }
@@ -867,7 +870,7 @@ public actor RelayRegionService {
   }
 
   /// Only wait for a missing main credential when no listed node in this plan can go first.
-  func mainIfNeeded(for endpoints: [RelayEndpoint]) async -> String? {
+  func mainIfNeeded(for endpoints: [RelayEndpoint], afterRefusal: Bool = false) async -> String? {
     guard active, mainGrant == nil, relay != nil else { return relayTokenInHand()?.token }
     for endpoint in endpoints where endpoint.sendsToken && endpoint.origin != main {
       if authorizedForDial(endpoint)?.token != nil { return nil }
@@ -882,7 +885,9 @@ public actor RelayRegionService {
     if let fresh = await renewRelayToken() { return fresh.token }
     // A main-only plan retains the legacy account fallback, even if another node has a grant.
     guard active, epoch == tokenEpoch, isOfThisSignIn(owner),
-      let access = await accessToken(nil), active, epoch == tokenEpoch, isOfThisSignIn(owner)
+      !afterRefusal || !grants.isRateLimited,
+      let access = await accessToken(nil), active, epoch == tokenEpoch, isOfThisSignIn(owner),
+      !afterRefusal || !grants.isRateLimited
     else { return nil }
     return access
   }
@@ -1017,7 +1022,7 @@ public actor RelayRegionService {
       (owner?.grants ?? localGrants).refuse(sent, main: main, now: now())
     else { return }
     let isNode = Relay.nodeOfToken(sent) != nil
-    cancelExchange(keepNodeLimit: isNode)
+    if relay?.hasValidity != true { cancelExchange(keepNodeLimit: isNode) }
     if isNode { askNodeTokens() }
     changed()
   }
@@ -1733,10 +1738,12 @@ public actor RelayRegionService {
   ) async -> (String?, [RelayEndpoint]) {
     let owner = expectedOwner ?? relayOwner
     guard active, isOfThisSignIn(owner) else { return (nil, []) }
-    // Discovery already retired the value it actually sent after TLS. The earlier offer may differ.
-    let retryAccess = refused?.hasPrefix(Relay.relayTokenPrefix) == true ? nil : refused
-    let token = await token(refused: retryAccess)
+    let token = await token(refused: refused)
     guard active, isOfThisSignIn(owner) else { return (nil, []) }
+    if let refused {
+      guard let token, token != refused, !isBarred(main) else { return (nil, []) }
+      return (token, [RelayEndpoint(origin: main)])
+    }
     let endpoints = discoveryEndpoints()
     if token != nil || endpoints.contains(where: { $0.token != nil }) { return (token, endpoints) }
     guard let fresh = await mainIfNeeded(for: [RelayEndpoint(origin: main)]), isOfThisSignIn(owner) else {
