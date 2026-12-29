@@ -9,6 +9,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -1250,6 +1251,10 @@ class DeviceCache(
     @Volatile
     internal var onAfterReadAheadNotesForTest: (() -> Unit)? = null
 
+    /** Test hook to override reading a thread file's UTF-8 text while rebuilding host metadata. */
+    @Volatile
+    internal var readTextForTest: ((File) -> String?)? = null
+
     /** Counts read-ahead file writes attempted on disk, for deterministic race tests. */
     @Volatile
     internal var readAheadWritesForTest: Int = 0
@@ -1553,7 +1558,29 @@ class DeviceCache(
         val notes = linkedMapOf<String, CachedThreadNote>()
         for (file in files.filter { it.isFile && it.extension == "json" }) {
             val name = file.nameWithoutExtension
-            val note = saved[name] ?: readFile<CachedThread>(file)?.let(CachedThreadNote::from)
+            val existing = saved[name]
+            if (existing != null) {
+                notes[name] = existing
+                continue
+            }
+            val text = try {
+                if (!file.exists()) continue
+                readTextForTest?.invoke(file) ?: file.readText(Charsets.UTF_8)
+            } catch (_: IOException) {
+                val gone = try {
+                    !file.exists()
+                } catch (_: SecurityException) {
+                    false
+                }
+                if (gone) continue
+                return null
+            } catch (_: SecurityException) {
+                return null
+            }
+            val note = runCatching {
+                val decoded = ModelJson.decodeFromString<Envelope<CachedThread>>(text)
+                if (decoded.version == 1) CachedThreadNote.from(decoded.content) else null
+            }.getOrNull()
             if (note != null) notes[name] = note
         }
         return if (notes != saved) keepNotes(hostId, notes) else {
