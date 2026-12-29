@@ -2943,6 +2943,7 @@ describe('Office files', () => {
     editDuringWrite = true
     await expect(store.saveBack({ ...replace, confirmedStamp: second })).rejects.toMatchObject({
       code: 'conflict',
+      data: { currentStamp: { size: 'changed during conversion'.length } },
     })
     expect(await readFile(file, 'utf8')).toBe('changed during conversion')
     editDuringWrite = false

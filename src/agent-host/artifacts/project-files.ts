@@ -1573,13 +1573,24 @@ export class ArtifactProjectFiles {
     }
     await verify()
     if (shouldWrite && !shouldWrite()) return false
-    const { mtime, size } = await this.deps.write(
-      project,
-      link.path,
-      bytes,
-      expectedStamp !== null,
-      expectedStamp ?? undefined,
-    )
+    let written: FileStamp
+    try {
+      written = await this.deps.write(
+        project,
+        link.path,
+        bytes,
+        expectedStamp !== null,
+        expectedStamp ?? undefined,
+      )
+    } catch (error) {
+      // A final check under the file lock can observe an edit after our last verification.
+      if (manual && error instanceof HostError && error.code === 'conflict') {
+        const currentStamp = await this.deps.stamp(project, link.path)
+        throw new HostError('conflict', error.message, { currentStamp })
+      }
+      throw error
+    }
+    const { mtime, size } = written
     const latest = this.data.office?.[id]
     if (latest && latest.path === link.path) {
       await this.setOffice(id, { ...latest, stamp: { mtime, size } })

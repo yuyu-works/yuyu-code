@@ -14168,17 +14168,9 @@ export class AgentHost {
         this.openOfficeFile(projectPath, file, sync),
       'artifacts.officeSummary': ({ projectPath, path: file }) =>
         this.officeFileSummary(projectPath, file),
-      'artifacts.saveBack': async ({ id, version, sync, ask, replace }) => {
-        await artifacts.reaches(id)
-        return {
-          path: await this.artifactProjectFiles.saveBack({
-            id,
-            version,
-            ...(sync !== undefined && { sync }),
-            ...(ask !== undefined && { ask }),
-            ...(replace !== undefined && { replace }),
-          }),
-        }
+      'artifacts.saveBack': async (params) => {
+        await artifacts.reaches(params.id)
+        return { path: await this.artifactProjectFiles.saveBack(params) }
       },
       'artifacts.delete': async ({ id, permanently }) => {
         if (permanently) await artifacts.erase(id)
