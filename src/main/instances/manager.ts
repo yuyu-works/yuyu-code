@@ -64,12 +64,12 @@ import {
 import { SessionStore, type StoredSession } from './session-store'
 import {
   clearInstanceCache,
-  instanceStorageKey,
   loadManagedPolicy,
   readInstanceAccountMeta,
   readInstanceRegistry,
   registryFilePath,
   removeInstanceAccountMeta,
+  savedServer,
   writeInstanceAccountMeta,
   writeInstanceRegistry,
   type InstanceRegistryFile,
@@ -382,7 +382,7 @@ export class InstanceManager {
     this.instances = registry.instances
     this.activeInstanceId = registry.activeInstanceId
     this.accounts.clear()
-    await this.cleanup.resume(registry.pendingRemovals ?? [])
+    await this.cleanup.resume(registry)
 
     // Ensure managed locked instance is marked locked and check managed certificate lock at startup.
     const managedLockedInstances = new Set<string>()
@@ -617,7 +617,7 @@ export class InstanceManager {
       version: 1,
       activeInstanceId: this.activeInstanceId,
       instances: this.instances,
-      ...(this.cleanup.pending.size && { pendingRemovals: [...this.cleanup.pending] }),
+      ...this.cleanup.records(),
     })
   }
 
@@ -997,40 +997,16 @@ export class InstanceManager {
       }
     }
 
-    const storageKey = instanceStorageKey(normalizedOrigin, probe.discovery.instanceId)
-    if (!(await this.cleanup.finish(storageKey))) return { ok: false, code: 'cleanup-pending' }
-    const now = this.now()
-    const record: SavedInstanceRecord = {
-      id: probe.discovery.instanceId,
-      storageKey,
-      origin: normalizedOrigin,
-      name: probe.discovery.name,
-      mode: probe.discovery.mode,
-      egress: probe.discovery.egress,
-      recovery: probe.discovery.recovery,
-      minimumClientVersion: probe.discovery.minimumClientVersion,
-      identityProviders: probe.discovery.identityProviders,
-      endpoints: probe.discovery.endpoints,
-      modules: probe.discovery.modules,
-      ...(probe.discovery.receiptPk ? { receiptPk: probe.discovery.receiptPk } : {}),
-      ...(probe.discovery.receiptVerifyKeys
-        ? { receiptVerifyKeys: probe.discovery.receiptVerifyKeys }
-        : {}),
-      ...(probe.discovery.companyRecoveryKey
-        ? { companyRecoveryKey: probe.discovery.companyRecoveryKey }
-        : {}),
-      certificate: trustRecord,
-      policy: probe.discovery.policy ?? null,
-      lastPolicyVersion: Math.max(
-        existing?.lastPolicyVersion ?? 0,
-        probe.discovery.policy?.policyVersion ?? 0,
-      ),
-      managedLocked: Boolean(
-        this.managedPolicy?.lockedInstanceOrigin === normalizedOrigin ||
-        this.managedPolicy?.lockedInstanceId === probe.discovery.instanceId,
-      ),
-      addedAt: existing?.addedAt ?? now,
-      lastVerifiedAt: now,
+    const record = savedServer(
+      probe.discovery,
+      normalizedOrigin,
+      trustRecord,
+      existing,
+      this.managedPolicy,
+      this.now(),
+    )
+    if (!(await this.cleanup.finishInstallation(record))) {
+      return { ok: false, code: 'cleanup-pending' }
     }
 
     // Two when one saved server took the address of another.
@@ -1052,7 +1028,7 @@ export class InstanceManager {
       .toSpliced(index, 0, record)
     if (input.activate !== false) this.activeInstanceId = record.id
     try {
-      await this.persistRegistry()
+      await this.cleanup.replace(replaced, record)
     } catch (error) {
       // Not saved, so not added either. The probe stays, so that trying again can work.
       this.instances = this.instances.flatMap((item) => (item === record ? replaced : [item]))
@@ -1176,12 +1152,9 @@ export class InstanceManager {
         : (this.instances[0]?.id ?? OFFICIAL_INSTANCE_ID)
     }
     const nextActiveId = this.activeInstanceId
-    // Commit the cleanup request and the list change in the same atomic write.
-    this.cleanup.pending.add(target.storageKey)
     try {
-      await this.persistRegistry()
+      await this.cleanup.register(target)
     } catch (error) {
-      this.cleanup.pending.delete(target.storageKey)
       this.instances = this.instances.toSpliced(index, 0, target)
       if (wasActive && this.activeInstanceId === nextActiveId) this.activeInstanceId = instanceId
       throw error
@@ -1191,7 +1164,7 @@ export class InstanceManager {
     const token = this.letGo(instanceId)
     // Before the request, which can take seconds the user may quit in.
     await this.store.remove(target.storageKey)
-    await this.cleanup.finish(target.storageKey)
+    await this.cleanup.finishInstallation(target)
     if (token) await this.revokeTokenBestEffort(target, token)
     this.accounts.delete(instanceId)
     this.options.onPolicyOrInstanceChanged?.()

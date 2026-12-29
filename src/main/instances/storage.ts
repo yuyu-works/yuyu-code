@@ -19,6 +19,7 @@ import {
   parseReceiptVerifyKeyList,
   withinServerLimit,
   type CertificateTrustRecord,
+  type InstanceDiscoveryDocument,
   type ManagedDevicePolicy,
   type NormalizeOriginOptions,
   type SavedInstanceRecord,
@@ -52,6 +53,8 @@ export interface InstanceRegistryFile {
   instances: SavedInstanceRecord[]
   /** Directory keys removed from the list but not yet confirmed gone from disk. */
   pendingRemovals?: string[]
+  /** Unlisted directory key to installation ID, including removals awaiting cleanup. */
+  previousDirectories?: Record<string, string>
 }
 
 export interface StoredInstanceAccountMeta {
@@ -136,6 +139,44 @@ function parseCertificateTrustRecord(raw: unknown): CertificateTrustRecord | nul
     trustedAt: raw.trustedAt,
     trustedBy: raw.trustedBy,
     ...(previousSha256 ? { previousSha256 } : {}),
+  }
+}
+
+export function savedServer(
+  discovery: InstanceDiscoveryDocument,
+  normalizedOrigin: string,
+  certificate: CertificateTrustRecord | null,
+  existing: SavedInstanceRecord | null,
+  managedPolicy: ManagedDevicePolicy | null,
+  now: number,
+): SavedInstanceRecord {
+  return {
+    id: discovery.instanceId,
+    storageKey: instanceStorageKey(normalizedOrigin, discovery.instanceId),
+    origin: normalizedOrigin,
+    name: discovery.name,
+    mode: discovery.mode,
+    egress: discovery.egress,
+    recovery: discovery.recovery,
+    minimumClientVersion: discovery.minimumClientVersion,
+    identityProviders: discovery.identityProviders,
+    endpoints: discovery.endpoints,
+    modules: discovery.modules,
+    ...(discovery.receiptPk ? { receiptPk: discovery.receiptPk } : {}),
+    ...(discovery.receiptVerifyKeys ? { receiptVerifyKeys: discovery.receiptVerifyKeys } : {}),
+    ...(discovery.companyRecoveryKey ? { companyRecoveryKey: discovery.companyRecoveryKey } : {}),
+    certificate,
+    policy: discovery.policy ?? null,
+    lastPolicyVersion: Math.max(
+      existing?.lastPolicyVersion ?? 0,
+      discovery.policy?.policyVersion ?? 0,
+    ),
+    managedLocked: Boolean(
+      managedPolicy?.lockedInstanceOrigin === normalizedOrigin ||
+      managedPolicy?.lockedInstanceId === discovery.instanceId,
+    ),
+    addedAt: existing?.addedAt ?? now,
+    lastVerifiedAt: now,
   }
 }
 
@@ -282,6 +323,15 @@ export async function readInstanceRegistry(
       }
       // Never replay a cleanup against a listed server, even one this client cannot load.
       const listed = new Set(rawInstances.map((item) => (isRecord(item) ? item.storageKey : null)))
+      const history = read.value.previousDirectories
+      const previousDirectories: Record<string, string> = {}
+      if (isRecord(history)) {
+        for (const [key, id] of Object.entries(history)) {
+          if (/^[0-9a-f]{32}$/.test(key) && !listed.has(key) && isValidInstanceId(id)) {
+            previousDirectories[key] = id
+          }
+        }
+      }
       const pending = read.value.pendingRemovals
       const pendingRemovals = Array.isArray(pending)
         ? pending.filter(
@@ -294,6 +344,7 @@ export async function readInstanceRegistry(
         activeInstanceId,
         instances,
         ...(pendingRemovals.length && { pendingRemovals }),
+        ...(Object.keys(previousDirectories).length && { previousDirectories }),
       }
     }
   }
