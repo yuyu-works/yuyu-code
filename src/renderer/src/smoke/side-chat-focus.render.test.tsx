@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentId, SideChatEntry, ThreadEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useKeyboardShortcuts } from '@renderer/app/shortcuts'
@@ -23,7 +23,9 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
 import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
+import { SideChatContext } from '@renderer/features/side-window/side-context'
 import SideWindow from '@renderer/features/side-window/side-window'
+import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
@@ -340,6 +342,38 @@ function exchange(question: string, answer: string): ThreadEntry[] {
     { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
   ]
 }
+
+it.each([
+  { agentId: 'opencode', mainAgent: 'codex', readOnly: true },
+  { agentId: 'codex', mainAgent: 'opencode', readOnly: false },
+] as const)('checks read-only for the $agentId side chat', ({ agentId, mainAgent, readOnly }) => {
+  const mainId = 'pinned'
+  const sideId = 'side-read-only'
+  onTestFinished(() => useSessionsStore.getState().remove(sideId))
+  const sessions = useSessionsStore.getState()
+  const main = sessions.byId[mainId]
+  if (!main) throw new Error('Missing main session')
+  sessions.upsert({ ...main, agentId: mainAgent })
+  sessions.upsert({
+    ...main,
+    id: sideId,
+    agentId,
+    parentId: mainId,
+    side: { of: mainId, access: 'follow', readAt: 1 },
+  })
+  setSideWindow(mainId, {
+    open: true,
+    shown: sideId,
+    setup: { way: 'cached', readOnly, rereads: null },
+  })
+  const { result } = renderHook(useSideComposer, {
+    wrapper: ({ children }) => (
+      <SideChatContext.Provider value={{ mainId, sideId }}>{children}</SideChatContext.Provider>
+    ),
+  })
+  const read = result.current?.mode.approvalModes?.find((mode) => mode.id === 'read')
+  expect(read?.disabled).toBe(agentId === 'opencode')
+})
 
 it('asks OpenCode in a side chat that follows the main chat permissions', async () => {
   const main = 'pinned'
