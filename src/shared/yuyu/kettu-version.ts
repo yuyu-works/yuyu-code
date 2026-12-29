@@ -10,7 +10,7 @@ import { compareVersions, VERSION } from '../version'
 export const KETTU_VERSION = '0.2.0'
 
 /** The commit that release was built from: `main` in tools/yuyu/upstream-bases.json. */
-export const KETTU_COMMIT = 'b72a0ba6428f646149afeeb6341175d8a4e7a7e1'
+export const KETTU_COMMIT = '3dcbb083bb747ccd4ef57eda92e5eb0f00c2a66b'
 
 /**
  * The first Yuyu Code release with what came in after Kettu 0.1.96, up to 0.1.107. Kettu tells what
