@@ -713,6 +713,7 @@ private struct TaskCommentsSheet: View {
   let openSession: (SessionRef) -> Void
 
   @State private var draft = ""
+  @State private var posting: CommentSubmission?
   @State private var replyDraft = ""
   @State private var replyingTo: String?
   @State private var replySending: CommentSubmission?
@@ -903,7 +904,10 @@ private struct TaskCommentsSheet: View {
         .lineLimit(1...4)
         .focused($field, equals: focus)
         .padding(.vertical, 9)
-      let busy = focus == .reply && replySending?.target == replyingTo && replySending?.sent == text.wrappedValue
+      let busy =
+        focus == .new
+        ? posting?.target == model.id && posting?.sent == text.wrappedValue
+        : replySending?.target == replyingTo && replySending?.sent == text.wrappedValue
       let ready = !busy && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       Button(action: send) {
         Image(icon: .arrowUp)
@@ -1009,12 +1013,23 @@ private struct TaskCommentsSheet: View {
   }
 
   private func post() {
-    let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty, let version = model.head else { return }
-    draft = ""
+    let artifactId = model.id
+    guard let version = model.head, let submission = CommentSubmission(draft: draft, target: artifactId),
+      posting != submission
+    else { return }
+    posting = submission
+    let anchor = CommentAnchor.page(version: version, page: page, path: path)
+    let client = host.client
     Task {
-      await model.comments {
-        _ = try await host.client.comment(model.id, anchor: .page(version: version, page: page, path: path), body: body)
+      let ok = await model.comments {
+        _ = try await client.comment(artifactId, anchor: anchor, body: submission.body)
+      }
+      guard posting == submission else { return }
+      posting = nil
+      if model.viewing, model.head == version,
+        submission.shouldClear(current: draft, target: model.id, succeeded: ok)
+      {
+        draft = ""
       }
     }
   }
