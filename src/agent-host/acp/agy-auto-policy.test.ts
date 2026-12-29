@@ -1953,3 +1953,52 @@ it('checks credential globs for read-only step approvals', () => {
     expect(sensitiveReadGlob(g), g).toBe(true)
   for (const g of ['src/*.ts', '*', '**', '**/*.js']) expect(sensitiveReadGlob(g), g).toBe(false)
 })
+
+describe('agy-auto-policy MCP display labels (#2227)', () => {
+  it('brands built-in kettu labels without changing grant keys or third-party server names', () => {
+    const kettuDestructive = evaluateAgyPermission(
+      call('mcp_alias_delete_record'),
+      makeCtx({
+        autoMode: true,
+        mcp: { server: 'kettu', tool: 'delete_record' },
+      }),
+    )
+    expect(kettuDestructive).toMatchObject({ action: 'ask', risk: 'destructive' })
+    if (kettuDestructive.action === 'ask') {
+      expect(kettuDestructive.reason).toContain('Yuyu Code: delete_record')
+      expect(kettuDestructive.reason).not.toMatch(/kettu/i)
+    }
+
+    const kettuSafeGrant = evaluateAgyPermission(
+      call('mcp_alias_read_kettu_guide'),
+      makeCtx({
+        autoMode: false,
+        mcp: { server: 'kettu', tool: 'read_kettu_guide', configured: true },
+      }),
+    )
+    expect(kettuSafeGrant).toMatchObject({
+      action: 'ask',
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: 'kettu\0read_kettu_guide',
+        label: 'Yuyu Code: read_guide',
+      },
+    })
+
+    const forkGrant = evaluateAgyPermission(
+      call('mcp_kettu-fork_browser_click'),
+      makeCtx({
+        autoMode: false,
+        mcp: { server: 'kettu-fork', tool: 'browser_click', configured: true },
+      }),
+    )
+    expect(forkGrant).toMatchObject({
+      action: 'ask',
+      sessionGrant: {
+        kind: 'mcp_tool',
+        tool: 'kettu-fork\0browser_click',
+        label: 'kettu-fork/browser_click',
+      },
+    })
+  })
+})

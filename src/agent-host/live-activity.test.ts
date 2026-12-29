@@ -244,6 +244,28 @@ describe('Live Activity tool labels', () => {
     expect(snapshot.running.map((row) => row.body)).toEqual([label, label])
   })
 
+  it.each([
+    ['execute', 'kettu_sync', 'kettu_sync'],
+    ['execute', 'kettu/log', 'kettu/log'],
+    ['execute', 'mcp__kettu__list_sessions', 'Yuyu Code: list_sessions'],
+    ['execute', 'kettu: browser_tabs', 'Yuyu Code: browser_tabs'],
+    ['read', 'kettu.log', 'kettu.log'],
+    ['edit', 'kettu/notes', 'kettu/notes'],
+    ['search', 'kettu_theme', 'kettu_theme'],
+    ['fetch', 'kettu.dev', 'kettu.dev'],
+    ['other', 'kettu_browser_tabs', 'Yuyu Code: browser_tabs'],
+  ] as const)(
+    'respects toolKind %s when formatting live activity title %s (#2227)',
+    (toolKind, title, expected) => {
+      const session = makeSession({
+        status: 'running',
+        activity: { entryId: 'tool', toolKind, title, detail: null, startedAt: BASE_NOW },
+      })
+      const snapshot = buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] })
+      expect(snapshot.running[0]?.body).toBe(expected)
+    },
+  )
+
   it('masks command details on live activities', () => {
     const session = makeSession({
       status: 'running',

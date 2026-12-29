@@ -12,7 +12,7 @@ import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { hintOf, useChoiceCard } from './choice-card'
-import { codeSpans, respondToPermission, respondToQuestions } from './helpers'
+import { plainOptionName, respondToPermission, respondToQuestions } from './helpers'
 import {
   advance,
   choose,
@@ -37,11 +37,7 @@ const glideAnswers = rowGlide('.ui-xcc__row', '[aria-checked="true"], [data-pick
 const OWN = 'other'
 const REVIEW = 'review'
 
-/** An option's name as plain words; a card's rows set no code. */
-const plainName = (name: string): string =>
-  codeSpans(name)
-    .map((part) => part.text)
-    .join('')
+const plainName = plainOptionName
 
 /**
  * An agent's questions on affectUI's Experiment Card as a question: its switch steps through the

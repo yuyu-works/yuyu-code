@@ -895,3 +895,115 @@ it('summarizes adjacent code blocks once and keeps surrounding prose', () => {
   expect(messagePreview('```\nunfinished', '一段代码')).toBe('一段代码')
   expect(messagePreview('   ', 'code')).toBe('')
 })
+
+describe('inbox-model built-in tool and server branding (#2227)', () => {
+  const perm: PendingPermission = {
+    requestId: 'req-inbox-brand',
+    options: [
+      { id: 'allow', name: 'Allow', kind: 'allow_once' },
+      { id: 'deny', name: 'Deny', kind: 'reject_once' },
+    ],
+  }
+
+  it('brands fallback tool titles, elicitation servers, and questions without making MCP batch-eligible', () => {
+    const mixed = entryToInboxItem(
+      {
+        kind: 'tool',
+        id: 't-mixed',
+        title: 'kettu.a_tool_added_later, github.search_issues',
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission: perm,
+        permissionResult: null,
+      },
+      session('s-mixed', {}),
+      NOW,
+    )
+    expect(mixed?.title).toContain('a_tool_added_later')
+    expect(mixed?.title).toContain('github: search_issues')
+    expect(mixed?.title).not.toMatch(/kettu/i)
+    expect(mixed?.batchEligible).toBe(false)
+
+    const ownElicit = entryToInboxItem(
+      {
+        kind: 'tool',
+        id: 't-elicit-own',
+        title: 'kettu',
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission: {
+          ...perm,
+          elicitation: { kind: 'form', server: 'kettu', message: '', fields: [] },
+        },
+        permissionResult: null,
+      },
+      session('s-elicit', {}),
+      NOW,
+    )
+    expect(ownElicit?.title).not.toMatch(/kettu/i)
+
+    const forkElicit = entryToInboxItem(
+      {
+        kind: 'tool',
+        id: 't-elicit-fork',
+        title: 'kettu-fork',
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission: {
+          ...perm,
+          elicitation: { kind: 'form', server: 'kettu-fork', message: '', fields: [] },
+        },
+        permissionResult: null,
+      },
+      session('s-elicit-fork', {}),
+      NOW,
+    )
+    expect(forkElicit?.title).toContain('kettu-fork')
+
+    const ownQuestion = entryToInboxItem(
+      {
+        kind: 'tool',
+        id: 't-q',
+        title: 'kettu: read_kettu_guide',
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        permission: {
+          ...perm,
+          questions: [{ id: 'q1', header: '', prompt: '', options: [] }],
+        },
+        permissionResult: null,
+      },
+      session('s-q', {}),
+      NOW,
+    )
+    expect(ownQuestion?.title).toContain('read_guide')
+    expect(ownQuestion?.title).not.toMatch(/kettu/i)
+
+    const mcpExecute = entryToInboxItem(
+      {
+        kind: 'tool',
+        id: 't-mcp',
+        title: 'mcp__kettu__browser_click',
+        toolKind: 'execute',
+        status: 'pending',
+        locations: [],
+        rawInput: '{"ref":"e1"}',
+        content: [],
+        permission: perm,
+        permissionResult: null,
+      },
+      session('s-mcp', {}),
+      NOW,
+    )
+    expect(mcpExecute?.title).not.toMatch(/kettu/i)
+    expect(mcpExecute?.batchEligible).toBe(false)
+  })
+})

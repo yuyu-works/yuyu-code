@@ -4,6 +4,8 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -27,7 +29,11 @@ export const PluginDenialEntry = memo(function PluginDenialEntry({
         <Trans
           t={t}
           i18nKey="pluginDenial.text"
-          values={{ plugin: entry.plugin, request: entry.request, reason: entry.reason }}
+          values={{
+            plugin: entry.plugin,
+            request: displayToolTitle(entry.request, currentLocale()),
+            reason: entry.reason,
+          }}
           components={{ b }}
         />
       </MarkerContent>

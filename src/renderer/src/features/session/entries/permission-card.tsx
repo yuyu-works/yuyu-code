@@ -1,5 +1,4 @@
 import { templateText } from '@shared/template-text'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
@@ -65,7 +64,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useOptionNames } from '../composer/option-names'
 import { Clamp } from '../clamp'
-import { codeSpans, labelText, respondToPermission, toolLabel } from './helpers'
+import { labelText, plainOptionName, respondToPermission, toolLabel } from './helpers'
 import { isRealCommandInput, unshownRawParams } from './raw-params'
 import { useWorkChangesNotice } from './work-changes-state'
 import { isCommandEcho } from './shell'
@@ -228,15 +227,7 @@ function answersOf(options: readonly PermissionOption[]): Answers {
   return { scopes, allows, deny, others }
 }
 
-/** An option's name as plain words, for a button that sets no code. */
-const plainName = (name: string): string =>
-  codeSpans(name)
-    .map((part) =>
-      part.code && part.text.startsWith('mcp__kettu__')
-        ? displayToolTitle(part.text, currentLocale())
-        : part.text,
-    )
-    .join('')
+const plainName = plainOptionName
 
 const isAllow = (option: PermissionOption): boolean =>
   option.kind === 'allow_once' || option.kind === 'allow_always'

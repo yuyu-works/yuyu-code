@@ -16,10 +16,11 @@ import {
   type ToolEntry,
   type ToolKind,
 } from '@shared/thread'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { basename, duration, relativePath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { usePluginRefsStore } from '@renderer/stores/plugin-refs'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTerminalsStore } from '@renderer/stores/terminals'
@@ -162,9 +163,14 @@ export function toolLabel(
     // Non-shell tools misclassified as `execute` carry JSON arguments (such as `{}`) instead of a
     // shell command; keep their tool title visible rather than rendering `Run {}`.
     if (parseJsonToolInput(entry.rawInput) !== null) {
-      const titled = entry.title.replace(/^run\s+/i, '').trim()
+      const stripped = entry.title.replace(/^run\s+/i, '').trim()
+      const titled = stripped
+        ? toolTitle({ ...entry, title: stripped })
+            .replace(/^run\s+/i, '')
+            .trim()
+        : ''
       if (titled !== '') {
-        const summary = mcpToolSummaryOf(entry.rawInput, [titled])
+        const summary = mcpToolSummaryOf(entry.rawInput, [stripped, titled])
         if (summary) return { verb: titled, target: summary, kind: 'tool' }
         if (/^\S+\s*[:：]\s*\S+$/.test(titled)) {
           return { verb: null, target: titled, kind: 'title' }
@@ -243,6 +249,20 @@ export function codeSpans(name: string): { text: string; code: boolean }[] {
   const parts = name.split('`')
   if (parts.length % 2 === 0) return [{ text: name, code: false }]
   return parts.map((text, i) => ({ text, code: i % 2 === 1 })).filter((part) => part.text !== '')
+}
+
+/**
+ * An option's name as plain words, for buttons and rows that set no code. Only explicit built-in
+ * `mcp__kettu__` tool ids are branded so user commands, scripts, and paths stay verbatim.
+ */
+export function plainOptionName(name: string): string {
+  return codeSpans(name)
+    .map((part) =>
+      part.code && part.text.startsWith('mcp__kettu__')
+        ? displayToolTitle(part.text, currentLocale())
+        : part.text,
+    )
+    .join('')
 }
 
 /** A run of completed lookups as one line: "Read a.ts, b.ts and 2 more · Searched 3 times". */

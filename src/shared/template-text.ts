@@ -86,13 +86,28 @@ import {
 } from './message-templates'
 import { resetTimeText, windowTemplate } from './plan-limits'
 import type { PermissionOption } from './thread'
-import { brandCatalog, brandResources } from './yuyu/brand-text'
+import { KETTU_SERVER } from './mcp-call'
+import { brandCatalog, brandResources, productName } from './yuyu/brand-text'
+import { builtinToolName, displayToolTitle } from './yuyu/tool-labels'
 
 // Some params are ids, which these words name: the status of a session that is busy.
 const ID_ROOTS = ['session.status'] as const
 
 // A paired host sent what is worded here, so it may nest without end. Its own nest far less deep.
 const MAX_DEPTH = 12
+
+const MCP_SERVER_TEMPLATES = new Set([
+  'codex.approval.mcpToolTitle',
+  'codex.approval.mcp',
+  'codex.approval.elicitationTitle',
+  'permission.allowBotMcpDescription',
+  'elicitation.formTitle',
+  'elicitation.urlTitle',
+])
+
+function isMcpServerTemplate(key: string): boolean {
+  return MCP_SERVER_TEMPLATES.has(key) || key.startsWith('notice.mcp.')
+}
 
 // These leave out why, which the host's own words say, so a viewer keeps to those.
 const LOSSY = new Set(['bot_start_failed', 'git_status_failed'])
@@ -268,6 +283,13 @@ function paramText(
   if ((paused || key === 'planLimitNotice.resetTime') && name === 'time') {
     const at = new Date(value).getTime()
     return Number.isNaN(at) ? null : resetTimeText(at, Date.now(), locale)
+  }
+  if (isMcpServerTemplate(key)) {
+    if (name === 'server' && value === KETTU_SERVER) return productName(locale)
+    if (name === 'tool' && params.server === KETTU_SERVER) return builtinToolName(`${value}`)
+  }
+  if (key === 'attention.wantsToUse' && name === 'tool') {
+    return displayToolTitle(`${value}`, locale)
   }
   return `${value}`
 }

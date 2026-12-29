@@ -50,6 +50,8 @@ import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
+import { currentLocale, setLocale } from '../i18n'
+import { workWaitingTitle } from './work-permissions'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
@@ -6496,6 +6498,68 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     } finally {
       remoteSessions.shutdown()
       await remoteSessions.flush()
+    }
+  })
+})
+
+describe('workWaitingTitle elicitation server branding (#2227)', () => {
+  it('brands built-in kettu in title and joined.dot template without mutating permission or third-party servers', () => {
+    const prev = currentLocale()
+    try {
+      for (const [locale, appName] of [
+        ['en', 'Yuyu Code'],
+        ['zh-CN', '鱼鱼 Code'],
+      ] as const) {
+        setLocale(locale)
+        const form = { key: 'elicitation.formTitle' as const, params: { server: 'kettu' } }
+        const ownSnap = makePermissionSnapshot({
+          workSessionId: 'ws-elicit-own',
+          botId: 'bot-1',
+          requestId: 'req-elicit-own',
+          toolTitle: 'Confirm details',
+          toolTitleTemplate: form,
+          permission: {
+            requestId: 'req-elicit-own',
+            options: ALLOW_AND_DENY,
+            elicitation: { kind: 'form', server: 'kettu', message: 'Confirm', fields: [] },
+          },
+        })
+        const own = workWaitingTitle(ownSnap, 'Fallback')
+        expect(own.title).toBe(`${appName} · Confirm details`)
+        expect(own.titleTemplate).toEqual({
+          key: 'joined.dot',
+          params: { first: appName, rest: form },
+        })
+        expect(ownSnap.permission.elicitation?.server).toBe('kettu')
+
+        for (const otherServer of ['github', 'kettu-fork'] as const) {
+          const otherForm = {
+            key: 'elicitation.formTitle' as const,
+            params: { server: otherServer },
+          }
+          const otherSnap = makePermissionSnapshot({
+            workSessionId: `ws-elicit-${otherServer}`,
+            botId: 'bot-1',
+            requestId: `req-elicit-${otherServer}`,
+            toolTitle: 'Confirm details',
+            toolTitleTemplate: otherForm,
+            permission: {
+              requestId: `req-elicit-${otherServer}`,
+              options: ALLOW_AND_DENY,
+              elicitation: { kind: 'form', server: otherServer, message: 'Confirm', fields: [] },
+            },
+          })
+          const other = workWaitingTitle(otherSnap, 'Fallback')
+          expect(other.title).toBe(`${otherServer} · Confirm details`)
+          expect(other.titleTemplate).toEqual({
+            key: 'joined.dot',
+            params: { first: otherServer, rest: otherForm },
+          })
+          expect(otherSnap.permission.elicitation?.server).toBe(otherServer)
+        }
+      }
+    } finally {
+      setLocale(prev === 'zh-CN' ? 'zh-CN' : 'en')
     }
   })
 })

@@ -15,6 +15,8 @@ import {
   type PluginReportCategory,
 } from '@shared/plugin-recalls'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { currentLocale } from '@renderer/lib/i18n'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -151,7 +153,11 @@ function ReportForm({
                   key: String(index),
                   name: [
                     t(`report.kind.${entry.kind}`),
-                    entry.target === PLUGIN_ACTIVITY_OTHERS ? t('activity.others') : entry.target,
+                    entry.target === PLUGIN_ACTIVITY_OTHERS
+                      ? t('activity.others')
+                      : entry.kind === 'approval' || entry.kind === 'tool'
+                        ? displayToolTitle(entry.target, currentLocale())
+                        : entry.target,
                   ]
                     .filter(Boolean)
                     .join(' · '),

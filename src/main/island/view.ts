@@ -49,7 +49,7 @@ import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
 import { templateText } from '@shared/template-text'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { fitsCard, fitsTitle } from './card-text'
@@ -361,7 +361,7 @@ function mcpName(title: string, mcpTool?: { server: string; tool: string } | nul
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
   }
-  return kettuToolT(call.tool as never, { defaultValue: call.tool }) as string
+  return kettuToolT(call.tool as never, { defaultValue: builtinToolName(call.tool) }) as string
 }
 
 /**
@@ -690,7 +690,9 @@ function buildRequest(
         const message = kind === 'form' ? permission.elicitation.message : ''
         return make(
           'kettu',
-          islandT(kind === 'form' ? 'request.form' : 'request.page', { server }),
+          islandT(kind === 'form' ? 'request.form' : 'request.page', {
+            server: displayServerName(server, locale()),
+          }),
           message ? [clip(message)] : [],
           false,
         )
@@ -995,7 +997,9 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       if (pending.permission.plan) return islandT('request.plan')
       if (pending.permission.elicitation) {
         const { server, kind } = pending.permission.elicitation
-        return islandT(kind === 'form' ? 'request.form' : 'request.page', { server })
+        return islandT(kind === 'form' ? 'request.form' : 'request.page', {
+          server: displayServerName(server, locale()),
+        })
       }
       const preview = protectedCommand(pending.tool, pending.permission)
       if (preview !== undefined) return islandT('line.run', { command: clip(preview) })

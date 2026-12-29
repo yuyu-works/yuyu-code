@@ -1041,3 +1041,85 @@ describe('Dynamic Island while background tasks go on (#9931)', () => {
     })
   })
 })
+
+describe('Dynamic Island built-in tool and server branding (#2227)', () => {
+  const elicitationEntry = (id: string, server: string): ToolEntry => ({
+    kind: 'tool',
+    id,
+    title: server,
+    toolKind: 'other',
+    status: 'pending',
+    locations: [],
+    content: [],
+    permission: {
+      requestId: `req-${id}`,
+      options: [{ id: 'cancel', name: 'Cancel', kind: 'reject_once' }],
+      elicitation: {
+        kind: 'form',
+        server,
+        message: 'Confirm settings',
+        fields: [],
+      },
+    },
+    permissionResult: null,
+  })
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'brands built-in kettu elicitation server and unknown built-in tools in %s',
+    (locale, appName) => {
+      setLocale(locale)
+      const ownHost = makeHost([
+        makeSession('s-elicit', { status: 'awaiting_permission', permissionCount: 1 }),
+      ])
+      ownHost.requests.set('s-elicit', {
+        requests: pendingRequests([elicitationEntry('e1', 'kettu')]),
+        askedAt: {},
+      })
+      const ownView = buildView([ownHost], NOW).view
+      expect(ownView.requests[0]?.title).toContain(appName)
+      expect(ownView.requests[0]?.title).not.toMatch(/kettu/i)
+      expect(ownView.rows[0]?.line).toContain(appName)
+      expect(ownView.rows[0]?.line).not.toMatch(/kettu/i)
+
+      const forkHost = makeHost([
+        makeSession('s-fork', { status: 'awaiting_permission', permissionCount: 1 }),
+      ])
+      forkHost.requests.set('s-fork', {
+        requests: pendingRequests([elicitationEntry('e2', 'kettu-fork')]),
+        askedAt: {},
+      })
+      const forkView = buildView([forkHost], NOW).view
+      expect(forkView.requests[0]?.title).toContain('kettu-fork')
+      expect(forkView.requests[0]?.title).not.toContain(appName)
+
+      const toolHost = makeHost([
+        makeSession('s-tool', { status: 'awaiting_permission', permissionCount: 1 }),
+      ])
+      toolHost.requests.set('s-tool', {
+        requests: pendingRequests([
+          {
+            kind: 'tool',
+            id: 'e3',
+            title: 'kettu: a_tool_added_later',
+            toolKind: 'other',
+            status: 'pending',
+            locations: [],
+            content: [],
+            permission: {
+              requestId: 'req-tool',
+              options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+            },
+            permissionResult: null,
+          },
+        ]),
+        askedAt: {},
+      })
+      const toolView = buildView([toolHost], NOW).view
+      expect(toolView.requests[0]?.title).toContain('a_tool_added_later')
+      expect(toolView.requests[0]?.title).not.toMatch(/kettu/i)
+    },
+  )
+})

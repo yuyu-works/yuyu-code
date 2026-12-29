@@ -9,7 +9,9 @@ import { LeadingThinkingStream, splitLeadingThinking } from '@shared/leading-thi
 import { template } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
+import { KETTU_SERVER } from '@shared/mcp-call'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { builtinToolTitle, displayServerName } from '@shared/yuyu/tool-labels'
 import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
 import {
   programFailure,
@@ -55,7 +57,7 @@ import { recheckLaunchCwd } from '../mapped-paths'
 import type { AgentTransport } from '../driver'
 import { embeddedTextRef } from '../embedded-text'
 import type { Env } from '../find-command'
-import { named, t } from '../i18n'
+import { currentLocale, named, t } from '../i18n'
 import { collectPaginatedItems } from '../mcp-router/pagination'
 import {
   stripSuggestionMarker,
@@ -570,7 +572,13 @@ export function sideStep(item: ThreadItem): SideChatStep | null {
     case 'webSearch':
       return { kind: 'search', title: item.query }
     case 'mcpToolCall':
-      return { kind: 'other', title: `${item.server} ${item.tool}` }
+      return {
+        kind: 'other',
+        title:
+          item.server === KETTU_SERVER
+            ? builtinToolTitle(item.tool, currentLocale())
+            : `${item.server} ${item.tool}`,
+      }
     default:
       return null
   }
@@ -5832,7 +5840,11 @@ export class CodexConnection implements AgentConnection {
       if (failure.reauthenticate) signIn.add(failure.server)
     }
     for (const name of signIn) {
-      notes.push(t('codex.mcp.signInUnsupported', { name: inlineCode(name) }))
+      notes.push(
+        t('codex.mcp.signInUnsupported', {
+          name: inlineCode(displayServerName(name, currentLocale())),
+        }),
+      )
     }
     if (startup === null) notes.push(t('codex.mcp.stillStarting'))
     const errors = new Map(

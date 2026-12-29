@@ -13,7 +13,8 @@ import {
   type ToolEntry,
   FROM_EVENT_LABEL_CHARS,
 } from '@shared/thread'
-import { titled } from '../i18n'
+import { displayServerName } from '@shared/yuyu/tool-labels'
+import { currentLocale, titled } from '../i18n'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { WaitingTitle } from './manager-state'
 
@@ -75,7 +76,7 @@ export function workWaitingTitle(
     return titled('bot.work.reviewPlan', { title: cut(fallbackTitle) })
   }
   if (permission.elicitation) {
-    const { server } = permission.elicitation
+    const server = displayServerName(permission.elicitation.server, currentLocale())
     return {
       title: cut(`${server} · ${toolTitle}`),
       titleTemplate:

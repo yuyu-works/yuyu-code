@@ -1,5 +1,6 @@
 import type { SessionActivity } from '../agent-host'
-import { KETTU_SERVER, mcpCallOf, mcpCallsOf } from '../mcp-call'
+import { KETTU_SERVER, mcpCallOf, mcpCallsOf, parseJsonToolInput } from '../mcp-call'
+import type { ToolKind } from '../thread'
 import { productName } from './brand-text'
 
 // Only for display. Permission matching and tool dispatch need the original spelling.
@@ -13,13 +14,119 @@ export function builtinToolTitle(tool: string, locale: string): string {
   return productName(locale) + (locale.startsWith('zh') ? '：' : ': ') + builtinToolName(tool)
 }
 
-/** A server where a list names it: the app for its own, which Codex may hold under a longer name. */
+/** A server where approvals, forms, grants, or MCP status name it: only exact `kettu`. */
 export function displayServerName(server: string, locale: string): string {
+  return server === KETTU_SERVER ? productName(locale) : server
+}
+
+/** A server in usage/context lists, where Codex may hold the built-in server under `kettu-kettu(-N)`. */
+export function displayUsageServerName(server: string, locale: string): string {
   return /^kettu(?:-kettu(?:-\d+)?)?$/.test(server) ? productName(locale) : server
 }
 
-export function displayToolTitle(title: string, locale: string): string {
+/** A Bot MCP tool grant as lists and cards show it; keys and revocations keep the original ids. */
+export function displayBotMcpGrant(
+  grant: { server: string; tool: string },
+  locale: string,
+): string {
+  return grant.server === KETTU_SERVER
+    ? builtinToolTitle(grant.tool, locale)
+    : `${grant.server} · ${grant.tool}`
+}
+
+/**
+ * Formats an entry in a context MCP tool list. When a server name is present, check it first:
+ * built-in `kettu` (and Codex's `kettu-kettu*` aliases) formats as the app's tool title, while
+ * any other server keeps both tool and server names verbatim. Guess from `name` only when no
+ * server is given. Returns null when the row should render as written.
+ */
+export function displayContextTool(
+  name: string,
+  server: string | null | undefined,
+  locale: string,
+): string | null {
+  const trimmedServer = server?.trim() || null
+  if (trimmedServer !== null) {
+    if (displayUsageServerName(trimmedServer, locale) === trimmedServer) return null
+    const call = mcpCallOf(name)
+    const tool = call?.server === KETTU_SERVER ? call.tool : name
+    return builtinToolTitle(tool, locale)
+  }
+  const trimmedName = name.trim()
+  const serverLabel = displayUsageServerName(trimmedName, locale)
+  if (serverLabel !== trimmedName) return serverLabel
+  const label = displayToolTitle(name, locale)
+  return label === name ? null : label
+}
+
+const EXPLICIT_BUILTIN = /^(?:mcp__kettu__(\S+)|kettu\s*[:：]\s*([a-z0-9_]+))$/
+const AMBIGUOUS_TOOL_KINDS = new Set<ToolKind>([
+  'execute',
+  'read',
+  'edit',
+  'delete',
+  'move',
+  'search',
+  'fetch',
+  'think',
+])
+
+function isNonCommandExecuteInput(rawInput: string | undefined): boolean {
+  const input = parseJsonToolInput(rawInput)
+  if (!input) return false
+  return !('command' in input) && !('cmd' in input)
+}
+
+/** Whether `toolKind`/`rawInput` allow rewriting ambiguous `kettu[_./]` or bare tool spellings. */
+export function allowsAmbiguousToolTitle(toolKind?: ToolKind | null, rawInput?: string): boolean {
+  if (!toolKind || !AMBIGUOUS_TOOL_KINDS.has(toolKind)) return true
+  if (toolKind === 'execute') return isNonCommandExecuteInput(rawInput)
+  return false
+}
+
+/** Brands only unambiguous built-in tool names (`mcp__kettu__<tool>`, `kettu: <tool>`, `kettu：<tool>`). */
+export function displayExplicitToolTitle(title: string, locale: string): string {
   if (!title.includes(KETTU_SERVER)) return title
+  const parts = title.split(',')
+  const names: string[] = []
+  for (const part of parts) {
+    const match = EXPLICIT_BUILTIN.exec(part.trim())
+    if (!match) return title
+    names.push(builtinToolTitle(match[1] ?? match[2]!, locale))
+  }
+  return names.join(', ')
+}
+
+const DOTTED_TOOL = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
+
+/** Formats a comma-separated script tool list such as OpenCode's when it mixes built-in and other servers. */
+function displayDottedToolList(title: string, locale: string): string | null {
+  const parts = title.split(',').map((part) => part.trim())
+  const prefix = KETTU_SERVER + '.'
+  if (
+    !parts.some((part) => part.startsWith(prefix)) ||
+    !parts.every((part) => DOTTED_TOOL.test(part))
+  ) {
+    return null
+  }
+  return parts
+    .map((part) =>
+      part.startsWith(prefix)
+        ? builtinToolTitle(part.slice(prefix.length), locale)
+        : part.replace('.', ': '),
+    )
+    .join(', ')
+}
+
+export function displayToolTitle(
+  title: string,
+  locale: string,
+  context?: { toolKind?: ToolKind | null; rawInput?: string },
+): string {
+  if (!title.includes(KETTU_SERVER)) return title
+  if (context && !allowsAmbiguousToolTitle(context.toolKind, context.rawInput)) {
+    return displayExplicitToolTitle(title, locale)
+  }
   const parts = title.split(',')
   const names: string[] = []
   for (const part of parts) {
@@ -30,7 +137,7 @@ export function displayToolTitle(title: string, locale: string): string {
     } else if (call || builtinToolName(name) !== name) {
       names.push(builtinToolName(name))
     } else {
-      return title
+      return displayDottedToolList(title, locale) ?? title
     }
   }
   return names.join(', ')
@@ -44,24 +151,11 @@ export function displayActivityText(
   if (activity?.detail?.trim()) return activity.detail
   const title = activity?.title.trim()
   if (!title) return undefined
-  const calls = mcpCallsOf(title)
-  if (!calls) {
-    const parts = title.split(',').map((part) => part.trim())
-    const prefix = KETTU_SERVER + '.'
-    if (
-      !parts.some((part) => part.startsWith(prefix)) ||
-      !parts.every((part) => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part))
-    ) {
-      return displayToolTitle(title, locale)
-    }
-    return parts
-      .map((part) =>
-        part.startsWith(prefix)
-          ? builtinToolTitle(part.slice(prefix.length), locale)
-          : part.replace('.', ': '),
-      )
-      .join(', ')
+  if (!allowsAmbiguousToolTitle(activity?.toolKind)) {
+    return displayExplicitToolTitle(title, locale)
   }
+  const calls = mcpCallsOf(title)
+  if (!calls) return displayToolTitle(title, locale)
   return calls
     .map(({ server, tool }) =>
       server === KETTU_SERVER ? builtinToolTitle(tool, locale) : `${server}: ${tool}`,
@@ -70,12 +164,14 @@ export function displayActivityText(
 }
 
 // Older hosts send the already translated notification with the original tool id.
-export function permissionBody(body: string): string {
-  for (const [prefix, locale] of [
+export function permissionBody(body: string, locale?: string): string {
+  for (const [prefix, prefixLocale] of [
     ['Wants to use ', 'en'],
     ['想使用 ', 'zh-CN'],
   ] as const) {
-    if (body.startsWith(prefix)) return prefix + displayToolTitle(body.slice(prefix.length), locale)
+    if (body.startsWith(prefix)) {
+      return prefix + displayToolTitle(body.slice(prefix.length), prefixLocale)
+    }
   }
-  return displayToolTitle(body, body.includes('：') ? 'zh-CN' : 'en')
+  return displayExplicitToolTitle(body, locale ?? (body.includes('：') ? 'zh-CN' : 'en'))
 }

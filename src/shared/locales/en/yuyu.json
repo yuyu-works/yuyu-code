@@ -17,9 +17,9 @@
   "approvalStillClipped": "The computer still has only part of this request. Review it on that computer.",
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
-  "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
-  "botMoveUpdate": "Update Kettu on {{host}} before moving. It may leave out these work records: {{ids}}.",
-  "botMoveUnread": "Kettu can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Kettu wrote it, update Kettu here, then try again.",
+  "botMoveHistoryLimit": "Update Yuyu Code on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
+  "botMoveUpdate": "Update Yuyu Code on {{host}} before moving. It may leave out these work records: {{ids}}.",
+  "botMoveUnread": "Yuyu Code can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Yuyu Code wrote it, update Yuyu Code here, then try again.",
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",

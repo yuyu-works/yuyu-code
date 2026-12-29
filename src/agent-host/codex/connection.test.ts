@@ -47,7 +47,9 @@ import {
 import { FakeCodexCli } from '../testing/fake-codex-cli'
 import { SUGGEST_MARKER_PROMPT } from '../next-message'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
-import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
+import { currentLocale, setLocale } from '../i18n'
+import { CodexConnection, parseCodexResumeProviderError, sideStep, userInputs } from './connection'
+import { mcpStatusMessage } from './mcp-status'
 import { applyInitialRelaySpeed } from './configured-provider'
 import { codexBrowserCallback } from './callback'
 import type { Model } from './protocol'
@@ -12861,5 +12863,77 @@ describe('leading <thinking> streaming with Codex marker stripping and turn abor
     })
 
     connection.close()
+  })
+})
+
+describe('Codex built-in tool and MCP server display branding (#2227)', () => {
+  it('brands kettu sideStep titles and /mcp status names while keeping raw error lookup and third-party servers', () => {
+    const prev = currentLocale()
+    try {
+      for (const [locale, appName] of [
+        ['en', 'Yuyu Code'],
+        ['zh-CN', '鱼鱼 Code'],
+      ] as const) {
+        setLocale(locale)
+        const own = sideStep({
+          type: 'mcpToolCall',
+          id: 'i1',
+          server: 'kettu',
+          tool: 'read_kettu_guide',
+        })
+        expect(own).toEqual({
+          kind: 'other',
+          title: locale === 'zh-CN' ? '鱼鱼 Code：read_guide' : 'Yuyu Code: read_guide',
+        })
+
+        const other = sideStep({
+          type: 'mcpToolCall',
+          id: 'i2',
+          server: 'kettu-fork',
+          tool: 'read_kettu_guide',
+        })
+        expect(other).toEqual({ kind: 'other', title: 'kettu-fork read_kettu_guide' })
+
+        const status = mcpStatusMessage(
+          [
+            {
+              name: 'kettu',
+              tools: { browser_tabs: {} },
+              resources: [],
+              resourceTemplates: [],
+              authStatus: 'unsupported',
+              runtimeStatus: 'failed',
+              toolsError: null,
+            },
+            {
+              name: 'kettu-kettu',
+              tools: {},
+              resources: [],
+              resourceTemplates: [],
+              authStatus: 'unsupported',
+              runtimeStatus: 'disabled',
+              toolsError: null,
+            },
+            {
+              name: 'kettu-fork',
+              tools: {},
+              resources: [],
+              resourceTemplates: [],
+              authStatus: 'unsupported',
+              runtimeStatus: 'connected',
+              toolsError: null,
+            },
+          ],
+          new Map([['kettu', 'socket closed']]),
+        )
+        expect(status).toContain(`\`${appName}\`: `)
+        expect(status).toContain('socket closed')
+        expect(status).toContain('`kettu-kettu`')
+        expect(status).toContain('`kettu-fork`')
+        expect(status).not.toContain('`kettu`')
+      }
+    } finally {
+      setLocale(prev === 'zh-CN' ? 'zh-CN' : 'en')
+    }
   })
 })
