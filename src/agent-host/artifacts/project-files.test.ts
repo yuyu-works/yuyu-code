@@ -923,6 +923,21 @@ describe('ArtifactProjectFiles', () => {
     expect(await store.synced(ID)).toBe('plan.md')
   })
 
+  it('recovers the last legacy export when two version notifications arrive together', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { project, newVersion, stopped } = await setup({ base })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, '# Plan\n\nFirst.\n')
+    await Promise.all([newVersion('second'), newVersion('third')])
+    expect(stopped).toEqual([])
+    expect(await readFile(file, 'utf8')).toBe('third')
+  })
+
   it('retains an unverifiable link across restarts without blocking subsequent work', async () => {
     const base = await realpath(await tempFolder('legacy-markdown-'))
     await mkdir(path.join(base, 'state'))
@@ -956,6 +971,34 @@ describe('ArtifactProjectFiles', () => {
     expect((await again.store.pending()).has(ID)).toBe(false)
     await again.newVersion('resumed')
     expect(await readFile(file, 'utf8')).toBe('resumed')
+  })
+
+  it('reports an unreadable export without claiming it was edited', async () => {
+    const { files, store, newVersion, project } = await setup()
+    await store.save({ id: ID, version: 1, file: 'plan.md', sync: true, replace: false })
+    files.exportStamp = async () => {
+      throw new Error('busy')
+    }
+    await newVersion('second')
+    expect((await store.pending()).get(ID)).toEqual({ path: 'plan.md', reason: 'unverified' })
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
+  })
+
+  it('does not reuse a confirmation of absence after a file reappears', async () => {
+    const { store, newVersion, project } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true }
+    await store.save({ ...save, replace: false })
+    const file = path.join(project, 'plan.md')
+    await rm(file)
+    await newVersion('second')
+    const confirmedHash = (await store.pending()).get(ID)?.currentHash
+    expect(confirmedHash).toBe('missing')
+    await writeFile(file, 'recreated')
+    await expect(store.save({ ...save, replace: true, confirmedHash })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { currentHash: contentHash(Buffer.from('recreated')) },
+    })
+    expect(await readFile(file, 'utf8')).toBe('recreated')
   })
 
   it('returns a sibling path for a legacy dialog opened before sync stopped', async () => {
@@ -994,7 +1037,7 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('later')
   })
 
-  it('keeps a same-content picture in a new linked parent after restart', async () => {
+  it.each([true, false])('avoids a changed picture parent (occupied: %s)', async (occupied) => {
     const { project, store, newVersion, base } = await setup()
     const md = '![chart](images/chart.png)'
     await newVersion(md)
@@ -1006,11 +1049,13 @@ describe('ArtifactProjectFiles', () => {
     await mkdir(shared)
     await symlink(shared, folder, 'dir')
     const file = path.join(shared, 'chart.png')
-    await writeFile(file, 'png 2')
+    if (occupied) await writeFile(file, 'png 2')
     const again = await setup({ base })
     await again.newVersion(md)
     await again.newVersion(md)
-    expect(await readFile(file, 'utf8')).toBe('png 2')
+    if (occupied) expect(await readFile(file, 'utf8')).toBe('png 2')
+    else await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(path.join(shared, 'chart-2.png'), 'utf8')).toBe('png 3')
   })
 
   it('continues syncing after rewriting a picture URL grows a 20 MiB export', async () => {
@@ -1024,7 +1069,7 @@ describe('ArtifactProjectFiles', () => {
   })
 
   // yuyu: Old hosts did not record the contents last written to disk.
-  it('requires confirmation before the first sync of a legacy Markdown link', async () => {
+  it('requires confirmation for an externally edited legacy Markdown link', async () => {
     const base = await realpath(await tempFolder('legacy-markdown-'))
     await mkdir(path.join(base, 'state'))
     await writeFile(
