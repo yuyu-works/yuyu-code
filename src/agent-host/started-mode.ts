@@ -141,9 +141,6 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   droid: DROID_MODES,
 }
 
-// A plan mode ends its turn waiting for the user to approve the plan.
-const PLAN_MODE = 'plan'
-
 export function isRanked(harness: HarnessId): harness is RankedHarness {
   return isRankedHarness(harness)
 }
