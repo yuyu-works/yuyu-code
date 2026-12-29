@@ -21,6 +21,7 @@ function fixture() {
     Scroller: class { scrollTo() {} },
     LengthMetrics: { vp: n => n },
     scaledFont: n => n,
+    stringsFor: () => ({ homeDoubleTapExpand: 'Expand', homeDoubleTapCollapse: 'Collapse' }),
     formatRelativeTimestamp: () => 'now',
     showAppAlert: (ctx, buttons) => { actions.push(buttons.secondaryButton.action); },
   };
@@ -81,6 +82,24 @@ function dispatch(more = {}) {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const button = (page, label) => controls(page).find(c => c.label === label);
+
+test('project rows announce unread activity and state, and the fold action follows the group', () => {
+  const { store, page } = fixture();
+  store.sessions = [
+    session('a', 'running', { unread: true, activity: { detail: 'Reading reports' } }),
+    session('a', 'paused', { status: 'idle', phase: 'idle', interrupted: { at: 500 } }),
+  ];
+  const work = page({});
+  const rows = () => all(work, 'Column').map(row => row.accessibilityText?.[0]).filter(Boolean);
+  const header = () => all(work, 'Row').find(row => row.accessibilityDescription)?.accessibilityDescription[0];
+  const active = rows().find(row => row.includes('Work running'));
+  for (const label of ['Running', 'Mac', 'Unread', 'Reading reports']) assert.ok(active.includes(label), label);
+  assert.ok(rows().some(row => row.includes('Work paused') && row.includes('Interrupted')));
+  assert.equal(header(), 'Collapse');
+  all(work, 'Row').find(row => row.accessibilityDescription).onClick[0]();
+  assert.equal(header(), 'Expand');
+  assert.ok(!rows().some(row => row.includes('Work running')));
+});
 
 test('a dispatch and its worker session appear once and open only the paired home Bot', () => {
   const { store, view, inspect, opened } = fixture();

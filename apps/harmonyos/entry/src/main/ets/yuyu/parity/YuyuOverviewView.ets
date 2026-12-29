@@ -10,7 +10,9 @@ import type { AppStore } from '../../state/AppStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import { TEAM_STATE_KEY } from '../../state/TeamState';
 import { teamOverviewRows } from '../YuyuTeamViewText';
+import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
+import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
@@ -315,6 +317,7 @@ export struct YuyuOverviewView {
     Text(label()).fontSize(this.font(14)).fontColor(selected ? this.palette.onFill : this.palette.ink)
       .fontWeight(selected ? 600 : 500).padding({ top: 8, bottom: 8, left: 13, right: 13 })
       .backgroundColor(selected ? this.palette.inkFill : this.palette.subtle).borderRadius(18)
+      .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
       .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(tap);
   }
 
@@ -374,8 +377,10 @@ export struct YuyuOverviewView {
         Row({ space: 9 }) {
           Text(thread.latest.title || thread.latest.taskTitle || this.w().received).fontSize(this.font(14))
             .fontColor(this.palette.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink2 });
-        }.width('100%').padding({ top: 5, bottom: 5 }).accessibilityRole(AccessibilityRoleType.BUTTON)
+          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
+        }.width('100%').padding({ top: 5, bottom: 5 }).constraintSize({ minHeight: BarSize.button })
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick(() => this.onOpenInbox(thread.hostId, thread.latest.id));
       }, (thread: InboxSenderThread): string => JSON.stringify([thread.id, thread.latest.id, thread.latest.updatedAt]));
       this.Chip(() => this.w().dismiss, () => { this.away.dismiss(this.view.awayKey); this.sync(); });
@@ -386,7 +391,8 @@ export struct YuyuOverviewView {
   @Builder
   private GroupHeader(group: OverviewProjectGroup) {
     Row({ space: 8 }) {
-      YuyuIcon({ icon: this.folded.includes(group.id) ? 'chevron-right' : 'chevron-down', iconSize: 15, tint: this.palette.ink2 });
+      YuyuIcon({ icon: this.folded.includes(group.id) ? 'chevron-right' : 'chevron-down', iconSize: 15, tint: this.palette.ink2 })
+        .accessibilityLevel('no-hide-descendants');
       Text(group.name).fontSize(this.font(16)).fontWeight(600).fontColor(this.palette.ink)
         .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
       if (group.waiting) {
@@ -394,7 +400,10 @@ export struct YuyuOverviewView {
           .backgroundColor(this.palette.attTint).padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(8);
       }
       Text(String(group.items.length)).fontSize(this.font(13)).fontColor(this.palette.ink2);
-    }.width('100%').padding({ top: 14, bottom: 5 }).accessibilityRole(AccessibilityRoleType.BUTTON)
+    }.width('100%').padding({ top: 14, bottom: 5 }).constraintSize({ minHeight: BarSize.button })
+    .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityDescription(this.editing ? '' : this.folded.includes(group.id) ?
+      stringsFor(this.language).homeDoubleTapExpand : stringsFor(this.language).homeDoubleTapCollapse)
     .onClick(() => { if (!this.editing) this.folded = toggle(this.folded, group.id); });
   }
 
@@ -412,6 +421,12 @@ export struct YuyuOverviewView {
       .filter(s => !!s).join(' · ');
   }
 
+  private spoken(item: OverviewWorkItem): string {
+    const status = overviewStatus(item, this.w());
+    const activity = item.activity !== item.title && item.activity !== status ? item.activity : '';
+    return [item.title, status, this.subtitle(item), activity].filter(value => !!value).join(', ');
+  }
+
   @Builder
   private WorkRow(item: OverviewWorkItem) {
     Column({ space: 8 }) {
@@ -419,7 +434,8 @@ export struct YuyuOverviewView {
         if (this.editing && this.canSelect(item)) {
           Stack() {
             if (this.selected.includes(item.id)) {
-              YuyuIcon({ icon: 'check', iconSize: 17, tint: this.palette.onFill });
+              YuyuIcon({ icon: 'check', iconSize: 17, tint: this.palette.onFill })
+                .accessibilityLevel('no-hide-descendants');
             }
           }.width(22).height(22).borderRadius(7).border({ width: 1, color: this.palette.lineStrong })
           .backgroundColor(this.selected.includes(item.id) ? this.palette.inkFill : this.palette.card);
@@ -458,7 +474,8 @@ export struct YuyuOverviewView {
         if (this.children.includes(item.id)) {
           ForEach(item.children, (child: SessionSummary) => {
             Text(child.title || child.agentName).width('100%').fontColor(this.palette.ink).fontSize(this.font(14))
-              .padding(10).backgroundColor(this.palette.subtle).borderRadius(10).accessibilityRole(AccessibilityRoleType.BUTTON)
+              .padding(10).backgroundColor(this.palette.subtle).borderRadius(10).constraintSize({ minHeight: BarSize.button })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick(() => this.onOpenSession(child.id));
           }, (child: SessionSummary): string => JSON.stringify([child.id, child.title]));
         }
@@ -467,7 +484,9 @@ export struct YuyuOverviewView {
     .backgroundColor(this.detailId === item.id || this.selected.includes(item.id) ? this.palette.selected : this.palette.card)
     .border({ color: this.detailId === item.id ? this.palette.control : this.palette.lineSubtle,
       width: this.detailId === item.id ? 1 : 0.5 })
-    .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(item.title + ' · ' + overviewStatus(item, this.w()))
+    .constraintSize({ minHeight: BarSize.button })
+    .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.spoken(item))
+    .accessibilitySelected(this.editing ? this.selected.includes(item.id) : this.detailId === item.id)
     .onClick(() => this.open(item));
   }
 
@@ -484,7 +503,7 @@ export struct YuyuOverviewView {
         Text(this.w().noMatches).fontSize(this.font(16)).fontColor(this.palette.ink);
         this.Chip(() => this.w().all, () => this.filter('all'));
       } else if (!this.view.failed && this.view.offline.length !== this.store.hosts.length) {
-        YuyuIcon({ icon: 'check', iconSize: 30, tint: this.palette.ink2 });
+        YuyuIcon({ icon: 'check', iconSize: 30, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants');
         Text(this.w().empty).fontSize(this.font(16)).fontColor(this.palette.ink);
         this.Chip(() => this.w().newSession, () => this.onNewSession(), true);
       }
