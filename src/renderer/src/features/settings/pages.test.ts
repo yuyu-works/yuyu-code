@@ -142,6 +142,7 @@ it('sets the lock screen on General, in the browser only', { timeout: 20_000 }, 
 })
 
 it('offers and sends only settings the selected host reports', { timeout: 20_000 }, async () => {
+  const { create } = await import('zustand')
   const { hostSettingsPart } = await import('@shared/remote/host-admin')
   const { DEFAULT_SETTINGS } = await import('@shared/settings')
   const part = hostSettingsPart(DEFAULT_SETTINGS)
@@ -169,11 +170,14 @@ it('offers and sends only settings the selected host reports', { timeout: 20_000
     if (version === 'reply only') part.general.replyCards = 'off'
     if (version === 'both') part.general.toolLoopAbortCap = null
     hostScopeEvent(id, { type: 'settings.changed', settings: structuredClone(part) })
-    renderToStaticMarkup(
-      createElement(HostScopeContext.Provider, { value: scope }, createElement(Probe)),
-    )
     const cap = version === 'both'
     const cards = version !== 'neither'
+    const snapshot = scope.useSettingsStore.getState()
+    expect(snapshot.settings.general.toolLoopAbortCap).toBe(cap ? null : undefined)
+    expect(snapshot.settings.general.replyCards).toBe(cards ? 'off' : undefined)
+    // Zustand's server renderer reads the initial snapshot instead of the current one.
+    const value = { ...scope, useSettingsStore: create(() => snapshot) }
+    renderToStaticMarkup(createElement(HostScopeContext.Provider, { value }, createElement(Probe)))
     expect(ids(page(pages, 'agents')).includes('tool-loop-abort-cap')).toBe(cap)
     expect(ids(page(pages, 'conversation')).includes('reply-cards')).toBe(cards)
 
