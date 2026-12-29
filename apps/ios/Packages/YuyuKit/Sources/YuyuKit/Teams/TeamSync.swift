@@ -835,13 +835,14 @@ public actor TeamSync {
     // Without the key that opens them, files say nothing any more.
     if try vault.read(.cache, of: place, as: TeamSecret.self) == nil { try files.forget(place) }
     let key = try vault.cacheKey(of: place)
-    var (isDamaged, needsDigits) = (false, false)
+    var needsDigits = false
     var saved: SavedTeam?
-    // Another version of the app may have written it in its own way. All of it can be read again but this one thing,
-    // which is then taken for the safer of the two.
+    // Only rebuild an unfamiliar cache known to have no departure. If the state cannot be
+    // opened or its departure is unclear, leave the team hidden and retry on the next load.
     do { saved = try files.read("state", of: place, key: key) } catch TeamFiles.Trouble.unfamiliar {
       needsDigits = true
-    } catch TeamFiles.Trouble.damaged { (isDamaged, needsDigits) = (true, true) }
+    }
+    var isDamaged = false
     var commits: SavedCommits?
     // What was checked once is what tells a server that went back.
     do { commits = try files.read("record", of: place, key: key) } catch is TeamFiles.Trouble { isDamaged = true }
