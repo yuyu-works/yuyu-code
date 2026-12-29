@@ -475,7 +475,7 @@ export interface PluginPlan {
   hostTooNew?: true
   /** Names the held package for plugins.install or plugins.discard. */
   token: string
-  /** Source, revision and files covered by this inspection. Absent on older hosts. */
+  /** Source, revision, files and installed copy to replace. Absent on older hosts. */
   digest?: string
   source: PluginSource
   contents: PluginContents

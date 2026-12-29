@@ -1439,9 +1439,11 @@ export class PluginsService {
     }
     const { skills } = await this.deps.settings()
     const { programs } = fetched.pkg.contents
+    const held = this.plans.get(token)
     return {
       token,
-      digest: this.plans.get(token)?.digest,
+      // A recheck must cover the same replacement target as installHeld, without exposing its path.
+      digest: held ? sha256Hex(stableJson([held.digest, held.replacesDir ?? null])) : undefined,
       source: { ...source },
       contents: structuredClone(settingsForClients(fetched.pkg.contents)),
       ...this.promptPermissions(fetched.pkg.contents),
