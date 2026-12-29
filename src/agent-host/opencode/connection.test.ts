@@ -2196,6 +2196,74 @@ describe('permission requests', () => {
   })
 })
 
+describe('OpenCode waiting snapshots', () => {
+  const permission = (sessionID: string, id: string) => ({
+    id,
+    sessionID,
+    action: 'edit',
+    resources: ['file.ts'],
+  })
+
+  it('skips an answer received while forms load without dropping another request', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const forms = Promise.withResolvers<{ data: FormInfo[] }>()
+    setup.server.on('GET', /\/permission$/, () => ({
+      data: [permission(id, 'old'), permission(id, 'other')],
+    }))
+    setup.server.on('GET', /\/form$/, () => forms.promise)
+    await setup.connection.resumeSession(id, CWD)
+    setup.server.push({
+      type: 'permission.replied',
+      data: { sessionID: id, requestID: 'old', reply: 'reject' },
+    })
+    forms.resolve({ data: [] })
+    await settle()
+    expect(thread.asked.map((request) => request.toolCallId)).toEqual(['other'])
+    expect(setup.server.posts(/\/permission\/old\/reply$/)).toHaveLength(0)
+  })
+
+  it('keeps a local reply pending and allows a fresh read after a failed post', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const request = permission(id, 'local')
+    const reply = Promise.withResolvers<void>()
+    setup.server.on('GET', /\/permission$/, () => ({ data: [request] }))
+    setup.server.on('POST', /\/permission\/local\/reply$/, () => reply.promise)
+    setup.server.push({ type: 'permission.asked', data: request })
+    await settle()
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(1)
+    await setup.connection.resumeSession(id, CWD)
+    await settle()
+    expect(thread.asked).toHaveLength(1)
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(1)
+
+    reply.reject(new Error('Unable to send'))
+    await settle()
+    setup.server.on('POST', /\/permission\/local\/reply$/, () => ({}))
+    await setup.connection.resumeSession(id, CWD)
+    await settle()
+    expect(thread.asked).toHaveLength(2)
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(2)
+  })
+
+  it('skips a cancelled form while permissions load', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const permissions = Promise.withResolvers<{ data: never[] }>()
+    const event = as(recorded('question'), id).find((e) => e.type === 'form.created')
+    const { form } = event?.data as { form: FormInfo }
+    setup.server.on('GET', /\/permission$/, () => permissions.promise)
+    setup.server.on('GET', /\/form$/, () => ({ data: [form] }))
+    await setup.connection.resumeSession(id, CWD)
+    setup.server.push({ type: 'form.cancelled', data: { sessionID: id, id: form.id } })
+    permissions.resolve({ data: [] })
+    await settle()
+    expect(thread.asked).toHaveLength(0)
+    expect(setup.server.posts(/\/form\//)).toHaveLength(0)
+  })
+})
+
 describe('questions', () => {
   const form = (): FormInfo =>
     (

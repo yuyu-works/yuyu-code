@@ -202,8 +202,10 @@ interface Session {
   hidden: boolean
   /** Never made on the server: it only lists a folder's options. */
   listed: boolean
-  /** The cards that wait for the user, by OpenCode's id of the request. */
+  /** Cards waiting for the user or sending the answer, by OpenCode's request id. */
   requests: Map<string, AbortController>
+  /** Each in-flight snapshot ignores only the answers received while it was loading. */
+  waitingReads: Set<Set<string>>
   /** The replies of a turn Kettu collects instead of showing. */
   collected: string[] | null
   /** Activity callback for an in-flight `collect` turn. */
@@ -1226,6 +1228,7 @@ export class OpenCodeConnection implements AgentConnection {
       hidden: options.hidden !== undefined,
       listed: false,
       requests: new Map(),
+      waitingReads: new Set(),
       collected: null,
       collectActivity: null,
       stepModel: null,
@@ -2495,6 +2498,8 @@ export class OpenCodeConnection implements AgentConnection {
   /** Asks the user again for what a session still waits on. */
   private async waiting(session: Session): Promise<void> {
     if (session.hidden) return
+    const answered = new Set<string>()
+    session.waitingReads.add(answered)
     try {
       const route = `/api/session/${session.id}`
       const [permissions, forms] = await Promise.all([
@@ -2502,11 +2507,12 @@ export class OpenCodeConnection implements AgentConnection {
         this.api.request<{ data?: FormInfo[] }>('GET', `${route}/form`),
       ])
       if (this.done || this.sessions.get(session.id) !== session) return
+      const needed = (id: string) => !answered.has(id) && !session.requests.has(id)
       for (const request of permissions?.data ?? []) {
-        if (!session.requests.has(request.id)) this.detached(this.ask(session, request))
+        if (needed(request.id)) this.detached(this.ask(session, request))
       }
       for (const form of forms?.data ?? []) {
-        if (!session.requests.has(form.id)) this.detached(this.fill(session, form))
+        if (needed(form.id)) this.detached(this.fill(session, form))
       }
     } catch (error) {
       if (!this.done) {
@@ -2515,6 +2521,8 @@ export class OpenCodeConnection implements AgentConnection {
           `Could not read what OpenCode waits for: ${(error as Error).message}`,
         )
       }
+    } finally {
+      session.waitingReads.delete(answered)
     }
   }
 
@@ -2966,7 +2974,23 @@ export class OpenCodeConnection implements AgentConnection {
     session.requests.clear()
   }
 
+  private async submitAnswer(
+    session: Session,
+    id: string,
+    abort: AbortController,
+    send: () => Promise<unknown>,
+  ): Promise<void> {
+    session.requests.set(id, abort)
+    try {
+      await send()
+      for (const answered of session.waitingReads) answered.add(id)
+    } finally {
+      if (session.requests.get(id) === abort) session.requests.delete(id)
+    }
+  }
+
   private answered(session: Session, requestId: string): void {
+    for (const answered of session.waitingReads) answered.add(requestId)
     session.requests.get(requestId)?.abort(new Error('Answered elsewhere'))
     session.requests.delete(requestId)
   }
@@ -3034,7 +3058,8 @@ export class OpenCodeConnection implements AgentConnection {
           : 'once'
     const note = picked !== 'cancelled' && decision === 'reject' ? picked.note?.trim() : undefined
     try {
-      await this.call('POST', route, { decision, ...(note ? { message: note } : {}) })
+      const body = { decision, ...(note ? { message: note } : {}) }
+      await this.submitAnswer(session, request.id, abort, () => this.call('POST', route, body))
     } catch (error) {
       this.hooks.log('warn', `OpenCode did not take the answer: ${(error as Error).message}`)
       return
@@ -3046,13 +3071,13 @@ export class OpenCodeConnection implements AgentConnection {
 
   private async fill(session: Session, form: FormInfo): Promise<void> {
     const route = `/api/session/${session.id}/form/${form.id}`
-    const cancel = (): Promise<unknown> => this.api.request('DELETE', route).catch(() => {})
+    const cancel = (): Promise<unknown> => this.api.request('DELETE', route)
     const target = this.targets.get(session.id)
     const questions = formQuestions(form)
     const elicitation = questions ? null : formElicitation(form)
     if (!target || session.hidden || (!questions && !elicitation)) {
       if (target && !session.hidden) this.hooks.ignored(session.id, `form ${form.title}`)
-      await cancel()
+      await cancel().catch(() => {})
       return
     }
     const toolId = form.metadata?.tool?.id
@@ -3117,13 +3142,15 @@ export class OpenCodeConnection implements AgentConnection {
     let sent = false
     if (given) {
       try {
-        await this.call('POST', `${route}/reply`, { answer: given })
+        await this.submitAnswer(session, form.id, abort, () =>
+          this.call('POST', `${route}/reply`, { answer: given }),
+        )
         sent = true
       } catch (error) {
         this.hooks.log('warn', `OpenCode did not take the answer: ${(error as Error).message}`)
       }
     }
-    if (!sent) await cancel()
+    if (!sent) await this.submitAnswer(session, form.id, abort, cancel).catch(() => {})
     if (toolId) return
     const current = this.targets.get(session.id)
     if (current) current.apply(session.mapper.settle(callId, sent, current.context()))
