@@ -469,6 +469,7 @@ internal fun InboxView(
                             ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
                             InboxRow(
                                 title = title, subtitle = subtitle, preview = row.title,
+                                failure = row.failureMessage,
                                 tone = if (thread?.isUnreadFailure == true) InboxKindTone.Destructive else row.kindTone,
                                 time = formatCompactRelativeMs(row.timestampMs, now),
                                 selected = wide && (selectedKey == item.key ||
@@ -648,6 +649,7 @@ private fun InboxRow(
     mark: @Composable () -> Unit,
     menu: (@Composable () -> Unit)? = null,
     tone: InboxKindTone = InboxKindTone.Normal,
+    failure: String? = null,
 ) {
     val colors = Palette.colors
     val (labelColor, labelBackground) = when (tone) {
@@ -671,6 +673,7 @@ private fun InboxRow(
                 Text(time, style = YuyuType.tag, color = colors.ink2)
             }
             if (preview != title) Text(preview, style = YuyuType.body, color = colors.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!failure.isNullOrBlank()) Text(failure, style = YuyuType.facts, color = colors.danger)
             Text(
                 subtitle, style = YuyuType.tag, color = labelColor,
                 modifier = Modifier.background(labelBackground, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
