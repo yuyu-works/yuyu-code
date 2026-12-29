@@ -61,9 +61,28 @@ function hasReportableWorkForStarter(
 export function hasOpenReportingChildSessions(
   host: RoutineChildCheckHost,
   sessionId: string,
+  scope: 'all' | 'held' = 'all',
 ): boolean {
-  if (host.outcomeOwed(sessionId)) return true
   const own = host.getLive(sessionId)
+  if (scope === 'held') {
+    // A folder change allows the parent's automatic reports, but holds other queued turns.
+    if (own && !own.turn && !own.deliveringInterSession) {
+      if (own.pendingInterSession.some((item) => !item.from?.ended)) return true
+      if (own.thread.session.queue.some((item) => item.from !== undefined)) return true
+    }
+    return host.cascadeDescendants(sessionId).some((record) => {
+      if (record.origin === 'subagent' || record.archivedAt !== undefined) return false
+      const child = host.getLive(record.id)
+      if (!child || child.turn || child.deliveringInterSession || !host.workOpen(child, true)) {
+        return false
+      }
+      return (
+        child.pendingInterSession.some((item) => isReportableFrom(item.from, sessionId)) ||
+        child.thread.session.queue.some((item) => isReportableFrom(item.from, sessionId))
+      )
+    })
+  }
+  if (host.outcomeOwed(sessionId)) return true
   if (
     own &&
     (own.pendingInterSession.length > 0 ||

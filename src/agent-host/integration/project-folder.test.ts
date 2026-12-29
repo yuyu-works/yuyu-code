@@ -6,7 +6,7 @@ import path from 'node:path'
 import type { HostToMain } from '@shared/host-control'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DATABASES } from '../project-move/rows'
-import { FakeAppServer, turn } from '../testing/fake-app-server'
+import { FakeAppServer, FakeRpcError, turn } from '../testing/fake-app-server'
 import { startTestHost, type TestHost, type TestHostOptions } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -126,7 +126,7 @@ it('keeps the agent session after an unclear refusal until the user goes on with
   expect(renewed.acpSessionId).not.toBe(session.acpSessionId)
 })
 
-it('lets a waiting routine finish its child report before changing another folder', async () => {
+async function reportingRun(queueFollowUp = false) {
   const turns: { threadId: string; turnId: string }[] = []
   const server = new FakeAppServer().on('turn/start', ({ threadId }, self) => {
     const turnId = self.nextTurnId()
@@ -181,9 +181,41 @@ it('lets a waiting routine finish its child report before changing another folde
     report: true,
   })
   const work = await activeTurn(child)
+  if (queueFollowUp) {
+    server.on('turn/steer', () => {
+      throw new FakeRpcError(-32600, 'no active turn to steer')
+    })
+    const next = await sessions.sendFromTool(
+      child,
+      'Check the next issue',
+      { sessionId: parent, title: 'Triage' },
+      false,
+    )
+    expect(next.delivered).toBe('queued')
+  }
   finish(first, 'Waiting for the issue.')
   await window.until(() => routines.waitingForChildren(parent))
+  return { window, host, exited, from, to, runId, routineId, parent, child, work, finish, activeTurn }
+}
 
+it('releases a folder change that would block a queued child turn owed to a routine', async () => {
+  const { window, host, exited, from, to, work, child, finish, activeTurn } =
+    await reportingRun(true)
+  const change = await window.request('projects.changeFolder', { path: from, to })
+  expect(change.current?.phase).toBe('waiting')
+  finish(work, 'First issue checked.')
+  await activeTurn(child, 2)
+  expect(await window.request('projects.folderChange', undefined)).toMatchObject({
+    current: null,
+    last: { id: change.current?.id, ok: false, error: expect.any(String) },
+  })
+  expect(exited()).toBe(false)
+  expect(host.sent.some((message) => message.type === 'host:renewing')).toBe(false)
+})
+
+it('lets a waiting routine finish its child report before changing another folder', async () => {
+  const { window, host, exited, from, to, runId, routineId, parent, work, finish, activeTurn } =
+    await reportingRun()
   const change = await window.request('projects.changeFolder', { path: from, to })
   expect(change.current?.phase).toBe('waiting')
   expect(change.current?.waitingFor).toContainEqual(
