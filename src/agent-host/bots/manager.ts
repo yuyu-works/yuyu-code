@@ -18956,30 +18956,25 @@ export class BotManager {
         })
       }
     }
+    await this.settleIdleHandoffs(options.botId)
+  }
+
+  private async settleIdleHandoffs(botId?: string, requestId?: string): Promise<void> {
     if (this.disposed) return
+    const ready = (h: BotHandoffRecord) =>
+      (!botId || h.botId === botId) &&
+      !this.startingHandoffs.has(h.id) &&
+      h.phase === 'waiting_requests' &&
+      (!requestId || handoffRequestIds(h).includes(requestId)) &&
+      !this.hasActiveHandoffRequests(h) &&
+      !this.hasPendingMainReportForHandoff(h.botId, h) &&
+      !this.hasActiveChildHandoffs(h)
     const staleHandoffs = [...this.handoffs.values()]
-      .filter(
-        (h) =>
-          (!options.botId || h.botId === options.botId) &&
-          !this.startingHandoffs.has(h.id) &&
-          h.phase === 'waiting_requests' &&
-          !this.hasActiveHandoffRequests(h) &&
-          !this.hasPendingMainReportForHandoff(h.botId, h) &&
-          !this.hasActiveChildHandoffs(h),
-      )
+      .filter(ready)
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
       if (this.disposed) return
-      if (
-        this.startingHandoffs.has(handoff.id) ||
-        !this.handoffs.has(handoff.id) ||
-        handoff.phase !== 'waiting_requests' ||
-        this.hasActiveHandoffRequests(handoff) ||
-        this.hasPendingMainReportForHandoff(handoff.botId, handoff) ||
-        this.hasActiveChildHandoffs(handoff)
-      ) {
-        continue
-      }
+      if (this.handoffs.get(handoff.id) !== handoff || !ready(handoff)) continue
       await this.settleHandoffFromRequests(handoff)
     }
   }
@@ -20662,6 +20657,10 @@ export class BotManager {
       }
     }
     if (!scheduled) {
+      // A sibling may have finished while both still counted each other as active.
+      if (this.handoffs.size && sameTurn() && request.status === status) {
+        await this.settleIdleHandoffs(bot.id, request.id)
+      }
       const latest = this.requests.get(request.id)
       if (latest && this.deliveryActions.canAutoArchiveFinishedWork(latest)) {
         await this.deliveryActions.maybeAutoArchiveFinishedWork(latest)
