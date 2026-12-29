@@ -424,10 +424,13 @@ describe('signing in to a company server', () => {
     await start()
     const before = (await app.resolveTeamTransport(id))!
     expect(await app.probeServer(moved.origin)).toMatchObject({ ok: true, existingInstanceId: id })
+    // A discovery refresh at the original address must not invalidate this move.
+    await app.readReceiptKeys(id)
     /** Pages may ask for anything while the new address is being saved. */
     const move = async (): Promise<unknown> => {
       const saved = app.trustAndAddServer({ origin: moved.origin, instanceId: id })
       const [result] = await Promise.allSettled([saved, app.checkSession(id)])
+      if (result.status === 'fulfilled') expect(result.value).toMatchObject({ ok: true })
       return result.status
     }
 
