@@ -10,6 +10,7 @@ import Testing
 
   /// Run each state change at the exact boundary between opening, sending and joining.
   private final class Socket: RelaySocket {
+    let writing: @Sendable () throws -> Void
     let opening: @Sendable () async throws -> Void
     let answering: @Sendable () async throws -> Void
     private let sent = Mutex<[String]>([])
@@ -17,13 +18,20 @@ import Testing
 
     init(
       opening: @escaping @Sendable () async throws -> Void = {},
+      writing: @escaping @Sendable () throws -> Void = {},
       answering: @escaping @Sendable () async throws -> Void = {}
     ) {
+      self.writing = writing
       self.opening = opening
       self.answering = answering
     }
 
     func open() async throws { try await opening() }
+    func sendConnect(_ text: String) async throws {
+      try writing()
+      send(.text(text))
+    }
+
     func send(_ message: RelaySocketMessage) {
       guard case .text(let text) = message,
         let body = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)),
@@ -37,6 +45,21 @@ import Testing
     }
     func close() {}
     func drained(below limit: Int) async {}
+  }
+
+  @Test func aCloseWhenTheConnectWriteFailsDoesNotRefuseTheGrant() async throws {
+    let f = Fixture()
+    let service = f.service()
+    let first = try #require(await service.token(refused: nil))
+    let socket = Socket(
+      writing: { throw RelaySocketClosed(code: 4401) },
+      answering: { throw RelaySocketClosed(code: 4401) })
+    let outcome = try await Relay.dial(
+      relays: [RelayEndpoint(origin: f.main)], id: Self.host, token: { first },
+      timeout: .seconds(2), regions: service, open: { _, _ in socket })
+    guard case .unreachable = outcome else { Issue.record("Expected an incomplete write"); return }
+    #expect(socket.tokens.isEmpty)
+    #expect(await service.token(refused: nil) == first)
   }
 
   @Test(arguments: [401, 403, 4401, 4403])

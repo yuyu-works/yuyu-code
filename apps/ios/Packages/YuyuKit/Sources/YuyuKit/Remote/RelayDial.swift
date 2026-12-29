@@ -363,7 +363,23 @@ extension Relay {
         socket.close()
         return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
-      socket.send(.text(connectMessage(token: credential)))
+      let frame = connectMessage(token: credential)
+      if endpoint.sendsToken, regions != nil {
+        do {
+          try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await socket.sendConnect(frame)
+          } onCancel: {
+            socket.close()
+          }
+        } catch {
+          socket.close()
+          return .settled(
+            nil, outcome: Task.isCancelled ? nil : .unreachable, tierIndex: tierIndex, attemptId: attemptId)
+        }
+      } else {
+        socket.send(.text(frame))
+      }
       do {
         while true {
           guard case .text(let text) = try await socket.receive() else { continue }
