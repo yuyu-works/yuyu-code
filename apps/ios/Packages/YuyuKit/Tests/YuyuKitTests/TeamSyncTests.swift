@@ -1157,6 +1157,37 @@ struct TeamSyncTests {
     return TeamServer(base: TeamWorld.url, fetch: fetch) { _ in .token(person.id) }
   }
 
+  @Test func onlyTheRestoringTeamWaitsTenMinutesBetweenAutomaticReads() async throws {
+    let setting = Setting()
+    let (active, restoring) = (setting.world, TeamWorld("Maps", number: 3))
+    let phone = try TestPhone(active, setting.tang)
+    let sync = phone.start(Self.server(active, restoring, for: setting.tang))
+    restoring.change { $0.instead["chain/from/0"] = .refusal(409, "restore_replay_mode") }
+    await sync.refresh(open: restoring.id)
+    // An inconclusive manual read must not cancel the original ten-minute wait.
+    restoring.change { $0.once["chain/from/0"] = .nothing }
+    await sync.refresh(open: restoring.id)
+    #expect(await sync.load().first { $0.id == restoring.id }?.reach == .unreached)
+    for minute in 1...10 {
+      active.pass(60)
+      active.change { $0.asked = [] }
+      restoring.change { $0.asked = [] }
+      await sync.refresh(open: restoring.id, timed: true)
+      #expect(active.now.asked.contains { $0.contains("/chain/from/") })
+      #expect(restoring.now.asked.contains { $0.contains("/chain/from/") } == (minute == 10))
+    }
+
+    // A refresh from the user or a change notification goes through right away.
+    restoring.change { $0.instead = [:] }
+    await sync.refresh(open: restoring.id)
+    let back = try #require(await sync.load().first { $0.id == restoring.id })
+    #expect(!back.isRestoring && back.readAt != nil)
+    active.pass(60)
+    restoring.change { $0.asked = [] }
+    await sync.refresh(timed: true)
+    #expect(restoring.now.asked.contains { $0.contains("/chain/from/") })
+  }
+
   @Test func aTeamThatIsNotAskedForAnyMoreIsNotOutOfReach() async throws {
     let setting = Setting()
     let (first, second) = (setting.world, TeamWorld("会员组", number: 3))

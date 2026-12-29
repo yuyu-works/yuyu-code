@@ -498,6 +498,23 @@ struct TeamApprovingTests {
     #expect(world.request(newcomer.request).status == "approved")
   }
 
+  @Test func comparingDigitsRespectsTheRestoreInterval() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = await setting.opened()
+    let newcomer = try await setting.newcomer()
+    await sync.refresh(open: world.id)
+    let device = try #require(await sync.team?.waiting.first)
+    try await sync.startCheck(of: device, in: world.id)
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    world.change { $0.once[chain] = .refusal(409, "restore_replay_mode") }
+    await sync.refresh(open: world.id)
+    world.change { $0.asked = [] }
+    await sync.readCheck(of: newcomer.request, in: world.id)
+    #expect(world.now.asked.isEmpty)
+    #expect(await sync.team?.isRestoring == true)
+  }
+
   @Test func theServerSaysWhyItLetsNobodyIn() async throws {
     let setting = try Setting()
     let (world, lin) = (setting.world, setting.lin)

@@ -284,18 +284,18 @@ final class TeamsModel {
       while let wait = next {
         if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
         guard !Task.isCancelled else { return }
-        next = await self?.look()
+        next = await self?.look(timed: wait > 0)
       }
     }
   }
 
   /// One attempt; how long to wait for the next, or nil when another took its place.
-  private func look() async -> Double? {
+  private func look(timed: Bool = false) async -> Double? {
     guard let sync else { return nil }
     late = Task { [weak self] in
       if (try? await Task.sleep(for: .seconds(10))) != nil { self?.isSlow = true }
     }
-    let listing = await sync.refresh(open: shown?.id)
+    let listing = await sync.refresh(open: shown?.id, timed: timed)
     let teams = await sync.load()
     guard !Task.isCancelled, sync === self.sync else { return nil }
     late?.cancel()

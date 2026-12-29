@@ -205,6 +205,24 @@ struct TeamRekeyingTests {
     #expect(world.now.elapsed == seconds && setting.tries == 3)
   }
 
+  @Test func aRestoreDuringRenewalDoesNotTriggerAnotherRead() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    let sync = await setting.opened(
+      while: setting.time {
+        world.change {
+          $0.asked = []
+          $0.once[chain] = .refusal(409, "restore_replay_mode")
+        }
+      })
+    world.expel(setting.he)
+    await setting.look(sync)
+    #expect(await sync.team?.isRestoring == true)
+    #expect(world.now.asked.count { $0.hasSuffix(chain) } == 1)
+    #expect(setting.tries == 0)
+  }
+
   @Test func aComputerThatWasFasterIsEnough() async throws {
     let setting = try Setting()
     let (world, chen) = (setting.world, setting.chen)
