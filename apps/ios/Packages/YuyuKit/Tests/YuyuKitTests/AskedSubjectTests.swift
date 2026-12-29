@@ -1221,4 +1221,48 @@ struct AskedSubjectTests {
     #expect(
       !AskedSubject.cardCommandFit("a\u{200B}.swift", maxLines: 2, availableWidth: width, isCommand: false).fitsWhole)
   }
+
+  @Test func swarmFallbackTitleFormatsThirdPartyMcpElicitationTitle() throws {
+    var form = try tool(json(title: "mcp__github__create_issue", kind: "other", raw: nil))
+    form.permission?.elicitation = .form(server: "github", message: "Fill details", fields: [])
+    #expect(
+      SwarmPendingApproval(
+        entry: .tool(form), memberName: "worker", sessionId: "s", requestedAt: 1, fallbackTitle: "Approval") == nil)
+    #expect(SwarmPendingApproval.fallbackToolTitle(form, fallbackTitle: "Approval") == "github: create_issue")
+
+    var thirdPartyKettuPrefix = form
+    thirdPartyKettuPrefix.title = "mcp__kettu_notes__add"
+    #expect(
+      SwarmPendingApproval.fallbackToolTitle(thirdPartyKettuPrefix, fallbackTitle: "Approval") == "kettu_notes: add")
+
+    var builtin = form
+    builtin.title = "mcp__kettu__terminal_run"
+    #expect(
+      SwarmPendingApproval.fallbackToolTitle(builtin, fallbackTitle: "Approval")
+        == YuyuBrand.builtinToolTitle("terminal_run"))
+
+    var withQuestion = form
+    withQuestion.question = "Which repository?"
+    #expect(SwarmPendingApproval.fallbackToolTitle(withQuestion, fallbackTitle: "Approval") == "Which repository?")
+
+    var withTemplate = form
+    withTemplate.titleTemplate = HostMessage("elicitation.formTitle", ["server": "github"])
+    let expectedTemplate = try #require(withTemplate.titleTemplate?.text)
+    #expect(SwarmPendingApproval.fallbackToolTitle(withTemplate, fallbackTitle: "Approval") == expectedTemplate)
+
+    var command = try tool(json(title: "mcp__github__create_issue", kind: "execute", raw: nil))
+    command.permission?.elicitation = .form(server: "github", message: "Fill details", fields: [])
+    #expect(SwarmPendingApproval.fallbackToolTitle(command, fallbackTitle: "Approval") == "mcp__github__create_issue")
+
+    var blank = form
+    blank.title = "   "
+    #expect(SwarmPendingApproval.fallbackToolTitle(blank, fallbackTitle: "Approval") == "Approval")
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let swarmModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Swarm/SwarmModel.swift"), encoding: .utf8)
+    #expect(swarmModel.contains("SwarmPendingApproval.fallbackToolTitle(tool, fallbackTitle: fallbackTitle)"))
+  }
 }
