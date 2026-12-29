@@ -6,7 +6,7 @@
 
 import '@renderer/features/inbox/inbox.css'
 import './overview.css'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive03Icon,
   ArrowDown01Icon,
@@ -41,6 +41,7 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { OverviewAwayCard } from './overview-away-card'
 import { OverviewDetailPane } from './overview-detail-pane'
+import { sameOverviewRound } from './overview-round'
 import { useOverviewInboxModel } from './overview-inbox-model'
 import { OverviewInboxView } from './overview-inbox-view'
 import {
@@ -163,6 +164,18 @@ export default function OverviewPage() {
     }
   }, [archivingBatch, pickedItems, pickedKeys.length, setPicked])
   const pickedStoppable = useMemo(() => pickedItems.filter((item) => item.canStop), [pickedItems])
+  const visiblePicks = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    visiblePicks.current = new Set(pickedItems.map((item) => item.key))
+  }, [pickedItems])
+  const clearSucceeded = (keys: readonly string[]) => {
+    const ui = useOverviewUiStore.getState()
+    if (!ui.pickMode || !keys.length) return
+    const succeeded = new Set(keys)
+    const remaining = ui.pickedKeys.filter((key) => !succeeded.has(key))
+    if (remaining.length) ui.setPicked(remaining)
+    else ui.exitPickMode()
+  }
   const pickedArchivable = useMemo(
     () => pickedItems.filter((item) => item.canArchive),
     [pickedItems],
@@ -249,8 +262,24 @@ export default function OverviewPage() {
         .map((item) => item.id)
       const taskIds = pickedArchivable.filter((item) => item.kind === 'flow').map((item) => item.id)
       // Child sessions in the detail list are not selectable rows.
-      const allOk = await archivePickedWithUndo(sessionIds, taskIds, false)
-      if (allOk) exitPickMode()
+      const shown = new Map(pickedArchivable.map((item) => [item.key, item]))
+      const changed: string[] = []
+      await archivePickedWithUndo(sessionIds, taskIds, false, {
+        keep: (kind, id) => {
+          const item = shown.get(`${kind}:${id}`)
+          if (!item || !visiblePicks.current.has(item.key)) return false
+          if (sameOverviewRound(item)) return true
+          changed.push(item.title)
+          return false
+        },
+        archived: (sessions, tasks) => clearSucceeded([
+          ...sessions.map((id) => `session:${id}`),
+          ...tasks.map((id) => `task:${id}`),
+        ]),
+      })
+      if (changed.length) {
+        toast(t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }), undefined, { tone: 'warning' })
+      }
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
@@ -694,9 +723,8 @@ export default function OverviewPage() {
         targets={stopTargets ?? []}
         open={stopTargets !== null && stopTargets.length > 0}
         onOpenChange={(open) => !open && setStopTargets(null)}
-        onSettled={() => {
-          if (pickMode) exitPickMode()
-        }}
+        isPicked={pickMode ? (key) => visiblePicks.current.has(key) : undefined}
+        onSettled={pickMode ? clearSucceeded : undefined}
       />
 
       {deleteTarget && deleteTarget.kind === 'flow' && deleteTarget.activityTask && (

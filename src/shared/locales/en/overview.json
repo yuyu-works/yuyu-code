@@ -187,6 +187,7 @@
       "keepGoing": "Keep running"
     },
     "toast": {
+      "roundChanged": "Skipped {{names}} because the round changed. Review the selection and try again.",
       "sent": "Sent",
       "partialStopFailed": "Stopped {{done}} of {{total}}. Failed: {{names}}",
       "stopFailed": "Could not stop ({{names}}): {{error}}"
