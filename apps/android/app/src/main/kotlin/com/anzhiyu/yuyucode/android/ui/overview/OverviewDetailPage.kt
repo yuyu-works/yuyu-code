@@ -92,7 +92,7 @@ internal fun OverviewDetailPage(
             if (item.activity.isNotBlank()) Text(item.activity, style = YuyuType.body, color = colors.ink)
             item.waiting?.let { route ->
                 TextButton(onClick = { onNavigate(route) }) {
-                    Text(YuyuStrings.t("Needs you (Inbox)"), color = colors.primaryInk)
+                    Text(YuyuStrings.t("Needs you (Inbox)"), color = colors.att)
                 }
             }
             when {
@@ -274,7 +274,7 @@ private fun WorkflowAnswer(
                 else YuyuStrings.t("Sending…")
             Text(label, Modifier.weight(1f), color = colors.ink, style = YuyuType.facts)
             if (phase == OverviewAnswerPhase.WAITING) TextButton(onClick = { app.overviewWorkflowAnswers.undo(key) }) {
-                Text(YuyuStrings.t("Undo"), color = colors.primaryInk)
+                Text(YuyuStrings.t("Undo"), color = colors.att)
             }
         }
         return
