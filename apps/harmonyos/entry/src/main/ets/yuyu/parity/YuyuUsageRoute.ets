@@ -193,6 +193,7 @@ export struct YuyuUsageRoute {
       this.select(this.hostId);
       return;
     }
+    this.feed?.setForeground(this.store.inForeground !== false);
     if (this.target && !this.sameTarget(this.target)) this.dismiss();
     const hosts = this.store.hosts.map((h): UsageHost =>
       ({ id: h.id, name: h.name, online: this.store.hostOnline(h.id) }));
@@ -297,7 +298,8 @@ export struct YuyuUsageRoute {
     }, (): UsageCalendar => {
       const calendar = new UsageCalendar(i18n.getCalendar(this.language).getFirstDayOfWeek() - 1, i18n.getTimeZone().getID());
       return usageCalendar(calendar, this.focus);
-    });
+    }, Date.now, this.focus ? undefined : this.store.deviceCache ?? undefined);
+    this.feed.setForeground(this.store.inForeground !== false);
     const previous = this.input?.usage;
     if (previous) {
       this.feed.setScope(previous.scope);

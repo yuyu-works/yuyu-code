@@ -167,7 +167,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   for (const host of state.hosts) {
     const failed = host.error !== null || host.status?.unavailable === true;
     const unsupported = input.unsupported?.includes(host.id);
-    if (!host.online || unsupported || failed || state.late.includes(host.id) || host.readAt === null) {
+    if (!host.online || unsupported || failed || host.cached || state.late.includes(host.id) || host.readAt === null) {
       board.issues.push({ name: host.name, phase: !host.online ? 'offline' : unsupported ? 'unsupported' : failed ? 'failed' : 'reading',
         readAt: host.readAt });
     }

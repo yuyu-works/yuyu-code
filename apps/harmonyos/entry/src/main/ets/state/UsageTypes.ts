@@ -85,6 +85,7 @@ export interface UsagePage {
 }
 export interface UsageHost { id: string; name: string; online: boolean; }
 export interface UsageHostState extends UsageHost {
+  cached?: boolean;
   readAt: number | null;
   error: string | null;
   status: UsageStatus | null;

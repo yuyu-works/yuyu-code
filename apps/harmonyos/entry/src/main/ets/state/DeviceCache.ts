@@ -10,6 +10,17 @@ import type {
 import { decodeReadAheadSnapshotBytes } from './LiveSessions';
 import type { HostFileList } from './LiveSessions';
 import type { PictureStore } from './PictureCache';
+import { currentCryptoPrimitives, encodeHex, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
+
+export interface UsageFile {
+  valid(): boolean;
+  read(): Promise<string | undefined>;
+  write(text?: string): Promise<void>;
+}
+
+async function usageDigest(id: string): Promise<string> {
+  return encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(id)));
+}
 
 export interface CacheFileOps {
   exists?(path: string): boolean;
@@ -697,6 +708,59 @@ export class DeviceCache {
 
   private hostFolder(hostId: string): string {
     return this.folder + '/' + cacheFileKey(hostId);
+  }
+
+  private usageOwner?: string;
+  private usageKey?: Promise<string>;
+
+  selectUsageOwner(owner: string): void {
+    if (owner === this.usageOwner && this.usageKey) return;
+    const switching = this.usageOwner !== undefined && owner !== this.usageOwner;
+    this.usageOwner = owner;
+    const key = usageDigest(owner).catch((): string => '');
+    this.usageKey = key;
+    void this.enqueue(async (): Promise<void> => {
+      const digest = await key;
+      if (!digest && this.usageKey === key) this.usageKey = undefined;
+      if (!digest && !switching) return;
+      for (const host of this.files.list(this.folder)) {
+        for (const dir of this.files.list(host)) {
+          if (dir.startsWith(host + '/usage-') && (switching || dir !== host + '/usage-' + digest)) {
+            this.files.remove(dir, true);
+          }
+        }
+      }
+    });
+  }
+
+  // Capture ownership and both removal counters before the network request.
+  usageFile(hostId: string): UsageFile {
+    const revision = this.projectTreeRevision(hostId);
+    const owner = this.usageKey;
+    const valid = (): boolean => owner !== undefined && owner === this.usageKey && revision === this.projectTreeRevision(hostId);
+    const path = async (): Promise<string> => {
+      const key = await owner;
+      if (!key) throw new Error('No usage cache owner');
+      return this.hostFolder(hostId) + '/usage-' + key + '/' + await usageDigest(hostId) + '.json';
+    };
+    return {
+      valid,
+      read: async (): Promise<string | undefined> => {
+        try {
+          const file = await path();
+          return valid() ? this.files.read(file) : undefined;
+        } catch { return undefined; }
+      },
+      write: (text?: string): Promise<void> => this.enqueue(async (): Promise<void> => {
+        try {
+          const file = await path();
+          if (!valid()) return;
+          if (text === undefined) this.files.remove(file, false);
+          else if (this.pictures) await this.pictures.files.write(file, utf8Encode(text));
+          else this.files.write(file, text);
+        } catch { /* The network reading remains usable. */ }
+      }),
+    };
   }
 
   private listsFile(hostId: string): string {

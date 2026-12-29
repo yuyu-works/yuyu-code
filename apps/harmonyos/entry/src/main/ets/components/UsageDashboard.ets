@@ -1,5 +1,6 @@
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { usageFilterStrings } from '../theme/UsageFilterStrings';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
 import type { DayRange, UsageCurrency, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
 import { UsageBarChart, UsageDonut, UsageHeatmap, usageChartColors } from './UsageCharts';
@@ -216,7 +217,10 @@ export struct UsageDashboard {
     const colors = usageChartColors(this.palette).series;
     return colors[(index >= 0 ? index : order.length) % colors.length];
   }
-  private agentName(id: string): string { return this.agentNames[id] ?? id; }
+  private agentName(id: string): string {
+    if (!id) return usageFilterStrings(this.language === 'zh-CN' ? 'zh-CN' : 'en').allAgents;
+    return this.agentNames[id] ?? id;
+  }
   private seriesTotal(id: string): number {
     return this.trend.bars.reduce((sum: number, bar: UsageTrendBar): number => sum + (bar.byAgent.get(id) ?? 0), 0);
   }

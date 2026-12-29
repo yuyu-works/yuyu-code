@@ -175,10 +175,14 @@ test('a late usage response cannot replace another host, connection or signed-in
 });
 
 test('usage forwards relevant events and closes readers, listeners and clocks on departure', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const before = f.calls.length;
   for (const fn of f.events) fn('a', { type: 'usage.changed', raw: { type: 'usage.changed' } });
+  await settle();
+  assert.equal(f.calls.length, before);
+  t.mock.timers.tick(15000);
   await settle();
   assert.ok(f.calls.length > before);
   const feed = f.page.feed;
@@ -723,10 +727,11 @@ function logReading(f, host, status, fromComputer) {
   for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
 }
 
-async function refreshSummary(f, fail = false) {
+async function refreshSummary(t, f, fail = false) {
   const summary = Promise.withResolvers();
   f.gates.set('a', summary);
   for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  t.mock.timers.tick(15000);
   await settle();
   if (fail) summary.reject(new Error('summary failed'));
   else summary.resolve(32);
@@ -736,6 +741,7 @@ async function refreshSummary(f, fail = false) {
 }
 
 test('re-import requires a fresh tap after summary recovery despite a late status reply', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const status = await f.store.requestHost('a', 'usage.status');
@@ -744,9 +750,9 @@ test('re-import requires a fresh tap after summary recovery despite a late statu
   intercept(f, 'usage.status', () => ++reads === 1 ? gate.promise : status);
   const old = confirmRecords(f, 'logs');
   assert.equal(reads, 1);
-  await refreshSummary(f, true);
+  await refreshSummary(t, f, true);
   const available = controls(f.page).map(item => item.label);
-  await refreshSummary(f);
+  await refreshSummary(t, f);
   gate.resolve(status);
   await settle();
   assert.deepEqual(writes(f), []);
@@ -762,13 +768,14 @@ test('re-import requires a fresh tap after summary recovery despite a late statu
 });
 
 test('re-import accepts a late status reply once when the summary refresh succeeds', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const status = await f.store.requestHost('a', 'usage.status');
   const gate = Promise.withResolvers();
   intercept(f, 'usage.status', () => gate.promise);
   confirmRecords(f, 'logs');
-  await refreshSummary(f);
+  await refreshSummary(t, f);
   assert.deepEqual(writes(f), []);
   gate.resolve(status);
   await settle();
@@ -777,6 +784,7 @@ test('re-import accepts a late status reply once when the summary refresh succee
 });
 
 test('re-import queued before a failed summary stays invalid after recovery', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const gate = Promise.withResolvers();
@@ -788,8 +796,8 @@ test('re-import queued before a failed summary stays invalid after recovery', as
   confirmRecords(f, 'logs');
   await settle();
   assert.equal(canSend(false, false), true);
-  await refreshSummary(f, true);
-  await refreshSummary(f);
+  await refreshSummary(t, f, true);
+  await refreshSummary(t, f);
   assert.equal(canSend(false, true), false);
   gate.reject(new HostRequestNotStarted('offline'));
   await settle();
@@ -799,6 +807,7 @@ test('re-import queued before a failed summary stays invalid after recovery', as
 });
 
 test('a failed summary cancels the final status read but preserves an in-flight re-import receipt', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   for (const method of ['usage.status', 'usage.reimport']) {
     const f = route(t, 'a');
     await settle();
@@ -806,7 +815,7 @@ test('a failed summary cancels the final status read but preserves an in-flight 
     confirmRecords(f, 'logs');
     await settle();
     assert.equal(sent.length, 1);
-    await refreshSummary(f, true);
+    await refreshSummary(t, f, true);
     if (method === 'usage.status') {
       assert.deepEqual(canceled, [sent[0].request.id]);
       assert.equal(f.timers.size, 0);
@@ -827,6 +836,7 @@ test('a failed summary cancels the final status read but preserves an in-flight 
 });
 
 test('re-import keeps the selected log through a failed summary refresh and reordered rows', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const status = await f.store.requestHost('a', 'usage.status');
@@ -839,6 +849,7 @@ test('re-import keeps the selected log through a failed summary refresh and reor
   assert.match(textOn(f.page), /Re-import codex/);
   f.failed.add('a');
   for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  t.mock.timers.tick(15000);
   await settle();
   assert.match(textOn(f.page), /Re-import codex/);
   f.failed.clear();
@@ -1189,4 +1200,126 @@ test('re-import reports a scan error even when the computer accepted the request
   assert.equal(writes(f).length, 1);
   assert.match(f.toast.at(-1), /not all logs could be read.*records may have changed/i);
   assert.doesNotMatch(f.toast.at(-1), /unreadable log/);
+});
+
+test('usage reads each computer once on open, then combines changes per computer with a trailing read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
+  const f = route(t);
+  f.failed.clear();
+  const reads = host => f.calls.filter(([id, method, params]) =>
+    id === host && method === 'usage.summary' && params.clock).length;
+  const change = host => {
+    for (const event of f.events) event(host, { raw: { type: 'usage.changed' } });
+  };
+  await settle();
+  assert.equal(f.calls.filter(([id, method]) => id === 'a' && method === 'usage.sync').length, 1);
+  assert.equal(f.calls.filter(([id, method, params]) => id === 'a' && method === 'usage.summary' && !params.clock).length, 1);
+  assert.deepEqual([reads('a'), reads('b')], [1, 1]);
+  const slow = Promise.withResolvers();
+  f.gates.set('a', slow);
+  change('a');
+  t.mock.timers.tick(14999);
+  change('a');
+  await settle();
+  assert.equal(reads('a'), 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(reads('a'), 2);
+  change('a');
+  change('a');
+  change('b');
+  await settle();
+  assert.equal(reads('b'), 2);
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(reads('a'), 2);
+  slow.resolve(36);
+  await settle();
+  assert.equal(reads('a'), 3);
+  change('a');
+  f.store.inForeground = false;
+  f.page.syncHosts();
+  change('b');
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.deepEqual([reads('a'), reads('b')], [3, 2]);
+  f.store.inForeground = true;
+  f.page.syncHosts();
+  f.page.syncHosts();
+  await settle();
+  assert.deepEqual([reads('a'), reads('b')], [4, 3]);
+  change('a');
+  f.page.aboutToDisappear();
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(reads('a'), 4);
+});
+
+test('usage publishes the first daily figures before hours and other computers, then marks a failure', async t => {
+  const f = route(t);
+  f.failed.clear();
+  const hours = Promise.withResolvers(), slow = Promise.withResolvers();
+  f.gates.set('b', slow);
+  const request = f.store.requestHost;
+  f.store.requestHost = (id, method, params) => id === 'a' && method === 'usage.summary' && !params.clock
+    ? hours.promise : request(id, method, params);
+  await settle();
+  assert.equal(f.board().today, 32);
+  assert.deepEqual(f.board().issues.find(item => item.name === 'B'), { name: 'B', phase: 'reading', readAt: null });
+  slow.reject(new Error('unavailable'));
+  hours.reject(new Error('no hour support'));
+  await settle();
+  assert.equal(f.board().today, 32);
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'failed');
+});
+
+test('usage refresh and range changes bypass a pending notification and consume it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
+  const f = route(t, 'a');
+  const reads = () => f.calls.filter(([, method, params]) => method === 'usage.summary' && params.clock).length;
+  await settle();
+  f.page.feed.receive('a', { type: 'event', event: { type: 'usage.changed' } });
+  f.props().onRefresh('a');
+  await settle();
+  assert.equal(reads(), 2);
+  f.page.feed.changed('a');
+  f.props().onRangeChange({ kind: 'days', days: 7 });
+  await settle();
+  assert.equal(reads(), 3);
+  f.props().onScopeChange('kettu');
+  await settle();
+  assert.equal(reads(), 4);
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(reads(), 4);
+});
+
+test('the first fresh computer replaces online placeholders without dropping offline figures', async t => {
+  const f = route(t);
+  f.failed.clear();
+  await settle();
+  f.props().onRefresh('');
+  await settle();
+  assert.equal(f.board().today, 40);
+  const a = Promise.withResolvers(), b = Promise.withResolvers();
+  f.gates.set('a', a);
+  f.gates.set('b', b);
+  f.props().onRefresh('');
+  await settle();
+  assert.equal(f.board().today, 40);
+  a.resolve(45);
+  await settle();
+  assert.equal(f.board().today, 45);
+  assert.deepEqual(f.board().page.hostIds, ['a']);
+  assert.equal(f.board().allHostsValue, '32');
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'reading');
+  b.reject(new Error('unavailable'));
+  await settle();
+  assert.equal(f.board().today, 45);
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'failed');
+  const online = f.store.hostOnline;
+  f.store.hostOnline = id => id !== 'b' && online(id);
+  f.reconnect('b');
+  assert.equal(f.board().today, 53);
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'offline');
 });

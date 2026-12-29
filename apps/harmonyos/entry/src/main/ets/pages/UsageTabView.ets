@@ -258,7 +258,7 @@ export struct UsageTabView {
   }
 
   private hostNotice(host: UsageCacheHost): string {
-    if (host.online && host.error) return host.name + (host.readAt === null ?
+    if (host.online && (host.error || host.cached)) return host.name + (host.readAt === null ?
       this.t(' · usage unavailable', ' · 暂时无法读取用量') :
       this.t(' · showing usage read ', ' · 显示上次读取的数据 ') + this.readTime(host.readAt));
     if (host.online) return host.name + this.t(' has not answered yet', ' 尚未回应');
@@ -701,7 +701,8 @@ export struct UsageTabView {
 
   @Builder
   private Notices() {
-    ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
+    ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || host.cached === true || (host.readAt === null && host.error === null) ||
+      this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
       Row({ space: 6 }) {
         YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 }).margin({ top: 3 });
         Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3).layoutWeight(1);

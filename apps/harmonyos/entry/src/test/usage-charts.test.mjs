@@ -80,3 +80,13 @@ test('a selected day and the chart axis use currency symbols resolved for the wh
   board.refresh();
   assert.equal(board.amount(2), '$2.00');
 });
+
+test('numeric-only readings label the combined series without an agent identifier', () => {
+  const { usageFilterStrings } = load('theme/UsageFilterStrings.ets');
+  const { UsageDashboard } = load('components/UsageDashboard.ets', { ...format, ...stats, usageFilterStrings });
+  const board = new UsageDashboard.struct();
+  for (const language of ['en', 'zh-CN']) {
+    board.language = language;
+    assert.equal(board.agentName(''), usageFilterStrings(language).allAgents);
+  }
+});
