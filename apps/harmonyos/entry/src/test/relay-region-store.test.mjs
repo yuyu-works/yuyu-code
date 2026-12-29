@@ -3703,7 +3703,7 @@ test('joins recheck the credential after WebSocket open and pinned upgrade', asy
   for (const error of [failure, pinned]) assert.match(error.message, /credential no longer valid/);
 });
 
-test('after restart the first dial uses the saved region credential with the account and main silent', async () => {
+async function savedRegion(extended = false) {
   const reading = { account: { id: 'a', email: 'user@example.invalid' }, subscription: { status: 'active' } };
   const vault = { value: JSON.stringify({ refreshToken: 'first', pending: null, reading }),
     read() { return this.value; }, write(value) { this.value = value; } };
@@ -3714,13 +3714,19 @@ test('after restart the first dial uses the saved region credential with the acc
   };
   const silent = deferred();
   let online = true;
+  const requests = [];
   const now = () => f.wall;
   const service = new kit.AccountService({
     async request(path) {
-      if (!online) return silent.promise;
+      if (!online) {
+        requests.push(path);
+        if (path === '/api/oauth/revoke') return { status: 200, body: '{}' };
+        if (!extended || path !== '/api/oauth/token') return silent.promise;
+      }
       const body = path === '/api/oauth/token'
-        ? { access_token: 'access', refresh_token: 'rotated', expires_in: 3600 }
-        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'] };
+        ? { access_token: 'access', refresh_token: online ? 'rotated' : 'again', expires_in: 3600 }
+        : { token: 'kr1.near', expiresAt: now() + 300000, relayGroups: ['community'],
+          validUntil: extended ? now() + 3600000 : undefined };
       return { status: 200, body: JSON.stringify(body) };
     },
   }, now);
@@ -3728,11 +3734,16 @@ test('after restart the first dial uses the saved region credential with the acc
   const f = setup(open());
   assert.ok(await open().relayToken());
   online = false;
-  assert.ok(f.account.initialize());
   f.files.set('/cache/relay-regions.json', kit.serializeRegionCache({
     version: 1, signed: f.answer, serial: 1, etag: f.etag,
   }));
   f.respond = () => silent.promise;
+  return { f, relay, silent, requests };
+}
+
+test('after restart the first dial uses the saved region credential with the account and main silent', async () => {
+  const { f, silent } = await savedRegion();
+  assert.ok(f.account.initialize());
   const start = deferred();
   const verify = f.verify;
   f.verify = async signed => { await start.promise; return verify(signed); };
@@ -3761,6 +3772,72 @@ test('after restart the first dial uses the saved region credential with the acc
   assert.ok(calls[0]?.[0] === near && calls[0][1], 'restart missed the nearby relay on the first dial');
   assert.equal((await attempt).reason, 'offline');
 });
+
+for (const mode of ['restore', 'access pending', 'sign out', 'refused', 'disabled', 'empty', 'locked']) {
+  test('an asynchronous vault read during the first dial: ' + mode, async () => {
+    const { f, relay, silent, requests } = await savedRegion(mode !== 'access pending');
+    const read = Promise.withResolvers();
+    const original = relay.value;
+    relay.readAsync = () => read.promise;
+    assert.ok(f.account.initialize());
+    await f.initialize();
+    const writes = [];
+    const wire = relayTransports({ webSocket: { createWebSocket() {
+      const hooks = {};
+      return {
+        on(name, hook) { hooks[name] = hook; }, off() {}, close() {},
+        async connect(url) { this.url = url; hooks.open(null); return true; },
+        async send(value) {
+          const message = JSON.parse(value);
+          writes.push([new URL(this.url).host, message.type, message.token === 'kr1.near']);
+          return false;
+        },
+      };
+    } } });
+    const near = region('hk').origin;
+    const link = new kit.HostConnection(new wire.HarmonyTransportDialer(), {
+      prepareRelayToken: refused => f.store.token(refused),
+      relayCredentialCheck: value => f.store.relayCredentialCheck(value),
+      resolveRelayTargets: (relay, opts) => f.store.resolveTargets(relay, opts),
+    }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+    const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+    const id = kit.encodeBase64Url(key.publicKey);
+    const attempt = link.prepareRelay({ id, hostKey: id, addresses: [],
+      relay: { id: 'a'.repeat(26), urls: [main] }, lastRelay: near }, key, { timeoutMs: 2000 }).catch(error => error);
+    try {
+      await turn();
+      const path = mode === 'access pending' ? '/api/oauth/token' : '/api/v1/relay/token';
+      assert.equal(requests.filter(p => p === path).length, 1);
+      assert.deepEqual(writes, []);
+      const other = [];
+      const shared = f.account.relayToken().then(grant => other.push(grant?.token === 'kr1.near'));
+      if (mode === 'sign out') await f.account.signOut();
+      if (mode === 'refused') f.account.refuseRelayCredential('kr1.near');
+      if (mode === 'disabled') f.store.setRelayOn(false);
+      if (mode === 'locked') read.reject(new Error('locked'));
+      else read.resolve(mode === 'empty' ? null : original);
+      await turn();
+      if (mode === 'restore' || mode === 'access pending') {
+        assert.equal(f.account.usableRelayToken?.token, 'kr1.near');
+        assert.deepEqual(writes[0], [new URL(near).host, 'connect', true]);
+        assert.deepEqual(other, [true]);
+      } else {
+        assert.deepEqual(writes, []);
+        assert.ok(!other.includes(true));
+        if (mode === 'locked' || mode === 'empty') assert.deepEqual(other, []);
+      }
+      assert.equal(requests.filter(p => p === path).length, 1);
+      silent.resolve({ status: 200, body: JSON.stringify({ token: 'kr1.fresh', expiresAt: f.wall + 3600000 }) });
+      await shared;
+      await turn();
+      if (['restore', 'empty', 'locked'].includes(mode)) assert.equal(f.account.usableRelayToken?.token, 'kr1.fresh');
+      if (mode === 'sign out' || mode === 'disabled') assert.deepEqual(writes, []);
+    } finally {
+      silent.resolve({ status: 503, responseCode: 503, body: '{}' });
+      await attempt;
+    }
+  });
+}
 
 test('the account service failure reaches the connection summary in both languages', async () => {
   const f = setup();

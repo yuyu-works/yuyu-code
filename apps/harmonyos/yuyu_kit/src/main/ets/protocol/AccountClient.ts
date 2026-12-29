@@ -1327,6 +1327,7 @@ export class AccountSession {
   private relayReceipt: RelayReceipt | null = null;
   relayVault?: RelayVault;
   private relayReadId: number = 0;
+  private readonly relayWaiters = new Set<() => void>();
   private unreadRelayBinding: string | null = null;
   private relayRetryAt: number | null = null;
   private relayRepairAt: number | null = null;
@@ -2066,7 +2067,10 @@ export class AccountSession {
         return;
       }
       this.restoreRecord(value, !!marker || binding !== this.relayBinding());
-      if (vault.readAsync && this.relay !== null) this.onRelayTokenChanged?.();
+      if (vault.readAsync && this.relay !== null) {
+        this.onRelayTokenChanged?.();
+        this.relayWaiters.forEach((ready: () => void): void => ready());
+      }
     };
     const unavailable = (error: Error): void => {
       if (!current()) return;
@@ -2247,6 +2251,7 @@ export class AccountSession {
   discardRelayToken(): void {
     this.resetRelayRenewal();
     this.relayServerWait = 0;
+    this.relayWaiters.clear();
     this.exchanging = null;
     this.forgetRelay(true);
   }
@@ -2402,7 +2407,29 @@ export class AccountSession {
    * than ten minutes of it are left. `refused` forces a fresh token when a relay rejected the
    * one it names, for one retry after a 4403 close. `renew` asks for one whatever is left.
    */
-  async relayToken(refused: string = '', renew: boolean = false): Promise<AccountRelayToken | null> {
+  relayToken(refused: string = '', renew: boolean = false): Promise<AccountRelayToken | null> {
+    const request = this.requestRelayToken(refused, renew);
+    const exchange = this.exchanging;
+    if (renew || exchange === null || !this.relayVault?.readAsync || this.unreadRelayBinding === null) return request;
+
+    // A dial can use a validated restore while the shared exchange continues to renew it.
+    // A locked, empty or unusable record must leave every caller waiting for the network.
+    const generation = this.generation;
+    return new Promise<AccountRelayToken | null>((resolve, reject) => {
+      const ready = (): void => {
+        if (generation !== this.generation || this.exchanging !== exchange) return;
+        const held = this.usableRelayToken;
+        if (held !== null) {
+          this.relayWaiters.delete(ready);
+          resolve(held);
+        }
+      };
+      this.relayWaiters.add(ready);
+      request.then(resolve, reject).finally((): void => { this.relayWaiters.delete(ready); });
+    });
+  }
+
+  private async requestRelayToken(refused: string, renew: boolean): Promise<AccountRelayToken | null> {
     if (!this.initialize() || this.saved.reading === null) {
       return null;
     }
@@ -2937,6 +2964,7 @@ export class AccountSession {
     this.resetRelayRenewal();
     this.relayServerWait = 0;
     this.refusedCredentials.clear();
+    this.relayWaiters.clear();
     this.refreshing = null;
     this.exchanging = null;
     this.checking = null;
