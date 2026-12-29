@@ -8210,7 +8210,8 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
-    const fetchRepos = () => this.deliveryChecks.fetch(record, op.op === 'clean' && !!op.explain)
+    const fetchRepos = () =>
+      this.deliveryChecks.fetch(record, op.op === 'clean' && !!(op.fresh || op.explain))
     if (op.op === 'recheck_gone') {
       const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
         ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
