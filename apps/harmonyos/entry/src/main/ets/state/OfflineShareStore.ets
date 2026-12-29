@@ -311,7 +311,7 @@ export function removePendingShare(id: string, discard: boolean): boolean {
     // The inbox removal is durable. A failed tidy-up must never reopen it.
     const path = inboxPath + '.held';
     const held = readStoppedIds(path);
-    if (held?.includes(claim)) replaceShareFile(path, held.filter(id => id !== claim));
+    if (held?.includes(claim)) saveRetainedShares(held.filter(id => id !== claim));
   }
   if (botClaims.delete(claim)) pruneStoredClaims();
   if (discard) {
@@ -386,6 +386,9 @@ function restoreShareQueue(held: string[] | undefined = protectStaging() ? readS
   if (!retained || !queued || !held || !readCancellations()) return undefined;
   snapshot = saved;
   expectSnapshot = !!saved.queue || !!saved.claims;
+  // An empty list is the durable result of reviewing the last share. It no
+  // longer protects unrelated files left by a subsequent interrupted write.
+  hasRetainedShares = held.length > 0;
   unverified.clear();
   // A successful repair can show intact inbox rows again, but cannot prove non-delivery.
   for (const share of inbox ?? []) {
@@ -763,6 +766,12 @@ function intactShares(text: string): QueuedBotShare[] {
   return kept;
 }
 
+function saveRetainedShares(ids: string[]): boolean {
+  if (!replaceShareFile(inboxPath + '.held', ids)) return false;
+  hasRetainedShares = ids.length > 0;
+  return true;
+}
+
 /** Remember only the files that could not be attributed and the inbox IDs with uncertain
  * handoffs. A later startup must not sweep those files or offer the same handoff again. */
 function holdUnclassified(
@@ -783,8 +792,7 @@ function holdUnclassified(
     const file = stageDir + '/' + name;
     if (!known.has(file)) held.add(file);
   }
-  if (held.size > 0) hasRetainedShares = true;
-  if (held.size !== prior.length && !replaceShareFile(path, Array.from(held))) {
+  if (held.size !== prior.length && !saveRetainedShares(Array.from(held))) {
     throw new Error('Cannot retain unclassified shares.');
   }
 }
@@ -937,7 +945,7 @@ async function clearShares(
     await persistSnapshot(JSON.stringify(keptQueue), keptClaims, keptQueue);
   }
   const remaining = held.filter((value: string): boolean => shareIdentity(value, 3)[0] !== scope);
-  if (remaining.length !== held.length && !replaceShareFile(inboxPath + '.held', remaining)) {
+  if (remaining.length !== held.length && !saveRetainedShares(remaining)) {
     throw new Error('Could not clear retained share IDs.');
   }
   for (const id of removed) {

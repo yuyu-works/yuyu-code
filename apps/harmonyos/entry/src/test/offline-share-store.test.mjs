@@ -1708,3 +1708,17 @@ test('personal inbox overwrites interrupted staging and sweeps unattached copies
   assert.equal(restart().pendingShares()[0].payload.combinedText, 'Hello');
   assert.deepEqual(extra, []);
 });
+
+test('an empty review list does not protect a later personal temporary file', t => {
+  const { restart, filesDir, deps } = inbox(t, () => false);
+  const main = join(filesDir, 'shared-inbox.json');
+  fs.writeFileSync(main + '.held', '[]');
+  fs.writeFileSync(main + '.tmp', '[{');
+  const orphan = join(deps.stagePath, '123456789abc-unused.txt');
+  fs.mkdirSync(deps.stagePath, { recursive: true });
+  fs.writeFileSync(orphan, 'unused');
+  const cold = restart();
+  incoming(cold);
+  assert.equal(fs.existsSync(orphan), false);
+  assert.equal(fs.existsSync(main + '.tmp'), false);
+});
