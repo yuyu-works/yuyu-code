@@ -37,4 +37,12 @@ struct AppActionBoundaryTests {
     #expect(before.contains("AwayBar(host: model.host"))
     #expect(before.contains("dock(request)"))
   }
+
+  @Test func onlyTheActiveWindowReceivesAttachmentCommands() throws {
+    for command in ["kettuAddFiles", "kettuOpenAttachMenu"] {
+      let handler = try source("Session/Composer", from: "publisher(for: .\(command))", to: "else { return }")
+      #expect(handler.contains("isActiveScreen"))
+      #expect(handler.contains("app.isActiveNavigationWindow"))
+    }
+  }
 }

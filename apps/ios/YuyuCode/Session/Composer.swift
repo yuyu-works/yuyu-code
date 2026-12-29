@@ -264,11 +264,11 @@ struct ComposerArea: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuAddFiles)) { _ in
-      guard isActiveScreen, connected, model.attachments.canAttach else { return }
+      guard isActiveScreen, app.isActiveNavigationWindow, connected, model.attachments.canAttach else { return }
       choosingFiles = true
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuOpenAttachMenu)) { _ in
-      guard isActiveScreen, connected else { return }
+      guard isActiveScreen, app.isActiveNavigationWindow, connected else { return }
       attachDialogOpen = true
     }
     .confirmationDialog("Attach", isPresented: $attachDialogOpen, titleVisibility: .hidden) {
