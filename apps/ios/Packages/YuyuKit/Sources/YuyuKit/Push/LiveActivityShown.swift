@@ -67,12 +67,14 @@ public struct LiveActivityShown: Hashable, Sendable {
       self.count = count
       let shown = content.shownText
       facts = content.facts
+      let isQuestion = facts.actionKind == "question" || facts.quickOptions?.target == .question
+      let brandsText = !isQuestion && facts.actionKind != "execute"
       title = facts.redacted ? nil : shown.title
-      text = facts.redacted ? nil : shown.body.map(YuyuBrand.permissionBody)
+      text = facts.redacted ? nil : shown.body.map { brandsText ? YuyuBrand.permissionBody($0) : $0 }
       showsOriginalCommand = shown.title != nil && content.allowsQuickApproval(showing: shown.body)
       sessionId = content.sessionId
       if let sessionId, let requestId = facts.requestId {
-        let requestText = (title != nil && !facts.redacted) ? LiveActivityFeedback.normalizeText(text) : nil
+        let requestText = (title != nil && !facts.redacted) ? LiveActivityFeedback.normalizeText(shown.body) : nil
         let denyId = facts.denyOnly?.optionId ?? facts.actions?.deny?.optionId
         let canQuickAllow =
           facts.risk != .destructive
@@ -138,7 +140,9 @@ public struct LiveActivityShown: Hashable, Sendable {
       kind = .feedback
       feedbackTone = tone
       title = content.title
-      text = content.body
+      let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
+      let brandsText = !isQuestion && content.facts.actionKind != "execute"
+      text = content.body.map { brandsText ? YuyuBrand.permissionBody($0) : $0 }
       facts = content.facts
       sessionId = content.sessionId
     default:

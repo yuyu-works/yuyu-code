@@ -27,6 +27,8 @@ struct ElicitationFormCard: View {
     !fields.contains { if case .unsupported = $0.kind { true } else { false } }
   }
 
+  private var shownServer: String { YuyuBrand.serverName(server) }
+
   var body: some View {
     if dock { dockBody } else { card }
   }
@@ -35,13 +37,13 @@ struct ElicitationFormCard: View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 12) {
         AskHeading(
-          icon: .mcp, title: Text(verbatim: server), note: Text("MCP server in \(model.agentName)"))
+          icon: .mcp, title: Text(verbatim: shownServer), note: Text("MCP server in \(model.agentName)"))
         if !message.isEmpty {
           Text(verbatim: message).threadFont(14.5, relativeTo: .subheadline).foregroundStyle(Palette.prose)
             .fixedSize(horizontal: false, vertical: true)
         }
         if !fields.isEmpty && !inDock { list }
-        Text("Sent to \(server)").threadFont(12.5, relativeTo: .caption).foregroundStyle(.tertiary)
+        Text("Sent to \(shownServer)").threadFont(12.5, relativeTo: .caption).foregroundStyle(.tertiary)
       }
       .padding(12)
       if !inDock {
@@ -70,7 +72,7 @@ struct ElicitationFormCard: View {
   private var dockBody: some View {
     AnswerDock {
       DockHead(icon: .mcp) {
-        Text("\(Text(verbatim: server).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks for input")
+        Text("\(Text(verbatim: shownServer).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks for input")
       } trail: {
         Text("\(fields.count) fields").foregroundStyle(Palette.ink3)
       }
@@ -410,6 +412,8 @@ struct ElicitationLinkCard: View {
   @Environment(\.requestAnswerer) private var envAnswerer
   @Environment(\.openURL) private var openURL
 
+  private var shownServer: String { YuyuBrand.serverName(server) }
+
   var body: some View {
     if dock { dockBody } else { card }
   }
@@ -418,7 +422,7 @@ struct ElicitationLinkCard: View {
     AnswerDock {
       DockHead(icon: .mcp) {
         Text(
-          "\(Text(verbatim: server).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks you to open \(Text(verbatim: ElicitationSite.of(url)).fontWeight(.semibold).foregroundStyle(Palette.ink))"
+          "\(Text(verbatim: shownServer).fontWeight(.semibold).foregroundStyle(Palette.ink)) asks you to open \(Text(verbatim: ElicitationSite.of(url)).fontWeight(.semibold).foregroundStyle(Palette.ink))"
         )
       } trail: {
         EmptyView()
@@ -465,7 +469,7 @@ struct ElicitationLinkCard: View {
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 12) {
         AskHeading(
-          icon: .mcp, title: Text(verbatim: server), note: Text("MCP server in \(model.agentName)"))
+          icon: .mcp, title: Text(verbatim: shownServer), note: Text("MCP server in \(model.agentName)"))
         if !message.isEmpty {
           Text(verbatim: message).threadFont(14.5, relativeTo: .subheadline).foregroundStyle(Palette.prose)
             .fixedSize(horizontal: false, vertical: true)
@@ -520,7 +524,9 @@ struct ElicitationLine: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      AnsweredRequestLine(mark: mark, answer: state, subject: asked.server, device: model.otherDevice(details?.device))
+      AnsweredRequestLine(
+        mark: mark, answer: state, subject: YuyuBrand.serverName(asked.server),
+        device: model.otherDevice(details?.device))
       {
         if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
           LineButton(title: Text("Open again"), icon: .external) { openURL(page) }

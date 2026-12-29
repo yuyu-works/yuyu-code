@@ -121,7 +121,7 @@ public enum PermissionOptionCopy {
     if fallback == nil, isKnownDynamicRuleId, option.kind == .allowAlways,
       normalized.hasPrefix("always allow ")
     {
-      return marked
+      return option.id == "allow-with-updates" ? YuyuBrand.brandRuleCodeSnippets(marked) : marked
     }
     let scopeTitle = fallbackScopeTitle(for: option, isEdit: isEdit)
     if marked.isEmpty || normalized == scopeTitle.lowercased() {
@@ -216,7 +216,29 @@ public enum PermissionOptionCopy {
     case ("exit-plan-default", "Asks before it changes a file or runs a command"):
       return t("Asks before it changes a file or runs a command")
     default:
+      if option.id == kettuAllowBotMcpOptionId, let description = option.description {
+        return brandBotMcpDescription(description)
+      }
       return option.description
     }
+  }
+
+  private static func brandBotMcpDescription(_ description: String) -> String {
+    let enPrefix = "Always allow MCP tool kettu · "
+    let enSuffix = " for this Bot across sessions"
+    if description.hasPrefix(enPrefix), description.hasSuffix(enSuffix),
+      description.count > enPrefix.count + enSuffix.count
+    {
+      let start = description.index(description.startIndex, offsetBy: enPrefix.count)
+      let end = description.index(description.endIndex, offsetBy: -enSuffix.count)
+      let tool = YuyuBrand.builtinToolName(String(description[start..<end]))
+      return "Always allow MCP tool \(YuyuBrand.name) · \(tool)\(enSuffix)"
+    }
+    let zhPrefix = "在本 Bot 的所有会话中始终允许使用 MCP 工具 kettu · "
+    if description.hasPrefix(zhPrefix), description.count > zhPrefix.count {
+      let tool = YuyuBrand.builtinToolName(String(description.dropFirst(zhPrefix.count)))
+      return "在本 Bot 的所有会话中始终允许使用 MCP 工具 \(YuyuBrand.chineseName) · \(tool)"
+    }
+    return description
   }
 }
