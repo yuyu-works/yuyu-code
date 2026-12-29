@@ -980,6 +980,27 @@ describe('work merged into another branch than the project sits on', () => {
     expect(count()).toBe(4)
   })
 
+  it('fetches again for a new delivery after a sibling checked the same repository', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const first = await workSentHere(h, project)
+    const second = await workSentHere(h, project)
+    await commitWork(first.work, { file: 'other.txt' })
+    await commitWork(second.work)
+    await h.sessions.reportRemoteBotDelivery(first.work.sessionId, reportOf(toMergeInto('dev')))
+    expect(await first.clean()).toEqual({ result: 'kept' })
+    expect(first.fetched).toEqual([project.repo])
+
+    h.pass(1_000)
+    project.mergeInto('dev', second.work.branch)
+    h.seen.git = null
+    await h.sessions.reportRemoteBotDelivery(second.work.sessionId, reportOf(MERGED_INTO_DEV))
+    expect(await second.clean()).toEqual({ result: 'removed' })
+    expect(second.fetched).toEqual([project.repo])
+    expect(existsSync(first.work.folder)).toBe(true)
+    expect(existsSync(second.work.folder)).toBe(false)
+  })
+
   it('only skips a known unmerged checkout until its inputs change or six hours pass', async () => {
     const project = await makeProject()
     const h = await startHost(project)
