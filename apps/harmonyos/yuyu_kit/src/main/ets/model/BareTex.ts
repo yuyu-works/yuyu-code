@@ -59,6 +59,10 @@ const MATH_ENVIRONMENTS: Set<string> = new Set<string>([
   'array', 'subarray', 'CD',
 ]);
 
+const NON_AMPERSAND_ENVIRONMENTS: Set<string> = new Set<string>([
+  'equation', 'equation*', 'subarray',
+]);
+
 const ENV_WITH_EXTRA_ARG: Set<string> = new Set<string>([
   'array', 'alignedat', 'alignat', 'alignat*', 'subarray',
 ]);
@@ -281,6 +285,7 @@ function hasCjkOrFullwidth(text: string): boolean {
       (cp >= 0x3400 && cp <= 0x4dbf) ||
       (cp >= 0xf900 && cp <= 0xfaff) ||
       (cp >= 0x20000 && cp <= 0x2fa1f) ||
+      (cp >= 0x30000 && cp <= 0x3347f) ||
       (cp >= 0x3040 && cp <= 0x309f) ||
       (cp >= 0x30a0 && cp <= 0x30ff) ||
       (cp >= 0x31f0 && cp <= 0x31ff) ||
@@ -290,12 +295,14 @@ function hasCjkOrFullwidth(text: string): boolean {
       (cp >= 0x2018 && cp <= 0x201f) ||
       cp === 0x3001 ||
       cp === 0x3002 ||
+      cp === 0x3005 ||
+      cp === 0x3007 ||
       (cp >= 0x3008 && cp <= 0x3011) ||
       (cp >= 0x3014 && cp <= 0x301b) ||
       (cp >= 0xff01 && cp <= 0xff0f) ||
       (cp >= 0xff1a && cp <= 0xff20) ||
       (cp >= 0xff3b && cp <= 0xff40) ||
-      (cp >= 0xff5b && cp <= 0xff65)
+      (cp >= 0xff5b && cp <= 0xff9f)
     ) {
       return true;
     }
@@ -311,7 +318,7 @@ function hasUnescapedHash(text: string, start: number, end: number): boolean {
       i += 2;
       continue;
     }
-    if (ch === '#') return true;
+    if (ch === '#' || ch === '&') return true;
     i += 1;
   }
   return false;
@@ -476,6 +483,29 @@ function inspectEnvironments(tex: string): 'none' | 'matched' | 'invalid' {
   return matched > 0 ? 'matched' : 'none';
 }
 
+interface EnvFrame {
+  allowsAmp: boolean;
+  braceDepth: number;
+  leftRightDepth: number;
+}
+
+interface ScriptFrame {
+  hasSup: boolean;
+  hasSub: boolean;
+  pendingScriptArgs: number;
+  isScriptGroup: boolean;
+}
+
+function resetScript(frame: ScriptFrame): void {
+  frame.hasSup = false;
+  frame.hasSub = false;
+}
+
+function finishAtom(frame: ScriptFrame): void {
+  if (frame.pendingScriptArgs > 0) frame.pendingScriptArgs -= 1;
+  else resetScript(frame);
+}
+
 /**
  * Synchronous structural validator for bare display TeX when KaTeX is not loaded synchronously:
  * checks brace balance, `\left`/`\right` balance, environment matching, required argument counts
@@ -488,27 +518,74 @@ export function validateBareDisplayTex(tex: string): boolean {
 
   let braceDepth = 0;
   const leftRightBraceDepths: number[] = [];
+  const envStack: EnvFrame[] = [];
+  const scriptStack: ScriptFrame[] = [
+    { hasSup: false, hasSub: false, pendingScriptArgs: 0, isScriptGroup: false },
+  ];
   let i = 0;
   while (i < trimmed.length) {
     const ch = trimmed[i];
+    const frame = scriptStack[scriptStack.length - 1];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+      continue;
+    }
     if (ch === '{') {
+      const isScriptGroup = frame.pendingScriptArgs > 0;
+      finishAtom(frame);
+      scriptStack.push({ hasSup: false, hasSub: false, pendingScriptArgs: 0, isScriptGroup });
       braceDepth += 1;
       i += 1;
       continue;
     }
     if (ch === '}') {
+      if (frame.pendingScriptArgs > 0) return false;
       if (leftRightBraceDepths.length > 0 && leftRightBraceDepths[leftRightBraceDepths.length - 1] === braceDepth) {
         return false;
       }
       braceDepth -= 1;
       if (braceDepth < 0) return false;
+      const popped = scriptStack.pop();
+      if (popped !== undefined && !popped.isScriptGroup && scriptStack.length > 0) {
+        resetScript(scriptStack[scriptStack.length - 1]);
+      }
       i += 1;
       continue;
     }
     if (ch === '#') return false;
+    if (ch === '&') {
+      if (frame.pendingScriptArgs > 0 || envStack.length === 0) return false;
+      const envTop = envStack[envStack.length - 1];
+      if (!envTop.allowsAmp || envTop.braceDepth !== braceDepth || envTop.leftRightDepth !== leftRightBraceDepths.length) {
+        return false;
+      }
+      resetScript(frame);
+      i += 1;
+      continue;
+    }
+    if (ch === '^' || ch === '_') {
+      if (frame.pendingScriptArgs > 0) return false;
+      if (ch === '^') {
+        if (frame.hasSup) return false;
+        frame.hasSup = true;
+      } else {
+        if (frame.hasSub) return false;
+        frame.hasSub = true;
+      }
+      frame.pendingScriptArgs = 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '\'') {
+      if (frame.pendingScriptArgs > 0 || frame.hasSup) return false;
+      i += 1;
+      continue;
+    }
     if (ch === '\\') {
       if (i + 1 >= trimmed.length) return false;
       if (!isAsciiLetter(trimmed.charCodeAt(i + 1))) {
+        if (frame.pendingScriptArgs > 0 && trimmed[i + 1] === '\\') return false;
+        finishAtom(frame);
         i += 2;
         continue;
       }
@@ -516,38 +593,65 @@ export function validateBareDisplayTex(tex: string): boolean {
       while (j < trimmed.length && isAsciiLetter(trimmed.charCodeAt(j))) j += 1;
       const cmd = trimmed.slice(i + 1, j);
       if (DISALLOWED_LATEX_COMMANDS.has(cmd) || !KNOWN_KATEX_COMMANDS.has(cmd)) return false;
+      const wasScriptArg = frame.pendingScriptArgs > 0;
       i = j;
 
+      if (cmd === 'limits' || cmd === 'nolimits') {
+        if (wasScriptArg) return false;
+        continue;
+      }
       if (cmd === 'left') {
+        if (wasScriptArg) return false;
         const delimEnd = readDelimiterEnd(trimmed, i);
         if (delimEnd === -1) return false;
         leftRightBraceDepths.push(braceDepth);
+        resetScript(frame);
         i = delimEnd;
         continue;
       }
       if (cmd === 'right') {
+        if (wasScriptArg) return false;
         const delimEnd = readDelimiterEnd(trimmed, i);
         if (delimEnd === -1) return false;
         if (leftRightBraceDepths.length === 0 || leftRightBraceDepths[leftRightBraceDepths.length - 1] !== braceDepth) {
           return false;
         }
         leftRightBraceDepths.pop();
+        resetScript(frame);
         i = delimEnd;
         continue;
       }
       if (cmd === 'begin' || cmd === 'end') {
+        if (wasScriptArg) return false;
         while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
         const closeEnv = skipBalancedBraces(trimmed, i);
         if (closeEnv === -1) return false;
         const envName = trimmed.slice(i + 1, closeEnv - 1).trim();
         if (!MATH_ENVIRONMENTS.has(envName)) return false;
         i = closeEnv;
-        if (cmd === 'begin' && ENV_WITH_EXTRA_ARG.has(envName)) {
-          while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
-          const closeExtra = skipBalancedBraces(trimmed, i);
-          if (closeExtra === -1) return false;
-          i = closeExtra;
+        if (cmd === 'begin') {
+          if (ENV_WITH_EXTRA_ARG.has(envName)) {
+            while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i += 1;
+            const closeExtra = skipBalancedBraces(trimmed, i);
+            if (closeExtra === -1) return false;
+            i = closeExtra;
+          }
+          envStack.push({
+            allowsAmp: !NON_AMPERSAND_ENVIRONMENTS.has(envName),
+            braceDepth,
+            leftRightDepth: leftRightBraceDepths.length,
+          });
+        } else {
+          const envTop = envStack.pop();
+          if (
+            envTop === undefined ||
+            envTop.braceDepth !== braceDepth ||
+            envTop.leftRightDepth !== leftRightBraceDepths.length
+          ) {
+            return false;
+          }
         }
+        resetScript(frame);
         continue;
       }
       if (PLAIN_TEXT_ARG_COMMANDS.has(cmd)) {
@@ -559,12 +663,14 @@ export function validateBareDisplayTex(tex: string): boolean {
           if (closeArg === -1) return false;
           if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false;
           i = closeArg;
+          finishAtom(frame);
           continue;
         }
         if (scan >= trimmed.length || trimmed[scan] === '#') return false;
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
         i = argEnd;
+        finishAtom(frame);
         continue;
       }
       if (cmd === 'color') {
@@ -573,6 +679,7 @@ export function validateBareDisplayTex(tex: string): boolean {
         const colorEnd = skipBalancedBraces(trimmed, scan);
         if (colorEnd === -1) return false;
         i = colorEnd;
+        finishAtom(frame);
         continue;
       }
       if (cmd === 'textcolor') {
@@ -589,6 +696,7 @@ export function validateBareDisplayTex(tex: string): boolean {
         }
         if (skipBalancedBraces(trimmed, bodyStart) === -1) return false;
         i = bodyStart;
+        if (!wasScriptArg) resetScript(frame);
         continue;
       }
       if (TWO_ARG_COMMANDS.has(cmd)) {
@@ -601,6 +709,12 @@ export function validateBareDisplayTex(tex: string): boolean {
         if (firstEnd === -1) return false;
         const secondEnd = readTexArgEnd(trimmed, firstEnd);
         if (secondEnd === -1) return false;
+        if (wasScriptArg) {
+          if (cmd === 'stackrel') i = scan;
+          frame.pendingScriptArgs += 1;
+        } else {
+          resetScript(frame);
+        }
         continue;
       }
       if (ONE_ARG_COMMANDS.has(cmd)) {
@@ -612,14 +726,26 @@ export function validateBareDisplayTex(tex: string): boolean {
         }
         const argEnd = readTexArgEnd(trimmed, scan);
         if (argEnd === -1) return false;
+        if (wasScriptArg) {
+          if (cmd === 'sqrt') i = scan;
+        } else {
+          resetScript(frame);
+        }
         continue;
       }
+      finishAtom(frame);
       continue;
     }
+    finishAtom(frame);
     i += 1;
   }
 
-  return braceDepth === 0 && leftRightBraceDepths.length === 0;
+  return (
+    braceDepth === 0 &&
+    leftRightBraceDepths.length === 0 &&
+    envStack.length === 0 &&
+    scriptStack[0].pendingScriptArgs === 0
+  );
 }
 
 /**

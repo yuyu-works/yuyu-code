@@ -315,3 +315,124 @@ test('validator inspects math font args, requires two args on \\textcolor, and r
     );
   }
 });
+
+test('rejects double scripts, bare ampersands outside alignment, and extra CJK/kana ranges while keeping valid formulas', () => {
+  const rejected = [
+    // Double superscripts
+    'x^a^b = \\frac{1}{2}',
+    'x^{a}^{b} = \\frac{1}{2}',
+    'x^a_b^c = \\frac{1}{2}',
+    'x ^ a ^ b = \\frac{1}{2}',
+    'a^{\\frac{1}{2}}^2 = 1',
+    'a^\\alpha^2 = \\frac{1}{2}',
+    'a^\\mathrm{T}^2 = \\frac{1}{2}',
+    'a^\\frac{1}{2}^2 = b',
+    '\\frac{1}{2}^a^b = c',
+    '\\left( x \\right)^2^3 = \\frac{1}{2}',
+    'a = \\frac{x^2^3}{y}',
+    'x^{a^b^c} = \\frac{1}{2}',
+    "x^2' = \\frac{1}{2}",
+    "x'^a^b = \\frac{1}{2}",
+    'x^^2 = \\frac{1}{2}',
+    'a = \\frac{x^}{y}',
+    '\\frac{1}{2} + x^',
+    // Double subscripts
+    'x_a_b = \\frac{1}{2}',
+    'x_{a}_{b} = \\frac{1}{2}',
+    'x_a^b_c = \\frac{1}{2}',
+    '\\sum_{i=1}_{j=1} x_i = \\frac{1}{2}',
+    '\\sum_{i=1}\\limits_{j=1} x_i = \\frac{1}{2}',
+    'a = \\frac{x_1_2}{y}',
+    'x_{a_b_c} = \\frac{1}{2}',
+    "x_1'_2 = \\frac{1}{2}",
+    '\\frac{1}{2} + x_',
+    // Unescaped ampersands outside alignment or matrix cells
+    '\\frac{1}{2} & \\frac{3}{4}',
+    '\\frac{1}{2} \\\\& \\frac{3}{4}',
+    '{\\frac{1}{2} & \\frac{3}{4}}',
+    '\\text{A & B} = \\frac{1}{2}',
+    '\\begin{aligned} a &= \\frac{1}{2} \\end{aligned} & b',
+    '\\begin{aligned} {a & b} &= \\frac{1}{2} \\end{aligned}',
+    '\\begin{aligned} \\frac{a & b}{c} &= 1 \\end{aligned}',
+    '\\begin{aligned} \\left( a & b \\right) &= 1 \\end{aligned}',
+    '\\begin{aligned} \\text{a & b} &= \\frac{1}{2} \\end{aligned}',
+    '\\begin{equation} a & b = \\frac{1}{2} \\end{equation}',
+    '\\begin{equation*} a & b = \\frac{1}{2} \\end{equation*}',
+    '\\begin{equation} a & \\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix} \\end{equation}',
+    '\\sum_{\\begin{subarray}{c} i & j \\\\ k & l \\end{subarray}} x_i = \\frac{1}{2}',
+    // Bare CJK iteration mark, ideographic zero, halfwidth katakana, and CJK Ext G/H
+    'x = \\frac{1}{2} \u3005',
+    'x = \\frac{1}{2} \u3007',
+    'x = \\frac{1}{2} \uFF71',
+    'x = \\frac{1}{2} \uFF66',
+    'x = \\frac{1}{2} \uFF9D',
+    'x = \\frac{1}{2} \u{30000}',
+    'x = \\frac{1}{2} \u{31350}',
+  ];
+  for (const input of rejected) {
+    assert.equal(
+      kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+      input,
+      `invalid or prose bare TeX must stay plain text: ${input}`,
+    );
+  }
+
+  const accepted = [
+    // Valid script, prime, escaped ampersand, environment, and \text{} counterparts
+    'x^a_b = \\frac{1}{2}',
+    'x_a^b = \\frac{1}{2}',
+    'x^{a^b} = \\frac{1}{2}',
+    'x_{a_b} = \\frac{1}{2}',
+    '{x^a}^b = \\frac{1}{2}',
+    '{x_a}_b = \\frac{1}{2}',
+    'x^a{}^b = \\frac{1}{2}',
+    '{}_1^2 X_3^4 = \\frac{1}{2}',
+    "x'^2 = \\frac{1}{2}",
+    "x''^2 = \\frac{1}{2}",
+    "x_1'^2 = \\frac{1}{2}",
+    'A^\\mathrm{T} = \\frac{1}{2}',
+    'a^\\mathbf{x} = \\frac{1}{2}',
+    'a^\\text{max} = \\frac{1}{2}',
+    'a^\\frac{1}{2} = b',
+    '\\int\\limits_{0}^{1} f(x)\\,dx = \\frac{1}{2}',
+    '\\sum\\nolimits_{i=1}^{n} x_i = \\frac{1}{2}',
+    'a\\_b\\_c = \\frac{1}{2}',
+    '\\frac{1}{2} \\& \\frac{3}{4}',
+    '\\text{A \\& B} = \\frac{1}{2}',
+    '\\begin{equation} a = \\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix} \\end{equation}',
+    '\\begin{aligned} \\text{a \\& b} &= \\frac{1}{2} \\end{aligned}',
+    '\\sum_{\\begin{subarray}{c} i=1 \\\\ j=2 \\end{subarray}} x_i = \\frac{1}{2}',
+    '\\text{\u4eba\u3005} = \\frac{1}{2}',
+    '\\text{\u4e8c\u3007\u4e8c\u516d} = \\frac{1}{2}',
+    '\\text{\uFF83\uFF7D\uFF84} = \\frac{1}{2}',
+    '\\text{\u{30000}} = \\frac{1}{2}',
+    // Common valid formulas regression set
+    'x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+    '(x + y)^n = \\sum_{k=0}^{n} \\binom{n}{k} x^{n-k} y^k',
+    'f(x) = \\frac{1}{\\sigma\\sqrt{2\\pi}} e^{-\\frac{1}{2}\\left(\\frac{x-\\mu}{\\sigma}\\right)^2}',
+    '\\hat{f}(\\xi) = \\int_{-\\infty}^{\\infty} f(x) e^{-2\\pi i x \\xi}\\,dx',
+    'f(x) = \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!}(x - a)^n',
+    '\\left|\\sum_{i=1}^{n} a_i b_i\\right|^2 \\le \\left(\\sum_{i=1}^{n} a_i^2\\right)\\left(\\sum_{i=1}^{n} b_i^2\\right)',
+    '\\det\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} = ad - bc',
+    '\\mathbf{A}\\mathbf{x} = \\begin{bmatrix} a_{11} & a_{12} \\\\ a_{21} & a_{22} \\end{bmatrix} \\begin{bmatrix} x_1 \\\\ x_2 \\end{bmatrix}',
+    '\\frac{dy}{dx} = \\frac{dy}{du} \\cdot \\frac{du}{dx}',
+    '\\frac{\\partial L}{\\partial q_i} - \\frac{d}{dt}\\left(\\frac{\\partial L}{\\partial \\dot{q}_i}\\right) = 0',
+    '\\operatorname{softmax}(z_i) = \\frac{e^{z_i}}{\\sum_{j=1}^{K} e^{z_j}}',
+    'H(p, q) = -\\sum_{x \\in \\mathcal{X}} p(x) \\log q(x)',
+    '\\overbrace{x + x + \\cdots + x}^{n \\text{ times}} = n \\cdot x',
+    '\\sum_{\\substack{1 \\le i \\le n \\\\ i \\neq j}} a_{ij} = S_j',
+    'X_n \\overset{p}{\\longrightarrow} X \\quad \\text{and} \\quad \\lim_{n \\to \\infty} P(|X_n - X| > \\varepsilon) = 0',
+    '\\boxed{a^2 + b^2 = c^2}, \\qquad \\sqrt{a^2 + b^2} = c',
+    "f'(x) = \\lim_{h \\to 0} \\frac{f(x+h) - f(x)}{h}",
+    '(\\mathbf{A}^\\top \\mathbf{A})^{-1} \\mathbf{A}^\\top \\mathbf{y} = \\hat{\\boldsymbol{\\beta}}',
+    '\\begin{aligned}\n  \\nabla \\times \\mathbf{E} &= -\\frac{\\partial \\mathbf{B}}{\\partial t} \\\\\n  \\nabla \\times \\mathbf{B} &= \\mu_0 \\mathbf{J} + \\mu_0 \\varepsilon_0 \\frac{\\partial \\mathbf{E}}{\\partial t}\n\\end{aligned}',
+    'P(A \\& B) = P(A) \\cdot P(B \\mid A) = \\frac{N_{AB}}{N}',
+  ];
+  for (const input of accepted) {
+    assert.equal(
+      kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+      `$$\n${input}\n$$`,
+      `valid bare TeX must remain wrapped: ${input}`,
+    );
+  }
+});
