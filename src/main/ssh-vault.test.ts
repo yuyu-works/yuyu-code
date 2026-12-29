@@ -1,8 +1,19 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MAX_SSH_CREDENTIALS, type SshLoginInput, type SshVaultSnapshot } from '@shared/ssh-vault'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
@@ -1401,6 +1412,222 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     await expect(secrets.set('test', { password: 'fake-new' })).rejects.toThrow()
     await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  describe('replacing a server login', () => {
+    const address = {
+      alias: 'primary',
+      host: '192.0.2.1',
+      username: 'ops',
+      tier: 'standard',
+      signIn: 'credential',
+    } as const
+    const agent = { authType: 'ssh_agent', agentProvider: 'system' } as const
+
+    async function open() {
+      const snapshots: SshVaultSnapshot[] = []
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => vault.secretsChanged(),
+        log: createLogger('ssh-login-secrets'),
+      })
+      const vault: SshVault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: (snapshot) => snapshots.push(snapshot),
+        log: createLogger('ssh-login-vault'),
+      })
+      return { vault, secrets, snapshots }
+    }
+
+    async function setup(login: SshLoginInput) {
+      const state = await open()
+      const { vault } = state
+      const old = await vault.upsertCredential({ name: 'Primary login', ...login })
+      const server = await vault.upsertServer({ ...address, credentialId: old.id })
+      const replace = (input: SshLoginInput) =>
+        vault.upsertServer({
+          ...address,
+          id: server.id,
+          replaceLogin: { credentialId: old.id, name: old.name, input },
+        })
+      state.snapshots.length = 0
+      return { ...state, old, server, replace }
+    }
+
+    async function fillOtherSlots() {
+      const credentials = Array.from({ length: MAX_SSH_CREDENTIALS - 1 }, (_, index) => ({
+        ...agent,
+        id: randomUUID(),
+        name: `Other ${index}`,
+        updatedAt: 1,
+      }))
+      await writeFile(
+        sshVaultFile(dir),
+        JSON.stringify({
+          version: 1,
+          enabled: true,
+          configSignInMigrated: true,
+          servers: [],
+          credentials,
+        }),
+      )
+      return credentials
+    }
+
+    it('swaps an exclusive login at capacity with a fresh ID and one final snapshot', async () => {
+      const others = await fillOtherSlots()
+      const { vault, secrets, snapshots, old, server, replace } = await setup({
+        authType: 'managed_password',
+        password: randomUUID(),
+      })
+      expect(vault.snapshot().credentials).toHaveLength(MAX_SSH_CREDENTIALS)
+      const saved = await replace(agent)
+      expect(saved.id).toBe(server.id)
+      expect(saved.credentialId).toBeDefined()
+      expect(saved.credentialId).not.toBe(old.id)
+      const after = vault.snapshot()
+      expect(after.servers).toEqual([saved])
+      expect(after.credentials).toHaveLength(MAX_SSH_CREDENTIALS)
+      expect(after.credentials).toEqual(
+        expect.arrayContaining([
+          ...others,
+          expect.objectContaining({ ...agent, id: saved.credentialId, name: old.name }),
+        ]),
+      )
+      expect(snapshots).toEqual([after])
+      expect(secrets.has(old.id)).toBe(false)
+      const reopened = await open()
+      expect(reopened.vault.snapshot()).toEqual(after)
+      expect(reopened.secrets.has(old.id)).toBe(false)
+    })
+
+    it('keeps the shared key and the other server when rebinding one server', async () => {
+      const privateKey = generateEd25519Pair().private.trim()
+      const { vault, snapshots, old, replace } = await setup({
+        authType: 'managed_key',
+        privateKey,
+      })
+      const other = await vault.upsertServer({
+        ...address,
+        alias: 'other',
+        host: '192.0.2.2',
+        credentialId: old.id,
+      })
+      snapshots.length = 0
+      const password = randomUUID()
+      const saved = await replace({ authType: 'managed_password', password })
+      const id = saved.credentialId
+      if (id === undefined) throw new Error('Missing replacement login')
+      expect(id).not.toBe(old.id)
+      expect(snapshots).toEqual([vault.snapshot()])
+      const reopened = await open()
+      const after = reopened.vault.snapshot()
+      expect(after.servers).toHaveLength(2)
+      expect(after.servers).toEqual(expect.arrayContaining([saved, other]))
+      expect(after.credentials).toHaveLength(2)
+      expect(after.credentials).toContainEqual(old)
+      expect(reopened.vault.credentialAuthType(id)).toBe('managed_password')
+      expect(reopened.secrets.get(old.id)?.privateKey === privateKey).toBe(true)
+      expect(reopened.secrets.get(id)?.password === password).toBe(true)
+    })
+
+    it('does not reclaim a shared slot at capacity', async () => {
+      await fillOtherSlots()
+      const { vault, snapshots, old, replace, secrets } = await setup({
+        authType: 'managed_password',
+        password: randomUUID(),
+      })
+      await vault.upsertServer({
+        ...address,
+        alias: 'other',
+        host: '192.0.2.2',
+        credentialId: old.id,
+      })
+      snapshots.length = 0
+      const before = vault.snapshot()
+      await expect(replace(agent)).rejects.toThrow(/maximum/i)
+      expect(vault.snapshot()).toEqual(before)
+      expect(snapshots).toEqual([])
+      expect(secrets.hasLogin(old.id, 'managed_password')).toBe(true)
+    })
+
+    it('preserves a concurrent password edit without reviving a retired slot', async () => {
+      await fillOtherSlots()
+      const { vault, server, old, replace } = await setup({
+        authType: 'managed_password',
+        password: randomUUID(),
+      })
+      const changing = replace(agent)
+      // Let the server edit enter its write queue before the other window saves the password.
+      await Promise.resolve()
+      const password = randomUUID()
+      const edited = vault.upsertCredential({
+        id: old.id,
+        name: old.name,
+        authType: 'managed_password',
+        password,
+      })
+      await Promise.all([expect(changing).rejects.toThrow(), edited])
+      const reopened = await open()
+      expect(reopened.vault.snapshot().credentials).toHaveLength(MAX_SSH_CREDENTIALS)
+      expect(reopened.vault.snapshot().servers).toEqual([server])
+      expect(reopened.secrets.get(old.id)?.password === password).toBe(true)
+    })
+
+    it('rejects an edit opened before another login was selected', async () => {
+      const { vault, server, old, replace, secrets } = await setup({
+        authType: 'managed_password',
+        password: randomUUID(),
+      })
+      const current = await vault.upsertCredential({ name: 'Current', ...agent })
+      await vault.upsertServer({ ...address, id: server.id, credentialId: current.id })
+      const before = vault.snapshot()
+      await expect(replace(agent)).rejects.toThrow()
+      expect(vault.snapshot()).toEqual(before)
+      expect(secrets.hasLogin(old.id, 'managed_password')).toBe(true)
+    })
+
+    it.each(['servers', 'secrets', 'retirement'])(
+      'rolls back a failed %s write on disk',
+      async (store) => {
+        const privateKey = generateEd25519Pair().private.trim()
+        const { vault, secrets, snapshots, old, replace } = await setup({
+          authType: 'managed_key',
+          privateKey,
+        })
+        const before = vault.snapshot()
+        const replacement = { authType: 'managed_password', password: randomUUID() } as const
+        // A directory blocks atomic replacement of just one store, even when running as root.
+        const file = store === 'servers' ? sshVaultFile(dir) : sshSecretsFile(dir)
+        const backup = `${file}.saved`
+        await rename(file, backup)
+        await mkdir(file)
+        try {
+          await expect(replace(store === 'retirement' ? agent : replacement)).rejects.toThrow()
+        } finally {
+          await rm(file, { recursive: true })
+          await rename(backup, file)
+        }
+        expect(snapshots).toEqual([])
+        expect(vault.snapshot()).toEqual(before)
+        expect(Object.keys(secrets.pushPayload().byId)).toEqual([old.id])
+        expect(secrets.get(old.id)?.privateKey === privateKey).toBe(true)
+        const reopened = await open()
+        expect(reopened.vault.snapshot()).toEqual(before)
+        expect(Object.keys(reopened.secrets.pushPayload().byId)).toEqual([old.id])
+        expect(reopened.secrets.get(old.id)?.privateKey === privateKey).toBe(true)
+
+        const retried = await replace(replacement)
+        expect(snapshots).toEqual([vault.snapshot()])
+        const final = await open()
+        expect(final.vault.snapshot().servers).toEqual([retried])
+        expect(final.vault.snapshot().credentials).toHaveLength(1)
+        expect(final.secrets.has(old.id)).toBe(false)
+        expect(Object.keys(final.secrets.pushPayload().byId)).toEqual([retried.credentialId])
+      },
+    )
   })
 
   it('recovers SshSecretsStore write queue after transient encryption and atomic write failures', async () => {

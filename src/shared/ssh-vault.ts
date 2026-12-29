@@ -272,6 +272,8 @@ export function isConfigSshServer(server: Pick<ManagedSshServer, 'source' | 'sig
 /** Safe client-facing snapshot of this host's managed SSH configuration (no secret material). */
 export interface SshVaultSnapshot {
   enabled: boolean
+  /** Older hosts need the credential and server to be saved separately. */
+  supportsLoginSwap?: boolean
   servers: ManagedSshServer[]
   credentials: SshCredentialMeta[]
   /** True when the host stores secrets in a 0600 file without OS keychain encryption (e.g. daemon). */
@@ -448,6 +450,8 @@ export interface SshServerUpsertInput {
   configFile?: string | null
   jumpServerId?: string | null
   credentialId?: string | null
+  /** Change the type of this server's current login in the same edit. */
+  replaceLogin?: { credentialId: string; name: string; input: SshLoginInput }
   syncCredentialIssue?: SshSyncCredentialIssue | null
 }
 
@@ -1530,13 +1534,18 @@ function loginUpsertInput(
 
 /**
  * Saves a login change and answers the credential id the server should point at, or undefined to
- * leave it unchanged. A login the server alone used that it no longer points at is not deleted
- * here; deleting the server deletes it.
+ * leave it unchanged. On supporting hosts, a type replacement travels with the server edit
+ * so that no new login is visible before the server points to it.
  */
 export async function applySshLoginChange(
   api: SshLoginVaultApi,
   change: SshLoginChange,
-): Promise<{ credentialId: string | undefined; created?: string }> {
+  replaceable?: Pick<SshCredentialMeta, 'id' | 'authType'>,
+): Promise<{
+  credentialId: string | undefined
+  created?: string
+  replaceLogin?: SshServerUpsertInput['replaceLogin']
+}> {
   switch (change.kind) {
     case 'keep':
       return { credentialId: undefined }
@@ -1549,6 +1558,12 @@ export async function applySshLoginChange(
       return { credentialId: existing.id }
     }
     case 'own': {
+      if (replaceable && replaceable.authType !== change.input.authType) {
+        return {
+          credentialId: undefined,
+          replaceLogin: { credentialId: replaceable.id, name: change.name, input: change.input },
+        }
+      }
       const created = await api.upsertCredential(loginUpsertInput(change.input, change.name))
       return { credentialId: created.id, created: created.id }
     }
