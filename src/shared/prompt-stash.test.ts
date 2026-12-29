@@ -404,6 +404,28 @@ describe('prompt-stash shared logic', () => {
       ).toBe('@sess-auth-1 and [[session:missing]]')
     })
 
+    it('keeps repeated mentions in the full draft but stores each referenced item once', () => {
+      const issue = { pluginId: 'p1', source: 's1', item: 'i1', word: 'issue-1', name: 'Issue 1' }
+      const text = 'Check [[session:s_auth]] and @README.md\nSee [[session:s_auth]]\n@issue-1'
+      const entry = normalizeStashedPromptInput({
+        text,
+        mentions: [issue, issue],
+        sessionMentions: [sessionRefA, sessionRefB],
+        attachments: [],
+        quotes: [],
+        artifacts: [],
+        browserAnnotations: [],
+      })
+      expect(entry.sessionMentions).toEqual([sessionRefA])
+      expect(entry.mentions).toEqual([issue])
+      expect(formatStashedPromptFullText(entry)).toBe(
+        'Check @Auth refactor and @README.md\nSee @Auth refactor\n@issue-1',
+      )
+      expect(formatStashedPromptPreview(entry)).toBe(
+        'Check @Auth refactor and @README.md See @Auth refactor @issue-1',
+      )
+    })
+
     it('treats session mention tokens as stashable text while ignoring empty delegate-only drafts', () => {
       expect(
         hasStashableContent({
