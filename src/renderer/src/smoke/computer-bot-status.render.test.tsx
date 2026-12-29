@@ -48,7 +48,11 @@ function showComputer(computer: ComputerUseView) {
 }
 
 it('shows the live local window label without a leading dot', async () => {
-  const stream = new window.MediaStream()
+  // happy-dom checks the stream type but leaves track enumeration to the fixture.
+  const stream = Object.assign(new window.MediaStream(), {
+    getTracks: () => [],
+    getVideoTracks: () => [],
+  })
   const mediaDevices = { getDisplayMedia: async () => stream }
   vi.stubGlobal(
     'navigator',
