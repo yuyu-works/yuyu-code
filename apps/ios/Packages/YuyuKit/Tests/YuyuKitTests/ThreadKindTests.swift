@@ -261,7 +261,7 @@ private let warned: JSONValue = [
     #expect(channel.requests.last?.params["decision"] == .string(decision.rawValue))
   }
 
-  @Test func undoesExtensionChange() async throws {
+  @Test(ShownLanguageScope()) func undoesExtensionChange() async throws {
     let channel = CallRecorder()
     let client = HostClient(channel: channel)
     try await client.undoExtensionChange("s", entryId: "e:9")

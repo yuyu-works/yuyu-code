@@ -1,7 +1,7 @@
 // Stands in for how Windows watches folders: once one is deleted, its watch reports a rename under
 // the full path again and again until it is closed.
 import { EventEmitter } from 'node:events'
-import { existsSync, type FSWatcher } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, rmSync, type FSWatcher } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,7 +28,7 @@ const { watches, fakeWatch, fakeStat } = vi.hoisted(() => ({
   watches: [] as FakeWatch[],
   fakeWatch: {
     useReal: false,
-    open: null as unknown as (dir: string, listener: Listener) => unknown,
+    open: null as unknown as (dir: string, listener: Listener, options: unknown) => unknown,
   },
   fakeStat: { override: null as ((target: string) => FakeStatResult | null) | null },
 }))
@@ -40,7 +40,7 @@ vi.mock('node:fs', async (original) => {
     watch: (dir: string, options: unknown, listener: Listener) =>
       fakeWatch.useReal
         ? (fs.watch as (d: string, o: unknown, l: Listener) => FSWatcher)(dir, options, listener)
-        : fakeWatch.open(dir, listener),
+        : fakeWatch.open(dir, listener, options),
     statSync: (target: string, ...rest: unknown[]) =>
       fakeStat.override?.(target) ??
       (fs.statSync as (...args: unknown[]) => unknown)(target, ...rest),
@@ -82,6 +82,7 @@ class FakeWatch extends EventEmitter {
 }
 
 const open = (dir: string): FakeWatch[] => watches.filter((w) => w.dir === dir && !w.closed)
+const recursiveWatchCount = process.platform === 'linux' ? 2 : 1
 
 /** Deletes the folder as Windows reports it: to its parent's watch, and to its own for good. */
 async function remove(dir: string): Promise<FakeWatch[]> {
@@ -90,7 +91,8 @@ async function remove(dir: string): Promise<FakeWatch[]> {
     (w) => !w.closed && (w.dir === dir || w.dir.startsWith(dir + path.sep)),
   )
   for (const w of open(path.dirname(dir))) w.listener('rename', path.basename(dir))
-  for (const w of own) w.gone()
+  // Notify the root-only watch before the recursive watch closes the pair.
+  for (const w of own.toReversed()) w.gone()
   return own
 }
 
@@ -124,11 +126,101 @@ async function ended(own: FakeWatch[]): Promise<void> {
   }
 }
 
+describe.runIf(process.platform === 'linux')('Linux root watch', () => {
+  it.each([true, false])(
+    'detects synchronous removal and recreation on a real fs.watch (recursive=%s)',
+    async (recursive) => {
+      fakeWatch.useReal = true
+      const watcher = watchUntilGone(root, { recursive, persistent: false }, () => {})
+      try {
+        const gone = Promise.withResolvers<Error>()
+        watcher.once('error', gone.resolve)
+        // Hold the old inode until the replacement exists, even on a coarse filesystem clock.
+        const original = openSync(root, 'r')
+        try {
+          rmSync(root, { recursive: true })
+          mkdirSync(root)
+        } finally {
+          closeSync(original)
+        }
+        await expect(gone.promise).resolves.toBeInstanceOf(WatchedFolderGoneError)
+      } finally {
+        watcher.close()
+      }
+    },
+    3_000,
+  )
+
+  it('passes child events only once and closes both watches together', () => {
+    const listen = vi.fn()
+    const start = vi.fn(fakeWatch.open)
+    fakeWatch.open = start
+    const watcher = watchUntilGone(root, { recursive: true }, listen)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(start.mock.calls[1]).toEqual([
+      root,
+      expect.any(Function),
+      { recursive: false, persistent: false },
+    ])
+    for (const watch of open(root)) watch.listener('rename', 'child.txt')
+    expect(listen).toHaveBeenCalledExactlyOnceWith('rename', 'child.txt')
+    watcher.close()
+    expect(open(root)).toHaveLength(0)
+  })
+
+  it.each([0, 1])('closes both watches on an error from watch %i', (index) => {
+    const watcher = watchUntilGone(root, { recursive: true }, () => {})
+    const failed = vi.fn()
+    watcher.on('error', failed)
+    const error = new Error('Watch failed')
+    watches[index]!.emit('error', error)
+    expect(failed).toHaveBeenCalledExactlyOnceWith(error)
+    expect(open(root)).toHaveLength(0)
+  })
+
+  it('reports a replacement once when only the root watch sees it', async () => {
+    let ino = 1
+    fakeStat.override = () => ({ dev: 1, ino, birthtimeMs: 0 })
+    const listen = vi.fn()
+    const watcher = watchUntilGone(root, { recursive: true }, listen)
+    const gone = Promise.withResolvers<Error>()
+    const failed = vi.fn(gone.resolve)
+    watcher.on('error', failed)
+    ino++
+    const flat = watches[1]!
+    flat.listener('rename', path.basename(root))
+    flat.listener('rename', path.basename(root))
+    await expect(gone.promise).resolves.toBeInstanceOf(WatchedFolderGoneError)
+    expect(failed).toHaveBeenCalledOnce()
+    expect(listen).not.toHaveBeenCalled()
+    expect(open(root)).toHaveLength(0)
+  })
+
+  it('keeps the recursive watch when the root watch cannot open', () => {
+    const start = vi
+      .fn(fakeWatch.open)
+      .mockImplementationOnce(fakeWatch.open)
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('Watch limit'), { code: 'ENOSPC' })
+      })
+    fakeWatch.open = start
+    const listen = vi.fn()
+    const watcher = watchUntilGone(root, { recursive: true }, listen)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(open(root)).toHaveLength(1)
+    watches[0]!.listener('change', 'child.txt')
+    expect(listen).toHaveBeenCalledExactlyOnceWith('change', 'child.txt')
+    watcher.close()
+    expect(open(root)).toHaveLength(0)
+  })
+})
+
 describe('watchUntilGone', () => {
   it('passes on what changes in the folder, and fails once with ENOENT when it is deleted', async () => {
     const seen: (string | null)[] = []
     const errors: Error[] = []
     const watcher = watchUntilGone(root, {}, (_event, name) => seen.push(name))
+    expect(open(root)).toHaveLength(1)
     watcher.on('error', (error) => errors.push(error))
     const fake = watches[0]!
     for (const name of ['a.txt', path.join('dist', 'b.js'), null, '']) {
@@ -180,7 +272,7 @@ describe('watchUntilGone', () => {
       const errors2: Error[] = []
       const watcher2 = watchUntilGone(dir, { recursive: true }, () => {})
       watcher2.on('error', (error) => errors2.push(error))
-      const fake2 = watches[1]!
+      const fake2 = open(dir)[0]!
       await pause(40)
       await rm(dir, { recursive: true })
       await mkdir(dir)
@@ -193,7 +285,7 @@ describe('watchUntilGone', () => {
       const errorsRename: Error[] = []
       const watcherRename = watchUntilGone(dir, { recursive: true }, () => {})
       watcherRename.on('error', (error) => errorsRename.push(error))
-      const fakeRename = watches[2]!
+      const fakeRename = open(dir)[0]!
       const replacement = path.join(root, 'themes-linux-replacement')
       await mkdir(replacement)
       await rm(dir, { recursive: true })
@@ -207,7 +299,7 @@ describe('watchUntilGone', () => {
       const errors3: Error[] = []
       const watcher3 = watchUntilGone(dir, { recursive: true }, () => {})
       watcher3.on('error', (error) => errors3.push(error))
-      const fake3 = watches[3]!
+      const fake3 = open(dir)[0]!
       await rm(dir, { recursive: true })
       fake3.listener('rename', '')
       watcher3.close()
@@ -271,7 +363,7 @@ describe('watchUntilGone', () => {
         const errors: Error[] = []
         const watcher = watchUntilGone(dir, { recursive: true }, () => {})
         watcher.on('error', (error) => errors.push(error))
-        const fake = watches.at(-1)!
+        const fake = open(dir)[0]!
         current = second
         fake.listener('rename', '')
         await pause(30)
@@ -340,7 +432,7 @@ describe('watchUntilGone', () => {
       const dir = path.join(root, 'themes-recreate')
       const read = vi.fn(async () => {})
       const stop = watchThemeFolder(dir, read)
-      await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+      await vi.waitFor(() => expect(open(dir)).toHaveLength(recursiveWatchCount))
       const first = open(dir)[0]!
 
       await rm(dir, { recursive: true })
@@ -349,7 +441,7 @@ describe('watchUntilGone', () => {
       await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
 
       await mkdir(dir)
-      await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+      await vi.waitFor(() => expect(open(dir)).toHaveLength(recursiveWatchCount))
       const second = open(dir)[0]!
       expect(second).not.toBe(first)
       await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
@@ -435,7 +527,7 @@ describe('a watched folder that is deleted and created again', () => {
     changed.mockClear()
 
     await mkdir(project)
-    await vi.waitFor(() => expect(open(project)).toHaveLength(1))
+    await vi.waitFor(() => expect(open(project)).toHaveLength(recursiveWatchCount))
     expect(changed).toHaveBeenCalledWith('port', project, null)
     open(project)[0]!.listener('change', 'a.txt')
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith('port', project, ['a.txt']))
@@ -532,12 +624,12 @@ describe('a watched folder that is deleted and created again', () => {
     const dir = path.join(root, 'themes')
     const read = vi.fn(async () => {})
     const stop = watchThemeFolder(dir, read)
-    await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+    await vi.waitFor(() => expect(open(dir)).toHaveLength(recursiveWatchCount))
     await ended(await remove(dir))
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
 
     await mkdir(dir)
-    await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+    await vi.waitFor(() => expect(open(dir)).toHaveLength(recursiveWatchCount))
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
     stop()
     expect(open(dir)).toHaveLength(0)
@@ -557,7 +649,7 @@ describe('a watched folder that is deleted and created again', () => {
     await ended(await remove(dir))
     await mkdir(dir)
     usage.update(targets)
-    expect(open(dir)).toHaveLength(1)
+    expect(open(dir)).toHaveLength(recursiveWatchCount)
     usage.close()
   })
 })
