@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -42,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -443,8 +446,9 @@ private fun OverviewBatchBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OverviewProjectHeader(group: OverviewProjectGroup, folded: Boolean, onToggle: () -> Unit) {
+internal fun OverviewProjectHeader(group: OverviewProjectGroup, folded: Boolean, onToggle: () -> Unit) {
     val colors = Palette.colors
     Row(
         Modifier.fillMaxWidth().semantics { heading() }.clickable(onClick = onToggle)
@@ -453,15 +457,28 @@ private fun OverviewProjectHeader(group: OverviewProjectGroup, folded: Boolean, 
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         YuyuIconView(if (folded) YuyuIcon.ChevronRight else YuyuIcon.ChevronDown, size = 16.dp, tint = colors.ink2)
-        Text(group.name, Modifier.weight(1f), style = YuyuType.rowTitle, color = colors.ink)
-        if (group.waiting > 0) Text(
-            YuyuStrings.tf("%lld waiting (Overview)", group.waiting), style = YuyuType.tag, color = colors.att,
-        )
-        if (group.running > 0) Text(
-            YuyuStrings.tf("%lld running (Overview)", group.running), style = YuyuType.tag, color = colors.ink2,
-        )
-        if (group.running + group.waiting == 0) Text(group.items.size.toString(), color = colors.ink2, style = YuyuType.facts)
+        if (LocalDensity.current.fontScale > 1.3f && group.waiting + group.running > 0) {
+            Column(Modifier.weight(1f)) {
+                Text(group.name, style = YuyuType.rowTitle, color = colors.ink)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OverviewProjectCounts(group) }
+            }
+        } else {
+            Text(group.name, Modifier.weight(1f), style = YuyuType.rowTitle, color = colors.ink)
+            OverviewProjectCounts(group)
+        }
     }
+}
+
+@Composable
+private fun OverviewProjectCounts(group: OverviewProjectGroup) {
+    val colors = Palette.colors
+    if (group.waiting > 0) Text(
+        YuyuStrings.tf("%lld waiting (Overview)", group.waiting), style = YuyuType.tag, color = colors.att,
+    )
+    if (group.running > 0) Text(
+        YuyuStrings.tf("%lld running (Overview)", group.running), style = YuyuType.tag, color = colors.ink2,
+    )
+    if (group.running + group.waiting == 0) Text(group.items.size.toString(), color = colors.ink2, style = YuyuType.facts)
 }
 
 @Composable

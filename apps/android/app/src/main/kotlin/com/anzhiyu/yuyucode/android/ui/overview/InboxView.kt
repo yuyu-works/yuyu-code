@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
@@ -417,10 +418,7 @@ internal fun InboxView(
         val wide = maxWidth >= 720.dp
         Row(Modifier.fillMaxSize()) {
             if (wide || !detailVisible) {
-                LazyColumn(
-                    modifier = if (wide) Modifier.width(344.dp).fillMaxHeight() else Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 94.dp),
-                ) {
+                InboxList(wide) {
                     item(key = "inbox-toolbar") {
                         InboxToolbar(
                             projects, activeProject, onBack, onProject = { project = it },
@@ -655,7 +653,16 @@ private fun InboxSection(label: String, count: Int) {
 }
 
 @Composable
-private fun InboxRow(
+internal fun InboxList(wide: Boolean, content: LazyListScope.() -> Unit) {
+    LazyColumn(
+        modifier = if (wide) Modifier.width(344.dp).fillMaxHeight() else Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 94.dp),
+        content = content,
+    )
+}
+
+@Composable
+internal fun InboxRow(
     title: String,
     subtitle: String,
     preview: String,
