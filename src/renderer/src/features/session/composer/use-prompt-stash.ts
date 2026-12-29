@@ -28,6 +28,7 @@ import {
   swapStashedPrompt,
   takeStashedPrompt,
   usePromptStashStore,
+  useStashUndoStore,
   type StashedPrompt,
   type StashedPromptInput,
 } from '@renderer/stores/prompt-stash'
@@ -385,7 +386,13 @@ export function usePromptStash({
       stashCurrent()
       return
     }
-    if (effectiveDisabled && stashedPromptsForScope(scopeKey).length === 0) return
+    if (
+      effectiveDisabled &&
+      stashedPromptsForScope(scopeKey).length === 0 &&
+      !useStashUndoStore.getState().byScope[scopeKey]
+    ) {
+      return
+    }
     emitAppEvent({ kind: 'stash-menu', scopeKey, paneId, action: 'toggle' })
   })
 

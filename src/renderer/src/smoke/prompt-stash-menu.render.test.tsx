@@ -3,8 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SavedAttachment, StashedPrompt } from '@shared/prompt-stash'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { PromptStashControl } from '@renderer/features/session/composer/prompt-stash-menu'
+import { removeStashedPromptEntry } from '@renderer/features/session/composer/stash-undo'
 import { BoxText } from '@renderer/features/session/composer/use-prompt-box'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import {
+  clearStashedPromptsForScope,
+  stashPrompt,
+  stashedPromptsForScope,
+} from '@renderer/stores/prompt-stash'
 import { seedStores, settle } from './fixtures'
 
 function file(name: string): SavedAttachment {
@@ -139,6 +145,28 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     expect(items.map((item) => item.id)).toEqual(['a', 'b'])
     expect(source.text).toBe('Keep editing')
     for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
+  })
+
+  it('offers clear immediately alongside a separate undo for each removal', async () => {
+    const scope = 'running'
+    const items = () => stashedPromptsForScope(scope)
+    const texts = () => items().map((item) => item.text)
+    for (const [at, text] of ['D', 'C', 'B', 'A'].entries()) {
+      stashPrompt(entry(text, { text }), at + 1)
+    }
+    const [a, b] = items()
+    if (!a || !b) throw new Error('Missing saved drafts')
+    removeStashedPromptEntry(scope, a.id)
+    removeStashedPromptEntry(scope, b.id)
+    const { actions } = await openStash(items())
+    const undo = i18n.t('composer:stash.undoRemove')
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('composer:stash.clearAll') }))
+    expect(actions.onClearAll).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: `${undo} #1` }))
+    expect(texts()).toEqual(['A', 'C', 'D'])
+    fireEvent.click(screen.getByRole('button', { name: undo }))
+    expect(texts()).toEqual(['A', 'B', 'C', 'D'])
+    clearStashedPromptsForScope(scope)
   })
 
   it('copies the focused draft in full without swapping, removing or closing it', async () => {

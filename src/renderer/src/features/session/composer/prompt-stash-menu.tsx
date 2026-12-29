@@ -359,7 +359,7 @@ function StashMenu({
   onRemove,
   onClearAll,
 }: Omit<PromptStashControlProps, 'onStash'> & {
-  undo: StashUndo | undefined
+  undo: readonly StashUndo[] | undefined
   /** Whether the box holds something, which taking an entry then puts in its place. */
   swaps: boolean
   phone: boolean
@@ -469,15 +469,23 @@ function StashMenu({
     }
   }
 
-  const undoButton = undo && (
-    <button
-      type="button"
-      className="ks-stash-end ks-stash-undo"
-      onClick={() => change(0, () => undoStashRemoval(scopeKey))}
-    >
-      <Glyph icon={ArrowTurnBackwardIcon} size={15} />
-      <span>{t(undo.kind === 'cleared' ? 'stash.undoClear' : 'stash.undoRemove')}</span>
-    </button>
+  const undoButtons = undo && (
+    <div className="ks-stash-undos">
+      {undo.map((step) => (
+        <button
+          key={step.order}
+          type="button"
+          className="ks-stash-end ks-stash-undo"
+          onClick={() => change(0, () => undoStashRemoval(scopeKey, step))}
+        >
+          <Glyph icon={ArrowTurnBackwardIcon} size={15} />
+          <span>
+            {t(step.kind === 'cleared' ? 'stash.undoClear' : 'stash.undoRemove')}
+            {undo.length > 1 && ` #${step.order}`}
+          </span>
+        </button>
+      ))}
+    </div>
   )
 
   return (
@@ -492,7 +500,7 @@ function StashMenu({
       {count === 0 ? (
         <div className="ks-stash-empty" data-undo={undo ? '' : undefined}>
           <p>{t('stash.emptyTitle')}</p>
-          {undoButton || (
+          {undoButtons || (
             <p className="ks-stash-empty__hint">
               {phone
                 ? t('stash.emptyBodyTouch')
@@ -531,9 +539,10 @@ function StashMenu({
               />
             ))}
           </div>
-          {(undoButton || count > 1) && (
+          {(undoButtons || count > 1) && (
             <div className="ks-stash-foot">
-              {undoButton || (
+              {undoButtons}
+              {count > 1 && (
                 <button
                   type="button"
                   className="ks-stash-end ks-stash-clear"

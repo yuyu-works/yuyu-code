@@ -246,6 +246,8 @@
 }
 
 .ks-stash-foot {
+  display: flex;
+  align-items: flex-start;
   margin-top: calc(5px * var(--spacing-scale));
   padding-top: calc(5px * var(--spacing-scale));
   background: linear-gradient(var(--border-subtle), var(--border-subtle)) center top /
@@ -269,6 +271,21 @@
 .ks-stash-clear:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   color: var(--danger);
+}
+.ks-stash-undos {
+  flex: auto;
+  max-height: calc(2 * var(--stash-row));
+  overflow: hidden auto;
+  scrollbar-width: thin;
+}
+.ks-stash-undos + .ks-stash-clear {
+  width: auto;
+}
+.ks-stash-list:has(+ .ks-stash-foot .ks-stash-undo + .ks-stash-undo) {
+  max-height: min(
+    calc(var(--stash-row) * 8.5),
+    calc(var(--available-height, 100svh) - 90px - var(--stash-row))
+  );
 }
 .ks-stash-undo {
   color: var(--control-on);
