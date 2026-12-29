@@ -5534,6 +5534,37 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await h2.service.dispose()
   })
 
+  it('keeps a stopped remote turn blocked after release and after a newer turn starts', async () => {
+    const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const open = h.bridge.openViewerStreams.bind(h.bridge)
+    let sequence = 1
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await open(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, sequence++)
+      return handle
+    }
+    const snapshot = (turnId: string) =>
+      h.service.handleAgentCall(
+        'dev-office',
+        { ...AGENT_CALLER, turnId },
+        'computer_screen_snapshot',
+        {},
+      )
+    try {
+      expect((await snapshot('owner:2')).isError).toBeUndefined()
+      h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'stop')
+      await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+      expect((await snapshot('owner:1')).structuredContent?.code).toBe('stopped')
+      h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'release')
+      expect((await snapshot('owner:2')).structuredContent?.code).toBe('stopped')
+      expect((await snapshot('owner:3')).isError).toBeUndefined()
+      expect((await snapshot('owner:2')).structuredContent?.code).toBe('stopped')
+      expect(h.service.getStatus().viewerCount).toBe(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
   it('preserves explicit user stop in stoppedAgentKeys across setting toggles until release (#8414)', async () => {
     const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
     const origOpen = h.bridge.openViewerStreams.bind(h.bridge)

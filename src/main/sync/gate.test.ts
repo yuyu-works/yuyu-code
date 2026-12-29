@@ -127,6 +127,11 @@ describe('executable asset confirmation gate', () => {
       expect((await gate.evaluate(candidate(url))).allowed).toBe(true)
       expect((await gate.evaluate(changed)).allowed).toBe(false)
     }
+
+    // Changing values requires approval, but the same approved values survive URL normalization.
+    const approvedTeam = await gate.evaluate(candidate(old, { values: { team: 'blue' } }))
+    await gate.approve([approvedTeam.approval.id])
+    expect((await gate.evaluate(candidate(url, { values: { team: 'blue' } }))).allowed).toBe(true)
   })
 
   it('holds new executables pending, activates on approve, persists state, and re-gates on checksum mutation', async () => {
