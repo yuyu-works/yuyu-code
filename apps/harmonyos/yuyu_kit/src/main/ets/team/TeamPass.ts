@@ -209,10 +209,8 @@ export class TeamPass {
     }
     this.instance = teamIdBytes(signer.instanceId);
     const team = await this.readRecord('', null);
-    if (this.options.listing !== null && this.work.restoreRetryAt === 0) {
-      markTeamMissed(this.work, 0);
-    }
     if (team === null) {
+      // A listing alone cannot end the grace period while the record is still unreadable.
       return this.end(null, await this.isOut() ? 'removed' : null);
     }
     const { device } = saved.keys;

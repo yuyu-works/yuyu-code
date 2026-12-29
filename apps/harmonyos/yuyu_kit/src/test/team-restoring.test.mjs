@@ -113,6 +113,25 @@ test('a signed removal ends the wait even within a week of the team reporting a 
   assert.deepEqual(stateOf(phone), [false, 'online', 'removed', {}, 0]);
 });
 
+test('a list alone cannot end the restore window if the record is unreadable after restart', async () => {
+  const { phone, world } = await approvedPhone();
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  const missed = phone.now;
+  phone.now += DAY;
+  await phone.restart();
+  rememberEverybody(world);
+  world.answer = ({ path }) => path.includes(`${world.teamId}/chain/`)
+    ? reply(503, { error: 'unavailable' }) : null;
+  await phone.sync.refresh();
+  assert.equal((await phone.saved()).rows.missedAt, missed);
+  forgetEverybody(world);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual(stateOf(phone), waits);
+});
+
 test('a page polling during a restore keeps the request without bringing the next check forward', async () => {
   const { world, phone } = await newPhone();
   await phone.ask('HUAWEI Mate 70');
