@@ -2982,6 +2982,40 @@ for (const pending of [true, false]) {
   });
 }
 
+test('a silent independent node leaves time for exactly one main dial in the same round', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const origin = 'https://203.0.113.21:7443';
+  const pin = encodeBase64Url(new Uint8Array(32).fill(9));
+  const token = 'kr2.' + encodeBase64Url(utf8Encode('{"n":"s-1"}')) + '.AA';
+  const calls = [];
+  const link = new HostConnection({
+    async dialRelay(url, _id, value, _drain, _pin, options) {
+      calls.push({ url, value, until: Date.now() + options.timeoutMs, signal: options.signal });
+      if (url === origin) return new Promise(() => {});
+      throw new HostClosedError('offline');
+    },
+  }, {
+    prepareRelayToken: async () => 'access',
+    relayCredentialCheck: () => ({ canSend: url => url === MAIN, refused() {} }),
+    getSponsorNode: url => url === origin ? { id: 's-1', pin, token, independent: true } : null,
+    resolveRelayTargets: (_, options) => options.includeOfficial
+      ? [{ origin: MAIN, sendsToken: true, pin: null }, { origin, sendsToken: true, isSponsor: true, pin }] : [],
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  t.after(() => link.disconnect());
+  const pending = link.prepareRelay(host, deviceKey, { timeoutMs: 1000 }).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(call => call.url), [origin]);
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.map(call => [call.url, call.value]), [[origin, token], [MAIN, 'access']]);
+  assert.equal(calls[0].signal.aborted, false, 'the slow node can still join');
+  assert.ok(calls[1].until <= 101000);
+  t.mock.timers.tick(500);
+  assert.equal((await pending).reason, 'offline');
+  assert.equal(calls.length, 2);
+});
+
 test('a delayed relay rechecks authorization and never gets main-only access', async () => {
   const { HostConnection, host, deviceKey } = await connectionFixture();
   const region = 'https://hk.yuyu-code-relay.anzhiyu.com';

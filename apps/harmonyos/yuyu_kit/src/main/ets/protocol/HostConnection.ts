@@ -1247,7 +1247,8 @@ export class HostConnection {
       const fetchToken = this.options.prepareRelayToken ?? this.options.getMainRelayToken ?? this.options.getRelayToken;
       const allowed = (): boolean => hasOfficial && this.options.isOfficialRelayAllowed?.() !== false;
       const deadline = Date.now() + options.timeoutMs;
-      const timeout = (): number => this.pairing ? Math.max(0, deadline - Date.now()) : options.timeoutMs;
+      const remaining = (): number => Math.max(0, deadline - Date.now());
+      const timeout = (): number => this.pairing ? remaining() : options.timeoutMs;
 
       const sortFallback = (list: RelayEndpoint[]): RelayEndpoint[] => this.sortFallbackEndpoints(list);
 
@@ -1456,13 +1457,14 @@ export class HostConnection {
       const dialMode: RelayRoutingMode = options.preferredOnly === true ? 'auto' : effective.mode;
       let rejectedToken: string | undefined;
       let sameLogin: (() => boolean) | undefined;
-      const runDial = (list: RelayEndpoint[], currentToken: string | null): Promise<RelayDialResult> => {
+      const runDial = (list: RelayEndpoint[], currentToken: string | null,
+        limit: number = timeout()): Promise<RelayDialResult> => {
         const sent = new Map<RelayEndpoint, SponsorNode>();
         const check = currentToken === null ? undefined : this.options.relayCredentialCheck?.(currentToken);
         const grants = currentToken === null ? undefined : new RelayDialCredentials(currentToken, check);
         return dialRelays({
           endpoints: list,
-          timeoutMs: timeout(),
+          timeoutMs: limit,
           staggerMs: RELAY_STAGGER_MS,
           mode: dialMode,
           tierStaggerMs: PRIORITY_TIER_STAGGER_MS,
@@ -1493,7 +1495,7 @@ export class HostConnection {
               (origin: string): void => this.relayDrained(origin, sendsTok),
               sendsTok ? undefined : (target.pin ?? undefined),
               {
-                timeoutMs: timeout(),
+                timeoutMs: Math.min(limit, timeout()),
                 signal: attemptSignal,
                 canSend,
                 credential: sendsTok && grants ? (): string | null => grants.value(target) : undefined,
@@ -1574,16 +1576,27 @@ export class HostConnection {
             await Promise.race([request, Promise.resolve(undefined)]).catch(() => null) === undefined;
           const ready = pending || this.options.getSponsorNode ? readyWithoutMain() : [];
           if (ready.some(ep => ep.node !== undefined)) {
-            result = await runDial(ready, null);
-            if (result.kind !== 'joined' && allowed() && !race.signal.aborted && timeout() > 0) {
-              // Only the fixed main relay may see the access credential. Do not repeat a failed node.
-              const main = ranked(true).filter(ep => ep.sendsToken && ep.origin === RELAY_URL);
-              const access = main.length ? await prepare(request) : null;
-              if (access !== null) {
-                const fallback = await runDial(main, access);
-                if (fallback.kind !== 'unreachable') result = fallback;
+            // Give independent nodes the first try. Start main immediately on failure,
+            // or after a stagger if silent, leaving at least half the round to connect.
+            const early = runDial(ready, null);
+            const fallback = async (): Promise<RelayDialResult> => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                const delay = Math.min(RELAY_STAGGER_MS, Math.floor(remaining() / 2));
+                const elapsed = new Promise<null>(resolve => {
+                  timer = setTimeout((): void => resolve(null), delay);
+                });
+                if ((await Promise.race([early, elapsed]))?.kind === 'joined') return { kind: 'unreachable' };
+              } finally {
+                clearTimeout(timer);
               }
-            }
+              if (!allowed() || race.signal.aborted || !remaining()) return { kind: 'unreachable' };
+              const main = ranked(true).filter(ep => ep.sendsToken && ep.origin === RELAY_URL);
+              const access = main.length ? await waitForRelayToken(request, remaining(), race.signal) : null;
+              if (!access || !allowed() || race.signal.aborted || !remaining()) return { kind: 'unreachable' };
+              return runDial(main, access, remaining());
+            };
+            result = await firstRelayJoined(early, fallback());
           } else {
             result = pending && ready.length
               ? await firstRelayJoined(runDial(ready, null), official(request, ready))
