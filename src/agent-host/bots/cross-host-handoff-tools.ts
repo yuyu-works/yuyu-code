@@ -207,7 +207,11 @@ export async function resolveHandoffTarget(
 
   const local = await findLocal()
   const byLocalId = local?.id === clean && !ref.trim().startsWith('@')
-  const lookup = byLocalId ? { background: true, staleConflict: visibleMatch } : undefined
+  const lookup = byLocalId
+    ? { background: true, staleConflict: visibleMatch }
+    : local
+      ? { handoffOnly: true }
+      : undefined
   const remoteHosts = (await deps.listRemoteBots?.(lookup)) ?? []
   const matches: ResolvedHandoffTarget[] = []
   let unavailable: string | undefined

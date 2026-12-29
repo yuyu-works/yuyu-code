@@ -73,6 +73,7 @@ const REMOTE_HANDOFFS_VERSION = 1
 export interface RemoteBotListOptions {
   host?: string
   hostId?: string
+  handoffOnly?: boolean
   allowCached?: boolean
   background?: boolean
   /** An expired match may require an explicit host but must never supply a target. */
@@ -701,6 +702,11 @@ export class RemoteBotHandoffs {
   /** Lists Bots hosted on paired hosts, with a short TTL cache when `allowCached` is set. */
   async listRemoteBots(options?: RemoteBotListOptions): Promise<RemoteHostBots[]> {
     if (!this.host.deps.remote) return []
+    // A local handle only needs to disambiguate capable peers. Keep the full list cache intact.
+    if (options?.handoffOnly) {
+      const answer = await this.host.callRemote({ kind: 'list_remote_bots', handoffOnly: true })
+      return answer.ok && Array.isArray(answer.data) ? (answer.data as RemoteHostBots[]) : []
+    }
     const now = this.host.now()
     const explicitHost = options?.hostId ?? options?.host
     if (

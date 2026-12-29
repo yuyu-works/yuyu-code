@@ -556,6 +556,24 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(renamed.remoteHandoffs).toHaveLength(0)
   })
 
+  it('looks for capable peers only for a local handle without narrowing later lists', async () => {
+    const callRemote = vi.fn(async () => ({ ok: true, data: [] }))
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    const h = makeToolsHarness({
+      localBots: [makeBotView()],
+      listRemoteBots: (options) => remote.listRemoteBots(options),
+    })
+    await h.tools.call(h.caller, HANDOFF_TO_BOT, { bot: '@helper-bot', text: 'Check' })
+    expect(h.localHandoffs).toHaveLength(1)
+    expect(callRemote).toHaveBeenCalledWith({ kind: 'list_remote_bots', handoffOnly: true })
+    await remote.listRemoteBots({ allowCached: true })
+    expect(callRemote).toHaveBeenLastCalledWith({ kind: 'list_remote_bots' })
+  })
+
   it('resolves a reused computer name afresh and requires an id while names overlap', async () => {
     const current: RemoteHostBots = {
       hostId: 'host-c',
