@@ -63,6 +63,7 @@ import type {
   AgentInboxArtifact,
   AllowStep,
   ResolvedInboxAttachment,
+  InboxSenderThread,
   AgentInboxItem,
   AgentInboxOption,
   AgentInboxTone,
@@ -152,6 +153,7 @@ import { RequestDock } from '../../components/RequestDock';
 import { ReviewItemTitle } from '../../components/ReviewItemTitle';
 import { GenUiCard } from '../../components/WorkflowGenUiCards';
 import { askWorktreeRemoval } from '../../components/WorktreeRemovalSheet';
+import { PopEntry, PopMenu, popMenuOptions } from '../../components/PopMenu';
 import { BackArrow } from '../../components/BackStep';
 import { confirmBotDiscard } from '../YuyuBotDiscard';
 import { pendingErrorMessage } from '../YuyuPendingText';
@@ -168,6 +170,7 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
 }
 
 interface PendingDecisionNote extends PendingOverviewNote {
+  current: () => boolean;
   onDelivered: () => void;
 }
 
@@ -196,6 +199,7 @@ export struct YuyuInboxDetailPage {
   }
   onBack: () => void = () => {};
   onSelectKey?: (key: string) => void;
+  onThreadAction: (thread: InboxSenderThread, action: string) => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot?: (hostId: string, botId: string) => void;
@@ -250,7 +254,7 @@ export struct YuyuInboxDetailPage {
   aboutToAppear(): void {
     this.desk.open(this.rowId, this.queueItems());
     this.view = this.desk.view;
-    this.pause.setActive(this.hostForeground && this.pageVisible);
+    this.onForegroundChanged();
     this.pause.show(this.askedNow());
     this.syncDraftForActiveItem();
   }
@@ -262,7 +266,8 @@ export struct YuyuInboxDetailPage {
   }
 
   onForegroundChanged(): void {
-    this.pause.setActive(this.hostForeground && this.pageVisible);
+    if (this.pageVisible) this.pause.setActive(this.hostForeground);
+    else this.pause.setActive(false);
   }
 
   private askedNow(): AskedRequest | undefined {
@@ -353,10 +358,15 @@ export struct YuyuInboxDetailPage {
     }
   }
 
+  private senderThread(): InboxSenderThread | undefined {
+    if (!this.rowId.startsWith('msg:')) return undefined;
+    return this.store.inboxThreads().find(row => row.hostId === this.hostId &&
+      row.allItems.some(msg => inboxMessageReviewKey(row.hostId, msg.id) === this.rowId));
+  }
+
   private queueItems(): UnifiedReviewItem[] {
     if (!this.rowId.startsWith('msg:')) return buildUnifiedReviewItems(this.store, this.hostScope);
-    const thread = this.store.inboxThreads().find(row => row.hostId === this.hostId &&
-      row.allItems.some(msg => inboxMessageReviewKey(row.hostId, msg.id) === this.rowId));
+    const thread = this.senderThread();
     if (!thread) return [];
     return thread.allItems.map(msg => inboxReviewItem(this.store, thread.hostId, msg));
   }
@@ -367,17 +377,25 @@ export struct YuyuInboxDetailPage {
    */
   private mayAnswer(item: UnifiedReviewItem): boolean {
     if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() || this.answersWait) return false;
-    if (this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
+    if (this.readyForAnswer(item) && this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
     this.reloadItem();
     return false;
+  }
+
+  private readyForAnswer(item: UnifiedReviewItem): boolean {
+    const need = item.needItem;
+    if (!need?.sessionId) return true;
+    const pending = this.store.pendingAsksBySession[need.sessionId];
+    return need.hostOnline && !pending?.failure && !this.store.readingPendingAsks(need.sessionId);
   }
 
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
   private checkFor(item: UnifiedReviewItem): AnswerCheck {
     const shown = this.desk.idOf(item);
+    const visit = this.linkVisit;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && this.pageVisible && this.visitCurrent() && !this.answersWait &&
-        shown === this.desk.idOf(item) &&
+        visit === this.linkVisit && shown === this.desk.idOf(item) && this.readyForAnswer(item) &&
         (item.kind === 'message' || this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) &&
         this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
         (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
@@ -652,6 +670,7 @@ export struct YuyuInboxDetailPage {
     successLabel: string,
     undoLabel: string,
     onDelivered: () => void,
+    current: () => boolean,
     onUndo?: () => void,
   ): void {
     this.pendingNote = {
@@ -667,6 +686,7 @@ export struct YuyuInboxDetailPage {
       successLabel,
       undoLabel,
       onDelivered,
+      current,
       onUndo,
     };
   }
@@ -679,8 +699,10 @@ export struct YuyuInboxDetailPage {
   }
 
   private async retryPendingNote(): Promise<void> {
-    if (this.retryingNote || this.submitting || this.pendingNote === null) return;
+    if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() ||
+      this.retryingNote || this.submitting || this.pendingNote === null) return;
     const pending = this.pendingNote;
+    if (!pending.current()) return;
     this.retryingNote = true;
     try {
       const result: OverviewDecisionNoteResult = await this.store.deliverOverviewDecisionNote(
@@ -689,7 +711,9 @@ export struct YuyuInboxDetailPage {
         pending.allows,
         pending.pendingItemId,
         pending.pendingRequestId,
+        pending.current,
       );
+      if (!pending.current()) return;
       if (result.delivered) {
         pending.onDelivered();
         if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
@@ -717,10 +741,12 @@ export struct YuyuInboxDetailPage {
           pending.successLabel,
           pending.undoLabel,
           pending.onDelivered,
+          pending.current,
           pending.onUndo,
         );
       }
     } catch (err) {
+      if (!pending.current()) return;
       if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
         this.pendingNote.pendingRequestId === pending.pendingRequestId) {
         this.setPendingNote(
@@ -736,6 +762,7 @@ export struct YuyuInboxDetailPage {
           pending.successLabel,
           pending.undoLabel,
           pending.onDelivered,
+          pending.current,
           pending.onUndo,
         );
       }
@@ -744,18 +771,17 @@ export struct YuyuInboxDetailPage {
     }
   }
 
-  private undoApprovalAction(sessionId: string, s: OverviewStrings): () => void {
-    const current = this.store.hostWriteGuard(sessionId.split('/')[0]);
+  private undoApprovalAction(sessionId: string, s: OverviewStrings, current: () => boolean): () => void {
     let used = false;
     return (): void => {
       if (used || !current()) return;
       used = true;
-      void this.store.sendMessage(sessionId, s.detailUndoPrompt, 'now')
-        .then((ok: boolean): void => {
-          this.store.showToast(ok ? s.toastUndone : s.toastUndoFailed);
+      void this.store.deliverOverviewDecisionNote(sessionId, s.detailUndoPrompt, false, null, null, current)
+        .then((result: OverviewDecisionNoteResult): void => {
+          if (current()) this.store.showToast(result.delivered ? s.toastUndone : s.toastUndoFailed);
         })
         .catch((): void => {
-          this.store.showToast(s.toastUndoFailed);
+          if (current()) this.store.showToast(s.toastUndoFailed);
         });
     };
   }
@@ -788,6 +814,8 @@ export struct YuyuInboxDetailPage {
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
     const onDelivered = this.submittedNote(item, note);
+    const active = this.store.overviewBatchGuard(item.hostId);
+    const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -816,8 +844,9 @@ export struct YuyuInboxDetailPage {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
-        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny)
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny, undefined, undefined, current)
         : undefined;
+      if (!current()) return;
       if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
       const answerLabel = option.label.length > 0
         ? permissionOptionLabel(option, this.lang)
@@ -840,7 +869,7 @@ export struct YuyuInboxDetailPage {
       });
 
       const targetSessionId = need.sessionId;
-      const undoAction = !isDeny ? this.undoApprovalAction(targetSessionId, s) : undefined;
+      const undoAction = !isDeny ? this.undoApprovalAction(targetSessionId, s, current) : undefined;
       if (noteResult !== undefined && !noteResult.delivered) {
         this.setPendingNote(
           perm.requestId,
@@ -855,6 +884,7 @@ export struct YuyuInboxDetailPage {
           answerLabel,
           !isDeny ? s.detailUndo : '',
           onDelivered,
+          current,
           undoAction,
         );
       } else {
@@ -897,6 +927,8 @@ export struct YuyuInboxDetailPage {
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
     const onDelivered = this.submittedNote(item, note);
+    const active = this.store.overviewBatchGuard(item.hostId);
+    const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -925,8 +957,9 @@ export struct YuyuInboxDetailPage {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
-        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve)
+        ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve, undefined, undefined, current)
         : undefined;
+      if (!current()) return;
       if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
@@ -946,7 +979,7 @@ export struct YuyuInboxDetailPage {
         note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
       const sid = need.sessionId;
-      const undoAction = approve ? this.undoApprovalAction(sid, s) : undefined;
+      const undoAction = approve ? this.undoApprovalAction(sid, s, current) : undefined;
       if (noteResult !== undefined && !noteResult.delivered) {
         this.setPendingNote(
           perm.requestId,
@@ -961,6 +994,7 @@ export struct YuyuInboxDetailPage {
           label,
           approve ? s.detailUndo : '',
           onDelivered,
+          current,
           undoAction,
         );
       } else {
@@ -1066,6 +1100,7 @@ export struct YuyuInboxDetailPage {
     const label = explicitLabel ?? defaultAgentInboxAnswerLabel(msg, answer, zh);
     const key = item.hostId + '/message/' + msg.id;
     const submitted = this.store.inboxNotes.get(key);
+    const owner = this.store.overviewBatchGuard(item.hostId);
     try {
       const receipt = answer === 'archive'
         ? await this.store.archiveAgentInbox(item.hostId, msg.id, this.checkFor(item))
@@ -1093,7 +1128,7 @@ export struct YuyuInboxDetailPage {
           used = true;
           void this.store.reopenAgentInbox(hostId, msgId, (): void => {
             const live = this.store.agentInboxState.byKey[hostId + '/' + msgId]?.item;
-            if (!this.store.isCurrentOverviewResolution(item) || live?.sessionId !== msg.sessionId ||
+            if (!owner() || !this.store.isCurrentOverviewResolution(item) || live?.sessionId !== msg.sessionId ||
               live?.status !== 'done' || JSON.stringify(live.done) !== acknowledged) throw new AnswerNotShown(s.detailItemChanged);
           })
             .then((): void => {
@@ -1361,22 +1396,46 @@ export struct YuyuInboxDetailPage {
     return this.isPlainPermission(item) || this.isPlanApproval(item);
   }
 
+  private senderOptions(): PopEntry[] {
+    const thread = this.senderThread();
+    if (!thread || !this.visitCurrent()) return [];
+    const words = needWords(this.lang);
+    const act = (action: string): void => {
+      if (!this.closed && this.visitCurrent() && this.senderThread()?.id === thread.id && !this.submitting) {
+        this.onThreadAction(thread, action);
+      }
+    };
+    const entries: PopEntry[] = [PopEntry.row(words.markUnread, '', () => act('unread'))];
+    if (thread.supportsSenderActions) {
+      entries.push(PopEntry.row(thread.isMuted ? words.unmute : words.mute, '',
+        () => act(thread.isMuted ? 'unmute' : 'mute')));
+      entries.push(PopEntry.row(words.remove, '', () => act('remove')).dangerous());
+    }
+    return entries;
+  }
+
+  @Builder
+  private SenderMenu() {
+    PopMenu({ entries: (): PopEntry[] => this.senderOptions(), palette: this.approvalPalette(),
+      textSizeIndex: this.textStep(), isDark: this.isDark, reduceMotion: this.store.reduceMotion });
+  }
+
   @Builder
   private DetailTopBar() {
-    Row({ space: 8 }) {
+    Row({ space: 4 }) {
       if (!this.embedded) {
         Stack({ alignContent: Alignment.Center }) {
           BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
         }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
+        .width(44)
+        .height(44)
+        .borderRadius(22)
         .backgroundColor(this.palette.subtle)
         .onClick((): void => this.onBack());
       }
 
       if (this.view.count > 0) {
-        Row({ space: 6 }) {
+        Row({ space: 2 }) {
           Text(`${this.view.item === undefined ? '–' : this.view.index + 1} / ${this.view.count}`)
             .fontSize(scaledFont(13, this.textStep()))
             .fontFamily(MONO_FONT_FAMILY)
@@ -1390,9 +1449,9 @@ export struct YuyuInboxDetailPage {
               tint: this.canStep() ? this.palette.ink : this.palette.faint,
             });
           }
-          .width(28)
-          .height(28)
-          .borderRadius(14)
+          .width(44)
+          .height(44)
+          .borderRadius(22)
           .backgroundColor(this.palette.subtle)
           .enabled(this.canStep())
           .onClick((): void => this.stepQueue(-1));
@@ -1404,9 +1463,9 @@ export struct YuyuInboxDetailPage {
               tint: this.canStep() ? this.palette.ink : this.palette.faint,
             });
           }
-          .width(28)
-          .height(28)
-          .borderRadius(14)
+          .width(44)
+          .height(44)
+          .borderRadius(22)
           .backgroundColor(this.palette.subtle)
           .enabled(this.canStep())
           .onClick((): void => this.stepQueue(1));
@@ -1419,15 +1478,25 @@ export struct YuyuInboxDetailPage {
       if (this.view.item !== undefined) {
         Row({ space: 4 }) {
           Text(this.openSourceLabel(this.view.item))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
             .fontSize(scaledFont(12.5, this.textStep()))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
           YuyuIcon({ icon: 'external', iconSize: 12, tint: this.palette.control });
         }
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .constraintSize({ minHeight: 44 }).flexShrink(1)
+        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
         .borderRadius(999)
         .backgroundColor(this.palette.controlTint)
         .onClick((): void => { if (this.view.item !== undefined) this.openItemSource(this.view.item); });
+      }
+      if (this.view.item?.kind === 'message' && this.store.isHostConnected(this.hostId)) {
+        Stack() {
+          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+        }
+        .width(44).height(44).borderRadius(22).backgroundColor(this.palette.subtle)
+        .accessibilityText(stringsFor(this.lang).ovMore).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .bindMenu(this.SenderMenu(), popMenuOptions(this.palette));
       }
     }
     .width('100%')
@@ -1745,7 +1814,7 @@ export struct YuyuInboxDetailPage {
 
   @Builder
   private BlockingRequestView(item: UnifiedReviewItem, need: NeedItem, req: OpenRequest | undefined) {
-    if (need.task && this.taskCard && this.store.taskViewFor(need.hostId, need.task.id)) {
+    if (!req && need.task && this.taskCard && this.store.taskViewFor(need.hostId, need.task.id)) {
       this.taskCard(need, this.store.taskViewFor(need.hostId, need.task.id)!);
     } else if (req !== undefined && req.kind === 'permission' && req.entry?.permission !== undefined) {
       this.PlainPermissionBody(item, need, req.entry.permission);
@@ -2532,7 +2601,7 @@ export struct YuyuInboxDetailPage {
             .height(38)
             .fontSize(scaledFont(13.5, this.textStep()))
             .fontColor(this.approvalPalette().ink)
-            .placeholderColor(this.approvalPalette().faint)
+            .placeholderColor(this.approvalPalette().ink2)
             .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .padding({ left: 12, right: 12 })

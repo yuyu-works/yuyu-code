@@ -132,6 +132,12 @@ export struct YuyuNeedPage {
       inboxMessageReviewKey(row.hostId, item.id) === this.selectedItem) === true;
   }
 
+  private spoken(row: NeedReview): string {
+    const unread = needWords(this.language).unread;
+    const state = row.unread && row.status !== unread ? unread : '';
+    return [row.title, row.detail, row.status ?? '', state].filter(value => !!value).join(', ');
+  }
+
   private act(thread: InboxSenderThread, action: string): void {
     this.dismissMenu();
     this.onThreadAction(thread, action);
@@ -180,6 +186,8 @@ export struct YuyuNeedPage {
           Text(row.detail).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink2);
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1).accessibilityGroup(true)
+        .constraintSize({ minHeight: BarSize.button }).accessibilitySelected(this.selected(row))
+        .accessibilityText(this.spoken(row))
         .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpen(row));
         if (row.thread && this.store.isHostConnected(row.hostId)) {
           GlassButton({ icon: 'more', label: stringsFor(this.language).ovMore, palette: this.palette,
@@ -188,7 +196,7 @@ export struct YuyuNeedPage {
             } });
         } else {
           YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink2 })
-            .accessibilityLevel('no-hide-descendants').onClick((): void => this.onOpen(row));
+            .accessibilityLevel('no-hide-descendants');
         }
       }
       .width('100%');
@@ -227,7 +235,9 @@ export struct YuyuNeedPage {
     Scroll() {
       Column({ space: 10 }) {
         Row({ space: 8 }) {
-          Text(this.title()).fontSize(scaledFont(TypeSize.title, this.textSizeIndex)).fontColor(this.palette.ink)
+          Text(this.title()).maxFontSize(scaledFont(TypeSize.title, this.textSizeIndex))
+            .minFontSize(Math.min(16, scaledFont(TypeSize.title, this.textSizeIndex))).maxLines(2)
+            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).fontColor(this.palette.ink)
             .fontWeight(FontWeight.Bold).layoutWeight(1);
           GlassButton({ icon: 'refresh', label: overviewStrings(this.language).menuRefresh, palette: this.palette,
             isDark: this.isDark, onTap: this.onRefresh });
@@ -238,7 +248,7 @@ export struct YuyuNeedPage {
             .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink)
             .padding(10).backgroundColor(this.palette.controlTint).borderRadius(12)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
-            .onClick(this.markVisible(this.view.unreadHosts));
+            .constraintSize({ minHeight: BarSize.button }).onClick(this.markVisible(this.view.unreadHosts));
         }
         if (this.hostsUnread()) {
           Text(needWords(this.language).failed).fontColor(this.palette.ink2)

@@ -79,11 +79,11 @@ test('unsupported methods only remove the matching rows on that computer', () =>
 
 test('legacy links cannot guess a computer or a request from a shared alias', () => {
   const rows = hosts.map(h => ({ hostId: h.id, key: 'entry', aliases: ['shared', 'session'] }));
-  assert.equal(model.resolveInboxTarget('', 'entry', rows), undefined);
-  assert.equal(model.resolveInboxTarget('', 'session', rows), undefined);
+  assert.equal(model.resolveInboxTarget('', 'entry', rows), null);
+  assert.equal(model.resolveInboxTarget('', 'session', rows), null);
   assert.deepEqual(model.resolveInboxTarget('a', 'shared', rows), { hostId: 'a', key: 'entry' });
   rows.push({ hostId: 'a', key: 'new', aliases: ['session', 'entry'] });
-  assert.equal(model.resolveInboxTarget('a', 'session', rows), undefined);
+  assert.equal(model.resolveInboxTarget('a', 'session', rows), null);
   assert.deepEqual(model.resolveInboxTarget('a', 'entry', rows), { hostId: 'a', key: 'entry' });
 });
 

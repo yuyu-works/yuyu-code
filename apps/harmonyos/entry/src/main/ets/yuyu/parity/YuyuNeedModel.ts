@@ -79,7 +79,7 @@ export function needKey(line: NeedLine): string {
 
 // Rebuild the card whenever its send check would reject a replacement.
 export function needCardIdentity(item: NeedItem): string {
-  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.task?.id, item.askedAt,
+  return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.task?.id, item.task?.updatedAt, item.askedAt,
     item.botHomeHostId, item.botId, item.request]);
 }
 
@@ -156,11 +156,13 @@ export interface InboxCandidate extends InboxTarget {
 
 // Older notifications carry only a request or session ID. Never guess between computers,
 // between two requests on a session, or between a message and a waiting request.
-export function resolveInboxTarget(hostId: string, id: string, candidates: InboxCandidate[]): InboxTarget | undefined {
+export function resolveInboxTarget(hostId: string, id: string, candidates: InboxCandidate[]): InboxTarget | null | undefined {
   if (!id) return undefined;
   const rows = candidates.filter(row => !hostId || hostId === row.hostId);
   const exact = rows.filter(row => row.key === id);
   const matches = exact.length ? exact : rows.filter(row => row.aliases.includes(id));
-  if (matches.length !== 1) return undefined;
+  // A missing request can still arrive. An ambiguous link must instead return to the list.
+  if (matches.length === 0) return undefined;
+  if (matches.length > 1) return null;
   return { hostId: matches[0].hostId, key: matches[0].key };
 }

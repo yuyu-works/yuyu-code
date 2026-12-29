@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { deliverOverviewDecisionNote } from '../main/ets/state/OverviewDecisionNote.ts';
 import { openApp } from './app-store.mjs';
 
 const item = (id, extra = {}) => ({
@@ -79,4 +81,101 @@ test('an absent receipt does not confirm a reply or replace a new message on ret
   store.clients.get('h1').call = async () => ({ agentInboxItem: item('elsewhere') });
   await assert.rejects(store.answerAgentInbox('h1', 'a', 'decline'));
   assert.equal(store.agentInboxState.byKey['h1/a'].item.status, 'open');
+});
+
+test('an archived step from an older computer is found by its current or earlier session', () => {
+  for (const step of [{ sessionId: 's' }, { sessionId: 'later', roundSessions: ['s'] }]) {
+    const { store } = inbox(true);
+    store.tasks = [{ id: 'task', hostId: 'h2', archivedAt: 4, steps: [step] }];
+    assert.equal(store.inboxThreads().length, 1);
+    store.tasks[0].hostId = 'h1';
+    assert.equal(store.inboxThreads().length, 0);
+  }
+});
+
+test('a queued follow-up stays single-flight and keeps its request ID across an uncertain receipt', async () => {
+  const { store } = inbox();
+  const completed = item('a', { status: 'done', done: { answer: 'approve', at: 2 } });
+  store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { item: completed });
+  const gate = Promise.withResolvers();
+  const sent = [];
+  store.clients.get('h1').call = async (req, _upload, current, mode) => {
+    assert.equal(current(), true);
+    assert.equal(mode, 'noReplay');
+    sent.push(req);
+    return sent.length === 1 ? gate.promise : {};
+  };
+  const send = () => store.replyToCompletedInbox('h1', 'a', 'Follow up', id => assert.equal(id, 'a'));
+  const pending = send();
+  await assert.rejects(send(), kit.AnswerNotShown);
+  assert.equal(sent.length, 1);
+  gate.reject(new Error('timeout'));
+  await assert.rejects(pending, /timeout/);
+  assert.equal(store.inboxReplies.size, 0);
+  await send();
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0].params.requestId);
+  assert.equal(sent[0].params.requestId, sent[1].params.requestId);
+  assert.deepEqual(store.inboxReplies.get('h1/a/1'), ['Follow up']);
+  store.forgetRequestScope('h1');
+  assert.equal(store.inboxReplies.size, 0);
+});
+
+test('only an explicit archive incompatibility can restore and retry on an older computer', async () => {
+  for (const result of ['archived', 'project archived', 'timeout', 'changed']) {
+    const { store } = inbox(true);
+    const previous = item('a', { status: 'done', sessionArchived: true, autoArchiveSummary: true });
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { item: previous });
+    const sent = [];
+    store.clients.get('h1').call = async (req, _upload, valid) => {
+      assert.ok(valid());
+      sent.push(req);
+      if (sent.length === 1) {
+        if (result === 'timeout') throw new Error('timeout');
+        if (result === 'changed') {
+          store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { item: item('a') });
+        }
+        throw new HostCallError('restricted', result === 'changed' ? 'archived' : result);
+      }
+      return {};
+    };
+    const pending = store.replyToCompletedInbox('h1', 'a', 'Go', () => {});
+    if (result === 'archived') {
+      await pending;
+      assert.deepEqual(sent.map(r => r.method), ['sessions.queue', 'sessions.unarchive', 'sessions.queue']);
+      assert.equal(sent[0].params.requestId, sent[2].params.requestId);
+      assert.equal(sent[2].params.unarchive, undefined);
+    } else {
+      await assert.rejects(pending);
+      assert.equal(sent.length, 1);
+    }
+    assert.equal(sent[0].params.unarchive, true);
+  }
+});
+
+test('a queued note cannot steer, send now or retry on a different pairing', async () => {
+  for (const allows of [true, false]) {
+    const { store } = openApp(new Map(), { deliverOverviewDecisionNote });
+    store.hostOnline = () => true;
+    const queued = Promise.withResolvers();
+    const sent = [];
+    store.clients.get('h1').call = async (request, _upload, current, mode) => {
+      assert.equal(mode, 'noReplay');
+      assert.equal(current(), true);
+      sent.push(request.method);
+      return queued.promise;
+    };
+    const owner = store.overviewBatchGuard('h1');
+    const sending = store.deliverOverviewDecisionNote('h1/s', 'Note', allows, null, null, owner);
+    assert.deepEqual(sent, ['sessions.queue']);
+    store.connections.get('h1').connectionGeneration = 2;
+    queued.resolve({ ack: { itemId: 'queued' } });
+    const pending = await sending;
+    assert.equal(pending.delivered, false);
+    assert.equal(pending.pendingItemId, 'queued');
+    const retry = await store.deliverOverviewDecisionNote('h1/s', 'Note', allows,
+      pending.pendingItemId, pending.pendingRequestId, owner);
+    assert.equal(retry.delivered, false);
+    assert.deepEqual(sent, ['sessions.queue']);
+  }
 });

@@ -12973,26 +12973,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     allows: boolean,
     pendingItemId: string | null = null,
     pendingRequestId: string | null = null,
+    current?: () => boolean,
   ): Promise<OverviewDecisionNoteResult> {
     const requestId = pendingRequestId ?? util.generateRandomUUID();
+    // A queued note, its steer/send-now and any retry must all reach the original pairing.
+    const target = this.target(sessionId);
+    const active = (): boolean => target !== undefined && this.sameSessionConnection(sessionId, target) &&
+      (current === undefined || current());
     return await deliverOverviewDecisionNote({
       queue: async (sid: string, note: string, queueRequestId: string): Promise<string | null> => {
-        const target = this.target(sid);
-        if (target === undefined) throw new Error('offline');
+        if (!target || sid !== sessionId || !active()) throw new Error('offline');
         const update = await target.client.call(
-          target.client.wire.queueText(target.id, note, [], [], queueRequestId),
+          target.client.wire.queueText(target.id, note, [], [], queueRequestId), undefined, active, 'noReplay',
         );
         return update.ack?.itemId ?? null;
       },
       steer: async (sid: string, itemId: string): Promise<void> => {
-        const target = this.target(sid);
-        if (target === undefined) throw new Error('offline');
-        await target.client.call(target.client.wire.queueAction('steer', target.id, itemId));
+        if (!target || sid !== sessionId || !active()) throw new Error('offline');
+        await target.client.call(target.client.wire.queueAction('steer', target.id, itemId), undefined, active, 'noReplay');
       },
       sendNow: async (sid: string, itemId: string): Promise<void> => {
-        const target = this.target(sid);
-        if (target === undefined) throw new Error('offline');
-        await this.sendNow(sid, target, itemId);
+        if (!target || sid !== sessionId || !active()) throw new Error('offline');
+        await this.sendNow(sid, target, itemId, active);
       },
       canLeaveAllowedNoteQueued: (error: Error): boolean =>
         error instanceof HostCallError && (error.code === 'restricted' || error.code === 'busy'),
@@ -13526,12 +13528,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  private async sendNow(id: string, target: LiveSessionTarget, itemId: string): Promise<void> {
+  private async sendNow(id: string, target: LiveSessionTarget, itemId: string, current?: () => boolean): Promise<void> {
     if (this.queueSends.has(id)) throw new Error('A queued message is already being sent');
     this.queueSends.set(id, itemId);
     if (id === this.activeSessionId) this.queuedSend = itemId;
     try {
-      await target.client.call(target.client.wire.queueAction('sendNow', target.id, itemId));
+      await target.client.call(target.client.wire.queueAction('sendNow', target.id, itemId), undefined,
+        current, current ? 'noReplay' : undefined);
     } finally {
       this.queueSends.delete(id);
       if (id === this.activeSessionId) this.queuedSend = '';

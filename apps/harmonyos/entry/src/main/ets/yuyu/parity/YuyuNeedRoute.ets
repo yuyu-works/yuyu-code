@@ -75,6 +75,7 @@ export struct YuyuNeedRoute {
   @Prop @Watch('sync') targetHostId: string = '';
   @Prop @Watch('sync') targetId: string = '';
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('sync') foreground: boolean = true;
+  onOpenTaskDocument: (host: string, task: string, artifact: string, version: number, title: string, round: string) => void = () => {};
   onOpenDocument: (hostId: string, artifactId: string, title: string, version?: number) => void = () => {};
   onOpenLink: (url: string) => void = () => {};
   onOpenArtifactLink: (url: string, host: string) => void = () => {};
@@ -264,7 +265,8 @@ export struct YuyuNeedRoute {
   }
 
   private async markAll(ids: string[]): Promise<void> {
-    if (this.marking || !this.stop) return;
+    if (this.marking || !this.stop || !this.pageVisible || !this.foreground || securityLock.snapshot().locked) return;
+    const lockCount = securityLock.lockCount;
     const active = this.activeOwner();
     const sent: InboxSource[] = [];
     for (const id of ids) {
@@ -278,7 +280,8 @@ export struct YuyuNeedRoute {
     const words = needWords(this.language);
     try {
       for (const source of sent) {
-        const current = (): boolean => active() && this.connected(source);
+        const current = (): boolean => active() && this.connected(source) && this.pageVisible && this.foreground &&
+          !securityLock.snapshot().locked && securityLock.lockCount === lockCount;
         if (!current()) continue;
         try {
           const result = await this.store.markAllAgentInboxRead(source.id, current);
@@ -342,12 +345,15 @@ export struct YuyuNeedRoute {
       return;
     }
     const candidates: InboxCandidate[] = [];
+    const placeholders = new Set<string>();
     for (const row of buildUnifiedReviewItems(this.store, null)) {
       const item = row.needItem;
       const request = item?.request;
       const inner = request?.asks ?? request;
-      const aliases = [item?.id ?? '', inner?.entry?.question?.requestId ?? '', request?.id ?? '', inner?.entryId ?? '', inner?.entry?.permission?.requestId ?? '',
-        item?.sessionId ?? '', row.botRequest?.id ?? '', item?.task?.id ?? ''];
+      const aliases = [item?.id ?? '', request?.id ?? '', inner?.entryId ?? '', inner?.entry?.question?.requestId ?? '',
+        inner?.entry?.permission?.requestId ?? '', inner?.entry?.botWorkRequest?.permission?.requestId ?? '',
+        inner?.entry?.botChannelReply?.replyId ?? '', item?.sessionId ?? '', row.botRequest?.id ?? '', item?.task?.id ?? ''];
+      if (item?.sessionId && !request) placeholders.add(JSON.stringify([row.hostId, row.key]));
       if (item?.sessionId?.startsWith(row.hostId + '/')) aliases.push(item.sessionId.slice(row.hostId.length + 1));
       candidates.push({ hostId: row.hostId, key: row.key, aliases });
     }
@@ -357,8 +363,27 @@ export struct YuyuNeedRoute {
           aliases: [item.id, thread.hostId + '/' + item.id] });
       }
     }
-    const selected = resolveInboxTarget(this.targetHostId, this.targetId, candidates);
-    if (selected) this.matched = token;
+    let selected = resolveInboxTarget(this.targetHostId, this.targetId, candidates);
+    if (selected === undefined) {
+      // An old link to a session with no waiting request can still identify a single sender.
+      const senders: InboxCandidate[] = [];
+      for (const thread of this.store.inboxThreads()) {
+        const session = thread.latest.sessionId;
+        if (!session) continue;
+        senders.push({ hostId: thread.hostId, key: inboxMessageReviewKey(thread.hostId, thread.latest.id),
+          aliases: [session, thread.hostId + '/' + session] });
+      }
+      selected = resolveInboxTarget(this.targetHostId, this.targetId, senders);
+    }
+    if (selected === null) {
+      this.matched = token;
+      this.selected = { hostId: '', key: '' };
+      this.tracker.reset();
+      this.onSelectTarget('', '');
+      return;
+    }
+    // A session summary can expand to several requests once its contents arrive.
+    this.matched = selected && !placeholders.has(JSON.stringify([selected.hostId, selected.key])) ? token : '';
     const next: InboxTarget = selected ?? { hostId: this.targetHostId, key: '' };
     if (next.key !== this.selected.key || next.hostId !== this.selected.hostId) this.selected = next;
   }
@@ -383,7 +408,7 @@ export struct YuyuNeedRoute {
   }
 
   private async threadAction(thread: InboxSenderThread, action: string): Promise<void> {
-    if (!this.stop || !this.pageVisible || securityLock.snapshot().locked || this.writing.has(thread.id)) return;
+    if (!this.stop || !this.pageVisible || !this.foreground || securityLock.snapshot().locked || this.writing.has(thread.id)) return;
     const source = this.sources.get(thread.hostId);
     const live = this.store.inboxThreads().find(row => row.id === thread.id);
     if (!source || !this.connected(source) || !live || JSON.stringify(live) !== JSON.stringify(thread)) return;
@@ -468,6 +493,7 @@ export struct YuyuNeedRoute {
           !securityLock.snapshot().locked && this.foreground && this.store.inForeground !== false &&
           this.store.isHostConnected(this.selected.hostId) && version === this.detailVersion(),
         onBack: (): void => this.onSelectTarget('', ''),
+        onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
         onSelectKey: (key: string): void => this.onSelectTarget(key ? this.selected.hostId : '', key),
         onOpenSession: this.onOpenSession, onOpenTask: this.onOpenTask, onOpenBot: this.onOpenBot,
         onOpenRoutine: this.onOpenRoutine, onOpenDocument: this.onOpenDocument,
@@ -477,7 +503,7 @@ export struct YuyuNeedRoute {
             store: this.store, item: row, view: withSessionChanges(view, { needs: view.needs.slice(0, 1) }),
             palette: this.palette, isDark: this.isDark, language: this.language,
             current: this.cardGuard(row), onOpen: (): void => this.openSource(row),
-            onOpenDocument: (host, task, artifact, number, title, round) => this.onOpenDocument(host, artifact, title, number),
+            onOpenDocument: this.onOpenTaskDocument,
           });
         },
       });

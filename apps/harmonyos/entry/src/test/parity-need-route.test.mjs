@@ -90,7 +90,7 @@ function mount(t, data = {}, props = {}) {
     findSession() {}, hostOnline: id => store.isHostConnected(id), textSizeIndex: 2,
     inboxThreads: () => kit.inboxSenderThreads(Object.values(store.agentInboxState.byKey ?? {}),
       store.agentInboxState.mutedByHost),
-    overviewResolutionScope: id => id,
+    overviewResolutionScope: id => id, overviewBatchGuard: () => () => true,
     isCurrentOverviewResolution: item => store.overviewResolutionScope(item.hostId) === item.resolutionScope,
     readingPendingAsks: id => store.pendingAsksBySession[id]?.loading === true,
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
@@ -167,6 +167,33 @@ test('request links match the actual request on one computer and never fall back
   page.targetHostId = 'a';
   page.sync();
   assert.equal(page.selected.key, '');
+});
+
+test('ambiguous legacy request and session links return to the list even after a late request expansion', t => {
+  for (const id of ['entry', 'token', 's', 'a/s']) {
+    const rows = [{ ...request('a'), id: 'a/s::one' }, { ...request('a'), id: 'a/s::two' }];
+    const selections = [];
+    const { page, child, store } = mount(t, {
+      hosts: [host('a')], agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', []),
+      globalNeedItems: () => rows,
+    }, { onSelectTarget: (...target) => selections.push(target) });
+    page.targetHostId = 'a';
+    page.targetId = id;
+    if (id === 'a/s') {
+      store.globalNeedItems = () => [{ ...request('a'), id, request: undefined }];
+      page.sync();
+      assert.equal(page.selected.key, id);
+      store.globalNeedItems = () => rows;
+    }
+    page.sync();
+    assert.equal(page.selected.key, '');
+    assert.deepEqual(selections, [['', '']]);
+    page.targetHostId = '';
+    page.targetId = '';
+    page.sync();
+    child.update();
+    assert.equal(child.view.waiting.length, 2);
+  }
 });
 
 test('sender read follows foreground and explicit unread until a newer message arrives', async t => {
@@ -1729,7 +1756,7 @@ test('the inbox list and detail keep the next permission on an earlier reused en
     requests: [next], readKey: 'refreshed', askedAtByEntry: { entry: 1 } };
   const view = waitingPermissions(store);
   assert.equal(view.waiting.length, 1);
-  assert.deepEqual(scope.choosePermissions(store, view.batch, true, 'en', () => () => true)
+  assert.deepEqual(scope.choosePermissions(store, view.waiting.map(row => row.need), true, 'en', () => () => true)
     .map(p => p.target.requestId), ['next']);
   store.pendingAsksBySession['h1/s'].answeredRequestIds = state.answeredRequestIds;
   assert.deepEqual(store.globalNeedItems().map(i => i.request.entry.permission.requestId), ['next']);
@@ -1870,3 +1897,29 @@ for (const fallback of [false, true]) {
     assert.deepEqual(waitingPermissions(store).waiting.map(row => row.need.request.entry.permission.requestId), ['current']);
   });
 }
+
+test('a late decision note cannot create an undo toast in a replacement account', async t => {
+  const gate = Promise.withResolvers();
+  const need = request('a');
+  const sent = [], notices = [];
+  const { page, child, store } = mount(t, {
+    globalNeedItems: () => [need],
+    resolvePermissionOutcome: async () => ({ status: 'answered' }),
+    markRequestAnsweredOptimistically() {},
+    showToast: (...args) => notices.push(args),
+    deliverOverviewDecisionNote(...args) { sent.push(args); return gate.promise; },
+  });
+  const detail = detailFor(t, page, child.view.waiting[0]);
+  const permission = need.request.entry.permission;
+  detail.openedKey = kit.permissionOpenKey(permission);
+  detail.editNote('Please follow up');
+  const sending = detail.submitPlainPermission(detail.view.item, need, permission, permission.options[0]);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][5](), true);
+  store.overviewResolutionScope = () => 'different';
+  assert.equal(sent[0][5](), false);
+  gate.resolve({ delivered: true });
+  await sending;
+  assert.equal(notices.length, 0);
+});
