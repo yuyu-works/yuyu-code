@@ -399,6 +399,7 @@
       "denyAlways": "始终拒绝",
       "unlisted": "这里没列出它要哪些权限，弄清楚再允许。",
       "truncated": "内容太长，只显示了开头。",
+      "truncatedArgs": "参数太长，后面没有显示。",
       "hiddenText": "有看不见的字符，已经标出来。",
       "changesOmitted": "改动内容没有带过来，到<a>工作会话</a>里看。",
       "touches": "涉及的内容",
