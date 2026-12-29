@@ -243,15 +243,14 @@ struct SwarmHeaderChip: View {
   }
 }
 
-/// Compact thread-end approval prompt shown when the Swarm panel is closed and at least one
-/// member session is waiting for user approval.
+/// Individual approval links for the thread and for overlapping requests in the Swarm panel.
 struct SwarmThreadApprovalRows: View {
   let approvals: [SwarmPendingApproval]
   let onOpen: (SwarmPendingApproval) -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      ForEach(approvals, id: \.entryId) { approval in
+      ForEach(approvals) { approval in
         HStack(spacing: 8) {
           Image(icon: .alert)
             .font(Typography.icon(14, .medium))

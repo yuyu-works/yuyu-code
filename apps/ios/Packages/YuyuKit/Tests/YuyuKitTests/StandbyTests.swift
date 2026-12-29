@@ -5,6 +5,21 @@ import Testing
 @testable import YuyuKit
 
 @Suite struct StandbyTests {
+  @Test func closingAnUnusedCandidateReleasesItsReadAhead() async throws {
+    let (device, host) = MemoryTransport.pair()
+    var candidate: HandoffTransport? = HandoffTransport(device)
+    let released = { [weak candidate] in candidate == nil }
+    try host.send(Data([1]))
+    try host.send(Data([2]))
+    #expect(try await candidate?.receive() == Data([1]))
+    candidate?.close()
+    candidate = nil
+    for _ in 0..<100 where !released() {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(released())
+  }
+
   /// The session takes the connection over while the standby is in the middle of a message, and the
   /// standby's reader looks for the next one only once the session waits for the host's answer.
   @Test(arguments: [true, false])

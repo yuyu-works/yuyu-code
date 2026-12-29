@@ -454,8 +454,9 @@ public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
   public var version: String?
   public var agents: MarketAgents
   public var on: Bool
+  public var projects: McpProjects?
 
-  private enum Keys: String, CodingKey { case id, name, description, source, origin, version, agents, on }
+  private enum Keys: String, CodingKey { case id, name, description, source, origin, version, agents, on, projects }
 
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: Keys.self)
@@ -467,6 +468,7 @@ public struct MarketSkill: Hashable, Sendable, Codable, Identifiable {
     try c.encode(version, forKey: .version)
     try c.encode(agents, forKey: .agents)
     try c.encode(on, forKey: .on)
+    try c.encodeIfPresent(projects, forKey: .projects)
   }
 }
 
