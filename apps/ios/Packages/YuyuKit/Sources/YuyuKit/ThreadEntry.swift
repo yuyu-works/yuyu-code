@@ -489,7 +489,7 @@ extension ToolEntry {
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).isWholeInLine else { return false }
+    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).originalFitsLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 

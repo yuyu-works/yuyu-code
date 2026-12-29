@@ -284,7 +284,7 @@ private struct ToolNameSamples: Decodable, Sendable {
             try #require(request.shownWaitingTitle),
           ])
           if sample.params["server"]?.stringValue == "kettu", let rawTool = sample.params["tool"]?.stringValue {
-            #expect(entry.approvalTitle == "yuyu: \(YuyuBrand.builtinToolName(rawTool))")
+            #expect(entry.approvalTitle == YuyuBrand.builtinToolTitle(rawTool))
           }
         } else if sample.key == "permission.allowBotMcpDescription" {
           var option = PendingPermission.Option(
