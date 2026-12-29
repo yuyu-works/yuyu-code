@@ -10292,6 +10292,7 @@ export class SessionManager {
       (live.routineTurnEnded || this.deps.routine?.current?.isRunActive?.(live.id) === false)
     ) {
       live.routineTurnEnded = true
+      if (own && !joins) delete live.startSignal
       this.takeOverRoutine(live)
     }
     if (live.turn && !live.turn.ended) {
