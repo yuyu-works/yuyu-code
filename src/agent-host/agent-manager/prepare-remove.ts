@@ -6,6 +6,7 @@ import type { AgentId } from '@shared/thread'
 import type { Slot } from './slot'
 
 const REFRESH_SETTLE_TIMEOUT_MS = 5_000
+const preparations = new WeakMap<Slot, symbol>()
 
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
@@ -51,6 +52,8 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
  * login/usage reads, and waits briefly for in-flight account/usage refreshes to settle.
  */
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
+  const preparation = preparations.get(slot) ?? Symbol()
+  preparations.set(slot, preparation)
   slot.removing = true
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
@@ -58,7 +61,10 @@ export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot)
     slot.resetsRetry = null
   }
   await Promise.allSettled([deps.stopProcess(slot), deps.cancelAntigravityUsage(slot)])
+  // A timed-out request may have been released or superseded while stopping.
+  if (preparations.get(slot) !== preparation) return
   await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
+  if (preparations.get(slot) !== preparation) return
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
     await deps.stopProcess(slot).catch(() => {})
@@ -67,6 +73,7 @@ export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot)
 
 /** Clears the removal hold when folder deletion fails so the still-registered agent stays usable. */
 export function releaseSlotRemoval(slot: Slot): void {
+  preparations.delete(slot)
   slot.removing = false
 }
 

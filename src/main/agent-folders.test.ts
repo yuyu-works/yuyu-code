@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isSharedAgyConfigLinked } from '@shared/antigravity-config-link'
 import { AgentFolders } from './agent-folders'
+import { HostAckRequests } from './host-ack-requests'
 import { SettingsStore } from './settings'
 
 let baseDir: string
@@ -268,6 +269,78 @@ describe('AgentFolders.remove', () => {
           line.includes('code=EPERM'),
       ),
     ).toBe(true)
+  })
+
+  it('releases a timed-out removal hold when moving the folder across devices fails', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const requests = new HostAckRequests()
+    let removing = false
+    let lateRequest = 0
+    const trash = vi.fn(async () => {
+      expect(removing).toBe(true)
+      throw Object.assign(new Error('Cross-device move'), { code: 'EXDEV' })
+    })
+    const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir, {
+      platform: 'linux',
+      beforeRemove: (id) =>
+        requests.sendPrepareAgentRemove(true, id, { timeoutMs: 0 }, (requestId) => {
+          removing = true
+          lateRequest = requestId
+          return true
+        }),
+      onRemoveFailed: (id) =>
+        requests.sendPrepareAgentRemove(true, id, { release: true }, (requestId, release) => {
+          if (release) removing = false
+          requests.answer(requestId, true)
+          return true
+        }),
+    })
+    const id = await folders.add('codebuddy', 'Delayed', null)
+    const added = store.get().addedAgents[0]!
+    await store.flush()
+    await expect(folders.remove(id, true)).rejects.toThrow('EXDEV')
+    requests.answer(lateRequest, true)
+    expect(trash).toHaveBeenCalledTimes(1)
+    expect(store.get().addedAgents).toEqual([added])
+    expect((await lstat(added.configDir)).isDirectory()).toBe(true)
+    expect(removing).toBe(false)
+  })
+
+  it('keeps the hold while a second removal is still using it', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const retrying = Promise.withResolvers<void>()
+    const trash = vi
+      .fn<(folder: string) => Promise<void>>()
+      .mockImplementationOnce(() => {
+        started.resolve()
+        return first.promise
+      })
+      .mockImplementationOnce(() => {
+        retrying.resolve()
+        return second.promise
+      })
+    const release = vi.fn(async () => {})
+    const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir, {
+      platform: 'linux',
+      beforeRemove: async () => {},
+      onRemoveFailed: release,
+    })
+    const id = await folders.add('codebuddy', 'Concurrent', null)
+    await store.flush()
+    const one = expect(folders.remove(id, true)).rejects.toThrow('busy')
+    await started.promise
+    const two = expect(folders.remove(id, true)).rejects.toThrow('busy')
+    await retrying.promise
+    first.reject(new Error('busy'))
+    await one
+    const early = release.mock.calls.length
+    second.reject(new Error('busy'))
+    await two
+    expect(early).toBe(0)
+    expect(release).toHaveBeenCalledTimes(1)
   })
 
   it('permanently deletes the managed folder via fs.rm fallback after shell.trashItem fails (#13480)', async () => {
