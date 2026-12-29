@@ -1309,9 +1309,7 @@ export class RemoteHost {
       this.launchRead = null
       this.scheduleReconcile()
     }
-    this.host?.post(
-      options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
-    )
+    this.host?.post({ type: 'remote-host:resume', ...(options?.retry ? { retry: true } : {}) })
   }
 
   /** Renames a device, settled once persisted and reported; false when it could not. */
