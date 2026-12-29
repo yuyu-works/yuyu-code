@@ -940,6 +940,7 @@ export class AgentHost {
     send: (message) => this.options.send(message),
     log: (level, message) => this.diagnostics.log(level, message),
     lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
+    lateHandoff: (hostId, id, data) => this.bots.remoteHandoffs.onLateReceipt(hostId, id, data),
     lateBotTargets: (data) => this.bots.lateTargets(data),
     lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
     mainPaused: () => this.mainPaused(),

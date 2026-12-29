@@ -907,7 +907,12 @@ export function botsValidators(
     },
     'bots.agentHandoffResult': (params) => {
       const o = fields(params)
-      return { handoffId: string(o, 'handoffId', ID_CHARS) }
+      return {
+        handoffId: string(o, 'handoffId', ID_CHARS),
+        ...(o.requestBotId !== undefined
+          ? { requestBotId: string(o, 'requestBotId', ID_CHARS) }
+          : {}),
+      }
     },
     'bots.agentHandoffFollowUp': (params) => {
       const o = fields(params)

@@ -17,9 +17,11 @@ import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { BotManager } from './manager'
+import { Sends } from '../sends'
 import { BotStorage } from './storage'
 import type { BotSessionBridge } from './manager-deps'
 import {
+  botRemoteHandoffRpcHandlers,
   botToolsCrossHostDeps,
   RemoteBotHandoffs,
   type RemoteBotHandoffsHost,
@@ -721,6 +723,87 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       expect(JSON.parse(await readFile(file, 'utf8')).settledInbound).toHaveLength(200)
     } finally {
       await rm(userDataPath, { recursive: true, force: true })
+    }
+  })
+
+  it('recovers a lost acceptance by request id without dispatching the work again', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'handoff-receipt-'))
+    const a = makeFakeSessionBridge()
+    const b = makeFakeSessionBridge()
+    const deps = {
+      platform: 'darwin' as const,
+      settings: () => makeHostSettings(),
+      projects: () => [],
+      agents: () => [fakeAgent('codex', 'Codex')],
+      emit: () => {},
+      log: () => {},
+    }
+    const receiver = new BotManager({
+      ...deps,
+      userDataPath: path.join(dir, 'b'),
+      hostName: () => 'B',
+      sessions: b.bridge,
+    })
+    const rpc = botRemoteHandoffRpcHandlers(receiver, new Sends(null))
+    const requests: string[] = []
+    let offline = false
+    const sender = new BotManager({
+      ...deps,
+      userDataPath: path.join(dir, 'a'),
+      hostName: () => 'A',
+      sessions: a.bridge,
+      remote: async (call) => {
+        if (call.kind === 'agent_handoff') {
+          requests.push(call.payload.requestId!)
+          const data = await rpc['bots.agentHandoff'](call.payload)
+          if (requests.length > 1) return { ok: true, data }
+          offline = true
+        }
+        if (offline) return { ok: false, code: 'offline', message: 'Disconnected' }
+        if (call.kind === 'read_remote_handoff') {
+          return { ok: true, data: await rpc['bots.agentHandoffResult'](call) }
+        }
+        return { ok: true, data: [] }
+      },
+    })
+    try {
+      await Promise.all([sender.load(), receiver.load()])
+      const bot = await receiver.create({ name: 'Helper', handle: 'helper', agentId: 'codex' })
+      const job = {
+        target: { hostId: 'b', hostName: 'B', platform: 'darwin' as const, bot },
+        sessionId: 'caller',
+        text: 'Check release',
+      }
+      const sent = await sender.remoteHandoffs.startRemoteHandoff(job)
+      expect(sent).toMatchObject({ awaitingReceipt: true, botSessionId: null })
+      expect(sender.remoteHandoffs.hasOpenOutboundForSession('caller')).toBe(true)
+      const sessionId = b.createdWork[0]!.sessionId
+      b.workReplies.set(sessionId, 'Verified')
+      await receiver.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now() + 1000,
+      })
+      offline = false
+      const reconnect = () =>
+        sender.onRemoteEvent({ kind: 'host_online', hostId: 'b', hostName: 'B' })
+      await reconnect()
+      await reconnect()
+      expect(a.deliveredReports).toHaveLength(1)
+      expect(a.deliveredReports[0]!.text).toContain('Verified')
+      expect(requests).toHaveLength(1)
+      expect(a.handoffEntries).toHaveLength(1)
+      expect(b.createdWork).toHaveLength(1)
+      expect(sender.remoteHandoffs.hasActiveOutbound()).toBe(false)
+
+      // An intentional second handoff can have the very same prompt.
+      await sender.remoteHandoffs.startRemoteHandoff(job)
+      expect(new Set(requests).size).toBe(2)
+      expect(b.createdWork).toHaveLength(2)
+    } finally {
+      await Promise.all([sender.dispose(), receiver.dispose()])
+      await rm(dir, { recursive: true, force: true })
     }
   })
 

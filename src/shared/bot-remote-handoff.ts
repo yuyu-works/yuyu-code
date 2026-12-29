@@ -62,6 +62,8 @@ export interface RemoteAgentHandoffStarted {
 
 /** Live or settled outcome returned by `bots.agentHandoffResult`. */
 export interface RemoteAgentHandoffResult {
+  /** Actual handoff id when the caller looked up a lost receipt by its original request id. */
+  handoffId?: string
   found: boolean
   status: 'running' | 'completed' | 'failed'
   botSessionId?: string | null
@@ -126,7 +128,7 @@ export interface BotRemoteHandoffContract {
     result: RemoteAgentHandoffStarted
   }
   'bots.agentHandoffResult': {
-    params: { handoffId: string }
+    params: { handoffId: string; requestBotId?: string }
     result: RemoteAgentHandoffResult
   }
   'bots.agentHandoffFollowUp': {

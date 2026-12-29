@@ -2026,6 +2026,16 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' },
     })
     expect(results.agent_handoff_follow_up).toEqual({ ok: true, data: { delivered: 'sent' } })
+    await run({
+      kind: 'read_remote_handoff',
+      hostId: HOST_ID,
+      handoffId: 'ho-original',
+      requestBotId: 'bot-1',
+    })
+    expect(callHost).toHaveBeenLastCalledWith(HOST_ID, 'bots.agentHandoffResult', {
+      handoffId: 'ho-original',
+      requestBotId: 'bot-1',
+    })
 
     // Outdated remote host rejecting bots.agentHandoff with unknown_method fails closed as outdated.
     const outdated = await handleBotRemoteCall({

@@ -392,6 +392,13 @@ export function formatRemoteHandoffResult(
   okResult: (text: string, data?: Record<string, unknown>) => CallToolResult,
 ): CallToolResult {
   const payload: Record<string, unknown> = { ...res }
+  if (res.awaitingReceipt) {
+    return okResult(
+      `Waiting for "${target.hostName}" to confirm the handoff to ${target.bot.name}. ` +
+        'It may already be running. Do not send it again. Its result will be reported here.',
+      payload,
+    )
+  }
   if (target.bot.external) {
     const sent = `Sent to ${target.bot.name} (@${target.bot.handle}) on "${target.hostName}" (${target.hostId}), the user's account elsewhere.`
     return okResult(

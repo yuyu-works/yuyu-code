@@ -1631,7 +1631,9 @@ export async function handleBotRemoteCall(params: {
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
           ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
-          ...(call.kind === 'send_session' || call.kind === 'move_bot'
+          ...(call.kind === 'send_session' ||
+          call.kind === 'move_bot' ||
+          call.kind === 'agent_handoff'
             ? { unsent: true as const }
             : {}),
         }
@@ -1774,6 +1776,7 @@ export async function handleBotRemoteCall(params: {
             ok: true,
             data: await callHost(call.hostId, 'bots.agentHandoffResult', {
               handoffId: call.handoffId,
+              ...(call.requestBotId ? { requestBotId: call.requestBotId } : {}),
             }),
           }
         } catch (error) {

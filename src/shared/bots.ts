@@ -3630,7 +3630,7 @@ export type BotRemoteCall =
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
   | { kind: 'list_remote_bots'; hostId?: string }
   | { kind: 'agent_handoff'; hostId: string; payload: RemoteAgentHandoffParams }
-  | { kind: 'read_remote_handoff'; hostId: string; handoffId: string }
+  | { kind: 'read_remote_handoff'; hostId: string; handoffId: string; requestBotId?: string }
   | { kind: 'agent_handoff_follow_up'; hostId: string; payload: RemoteAgentHandoffFollowUpParams }
 
 /** A remote delivery, the user's decision about it, or cleanup of its worktree. */
