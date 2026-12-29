@@ -1,5 +1,5 @@
 import { EXTERNAL_BOTS } from '@renderer/features/bots/external/settings-pages'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
@@ -8,10 +8,14 @@ import type { AgentId, SessionView as ThreadSessionView, ThreadEntry } from '@sh
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotWorkbench from '@renderer/features/bots/bot-workbench'
 import { SessionView } from '@renderer/features/session/session-view'
+import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSideChatStore } from '@renderer/stores/side-chat'
+import { useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
@@ -24,6 +28,8 @@ Object.assign(globalThis, { Highlight: class {} })
 const PROJECT_PATH = '/Users/me/code/app'
 const AGENT_ID = 'claude-code' as AgentId
 const NOW = 1_770_000_000_000
+const SIDE_SESSION = 'bot-selection-session'
+const agents = window.kettu.agents
 
 let guard: ReturnType<typeof mountGuard>
 
@@ -188,6 +194,11 @@ beforeEach(async () => {
 afterEach(() => {
   document.getSelection()?.removeAllRanges()
   cleanup()
+  Object.assign(window.kettu, { agents })
+  forgetSessionHost(SIDE_SESSION)
+  useViewStore.setState({ main: useViewStore.getInitialState().main })
+  useSideChatStore.setState(useSideChatStore.getInitialState())
+  useSidesStore.setState(useSidesStore.getInitialState())
   useThreadsStore.setState({ replicas: {} })
   document.body.replaceChildren()
   guard.restore()
@@ -220,6 +231,40 @@ describe('reply selection actions across session types (#11490)', () => {
     await selectAgentReply(container)
     expect(await screen.findByRole('button', { name: 'Quote' })).toBeTruthy()
     expect(await screen.findByRole('button', { name: 'Reply' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Side chat' })).toBeNull()
+  })
+
+  it('quotes a selected Bot reply in the side window when the host provides sideChat', async () => {
+    const botId = 'selection-bot'
+    const bot = { botId, botName: 'Built-in Bot', role: 'main', visibility: 'bot_private' } as const
+    const reply = 'The release checks passed.'
+    seedSession(SIDE_SESSION, 'bot_main', reply, {
+      summary: { bot },
+      session: { bot, sideChat: { route: 'claude', answerAgent: null, entries: [] } },
+    })
+    seedBot(botId, SIDE_SESSION)
+    useViewStore.setState({ main: { kind: 'bot', botId } })
+    markSessionLocal(SIDE_SESSION)
+    Object.assign(window.kettu, {
+      agents: {
+        request: (method: string) =>
+          method === 'sessions.sides'
+            ? Promise.resolve({ way: 'none', readOnly: false, rereads: null, sides: [] })
+            : new Promise(() => {}),
+      },
+    })
+    const { container } = render(
+      <TooltipProvider>
+        <BotWorkbench botId={botId} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await selectAgentReply(container)
+    const quote = await screen.findByRole('button', { name: 'Quote' })
+    fireEvent.click(within(quote.parentElement!).getByRole('button', { name: 'Side chat' }))
+    const side = await screen.findByRole('region', { name: 'Side chat' })
+    expect(await within(side).findByText(reply, { selector: 'blockquote' })).toBeTruthy()
+    guard.expectNoCrash('Bot side question with a quote')
   })
 
   it('hides Quote and Reply in an external Bot chat that uses a custom composer', async () => {
