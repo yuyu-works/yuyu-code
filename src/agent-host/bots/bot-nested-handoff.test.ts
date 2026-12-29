@@ -1211,6 +1211,51 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     })
   })
 
+  it('reports a reassigned child once to the retried parent work session', async () => {
+    const manager = makeManager({ personalAgentV1: true })
+    await loadAndRecover(manager)
+    const botA = await createBot(manager, 'Bot A', 'bot-a')
+    const botB = await createBot(manager, 'Bot B', 'bot-b')
+    const botC = await createBot(manager, 'Bot C', 'bot-c')
+    const task = {
+      botId: botA.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Checkout outage',
+      prompt: 'Investigate the checkout outage',
+    }
+    const first = await manager.dispatch(task)
+    if (first.sessionId === null) throw new Error('First attempt did not start')
+    await failTurn(manager, first.sessionId, 'Logs unavailable')
+    const retry = await manager.dispatch({ ...task, retryOf: first.id })
+    expect(retry.attempt).toBe(2)
+    const sessionId = retry.sessionId
+    if (sessionId === null) throw new Error('Retry did not start')
+
+    const child = await manager.handoff({
+      botId: botB.id,
+      sessionId,
+      text: 'Inspect payment logs',
+    })
+    if (child.handoffId === undefined) throw new Error('Missing child handoff')
+    await finishTurn(manager, sessionId, 'Waiting for payment logs.')
+    await manager.reassign({
+      handoffId: child.handoffId,
+      target: { kind: 'bot', botId: botC.id },
+    })
+    const [replacement] = await manager.workOf(botC.id)
+    if (replacement?.sessionId == null) throw new Error('Replacement did not start')
+    await finishTurn(manager, replacement.sessionId, 'Found a payment timeout.')
+    expect(fake.reports.filter((report) => report.from.handoff)).toMatchObject([
+      {
+        sessionId,
+        from: {
+          handoff: { botId: botC.id, status: 'completed', result: 'Found a payment timeout.' },
+        },
+      },
+    ])
+  })
+
   it('takes a job that is done before its dispatch returns as done, and one that cannot start as failed', async () => {
     const manager = makeManager()
     await manager.load()

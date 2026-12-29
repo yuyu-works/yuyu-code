@@ -6276,6 +6276,11 @@ export class BotManager {
       parentWork && !BOT_TERMINAL_STATUSES.has(parentWork.status) && parentWork.archivedAt === null
         ? parentWork
         : undefined
+    // Keep the attempt that asked for the work, even if it retries during admission.
+    const sourceRequestAttempt = waitingWork ? (waitingWork.attempt ?? 1) : undefined
+    const sourceRequestGeneration = waitingWork
+      ? this.requestGenerationOf(waitingWork.id)
+      : undefined
 
     // The user picks who does the work now, but what it asks still came from where it came from.
     const works = sourceRequest
@@ -6414,6 +6419,8 @@ export class BotManager {
           chain,
           origin: 'owner',
           sourceRequestId: waitingWork?.id,
+          sourceRequestAttempt,
+          sourceRequestGeneration,
           parentHandoffId: waitingHandoff?.id,
           reassignedFrom: fromRef,
         },
