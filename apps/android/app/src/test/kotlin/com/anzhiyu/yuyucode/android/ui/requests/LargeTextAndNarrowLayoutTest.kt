@@ -45,6 +45,7 @@ import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
+import com.anzhiyu.yuyucode.android.ui.instances.ServerReviewScaffold
 import com.anzhiyu.yuyucode.android.ui.main.RouteHostGate
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
@@ -743,6 +744,25 @@ class LargeTextAndNarrowLayoutTest {
                     "back=${backNode!!.boundsInRoot} badge=${badgeNode.boundsInRoot}",
                 badgeNode.boundsInRoot.left >= backNode.boundsInRoot.left + 42f,
             )
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp-mdpi", application = Application::class, manifest = Config.NONE)
+    fun reviewPageKeepsTheWholeInvitationExpiryAtLargeTextSizes() {
+        val expiry = "This invitation expires in 59 minutes"
+        withScene(
+            widthDp = 320, heightDp = 640, fontScale = 2f, locale = "en",
+            content = {
+                ServerReviewScaffold(
+                    title = "Review", subtitle = expiry, onBack = {}, primaryLabel = "Join", onPrimary = {},
+                ) { _, _ -> }
+            },
+        ) {
+            val (_, layout) = assertTextUnclipped(expiry)
+            assertFalse(layout.hasVisualOverflow)
+            assertTrue(layout.lineCount > 1)
+            assertButtonOnScreen("Join")
         }
     }
 
