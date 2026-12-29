@@ -42,6 +42,7 @@ export type TeamErrorCode =
   | 'rolled_back_changed'
   /** The server went back to an older version of this list and refuses any that follows. */
   | 'list_rolled_back'
+  | 'list_withdrawals_incomplete'
   | 'last_lead'
   | 'team_owner'
   | 'last_member'

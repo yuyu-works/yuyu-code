@@ -36,5 +36,6 @@ it('republishes only the stops that belong to this list and this content', () =>
     ...list,
     { ...target, ...stop },
   ])
-  expect(withdrawalsForPublication('other', list, next, legacy, [], tables)).toEqual(list)
+  // A table in another project cannot identify this old digest.
+  expect(withdrawalsForPublication('other', list, next, legacy, [], tables)).toBeNull()
 })

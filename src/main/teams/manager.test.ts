@@ -6704,6 +6704,60 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(cache.withdrawals[projectId]!.entries).toEqual([])
     })
 
+    it('list gap keeps a digest-only stop pending until signed history returns', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const entry = (await owner.runContent(teamId, projectId))!.resources[0]!.entry
+      const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
+      expect(disabled.ok).toBe(true)
+      await useNewVersion(owner, content, 'newer')
+      owner.stop()
+
+      // Older clients kept the digest but no target. The old version is no longer active
+      // and has left the latest-resource snapshot.
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      const cache = saved.offlineCache!
+      expect(cache.activations[projectId]!.entries).toEqual([])
+      expect(cache.detail.resources.some((r) => r.digestHex === entry.digestHex)).toBe(false)
+      const name = `team:${entry.digestHex}`
+      const stop = { reason: 'security', mode: 'security-stop' } as const
+      saved.withdrawnContent = { [name]: stop }
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+
+      const history = server.teams.get(teamId)!.objects.get(`team:3:${resourceId}`)!
+      const original = history.shift()!
+      const restarted = makeManager(ownerDir, ownerId)
+      await restarted.syncAllTeams()
+      const publish = () =>
+        restarted.withdrawResourceVersion({
+          teamId,
+          scope: 'team',
+          resourceScope: 'team',
+          resourceId,
+          version: 2,
+          reason: 'superseded',
+          mode: 'block-new',
+        })
+      sent.length = 0
+      expect(await publish()).toMatchObject({ ok: false, code: 'list_withdrawals_incomplete' })
+      expect(sent).not.toContain(`PUT /api/v1/teams/${teamId}/withdrawals`)
+      const pending = (await secretsOf(ownerDir, ownerId, teamId))!.withdrawnContent!
+      expect(pending[name]).toMatchObject(stop)
+
+      history.unshift({ ...original, signature: toBase64(new Uint8Array(64)) })
+      expect(await publish()).toMatchObject({ ok: false, code: 'list_withdrawals_incomplete' })
+      expect(sent).not.toContain(`PUT /api/v1/teams/${teamId}/withdrawals`)
+      history[0] = original
+      expect((await publish()).ok).toBe(true)
+      const restored = (await secretsOf(ownerDir, ownerId, teamId))!.withdrawnContent!
+      expect(restored[name]?.target).toEqual({ scope: 'team', resourceId, version: 1 })
+      const member = await newProjectMember(restarted, teamId, projectId)
+      const run = await member.runContent(teamId, projectId)
+      expect(run?.withdrawn.get(`team:${resourceId}:1`)).toMatchObject(stop)
+      expect(run?.withdrawn.get(`team:${resourceId}:2`)).toMatchObject({ mode: 'block-new' })
+    })
+
     it('republishes withdrawals without applying an old stop to a reused number', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)

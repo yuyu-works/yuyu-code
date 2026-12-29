@@ -13,14 +13,7 @@ import {
   parseTeamInviteLink,
   type InstanceCompanyRecoveryKey,
 } from '@shared/instances'
-import {
-  decode,
-  encode,
-  fields,
-  list as cborList,
-  map as cborMap,
-  ProtocolError,
-} from '@shared/team-crypto/cbor'
+import { ProtocolError } from '@shared/team-crypto/cbor'
 import {
   active,
   initial,
@@ -53,7 +46,6 @@ import {
   checkVersion,
   confirmPreview,
   effective,
-  mergeWithdrawals,
   requiredVersions,
   type Verified,
 } from '@shared/team-crypto/local'
@@ -83,7 +75,6 @@ import {
   decodeProjectMetadata,
   decodeRepoLocator,
   decodeResourceVersion,
-  decodeWithdrawalList,
   encodeActivationTable,
   encodeProjectMetadata,
   encodeRepoLocator,
@@ -232,7 +223,14 @@ import {
   TeamSyncs,
   type SyncScope,
 } from './sync-scope'
-import { noteDigests, resourceKey, withdrawalsForPublication, withdrawnBefore } from './withdrawals'
+import {
+  completeWithdrawals,
+  noteDigests,
+  resourceKey,
+  withdrawalTarget,
+  withdrawalsIn,
+  withdrawnBefore,
+} from './withdrawals'
 
 export interface TeamLogger {
   info(message: string, meta?: Record<string, unknown>): void
@@ -846,15 +844,6 @@ function newest<T>(read: (plain: Uint8Array) => T) {
 function activationsIn(contents: Contents): ActivationTableEntry[] {
   const last = contents.at(-1)
   return last ? decodeActivationTable(last.plain).entries : []
-}
-
-/** What the versions in force withdraw together. */
-function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
-  const rows = new Map(
-    contents.map((c) => [c.version, cborList(cborMap(decode(c.plain, true), [0]).get(0))]),
-  )
-  const merged = mergeWithdrawals([...rows.keys()], rows)
-  return decodeWithdrawalList(encode(fields(merged), true)).entries
 }
 
 /** Notes what a scope's list withdraws. A stop replaces an entry that only blocks new use. */
@@ -7218,27 +7207,20 @@ export class TeamManager {
     const signing = toSigningDevice(secrets.device)
     let scopeKey: Uint8Array | null = null
     try {
-      const target =
-        'resourceId' in input
-          ? {
-              resourceId: input.resourceId,
-              scope: input.resourceScope,
-              version: input.version,
-              reason: input.reason,
-              mode: input.mode,
-            }
-          : null
+      const target = 'resourceId' in input ? withdrawalTarget(input) : null
       // The list is written whole. Building on one that is not the current one would undo what
       // others withdrew, so without it nothing is written.
-      const withTarget = (from: string, entries: WithdrawalEntry[]) =>
-        withdrawalsForPublication(
+      const withTarget = (from: string, entries: WithdrawalEntry[], project?: ProjectReplay) =>
+        completeWithdrawals({
+          ...team,
           from,
           entries,
           target,
-          secrets.withdrawnContent,
-          secrets.offlineCache?.detail?.resources ?? [],
-          secrets.offlineCache?.activations,
-        )
+          teamId: input.teamId,
+          team: teamReplay.statesBySeq,
+          project: project?.statesBySeq,
+          save: () => this.saveSecrets(ctx, input.teamId, secrets),
+        })
       const saved = secrets.offlineCache?.withdrawals
 
       if (input.scope === 'team') {
@@ -7251,11 +7233,13 @@ export class TeamManager {
         const tkB64 = secrets.teamKeys[String(teamReplay.state.epoch)]
         if (!tkB64) return { ok: false, code: 'unauthorized' }
         scopeKey = fromBase64(tkB64)
+        const list = await withTarget('team', entries)
+        if (!list.ok) return list
         const built = buildTeamPublishControlCommit({
           state: teamReplay.state,
           signer: signing,
           epochKey: scopeKey,
-          payload: encodeWithdrawalList({ entries: withTarget('team', entries) }),
+          payload: encodeWithdrawalList({ entries: list.data }),
         })
         const res = await http.putTeamWithdrawals(input.teamId, {
           header: toBase64(built.object.header),
@@ -7283,6 +7267,8 @@ export class TeamManager {
         const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
         if (!pkB64) return { ok: false, code: 'unauthorized' }
         scopeKey = fromBase64(pkB64)
+        const list = await withTarget(input.projectId, entries, project)
+        if (!list.ok) return list
         const built = buildProjectPublishControlCommit({
           projectState: projState,
           teamState: teamReplay.state,
@@ -7290,7 +7276,7 @@ export class TeamManager {
           epochKey: scopeKey,
           objectType: 5,
           objectId: input.projectId,
-          payload: encodeWithdrawalList({ entries: withTarget(input.projectId, entries) }),
+          payload: encodeWithdrawalList({ entries: list.data }),
         })
         const res = await http.putProjectWithdrawals(input.teamId, input.projectId, {
           header: toBase64(built.object.header),

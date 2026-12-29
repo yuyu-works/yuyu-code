@@ -1622,6 +1622,7 @@
       "records_missing": "The server’s records aren’t complete yet. Compare and bring them back first, then confirm.",
       "rolled_back_changed": "What went back has changed. Check the list as it is now, then confirm again.",
       "list_rolled_back": "The restored server didn’t save this change. Sync, review the content and try again. If you still can’t save it, ask your administrator to update the server.",
+      "list_withdrawals_incomplete": "This device is missing some withdrawal records. Use a device with a complete withdrawal history to fill in the gaps and republish the list.",
       "last_lead": "This person is the only lead on one or more projects.",
       "invalid_code": "That code isn’t right. Check it and try again.",
       "wrong_device_code": "This approval code belongs to another pending device. Paste it into that device’s row instead.",
