@@ -41438,7 +41438,8 @@ export class SessionManager {
           typeof value === 'string' &&
           !opts.fromPendingSwitch &&
           this.isCodexExplicitOfficialAllowed(live.record.agentId)
-        if (hasDanglingProvider) {
+        // Detaching to clear a deleted provider would discard the active turn and its approvals.
+        if (hasDanglingProvider && !this.isTurnBusyForModelSwitch(live)) {
           const cleared = await clearDanglingProviderBinding(this.danglingProviderHost(), live)
           if (!cleared && (live.closing || this.live.get(sessionId) !== live)) return
         } else if (
