@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { SessionActivity } from '../agent-host'
 import { attentionText } from '../attention'
-import { templateText } from '../template-text'
+import { templateText, unbrandedTemplateText } from '../template-text'
 import type { ToolKind } from '../thread'
 import { brandResources, productName } from './brand-text'
 import samples from './tool-name-samples.json'
@@ -343,6 +343,27 @@ describe('built-in brand and template edge cases (#2227)', () => {
       expect(wants).toContain(appName)
       expect(wants).toContain('call_tool')
       expect(wants).not.toMatch(/kettu/i)
+
+      // Unbranded template rendering preserves raw server/tool params recursively for width checks.
+      expect(
+        unbrandedTemplateText(
+          {
+            key: 'joined.dot',
+            params: {
+              first: 'prefix',
+              rest: {
+                key: 'codex.approval.mcpToolTitle',
+                params: { server: 'kettu', tool: 'read_kettu_guide' },
+              },
+            },
+          },
+          locale,
+        ),
+      ).toBe(
+        locale === 'zh-CN'
+          ? 'prefix · kettu：read_kettu_guide'
+          : 'prefix · kettu: read_kettu_guide',
+      )
 
       // SSH server template keeps user server alias "kettu" untouched.
       const ssh = templateText(

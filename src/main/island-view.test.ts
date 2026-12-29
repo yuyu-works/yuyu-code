@@ -1134,52 +1134,47 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
     },
   )
 
+  const buildToolReq = (
+    id: string,
+    title: string,
+    titleTemplate?:
+      | { key: 'codex.approval.mcpToolTitle'; params: { server: string; tool: string } }
+      | { key: 'attention.wantsToUse'; params: { tool: string } },
+    options?: { wholeText?: boolean; rawInput?: string },
+  ) => {
+    const entry: ToolEntry = {
+      kind: 'tool',
+      id,
+      title,
+      ...(titleTemplate ? { titleTemplate } : {}),
+      toolKind: 'other',
+      status: 'pending',
+      locations: [],
+      content: [],
+      rawInput: options?.rawInput ?? '{"arg":1}',
+      permission: {
+        requestId: `req-${id}`,
+        options: [
+          { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+    }
+    const host: HostState = {
+      ...makeHost([makeSession(`s-${id}`, { status: 'awaiting_permission', permissionCount: 1 })]),
+      requests: new Map([[`s-${id}`, { requests: pendingRequests([entry]), askedAt: {} }]]),
+    }
+    return buildView([host], NOW, null, 'used', [], options?.wholeText ?? false).view.requests[0]
+  }
+
   it.each([
     ['en', 'Yuyu Code', ': '],
     ['zh-CN', '鱼鱼 Code', '：'],
   ] as const)(
-    'keeps allow buttons when raw title fits after branded title overflows, and blocks hidden raw titles in %s (#2227)',
+    'keeps two buttons for 26-A titles, brands short titles, and denies long or hidden raw titles in %s (#2227)',
     (locale, appName, sep) => {
       setLocale(locale)
-      const buildToolReq = (
-        id: string,
-        title: string,
-        titleTemplate?: {
-          key: 'codex.approval.mcpToolTitle'
-          params: { server: string; tool: string }
-        },
-      ) => {
-        const entry: ToolEntry = {
-          kind: 'tool',
-          id,
-          title,
-          ...(titleTemplate ? { titleTemplate } : {}),
-          toolKind: 'other',
-          status: 'pending',
-          locations: [],
-          content: [],
-          rawInput: '{"arg":1}',
-          permission: {
-            requestId: `req-${id}`,
-            options: [
-              { id: 'allow', name: 'Allow once', kind: 'allow_once' },
-              { id: 'deny', name: 'Deny', kind: 'reject_once' },
-            ],
-          },
-          permissionResult: null,
-        }
-        const host: HostState = {
-          ...makeHost([
-            makeSession(`s-${id}`, { status: 'awaiting_permission', permissionCount: 1 }),
-          ]),
-          requests: new Map([[`s-${id}`, { requests: pendingRequests([entry]), askedAt: {} }]]),
-        }
-        return buildView([host], NOW).view.requests[0]
-      }
-
-      // 26 uppercase A's: raw `kettu: AAA...` fits on one line, while branded `Yuyu Code: AAA...` /
-      // `鱼鱼 Code：AAA...` overflows. Both templated and untemplated must keep both buttons and draw
-      // the complete title that was measured.
       const tool26 = 'A'.repeat(26)
       const raw26 = `kettu: ${tool26}`
       const untemplated26 = buildToolReq('raw26', raw26)
@@ -1191,9 +1186,8 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
         params: { server: 'kettu', tool: tool26 },
       })
       expect(templated26?.options).toHaveLength(2)
-      expect(templated26?.title).toBe(raw26)
+      expect(templated26?.title).toBe(`kettu${sep}${tool26}`)
 
-      // Short title fits when branded: shows our own name and keeps both buttons.
       const shortReq = buildToolReq('short', 'kettu: SHORT', {
         key: 'codex.approval.mcpToolTitle',
         params: { server: 'kettu', tool: 'SHORT' },
@@ -1201,7 +1195,6 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
       expect(shortReq?.options).toHaveLength(2)
       expect(shortReq?.title).toBe(`${appName}${sep}SHORT`)
 
-      // Neither branded nor raw fits: only deny stays.
       const tool35 = 'A'.repeat(35)
       const tooLong = buildToolReq('long35', `kettu: ${tool35}`, {
         key: 'codex.approval.mcpToolTitle',
@@ -1209,12 +1202,102 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
       })
       expect(tooLong?.options.map((o) => o.style)).toEqual(['deny'])
 
-      // Hidden characters in raw tool.title must deny-only even if the template is clean.
-      const hiddenRaw = buildToolReq('hidden', 'kettu: ‮SHORT', {
+      const hiddenRaw = buildToolReq('hidden', 'kettu: \u202eSHORT', {
         key: 'codex.approval.mcpToolTitle',
         params: { server: 'kettu', tool: 'SHORT' },
       })
       expect(hiddenRaw?.options.map((o) => o.style)).toEqual(['deny'])
+    },
+  )
+
+  it.each(['en', 'zh-CN'] as const)(
+    'never falls back to a shorter raw tool.title when the unbranded template overflows in %s (#2227)',
+    (locale) => {
+      setLocale(locale)
+      // Full-width `：` (13pt) is 3.6pt narrower than `": "` (16.6pt), so the first two boundary
+      // titles that overflow in English (322.3pt, 320.6pt) use +1 char in zh-CN (328.7pt, 327.0pt)
+      // to exercise the same template-overflow / raw-title-fits condition in Chinese.
+      const overflowCases: readonly [string, string, string, string][] = [
+        [
+          'my-kettu-over',
+          'my-kettu：listMergeRequestReviewNotes',
+          'my-kettu',
+          locale === 'en' ? 'listMergeRequestReviewNotes' : 'listMergeRequestReviewNotesX',
+        ],
+        [
+          'kettu-wa-over',
+          `kettu：W${'A'.repeat(25)}`,
+          'kettu',
+          `W${'A'.repeat(locale === 'en' ? 25 : 26)}`,
+        ],
+        ['tool-req-over', 'Tool request', 'github', 'list_pull_request_review_comments'],
+        ['clipped-over', 'github: list_pull…', 'github', 'list_pull_request_review_comments'],
+      ]
+      for (const [id, rawTitle, server, tool] of overflowCases) {
+        const req = buildToolReq(id, rawTitle, {
+          key: 'codex.approval.mcpToolTitle',
+          params: { server, tool },
+        })
+        expect(
+          req?.options.map((o) => o.style),
+          `${locale}:${id}`,
+        ).toEqual(['deny'])
+      }
+    },
+  )
+
+  it.each(['en', 'zh-CN'] as const)(
+    'stays deny-only when unbranded asSent overflows even if branded shown fits in %s (#2227)',
+    (locale) => {
+      setLocale(locale)
+      // `Wants to use mcp__kettu__AAAAAAAAAAA` (323.4pt) and `想使用 mcp__kettu__AAAAAAAAAAAAAAAAAA`
+      // (331.1pt) overflow mainline's 320pt title width while the branded display strings shrink
+      // below 320pt (314.3pt / 309.5pt). Approval must stay deny-only.
+      const tool = `mcp__kettu__${'A'.repeat(locale === 'en' ? 11 : 18)}`
+      const req = buildToolReq('shorter-branded', 'Tool request', {
+        key: 'attention.wantsToUse',
+        params: { tool },
+      })
+      expect(req?.options.map((o) => o.style)).toEqual(['deny'])
+    },
+  )
+
+  it.each([
+    ['en', ': '],
+    ['zh-CN', '：'],
+  ] as const)(
+    'merges complete template titles into scrollable whole text and falls back to asSent at room limit in %s (#2227)',
+    (locale, sep) => {
+      setLocale(locale)
+      const scrollableGithub = buildToolReq(
+        'scroll-github',
+        'Tool request',
+        {
+          key: 'codex.approval.mcpToolTitle',
+          params: { server: 'github', tool: 'list_pull_request_review_comments' },
+        },
+        { wholeText: true },
+      )
+      expect(scrollableGithub?.options).toHaveLength(2)
+      expect(scrollableGithub?.whole).toBeTruthy()
+      expect(scrollableGithub?.lines[0]).toBe(`github${sep}list_pull_request_review_comments`)
+
+      const tool35 = 'A'.repeat(35)
+      const asSent35 = `kettu${sep}${tool35}`
+      const padLen = 20_000 - asSent35.length - 1 - 'arg: ""'.length
+      const edgeRawInput = JSON.stringify({ arg: 'x'.repeat(padLen) })
+      const scrollableEdge = buildToolReq(
+        'scroll-edge',
+        `kettu: ${tool35}`,
+        {
+          key: 'codex.approval.mcpToolTitle',
+          params: { server: 'kettu', tool: tool35 },
+        },
+        { wholeText: true, rawInput: edgeRawInput },
+      )
+      expect(scrollableEdge?.options).toHaveLength(2)
+      expect(scrollableEdge?.whole).toBeTruthy()
+      expect(scrollableEdge?.lines[0]).toBe(asSent35)
     },
   )
 })
