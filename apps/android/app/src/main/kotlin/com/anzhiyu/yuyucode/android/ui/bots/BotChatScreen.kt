@@ -2118,9 +2118,8 @@ fun BotChatScreen(
                                             } else if (kettuEv != null) {
                                                 YuyuEventLine(
                                                     entry = entry.entry,
-                                                    onOpenSession = { targetSid ->
-                                                        onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
-                                                    },
+                                                    currentHostId = host.id,
+                                                    onOpenSession = { ref -> openWorkSession(ref.hostId, ref.sessionId) },
                                                 )
                                             } else {
                                                 UserMessageBubble(
