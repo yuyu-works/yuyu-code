@@ -3,6 +3,26 @@ package com.anzhiyu.yuyucode.kit.model
 import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import java.net.URI
+import java.time.ZoneId
+
+object InboxOrdering {
+    fun <T> sortRunningNow(
+        items: List<T>,
+        needsYou: (T) -> Boolean,
+        updatedAt: (T) -> Long,
+        id: (T) -> String,
+    ): List<T> = items.sortedWith(compareByDescending<T> { needsYou(it) }.thenByDescending { updatedAt(it) }.thenBy { id(it) })
+
+    fun <T> groupDoneByDay(
+        items: List<T>,
+        doneAt: (T) -> Long,
+        id: (T) -> String,
+        now: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): List<ResolvedDayGroup<T>> = groupResolvedByDay(
+        items.sortedWith(compareByDescending<T> { doneAt(it) }.thenBy { id(it) }), now, zoneId, doneAt,
+    )
+}
 
 data class ScopedInboxSender(val hostId: String, val sender: AgentInboxSender) {
     val id: String get() = "$hostId/${sender.kind.rawValue}:${sender.id}"

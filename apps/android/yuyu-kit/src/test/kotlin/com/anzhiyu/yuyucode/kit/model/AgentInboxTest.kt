@@ -302,4 +302,44 @@ class AgentInboxTest {
         assertFalse(fallback("restricted", "此会话所属的项目已归档。"))
         assertFalse(fallback("offline", "Computer is offline"))
     }
+
+    @Test
+    fun multiHostReducerAppliesListsEventsMarkAllReadAndDeferredOrdering() {
+        val first = notice("m1", 100.0)
+        val deferred = notice("m2", 300.0).copy(laterAt = 900.0)
+        val other = notice("m3", 200.0).copy(unread = false)
+        val closed = notice("m4", 50.0).copy(status = AgentInboxStatus.DONE, unread = false)
+        var state = applyAgentInboxList(AgentInboxStoreState(), "h1", listOf(first, deferred, closed))
+        state = applyAgentInboxList(state, "h2", listOf(other))
+        assertEquals(2, countUnreadOpenAgentInboxMessages(state))
+        fun open(now: Long) = selectOpenAgentInboxItems(state, now).map { it.item.id }
+        assertEquals(listOf("m3", "m1", "m2"), open(500))
+        assertEquals(listOf("m2", "m3", "m1"), open(1_000))
+        state = applyAgentInboxEvent(state, "h1", AgentInboxChangedPayload(allRead = true))
+        assertEquals(0, countUnreadOpenAgentInboxMessages(state))
+        state = applyAgentInboxEvent(state, "h2", AgentInboxChangedPayload(removedId = "m3"))
+        assertEquals(listOf("m1", "m2"), open(500))
+        assertTrue(removeAgentInboxHost(state, "h1").byKey.isEmpty())
+    }
+
+    @Test
+    fun ordersBlockingItemsWithDeferredAtEndAndSortsRunningNow() {
+        val items = listOf("old" to 100L, "newest" to 300L, "mid" to 200L)
+        val sorted = orderBlockingDecisionItems(
+            items, mapOf("newest" to 500L, "old" to 400L), keyOf = { it.first }, askedAtOf = { it.second },
+        )
+        assertEquals(listOf("mid", "old", "newest"), sorted.map { it.first })
+        val runs = listOf("r1" to 500L, "w1" to 100L, "r2" to 800L, "w2" to 300L)
+        val ordered = InboxOrdering.sortRunningNow(runs, { it.first.startsWith('w') }, { it.second }, { it.first })
+        assertEquals(listOf("w2", "w1", "r2", "r1"), ordered.map { it.first })
+    }
+
+    @Test
+    fun bucketsDoneItemsByCalendarDay() {
+        val day = 86_400_000L
+        val list = listOf("older" to day, "t2" to day * 4 + 10L, "y1" to day * 3, "t1" to day * 4 + 20L)
+        val sections = InboxOrdering.groupDoneByDay(list, { it.second }, { it.first }, day * 4 + 30L, java.time.ZoneOffset.UTC)
+        assertEquals(listOf(ResolvedDayBucket.TODAY, ResolvedDayBucket.YESTERDAY, ResolvedDayBucket.EARLIER), sections.map { it.bucket })
+        assertEquals(listOf("t1", "t2", "y1", "older"), sections.flatMap { it.items }.map { it.first })
+    }
 }
