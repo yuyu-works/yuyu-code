@@ -20,7 +20,9 @@ import {
   ArrowTurnBackwardIcon,
   Attachment01Icon,
   Cancel01Icon,
+  Copy01Icon,
   Delete02Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { PROMPT_STASH_SHORTCUT } from '@shared/prompt-stash'
@@ -39,6 +41,7 @@ import {
   formatStashedPromptPreview,
   type StashedPrompt,
 } from '@renderer/stores/prompt-stash'
+import { useCopied } from '../entries/use-copied'
 import { browserAnnotationLabel } from './browser-annotations'
 import { setStashPreview } from './stash-preview'
 import { undoStashRemoval, useStashUndoStore, type StashUndo } from './stash-undo'
@@ -566,6 +569,8 @@ function StashRow({
     ...entry.browserAnnotations.map(browserAnnotationLabel),
   ].join(' · ')
   const details = names ? `${names} · ${held}` : held
+  const [copied, copy] = useCopied()
+  const copyLabel = t(copied ? 'stash.copied' : 'stash.copy')
   return (
     <div className="ks-stash-row" role="listitem" onFocus={onFocus} onBlur={onBlur}>
       <button
@@ -593,7 +598,17 @@ function StashRow({
         )}
         <button
           type="button"
-          className="ks-stash-row__remove"
+          className="ks-stash-row__action ks-stash-row__copy"
+          tabIndex={tabIndex}
+          aria-label={copyLabel}
+          title={copyLabel}
+          onClick={() => copy(formatStashedPromptFullText(entry) || held)}
+        >
+          <Glyph icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+        </button>
+        <button
+          type="button"
+          className="ks-stash-row__action ks-stash-row__remove"
           tabIndex={tabIndex}
           aria-label={t('stash.delete')}
           title={t('stash.delete')}

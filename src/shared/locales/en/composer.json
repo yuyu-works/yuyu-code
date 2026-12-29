@@ -627,6 +627,8 @@
     "updateStorageFailed": "Couldn’t update stashed prompts",
     "updateStorageFailedHint": "Local storage couldn’t be updated. Your stashed prompts were kept intact.",
     "restoreStorageFailed": "Restored to composer, but local storage couldn’t be updated",
+    "copy": "Copy",
+    "copied": "Copied",
     "delete": "Remove",
     "clearAll": "Clear all",
     "undoRemove": "Undo remove",

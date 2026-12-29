@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SavedAttachment, StashedPrompt } from '@shared/prompt-stash'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -114,5 +114,53 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     expect(button.title).toContain('notes.pdf')
     expect(button.title).toContain('Project brief')
     expect(button.title).toContain('Save changes')
+  })
+
+  it('copies the focused draft in full without swapping, removing or closing it', async () => {
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const items = [
+      entry('first', { text: 'Earlier draft' }),
+      entry('second', {
+        text: 'Next line\n[[quote:q]]',
+        quotes: [{ id: 'q', text: 'Read this' }],
+      }),
+    ]
+    const { source, actions } = await openStash(items, 'Keep editing')
+    const first = screen.getByRole('button', { name: 'Earlier draft' })
+    const second = screen.getByRole('button', { name: /Next line/ })
+    act(() => first.focus())
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(second)
+    const buttons = screen.getAllByRole('button', { name: i18n.t('composer:stash.copy') })
+    expect(buttons.map((button) => button.tabIndex)).toEqual([-1, 0])
+    const copy = buttons.at(1)
+    if (copy === undefined) throw new Error('Missing copy button')
+    act(() => copy.focus())
+    fireEvent.click(copy)
+    await settle()
+    expect(write).toHaveBeenCalledExactlyOnceWith('Next line\n“Read this”')
+    expect(screen.getByRole('button', { name: i18n.t('composer:stash.copied') })).toBe(copy)
+    expect(document.activeElement).toBe(copy)
+    expect(source.text).toBe('Keep editing')
+    expect(screen.getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'Earlier draft',
+      'Next line “Read this”',
+    ])
+    expect(items.map((item) => item.id)).toEqual(['first', 'second'])
+    for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
+  })
+
+  it('copies a localized summary for a draft with no text and leaves it stashed', async () => {
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const { source, actions } = await openStash([entry('only', { attachments: [file('a.pdf')] })])
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('composer:stash.copy') }))
+    await settle()
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      i18n.t('composer:stash.attachments', { count: 1 }),
+    )
+    expect(source.text).toBe('')
+    expect(actions.onRestore).not.toHaveBeenCalled()
+    expect(actions.onRemove).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: /a\.pdf/ })).toBeTruthy()
   })
 })

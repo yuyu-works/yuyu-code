@@ -607,6 +607,8 @@
     "updateStorageFailed": "无法更新暂存列表",
     "updateStorageFailedHint": "本地存储写入失败，已保留原有暂存条目。",
     "restoreStorageFailed": "已恢复到输入框，但本地存储未能更新",
+    "copy": "复制",
+    "copied": "已复制",
     "delete": "删除",
     "clearAll": "清空",
     "undoRemove": "撤销删除",
