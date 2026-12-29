@@ -681,6 +681,15 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(sideDraft(main).text).toBe('unsent legacy text')
   expect(view.container.querySelector('details')?.textContent).toContain('unsent legacy text')
   expect(readDraft(id)).toBe('')
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: 'Earlier side chat' }))
+  await settle()
+  expect(sideInput()?.value).toBe('unsent legacy text')
+  fireEvent.change(sideInput()!, { target: { value: 'Continue editing' } })
+  expect(sideDraft(main).text).toBe('Continue editing')
+  expect(readDraft(id)).toBe('')
+  expect(methods).not.toContain('sessions.sideAsk')
 })
 
 it('disables write actions in the side-window menu when viewing kept history or an unsupported agent', async () => {
@@ -924,4 +933,53 @@ it('asks Codex beside a Cline conversation without opening a separate session', 
   expect(sideInput()).not.toBeNull()
   expect(request.mock.calls.some(([m]) => m === 'sessions.sideApart')).toBe(false)
   expect(request.mock.calls.some(([m]) => m === 'sessions.sideOpen')).toBe(false)
+})
+
+it('reopens earlier questions and their queue while keeping the new side draft separate', async () => {
+  const failed: SideChatEntry = {
+    id: 'older',
+    question: 'Earlier question',
+    quote: null,
+    agentId: AGENT,
+    route: 'codex',
+    status: 'failed',
+    answer: '',
+    steps: [],
+    saw: null,
+    error: null,
+    askedAt: 1,
+    answeredAt: 2,
+  }
+  const parent = thread('pinned', [failed])
+  const queued = { id: 'later', question: 'Queued question', quote: null, queuedAt: 3 }
+  const session = parent.state.session
+  const sideChat = { ...session.sideChat, queue: [queued] }
+  useThreadsStore.setState({
+    replicas: {
+      pinned: { ...parent, state: { ...parent.state, session: { ...session, sideChat } } },
+    } as never,
+  })
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sideAsk') return { outcome: 'started' }
+    if (method === 'sessions.sideUnqueue') return { removed: true }
+    return new Promise(() => {})
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow('pinned', {
+    open: true,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+  writeDraft('side-draft', 'Do not replace')
+  const view = renderSideWindow()
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: 'Earlier side chat' }))
+  await settle()
+  expect(view.getByText('Queued question')).toBeTruthy()
+  fireEvent.click(view.getByRole('button', { name: 'Retry' }))
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { sessionId: 'pinned', question: 'Earlier question' }],
+  ])
+  expect(readDraft('side-draft')).toBe('Do not replace')
 })

@@ -84,7 +84,8 @@ export function loadSides(sessionId: string): Promise<SideSetup | null> {
     } catch (error) {
       if (errorCode(error) !== 'unknown_method') {
         // A previously detected old host is not permission to ask after a failed refresh.
-        if (sideWindowOf(sessionId).setup?.way === 'old') {
+        const { setup, shown } = sideWindowOf(sessionId)
+        if (setup?.way === 'old' || setup?.way === 'separate' || shown === sessionId) {
           setSideWindow(sessionId, { setup: null, error: errorMessage(error) })
         }
         throw error
@@ -262,7 +263,8 @@ async function show(
     pageIsKept(sessionId) || !sideWindowOf(sessionId).open || (request && !request.current())
   if (closed()) return
   const { passage, question } = options
-  if (setup?.way === 'old') {
+  const earlier = asksHere(setup) && sideWindowOf(sessionId).shown === sessionId
+  if (setup?.way === 'old' || (earlier && !options.fresh && !options.command)) {
     const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
     const bot = session?.origin === 'bot_main'
     if (bot && !canAskBotAside(session)) return
@@ -366,6 +368,14 @@ export function toggleSide(sessionId: string): void {
 
 export function newSide(sessionId: string): void {
   openSide(sessionId, { fresh: true })
+}
+
+/** Keep the parent draft, queue and answers together, separate from a fork's composer. */
+export function pickEarlier(sessionId: string): void {
+  if (!asksHere(sideWindowOf(sessionId).setup)) return
+  cancelSideQuestion(sessionId)
+  setSideWindow(sessionId, { shown: sessionId, error: null })
+  openSideChat(sessionId)
 }
 
 export function pickSide(sessionId: string, sideId: string): void {

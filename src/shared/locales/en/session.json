@@ -3164,6 +3164,7 @@
     "waiting": "Needs you",
     "replying": "Replying",
     "answered": "Answered: {{name}}",
+    "earlier": "Earlier side chat",
     "exportOld": "Export the earlier side chat…",
     "blank": "It knows everything in the main chat, and asking here does not interrupt it.",
     "suggest": {

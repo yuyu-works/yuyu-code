@@ -3025,6 +3025,7 @@
     "waiting": "等你允许",
     "replying": "正在回复",
     "answered": "答好了：{{name}}",
+    "earlier": "以前的侧聊",
     "exportOld": "导出以前的侧聊…",
     "blank": "主对话聊过的它都知道。在这里问，不打断那边。",
     "suggest": {
