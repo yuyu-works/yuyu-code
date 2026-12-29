@@ -2133,6 +2133,52 @@ describe('SessionDispatcher work still open', () => {
     expect(reports.map(({ round }) => round)).toEqual(stopped ? [] : [1])
   })
 
+  it.each(['failed', 'stopped', 'archived'])('ends during report inspection: %s', async (end) => {
+    const inspecting = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const rechecks: string[] = []
+    const { dispatcher, reports } = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'inspect_session') {
+          inspecting.resolve()
+          return reply.promise
+        }
+        if (call.kind === 'stop_session') {
+          return end === 'stopped'
+            ? { ok: true, data: { stoppedSessions: [] } }
+            : { ok: false, code: 'failed', message: 'Stop failed' }
+        }
+        if (call.kind === 'archive_session') return { ok: true, data: null }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+      childWorkSettled: (id) => {
+        if (!dispatcher.hasOpenDispatchFrom(id, 'reporting')) rechecks.push(id)
+      },
+    })
+    await dispatcher.startRemoteFromTool(task)
+    const summary = makeSummary('ready', 200)
+    const event = { kind: 'session_update', hostId: 'remote', summary } as const
+    const notifying = dispatcher.onHostBridgeEvent(event)
+    await inspecting.promise
+    expect(dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(true)
+    if (end === 'archived') {
+      await dispatcher.archiveRemoteSession('routine', 'remote', 'child', 'Pi')
+    } else {
+      const stop = dispatcher.stopRemoteSession('remote', 'child', true, 'routine')
+      if (end === 'stopped') await stop
+      else await expect(stop).rejects.toThrow('Stop failed')
+    }
+    expect(dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(end === 'failed')
+    expect(reports).toEqual([])
+    reply.resolve({ ok: true, data: { summary, lastReply: 'Built' } })
+    await notifying
+    await dispatcher.onHostBridgeEvent(event)
+    expect(reports.map(({ round }) => round)).toEqual(end === 'failed' ? [1] : [])
+    expect(dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(false)
+    expect(rechecks).toEqual(['routine'])
+  })
+
   it.each([false, true])('waits through remote inspection (report: %s)', async (report) => {
     const inspecting = Promise.withResolvers<void>()
     const reply = Promise.withResolvers<HostBridgeAnswer>()

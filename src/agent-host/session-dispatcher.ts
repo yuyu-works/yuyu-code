@@ -66,6 +66,7 @@ import {
   awaitingIdleDispatches,
   maybeRearmDispatchAwaitingIdle,
   orderedTurnDispatches,
+  PendingRemoteReports,
   prunePersistedDispatches,
   RemoteIdleCoordinator,
   supersedeAwaitingIdleForOrigin,
@@ -230,7 +231,9 @@ export class SessionDispatcher {
   private readonly ledgerOriginal: DamagedOriginal
   private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
   /** Reports being prepared after settlement, before the local queue can account for them. */
-  private readonly pendingReports = new Map<string, number>()
+  private readonly pendingReports = new PendingRemoteReports((id) =>
+    this.deps.childWorkSettled?.(id),
+  )
   /** Short-lived cache of recent remote summaries to avoid create/send vs session_update races. */
   private readonly recentSummaries = new Map<
     string,
@@ -344,7 +347,7 @@ export class SessionDispatcher {
 
   /** Routines only wait for dispatches that can wake the parent with a report. */
   hasOpenDispatchFrom(originSessionId: string, scope: 'all' | 'reporting' = 'all'): boolean {
-    if (this.pendingReports.has(originSessionId)) return true
+    if (this.pendingReports.hasOrigin(originSessionId)) return true
     for (const item of this.dispatches.values()) {
       if (item.settled || item.originSessionId !== originSessionId) continue
       if (scope === 'all' || (item.kind === 'agent' && item.report)) return true
@@ -1356,6 +1359,7 @@ export class SessionDispatcher {
         sessionId,
         ...outcome.stoppedSessions.map((item) => item.id),
       ])
+      this.pendingReports.stop(hostId, stoppedIds, originSessionId)
       for (const id of stoppedIds) {
         this.recentSummaries.delete(this.summaryCacheKey(hostId, id))
         this.idleWatch.bumpTeardownEpoch(hostId, id)
@@ -1407,6 +1411,7 @@ export class SessionDispatcher {
       byAgent,
     })
     // An archived target settles its open dispatches, so the origin is not woken.
+    this.pendingReports.stop(hostId, new Set([sessionId]), originSessionId)
     this.idleWatch.bumpTeardownEpoch(hostId, sessionId)
     let changed = false
     for (const item of this.dispatches.values()) {
@@ -2073,8 +2078,7 @@ export class SessionDispatcher {
   ): boolean {
     if (item.settled) return false
     if (deliverReport && item.kind === 'agent' && item.report) {
-      const id = item.originSessionId
-      this.pendingReports.set(id, (this.pendingReports.get(id) ?? 0) + 1)
+      this.pendingReports.add(item)
     }
     item.settled = true
     item.settledAt = this.now()
@@ -2109,15 +2113,7 @@ export class SessionDispatcher {
     try {
       await this.sendDispatchReport(...args)
     } finally {
-      if (tracked) {
-        const id = item.originSessionId
-        const left = (this.pendingReports.get(id) ?? 1) - 1
-        if (left) this.pendingReports.set(id, left)
-        else {
-          this.pendingReports.delete(id)
-          this.deps.childWorkSettled?.(id)
-        }
-      }
+      if (tracked) this.pendingReports.finish(item)
     }
   }
 
@@ -2154,7 +2150,7 @@ export class SessionDispatcher {
       maybeRearmDispatchAwaitingIdle({
         item,
         allowRearmIdle: options?.allowRearmIdle,
-        deliverReport: options?.deliverReport,
+        deliverReport: options?.deliverReport !== false && this.pendingReports.has(item),
         pendingWork,
         teardownEpochMatches:
           this.idleWatch.epochOf(item.targetHostId, item.targetSessionId) === teardownEpoch,
@@ -2204,6 +2200,8 @@ export class SessionDispatcher {
     if (options?.deliverReport !== false && item.kind === 'agent' && item.report) {
       const failure = stopReason === null ? (options?.failure ?? null) : null
       const outside = await this.reportsOutside(item, inspected)
+      // A successful stop can overtake inspection or the write of the completion card.
+      if (!this.pendingReports.has(item)) return
       await this.deps
         .deliverRemoteReport({
           originSessionId: item.originSessionId,
