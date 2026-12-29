@@ -689,7 +689,7 @@ import {
 } from '@shared/session-failure'
 import { crossHostReportText } from './session-tools/reports'
 import { IdleReportController } from './sessions/idle-reports'
-import { hasOpenReportingChildSessions } from './sessions/routine-children'
+import * as routineChildren from './sessions/routine-children'
 import { toolAgentStatus } from './session-tools/status'
 import type {
   MessageMode,
@@ -4781,17 +4781,15 @@ export class SessionManager {
   }
 
   /** Whether an `allowSubsessions` routine session still has open `report: true` local child work. */
-  hasOpenRoutineChildSessions(sessionId: string): boolean {
-    return hasOpenReportingChildSessions(
-      {
-        getLive: (id) => this.live.get(id),
-        outcomeOwed: (id) => this.outcomeOwed(id),
-        cascadeDescendants: (id) => this.cascadeDescendants(id),
-        workOpen: (live, ownTurn) => this.workOpen(live, ownTurn),
-        reportableCallerOf: (live, entryId) => this.reportableCallerOf(live, entryId),
-      },
-      sessionId,
-    )
+  hasOpenRoutineChildSessions(sessionId: string, scope: 'all' | 'held' = 'all'): boolean {
+    const host: routineChildren.RoutineChildCheckHost = {
+      getLive: (id) => this.live.get(id),
+      outcomeOwed: (id) => this.outcomeOwed(id),
+      cascadeDescendants: (id) => this.cascadeDescendants(id),
+      workOpen: (live, ownTurn) => this.workOpen(live, ownTurn),
+      reportableCallerOf: (live, entryId) => this.reportableCallerOf(live, entryId),
+    }
+    return routineChildren.hasOpenReportingChildSessions(host, sessionId, scope)
   }
 
   /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */

@@ -201,6 +201,19 @@ export class HostFolderChange {
     const ofRoutines = new Set(routines.map((run) => run.sessionId))
     const tasks = this.host.tasks().startingTasks()
     const change = this.change.state().current
+    // After the first poll the window knows the change id and can show its result.
+    if (
+      change?.waitingFor.length &&
+      routines.some(
+        ({ sessionId }) =>
+          sessionId &&
+          this.host.routines().waitingForChildren(sessionId) &&
+          this.host.sessions().hasOpenRoutineChildSessions(sessionId, 'held'),
+      )
+    ) {
+      this.change.failWaiting([t('routines.busy'), t('project.folderInterrupted')].join(' · '))
+      return []
+    }
     const out: ProjectMoveWait[] = [
       ...this.host
         .sessions()
