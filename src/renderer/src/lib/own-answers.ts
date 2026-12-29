@@ -97,3 +97,9 @@ export function acceptedAnswer(key: string): boolean {
 export function pendingAnswer(key: string): Promise<unknown> | undefined {
   return pending.get(key)
 }
+
+/** A decision can reopen under its old entry id before the previous receipt lands. */
+export function forgetOwnAnswer(key: string): void {
+  pending.delete(key)
+  answered.delete(key)
+}

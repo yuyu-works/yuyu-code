@@ -215,6 +215,22 @@ describe('Decision revisions', () => {
 })
 
 describe('Decision answer locks', () => {
+  it('forgets the accepted answer when a decision reopens under the same id', async () => {
+    open(false)
+    await act(async () => pick())
+    show(decision(1, 1234))
+    show(decision(1))
+    act(() => {
+      const state = {
+        order: [entryId, 'next'],
+        byId: { [entryId]: decision(1, 1235), next: { ...decision(1), id: 'next' } },
+        session: { id: sessionId },
+      }
+      useThreadsStore.setState({ replicas: { [sessionId]: { state, status: 'ready' } } as never })
+    })
+    expect(document.querySelector('[data-answer-pause]')).not.toBeNull()
+  })
+
   it('keeps a new note when the old card unmounts before its receipt', async () => {
     const old = Promise.withResolvers<void>()
     open(true, () => old.promise)

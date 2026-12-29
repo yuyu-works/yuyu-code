@@ -11,6 +11,7 @@ import {
   acceptedAnswer,
   channelReplyKey,
   entryKey,
+  forgetOwnAnswer,
   pendingAnswer,
   requestKey,
   suggestionKey,
@@ -92,6 +93,7 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
     let clickTurn = 0
     let keyTurn = 0
     const check = () => {
+      const prior = state
       state = stateOf()
       const entries = waitingEntries(sessionId)
       if (!entries.length) {
@@ -103,6 +105,13 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
         beforeRevs.clear()
       }
       emptySince = undefined
+      for (const entry of entries) {
+        if (entry.kind !== 'decision') continue
+        const old = prior?.byId[entry.id]
+        if (old?.kind === 'decision' && (old.status !== 'waiting' || old.version !== entry.version)) {
+          forgetOwnAnswer(answerKeyOf(sessionId, entry))
+        }
+      }
       const after = keysOf(entries)
       const afterRevs = revisionsOf(entries)
       const previous = before
