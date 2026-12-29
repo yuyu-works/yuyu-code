@@ -147,9 +147,21 @@ it("asks in the Bot's chat, though nobody opened it, and runs on once allowed th
   expect(Object.keys(waiting(host) ?? {})).toEqual([started.runSession])
   expect(window.summary(chat)?.permissionCount).toBe(0)
 
+  // yuyu: A stale click must not settle the relayed card or its original request.
+  const version = card!.permission!.version
+  expect(version).toBeGreaterThan(0)
+  await expect(
+    window.request('permissions.respond', {
+      sessionId: chat,
+      requestId: card!.permission!.requestId,
+      version: version! + 1,
+      optionId: 'reject-once',
+    }),
+  ).rejects.toMatchObject({ code: 'not_found' })
   await window.request('permissions.respond', {
     sessionId: chat,
     requestId: card!.permission!.requestId,
+    version,
     optionId: 'allow-once',
   })
   await window.until(() => started.run().status === 'succeeded')
