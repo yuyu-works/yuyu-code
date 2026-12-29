@@ -270,24 +270,22 @@ class DraftStore(
         }
     }
 
-    /** Confirm a single draft on the writer thread, even if its editor has already gone away. */
-    suspend fun confirmWrite(hostId: String, sessionId: String, text: String): Boolean = suspendCoroutine { result ->
+    /** Interrupted speech must never enter the ordinary retry queue if the write fails. */
+    suspend fun confirmWrite(hostId: String, sessionId: String, draft: SessionDraft): Boolean = suspendCoroutine { result ->
         val file = draftFile(hostId, sessionId)
+        val parent = hostFolder(hostId)
+        val (before, version) = synchronized(lock) {
+            (pending[file] ?: cache[file]) to removedFolderVersions[parent]
+        }
+        fun currentLocked() = !isStopped && removedFolderVersions[parent] == version &&
+            (pending[file] ?: cache[file]) === before
         executor.execute {
-            val draft = synchronized(lock) { pending[file]?.takeIf { !isStopped && it.text == text } }
-            val written = runCatching {
-                if (draft != null) {
-                    write(file, draft)
-                    true
-                } else {
-                    // The regular delayed write may have run first.
-                    readFromDisk(file)?.text == text
-                }
-            }.getOrDefault(false)
+            val written = synchronized(lock) { currentLocked() } && runCatching { write(file, draft) }.isSuccess
             val kept = synchronized(lock) {
-                // Never discard a newer edit, or an unsuccessful write still due for retry.
-                if (written && draft != null && pending[file] === draft) pending.remove(file)
-                written && !isStopped && cache[file]?.text == text
+                if (!written || !currentLocked()) return@synchronized false
+                pending.remove(file)
+                cache[file] = draft
+                true
             }
             result.resume(kept)
         }

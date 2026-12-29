@@ -27,6 +27,46 @@ class VoiceDraftInsertionTest {
     }
 
     @Test
+    fun failedSpeechIsNotFlushedWithAnotherAccountsDraft(@TempDir dir: File) = runBlocking {
+        val blocked = File(dir, "drafts").apply { writeText("not a folder") }
+        val store = DraftStore(blocked, delayMillis = 60_000)
+        val computer = KnownHost("A", ByteArray(32) { 1 }, accountId = "first")
+        val other = KnownHost("B", ByteArray(32) { 2 }, accountId = "second")
+        val old = HostModel(
+            knownHost = computer, channel = FixtureChannel(), dispatcher = Dispatchers.Unconfined, drafts = store,
+        )
+        val previous = SessionDraft("unsent", files = listOf("original.txt"))
+        try {
+            old.saveDraft("thread", previous)
+            val session = old.sessionModel("thread")
+            val bot = old.botComposer("bot", "chat")
+            val draft = VoiceDraft(old, { session.state.value.draft }, session::saveInterruptedVoice)
+            val chat = VoiceDraft(old, { bot.state.value.draft }, bot::saveInterruptedVoice)
+            assertFalse(draft.keep("first", computer, "first words"))
+            assertFalse(chat.keep("first", computer, "bot words"))
+            assertEquals("unsent", session.state.value.draft)
+            assertEquals("", bot.state.value.draft)
+            assertEquals(previous, old.readDraft("thread"))
+            assertNull(old.readDraft("bot-chat:bot:chat"))
+
+            assertTrue(blocked.delete())
+            store.save(other.id, "other", SessionDraft("another account"))
+            store.flushNow()
+            val reopened = DraftStore(blocked)
+            try {
+                assertEquals("another account", reopened.read(other.id, "other")?.text)
+                assertEquals(previous, reopened.read(old.id, "thread"))
+                assertNull(reopened.read(old.id, "bot-chat:bot:chat"))
+            } finally {
+                reopened.stopWriting()
+            }
+        } finally {
+            old.stop()
+            store.stopWriting()
+        }
+    }
+
+    @Test
     fun interruptedSpeechReportsAStoppedStore(@TempDir dir: File) = runBlocking {
         val store = DraftStore(dir)
         store.stopWriting()

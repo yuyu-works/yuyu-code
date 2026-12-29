@@ -4150,8 +4150,8 @@ class HostModel(
         if (savesDrafts) drafts?.save(id, sessionId, draft)
     }
 
-    internal suspend fun confirmInterruptedVoice(sessionId: String, text: String): Boolean =
-        savesDrafts && drafts?.confirmWrite(id, sessionId, text) == true
+    internal suspend fun confirmInterruptedVoice(sessionId: String, draft: SessionDraft): Boolean =
+        savesDrafts && drafts?.confirmWrite(id, sessionId, draft) == true
 
     /** What is typed to a workflow's steps and has not gone, one for all its pages. */
     fun workflowNote(taskId: String): WorkflowNote =
