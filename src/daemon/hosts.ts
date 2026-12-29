@@ -390,8 +390,7 @@ export class Hosts {
   private readonly pluginHost: PluginHost
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
-  private remoteHostsReady = false
-  private remoteHostsComplete = false
+  private remoteHostsComplete: boolean | null = null // No report yet, partial, or complete.
   private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
@@ -835,8 +834,7 @@ export class Hosts {
             own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
           }
         }
-        this.remoteHostsReady = false
-        this.remoteHostsComplete = false
+        this.remoteHostsComplete = null
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -1932,7 +1930,7 @@ export class Hosts {
 
   /** Known hosts snapshot once reported by the remote host, or null while not ready yet. */
   knownHostsSnapshot(): KnownHostStatus[] | null {
-    return this.remoteHostsReady ? [...this.remoteHosts] : null
+    return this.remoteHostsComplete === null ? null : this.knownHosts()
   }
 
   /** Sets the local display alias for a known outbound host; false when unknown. */
@@ -2651,7 +2649,6 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
-        this.remoteHostsReady = true
         // Aliases can use readable entries, but an incomplete report cannot prove unpairing.
         this.remoteHostsComplete =
           Array.isArray(message.hosts) && parsed.length === message.hosts.length
