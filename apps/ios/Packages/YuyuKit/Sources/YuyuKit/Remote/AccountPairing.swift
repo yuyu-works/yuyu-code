@@ -346,7 +346,7 @@ extension Discovery {
   public static func accountHosts(
     endpoints: [RelayEndpoint], token: String?, signedIn: Bool = false, paired: Set<Data>,
     regions: RelayRegionService? = nil, owner expectedOwner: PairingAccount? = nil,
-    allowed: @escaping @Sendable () -> Bool = { true }, fetch: EndpointFetch? = nil
+    fetch: EndpointFetch? = nil, allowed: @escaping @Sendable () -> Bool = { true }
   ) async -> AccountHosts {
     guard token != nil || (regions != nil && endpoints.contains(where: { $0.token != nil })) else {
       return signedIn ? .unavailable : .signedOut
