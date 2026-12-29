@@ -49,6 +49,41 @@ describe('the tokens the remote host holds', () => {
     return { token, sent, current, exchange }
   }
 
+  it.each([undefined, 1, 12])('requests independent grants on the supported schedule (%s)', async (hours) => {
+    const paths: string[] = []
+    const api = new AccountApi('https://accounts.example.test', async (url) => {
+      const rd = String(url).includes('?rd=1')
+      paths.push(rd ? 'rd' : 'ordinary')
+      const expiresAt = Date.now() + HOUR
+      return Response.json({
+        token: rd ? 'short' : 'ordinary',
+        expiresAt,
+        expiresIn: 3600,
+        ...(hours && { validUntil: Date.now() + hours * HOUR }),
+      })
+    })
+    const send = vi.fn()
+    const features = new RelayFeatures(async () => ['relay-tokens'])
+    const tokens = new RelayToken({
+      current: async () => ({ token: 'access', expiresAt: Date.now() + HOUR }),
+      ...features.exchanges({ relayToken: (_, rd) => api.relayToken('access', rd) }),
+      signedIn: () => true,
+      needed: () => true,
+      send,
+    })
+    await Promise.all([tokens.ready(), tokens.ready()])
+    expect(paths).toEqual(['rd', 'ordinary'])
+    expect(send.mock.lastCall?.[1]).toBe('short')
+    expect(send.mock.lastCall?.[5]?.token).toBe(hours === 12 ? 'ordinary' : undefined)
+    await vi.advanceTimersByTimeAsync(4 * HOUR)
+    expect(paths.filter((p) => p === 'rd')).toHaveLength(5)
+    expect(paths.filter((p) => p === 'ordinary')).toHaveLength(hours === 12 ? 2 : 1)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(paths.filter((p) => p === 'rd')).toHaveLength(8)
+    expect(paths.filter((p) => p === 'ordinary')).toHaveLength(2)
+    tokens.stop()
+  })
+
   it('gives the relays a relay token once the main relay takes them, renewed 10 minutes early', async () => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()

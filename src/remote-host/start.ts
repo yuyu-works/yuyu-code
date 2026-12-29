@@ -1989,6 +1989,7 @@ export function startRemoteHost(
         message.relay.nodeTokens,
         message.relay.relayDeadline,
         message.relay.accessRefused,
+        message.relay.ordinary,
       )
       officialOnly = message.relay.officialOnly === true
       regions = await loadRegions(message, relayUrl)
@@ -2030,6 +2031,7 @@ export function startRemoteHost(
         relayToken: () => credentials.relay,
         unauthorized: reportRelayUnauthorized,
         nodeTokens: () => credentials.nodes,
+        rdCredentials: () => ({ token: credentials.rdRelay, nodes: credentials.rdNodes }),
         hasNodeTokens: () => credentials.hasNodes,
         nodeTokenMissing: askNodeTokens,
         rdEnabled: () => SPONSOR_NODES && communityPoolActive() && account !== null,
@@ -2124,6 +2126,7 @@ export function startRemoteHost(
       message.nodes,
       message.relayDeadline,
       message.accessRefused,
+      message.ordinary,
     )
     finishNodeRefresh?.()
     rdRelay?.changed()

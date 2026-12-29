@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { MainToRemoteHost } from '@shared/host-control'
 import type { NodeTokens } from '@shared/remote/relay'
-import { relayValidRemaining, type RelayDeadline } from '@shared/remote/relay-time'
+import { relayValidRemaining, type RelayGrant, type RelayDeadline } from '@shared/remote/relay-time'
 
 type TokenMessage = Extract<MainToRemoteHost, { type: 'remote-host:token' }>
 
@@ -20,6 +20,7 @@ export class RelayCredentials {
     nodes: NodeTokens = {},
     relayDeadline?: RelayDeadline,
     accessRefused = false,
+    ordinary?: RelayGrant,
   ): TokenMessage | null {
     const next: TokenMessage = {
       type: 'remote-host:token',
@@ -27,6 +28,7 @@ export class RelayCredentials {
       relay,
       nodes,
       ...(relayDeadline ? { relayDeadline } : {}),
+      ...(ordinary ? { ordinary } : {}),
       ...(accessRefused ? { accessRefused } : {}),
     }
     if (isDeepStrictEqual(this.current, next)) return null
@@ -36,7 +38,7 @@ export class RelayCredentials {
   }
 
   init() {
-    const { token, relay, nodes, relayDeadline, accessRefused } = structuredClone(this.current)
+    const { token, relay, nodes, relayDeadline, accessRefused, ordinary } = structuredClone(this.current)
     // A restart can outlast a token while renewal is pending. Older hosts ignore relayDeadline.
     const now = Date.now()
     const tick = Number(process.hrtime.bigint()) / 1e6
@@ -49,6 +51,7 @@ export class RelayCredentials {
       relayToken: valid ? relay : null,
       nodeTokens,
       ...(valid && relayDeadline ? { relayDeadline } : {}),
+      ...(ordinary ? { ordinary } : {}),
       ...(accessRefused ? { accessRefused } : {}),
     }
   }

@@ -93,7 +93,7 @@ import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { NodeTokens, RelayGroup, RelayRoutingMode } from './remote/relay'
-import type { RelayDeadline } from './remote/relay-time'
+import type { RelayDeadline, RelayGrant } from './remote/relay-time'
 import type {
   DirectSettings,
   HostSettings,
@@ -1587,6 +1587,7 @@ export type MainToRemoteHost =
       relayDeadline?: RelayDeadline
       /** This access token may still identify the login for push but was refused by the relay. */
       accessRefused?: boolean
+      ordinary?: RelayGrant
       /** What each listed node gets instead, by region id. */
       nodes?: NodeTokens
     }

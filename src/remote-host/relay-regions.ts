@@ -140,6 +140,8 @@ export interface RemoteRegionsOptions {
   unauthorized?(token: string): void
   /** The tokens of the listed nodes now, each taken by its own node alone. */
   nodeTokens?(): NodeTokens
+  /** Only short grants from the Remote Desktop exchange can establish RD routes. */
+  rdCredentials?(): { token: string | null; nodes: NodeTokens }
   /** Node grants may outlive the main relay's grant. */
   hasNodeTokens?(): boolean
   /** A listed node has no token here, or one it did not take: new ones are to be had. */
@@ -493,12 +495,13 @@ export class RemoteRegions {
     const { options } = this
     if (!this.running || !this.sponsorsOn || !options.relayOn() || !options.rdEnabled?.())
       return null
-    return rdRelaySession(options.relayToken(), options.rdAccount?.() ?? null, this.now())
+    const token = options.rdCredentials ? options.rdCredentials().token : options.relayToken()
+    return rdRelaySession(token, options.rdAccount?.() ?? null, this.now())
   }
 
   private rdChanged(): void {
     // Token rotation alone cannot renew an unconfirmed route.
-    if (this.source.rdSuspended) this.heldRdTokens ??= this.options.nodeTokens?.() ?? {}
+    if (this.source.rdSuspended) this.heldRdTokens ??= this.options.rdCredentials?.().nodes ?? this.options.nodeTokens?.() ?? {}
     else this.heldRdTokens = null
     this.options.rdChanged?.()
     this.options.statusChanged?.()
@@ -554,7 +557,7 @@ export class RemoteRegions {
     const region = session && this.source.rdRegions(session).find((entry) => entry.id === regionId)
     if (!region || !region.rd || !region.pin) return null
     const { generation, maxStreams, port } = region.rd
-    const current = this.options.nodeTokens?.()[region.id]
+    const current = (this.options.rdCredentials?.().nodes ?? this.options.nodeTokens?.())?.[region.id]
     const entry = this.heldRdTokens ? this.heldRdTokens[region.id] : current
     const now = this.now()
     const claims = rdNodeToken(entry, region.id, generation, now)

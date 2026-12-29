@@ -3,7 +3,7 @@ import type { DeviceSessionReport } from './remote/sessions'
 import type { DirectAddress } from './remote/protocol'
 import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
 import type { NodeTokens, RelayGroup, RelayRoutingMode } from './remote/relay'
-import type { RelayDeadline } from './remote/relay-time'
+import type { RelayDeadline, RelayGrant } from './remote/relay-time'
 
 /** A self-hosted relay entry handed to remote-host with its isolated access key. */
 export interface OwnRelayInit {
@@ -47,6 +47,7 @@ export interface RelayInit {
   relayDeadline?: RelayDeadline
   /** Preserve a refusal across a child restart while individual node grants remain usable. */
   accessRefused?: boolean
+  ordinary?: RelayGrant
   /** What each listed node gets instead, by region id. Never logged. */
   nodeTokens?: NodeTokens
   /** Whether nodes other people share are passed over. */

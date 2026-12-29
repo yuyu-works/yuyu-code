@@ -1,5 +1,12 @@
 import type { NodeToken, NodeTokens } from './relay'
 
+/** An independent set of ordinary grants. Remote Desktop never uses these. */
+export interface RelayGrant {
+  token: string | null
+  nodeTokens?: NodeTokens
+  deadline: RelayDeadline
+}
+
 // An elapsed timer survives clock corrections, while wall time also counts a suspended machine.
 export interface RelayDeadline {
   expiresAt: number

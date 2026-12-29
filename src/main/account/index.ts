@@ -763,13 +763,13 @@ export class Account {
   }
 
   /** A relay token of the signed-in account. Throws `NotSignedIn` when signed out. */
-  async relayToken(invalidate?: () => void): ReturnType<AccountApi['relayToken']> {
+  async relayToken(invalidate?: () => void, rd = SPONSOR_NODES): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
     const id = this.stored?.profile.id
     const result = await this.withAccessToken(
       (token) => {
         if (id !== this.stored?.profile.id) throw new NotSignedIn()
-        return this.options.api.relayToken(token, SPONSOR_NODES)
+        return this.options.api.relayToken(token, rd)
       },
       (error) => {
         if (id !== this.stored?.profile.id) return false

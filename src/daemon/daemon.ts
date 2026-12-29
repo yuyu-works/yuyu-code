@@ -1379,7 +1379,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
       relayToken = new RelayToken({
         current: (refused) => signed.currentToken(refused, 'relay'),
-        exchange: mainRelay.exchange(signed),
+        ...mainRelay.exchanges(signed),
         signedIn: accountId,
         needed: () => true,
         send: (...args) => running.setToken(...args),

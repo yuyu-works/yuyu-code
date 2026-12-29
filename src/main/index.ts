@@ -2236,7 +2236,7 @@ async function start(): Promise<void> {
   )
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused, 'relay'),
-    exchange: mainRelay.exchange(account),
+    ...mainRelay.exchanges(account),
     signedIn: () => (signedIn() ? activeAccountId() : null),
     needed: () =>
       settings.get().remote.enabled ||

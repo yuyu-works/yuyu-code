@@ -4,13 +4,14 @@ import {
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
-import { relayValidity, relayValidRemaining, type RelayDeadline } from '@shared/remote/relay-time'
+import { relayValidity, relayValidRemaining, type RelayGrant, type RelayDeadline } from '@shared/remote/relay-time'
 import { RelayRefusals } from '@shared/remote/relay-refusals'
 
 /** The parent renews these. Check them again here when a connection actually needs one. */
 export class RelayCredentials {
   access: string | null = null
-  nodes: NodeTokens = {}
+  rdNodes: NodeTokens = {}
+  private ordinary: RelayGrant | undefined
   groups: RelayGroup[] | null = null
   private main: string | null = null
   private deadline?: RelayDeadline
@@ -23,6 +24,7 @@ export class RelayCredentials {
     nodes?: NodeTokens,
     deadline?: RelayDeadline,
     accessRefused = false,
+    ordinary?: RelayGrant,
   ): void {
     if (access !== this.access) this.accessRefused = false
     if (accessRefused === true) this.accessRefused = true
@@ -30,15 +32,19 @@ export class RelayCredentials {
     if (!this.access) this.refused.clear()
     this.main = this.access && typeof relay === 'string' && relay.length > 0 ? relay : null
     if (this.main && this.refused.rejected('', this.main)) this.main = null
-    this.nodes = this.access ? parseNodeTokens(nodes, 'ipc') : {}
+    this.deadline = undefined
+    this.ordinary = this.access && ordinary && Number.isSafeInteger(ordinary.deadline?.expiresAt) &&
+        Number.isFinite(ordinary.deadline?.monotonicUntil)
+      ? { ...ordinary, nodeTokens: parseNodeTokens(ordinary.nodeTokens, 'ipc') }
+      : undefined
+    this.rdNodes = this.access ? parseNodeTokens(nodes, 'ipc') : {}
     if (this.refused.size) {
-      this.nodes = Object.fromEntries(
-        Object.entries(this.nodes).filter(([id, node]) => !this.refused.rejected(id, node.token)),
+      this.rdNodes = Object.fromEntries(
+        Object.entries(this.rdNodes).filter(([id, node]) => !this.refused.rejected(id, node.token)),
       )
     }
-    this.deadline = undefined
     // Surviving nodes still belong to the pool of their original grant.
-    if (this.main || !this.hasNodes) this.groups = relayTokenGroups(this.main)
+    if (this.relay || !this.hasNodes) this.groups = relayTokenGroups(this.relay)
     if (!this.main || deadline === undefined) return
     if (!Number.isSafeInteger(deadline?.expiresAt) || !Number.isFinite(deadline?.monotonicUntil)) {
       this.main = null
@@ -56,7 +62,30 @@ export class RelayCredentials {
     this.deadline = { expiresAt, localExpiresAt, monotonicUntil, validUntil }
   }
 
+  get nodes(): NodeTokens {
+    const ordinary = this.ordinary?.nodeTokens
+    if (!ordinary) return this.rdNodes
+    const nodes = { ...this.rdNodes }
+    const tick = Number(process.hrtime.bigint()) / 1e6
+    for (const [id, node] of Object.entries(ordinary)) {
+      if (!this.refused.rejected(id, node.token) && relayValidRemaining(node, Date.now(), tick) > 0)
+        nodes[id] = node
+    }
+    return nodes
+  }
+
   get relay(): string | null {
+    const grant = this.ordinary
+    if (grant?.token) {
+      const tick = Number(process.hrtime.bigint()) / 1e6
+      if (!this.refused.rejected('', grant.token) && relayValidRemaining(grant.deadline, Date.now(), tick) > 0)
+        return grant.token
+      grant.token = null
+    }
+    return this.rdRelay
+  }
+
+  get rdRelay(): string | null {
     if (this.main && this.deadline) {
       const tick = Number(process.hrtime.bigint()) / 1e6
       if (!(relayValidRemaining(this.deadline, Date.now(), tick) > 0)) this.main = null
@@ -76,7 +105,8 @@ export class RelayCredentials {
   refuseMain(token: string): boolean {
     if (token === this.relay) {
       this.refused.add('', token)
-      this.main = null
+      if (this.main === token) this.main = null
+      if (this.ordinary?.token === token) this.ordinary.token = null
     } else if (token === this.access && !this.accessRefused) this.accessRefused = true
     else return false
     return true
@@ -87,9 +117,8 @@ export class RelayCredentials {
     const id = Object.keys(this.nodes).find((id) => this.nodes[id]?.token === token)
     if (!id) return null
     this.refused.add(id, token)
-    const next = { ...this.nodes }
-    delete next[id]
-    this.nodes = next
+    if (this.ordinary?.nodeTokens?.[id]?.token === token) delete this.ordinary.nodeTokens[id]
+    if (this.rdNodes[id]?.token === token) delete this.rdNodes[id]
     return id
   }
 }
