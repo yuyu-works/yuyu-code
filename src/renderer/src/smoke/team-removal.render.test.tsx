@@ -97,7 +97,7 @@ it.each(['expired', 'changed', 'refused', 'removed'])(
     expect(navigate).toHaveBeenCalledTimes(outcome === 'removed' ? 1 : 0)
     if (outcome === 'changed' || outcome === 'expired') {
       expect(previewRemoval).toHaveBeenCalledTimes(2)
-      expect(getByText(/A task or worktree has changed/)).toBeTruthy()
+      expect(getByText(/The account, tasks or worktrees changed/)).toBeTruthy()
     }
   },
 )
