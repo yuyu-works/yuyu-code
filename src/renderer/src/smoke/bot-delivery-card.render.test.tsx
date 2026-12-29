@@ -3,7 +3,7 @@
 // - Stuck deliveries that already opened a PR hide "Push & open PR" while keeping Merge/Discard
 // - No-rule deliveries (`rule: null`, no PR) keep all three actions
 
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
@@ -130,11 +130,11 @@ function mountDeliveryCard(request: BotRequest) {
   )
 }
 
-// yuyu: waiting delivery actions and the attention flag share the protected card.
-function waitingActions(request: BotRequest) {
+// yuyu: both quiet and waiting controls live inside the protected card.
+function cardActions(request: BotRequest, waiting = false) {
   mountDeliveryCard(request)
-  const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard[data-attn]')
-  expect(card).not.toBeNull()
+  const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard')
+  expect(card?.hasAttribute('data-attn')).toBe(waiting)
   return within(card!)
 }
 
@@ -210,24 +210,22 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
   })
 
   it('keeps running and triaging delivery cards out of attention/decision state', () => {
-    const runningView = mountDeliveryCard(makeRequest('r-run', 'running', STUCK_WITH_PR))
-    expect(runningView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
+    const running = cardActions(makeRequest('r-run', 'running', STUCK_WITH_PR))
+    expect(running.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(running.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(running.queryByRole('button', { name: /Discard/i })).toBeNull()
     cleanup()
 
-    const triagingView = mountDeliveryCard(
+    const triaging = cardActions(
       makeRequest('r-triage', 'delivered', { ...STUCK_WITH_PR, triaging: true }),
     )
-    expect(triagingView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(triaging.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(triaging.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(triaging.queryByRole('button', { name: /Discard/i })).toBeNull()
   })
 
   it('hides Push & open PR on stuck cards that already opened a PR, while keeping all three actions for rule-less cards', () => {
-    const stuck = waitingActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR))
+    const stuck = cardActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR), true)
     expect(stuck.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
     expect(stuck.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(stuck.getByRole('button', { name: /Discard/i })).toBeTruthy()
@@ -245,7 +243,7 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       files: 1,
       reportedAt: 1500,
     }
-    const unruled = waitingActions(makeRequest('r-no-rule', 'delivered', noRule))
+    const unruled = cardActions(makeRequest('r-no-rule', 'delivered', noRule), true)
     expect(unruled.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
     expect(unruled.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(unruled.getByRole('button', { name: /Discard/i })).toBeTruthy()
@@ -262,27 +260,27 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       added: 18,
       removed: 4,
       files: 2,
-      passedAt: 2_500,
       passedInChat: true,
       reportedAt: 1_500,
     }
-    const followUpView = mountDeliveryCard(makeRequest('r-followup', 'delivered', afterFollowUp))
-    // Attention ring clears when chat continues, yet the unsettled worktree stays actionable.
-    expect(followUpView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Discard/i })).toBeTruthy()
-    cleanup()
+    // yuyu: accept the earlier two-field report and the chat-only marker.
+    for (const delivery of [afterFollowUp, { ...afterFollowUp, passedAt: 2_500 }]) {
+      const followUp = cardActions(makeRequest('r-followup', 'delivered', delivery))
+      expect(followUp.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
+      expect(followUp.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+      expect(followUp.getByRole('button', { name: /Discard/i })).toBeTruthy()
+      cleanup()
+    }
 
     const reworked: BotDelivery = {
       ...afterFollowUp,
+      passedAt: 2_500,
     }
     delete reworked.passedInChat
-    const reworkedView = mountDeliveryCard(makeRequest('r-reworked', 'delivered', reworked))
-    expect(reworkedView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.queryByRole('button', { name: /Merge into main/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
-    expect(screen.getByText(/Continued in chat/i)).toBeTruthy()
+    const work = cardActions(makeRequest('r-reworked', 'delivered', reworked))
+    expect(work.queryByRole('button', { name: /Merge into main/i })).toBeNull()
+    expect(work.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(work.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(work.getByText(/Continued in chat/i)).toBeTruthy()
   })
 })

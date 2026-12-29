@@ -174,10 +174,10 @@ export function deliveryFromReport(
     change.files === 0 &&
     change.uncommitted === 0
   // Steps reported before keep their state unless the session reports them again. After a waiting
-  // card was handled outside the card (passedAt), drop unfinished/failed steps from the superseded
+  // card was handled outside the card, drop unfinished/failed steps from the superseded
   // attempt while preserving any steps that already completed.
   const previousSteps =
-    previous?.passedAt !== undefined
+    previous?.passedAt !== undefined || previous?.passedInChat
       ? (previous.steps ?? []).filter((step) => step.state === 'done')
       : (previous?.steps ?? [])
   const known = new Map(previousSteps.map((step) => [step.kind, step]))
@@ -293,13 +293,15 @@ export function deliveryPassed(
     ? botDeliveryWaits(delivery) || delivery.triaging === true
     : botDeliveryCanAct(delivery) || delivery.triaging === true
   if (!eligible) return delivery
-  const next: BotDelivery = {
-    ...delivery,
-    passedAt: now,
-    ...(inChat ? { passedInChat: true as const } : {}),
+  const next = { ...delivery }
+  if (inChat) {
+    next.passedInChat = true
+    delete next.passedAt
+  } else {
+    next.passedAt = now
+    delete next.passedInChat
+    delete next.stoppedAt
   }
-  if (!inChat) delete next.passedInChat
-  delete next.stoppedAt
   delete next.triaging
   return next
 }
@@ -315,7 +317,7 @@ export function deliverySynced(current: BotDelivery | undefined, home: BotDelive
   else delete next.cleanedAt
   if (home.triaging === true) next.triaging = true
   else delete next.triaging
-  if (home.passedAt !== undefined) next.passedAt = home.passedAt
+  if (home.passedAt !== undefined && !home.passedInChat) next.passedAt = home.passedAt
   else delete next.passedAt
   if (home.passedInChat === true) next.passedInChat = true
   else delete next.passedInChat

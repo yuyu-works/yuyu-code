@@ -3562,6 +3562,19 @@ describe('remoteBotWorkDelivery discard safety on older hosts', () => {
     expect(answer).toEqual({ ok: true, data: {} })
     expect(callHost).not.toHaveBeenCalled()
     expect(delivery).toEqual(chatOnly)
+    const discussed = { ...chatOnly, passedAt: undefined }
+    await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: host.id,
+        sessionId: 'work-1',
+        op: 'sync',
+        delivery: discussed,
+      },
+      host,
+      callHost,
+    })
+    expect(callHost).not.toHaveBeenCalled()
   })
 
   it.each([

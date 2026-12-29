@@ -308,7 +308,7 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect(h.sent.at(-1)?.text).toContain('Delivery stopped at ci (failed)')
     expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
 
-    // Bot main chat finishes handling the report normally -> delivery settles to passedAt.
+    // yuyu: older clients see passedAt as rework and hide the original actions.
     h.tick()
     await mgr.onLocalSessionUpdate({
       sessionId: mainSessionId,
@@ -320,7 +320,9 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     })
     const settledReq = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
     expect(settledReq.delivery?.triaging).toBeUndefined()
-    expect(settledReq.delivery?.passedAt).toBeDefined()
+    expect(settledReq.delivery?.passedAt).toBeUndefined()
+    expect(settledReq.delivery?.passedInChat).toBe(true)
+    expect(botDeliveryCanAct(settledReq.delivery)).toBe(true)
     expect(botDeliveryWaits(settledReq.delivery)).toBe(false)
     expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
     expect(h.notices).toHaveLength(0)
@@ -591,7 +593,9 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     })
     const afterTurn2 = (await mgr.workOf(bot.id)).find((r) => r.id === workQueued.id)!
     expect(afterTurn2.delivery?.triaging).toBeUndefined()
-    expect(afterTurn2.delivery?.passedAt).toBeDefined()
+    // yuyu: a summary alone must keep the card available on older clients.
+    expect(afterTurn2.delivery?.passedInChat).toBe(true)
+    expect(afterTurn2.delivery?.passedAt).toBeUndefined()
 
     // 2. No-rule delivery (rule: null) is NOT auto-triaged and stays in Waiting for you even after main chat replies.
     const workNoRule = await mgr.dispatch({
@@ -705,7 +709,8 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     await vi.waitFor(async () => expect((await mgr.get(bot.id)).needsYouCount).toBe(0))
 
     const afterChatMsg = (await mgr.workOf(bot.id)).find((r) => r.id === work.id)!
-    expect(afterChatMsg.delivery?.passedAt).toBeDefined()
+    // yuyu: only a prompt in the work session itself marks a rework.
+    expect(afterChatMsg.delivery?.passedAt).toBeUndefined()
     expect(afterChatMsg.delivery?.passedInChat).toBe(true)
     expect(botDeliveryWaits(afterChatMsg.delivery)).toBe(false)
     expect(botDeliveryCanAct(afterChatMsg.delivery)).toBe(true)
@@ -755,6 +760,7 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     await vi.waitFor(async () => {
       const latest = (await mgr.workOf(bot.id)).find((r) => r.id === work2.id)!
       expect(latest.delivery?.passedInChat).toBeUndefined()
+      expect(latest.delivery?.passedAt).toBeDefined()
     })
     await expect(mgr.deliveryAction(work2.id, 'merge')).rejects.toMatchObject({ why: 'reworked' })
   })

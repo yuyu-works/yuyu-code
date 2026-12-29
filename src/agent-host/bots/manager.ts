@@ -21067,9 +21067,8 @@ export class BotManager {
     delete reported.triaging
     // A newer report starts the steps afresh; this computer marks a turn that stopped short.
     delete reported.stoppedAt
-    const keepPassed =
-      previous?.passedAt !== undefined && reported.reportedAt <= previous.reportedAt
-    const keepTriaging = previous?.triaging === true && reported.reportedAt <= previous.reportedAt
+    const prior = previous && reported.reportedAt <= previous.reportedAt ? previous : undefined
+    const keepTriaging = prior?.triaging === true
     if (!keepTriaging) this.deliveryTriage.clear(latest.id)
     const fallbackBase = normalizeWorktreeBaseBranch(latest.worktreeBase ?? latest.baseBranch)
     const resolvedBase =
@@ -21082,8 +21081,9 @@ export class BotManager {
       base: resolvedBase,
       ...(previous?.held ? { held: true as const } : {}),
       ...(previous?.choice ? { choice: previous.choice } : {}),
-      ...(keepPassed ? { passedAt: previous.passedAt } : {}),
-      ...(keepPassed && previous?.passedInChat === true ? { passedInChat: true as const } : {}),
+      ...(prior?.passedAt !== undefined ? { passedAt: prior.passedAt } : {}),
+      ...(prior?.passedInChat ? { passedInChat: true as const } : {}),
+      ...(prior?.stoppedAt !== undefined ? { stoppedAt: prior.stoppedAt } : {}),
       ...(keepTriaging ? { triaging: true as const } : {}),
     }
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase

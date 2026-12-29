@@ -500,7 +500,7 @@ export function botDeliveryOutcome(
   const pr = botDeliveryPr(delivery)
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
-  if (delivery.passedAt !== undefined) return null
+  if (delivery.passedAt !== undefined || delivery.passedInChat) return null
   if (delivery.triaging === true) return { kind: 'delivering', pr }
   if (botDeliveryWaits(delivery)) return { kind: 'choose', stuck: botDeliveryStuck(delivery) }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')

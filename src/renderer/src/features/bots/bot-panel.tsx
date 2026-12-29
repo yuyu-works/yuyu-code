@@ -2474,7 +2474,7 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
-  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !discarded && !merged
   const triaging = delivery.triaging === true && !discarded && !merged && !passed
   const pr = botDeliveryPr(delivery)
   out.push({

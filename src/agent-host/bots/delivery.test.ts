@@ -904,7 +904,7 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
     expect(botDeliveryWaits(escalated)).toBe(true)
     expect(deliverySynced(syncedOn, escalated).triaging).toBeUndefined()
 
-    // Normal Bot chat turn settles triaging into passedAt.
+    // Reworking the work session settles triage into passedAt.
     const settled = deliveryPassed(triaging, 2500)
     expect(settled.passedAt).toBe(2500)
     expect(settled.triaging).toBeUndefined()
@@ -989,7 +989,8 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
 
     // Follow-up message in Bot chat quiets attention but leaves the unsettled worktree actionable.
     const chatPassed = deliveryPassed(waiting, 2000, { inChat: true })
-    expect(chatPassed.passedAt).toBe(2000)
+    // yuyu: older clients only know passedAt, so only a rework may set it.
+    expect(chatPassed.passedAt).toBeUndefined()
     expect(chatPassed.passedInChat).toBe(true)
     expect(parseBotDelivery(chatPassed)?.passedInChat).toBe(true)
     expect(botDeliveryWaits(chatPassed)).toBe(false)
@@ -997,8 +998,13 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
 
     // Syncing to/from remote work host preserves passedInChat, and acting clears both flags.
     const synced = deliverySynced(waiting, chatPassed)
-    expect(synced.passedAt).toBe(2000)
+    expect(synced.passedAt).toBeUndefined()
     expect(synced.passedInChat).toBe(true)
+    const legacy = { ...synced }
+    delete legacy.passedInChat
+    expect(botDeliveryWaits(legacy)).toBe(true)
+    expect(isBotDeliveryPendingDecision(synced)).toBe(false)
+    expect(parseBotDelivery({ ...synced, passedAt: 2000 })?.passedAt).toBeUndefined()
     const afterMerge = deliveryAfterAction(chatPassed, 'merge')
     expect(afterMerge.passedAt).toBeUndefined()
     expect(afterMerge.passedInChat).toBeUndefined()

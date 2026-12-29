@@ -1,7 +1,7 @@
 // Coordinates Bot-first triage and chat-based settlement of waiting/stuck worktree deliveries.
 // When a rule-based delivery stops short or fails a step and its completion report is routed to
 // an active Bot chat, the delivery stays out of Waiting for you while that chat turn runs:
-// - If the Bot chat finishes normally, the delivery settles as handled in chat (`passedAt`).
+// - If the Bot chat finishes normally, the delivery settles as handled in chat (`passedInChat`).
 // - If reporting is skipped/fails, the Bot pauses, the chat is closed/archived, or the turn
 //   fails/cancels, `triaging` clears so the card falls back to Waiting for you and notifies once.
 
@@ -145,7 +145,7 @@ export class DeliveryTriage {
 
   /**
    * Called when a Bot chat turn finishes. On normal completion, settles the turn's triaging
-   * deliveries as handled in chat (`passedAt`). On failure or cancellation (which pauses queued
+   * deliveries as handled in chat (`passedInChat`). On failure or cancellation (which pauses queued
    * prompts), escalates all queued triaging deliveries for that chat to Waiting for you.
    */
   async onChatTurnEnded(
@@ -234,7 +234,7 @@ export class DeliveryTriage {
     }
   }
 
-  /** Settles triaging deliveries as handled in chat (`passedAt`) after the Bot chat turn finishes. */
+  /** Settles triaging deliveries as handled in chat (`passedInChat`) after the Bot chat turn finishes. */
   private async settleTriagedRequests(requestIds: readonly string[]): Promise<void> {
     if (this.host.disposed() || requestIds.length === 0) return
     const now = this.host.now()

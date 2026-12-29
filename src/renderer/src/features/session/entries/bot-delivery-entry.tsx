@@ -101,7 +101,7 @@ function DeliveryCard({
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
-  const passed = delivery.passedAt !== undefined && !settled && !merged
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !settled && !merged
   const hasPr = botDeliveryHasPr(delivery)
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
   const stepTarget = mergeTarget(mergeStep, delivery)
