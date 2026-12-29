@@ -84,6 +84,36 @@ describe('the tokens the remote host holds', () => {
     tokens.stop()
   })
 
+  it('preserves ordinary node deadlines only for an entirely empty table', async () => {
+    const send = vi.fn()
+    const node = { token: 'node', expiresAt: HOUR, validUntil: 18 * HOUR }
+    const ordinary = vi.fn()
+    for (const nodeTokens of [{ first: node }, {}, { other: node }]) {
+      ordinary.mockResolvedValueOnce({
+        token: 'ordinary',
+        expiresAt: HOUR,
+        validUntil: 18 * HOUR,
+        nodeTokens,
+      })
+    }
+    const tokens = new RelayToken({
+      current: async () => ({ token: 'access', expiresAt: Date.now() + HOUR }),
+      exchange: async () => ({ token: 'short', expiresAt: Date.now() + HOUR }),
+      ordinary,
+      signedIn: () => true,
+      needed: () => true,
+      send,
+    })
+    await tokens.ready()
+    const nodes = () => send.mock.lastCall?.[5]?.nodeTokens
+    const original = nodes().first.monotonicUntil
+    await vi.advanceTimersByTimeAsync(4 * HOUR)
+    expect(nodes().first.monotonicUntil).toBe(original)
+    await vi.advanceTimersByTimeAsync(4 * HOUR)
+    expect(Object.keys(nodes())).toEqual(['other'])
+    tokens.stop()
+  })
+
   it('keeps the independent short grant if only ordinary access needs a retry', async () => {
     const send = vi.fn()
     let token = 'first'

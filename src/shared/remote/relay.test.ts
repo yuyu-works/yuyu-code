@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { NodeBindings, ordinaryNodes } from './relay-nodes'
 import { RelayRefusals } from './relay-refusals'
 import { FakeSocket } from './fake-relay'
 import { dialRelay } from './relay-device'
@@ -40,6 +41,26 @@ import {
 const bytes = (text: string): Uint8Array => decodeRelayBytes(text)!
 
 describe('the relay protocol', () => {
+  it('retains only live ordinary grants for unchanged nodes on an empty response', () => {
+    const a = { token: 'a', expiresAt: 1000, validUntil: 5000 }
+    const b = { token: 'b', expiresAt: 1000 }
+    const nodes = { a, b }
+    const region = { id: 'a', url: 'https://node.test', pin: 'first' }
+    const bindings = new NodeBindings()
+    bindings.update(nodes, [region])
+    const retained = ordinaryNodes(nodes, {}, 2000, 2000)
+    expect(Object.keys(retained)).toEqual(['a'])
+    const grant = retained.a!
+    expect(grant.validUntil).toBe(5000)
+    expect(bindings.accept(region, grant)).toBe(true)
+    expect(bindings.accept({ ...region, pin: 'other' }, grant)).toBe(false)
+    expect(bindings.accept({ ...region, id: 'other' }, grant)).toBe(false)
+    bindings.update({}, [])
+    expect(bindings.accept(region, grant)).toBe(false)
+    expect(ordinaryNodes(nodes, { b }, 0, 0)).toEqual({ b })
+    expect(ordinaryNodes(nodes, {}, 5000, 5000)).toEqual({})
+  })
+
   it('remembers multiple refused grants independently until expiry or sign-out', () => {
     let tick = 0
     const refused = new RelayRefusals(() => tick)

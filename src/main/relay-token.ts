@@ -5,6 +5,7 @@
 
 import { SPONSOR_NODES } from '@shared/yuyu/features'
 import { isRelaySignInError } from '@shared/account-api'
+import { ordinaryNodes } from '@shared/remote/relay-nodes'
 import { RelayRefusals } from '@shared/remote/relay-refusals'
 import {
   RELAY_TOKENS_FEATURE,
@@ -565,8 +566,10 @@ export class RelayToken {
           this.unsupported = !extended
           let wait = PROBE_INTERVAL
           if (grant && extended) {
-            this.ordinary = timedRelay(grant, now)
+            const fresh = timedRelay(grant, now)
             const tick = relayTick()
+            fresh.nodeTokens = ordinaryNodes(this.ordinary?.nodeTokens, fresh.nodeTokens ?? {}, now, tick)
+            this.ordinary = fresh
             const remaining = Math.min(...[this.ordinary.deadline, ...Object.values(this.ordinary.nodeTokens ?? {})]
               .map((entry) => relayValidRemaining(entry, now, tick)))
             wait = Math.min(ORDINARY_REFRESH, remaining > PROBE_INTERVAL ? remaining - PROBE_INTERVAL + 1 : RETRY_MS)

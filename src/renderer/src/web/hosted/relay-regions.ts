@@ -52,6 +52,7 @@ import {
   type RelayRegionsMessage,
 } from '@shared/remote/relay-regions'
 import { parseRelayHistory, type RelayHistory } from '@shared/remote/relay-rest'
+import { NodeBindings, ordinaryNodes } from '@shared/remote/relay-nodes'
 import { RelayRefusals } from '@shared/remote/relay-refusals'
 import {
   relayDeadline,
@@ -143,6 +144,7 @@ export class HostedRelay {
   private featuresAt = -Infinity
   private relay: (RelayDeadline & { token: string }) | null = null
   private nodes: NodeTokens | undefined
+  private readonly bindings = new NodeBindings()
   private readonly refusals = new RelayRefusals()
   private needsRenewal = false
   private relayAccountId: string | null | undefined = undefined
@@ -205,6 +207,7 @@ export class HostedRelay {
         }
       },
       changed: () => {
+        this.bindNodes()
         void this.times.measure(this.measurableOfficialRegions(), true)
         this.timesChanged()
         this.notify()
@@ -429,6 +432,7 @@ export class HostedRelay {
     this.poolAccountId = nextAccountId
     this.relay = null
     this.nodes = undefined
+    this.bindings.update({}, [])
     this.refusals.clear()
     this.needsRenewal = false
     this.relayAccountId = undefined
@@ -446,11 +450,21 @@ export class HostedRelay {
     return this.relayOnly ? (this.relay?.token ?? null) : null
   }
 
+  private bindNodes(): void {
+    this.bindings.update(this.nodes ?? {}, [
+      ...(this.source.list?.regions ?? []),
+      ...(this.sponsors?.list?.regions ?? []),
+    ])
+  }
+
   private nodeToken(url: string): string | null {
     if (!this.nodes || !this.relayOnly) return null
-    const id = this.source.regionByUrl(url)?.id
-    const node = id && this.nodes[id]
-    return node && relayValidRemaining(node) > 0 ? node.token : null
+    const region = this.source.regionByUrl(url)
+    if (!region || region.pin) return null
+    const node = this.nodes[region.id]
+    return node && relayValidRemaining(node) > 0 && this.bindings.accept(region, node)
+      ? node.token
+      : null
   }
 
   /** A delayed socket must never send the previous login or a grant for another region. */
@@ -536,11 +550,11 @@ export class HostedRelay {
                   ...relayDeadline(fetched.expiresAt, now, fetched.validUntil, tick),
                 }
             // Only legacy grants without a node map can be used on other trusted domains.
-            this.nodes = fetched.nodeTokens
-              ? timedNodeTokens(fetched.nodeTokens, now, tick)
-              : fetched.validUntil === undefined
+            const nodes = timedNodeTokens(fetched.nodeTokens ?? {}, now, tick)
+            this.nodes =
+              fetched.nodeTokens === undefined && fetched.validUntil === undefined
                 ? undefined
-                : {}
+                : ordinaryNodes(this.nodes, nodes, now, tick)
             this.needsRenewal = !this.relay
             if (this.nodes && this.refusals.size) {
               const entries = Object.entries(this.nodes)
@@ -548,6 +562,7 @@ export class HostedRelay {
               if (usable.length !== entries.length) this.needsRenewal = true
               this.nodes = Object.fromEntries(usable)
             }
+            this.bindNodes()
             this.relayAccountId = accountId
             this.poolAccountId = accountId
             this.exchangeRetryAt = this.needsRenewal ? tick + EXCHANGE_RETRY_MS : 0

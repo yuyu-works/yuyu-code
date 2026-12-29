@@ -123,6 +123,8 @@ export const RELAY_HOST_ID = /^[a-z2-7]{26}$/
 
 /** A token one node alone takes, and when it lapses, in Unix milliseconds. */
 export interface NodeToken {
+  /** Preserved across an empty ordinary response, only for its original endpoint. */
+  retained?: boolean
   token: string
   expiresAt: number
   /** Optional final cutoff on the same clock as expiresAt. */
@@ -156,6 +158,7 @@ export function parseNodeTokens(
     if (nodeOfToken(token) !== id) continue
     const node: NodeToken = { token, expiresAt }
     if (source === 'ipc') {
+      if ((entry as Record<string, unknown>).retained === true) node.retained = true
       const { localExpiresAt, monotonicUntil } = entry as Record<string, unknown>
       if (typeof localExpiresAt === 'number' && Number.isSafeInteger(localExpiresAt))
         node.localExpiresAt = localExpiresAt

@@ -67,6 +67,7 @@ import { DEVICE_ID } from '@shared/remote/device'
 import { parseRelayHistory, type SavedRelayHistory } from '@shared/remote/relay-rest'
 import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats, type RelayStatsState } from '@shared/remote/relay-report'
+import { NodeBindings } from '@shared/remote/relay-nodes'
 import { relayValidRemaining } from '@shared/remote/relay-time'
 import { JsonFile, type LogFn } from '../agent-host/storage'
 import { jsonOf, relayRequest } from './relay-net'
@@ -209,6 +210,7 @@ function normalizeSelectedRegions(regions: readonly string[] | null | undefined)
 }
 
 export class RemoteRegions {
+  private readonly bindings = new NodeBindings()
   readonly source: RegionSource
   readonly times: RegionTimes
   readonly devices: DeviceRegions
@@ -487,9 +489,10 @@ export class RemoteRegions {
       if (this.isSponsor(url) || this.allowed([url]).length === 0) return null
       return this.options.accessToken()
     }
-    const id = this.source.regionByUrl(url)?.id
-    const own = id === undefined ? undefined : this.options.nodeTokens?.()[id]
-    if (!own) return null
+    const region = this.source.regionByUrl(url)
+    if (!region) return null
+    const own = this.options.nodeTokens?.()[region.id]
+    if (!own || !this.bindings.accept(region, own)) return null
     const tick = Number(process.hrtime.bigint()) / 1e6
     return relayValidRemaining(own, this.now(), tick) > 0 ? own.token : null
   }
@@ -663,6 +666,7 @@ export class RemoteRegions {
   update(): void {
     if (this.stopped) return
     const active = this.options.accessToken() !== null
+    this.bindings.update(active ? (this.options.nodeTokens?.() ?? {}) : {}, this.listed())
     const account = this.options.rdAccount?.() ?? null
     if (account !== this.poolAccount) {
       this.poolAccount = account
@@ -752,6 +756,7 @@ export class RemoteRegions {
   }
 
   private listChanged(): void {
+    this.bindings.update(this.options.nodeTokens?.() ?? {}, this.listed())
     for (const region of this.listed()) this.ids.set(region.url, region.id)
     this.replan()
     this.options.hostChanged()
