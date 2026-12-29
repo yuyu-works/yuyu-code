@@ -176,6 +176,9 @@ it('uses the localized community skill title when queueing SkillSheet confirmati
     <TooltipProvider>
       <ListedSkillPage
         listing={communitySkill}
+        server={null}
+        bundle={null}
+        icon={null}
         tab="skills"
         back={{ label: 'Back', onBack: () => {} }}
       />
