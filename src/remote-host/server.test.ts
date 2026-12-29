@@ -3116,26 +3116,46 @@ describe('ending a request of the account that was approved', () => {
 })
 
 describe('a device name', () => {
-  it('keeps a phone rename whose device write overlaps stopping remote access', async () => {
+  it('writes terminal closure before a slow phone rename finishes during shutdown', async () => {
     const t = await setup()
+    const [port, terminal] = memoryPorts()
+    t.server.options.openTerminalPort = async () => port
+    terminal.onMessage((message) => {
+      const { id, method } = message as { id: number; method: string }
+      const result = method === 'terminals.list' ? [] : { id: 'term', projectPath: t.dir }
+      terminal.send({ type: 'response', id, result })
+    })
+    const device = await t.connect()
+    await device.first
+    await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
+    await expect.poll(() => t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
+    await t.devices.flush()
     const { options } = (t.devices as unknown as { file: { options: JsonFileOptions<unknown> } })
       .file
-    const writing = Promise.withResolvers<void>()
+    let writing = false
     const release = Promise.withResolvers<void>()
     options.writeFile = async (file, contents) => {
-      writing.resolve()
+      writing = true
       await release.promise
       await writeFileAtomic(file, contents)
     }
-    const renamed = t.server.renameDevice(t.phone.id, 'Pocket', 'device')
-    await writing.promise
-    const stopped = t.server.stop('remote_off')
-    release.resolve()
-    await Promise.all([renamed, stopped])
+    let stopped: Promise<void> | undefined
+    try {
+      await device.send({ type: 'rename', name: 'Pocket' })
+      await expect.poll(() => writing).toBe(true)
+      stopped = t.server.stop('remote_off')
+      await expect
+        .poll(async () => (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)[0])
+        .toMatchObject({ kind: 'terminal-closed', projectPath: t.dir })
+    } finally {
+      release.resolve()
+      await (stopped ?? t.server.stop('remote_off'))
+      delete options.writeFile
+    }
     const devices = await DeviceStore.load(t.dir, () => {})
     expect(devices.get(t.phone.id)?.name).toBe('Pocket')
     const activity = await ActivityLog.load(t.dir, () => {})
-    expect(activity.list(t.phone.id)).toMatchObject([
+    expect(activity.list(t.phone.id).filter((event) => event.kind === 'renamed')).toMatchObject([
       { kind: 'renamed', from: 'Phone', to: 'Pocket', by: 'device' },
     ])
   })

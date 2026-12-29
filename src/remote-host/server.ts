@@ -966,12 +966,13 @@ export class RemoteServer {
     this.options.pairing.stop()
     this.options.discovery?.stop()
     await Promise.all([
-      // A rename records its activity only after the device file has been written.
-      Promise.allSettled(this.renames),
       ...[...this.connections].map((connection) => connection.close(reason)),
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
+    // Save terminal closures before a slow device write, then collect any late rename events.
+    await this.options.activity.flush()
+    await Promise.allSettled(this.renames)
     await Promise.all([this.options.devices.flush(), this.options.activity.release()])
   }
 
