@@ -1087,6 +1087,28 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it('keeps a remote disable when approving an update staged by 0.2.17', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['serve']))
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['next']), { on: false })
+    await settle(a.sync, sync)
+    expect(serverOf(b).on).toBe(true)
+    const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+    for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+    await writeFile(file, JSON.stringify(state))
+    const again = await restart(b, gateway)
+    expect(await again.sync.listPendingApprovals()).toHaveLength(1)
+    await again.approve()
+    await settle(a.sync, again.sync)
+    for (const on of [a, again]) {
+      expect(serverOf(on)).toMatchObject({ on: false, spec: { args: ['next'] } })
+    }
+  })
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

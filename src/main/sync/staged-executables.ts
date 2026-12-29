@@ -136,8 +136,8 @@ export function approvalValue(
 ): unknown {
   if (domain !== 'mcp' || isDeepStrictEqual(localMcp, current ?? null)) return value
   if (localMcp === undefined) {
-    // Older clients saved no baseline. Keep the switch the user sees here.
-    return current?.kind === 'server' ? { ...(value as object), on: current.on } : value
+    // Without a baseline, approving a command cannot undo a disable on either computer.
+    return current?.kind === 'server' && !current.on ? { ...(value as object), on: false } : value
   }
   if (!localMcp || !current) return isDeepStrictEqual(value, current) ? value : null
   const before: Record<string, unknown> = localMcp
