@@ -63,6 +63,7 @@ private struct ToolNameSamples: Decodable, Sendable {
   let kinds: [KindSample]
   let bodies: [BodySample]
   let context: [ContextSample]
+  let builtinSkills: [String]
 }
 
 @Suite(.serialized) struct ToolNameSamplesTests {
@@ -923,12 +924,43 @@ private struct ToolNameSamples: Decodable, Sendable {
     }
   }
 
+  @Test func builtinSkillIdsMatchSharedSamples() throws {
+    let samples = try Self.loadSamples()
+    #expect(!samples.builtinSkills.isEmpty)
+    #expect(YuyuBrand.builtinSkillIds == samples.builtinSkills)
+  }
+
   @Test(arguments: ["en", "zh-Hans"])
   func builtinSkillAndWorkflowToolNamesBrandBuiltinIdsAndRespectLibrary(language: String) async {
     await ShownLanguageTestGate.withLanguage(language) {
+      // Built-in skills screen helper rewrites any `kettu-` prefix from the host's built-in list.
       #expect(YuyuBrand.builtinSkillName("kettu-artifacts") == "yuyu-artifacts")
+      #expect(YuyuBrand.builtinSkillName("kettu-future-builtin") == "yuyu-future-builtin")
       #expect(YuyuBrand.builtinSkillName("my-kettu-tool") == "my-kettu-tool")
       #expect(YuyuBrand.builtinSkillName("code-review") == "code-review")
+
+      // Workflow skill helpers match the built-in allowlist (case-insensitive, kettu-* or yuyu-*).
+      for known in ["kettu-artifacts", "yuyu-artifacts", "Kettu-Artifacts", "Yuyu-Artifacts"] {
+        #expect(YuyuBrand.isBuiltinSkill(known))
+        #expect(YuyuBrand.workflowSkillName(known) == "yuyu-artifacts")
+        let row = YuyuBrand.workflowSkillUse(name: known, installedName: nil)
+        #expect(row.displayName == "yuyu-artifacts")
+        #expect(row.isBuiltinReady)
+      }
+
+      for unknown in ["kettu-release-notes", "kettu-x", "yuyu-foo", "my-kettu-tool", "code-review"] {
+        #expect(!YuyuBrand.isBuiltinSkill(unknown))
+        #expect(YuyuBrand.workflowSkillName(unknown) == unknown)
+        let row = YuyuBrand.workflowSkillUse(name: unknown, installedName: nil)
+        #expect(row.displayName == unknown)
+        #expect(!row.isBuiltinReady)
+      }
+
+      // User library skills with the same name win over the built-in default.
+      let userShadowedBuiltin = YuyuBrand.workflowSkillUse(
+        name: "kettu-artifacts", installedName: "kettu-artifacts")
+      #expect(userShadowedBuiltin.displayName == "kettu-artifacts")
+      #expect(!userShadowedBuiltin.isBuiltinReady)
 
       #expect(YuyuBrand.workflowServerName("kettu") == YuyuBrand.shownName)
       #expect(YuyuBrand.workflowServerName("Kettu") == YuyuBrand.shownName)
@@ -946,18 +978,6 @@ private struct ToolNameSamples: Decodable, Sendable {
       let externalServer = YuyuBrand.workflowServerUse(name: "github", installedTitle: nil)
       #expect(externalServer.displayName == "github")
       #expect(!externalServer.isBuiltinReady)
-
-      let builtinSkill = YuyuBrand.workflowSkillUse(name: "kettu-artifacts", installedName: nil)
-      #expect(builtinSkill.displayName == "yuyu-artifacts")
-      #expect(builtinSkill.isBuiltinReady)
-
-      let userShadowedSkill = YuyuBrand.workflowSkillUse(name: "kettu-custom", installedName: "kettu-custom")
-      #expect(userShadowedSkill.displayName == "kettu-custom")
-      #expect(!userShadowedSkill.isBuiltinReady)
-
-      let thirdPartySkill = YuyuBrand.workflowSkillUse(name: "my-kettu-tool", installedName: nil)
-      #expect(thirdPartySkill.displayName == "my-kettu-tool")
-      #expect(!thirdPartySkill.isBuiltinReady)
     }
   }
 

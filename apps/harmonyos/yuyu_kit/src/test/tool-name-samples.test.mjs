@@ -599,6 +599,11 @@ test('list key helpers use raw grant/approval titles and UI language instead of 
   assert.doesNotMatch(kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'en'), /Browser tabs/);
 });
 
+test('shared samples: BUILTIN_SKILL_IDS matches tool-name-samples builtinSkills', () => {
+  assert.ok(Array.isArray(samples.builtinSkills) && samples.builtinSkills.length > 0);
+  assert.deepEqual(kit.BUILTIN_SKILL_IDS, samples.builtinSkills);
+});
+
 test('plugin denial strict branding, built-in skill names, and kind-aware workflow tools work in en and zh-CN', () => {
   for (const [lang, zh, appName, sep] of [
     ['en', false, 'Yuyu Code', ': '],
@@ -634,10 +639,21 @@ test('plugin denial strict branding, built-in skill names, and kind-aware workfl
       );
     }
 
-    // Built-in skill names.
+    // Built-in skills screen helper rewrites any `kettu-` prefix from the host's built-in list.
     assert.equal(kit.displayBuiltinSkillName('kettu-artifacts'), 'yuyu-artifacts');
+    assert.equal(kit.displayBuiltinSkillName('kettu-future-builtin'), 'yuyu-future-builtin');
     assert.equal(kit.displayBuiltinSkillName('my-kettu-tool'), 'my-kettu-tool');
     assert.equal(kit.displayBuiltinSkillName('code-review'), 'code-review');
+
+    // Workflow skill helpers check the built-in allowlist (case-insensitive, kettu-* or yuyu-*).
+    for (const known of ['kettu-artifacts', 'yuyu-artifacts', 'Kettu-Artifacts', 'Yuyu-Artifacts']) {
+      assert.equal(kit.isBuiltinSkill(known), true, `isBuiltinSkill(${known})`);
+      assert.equal(kit.displayWorkflowSkillName(known), 'yuyu-artifacts', `workflowSkill(${known})`);
+    }
+    for (const unknown of ['kettu-release-notes', 'kettu-x', 'yuyu-foo', 'my-kettu-tool', 'code-review']) {
+      assert.equal(kit.isBuiltinSkill(unknown), false, `isBuiltinSkill(${unknown})`);
+      assert.equal(kit.displayWorkflowSkillName(unknown), unknown, `workflowSkill(${unknown})`);
+    }
 
     // Workflow tools preserve kind so MCP servers and skills are branded without guessing.
     const wf = {
@@ -649,7 +665,17 @@ test('plugin denial strict branding, built-in skill names, and kind-aware workfl
           by: 'agent',
           tools: {
             mcp: ['kettu', 'Kettu', 'kettu-artifacts', 'github'],
-            skills: ['kettu-artifacts', 'kettu', 'my-kettu-tool', 'code-review'],
+            skills: [
+              'kettu-artifacts',
+              'yuyu-artifacts',
+              'Kettu-Artifacts',
+              'kettu-release-notes',
+              'kettu-x',
+              'yuyu-foo',
+              'kettu',
+              'my-kettu-tool',
+              'code-review',
+            ],
           },
         },
       ],
@@ -661,6 +687,11 @@ test('plugin denial strict branding, built-in skill names, and kind-aware workfl
       { kind: 'mcp', name: 'kettu-artifacts' },
       { kind: 'mcp', name: 'github' },
       { kind: 'skill', name: 'kettu-artifacts' },
+      { kind: 'skill', name: 'yuyu-artifacts' },
+      { kind: 'skill', name: 'Kettu-Artifacts' },
+      { kind: 'skill', name: 'kettu-release-notes' },
+      { kind: 'skill', name: 'kettu-x' },
+      { kind: 'skill', name: 'yuyu-foo' },
       { kind: 'skill', name: 'kettu' },
       { kind: 'skill', name: 'my-kettu-tool' },
       { kind: 'skill', name: 'code-review' },
@@ -673,6 +704,11 @@ test('plugin denial strict branding, built-in skill names, and kind-aware workfl
         'kettu-artifacts',
         'github',
         'yuyu-artifacts',
+        'yuyu-artifacts',
+        'yuyu-artifacts',
+        'kettu-release-notes',
+        'kettu-x',
+        'yuyu-foo',
         'kettu',
         'my-kettu-tool',
         'code-review',

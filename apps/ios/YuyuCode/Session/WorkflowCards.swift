@@ -563,7 +563,7 @@ struct WorkflowCreatedCard: View {
                 TaskChip(text: Text(verbatim: YuyuBrand.workflowServerName($0)), icon: .server)
               }
               ForEach(step.tools.skills, id: \.self) {
-                TaskChip(text: Text(verbatim: YuyuBrand.builtinSkillName($0)), icon: .book)
+                TaskChip(text: Text(verbatim: YuyuBrand.workflowSkillName($0)), icon: .book)
               }
             }
             .threadFont(15, relativeTo: .callout)
@@ -586,7 +586,7 @@ struct WorkflowCreatedCard: View {
     let skills = Array(Set(workflow.steps.flatMap(\.tools.skills))).sorted()
     let needs =
       (mcp.map { String(localized: "\(YuyuBrand.workflowServerName($0)) (MCP)") }
-        + skills.map { String(localized: "\(YuyuBrand.builtinSkillName($0)) (Skill)") })
+        + skills.map { String(localized: "\(YuyuBrand.workflowSkillName($0)) (Skill)") })
       .formatted(.list(type: .and))
     return VStack(alignment: .leading, spacing: 5) {
       if !working.isEmpty { fact(.terminal, Text("Edits files and runs commands in"), names(working)) }

@@ -1676,7 +1676,7 @@ private fun buildBeforeYouInstallRows(
                         title = YuyuStrings.t("Uses tools from your library"),
                         subtitle = (
                             neededMcp.map { YuyuBrand.workflowServerName(it, zh) } +
-                                neededSkills.map { YuyuBrand.builtinSkillName(it) }
+                                neededSkills.map { YuyuBrand.workflowSkillName(it) }
                             ).joinToString(", "),
                     ),
                 )

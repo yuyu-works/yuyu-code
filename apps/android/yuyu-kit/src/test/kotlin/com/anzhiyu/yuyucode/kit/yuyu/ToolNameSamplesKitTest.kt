@@ -299,11 +299,28 @@ class ToolNameSamplesKitTest {
     }
 
     @Test
-    fun `builtinSkillName and workflowServerName rename only built-in identifiers`() {
+    fun `builtinSkillIds match shared tool-name-samples builtinSkills`() {
+        val expected = loadSamples().stringList("builtinSkills")
+        assertTrue(expected.isNotEmpty())
+        assertEquals(expected, YuyuBrand.BUILTIN_SKILL_IDS)
+    }
+
+    @Test
+    fun `builtinSkillName workflowSkillName and workflowServerName rename only built-in identifiers`() {
         inBothLanguages { chinese, appName ->
             assertEquals("yuyu-artifacts", YuyuBrand.builtinSkillName("kettu-artifacts"))
+            assertEquals("yuyu-future-builtin", YuyuBrand.builtinSkillName("kettu-future-builtin"))
             assertEquals("my-kettu-tool", YuyuBrand.builtinSkillName("my-kettu-tool"))
             assertEquals("code-review", YuyuBrand.builtinSkillName("code-review"))
+
+            for (known in listOf("kettu-artifacts", "yuyu-artifacts", "Kettu-Artifacts", "Yuyu-Artifacts")) {
+                assertTrue(YuyuBrand.isBuiltinSkill(known), "expected built-in: $known")
+                assertEquals("yuyu-artifacts", YuyuBrand.workflowSkillName(known))
+            }
+            for (unknown in listOf("kettu-release-notes", "kettu-x", "yuyu-foo", "my-kettu-tool", "code-review")) {
+                assertFalse(YuyuBrand.isBuiltinSkill(unknown), "expected non-built-in: $unknown")
+                assertEquals(unknown, YuyuBrand.workflowSkillName(unknown))
+            }
 
             assertEquals(appName, YuyuBrand.workflowServerName("kettu", chinese))
             assertEquals(appName, YuyuBrand.workflowServerName("Kettu", chinese))

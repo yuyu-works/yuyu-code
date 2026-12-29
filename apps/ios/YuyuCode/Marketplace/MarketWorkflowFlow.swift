@@ -661,7 +661,10 @@ private struct MarketStepNode: View {
         let resolved = title(name)
         return resolved == name ? YuyuBrand.workflowServerName(name) : resolved
       }
-      + step.tools.skills.map { title(YuyuBrand.builtinSkillName($0)) }
+      + step.tools.skills.map { name in
+        let resolved = title(name)
+        return resolved == name ? YuyuBrand.workflowSkillName(name) : resolved
+      }
     let detail: String =
       if first {
         String(localized: "First step")

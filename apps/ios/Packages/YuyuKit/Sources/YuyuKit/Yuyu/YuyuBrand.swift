@@ -34,15 +34,56 @@ public enum YuyuBrand {
     server == "kettu" ? shownName : server
   }
 
-  /// Display-only name for built-in skills (`kettu-*` -> `yuyu-*`); other skill names stay verbatim.
+  /// Canonical wire ids of the host's built-in skills, kept in sync with `BUILTIN_SKILL_GROUP`
+  /// in `src/shared/yuyu-builtin.ts` and `tool-name-samples.json`.
+  public static let builtinSkillIds: [String] = [
+    "kettu-artifacts",
+    "kettu-genui",
+    "kettu-sessions",
+    "kettu-workflows",
+    "kettu-browser",
+    "kettu-devices",
+    "kettu-terminals",
+    "kettu-computer-use",
+    "kettu-marketplace",
+    "kettu-settings",
+    "kettu-routines",
+    "kettu-mcp",
+    "kettu-bots",
+    "kettu-ssh",
+    "kettu-plugins",
+  ]
+
+  private static let builtinSkillDisplayByKey: [String: String] = {
+    var map: [String: String] = [:]
+    for id in builtinSkillIds {
+      let branded = builtinSkillName(id)
+      map[id] = branded
+      map[branded] = branded
+    }
+    return map
+  }()
+
+  /// Display-only name for skills already known to come from the host's built-in skill list
+  /// (e.g. `MarketBuiltInPage`). Rewrites any `kettu-` prefix to `yuyu-` so future upstream
+  /// built-in skills are still branded automatically. For workflow references whose origin is
+  /// unknown, use `workflowSkillName(_:)` instead.
   public static func builtinSkillName(_ name: String) -> String {
     guard name.hasPrefix("kettu-") else { return name }
     return "yuyu-" + name.dropFirst("kettu-".count)
   }
 
-  /// True when `name` is a built-in `kettu-*` skill identifier.
+  /// True when `name` matches one of the known built-in skills in `builtinSkillIds`
+  /// (case-insensitive, accepting both `kettu-*` and `yuyu-*` spellings).
   public static func isBuiltinSkill(_ name: String) -> Bool {
-    name.hasPrefix("kettu-")
+    builtinSkillDisplayByKey[name.lowercased()] != nil
+  }
+
+  /// Display-only skill name for workflow tool lists where the skill may come from a third party.
+  /// Rewrites only known built-in skills in `builtinSkillIds` (case-insensitive, `kettu-*` or
+  /// `yuyu-*`) to their canonical `yuyu-*` name and leaves all other names verbatim.
+  public static func workflowSkillName(_ name: String) -> String {
+    builtinSkillDisplayByKey[name.lowercased()] ?? name
   }
 
   /// True when a workflow MCP entry names the built-in server (case-insensitive exact `kettu`).
@@ -71,7 +112,7 @@ public enum YuyuBrand {
     name: String, installedName: String?
   ) -> (displayName: String, isBuiltinReady: Bool) {
     if let installedName { return (installedName, false) }
-    if isBuiltinSkill(name) { return (builtinSkillName(name), true) }
+    if let branded = builtinSkillDisplayByKey[name.lowercased()] { return (branded, true) }
     return (name, false)
   }
 

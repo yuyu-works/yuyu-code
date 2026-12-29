@@ -1236,7 +1236,7 @@ internal fun workflowSkillUseState(
         return WorkflowUseRowState(displayName = sk.name, ready = sk.on)
     }
     if (YuyuBrand.isBuiltinSkill(name)) {
-        return WorkflowUseRowState(displayName = YuyuBrand.builtinSkillName(name), ready = true)
+        return WorkflowUseRowState(displayName = YuyuBrand.workflowSkillName(name), ready = true)
     }
     return WorkflowUseRowState(displayName = name, ready = false)
 }
