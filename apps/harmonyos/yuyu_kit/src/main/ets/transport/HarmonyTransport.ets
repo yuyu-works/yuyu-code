@@ -870,7 +870,8 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
       const head = parsePinnedHttpHead(buffer);
       if (head !== null) {
         if (head.status !== 101) {
-          if (head.status === 401 || head.status === 403) throw new HostClosedError('forbidden');
+          // The upgrade request does not carry the ordinary relay credential.
+          if (this.desktop && (head.status === 401 || head.status === 403)) throw new HostClosedError('forbidden');
           if (head.status === 404) throw new HostClosedError('offline');
           if (head.status === 429) throw new HostClosedError('too_many');
           throw new Error(`pinned relay upgrade failed (${head.status})`);
@@ -1074,6 +1075,7 @@ class HarmonyRelayTransport extends BufferedTransport {
     return new Promise<FrameTransport>((resolve, reject) => {
       let settled = false;
       let opened = false;
+      let connecting: Promise<boolean> | undefined;
       let errorTimer: number = -1;
       let unsubCancel: (() => void) | null = null;
       const cleanup = (): void => {
@@ -1128,7 +1130,8 @@ class HarmonyRelayTransport extends BufferedTransport {
         }
         const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
         try {
-          ws.send(JSON.stringify(connectMessage(safeToken))).then((sent: boolean): void => {
+          connecting = ws.send(JSON.stringify(connectMessage(safeToken)));
+          connecting.then((sent: boolean): void => {
             if (!sent) fail('Relay connect message failed', undefined, true);
           }).catch((): void => fail('Relay connect message failed', undefined, true));
         } catch {
@@ -1195,6 +1198,18 @@ class HarmonyRelayTransport extends BufferedTransport {
         // NetworkKit AsyncCallback<CloseResult> may deliver undefined res when _err is non-null.
         const code: number = res?.code ?? 1006;
         this.ended(code);
+        if (!settled && token !== null && (code === 4401 || code === 4403)) {
+          const sent = connecting;
+          if (sent === undefined) {
+            fail('Relay upgrade failed');
+          } else {
+            // The close callback can precede the send completion on the same socket.
+            void sent.then((written: boolean): void => {
+              fail('Relay closed before join', written ? code : undefined);
+            }).catch((): void => fail('Relay connect message failed'));
+          }
+          return;
+        }
         fail(`Relay closed before join (${code})`, code, opened);
       });
       try {

@@ -3466,6 +3466,62 @@ test('computer discovery does not hold a short-lived credential behind the clien
   await reading;
 });
 
+function relayTransports(extra) {
+  const code = readFileSync(new URL('../../../yuyu_kit/src/main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  const deps = { ...kit, ...extra };
+  return new Function(...Object.keys(deps), stripTypeScriptTypes(code) +
+    '\nreturn { HarmonyTransportDialer, PinnedSocket, PinnedRelayTransport };')(...Object.values(deps));
+}
+
+test('a denied pinned upgrade never refuses an unsent relay credential', async () => {
+  let writes = 0;
+  const wire = relayTransports({
+    util: { Base64Helper: class { encodeToStringSync() { return 'key'; } } },
+    cryptoFramework: { createMd: () => ({ async update() {}, async digest() { return { data: [] }; } }) },
+    socket: { constructTLSSocketInstance: () => ({ async send() { writes++; }, close() {} }) },
+  });
+  wire.PinnedSocket.prototype.connect = async () => {};
+  const origin = 'https://203.0.113.21:7443';
+  for (const status of [401, 403]) {
+    wire.PinnedSocket.prototype.read = async () =>
+      kit.utf8Encode('HTTP/1.1 ' + status + ' Denied\r\nContent-Length: 0\r\n\r\n');
+    const dialer = new wire.HarmonyTransportDialer();
+    let rejected = false;
+    const outcome = await kit.dialRelays({
+      endpoints: [{ origin, pin: 'pin', sendsToken: true }], timeoutMs: 1000,
+      open: () => dialer.dialRelay(origin, 'a'.repeat(26), 'held', undefined, undefined, { officialPin: 'pin' }),
+      credentialRefused() { rejected = true; },
+    });
+    assert.equal(rejected, false);
+    assert.equal(outcome.kind, 'unreachable');
+  }
+  assert.equal(writes, 2, 'only the two upgrade requests were sent');
+});
+
+test('a WebSocket denial retires the credential only after connect was written', async () => {
+  for (const sent of [false, true]) {
+    for (const code of [4401, 4403]) {
+      const hooks = {};
+      const ws = { on(event, callback) { hooks[event] = callback; }, off() {}, async connect() { return true; },
+        async send() { return true; }, close() {} };
+      const wire = relayTransports({ webSocket: { createWebSocket: () => ws } });
+      const dialer = new wire.HarmonyTransportDialer();
+      let refused = false;
+      const attempt = kit.dialRelays({
+        endpoints: [{ origin: main, pin: null, sendsToken: true }], timeoutMs: 1000,
+        open: () => dialer.dialRelay(main, 'a'.repeat(26), 'held'),
+        credentialRefused() { refused = true; },
+      });
+      if (sent) hooks.open(null);
+      await turn();
+      hooks.close(null, { code });
+      await attempt;
+      assert.equal(refused, sent);
+    }
+  }
+});
+
 test('joins recheck the credential after WebSocket open and pinned upgrade', async () => {
   const source = readFileSync(new URL('../../../yuyu_kit/src/main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
