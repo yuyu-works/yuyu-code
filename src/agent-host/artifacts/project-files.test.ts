@@ -953,7 +953,8 @@ describe('ArtifactProjectFiles', () => {
     expect(stopped).toHaveLength(1)
     await store.flush()
     const again = await setup({ base })
-    const pending = (await again.store.pending()).get(ID)
+    const { projectFile, projectFilePending: pending } = (await again.store.summaries())(ID)
+    expect(projectFile).toBeNull()
     expect(pending).toEqual({
       path: 'plan.md',
       reason: 'unverified',
@@ -968,7 +969,7 @@ describe('ArtifactProjectFiles', () => {
       replace: true,
       confirmedHash: pending?.currentHash,
     })
-    expect((await again.store.pending()).has(ID)).toBe(false)
+    expect((await again.store.summaries())(ID).projectFilePending).toBeUndefined()
     await again.newVersion('resumed')
     expect(await readFile(file, 'utf8')).toBe('resumed')
   })
@@ -980,7 +981,10 @@ describe('ArtifactProjectFiles', () => {
       throw new Error('busy')
     }
     await newVersion('second')
-    expect((await store.pending()).get(ID)).toEqual({ path: 'plan.md', reason: 'unverified' })
+    expect((await store.summaries())(ID).projectFilePending).toEqual({
+      path: 'plan.md',
+      reason: 'unverified',
+    })
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
   })
 
@@ -991,7 +995,7 @@ describe('ArtifactProjectFiles', () => {
     const file = path.join(project, 'plan.md')
     await rm(file)
     await newVersion('second')
-    const confirmedHash = (await store.pending()).get(ID)?.currentHash
+    const confirmedHash = (await store.summaries())(ID).projectFilePending?.currentHash
     expect(confirmedHash).toBe('missing')
     await writeFile(file, 'recreated')
     await expect(store.save({ ...save, replace: true, confirmedHash })).rejects.toMatchObject({
@@ -1060,7 +1064,8 @@ describe('ArtifactProjectFiles', () => {
 
   it('continues syncing after rewriting a picture URL grows a 20 MiB export', async () => {
     const { project, store, newVersion } = await setup()
-    await newVersion('![chart](images/chart.png)\n'.padEnd(DISK_FILE_BYTES, 'x'))
+    // Pad a code block to exercise the disk limit without parsing a 20 MiB paragraph.
+    await newVersion('![chart](images/chart.png)\n\n~~~\n'.padEnd(DISK_FILE_BYTES, 'x'))
     await store.save({ id: ID, version: 2, file: 'plan.md', sync: true, replace: false })
     const file = path.join(project, 'plan.md')
     expect((await stat(file)).size).toBeGreaterThan(DISK_FILE_BYTES)

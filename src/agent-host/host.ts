@@ -14027,18 +14027,14 @@ export class AgentHost {
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
       'artifacts.list': async ({ deleted, types }, { device }) => {
-        const [list, synced, pending, office] = await Promise.all([
+        const [list, filesFor] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
-          this.artifactProjectFiles.all(),
-          this.artifactProjectFiles.pending(),
-          this.artifactProjectFiles.allOffice(),
+          this.artifactProjectFiles.summaries(),
         ])
         return list.map((artifact) => ({
           ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
-          projectFile: synced.get(artifact.id) ?? null,
-          ...(pending.has(artifact.id) && { projectFilePending: pending.get(artifact.id) }),
-          officeFile: office.get(artifact.id) ?? null,
+          ...filesFor(artifact.id),
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),

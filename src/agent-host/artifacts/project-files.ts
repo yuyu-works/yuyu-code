@@ -37,7 +37,7 @@ export interface SyncedFile {
   at: number
   /** Folder under the Markdown file's parent holding its pictures, e.g. `images/plan`. */
   imagesDir?: string
-  /** The Markdown file when it was last written. Older links require confirmation. */
+  /** The Markdown file when it was last written. Older links are verified on first use. */
   stamp?: FileStamp
   /**
    * Artifact picture paths mapped to the folder-relative paths this synced artifact wrote, so
@@ -498,23 +498,18 @@ export class ArtifactProjectFiles {
     return this.data.synced[id]?.path ?? null
   }
 
-  /** Every artifact's synced file, by artifact id. */
-  async all(): Promise<ReadonlyMap<string, string>> {
+  /** Take one snapshot for a list, never exposing private stamps or absolute image folders. */
+  async summaries() {
     await this.ready
-    return new Map(Object.entries(this.data.synced).map(([id, kept]) => [id, kept.path]))
-  }
-
-  async pending(): Promise<ReadonlyMap<string, ProjectFilePending>> {
-    await this.ready
-    return new Map(Object.entries(this.data.pending ?? {}))
-  }
-
-  /** Every artifact's Office file, by artifact id. */
-  async allOffice(): Promise<ReadonlyMap<string, ArtifactOfficeFile>> {
-    await this.ready
-    return new Map(
-      Object.entries(this.data.office ?? {}).map(([id, link]) => [id, officeFileOf(link)]),
-    )
+    const { synced, pending, office } = this.data
+    return (id: string) => {
+      const link = office?.[id]
+      return {
+        projectFile: synced[id]?.path ?? null,
+        ...(pending?.[id] && { projectFilePending: pending[id] }),
+        officeFile: link ? officeFileOf(link) : null,
+      }
+    }
   }
 
   /** The Office file the artifact was opened from; null when none. */
@@ -848,7 +843,8 @@ export class ArtifactProjectFiles {
         // Stopped, or saved elsewhere, while the write waited.
         if (!kept || kept.path !== targetPath) return
         const current = this.cursorFor(this.docCursor, id, targetPath)
-        if (version <= current.synced || version < current.notified) return
+        // The first queued update identifies the previous export of a legacy link.
+        if (version <= current.synced || (version < current.notified && kept.stamp?.hash)) return
         const found = await this.deps.read(id, version)
         if (this.generationOf(id) !== gen) return
         if (found.type?.name !== 'document') return
@@ -1127,9 +1123,9 @@ export class ArtifactProjectFiles {
     file: string,
     replace: boolean,
     expectedStamp?: FileStamp,
-  ): Promise<void> {
+  ): Promise<FileStamp | undefined> {
+    let now: FileStamp | null = null
     if (expectedStamp) {
-      let now: FileStamp | null
       try {
         now = await this.deps.exportStamp(project, file, expectedStamp.size)
       } catch (error) {
@@ -1143,6 +1139,7 @@ export class ArtifactProjectFiles {
     if (!replace && (expectedStamp || (await this.deps.stamp(project, file)) !== null)) {
       throw new HostError('conflict', t('files.alreadyExists', { path: file }))
     }
+    return now ?? undefined
   }
 
   private async writeMarkdownFile(
@@ -1318,8 +1315,13 @@ export class ArtifactProjectFiles {
       expectedStamp = await this.legacyStamp(found, synced, !!options.shouldWrite)
     }
     if (options.shouldWrite && !options.shouldWrite()) return undefined
-    await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
+    const verified = await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
     if (options.shouldWrite && !options.shouldWrite()) return undefined
+    if (synced && !synced.stamp?.hash && !confirmed && verified) {
+      // Keep the recovered baseline even if writing the next version fails.
+      expectedStamp = verified
+      await this.keep(found.artifact.id, file, { ...synced, stamp: verified })
+    }
     const files = await this.deps.markdown(found)
     if (options.shouldWrite && !options.shouldWrite()) return undefined
     const entry = files[0]!
@@ -1397,10 +1399,23 @@ export class ArtifactProjectFiles {
             }
           }
           const hash = contentHash(item.picture.bytes)
+          // A missing target may be in a different directory behind the same link.
+          let chooseName = item.replace && !expected
           for (;;) {
             if (options.shouldWrite && !options.shouldWrite()) {
               await this.rollbackPictures(project, writtenPictures)
               return undefined
+            }
+            if (chooseName) {
+              const next = await this.findFreePictureTarget(
+                project,
+                folder,
+                item.baseTarget,
+                usedTargetsLower,
+                nextTry,
+              )
+              target = next.target
+              nextTry = next.nextTry
             }
             const relative = projectRelative(folder, target)
             try {
@@ -1419,15 +1434,7 @@ export class ArtifactProjectFiles {
               break
             } catch (error) {
               if (!(error instanceof HostError && error.code === 'conflict')) throw error
-              const next = await this.findFreePictureTarget(
-                project,
-                folder,
-                item.baseTarget,
-                usedTargetsLower,
-                nextTry,
-              )
-              target = next.target
-              nextTry = next.nextTry
+              chooseName = true
               expected = undefined
               beforeBytes = null
             }
