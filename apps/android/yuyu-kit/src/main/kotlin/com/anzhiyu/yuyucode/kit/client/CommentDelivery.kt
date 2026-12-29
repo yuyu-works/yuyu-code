@@ -30,16 +30,18 @@ class CommentDelivery internal constructor(
     private val store: CommentDeliveryStore?,
 ) {
     private inner class Document(val id: String) {
+        private val owner = store?.account
+        fun current() = store?.current(owner) != false
         val sending = Mutex()
         val writing = Mutex()
         @Volatile var batches = emptyList<CommentBatch>()
 
         suspend fun load() {
-            batches = store?.load(id) ?: batches
+            batches = store?.load(id, owner) ?: batches
         }
 
         suspend fun save(next: List<CommentBatch>) {
-            store?.save(id, next)
+            store?.save(id, next, owner)
             batches = next
         }
 
@@ -50,8 +52,18 @@ class CommentDelivery internal constructor(
 
     private val documents = ConcurrentHashMap<String, Document>()
 
-    suspend fun reply(id: String, threadId: String, body: String): CommentThread =
-        documents.getOrPut(id) { Document(id) }.writing.withLock { client.reply(id, threadId, body) }
+    // The paired computer can finish signing in while the same host model stays alive.
+    private fun document(id: String): Document = documents.compute(id) { _, previous ->
+        previous?.takeIf { it.current() } ?: Document(id)
+    }!!
+
+    suspend fun reply(id: String, threadId: String, body: String): CommentThread {
+        val document = document(id)
+        return document.writing.withLock {
+            if (!document.current()) throw CancellationException()
+            client.reply(id, threadId, body)
+        }
+    }
 
     private data class Snapshot(val threads: Map<String, CommentThread>, val complete: Boolean)
 
@@ -89,7 +101,7 @@ class CommentDelivery internal constructor(
         session: String,
         onConfirmed: suspend () -> Unit = {},
     ): Boolean {
-        val document = documents.getOrPut(id) { Document(id) }
+        val document = document(id)
         return document.sending.withLock {
             document.load()
             val ids = shown.mapTo(mutableSetOf()) { it.id }
@@ -155,7 +167,7 @@ class CommentDelivery internal constructor(
 
     private fun confirm(document: Document, batch: CommentBatch, onConfirmed: suspend () -> Unit) {
         scope.launch {
-            val received = batch.send.confirmVia({ batch in document.batches }, wait) { receipt(batch.send) }
+            val received = batch.send.confirmVia({ document.current() && batch in document.batches }, wait) { receipt(batch.send) }
             if (!received) return@launch
             document.sending.withLock {
                 runCatching {
@@ -214,6 +226,7 @@ class CommentDelivery internal constructor(
     }
 
     private suspend fun mark(document: Document, ids: Set<String>) = document.writing.withLock {
+        if (!document.current()) throw CancellationException()
         val delivered = document.batches.filter { it.received && it.threads.any { thread -> thread.id in ids } }
         if (delivered.isEmpty()) return@withLock
         val latest = read(document.id)
@@ -236,6 +249,7 @@ class CommentDelivery internal constructor(
                 val remaining = live.drafts.filter { it in covered }
                 if (remaining.isEmpty()) null else live.copy(comments = remaining)
             }
+            if (!document.current()) throw CancellationException()
             if (ready.isNotEmpty()) client.markSent(document.id, ready, session)
             if (done.isNotEmpty()) {
                 document.save(document.batches.mapNotNull { batch ->

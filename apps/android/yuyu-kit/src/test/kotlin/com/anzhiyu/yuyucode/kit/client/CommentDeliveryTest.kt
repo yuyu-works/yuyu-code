@@ -406,6 +406,36 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `a computer that signs in after pairing stores new receipts under its live account`() = runTest {
+        var account: String? = null
+        val store = CommentDeliveryStore(folder, "computer", null, currentAccount = { account }) { "phone" }
+        val once = SendOnce(client, backgroundScope, store)
+        channel.handle("artifacts.reply") { ModelJson.encodeToJsonElement(live) }
+        once.comments.reply("doc", "t", "reply before sign-in")
+        account = "account"
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { once.post() }.isFailure)
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
+    }
+
+    @Test
+    fun `a late receipt check does not run under another computer account`() = runTest {
+        var account: String? = "one"
+        val store = CommentDeliveryStore(folder, "computer", account, currentAccount = { account }) { "phone" }
+        val once = SendOnce(client, backgroundScope, store)
+        channel.fail("sessions.queue", "timeout")
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        assertTrue(runCatching { once.post() }.isFailure)
+        account = "two"
+        testScheduler.runCurrent()
+        assertTrue(channel.recorded.none { it.method == "sessions.checkSend" })
+        assertTrue(marks.isEmpty())
+    }
+
+    @Test
     fun `other devices accounts and hosts never claim an earlier receipt`() = runTest {
         channel.fail("artifacts.markSent", "host_offline")
         assertTrue(runCatching { open().post() }.isFailure)

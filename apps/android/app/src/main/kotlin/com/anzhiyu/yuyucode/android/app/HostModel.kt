@@ -1243,6 +1243,7 @@ class HostModel(
             CommentDeliveryStore(
                 it.folder, id, knownHost.accountId,
                 isCurrent = ::canSaveCommentReceipts,
+                currentAccount = { currentKnownHost.accountId },
                 deviceId = { ownDeviceId },
             )
         },
