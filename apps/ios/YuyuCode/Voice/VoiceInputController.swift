@@ -73,7 +73,15 @@ final class VoiceInputController {
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
   private(set) var statusNote: LocalizedStringResource?
-  var pendingAppleServerConsent: Locale?
+  struct AppleConsent: Equatable {
+    let locale: Locale
+    let generation: Int
+    let owner: PairingAccount
+    let recording: VoiceDraftRecording?
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.generation == rhs.generation }
+  }
+  private(set) var pendingAppleServerConsent: AppleConsent?
 
   static let barCount = 22
   static let maxDurationSeconds = VoiceInputPreferences.maxRecordingDurationSeconds
@@ -82,6 +90,7 @@ final class VoiceInputController {
   @ObservationIgnored var isCoveredByModal: (() -> Bool)?
   @ObservationIgnored weak var account: AccountModel?
   @ObservationIgnored private var owner: PairingAccount?
+  @ObservationIgnored private(set) var recording: VoiceDraftRecording?
   private let accountObserver = UUID()
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var pendingLanguage: AppLanguage = .system
@@ -104,9 +113,10 @@ final class VoiceInputController {
   func start(
     appLanguage: AppLanguage,
     engineOverride: VoiceInputEngine? = nil,
-    isSample: Bool = false
+    isSample: Bool = false,
+    recording: VoiceDraftRecording? = nil
   ) {
-    guard !phase.isActive else { return }
+    guard !phase.isActive, recording?.isCurrent != false else { return }
     let engine = engineOverride ?? VoiceInputPreferences.engine()
     guard !isSample || engine != .volcengine else {
       phase = .error(.sampleModeBlocked)
@@ -125,6 +135,7 @@ final class VoiceInputController {
         })
     else { return cancel() }
     self.owner = owner
+    self.recording = recording
     pendingLanguage = appLanguage
     pendingAppleServerConsent = nil
     statusNote = nil
@@ -140,9 +151,12 @@ final class VoiceInputController {
     }
   }
 
-  func confirmAppleServerConsentAndStart(for locale: Locale) {
-    VoiceInputPreferences.grantAppleServerConsent(for: locale.identifier)
-    start(appLanguage: pendingLanguage, engineOverride: .system)
+  func confirmAppleServerConsentAndStart(for request: AppleConsent) {
+    guard request.generation == generation, request.owner === account?.pairingAccount, request.owner.isCurrent,
+      request.recording?.isCurrent != false
+    else { return }
+    VoiceInputPreferences.grantAppleServerConsent(for: request.locale.identifier)
+    start(appLanguage: pendingLanguage, engineOverride: .system, recording: request.recording)
   }
 
   func dismissAppleServerConsent() {
@@ -153,8 +167,16 @@ final class VoiceInputController {
     if case .error = phase { phase = .idle }
   }
 
+  /// A tap queued by a disappearing bar cannot finish the next recording.
+  func finishDraft(_ attempt: VoiceDraftRecording, using action: @escaping @MainActor (String) -> Void) {
+    Task { @MainActor [weak self] in
+      guard let self, self.recording === attempt else { return }
+      _ = await finish(using: action)
+    }
+  }
+
   /// Only the first caller can consume the final text. A cancelled attempt never returns a draft.
-  func finish() async -> String {
+  func finish(using action: (@MainActor (String) -> Void)? = nil) async -> String {
     guard phase == .recording, let finishRecognition else { return "" }
     let id = generation
     phase = .finalizing
@@ -179,6 +201,11 @@ final class VoiceInputController {
       cancelRecognition = nil
       transcript = result.trimmingCharacters(in: .whitespacesAndNewlines)
       phase = .idle
+      if let recording {
+        self.recording = nil
+        recording.finish(transcript, using: action)
+        return ""
+      }
       return transcript
     } catch {
       if generation == id { failRecognition(error) }
@@ -192,8 +219,25 @@ final class VoiceInputController {
     owner = nil
   }
 
+  /// Return the partial text before the editor changes, even during finalization.
+  func leavePage() {
+    guard phase != .idle || pendingAppleServerConsent != nil else { return }
+    let attempt = recording
+    let words = transcript
+    let canKeep = phase.isActive && owner?.isCurrent == true
+    if canKeep { recording = nil }
+    cancel()
+    if canKeep { attempt?.finish(words) }
+  }
+
+  func cancel(_ attempt: VoiceDraftRecording) {
+    if recording === attempt { cancel() }
+  }
+
   func cancel() {
     generation += 1
+    recording?.cancel()
+    recording = nil
     stopObservingAccount()
     stopCapture()
     cancelRecognition?()
@@ -429,8 +473,12 @@ final class VoiceInputController {
     }
     let local = recognizer.supportsOnDeviceRecognition
     if !local && !VoiceInputPreferences.hasAppleServerConsent(for: locale.identifier) {
+      guard let owner else { return cancel() }
+      let attempt = recording
+      recording = nil
       cancel()
-      pendingAppleServerConsent = locale
+      pendingAppleServerConsent = AppleConsent(
+        locale: locale, generation: generation, owner: owner, recording: attempt)
       return
     }
 

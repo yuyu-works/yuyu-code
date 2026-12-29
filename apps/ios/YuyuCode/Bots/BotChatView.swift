@@ -530,6 +530,8 @@ struct BotChatView: View {
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
+    // A fallback, a changed host or an account reload can also replace the writer.
+    firstVoice.leavePage()
     let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
     let attachments = DraftAttachments(host: host, kept: true)
     firstWriter?.active = false
@@ -610,6 +612,7 @@ struct BotChatView: View {
   /// Only the same chat can adopt an unsent first draft. A missing literal "main" may
   /// belong to a closed slot, so never use it as a fallback for an unrelated default.
   private func moveDraftIntoSessionIfEmpty(_ sid: String) {
+    if resolvedSessionId == sid { firstVoice.leavePage() }
     guard !sid.isEmpty, let writer = firstWriter, let attachments = activeFirstAttachments,
       !writer.draft.isEmpty
     else { return }
@@ -667,6 +670,7 @@ struct BotChatView: View {
   }
 
   private func switchToChat(_ nextChatId: String) {
+    firstVoice.leavePage()
     currentChatId = nextChatId
     let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
     seenPopulatedChatId = nextSeenPopulated
@@ -1257,6 +1261,39 @@ struct BotChatView: View {
     return true
   }
 
+  private func startFirstVoice(engine: VoiceInputEngine? = nil) {
+    guard let writer = firstWriter, writer.isCurrent, writer.target == firstDraftTarget,
+      writer.target == currentFirstMessageTarget, resolvedSessionId == nil
+    else { return }
+    let recording = VoiceDraftRecording(
+      target: .bot(writer.target),
+      current: {
+        guard firstWriter === writer, writer.isCurrent, firstDraftTarget == writer.target, resolvedSessionId == nil
+        else { return nil }
+        return .bot(currentFirstMessageTarget)
+      },
+      keep: { [offset = firstCaret] words in
+        guard writer.isCurrent else { return }
+        if firstWriter === writer, firstDraftTarget == writer.target, currentFirstMessageTarget == writer.target {
+          insertFirstVoice(words)
+        } else {
+          var original = writer.editor
+          original.text = VoiceTranscriptInsertion.insert(words, into: original.text, caretUTF16Offset: offset).text
+          writer.save(original)
+        }
+      })
+    firstVoice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+  }
+
+  private func insertFirstVoice(_ text: String) {
+    let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+    firstDraft = inserted.text
+    firstCaret = inserted.caretUTF16Offset
+    firstMoveCaret = inserted.caretUTF16Offset
+    // A chat change replaces the editor before SwiftUI can observe the text change.
+    keepFirstDraft()
+  }
+
   private func firstMessageComposer(
     _ bot: BotView,
     header: BotChatHeaderContext,
@@ -1297,7 +1334,7 @@ struct BotChatView: View {
           VoiceErrorBanner(
             issue: issue,
             onFallbackToSystem: {
-              firstVoice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+              startFirstVoice(engine: .system)
             },
             onOpenVoiceSettings: {
               firstVoice.dismissError()
@@ -1307,28 +1344,21 @@ struct BotChatView: View {
           )
           .padding(.horizontal, 6)
         }
-        if firstVoice.phase.isActive {
+        if firstVoice.phase.isActive, let recording = firstVoice.recording {
           let hasAnyText =
             !firstVoice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: firstVoice,
             canSendDirectly: connected && attachmentsReady && !sendingFirst && hasAnyText,
-            onCancel: { firstVoice.cancel() },
+            onCancel: { firstVoice.cancel(recording) },
             onDoneToDraft: {
-              Task { @MainActor in
-                let text = await firstVoice.finish()
-                guard !text.isEmpty else { return }
-                let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
-                firstDraft = inserted.text
-                firstCaret = inserted.caretUTF16Offset
-                firstMoveCaret = inserted.caretUTF16Offset
+              firstVoice.finishDraft(recording) { text in
+                insertFirstVoice(text)
                 firstFocused = true
               }
             },
             onDirectSend: {
-              Task { @MainActor in
-                let text = await firstVoice.finish()
-                guard !text.isEmpty else { return }
+              firstVoice.finishDraft(recording) { text in
                 let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
                 firstDraft = inserted.text
                 firstCaret = inserted.caretUTF16Offset
@@ -1422,7 +1452,7 @@ struct BotChatView: View {
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false
-              firstVoice.start(appLanguage: app.language, isSample: app.isSample)
+              startFirstVoice()
             }
             .layoutPriority(3)
 
@@ -1445,18 +1475,7 @@ struct BotChatView: View {
         }
       }
       .voiceInput(firstVoice, keyboard: firstKeyboard)
-      .onAppear {
-        firstVoice.onAutoFinish = { text in
-          let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
-          firstDraft = inserted.text
-          firstCaret = inserted.caretUTF16Offset
-          firstMoveCaret = inserted.caretUTF16Offset
-        }
-      }
-      .onDisappear {
-        firstVoice.onAutoFinish = nil
-        firstVoice.cancel()
-      }
+      .onDisappear { firstVoice.leavePage() }
     } row: {
       EmptyView()
     }

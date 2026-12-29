@@ -390,9 +390,9 @@ private struct VoiceInputModifier: ViewModifier {
         set: { if !$0 { controller.dismissAppleServerConsent() } }
       ),
       presenting: controller.pendingAppleServerConsent
-    ) { locale in
+    ) { request in
       Button {
-        controller.confirmAppleServerConsentAndStart(for: locale)
+        controller.confirmAppleServerConsentAndStart(for: request)
       } label: {
         Text("Allow for this language", tableName: "Yuyu")
       }
@@ -401,8 +401,8 @@ private struct VoiceInputModifier: ViewModifier {
       } label: {
         Text("Cancel")
       }
-    } message: { locale in
-      let langName = ShownLanguage.localizedLanguageName(for: locale.identifier)
+    } message: { request in
+      let langName = ShownLanguage.localizedLanguageName(for: request.locale.identifier)
       Text(
         "On-device recognition isn’t available for \(langName) on this device. Allowing this sends audio to Apple’s servers for recognition and remembers your choice for this language.",
         tableName: "Yuyu"
