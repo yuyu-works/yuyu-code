@@ -45,6 +45,7 @@ export struct SubscriptionAction {
     }.backgroundColor(this.palette.card).padding(0).enabled(this.available)
       .border({ width: 0.5, color: this.palette.lineStrong }).borderRadius(8)
       .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+      .responseRegion({ x: 0, y: -8, width: '100%', height: 48 })
       .onClick((): void => {
         if (this.websiteFor) {
           openSubscriptionWebsite(this.getUIContext().getHostContext() as common.UIAbilityContext,

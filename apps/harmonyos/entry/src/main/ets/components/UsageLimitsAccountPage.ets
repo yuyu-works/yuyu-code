@@ -263,6 +263,8 @@ export struct UsageLimitsAccountPage {
                     .borderRadius(8)
                     .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
                     .padding({ left: 10, right: 10 })
+                    .constraintSize({ minWidth: 48 })
+                    .responseRegion({ x: 0, y: -11, width: '100%', height: 48 })
                     .onClick((): void => this.onDisplayModeChange('used'));
                   Button(usageLimitsText(this.language, 'Left', '剩余'), { type: ButtonType.Normal })
                     .fontSize(scaledFont(12, this.textSizeIndex))
@@ -272,6 +274,8 @@ export struct UsageLimitsAccountPage {
                     .borderRadius(8)
                     .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
                     .padding({ left: 10, right: 10 })
+                    .constraintSize({ minWidth: 48 })
+                    .responseRegion({ x: 0, y: -11, width: '100%', height: 48 })
                     .onClick((): void => this.onDisplayModeChange('left'));
                 }
                 .padding(2)

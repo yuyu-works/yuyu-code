@@ -1534,7 +1534,8 @@ export struct ComposerBar {
             .width('100%');
           }
 
-          // TextArea + Plan B1 inline suggestion overlay (`→|` bordered pill, zero "Tab" text)
+          // TextArea + Plan B1 inline suggestion preview (`→|` sits in its own right column, zero overlap)
+          Row() {
           Stack({ alignContent: Alignment.TopStart }) {
             TextArea({ placeholder: this.placeholder(), text: this.draftText(), controller: this.editor })
               .id('session-reply')
@@ -1574,37 +1575,43 @@ export struct ComposerBar {
               .onChange((text: string): void => this.updateDraft(text));
 
             if (this.rawSuggestion() !== undefined) {
-              Row({ space: 8 }) {
-                Text(this.suggestionPreview())
-                  .fontSize(scaledFont(16, this.textSizeIndex))
-                  .lineHeight(scaledFont(22, this.textSizeIndex))
-                  .fontColor(this.palette.faint)
-                  .maxLines(3)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                  .hitTestBehavior(HitTestMode.None);
-
-                // Plan B1 trailing 28×22vp bordered pill containing `→|` (`arrow-right-to-line`), no "Tab" text!
-                Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'arrow-right-to-line', iconSize: 13, tint: this.palette.ink3 });
-                }
-                .width(28)
-                .height(22)
-                .borderRadius(7.5)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.75, color: this.palette.lineStrong })
-                .responseRegion({ x: -8, y: -8, width: 44, height: 38 })
-                .accessibilityText(sessionStrings(this.strings.language).suggestionEditThis)
-                .onClick((): void => { this.acceptSuggestion(true); })
-                .bindContextMenu(this.SuggestionMenu, ResponseType.LongPress);
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Bottom)
-              .padding({ left: 16, right: 14, top: 9, bottom: 8 })
-              .hitTestBehavior(HitTestMode.Transparent);
+              Text(this.suggestionPreview())
+                .fontSize(scaledFont(16, this.textSizeIndex))
+                .lineHeight(scaledFont(22, this.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .maxLines(3)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+                .padding({ left: 16, right: 6, top: 9, bottom: 8 })
+                .hitTestBehavior(HitTestMode.None);
             }
           }
-          .width('100%');
+          .layoutWeight(1);
+
+          if (this.rawSuggestion() !== undefined) {
+            // Plan B1 trailing 28×22vp visual pill in its own 48×48 hit target beside TextArea (zero overlap).
+            Stack({ alignContent: Alignment.Center }) {
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'arrow-right-to-line', iconSize: 13, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(28)
+              .height(22)
+              .borderRadius(7.5)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.75, color: this.palette.lineStrong });
+            }
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.strings.language).suggestionEditThis)
+            .onClick((): void => { this.acceptSuggestion(true); })
+            .bindContextMenu(this.SuggestionMenu, ResponseType.LongPress);
+          }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom);
 
           // Bottom controls row inside composer card
           if (this.voice !== null) {
@@ -1690,6 +1697,7 @@ export struct ComposerBar {
                   ? this.palette.primaryBg : this.palette.selected,
               );
             }
+            .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
             .onClick(this.primaryClick())
             .enabled((this.controls().enabled || this.canSubmitSwitch()) && !this.isPrimaryBusy())
             .accessibilityText(this.actionLabel())
@@ -1885,6 +1893,8 @@ export struct ComposerBar {
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
     .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
+    .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick((): void => this.onCardToggle('commands'))
     .accessibilityText(sessionStrings(this.strings.language).addAttachment);
   }
@@ -1914,6 +1924,8 @@ export struct ComposerBar {
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
       .opacity(this.draft.switchTaken ? 0.45 : 1)
+      .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => {
         if (!this.draft.switchTaken) this.onCardToggle('mode');
       })

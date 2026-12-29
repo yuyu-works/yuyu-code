@@ -600,6 +600,8 @@ export struct NewSessionComposer {
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
     .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
+    .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick(() => this.onCardToggle('commands'))
     .accessibilityText(sessionStrings(this.strings.language).addAttachment);
   }
@@ -627,6 +629,8 @@ export struct NewSessionComposer {
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
+      .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => this.onCardToggle('mode'))
       .accessibilityText(this.strings.nsPermissionMode);
     }

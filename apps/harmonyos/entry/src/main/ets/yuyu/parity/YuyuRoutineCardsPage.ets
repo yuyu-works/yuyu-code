@@ -765,7 +765,7 @@ export struct RoutineChecklist {
           }.id('routine-filter').constraintSize({ minHeight: 34, maxWidth: '48%' }).borderRadius(20)
           .padding({ left: 12, right: 10 }).backgroundColor(this.onlyHostId ? this.palette.desk : this.palette.card)
           .border({ width: this.onlyHostId ? 0 : 0.5, color: this.palette.line }).accessibilityGroup(true)
-          .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
+          .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
           .onClick((): void => { if (!this.onlyHostId) this.showMenu(); });
         }
       }.width('100%');

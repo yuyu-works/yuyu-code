@@ -66,6 +66,7 @@ export struct ShareLevels {
     .accessibilitySelected(this.selected === level)
     .accessibilityText(levelName(level, this.zh) + (this.pending === level ? (this.zh ? '，正在换' : ', changing') : ''))
     .accessibilityDescription(levelHint(level, this.zh))
+    .responseRegion({ x: 0, y: -3, width: '100%', height: 48 })
     .onClick((): void => this.pick(level));
   }
 

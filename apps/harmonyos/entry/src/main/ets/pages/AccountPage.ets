@@ -616,6 +616,7 @@ export struct AccountPage {
               .border({ width: 0.5, color: this.palette.line })
               .shadow({ radius: 6, color: this.isDark ? '#24000000' : '#0E000000', offsetY: 1 })
               .margin({ top: 12 })
+              .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
               .stateStyles({
                 pressed: {
                   .backgroundColor(this.palette.hover)

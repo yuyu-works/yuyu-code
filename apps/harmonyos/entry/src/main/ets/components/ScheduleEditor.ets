@@ -268,6 +268,8 @@ export struct ScheduleEditor {
               .borderRadius(9)
               .backgroundColor(this.mode === tab.mode ? this.palette.card : Color.Transparent)
               .layoutWeight(1)
+              .responseRegion({ x: 0, y: -10, width: '100%', height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => this.switchMode(tab.mode));
           },
           (tab: ModeTabItem): string => tab.mode,
@@ -347,6 +349,8 @@ export struct ScheduleEditor {
                       width: this.weekDays.includes(day) ? 1.5 : 0,
                       color: this.palette.control,
                     })
+                    .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
                     .onClick((): void => this.toggleWeekday(day));
                   },
                   (day: number): string => String(day),

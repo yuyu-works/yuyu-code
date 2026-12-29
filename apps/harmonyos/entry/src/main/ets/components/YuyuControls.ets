@@ -77,6 +77,7 @@ export struct YuyuButton {
     )
     .opacity(this.enabledState ? 1 : 0.45)
     .enabled(this.enabledState)
+    .responseRegion({ x: 0, y: this.compact ? -8 : -2, width: '100%', height: 48 })
     .onClick(() => {
       this.onTap();
     });

@@ -907,14 +907,14 @@ export struct YuyuRoutineCardPage {
       Stack() {
         BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => { void this.goBack(); } });
       }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
-      .borderRadius(22).accessibilityText(stringsFor(this.lang).back).onClick((): void => { void this.goBack(); });
+      .borderRadius(22).responseRegion({ x: -2, y: -2, width: 48, height: 48 }).accessibilityText(stringsFor(this.lang).back).onClick((): void => { void this.goBack(); });
       Text(this.compact ? this.routine()?.name ?? '' : '').fontSize(this.font(17)).fontWeight(600)
         .fontColor(this.palette.ink).textAlign(TextAlign.Center).layoutWeight(1).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis });
       Stack() {
         YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
       }.height(44).width(44).backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
-      .borderRadius(22).enabled(this.hostOnline() && !!this.routine() && !this.writing && !this.savingScope)
+      .borderRadius(22).responseRegion({ x: -2, y: -2, width: 48, height: 48 }).enabled(this.hostOnline() && !!this.routine() && !this.writing && !this.savingScope)
       .accessibilityText(this.lang === 'zh-CN' ? '更多' : 'More').bindMenu(this.More(this.routine()?.activeRun));
     }.width('100%').padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 });
   }
@@ -967,7 +967,7 @@ export struct YuyuRoutineCardPage {
         .backgroundColor(this.settings === settings ? (this.isDark ? this.palette.selected : this.palette.card) : Color.Transparent)
         .borderRadius(20)
         .accessibilityGroup(true).accessibilitySelected(this.settings === settings)
-        .responseRegion({ x: 0, y: -5, width: '100%', height: '130%' })
+        .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
         .onClick((): void => { this.settings = settings; });
       });
     }.width('100%').padding(3).margin({ top: 18 }).borderRadius(20).backgroundColor(this.palette.selected);

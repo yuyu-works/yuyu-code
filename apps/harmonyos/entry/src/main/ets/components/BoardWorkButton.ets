@@ -110,7 +110,7 @@ export struct BoardWorkButton {
         .borderRadius(24)
         .border({ width: 0.6, color: this.palette.line })
         .shadow({ radius: 7, color: this.palette.line, offsetY: 2 })
-        .responseRegion({ x: 0, y: this.short() ? -6 : 0, width: '100%', height: 44 })
+        .responseRegion({ x: 0, y: this.short() ? -8 : -2, width: '100%', height: 48 })
         .accessibilityGroup(true)
         .accessibilityText(sessionStrings(this.language).panelBoard + ', ' +
           (this.work.live ? (this.zh() ? '运行中 ' : 'Running ') + this.label(true, true) + ' ' + this.label(false, true)

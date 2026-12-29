@@ -596,7 +596,7 @@ export struct YuyuNewSessionPage {
             YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
               .accessibilityLevel('no-hide-descendants');
           }
-          .width(BarSize.button).height(BarSize.button)
+          .width(BarSize.button).height(BarSize.button).responseRegion({ x: -2, y: -2, width: 48, height: 48 })
           .accessibilityGroup(true).accessibilityText(workflowCopy(this.strings.language).close)
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.store.dismissStarPrompt());
         }

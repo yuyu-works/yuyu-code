@@ -253,6 +253,7 @@ export struct TabletSidebarToggleButton {
     }
     .width(36)
     .height(36)
+    .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
     .borderRadius(18)
     .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
     .shadow({ radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
@@ -310,6 +311,7 @@ export struct TabletWorkbenchToggleButton {
     }
     .width(36)
     .height(36)
+    .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
     .borderRadius(18)
     .clip(false)
     .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
