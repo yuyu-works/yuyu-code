@@ -156,6 +156,11 @@ export interface Replica {
    * patch follows on it and no page joins it.
    */
   kept?: true
+  /**
+   * Set after a reconnect or dropped-patch resync until a fresh snapshot replaces the state, so
+   * summary views do not re-inject pre-reconnect waiting cards.
+   */
+  stale?: true
 }
 
 const EMPTY: Omit<Replica, 'status'> = {
@@ -489,6 +494,20 @@ export function registerOpenFailed(heard: (sessionId: string, error: unknown) =>
 
 function setReplica(sessionId: string, replica: Replica): void {
   useThreadsStore.setState((s) => ({ replicas: { ...s.replicas, [sessionId]: replica } }))
+}
+
+/** Marks loaded replicas matching `match` as stale until their next snapshot lands. */
+function markReplicasStale(match?: (sessionId: string) => boolean): void {
+  useThreadsStore.setState((s) => {
+    let next: Record<string, Replica> | null = null
+    for (const [sessionId, replica] of Object.entries(s.replicas)) {
+      if (!replica.state || replica.stale) continue
+      if (match && !match(sessionId)) continue
+      next ??= { ...s.replicas }
+      next[sessionId] = { ...replica, stale: true }
+    }
+    return next ? { replicas: next } : s
+  })
 }
 
 /**
@@ -972,17 +991,27 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     const inFlight = currentSnapshotInFlight(sessionId)
     if (inFlight) {
       // That snapshot may predate the dropped patches.
+      markReplicasStale((id) => id === sessionId)
       void inFlight.then(() => {
-        if (hasState()) void fetchSnapshot(sessionId, 'sessions.snapshot')
+        if (hasState()) {
+          markReplicasStale((id) => id === sessionId)
+          void fetchSnapshot(sessionId, 'sessions.snapshot')
+        }
       })
     } else if (hasState()) {
       refetch.add(sessionId)
     }
   }
+  const refetchNow: string[] = []
   for (const sessionId of refetch) {
     if (replicaGens.has(sessionId) && !awaitingTurn.has(sessionId)) {
-      void fetchSnapshot(sessionId, 'sessions.snapshot')
+      refetchNow.push(sessionId)
     }
+  }
+  if (refetchNow.length > 0) {
+    const refetchSet = new Set(refetchNow)
+    markReplicasStale((sessionId) => refetchSet.has(sessionId))
+    for (const sessionId of refetchNow) void fetchSnapshot(sessionId, 'sessions.snapshot')
   }
 }
 
@@ -2012,6 +2041,7 @@ export function observeSession(sessionId: string): Promise<void> {
 export function rewatchAll(only?: (sessionId: string) => boolean): void {
   invalidateOutlines(only)
   if (!only) legacyPageWindowHosts.clear()
+  markReplicasStale(only)
   const turns = [...observed, ...watched]
     .filter((sessionId) => !only || only(sessionId))
     .reverse()
@@ -2067,6 +2097,7 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
  */
 export function rewatchHost(hostId: string, { failed = false } = {}): void {
   const { replicas } = useThreadsStore.getState()
+  if (!failed) markReplicasStale((sessionId) => sessionHost(sessionId) === hostId)
   rewatchAll(
     (sessionId) =>
       sessionHost(sessionId) === hostId &&

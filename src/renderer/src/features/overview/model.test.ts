@@ -14,6 +14,7 @@ import {
   batchOptionsOf,
   entryToInboxItem,
   isEntryWaiting,
+  isReplicaFresh,
   pickFresherRequestEntry,
   reconcileWaitingEntries,
 } from './inbox-model'
@@ -1261,9 +1262,12 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
     const hostAhead = pickFresherRequestEntry(ssh('pending_rollout'), ssh('canary_running'))
     expect(hostAhead).toMatchObject({ id: 'ssh-1', phase: 'pending_rollout' })
     const reconciledHostAhead = reconcileWaitingEntries([decision, ssh('pending_rollout')], {
-      order: ['dec-1', 'ssh-1'],
-      byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
-    } as never)
+      status: 'error',
+      state: {
+        order: ['dec-1', 'ssh-1'],
+        byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
+      } as never,
+    })
     expect(reconciledHostAhead.map((e) => e.id)).toEqual(['dec-1', 'ssh-1'])
 
     // Opposite arrival order: stale host bucket still says pending_exec or pending_rollout while
@@ -1283,9 +1287,50 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
       phase: 'settled',
     })
     const reconciledReplicaAhead = reconcileWaitingEntries([decision, ssh('pending_exec')], {
-      order: ['dec-1', 'ssh-1'],
-      byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
-    } as never)
+      status: 'ready',
+      state: {
+        order: ['dec-1', 'ssh-1'],
+        byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
+      } as never,
+    })
     expect(reconciledReplicaAhead.map((e) => e.id)).toEqual(['dec-1'])
+  })
+
+  it('skips replica-only waiting entries when replica is stale, failed, loading, or kept', () => {
+    const kept = {
+      kind: 'decision',
+      id: 'dec-keep',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    const staleOnly = {
+      kind: 'decision',
+      id: 'dec-old',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    const state = {
+      order: ['dec-old', 'dec-keep'],
+      byId: { 'dec-old': staleOnly, 'dec-keep': kept },
+    } as never
+
+    expect(isReplicaFresh(null)).toBe(false)
+    expect(isReplicaFresh({ status: 'ready' })).toBe(true)
+    expect(isReplicaFresh({ status: 'ready', stale: true })).toBe(false)
+    expect(isReplicaFresh({ status: 'ready', kept: true })).toBe(false)
+    expect(isReplicaFresh({ status: 'error' })).toBe(false)
+    expect(isReplicaFresh({ status: 'loading' })).toBe(false)
+
+    for (const replica of [
+      { status: 'ready' as const, stale: true as const, state },
+      { status: 'error' as const, state },
+      { status: 'loading' as const, state },
+      { status: 'ready' as const, kept: true as const, state },
+    ]) {
+      expect(reconcileWaitingEntries([kept], replica).map((e) => e.id)).toEqual(['dec-keep'])
+    }
+
+    expect(reconcileWaitingEntries([kept], { status: 'ready', state }).map((e) => e.id)).toEqual([
+      'dec-keep',
+      'dec-old',
+    ])
   })
 })

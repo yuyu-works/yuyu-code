@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { userWaitingCount } from '@shared/session-groups'
-import type { ThreadEntry, ThreadState } from '@shared/thread'
+import type { ThreadEntry } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
@@ -19,8 +19,8 @@ import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
   hasOwnTaskNeed,
-  isEntryWaiting,
   pickFresherRequestEntry,
+  reconcileWaitingEntries,
   sortInboxItems,
   suggestionToInboxItem,
   type InboxEntryItem,
@@ -335,20 +335,6 @@ function hostKeyFor(
   return remote && !isAway(remote.connection) ? 'online' : 'away'
 }
 
-const waitingEntriesCache = new WeakMap<ThreadState, readonly ThreadEntry[]>()
-
-function waitingEntriesOfReplica(state: ThreadState): readonly ThreadEntry[] {
-  const cached = waitingEntriesCache.get(state)
-  if (cached) return cached
-  const out: ThreadEntry[] = []
-  for (const entryId of state.order) {
-    const entry = state.byId[entryId]
-    if (entry && isEntryWaiting(entry)) out.push(entry)
-  }
-  waitingEntriesCache.set(state, out)
-  return out
-}
-
 /**
  * Fetches and reconciles every waiting request across all connected hosts, combining RPC snapshots
  * with live thread replicas and workflow suggestion updates. Pass a subset of waiting sessions
@@ -370,9 +356,10 @@ export function useInboxRequests(
   const versions = useInboxRequestsStore((s) => s.versions)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
-  // 仅订阅存在待处理请求的会话 replica，避免无关后台会话流式输出触发 Inbox 重渲染。
-  const waitingReplicaStates = useThreadsStore(
-    useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id]?.state)),
+  // Subscribe only to waiting sessions' replicas so unrelated background streaming stays quiet
+  // while staleness or status transitions recompute reconciliation.
+  const waitingReplicas = useThreadsStore(
+    useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id])),
   )
 
   const referencedSessionIds = useMemo(() => {
@@ -388,33 +375,19 @@ export function useInboxRequests(
       const summary = waitingSessions[i]!
       const summaryHost = hostOfSession(summary)
       const bucket = buckets[summary.id]
-      const replicaState = waitingReplicaStates[i]
-      if (bucket) {
-        for (const rawEntry of bucket.entries) {
-          const liveEntry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
-          if (liveEntry.kind === 'bot_work_request') {
-            const workId = sessionKeyForHost(
-              liveEntry.workSessionId,
-              resolveRecordTargetHost(summaryHost, liveEntry.workHostId),
-            )
-            if (workId) ids.add(workId)
-          }
-        }
-      }
-      if (replicaState) {
-        for (const entry of waitingEntriesOfReplica(replicaState)) {
-          if (entry.kind === 'bot_work_request') {
-            const workId = sessionKeyForHost(
-              entry.workSessionId,
-              resolveRecordTargetHost(summaryHost, entry.workHostId),
-            )
-            if (workId) ids.add(workId)
-          }
+      const replica = waitingReplicas[i]
+      for (const entry of reconcileWaitingEntries(bucket?.entries, replica)) {
+        if (entry.kind === 'bot_work_request') {
+          const workId = sessionKeyForHost(
+            entry.workSessionId,
+            resolveRecordTargetHost(summaryHost, entry.workHostId),
+          )
+          if (workId) ids.add(workId)
         }
       }
     }
     return [...ids]
-  }, [rows, waitingSessions, buckets, waitingReplicaStates])
+  }, [rows, waitingSessions, buckets, waitingReplicas])
 
   const referencedSessions = useSessionsStore(
     useShallow((s) => {
@@ -466,63 +439,33 @@ export function useInboxRequests(
     for (let i = 0; i < waitingSessions.length; i++) {
       const summary = waitingSessions[i]!
       const bucket = buckets[summary.id]
-      const replicaState = waitingReplicaStates[i]
+      const replica = waitingReplicas[i]
       let addedForSession = 0
 
-      if (bucket) {
-        for (const rawEntry of bucket.entries) {
-          // Prefer whichever copy progressed further so local answers settle immediately while a
-          // fresh host waiting entry still wins over a stale replica after reconnect.
-          const liveEntry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
-          // bot_work 的工具权限由 Bot 接管或上报到 bot_main 呈现，此处仅保留非工具直审项（站点/应用/设备/控制等）。
-          if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
-          if (!isEntryWaiting(liveEntry)) continue
-          const workId =
-            liveEntry.kind === 'bot_work_request'
-              ? sessionKeyForHost(
-                  liveEntry.workSessionId,
-                  resolveRecordTargetHost(hostOfSession(summary), liveEntry.workHostId),
-                )
-              : null
-          const workSummary = workId ? referencedSessions[workId] : undefined
-          const item = entryToInboxItem(
-            liveEntry,
-            summary,
-            bucket.askedAt[rawEntry.id],
-            workSummary,
-          )
-          if (!item || seenKeys.has(item.key)) continue
-          seenKeys.add(item.key)
-          items.push(item)
-          addedForSession++
-        }
+      for (const entry of reconcileWaitingEntries(bucket?.entries, replica)) {
+        // bot_work tool permissions are handled by the owning Bot or escalated to bot_main;
+        // keep only direct non-tool waits (site/app/device/control asks) here.
+        if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
+        const workId =
+          entry.kind === 'bot_work_request'
+            ? sessionKeyForHost(
+                entry.workSessionId,
+                resolveRecordTargetHost(hostOfSession(summary), entry.workHostId),
+              )
+            : null
+        const workSummary = workId ? referencedSessions[workId] : undefined
+        const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
+        if (!item || seenKeys.has(item.key)) continue
+        seenKeys.add(item.key)
+        items.push(item)
+        addedForSession++
+      }
 
+      if (bucket) {
         for (const rawSuggestion of bucket.suggestions) {
           const liveSuggestion = suggestionsById[rawSuggestion.id] ?? rawSuggestion
           const item = suggestionToInboxItem(liveSuggestion, summary, language)
           if (!item || seenKeys.has(item.key)) continue
-          seenKeys.add(item.key)
-          items.push(item)
-          addedForSession++
-        }
-      }
-
-      // Also include waiting entries present in an already-open live replica if the RPC lags behind.
-      if (replicaState) {
-        for (const entry of waitingEntriesOfReplica(replicaState)) {
-          const key = `${summary.id}:${entry.id}`
-          if (seenKeys.has(key)) continue
-          if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
-          const workId =
-            entry.kind === 'bot_work_request'
-              ? sessionKeyForHost(
-                  entry.workSessionId,
-                  resolveRecordTargetHost(hostOfSession(summary), entry.workHostId),
-                )
-              : null
-          const workSummary = workId ? referencedSessions[workId] : undefined
-          const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
-          if (!item) continue
           seenKeys.add(item.key)
           items.push(item)
           addedForSession++
@@ -583,7 +526,7 @@ export function useInboxRequests(
   }, [
     waitingSessions,
     buckets,
-    waitingReplicaStates,
+    waitingReplicas,
     suggestionsById,
     referencedSessions,
     scoped,

@@ -225,26 +225,46 @@ export function pickFresherRequestEntry(
   return replicaEntry
 }
 
+export interface WaitingReplicaLike {
+  state: ThreadState | null
+  status: 'loading' | 'ready' | 'error'
+  kept?: true
+  stale?: true
+}
+
 /**
- * Reconciles host `sessions.requests` entries with a local live thread replica so neither a stale
+ * Whether a thread replica holds a live snapshot from the current connection and may supplement
+ * waiting entries absent from the host's `sessions.requests` list.
+ */
+export function isReplicaFresh(
+  replica: Pick<WaitingReplicaLike, 'status' | 'kept' | 'stale'> | null | undefined,
+): boolean {
+  return Boolean(replica && replica.status === 'ready' && !replica.kept && !replica.stale)
+}
+
+/**
+ * Reconciles host `sessions.requests` entries with a local thread replica so neither a stale
  * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
+ * Replica-only waiting entries are supplemented only when `replica` is fresh (`status === 'ready'`
+ * and neither `kept` nor `stale`).
  */
 export function reconcileWaitingEntries(
   bucketEntries: readonly ThreadEntry[] | null | undefined,
-  replicaState: ThreadState | null | undefined,
+  replica: WaitingReplicaLike | null | undefined,
 ): ThreadEntry[] {
+  const replicaState = replica?.state
   const out: ThreadEntry[] = []
   const seen = new Set<string>()
   if (bucketEntries) {
     for (const rawEntry of bucketEntries) {
       if (seen.has(rawEntry.id)) continue
+      seen.add(rawEntry.id)
       const entry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
       if (!isEntryWaiting(entry)) continue
-      seen.add(entry.id)
       out.push(entry)
     }
   }
-  if (replicaState) {
+  if (replicaState && isReplicaFresh(replica)) {
     for (const entryId of replicaState.order) {
       if (seen.has(entryId)) continue
       const entry = replicaState.byId[entryId]

@@ -4,6 +4,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmSnapshot } from '@shared/swarm'
 import type {
   PermissionOption,
+  SessionSnapshot,
   SshExecEntry,
   SshExecPhase,
   ThreadEntry,
@@ -12,17 +13,27 @@ import type {
 import { createRef } from 'react'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSwarmDrawer } from '@renderer/features/bots/bot-swarm-drawer'
-import { resetInboxRequestsStore } from '@renderer/features/overview/use-inbox-requests'
+import {
+  inboxHostOpened,
+  resetInboxRequestsStore,
+} from '@renderer/features/overview/use-inbox-requests'
 import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import { flushFrame } from '@renderer/stores/frame-batch'
 import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  focusSession,
+  forgetSession,
+  receiveBatch,
+  rewatchAll,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -218,6 +229,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  forgetSession(WORKER_ID)
   resetInboxRequestsStore()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
@@ -821,5 +833,138 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     )
     expect(titles).toHaveLength(1)
     expect(titles.some((text) => text?.includes('systemctl restart api'))).toBe(false)
+  })
+
+  it('skips stale worker replica cards after reconnect until a fresh snapshot lands', async () => {
+    const oldTool = makeTool({ id: 'tool-old', rawInput: 'git status' })
+    const keepTool = makeTool({ id: 'tool-keep', rawInput: 'git diff' })
+    const liveTool = makeTool({ id: 'tool-live', rawInput: 'git log -1' })
+
+    const makeWorkerSnap = (
+      entries: ThreadEntry[],
+      seq: number,
+      epoch: string,
+    ): SessionSnapshot => ({
+      session: {
+        id: WORKER_ID,
+        agentId: 'codex',
+        projectPath: PROJECT,
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'subagent',
+        parentId: COORD_ID,
+        title: '@alpha',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_770_000_000_000 - 10_000,
+        turnStartUsed: null,
+        createdAt: 1_770_000_000_000 - 20_000,
+        updatedAt: 1_770_000_000_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch,
+      older: null,
+      plan: null,
+    })
+
+    let resolveSnapshot = null as ((value: SessionSnapshot) => void) | null
+    let hostEntries: ThreadEntry[] = [oldTool, keepTool]
+    let snapshotMode: 'initial' | 'pending' = 'initial'
+
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.resolve({
+          entries: hostEntries,
+          askedAt: Object.fromEntries(
+            hostEntries.map((entry, idx) => [entry.id, 1_000 + idx * 100]),
+          ),
+          suggestions: [],
+        })
+      }
+      if (
+        (method === 'sessions.open' || method === 'sessions.snapshot') &&
+        params.sessionId === WORKER_ID
+      ) {
+        if (snapshotMode === 'initial') {
+          return Promise.resolve(makeWorkerSnap([oldTool, keepTool], 1, 'epoch-1'))
+        }
+        return new Promise<SessionSnapshot>((resolve) => {
+          resolveSnapshot = resolve
+        })
+      }
+      if (method === 'sessions.watch') return Promise.resolve(undefined)
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+
+    seedSwarm({ [WORKER_ID]: [oldTool, keepTool] })
+    // Replace worker replica with a tracked focusSession replica so rewatchAll refreshes it.
+    useThreadsStore.setState((s) => {
+      const next = { ...s.replicas }
+      delete next[WORKER_ID]
+      return { replicas: next }
+    })
+    await focusSession(WORKER_ID)
+    await settle()
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const beforeTitles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(beforeTitles).toHaveLength(2)
+
+    // Reconnect: oldTool was approved elsewhere; host requests returns only keepTool while the
+    // worker's snapshot refresh is still in flight.
+    hostEntries = [keepTool]
+    snapshotMode = 'pending'
+    const workerSummary = useSessionsStore.getState().byId[WORKER_ID]!
+    act(() => {
+      inboxHostOpened(null)
+      rewatchAll((id) => id === WORKER_ID)
+      useSessionsStore.getState().upsert({ ...workerSummary, permissionCount: 1 })
+    })
+    await settle()
+
+    const afterReconnectTitles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterReconnectTitles).toHaveLength(1)
+    expect(afterReconnectTitles[0]).toContain('git diff')
+
+    // Once the fresh snapshot lands, a newly arriving live worker card supplements immediately.
+    await act(async () => {
+      resolveSnapshot?.(makeWorkerSnap([keepTool], 2, 'epoch-2'))
+      await settle()
+    })
+    act(() => {
+      receiveBatch({
+        sessionId: WORKER_ID,
+        epoch: 'epoch-2',
+        seq: 3,
+        patches: [{ op: 'entry.add', entry: liveTool }],
+      })
+      flushFrame('all')
+    })
+    await settle()
+
+    const afterFreshTitles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterFreshTitles).toHaveLength(2)
+    expect(afterFreshTitles.some((text) => text?.includes('git log -1'))).toBe(true)
   })
 })
