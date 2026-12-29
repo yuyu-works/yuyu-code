@@ -36,6 +36,7 @@ import {
   limitActivityOwner,
   limitWindowOf,
   markPause,
+  retryTargets,
   sameLimitWindow,
 } from './limit-windows'
 import type { SessionImportItemErrorCode } from '@shared/session-import'
@@ -426,6 +427,27 @@ export class AtLimitController {
     this.retryTold.delete(sessionId)
   }
 
+  startTurn(live: Live, byAgent: boolean, provisionalRetry: boolean): void {
+    const record = live.record
+    const previous = record.lastTurn
+    delete record.lastTurn
+    delete record.limitRetryTarget
+    if (live.userTurn && !byAgent && !provisionalRetry) {
+      delete record.cancelledLimit
+      delete record.manualContinue
+      this.clearSession(live.id)
+    } else if (
+      byAgent &&
+      !record.cancelledLimit &&
+      previous?.reason === 'limit' &&
+      previous.continuesAt === null
+    ) {
+      // Older sessions only kept a null schedule after the user cancelled a continuation.
+      const legacy = limitWindowOf(previous)
+      if (legacy) record.cancelledLimit = legacy
+    }
+  }
+
   private ruleFor(record: SessionRecord, settings = this.host.deps.settings()) {
     return resolveAtLimitRule({
       agentId: record.agentId,
@@ -436,6 +458,14 @@ export class AtLimitController {
 
   shouldWait(record: SessionRecord): boolean {
     return record.manualContinue || this.ruleFor(record).mode === 'wait'
+  }
+
+  checkRetryTarget(record: SessionRecord, status: AgentStatus): boolean {
+    if (!record.limitRetryTarget || retryTargets(record, status).includes(record.limitRetryTarget)) {
+      return true
+    }
+    this.dropContinue(record.id)
+    return false
   }
 
   /** A suggestion for the manual retry button on a Bot work session. */
@@ -654,6 +684,10 @@ export class AtLimitController {
     }
     const at = wait.resetsAt
     const known = wait.source === 'limit' || wait.source === 'retry_at'
+    if (!known && !record.limitRetryTarget && this.host.deps.agents.has(record.agentId)) {
+      const status = this.host.deps.agents.status(record.agentId)
+      record.limitRetryTarget = retryTargets(record, status)[0]
+    }
     turn.continuesAt = at
     this.scheduleContinue(record.id, known ? at + CONTINUE_AFTER_RESET_MS : at)
     if (options?.notify && !this.retryTold.has(record.id)) this.notifyWaiting(record, at)

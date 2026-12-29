@@ -1173,7 +1173,6 @@ import {
   activitySession,
   type ActivitySession,
   changesPlan,
-  limitWindowOf,
   lastTurnLimit,
   markPause,
   sameTurnLimitWindow,
@@ -20514,7 +20513,7 @@ export class SessionManager {
   }
 
   /** Records why a start failed; auth goes to `auth_required`, the rest to `failed`. */
-  private failStart(live: Live, error: unknown, failure: Failure): HostError {
+  private failStart(live: Live, error: unknown, failure: Failure, quiet = false): HostError {
     if (error instanceof ReplayStopped) {
       this.update(live, { status: 'closed', error: null })
       this.touch(live.id)
@@ -20550,7 +20549,7 @@ export class SessionManager {
         error: { message: mapped.message, ...(canStartOver ? { canStartOver: true } : {}) },
       })
       // A session still being created is in front of the user, and create rejects instead.
-      if (live.saved)
+      if (live.saved && !quiet)
         this.deps.events.attention(live.id, 'error', this.titleOf(live), mapped.message)
     }
     this.pauseQueue(live)
@@ -28050,9 +28049,7 @@ export class SessionManager {
     const now = this.now()
     // yuyu: An automatic quota check is a retry, not another message from the user.
     if (kettu && source === 'resume' && isProvisionalLimitWait(live.record.lastTurn)) {
-      const last = lastVisibleEntry(live.thread)
-      const retry = last?.kind === 'notice' && last.cause === 'turn_failed' ? last.id : null
-      this.startTurn(live, [prompt], content, now, null, portId, false, undefined, retry)
+      this.startTurn(live, [prompt], content, now, null, portId)
       return
     }
     const entryId = this.addPrompt(
@@ -31641,12 +31638,14 @@ export class SessionManager {
       retryNoticeId,
     )
     this.noticeMcp(live, null)
-    this.decisions.resolveInboxOnContinuation(live.id, {
-      excludeTurnId: turn.turnId,
-      outcome: 'Continued in session',
-      includeBotWork: !interSession && live.userTurn,
-      keepOpenFailures: true,
-    })
+    if (!turn.provisionalRetry) {
+      this.decisions.resolveInboxOnContinuation(live.id, {
+        excludeTurnId: turn.turnId,
+        outcome: 'Continued in session',
+        includeBotWork: !interSession && live.userTurn,
+        keepOpenFailures: true,
+      })
+    }
     if (live.record.origin === 'routine' && !live.routineTurnEnded) {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
@@ -31684,6 +31683,12 @@ export class SessionManager {
     live.compactedSinceBaseline = false
     const previousTurn = live.record.lastTurn
     const priorLimit = previousTurn?.reason === 'limit' ? (previousTurn.limit ?? null) : null
+    const provisionalRetry =
+      prompts[0]?.source === 'resume' && isProvisionalLimitWait(previousTurn)
+    if (provisionalRetry) {
+      const last = lastVisibleEntry(live.thread)
+      if (last?.kind === 'notice' && last.cause === 'turn_failed') retryNoticeId = last.id
+    }
     const turn: Turn = {
       turnId: `turn-${++this.turnSeq}-${now}`,
       startedAt: now,
@@ -31712,6 +31717,7 @@ export class SessionManager {
       interSession,
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       retryNoticeId,
+      provisionalRetry,
       localUser: localUserPrompts(prompts),
       ...(prompts.length === 1 && prompts[0]!.source ? { source: prompts[0]!.source } : {}),
       ...(prompts.length === 1 && prompts[0]!.madeAt !== undefined
@@ -31756,23 +31762,7 @@ export class SessionManager {
     live.errorSeen = true
     this.clearUnseenError(live.id, live.record, false)
     this.deps.events.seen(live.id)
-    // A running turn has no ending, so a list never shows the last one's on it.
-    delete live.record.lastTurn
-    if (!byAgent && live.userTurn) {
-      // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
-      delete live.record.cancelledLimit
-      delete live.record.manualContinue
-      this.atLimit.clearSession(live.id)
-    } else if (
-      byAgent &&
-      !live.record.cancelledLimit &&
-      previousTurn?.reason === 'limit' &&
-      previousTurn.continuesAt === null
-    ) {
-      // 兼容旧版持久化数据：升级前点过「不自动继续」仅保留了 continuesAt: null，后台唤醒清空 lastTurn 前补记窗口签名。
-      const legacyCancelled = limitWindowOf(previousTurn)
-      if (legacyCancelled) live.record.cancelledLimit = legacyCancelled
-    }
+    this.atLimit.startTurn(live, byAgent, provisionalRetry)
     const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
     // What waits for the user does not hold up what comes while the turn runs.
     const { queue, queuePaused } = live.thread.session
@@ -35547,6 +35537,7 @@ export class SessionManager {
     if (record.lastTurn !== turn || record.agentId !== agentId || this.live.get(sessionId)?.handoff)
       return
     const agentStatus = this.deps.agents.status(agentId)
+    if (!this.atLimit.checkRetryTarget(record, agentStatus)) return
     const held = reachedLimit(agentStatus, model, this.now())
     if (held) {
       this.atLimit.stillHeld(record, lastTurnLimit(agentStatus, held))
@@ -37241,12 +37232,13 @@ export class SessionManager {
     })
     this.pauseQueue(live)
     cancelInterSessionTimer(live)
+    const quiet = turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(nextConnectLastTurn)
     const failure = this.failStart(live, error, {
       action: 'prompt',
       content: turn.content,
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: turn.interSession } : {}),
-    })
+    }, quiet)
     this.recordFailedTurn(live, nextConnectLastTurn, allowLimit)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })

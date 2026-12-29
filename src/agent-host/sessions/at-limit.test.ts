@@ -197,6 +197,7 @@ interface PlanLimitNoticeRecord {
 }
 
 async function createHarness(opts: {
+  signedInId?: () => string
   dir?: string
   initialNow?: number
   settings?: Partial<HostSettings>
@@ -363,6 +364,9 @@ async function createHarness(opts: {
       capabilities: { steering: false, context: false, rewind: false },
       version: '1.0.0',
       signIn: 'signed-in',
+      account: opts.signedInId
+        ? { kind: 'account', id: opts.signedInId(), email: null, label: 'Test plan' }
+        : undefined,
       limits: limitsByAgent.get(id) ?? [],
     }) as unknown as AgentStatus
 
@@ -389,8 +393,15 @@ async function createHarness(opts: {
   }
 
   const ensureReady = vi.fn(async (id: AgentId) => runtimes.get(id))
+  const addAlert = vi.fn()
   const sessions = new SessionManager({
     platform: 'darwin',
+    agentInbox: {
+      hasTurnItem: () => false,
+      blobHashesForSession: () => new Set(),
+      removeForSessions: () => {},
+      add: addAlert,
+    },
     limitAccount: opts.limitAccount ?? (() => null),
     agents: {
       has: (id: AgentId) => runtimes.has(id),
@@ -489,6 +500,7 @@ async function createHarness(opts: {
     repoDir,
     sessions,
     runtimes,
+    addAlert,
     prompts,
     planLimitNotices,
     errorAttentions,
@@ -970,10 +982,11 @@ describe('per-agent atLimit host behavior', () => {
 
   const configs = { [CLAUDE_ALT]: claudeConfig({ model: 'claude-sonnet-4-6' }) }
 
-  async function waitingForRetry() {
+  async function waitingForRetry(signedInId?: () => string) {
     vi.useFakeTimers()
     const h = await createHarness({
       configs,
+      signedInId,
       settings: { atLimit: { [CLAUDE_ALT]: { mode: 'wait' } } },
     })
     const { id } = await h.sessions.create({ agentId: CLAUDE_ALT, projectPath: h.repoDir })
@@ -1010,6 +1023,80 @@ describe('per-agent atLimit host behavior', () => {
       expect(h.prompts).toHaveLength(action === 'message' ? 2 : 1)
     },
   )
+
+  it.each(['sign-in', 'model'] as const)(
+    'does not use a changed %s for a scheduled retry',
+    async (change) => {
+      let account = 'first'
+      const { h, id } = await waitingForRetry(() => account)
+      if (change === 'sign-in') account = 'second'
+      else await h.sessions.setConfigOption(id, 'model', 'claude-opus-4-6')
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      expect(h.prompts).toHaveLength(1)
+      expect(h.sessions.summary(id).lastTurn?.continuesAt).toBeNull()
+    },
+  )
+
+  it('does not resume a saved wait under another login after restarting', async () => {
+    const { h, id } = await waitingForRetry(() => 'first')
+    h.sessions.shutdown()
+    await h.sessions.flush()
+    const second = await createHarness({
+      configs,
+      dir: h.dir,
+      storedThreads: h.storedThreads,
+      signedInId: () => 'second',
+      initialNow: BASE_NOW + 5 * MIN,
+    })
+    second.advanceClock(25 * MIN)
+    await vi.advanceTimersByTimeAsync(25 * MIN)
+    await vi.waitFor(() => expect(second.sessions.summary(id).lastTurn?.continuesAt).toBeNull())
+    expect(second.prompts).toEqual([])
+  })
+
+  it('does not issue another routine alert on the same failed retry', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({})
+    h.failNext(CLAUDE_ID, quotaError(), quotaError())
+    const { id } = await h.sessions.createRun({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      prompt: 'Refresh the report',
+      routine: { routineId: 'reports', runId: 'run', trigger: 'schedule', scheduledFor: null },
+      mode: null,
+      scope: { level: 'read', web: false },
+      options: {},
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.addAlert).toHaveBeenCalledTimes(1)
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    expect(h.prompts).toHaveLength(2)
+    expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(h.now() + 30 * MIN)
+    expect(h.addAlert).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps one alert and one notice across a failed reconnect and the next attempt', async () => {
+    const { h, id } = await waitingForRetry()
+    await h.sessions.close(id)
+    h.ensureReady.mockRejectedValueOnce(quotaError())
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    await vi.waitFor(() =>
+      expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + HOUR),
+    )
+    expect(h.prompts).toHaveLength(1)
+    h.failNext(CLAUDE_ALT, quotaError())
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    expect(h.errorAttentions).toEqual([])
+    expect(h.planLimitNotices).toHaveLength(1)
+    const entries = await h.entriesOf(id)
+    expect(entries.filter((e) => e.kind === 'notice' && e.cause === 'turn_failed')).toHaveLength(1)
+    expect(entries.filter((e) => e.kind === 'user')).toHaveLength(1)
+  })
 
   it('does not rearm a stopped retry when a late quota error arrives', async () => {
     const { h, id } = await waitingForRetry()

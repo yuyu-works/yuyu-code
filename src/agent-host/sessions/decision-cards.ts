@@ -1,4 +1,5 @@
 import { sameAgentInboxSender, type AgentInboxSender } from '@shared/agent-inbox'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { ALREADY_ANSWERED, type HostParams } from '@shared/agent-host'
 import type { AttentionRequest } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
@@ -443,6 +444,7 @@ export class DecisionCards {
     const inbox = this.host.deps.agentInbox
     if (!inbox) return
     if (turn.cancelRequested) return
+    if (turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(live.record.lastTurn)) return
     if (live.closing || live.removing || live.record.archivedAt !== undefined) return
     const policy = autoInboxPolicy({
       origin: live.record.origin,

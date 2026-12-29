@@ -975,6 +975,8 @@ export interface SessionRecord {
   lastTurn?: LastTurn
   /** Host-only fingerprint of the account, session and turn that produced a quota pause. */
   limitActivityOwner?: string
+  /** Private binding of a provisional quota retry to its original agent, model and login. */
+  limitRetryTarget?: string
   /** True when the user explicitly clicked "continue at the reset" on a stopped session. */
   manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
@@ -2477,6 +2479,9 @@ export function parseSessionsFile(
       ...lastTurnOf(item.lastTurn),
       ...(isString(item.limitActivityOwner) && /^[a-f0-9]{64}$/.test(item.limitActivityOwner)
         ? { limitActivityOwner: item.limitActivityOwner }
+        : {}),
+      ...(isString(item.limitRetryTarget) && /^[a-f0-9]{64}$/.test(item.limitRetryTarget)
+        ? { limitRetryTarget: item.limitRetryTarget }
         : {}),
       ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
