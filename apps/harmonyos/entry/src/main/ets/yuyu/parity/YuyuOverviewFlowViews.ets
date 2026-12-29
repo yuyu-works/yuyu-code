@@ -166,9 +166,8 @@ export struct YuyuOverviewFlowViews {
   }
 
   private fill(step: TaskStepSummary): string {
-    if (step.state === 'needs_you') return this.palette.attTint;
+    if (step.state === 'needs_you' || step.state === 'running') return this.palette.attTint;
     if (step.state === 'error') return this.palette.dangerTint;
-    if (step.state === 'running') return this.palette.controlTint;
     if (step.state === 'done') return this.palette.successTint;
     return this.palette.subtle;
   }

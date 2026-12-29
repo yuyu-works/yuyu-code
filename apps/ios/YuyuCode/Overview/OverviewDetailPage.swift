@@ -879,10 +879,10 @@ private struct OverviewDetailContent: View {
         } label: {
           Text("Undo")
             .font(Typography.scaled(14, .semibold, relativeTo: .footnote))
-            .foregroundStyle(Palette.primaryInk)
+            .foregroundStyle(Palette.att)
             .padding(.horizontal, 14)
             .frame(minHeight: 36)
-            .background(Palette.primaryBg, in: Capsule())
+            .background(Palette.attTint, in: Capsule())
         }
         .buttonStyle(.plain)
       }
