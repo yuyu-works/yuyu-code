@@ -199,11 +199,15 @@ async function reportingRun(queueFollowUp = false) {
 }
 
 it('releases a folder change that would block a queued child turn owed to a routine', async () => {
-  const { window, host, exited, from, to, work, child, finish, activeTurn } =
+  const { window, host, exited, from, to, work, parent, child, finish, activeTurn } =
     await reportingRun(true)
   const change = await window.request('projects.changeFolder', { path: from, to })
   expect(change.current?.phase).toBe('waiting')
   finish(work, 'First issue checked.')
+  // The first report wakes the parent. It must finish that turn before it waits again.
+  const summary = await activeTurn(parent, 2)
+  expect(host.host.sessions.hasOpenRoutineChildSessions(parent, 'held')).toBe(true)
+  finish(summary, 'Waiting for the next issue.')
   await activeTurn(child, 2)
   expect(await window.request('projects.folderChange', undefined)).toMatchObject({
     current: null,
