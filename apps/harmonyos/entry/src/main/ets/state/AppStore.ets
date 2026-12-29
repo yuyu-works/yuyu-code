@@ -3741,9 +3741,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } else if (read !== undefined) {
       this.takePendingAsk(fullId, read, readKey, resolutionScope);
     } else if (live !== undefined && live.requests.length > 0) {
-      // What is shown is still the latest known; the next look asks again.
-      live.loading = false;
-      live.readKey = '';
+      // Keep the last cards visible, but publish that they need a successful read before answering.
+      this.setPendingAskState(fullId, withSessionChanges(live, { loading: false, readKey: '' }));
     } else {
       this.setPendingAskState(fullId, {
         resolutionScope,
@@ -3812,7 +3811,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       ? read.requests.filter((r: OpenRequest): boolean => answered.includes(permissionAnswerKey(fullId, r) ?? r.id))
       : undefined;
     const answeredHere = read.requests.length > 0 && requests.length === 0;
-    if (live !== undefined && !live.loading && live.failure === undefined && live.answeredHere === answeredHere &&
+    if (live !== undefined && live.readKey !== '' && !live.loading && live.failure === undefined && live.answeredHere === answeredHere &&
       live.askedAt === read.askedAt && sameOpenRequests(live.requests, requests) &&
       JSON.stringify(live.askedAtByEntry) === JSON.stringify(read.askedAtByEntry)) {
       live.readKey = readKey;

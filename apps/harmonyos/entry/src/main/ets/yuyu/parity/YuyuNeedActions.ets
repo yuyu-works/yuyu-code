@@ -60,7 +60,7 @@ function currentChoice(
   if (rows.length !== 1 || batchIdentity(rows[0]) !== pick.identity) return undefined;
   const item = rows[0];
   const state = store.pendingAsksBySession[target.sessionId];
-  if (state?.failure || overviewAlreadyAnswered(store, item)) return undefined;
+  if (state?.failure || state?.readKey === '' || overviewAlreadyAnswered(store, item)) return undefined;
   const now = choiceTarget(item, allow);
   return now && now.sessionId === target.sessionId && now.requestId === target.requestId &&
     now.optionId === target.optionId ? item : undefined;

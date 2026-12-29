@@ -1032,7 +1032,8 @@ struct Index {
     }
     const overview = next.parity?.kind === 'overview' || next.parity?.kind === 'need';
     if (overview && next.parity) {
-      existing.parity = { kind: next.parity.kind, hostId: next.parity.hostId, targetId: next.parity.targetId, visit: next.id };
+      existing.parity = { kind: next.parity.kind, hostId: next.parity.hostId, targetId: next.parity.targetId,
+        entryId: next.parity.entryId, visit: next.id };
     }
     if (next.draftQuote) existing.draftQuote = next.draftQuote;
     if (next.botAction) {
@@ -1091,7 +1092,8 @@ struct Index {
       this.pushRoute({ id: this.nextRouteId(), kind: 'search' });
     } else if ((page.kind === 'overview' || page.kind === 'need') && !this.topRoute() && this.useShellTabs()) {
       this.selectShellTab(1);
-      this.overviewRoute = { kind: page.kind, hostId: page.hostId, targetId: page.targetId, visit: this.nextRouteId() };
+      this.overviewRoute = { kind: page.kind, hostId: page.hostId, targetId: page.targetId,
+        entryId: page.entryId, visit: this.nextRouteId() };
     } else {
       this.pushRoute(this.shellRoute(page));
     }
@@ -3806,6 +3808,18 @@ struct Index {
     }
     const host = sessionId.split('/')[0];
     const scope = this.store.overviewResolutionScope(host);
+    const answering = press.action === 'allow' || press.action === 'deny' || press.action === 'reply';
+    const connection = answering ? this.store.hostConnectionGeneration(host) : 0;
+    const locks = securityLock.lockCount;
+    // Reconnecting often starts a read just before a notification action reaches the page.
+    // A failed read may retain the exact request from the notice. A timeout leaves the read in flight.
+    const waitError = answering && this.store.readingPendingAsks(sessionId)
+      ? await this.store.waitForPendingAsks(sessionId) : undefined;
+    if (this.security.locked || securityLock.isLocked || scope !== this.store.overviewResolutionScope(host)) return;
+    if (waitError) this.store.showToast(waitError, '', undefined, 'alert');
+    const ready = (): boolean => answering && !waitError && locks === securityLock.lockCount &&
+      connection === this.store.hostConnectionGeneration(host) && this.store.isHostConnected(host) &&
+      !this.store.readingPendingAsks(sessionId);
     const contentOf = (item: NeedItem): string => item.hostId === host ?
       NoticeSubjects.content(item, this.store.workflowOwner(), id => this.store.hostPairingKey(id)) : '';
     const before = noticedRequest(this.store.globalNeedItems(), sessionId, press.requestId);
@@ -3817,8 +3831,6 @@ struct Index {
     if (target === undefined && (press.action === 'allow' || press.action === 'deny' || press.action === 'reply')) {
       this.tellIfGone(sessionId, press.requestId);
     }
-    // A refresh retains the preceding round for display until the new requests arrive.
-    const ready = (): boolean => !this.store.pendingAsksBySession[sessionId]?.loading;
     const matches = verified && ready() && target?.hostOnline === true && contentOf(target) === content;
     const check = (id: string): void => {
       const current = noticedRequest(this.store.globalNeedItems(), sessionId, id);
@@ -3849,7 +3861,7 @@ struct Index {
         }
       }
     }
-    if (press.action === 'reply' && press.optionIndex !== undefined && target?.hostOnline === true &&
+    if (!waitError && press.action === 'reply' && press.optionIndex !== undefined && target?.hostOnline === true &&
       (asked?.kind !== 'questions' || entry?.question === undefined)) {
       this.store.showToast(systemTabletStrings(this.strings().language).notifChoiceChanged, '', undefined, 'alert');
     }
@@ -3878,7 +3890,7 @@ struct Index {
     if (scope !== this.store.overviewResolutionScope(host) || this.security.locked || securityLock.isLocked) return;
     if (press.action === 'reply' && press.replyText) NoticeSubjects.rememberReply(this.store.inboxNotes, host, press);
     if (!stillHere()) return;
-    this.pushShell({ kind: 'need', hostId: host,
+    this.pushShell({ kind: 'need', hostId: host, entryId: press.entryId,
       targetId: press.itemId || press.requestId || press.entryId || sessionId });
   }
 

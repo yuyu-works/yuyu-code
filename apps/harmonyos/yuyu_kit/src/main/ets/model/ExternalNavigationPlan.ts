@@ -797,11 +797,18 @@ export function parseExternalDeepLink(
   if (routeHost === 'overview' || routeHost === 'inbox') {
     const link: ExternalDeepLink = { kind: 'overview', rawUri: uri };
     const itemId = read('kettuItemId', 'itemId') ?? read('inboxItemId', 'needId');
+    // Already posted waiting summaries used the full session id for both fields.
+    if (matchedPrefix === CUSTOM_SCHEME_PREFIX && routeHost === 'overview' && !subPath && query.inbox === '1' &&
+      hostId && sessionId && sessionId === itemId && sessionId.startsWith(hostId + '/') &&
+      sessionId.length > hostId.length + 1 && !requestId && !entryId && !taskId && !routineId) {
+      return { kind: 'session', hostId, sessionId, rawUri: uri };
+    }
     if (routeHost === 'inbox' || subPath === 'inbox' || query.inbox === '1' || itemId || requestId) link.inbox = true;
     if (hostId) link.hostId = hostId;
     if (itemId) link.itemId = itemId;
     if (requestId) link.requestId = requestId;
     if (sessionId) link.sessionId = sessionId;
+    if (entryId && sessionId && itemId?.startsWith(sessionId + '::')) link.entryId = entryId;
     if (taskId) link.taskId = taskId;
     if (routineId) link.routineId = routineId;
     return link;

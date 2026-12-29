@@ -189,7 +189,7 @@ export struct YuyuInboxDetailPage {
   /** Before `rowId`, which is looked up in it, since ArkUI hands changed props over in this order. */
   @Prop @Watch('onQueueChanged') hostScope: string | null = null;
   @Prop @Watch('onForegroundChanged') pageVisible: boolean = true;
-  visitCurrent: () => boolean = () => true;
+  visitCurrent: (readOnly?: boolean) => boolean = () => true;
   @BuilderParam taskCard?: (row: NeedItem, view: TaskViewSummary) => void;
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   /** Key of the review item to open (`need.id`, `bot-delivery:...`, or `msg:...`); see `view` for the one shown. */
@@ -226,6 +226,8 @@ export struct YuyuInboxDetailPage {
   @State diffOpenedKey: string = '';
   @State submitting: boolean = false;
   private answerId: string = '';
+  @State private stageHeight: number = 0;
+  @State private scrollWhileFocused: boolean | null = null;
   @State dockHeight: number = 0;
   @State dockRowWidth: number = 0;
   @State pendingNote: PendingDecisionNote | null = null;
@@ -238,6 +240,7 @@ export struct YuyuInboxDetailPage {
   @State compareHostId: string = '';
   @State compareSessionId: string = '';
   private compareCheck: AnswerCheck | undefined = undefined;
+  private compareRead?: () => Promise<boolean> | undefined;
 
   private desk: ReviewDesk<UnifiedReviewItem> = new ReviewDesk<UnifiedReviewItem>(
     (item: UnifiedReviewItem): string => item.key,
@@ -390,7 +393,11 @@ export struct YuyuInboxDetailPage {
    */
   private mayAnswer(item: UnifiedReviewItem): boolean {
     if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() || this.answersWait) return false;
-    if (this.readyForAnswer(item) && this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
+    if (item.needItem?.sessionId && !item.needItem.hostOnline) {
+      this.store.showToast(requestStrings(this.lang).batchOfflineError, '', undefined, 'alert');
+      return false;
+    }
+    if (this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
     this.reloadItem();
     return false;
   }
@@ -399,7 +406,35 @@ export struct YuyuInboxDetailPage {
     const need = item.needItem;
     if (!need?.sessionId) return true;
     const pending = this.store.pendingAsksBySession[need.sessionId];
-    return need.hostOnline && !pending?.failure && !this.store.readingPendingAsks(need.sessionId);
+    return need.hostOnline && !pending?.failure && pending?.readKey !== '' &&
+      !this.store.readingPendingAsks(need.sessionId);
+  }
+
+  // Embedded cards reserve their own buttons. The ordinary, up-to-date path stays synchronous.
+  private pendingRead(item: UnifiedReviewItem): Promise<boolean> | undefined {
+    return this.readyForAnswer(item) ? undefined : this.waitForAnswerRead(item);
+  }
+
+  /** Keep the tapped action reserved while a retained card catches up with its computer. */
+  private async waitForAnswerRead(item: UnifiedReviewItem): Promise<boolean> {
+    const sessionId = item.needItem?.sessionId;
+    if (!sessionId) return true;
+    const visit = this.linkVisit;
+    const shown = this.desk.idOf(item);
+    const connected = this.store.overviewBatchGuard(item.hostId);
+    if (!this.store.readingPendingAsks(sessionId)) this.store.refreshPendingAsks([sessionId], true);
+    const error = await this.store.waitForPendingAsks(sessionId);
+    if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() ||
+      visit !== this.linkVisit || !this.store.isCurrentOverviewResolution(item)) return false;
+    if (error || !connected() || !this.readyForAnswer(item)) {
+      this.store.showToast(error || needWords(this.lang).failed, '', undefined, 'alert', 4.5);
+      return false;
+    }
+    if (shown !== this.desk.idOf(item)) {
+      this.reloadItem();
+      return false;
+    }
+    return this.mayAnswer(item);
   }
 
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
@@ -408,10 +443,14 @@ export struct YuyuInboxDetailPage {
     const visit = this.linkVisit;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && this.pageVisible && this.visitCurrent() && !this.answersWait &&
-        visit === this.linkVisit && shown === this.desk.idOf(item) && this.readyForAnswer(item) &&
+        visit === this.linkVisit && shown === this.desk.idOf(item) &&
         (item.kind === 'message' || this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) &&
         this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
-        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
+        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) {
+        if (this.readyForAnswer(item)) return;
+        this.store.showToast(needWords(this.lang).failed, '', undefined, 'alert');
+        throw new AnswerNotShown(sentTo);
+      }
       this.reloadItem();
       throw new AnswerNotShown(overviewStrings(this.lang).detailItemChanged);
     };
@@ -450,6 +489,7 @@ export struct YuyuInboxDetailPage {
   private async answerOnCard(item: UnifiedReviewItem, send: (check: AnswerCheck) => Promise<boolean>): Promise<void> {
     if (this.submitting || !this.mayAnswer(item) || !this.beginAnswer(item)) return;
     try {
+      if (!this.readyForAnswer(item) && !await this.waitForAnswerRead(item)) return;
       if (!await send(this.checkFor(item))) return;
       // A new form can occupy the same row before the previous receipt arrives.
       if (item.needItem?.request?.kind === 'mcp_ask' && this.queueItems().some(row => row.key === item.key)) return;
@@ -928,9 +968,10 @@ export struct YuyuInboxDetailPage {
     const active = this.store.overviewBatchGuard(item.hostId);
     const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
     const turn = this.decisionTurn(need.sessionId, current);
-    const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
+      if (!this.readyForAnswer(item) && !await this.waitForAnswerRead(item)) return;
+      const original = this.store.pendingAsksBySession[need.sessionId];
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
         perm.requestId,
@@ -1046,9 +1087,10 @@ export struct YuyuInboxDetailPage {
     const active = this.store.overviewBatchGuard(item.hostId);
     const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
     const turn = this.decisionTurn(need.sessionId, current);
-    const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
+      if (!this.readyForAnswer(item) && !await this.waitForAnswerRead(item)) return;
+      const original = this.store.pendingAsksBySession[need.sessionId];
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
         perm.requestId,
@@ -1446,6 +1488,7 @@ export struct YuyuInboxDetailPage {
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
           check: this.compareCheck,
+          pendingRead: this.compareRead,
           onDismiss: (): void => { this.compareDecision = null; },
         });
       }
@@ -1454,18 +1497,27 @@ export struct YuyuInboxDetailPage {
     .height('100%');
   }
 
+  // Keep at least 120 vp for reading after the buttons wrap and the navigation bar takes its space.
+  private scrollActions(): boolean {
+    // Keyboard resize must not move the focused input to a different parent.
+    return this.scrollWhileFocused ?? (this.stageHeight > 0 && this.stageHeight - this.dockHeight < 120);
+  }
+
   @Builder
   private Stage(item: UnifiedReviewItem) {
     Stack({ alignContent: Alignment.Bottom }) {
       this.DetailStageScroll(item);
 
-      // Sticky bottom unified action dock (for plain permission, plan, bot delivery, and agentInbox)
-      if (this.showsUnifiedBottomDock(item)) {
+      if (this.showsUnifiedBottomDock(item) && !this.scrollActions()) {
         this.StickyActionDock(item);
       }
     }
     .width('100%')
-    .height('100%');
+    .height('100%')
+    .onAreaChange((_before: Area, now: Area): void => {
+      const height = Number(now.height);
+      if (height > 0 && Math.abs(height - this.stageHeight) >= 1) this.stageHeight = height;
+    });
   }
 
   @Builder
@@ -1741,39 +1793,40 @@ export struct YuyuInboxDetailPage {
   @Builder
   private DetailStageScroll(item: UnifiedReviewItem) {
     Scroll() {
-      Column({ space: 16 }) {
-        // Unified reading header (status pill + waiting duration + title + source subtitle)
-        this.StageHeader(item);
+      Column() {
+        Column({ space: 16 }) {
+          this.StageHeader(item);
+          this.ContextChipsRow(item);
+          Divider().color(this.palette.lineSubtle);
 
-        // Context preview chips bar (Diff / Artifacts / Recent thread -> native bindSheet)
-        this.ContextChipsRow(item);
-
-        Divider().color(this.palette.lineSubtle);
-
-        // Type-specific single-layer reading body
-        Column() {
-          if (item.kind === 'blocking' && item.needItem !== undefined) {
-            this.BlockingBody(item, item.needItem);
-          } else if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
-            this.BotDeliveryBody(item.botRequest);
-          } else if (item.kind === 'message' && item.inboxItem !== undefined) {
-            this.AgentInboxBody(item, item.inboxItem);
+          Column() {
+            if (item.kind === 'blocking' && item.needItem !== undefined) {
+              this.BlockingBody(item, item.needItem);
+            } else if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
+              this.BotDeliveryBody(item.botRequest);
+            } else if (item.kind === 'message' && item.inboxItem !== undefined) {
+              this.AgentInboxBody(item, item.inboxItem);
+            }
           }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .enabled(!this.answersWait)
+          .opacity(this.answersWait && !this.showsUnifiedBottomDock(item) ? ANSWER_WAIT_OPACITY : 1);
         }
         .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .enabled(!this.answersWait)
-        .opacity(this.answersWait && !this.showsUnifiedBottomDock(item) ? ANSWER_WAIT_OPACITY : 1);
+        .constraintSize({ maxWidth: 680 })
+        .padding({
+          left: 18,
+          right: 18,
+          top: 16,
+          bottom: this.showsUnifiedBottomDock(item) ? (this.scrollActions() ? 16 : this.dockHeight + 16) : this.bottomInset + 32,
+        })
+        .alignItems(HorizontalAlign.Start);
+        if (this.showsUnifiedBottomDock(item) && this.scrollActions()) {
+          this.StickyActionDock(item);
+        }
       }
-      .width('100%')
-      .constraintSize({ maxWidth: 680 })
-      .padding({
-        left: 18,
-        right: 18,
-        top: 16,
-        bottom: this.showsUnifiedBottomDock(item) ? (this.dockHeight + 16) : (this.bottomInset + 32),
-      })
-      .alignItems(HorizontalAlign.Start);
+      .width('100%');
     }
     .align(Alignment.Top)
     .width('100%')
@@ -1965,6 +2018,7 @@ export struct YuyuInboxDetailPage {
         hideReplyInstead: true,
         inSheet: true,
         onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
+        pendingRead: () => this.pendingRead(item),
         check: this.checkFor(item),
         onAnswered: (): void => {
           if (!this.store.isCurrentOverviewResolution(item)) return;
@@ -1988,6 +2042,7 @@ export struct YuyuInboxDetailPage {
         },
         onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
           this.compareCheck = this.checkFor(item);
+          this.compareRead = () => this.pendingRead(item);
           this.compareDecision = decEntry;
           this.compareInitialOptionId = selectedOptionId;
           this.compareHostId = need.hostId;
@@ -2051,6 +2106,7 @@ export struct YuyuInboxDetailPage {
         linkApproval: (): LinkApproval => {
           const original = this.store.pendingAsksBySession[need.sessionId!];
           return { store: this.store, sessionId: need.sessionId!, visible: this.linkPage(), check: this.checkFor(item),
+            pendingRead: () => this.pendingRead(item),
             current: (): boolean => !this.closed && this.hostForeground && !this.answersWait && !this.submitting &&
               this.desk.maySend(item, this.drawn.id, req.entry!.permission!.requestId) &&
               this.store.isCurrentOverviewResolution(item),
@@ -2076,6 +2132,7 @@ export struct YuyuInboxDetailPage {
         store: this.store,
         hostId: need.hostId,
         entry: req.entry.botChannelReply,
+        pendingRead: () => this.pendingRead(item),
         online: need.hostOnline,
         palette: this.approvalPalette(),
         lang: this.lang,
@@ -2094,6 +2151,7 @@ export struct YuyuInboxDetailPage {
           hostId: need.hostId,
           sessionId: need.sessionId,
           entry: req.entry.botWorkRequest,
+          pendingRead: () => this.pendingRead(item),
           palette: this.approvalPalette(),
           lang: this.lang,
           isDark: this.isDark,
@@ -2437,7 +2495,7 @@ export struct YuyuInboxDetailPage {
   }
 
   private openAttachment(item: UnifiedReviewItem, attachment: ResolvedInboxAttachment): void {
-    if (this.closed || !this.pageVisible || !this.visitCurrent() || !this.store.isCurrentOverviewResolution(item)) return;
+    if (this.closed || !this.pageVisible || !this.visitCurrent(true) || !this.store.isCurrentOverviewResolution(item)) return;
     if (attachment.url) this.handleItemUrl(attachment.url, item.hostId);
     else if (attachment.artifact) {
       const art = attachment.artifact;
@@ -2532,7 +2590,7 @@ export struct YuyuInboxDetailPage {
         ForEach(this.queueItems().filter(row => row.key !== item.key), (row: UnifiedReviewItem) => {
           Text(row.inboxItem?.title ?? '').width('100%').padding(10).borderRadius(10)
             .backgroundColor(this.approvalPalette().subtle).fontColor(this.approvalPalette().ink)
-            .onClick((): void => { if (!this.submitting && this.visitCurrent()) this.onSelectKey?.(row.key); });
+            .onClick((): void => { if (!this.submitting && this.visitCurrent(true)) this.onSelectKey?.(row.key); });
         }, (row: UnifiedReviewItem): string => reviewItemRevision(row, this.lang));
       }
 
@@ -2750,6 +2808,9 @@ export struct YuyuInboxDetailPage {
             .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .padding({ left: 12, right: 12 })
+            .onFocus((): void => { this.scrollWhileFocused = this.scrollActions(); })
+            .onBlur((): void => { this.scrollWhileFocused = null; })
+            .onDisAppear((): void => { this.scrollWhileFocused = null; })
             .onChange((val: string): void => { this.editNote(val); });
         }
 
@@ -2785,7 +2846,7 @@ export struct YuyuInboxDetailPage {
     .padding({ left: 12, right: 12, bottom: Math.max(12, this.bottomInset + 10) })
     .onAreaChange((_before: Area, now: Area): void => {
       const height = Number(now.height);
-      if (Math.abs(height - this.dockHeight) >= 1) this.dockHeight = height;
+      if (height > 0 && Math.abs(height - this.dockHeight) >= 1) this.dockHeight = height;
     });
   }
 
