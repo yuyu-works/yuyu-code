@@ -11,8 +11,12 @@ import {
   serverCommand,
   serverHeaders,
 } from '../../agent-host/marketplace/servers'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import { createLogger } from '../log'
+import { MarketKeys, marketKeysFile } from '../market-keys'
 import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
+import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
 import { manager, removeDevices } from './test-devices'
 import { host, type TestHost } from './test-hosts'
@@ -92,9 +96,9 @@ async function computers(domains = ALL) {
   const gateway = new FakeSyncGateway()
   const a = await host(gateway, 'dev-a', undefined, domains)
   const b = await host(gateway, 'dev-b', a, domains)
-  for (const { device, keys } of [a, b]) {
-    device.settings.onChange((_, changed) => {
-      if (changed.has('marketplace')) keys.prune()
+  for (const on of [a, b]) {
+    on.device.settings.onChange((_, changed) => {
+      if (changed.has('marketplace')) on.keys.prune()
     })
   }
   const settle = async (...syncs: ConfigSyncManager[]) => {
@@ -718,16 +722,91 @@ describe('a server that was changed on another computer', () => {
 })
 
 describe('the values of a server that is not here yet', () => {
+  const other = {
+    ...server(at(ONE)),
+    id: 'manual:22222222-3c1e-4d7a-9b52-0d7f6f0a4c22',
+    name: 'other',
+  }
+  const save = (on: TestHost, value: string) =>
+    on.keys.set({ serverId: other.id, values: { Authorization: value } }, 'phone')
+
+  /** Start with neither the vault's installed server list nor the sync manager in memory. */
+  async function restart(on: TestHost, gateway: FakeSyncGateway) {
+    const { dir, settings } = on.device
+    await on.keys.flush()
+    const keys = await MarketKeys.load({
+      file: marketKeysFile(dir),
+      cipher: NO_SYSTEM_ENCRYPTION,
+      plainTextAllowed: true,
+      servers: () => settings.get().marketplace.mcp,
+      changed: () => {},
+      log: createLogger('mcp-key-targets'),
+    })
+    await keys.flush()
+    on.keys = keys
+    on.adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings, marketKeys: keys })
+    return { ...on, ...approving(on, gateway, 'dev-b') }
+  }
+
+  it.each([false, true])(
+    'keeps new inputs and their targets through an unrelated save and restart (old input: %s)',
+    async (existing) => {
+      const { gateway, a, b, settle } = await computers()
+      const c = await host(gateway, 'dev-c', a, ALL)
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      const old = existing ? [input('OLD_KEY', true)] : []
+      const before: McpSpec = { type: 'stdio', command: 'notes', args: ['old'], env: old }
+      const install = (spec: McpSpec) =>
+        a.device.settings.update({ marketplace: { mcp: [other, server(spec)] } })
+      install(before)
+      if (existing) await type(a, OTHER_KEY, 'OLD_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      install(command(['new'], old))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync, c.sync)
+      expect(argsOf(b)).toEqual(['old'])
+      expect(await sync.listPendingApprovals()).toHaveLength(1)
+      const targets = a.keys.contentsForHost().keyTargets?.[ID]?.NOTES_KEY
+      await save(b, OTHER_KEY)
+      const again = await restart(b, gateway)
+      await settle(again.sync, a.sync, c.sync)
+      for (const on of [a, c, again]) {
+        const { values, keyTargets } = on.keys.contentsForHost()
+        expect(values[ID]).toEqual({
+          NOTES_KEY: KEY,
+          ...(existing ? { OLD_KEY: OTHER_KEY } : {}),
+        })
+        expect(keyTargets?.[ID]?.NOTES_KEY).toEqual(targets)
+      }
+      expect(argsOf(again)).toEqual(['old'])
+      await again.approve()
+      expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      if (!existing) expect(sentBy(again)).toEqual(['new', KEY])
+    },
+  )
+
+  it('does not delete keys for a rejected server on a cold start', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const c = await host(gateway, 'dev-c', a, ALL)
+    const { sync } = approving(b, gateway, 'dev-b')
+    a.device.settings.update({ marketplace: { mcp: [other, server(command(['serve']))] } })
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync, c.sync)
+    const [pending] = await sync.listPendingApprovals()
+    await sync.rejectExecutables([pending!.id])
+    const again = await restart(b, gateway)
+    expect(serverOf(again)).toBeUndefined()
+    expect(again.keys.contentsForHost().values[ID]).toBeUndefined()
+    await save(again, OTHER_KEY)
+    await settle(again.sync, a.sync, c.sync, again.sync)
+    expect(sentBy(a)).toEqual(['serve', KEY])
+    expect(sentBy(c)).toEqual(['serve', KEY])
+  })
+
   it('survive saving another server key while the command awaits approval', async () => {
     const { gateway, a, b, settle } = await computers()
     const { sync, approve } = approving(b, gateway, 'dev-b')
-    const other = {
-      ...server(at(ONE)),
-      id: 'manual:22222222-3c1e-4d7a-9b52-0d7f6f0a4c22',
-      name: 'other',
-    }
-    const save = (on: TestHost, value: string) =>
-      on.keys.set({ serverId: other.id, values: { Authorization: value } }, 'phone')
     a.device.settings.update({ marketplace: { mcp: [other] } })
     await save(a, KEY)
     await settle(a.sync, sync)
@@ -768,6 +847,7 @@ describe('the values of a server that is not here yet', () => {
 
   it.each(['clear', 'uninstall'])('syncs an explicit %s during a pending update', async (how) => {
     const { gateway, a, b, settle } = await computers()
+    const c = await host(gateway, 'dev-c', a, ALL)
     const { sync, approve } = approving(b, gateway, 'dev-b')
     put(a, command(['serve']))
     await type(a, KEY, 'NOTES_KEY')
@@ -775,13 +855,15 @@ describe('the values of a server that is not here yet', () => {
     await approve()
     expect(sentBy(b)).toEqual(['serve', KEY])
     put(a, command(['update']))
-    await settle(a.sync, sync)
+    await settle(a.sync, sync, c.sync)
+    expect(c.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
     expect(await sync.listPendingApprovals()).toHaveLength(1)
     if (how === 'clear') await b.keys.set({ serverId: ID, values: { NOTES_KEY: null } })
     else b.device.settings.update({ marketplace: { mcp: [] } })
     await b.keys.flush()
-    await settle(sync, a.sync)
+    await settle(sync, a.sync, c.sync)
     expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+    expect(c.keys.contentsForHost().values[ID]).toBeUndefined()
   })
 
   it('stay in the cloud and arrive with it once it is approved', async () => {

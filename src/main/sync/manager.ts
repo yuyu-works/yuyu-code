@@ -100,12 +100,7 @@ import {
 } from './pending-apply'
 import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
-import {
-  approvalValue,
-  recordApprovals,
-  recoverPendingInputs,
-  type StagedExecutableEntry,
-} from './staged-executables'
+import * as stagedCommands from './staged-executables'
 import {
   noteLocalChoices,
   settleLocalChoices,
@@ -290,6 +285,7 @@ export interface SyncApplyBatch {
     replaces?: boolean
   }>
   expectedPluginSecrets?: MarketKeyValues
+  pendingMcpInputs?: ReadonlyMap<string, ReadonlySet<string>>
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
@@ -707,6 +703,7 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
+  hadMcp?: true
   /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
@@ -774,7 +771,7 @@ export interface PersistedSyncState {
   conflicts: PersistedConflictCopy[]
   /** Last remote state. Unsent notices are derived from the open conflicts. */
   noticeGroups: Record<string, UploadItem['entry'] & { notice: ConflictNotice }>
-  stagedExecutables: Record<string, StagedExecutableEntry>
+  stagedExecutables: Record<string, stagedCommands.StagedExecutableEntry>
   /** What the last round could not sync from here. */
   issues: SyncIssue[]
   /** Broken cloud items, kept until they change, since the cursor has moved past them. */
@@ -2073,14 +2070,14 @@ export class ConfigSyncManager {
       const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
       const gaps = new SyncGaps(snapshotBefore)
       const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
-      const stagedList: StagedExecutableEntry[] = []
+      const stagedList: stagedCommands.StagedExecutableEntry[] = []
       const ready = pulls.filter((id) => {
         const staged = this.state.stagedExecutables[id]
         if (!staged) return true
         const { domain, itemId, record } = staged
         if (domain === 'mcp' && gaps.has(domain, itemId)) return false
         const current = snapshotBefore.mcp[itemId]
-        const value = approvalValue(staged, current)
+        const value = stagedCommands.approvalValue(staged, current)
         if (value === null) {
           const prev = this.state.items[itemKey(domain, itemId)]!
           this.keepConcurrentChange(
@@ -2097,7 +2094,7 @@ export class ConfigSyncManager {
       const approved = await this.gate.approve(ready)
 
       if (batch.upserts.length > 0) {
-        recoverPendingInputs(this.state, snapshotBefore)
+        stagedCommands.recoverPendingInputs(this.state, snapshotBefore)
         await this.backupStore.createBackup({
           reason: 'pre-approval-apply',
           domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
@@ -2109,7 +2106,13 @@ export class ConfigSyncManager {
         })
         const applyResult = await this.applyLocally(batch)
 
-        recordApprovals(this.state, stagedList, snapshotBefore, this.options.deviceId, this.now())
+        stagedCommands.recordApprovals(
+          this.state,
+          stagedList,
+          snapshotBefore,
+          this.options.deviceId,
+          this.now(),
+        )
         this.recordApplyOutcomes(batch.upserts, applyResult)
       }
       await this.saveState()
@@ -2127,13 +2130,7 @@ export class ConfigSyncManager {
       for (const item of rejected) {
         const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
         if (conflict) delete conflict.pendingChoice
-        const staged = this.state.stagedExecutables[item.id]
-        if (staged) {
-          const key = itemKey(staged.domain, staged.itemId)
-          const existing = this.state.items[key]
-          if (existing) existing.gated = true
-        }
-        delete this.state.stagedExecutables[item.id]
+        stagedCommands.reject(this.state, item.id)
       }
       if (rejected.length > 0) await this.saveState()
       return rejected
@@ -4433,8 +4430,10 @@ export class ConfigSyncManager {
         }),
     ]
 
+    const pendingMcpInputs = stagedCommands.pendingInputs(state)
     const result = await this.applyLocally({
       ...batch,
+      ...(pendingMcpInputs.size ? { pendingMcpInputs } : {}),
       settings: this.withClearedModes(before, incoming),
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
@@ -5401,7 +5400,7 @@ export class ConfigSyncManager {
   ): void {
     const { state, now } = round
     const { includeUnknown } = options
-    recoverPendingInputs(state, local.exported)
+    stagedCommands.recoverPendingInputs(state, local.exported)
     this.releaseHeld(state, local)
     settleAgreedBookmarks(
       state,
@@ -5472,6 +5471,7 @@ export class ConfigSyncManager {
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
+      if (domain === 'secrets') stagedCommands.noteInstalledServers(state, local.exported)
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
         if (entry.record.domain !== domain || seen.has(itemId) || entry.record.deleted) continue
@@ -5503,6 +5503,7 @@ export class ConfigSyncManager {
           }
           continue
         }
+        if (!stagedCommands.canDeleteInputs(state, entry, this.options.deviceId)) continue
         if (!this.canUploadDeletion(domain, itemId)) {
           if (!includeUnknown) pluginIds.retrySecret(state, entry, local, this.options.adapter)
           continue
@@ -6209,6 +6210,7 @@ export class ConfigSyncManager {
     uploads.sort(keysLast)
 
     for (const entry of deletions) {
+      if (!stagedCommands.canDeleteInputs(state, entry, this.options.deviceId)) continue
       if (!this.canUploadDeletion(entry.record.domain, entry.record.itemId)) continue
       if (this.isKeyAhead(round, local, entry)) continue
       this.checkLive()

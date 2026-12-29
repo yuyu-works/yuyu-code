@@ -130,6 +130,8 @@ type Targets = Map<string, Map<string, string[]>>
 interface Contents {
   keys: Keys
   targets: Targets
+  /** Local only. Synced inputs declared by a command still waiting to replace this one. */
+  waiting?: Map<string, string[]>
   oauth: Map<string, string>
   agentEnv: Map<string, Map<string, string>>
   pluginSecrets: Keys
@@ -523,6 +525,15 @@ function parseContents(
   }
   if (!isRecord(raw)) return null
   const keys = parseValues(raw.values)
+  const waiting = new Map<string, string[]>()
+  if (isRecord(raw.waitingInputs)) {
+    for (const [id, names] of Object.entries(raw.waitingInputs)) {
+      const inputs = keys?.get(id)
+      if (!inputs || !Array.isArray(names)) continue
+      const kept = [...inputs.keys()].filter((name) => names.includes(name))
+      if (kept.length) waiting.set(id, kept)
+    }
+  }
   const oauth = parseOAuth(raw.oauth)
   const agentEnv = version === 3 ? parseValues(raw.agentEnv) : new Map()
   // Added within version 3: a file without it holds none.
@@ -550,6 +561,7 @@ function parseContents(
     providerQueries && {
       keys,
       targets: raw.keyTargets === undefined ? first(keys) : parseTargets(raw.keyTargets, keys),
+      waiting,
       oauth,
       agentEnv,
       pluginSecrets,
@@ -627,6 +639,7 @@ function pruned(
   {
     keys,
     targets,
+    waiting,
     oauth,
     agentEnv,
     pluginSecrets,
@@ -656,7 +669,11 @@ function pruned(
   for (const server of servers) {
     const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
     const declared = inputsOf(server.spec)
-    const kept = new Map([...(before.keys ?? [])].filter(([name]) => declared.has(name)))
+    const pending = waiting?.get(server.id)?.filter((name) => !declared.has(name))
+    if (pending?.length) (next.waiting ??= new Map()).set(server.id, pending)
+    const kept = new Map(
+      [...(before.keys ?? [])].filter(([name]) => declared.has(name) || pending?.includes(name)),
+    )
     const previous = knownSpec(known, server.id)
     // What was here before its server came all at once, so each list holds beside the others.
     const isFirst = known !== null && !previous
@@ -683,7 +700,10 @@ function pruned(
 }
 
 function sameContents(a: Contents, b: Contents): boolean {
-  return JSON.stringify(contentsObject(a)) === JSON.stringify(contentsObject(b))
+  return (
+    isDeepStrictEqual(a.waiting ?? new Map(), b.waiting ?? new Map()) &&
+    JSON.stringify(contentsObject(a)) === JSON.stringify(contentsObject(b))
+  )
 }
 
 /** A patch's shape, before it is checked against the server it names. */
@@ -1486,6 +1506,7 @@ export class MarketKeys {
       botChannelSecrets?: Record<string, Record<string, string> | null>
     },
     snapshots?: {
+      pendingMcpInputs?: ReadonlyMap<string, ReadonlySet<string>>
       expected?: MarketKeyValues
       isCurrent?: PluginVersionCheck
       conflicts: Set<string>
@@ -1622,6 +1643,7 @@ export class MarketKeys {
       }
       applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
       const targets: Targets = new Map(this.contents.targets)
+      const waiting = new Map(this.contents.waiting)
       const moved: string[] = []
       for (const id of Object.keys(patch.mcpValues ?? {})) {
         const before = { keys: this.contents.keys.get(id), targets: targets.get(id) }
@@ -1629,12 +1651,19 @@ export class MarketKeys {
         const server = this.options.servers()?.find((each) => each.id === id)
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
         const inputs = keys.get(id) ?? new Map<string, string>()
-        const lists = listsFrom(server, names, (name) =>
-          targetsForKeyAlone(syncedTargets(synced?.[name]), name, inputs.get(name) ?? '', server),
+        const declared = server && inputsOf(server.spec)
+        const staged = snapshots?.pendingMcpInputs?.get(id)
+        const pending = [...inputs.keys()].filter(
+          (name) => declared && !declared.has(name) && staged?.has(name),
         )
+        if (pending.length) waiting.set(id, pending)
+        else waiting.delete(id)
+        const incoming = (name: string) =>
+          targetsForKeyAlone(syncedTargets(synced?.[name]), name, inputs.get(name) ?? '', server)
+        const lists = listsFrom(server, names, incoming)
         // One that is in use here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
-          (server && kept) ?? lists(name) ?? []
+          (server && kept) ?? (pending.includes(name) ? incoming(name) : lists(name)) ?? []
         put(targets, id, nextTargets(server, server?.spec, before, inputs, given))
         if (server && movedInputs(server, server.spec, before, inputs).length > 0) moved.push(id)
       }
@@ -1705,6 +1734,7 @@ export class MarketKeys {
       const next: Contents = {
         keys,
         targets,
+        waiting,
         oauth,
         agentEnv,
         pluginSecrets,
@@ -1909,6 +1939,7 @@ export class MarketKeys {
     }
     const plain = {
       ...contentsObject(contents),
+      ...(contents.waiting?.size ? { waitingInputs: Object.fromEntries(contents.waiting) } : {}),
       ...(cleared.size
         ? { clearedPlugins: { source: 'user', revision, plugins: [...cleared] } }
         : {}),

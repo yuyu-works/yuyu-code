@@ -2306,6 +2306,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       let reason = keysClosed
       try {
         await keys?.applySyncSecrets(marketSecretsPatch, {
+          pendingMcpInputs: batch.pendingMcpInputs,
           expected: batch.expectedPluginSecrets,
           isCurrent: batch.pluginChoiceCurrent,
           conflicts: pluginConflicts,
