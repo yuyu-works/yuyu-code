@@ -24,7 +24,7 @@ import type { ProcessDriver } from '../driver'
 import { EnvironmentService } from '../shell-env'
 import { TextRing } from '../ring'
 import { newTurnScope } from '../session-updates'
-import type { AgentsFile } from '../storage'
+import { parseAgentsFile, type AgentsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
 import { AcpConnection, inProcessTransport } from './connection'
 
@@ -1726,6 +1726,58 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
       expect(runProgram).toHaveBeenCalledTimes(3)
       expect(saved.at(-1)?.agents[WORK]?.usageRefusedAt).toBe(clock)
       expect(shown(agents)).toEqual({ used: [28], reason: undefined, error: undefined })
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('keeps region refusal across restarts for balances-only accounts', async () => {
+    let clock = 1_765_200_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const folder = await tempFolder('kettu-agy-region-')
+      await signInWork(folder, 'work@example.com')
+      const balance: ProviderBalance = { label: 'Credits', amount: 500, currency: 'credits' }
+      const liveRef = { count: 1 }
+      const readLiveLimits = async () => ({ limits: [], balances: [balance] })
+      const saved: AgentsFile[] = []
+      const first = await createRefusedWork({
+        folder,
+        liveRef,
+        readLiveLimits,
+        remember: (file) => saved.push(file),
+      })
+      await first.agents.refreshLimits(WORK, { force: true })
+      expect(first.agents.status(WORK).balances).toEqual([balance])
+      expect(saved.at(-1)?.agents[WORK]?.usageRefusedAt).toBe(clock)
+      await first.agents.stopAll()
+
+      const parsed = parseAgentsFile(
+        JSON.parse(JSON.stringify(saved.at(-1)!)) as Record<string, unknown>,
+      )
+      expect(typeof parsed).not.toBe('string')
+      expect((parsed as AgentsFile).agents[WORK]?.usageRefusedAt).toBe(clock)
+
+      liveRef.count = 0
+      const { agents, runProgram } = await createRefusedWork({
+        folder,
+        liveRef,
+        readLiveLimits,
+        remember: (file) => saved.push(file),
+      })
+      agents.restore(parsed as AgentsFile)
+      await agents.refreshLimits(WORK)
+      expect(runProgram).not.toHaveBeenCalled()
+      expect(agents.status(WORK).balances).toEqual([balance])
+      expect(agents.status(WORK).limitsError).toBeUndefined()
+
+      clock += 6 * 3_600_000
+      await agents.refreshLimits(WORK)
+      expect(runProgram).toHaveBeenCalledTimes(1)
+      expect(saved.at(-1)?.agents[WORK]?.usageRefusedAt).toBe(clock)
+      expect(agents.status(WORK).limitsError).toBeUndefined()
 
       await agents.stopAll()
     } finally {

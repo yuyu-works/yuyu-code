@@ -2703,7 +2703,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(signIn ? { signIn } : {}),
         ...(acceptedEmail ? { acceptedEmail } : {}),
         ...(limitsOwner ? { limitsOwner } : {}),
-        ...(limits.length > 0 && isTime(entry.usageRefusedAt)
+        ...((limits.length > 0 || balances.length > 0) && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),
         ...(subscription ? { subscription } : {}),
