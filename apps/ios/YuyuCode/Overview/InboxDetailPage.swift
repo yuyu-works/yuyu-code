@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Pushed reading & answering detail page for any Inbox item (`g15-inbox-perm`, `m-pick`, `m-handoff`),
 /// with centered section position (`1 of 3 · Needs you`), prev/next navigation chevrons, kind-specific
@@ -15,8 +15,6 @@ struct InboxDetailPage: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @State private var current: InboxDetailRoute
-  @State private var replyText = ""
-  @State private var selectedOptionId: String?
   @State private var busy = false
   @State private var inlineError: String?
   @State private var bottomInset: CGFloat = 0
@@ -118,7 +116,7 @@ struct InboxDetailPage: View {
       selectRoute(next)
     }
     .onChange(of: current, initial: true) { _, route in
-      prepareDraft(for: route)
+      markRead(route)
     }
     .task(id: current) {
       await loadContext(for: current)
@@ -129,9 +127,7 @@ struct InboxDetailPage: View {
 
   private func selectRoute(_ route: InboxDetailRoute) {
     current = route
-    replyText = ""
     inlineError = nil
-    prepareDraft(for: route)
   }
 
   private func step(_ delta: Int, in routes: [InboxDetailRoute], from index: Int?) {
@@ -155,22 +151,12 @@ struct InboxDetailPage: View {
     }
   }
 
-  private func prepareDraft(for route: InboxDetailRoute) {
-    replyText = ""
-    inlineError = nil
-    switch route {
-    case .message(let hostId, let itemId):
-      if let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId) {
-        selectedOptionId = scoped.item.recommendedOption?.id
-        if scoped.item.unread, let host = app.host(hostId) {
-          app.agentInbox.markRead(host: host, item: scoped.item, unread: false)
-        }
-      } else {
-        selectedOptionId = nil
-      }
-    case .doneBlocking:
-      selectedOptionId = nil
-    }
+  private func markRead(_ route: InboxDetailRoute) {
+    guard case .message(let hostId, let itemId) = route,
+      let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId),
+      scoped.item.unread, let host = app.host(hostId)
+    else { return }
+    app.agentInbox.markRead(host: host, item: scoped.item, unread: false)
   }
 
   private func loadContext(for route: InboxDetailRoute) async {
@@ -195,6 +181,8 @@ struct InboxDetailPage: View {
   private func messagePage(hostId: String, itemId: String, routes: [InboxDetailRoute], index: Int?) -> some View {
     if let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId) {
       let item = scoped.item
+      let route = InboxDetailRoute.message(hostId: hostId, itemId: itemId)
+      let draft = app.agentInbox[draft: route]
       let host = app.host(hostId)
       let bot = item.botId.flatMap { host?.bot($0) }
       let summary = host?.summary(item.sessionId)
@@ -237,6 +225,17 @@ struct InboxDetailPage: View {
 
             if item.status == .done {
               messageDoneBanner(item: item)
+              if draft.hasNote {
+                VStack(alignment: .leading, spacing: 6) {
+                  Text("Draft")
+                    .font(Typography.scaled(13, .medium, relativeTo: .footnote))
+                    .foregroundStyle(Palette.ink3)
+                  Text(verbatim: draft.text)
+                    .textSelection(.enabled)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+              }
             }
 
             if let link = item.link {
@@ -273,10 +272,10 @@ struct InboxDetailPage: View {
             if item.status == .open, let suggestions = item.suggestions, !suggestions.isEmpty {
               InboxFlowChips(spacing: 8, lineSpacing: 8) {
                 ForEach(suggestions.prefix(6), id: \.self) { chip in
-                  let active = replyText == chip
+                  let active = draft.suggestion == chip
                   Button {
                     withAnimation(.snappy(duration: 0.16)) {
-                      replyText = active ? "" : chip
+                      app.agentInbox[draft: route].toggleSuggestion(chip)
                     }
                   } label: {
                     Text(verbatim: chip)
@@ -322,7 +321,8 @@ struct InboxDetailPage: View {
         }
 
         if item.status == .open {
-          messageOpenDock(item: item, host: host, agentName: agentName, routes: routes, index: index)
+          messageOpenDock(item: item, host: host, agentName: agentName, route: route, routes: routes, index: index)
+            .id(route)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
             } action: {
@@ -420,13 +420,14 @@ struct InboxDetailPage: View {
 
   @ViewBuilder
   private func messageOptionsView(item: AgentInboxItem, options: [AgentInboxOption], host: HostModel?) -> some View {
+    let route = current
     let isDone = item.status == .done
     let doneOptionId: String? = {
       if case .reply(let opt, _)? = item.done?.answer { return opt }
       return nil
     }()
     let activeId =
-      isDone ? (doneOptionId ?? item.recommendedOption?.id) : (selectedOptionId ?? item.recommendedOption?.id)
+      isDone ? (doneOptionId ?? item.recommendedOption?.id) : app.agentInbox[draft: route].activeOption(for: item)?.id
     let useThreeColumnGrid =
       (item.renderKind == .pick || item.kind == .defaultChosen || item.hasVisualPreviews)
       && options.count <= 3
@@ -439,7 +440,7 @@ struct InboxDetailPage: View {
           let isOn = option.id == activeId
           Button {
             guard !isDone else { return }
-            withAnimation(.snappy(duration: 0.16)) { selectedOptionId = option.id }
+            withAnimation(.snappy(duration: 0.16)) { app.agentInbox[draft: route].selectedOptionId = option.id }
           } label: {
             VStack(alignment: .leading, spacing: 0) {
               ZStack(alignment: .topTrailing) {
@@ -508,7 +509,7 @@ struct InboxDetailPage: View {
           let cons = (option.cons ?? []).prefix(3)
           Button {
             guard !isDone else { return }
-            withAnimation(.snappy(duration: 0.16)) { selectedOptionId = option.id }
+            withAnimation(.snappy(duration: 0.16)) { app.agentInbox[draft: route].selectedOptionId = option.id }
           } label: {
             HStack(alignment: .top, spacing: 10) {
               Text(verbatim: "\(idx + 1)")
@@ -742,12 +743,14 @@ struct InboxDetailPage: View {
 
   @ViewBuilder
   private func messageOpenDock(
-    item: AgentInboxItem, host: HostModel?, agentName: String, routes: [InboxDetailRoute], index: Int?
+    item: AgentInboxItem, host: HostModel?, agentName: String, route: InboxDetailRoute,
+    routes: [InboxDetailRoute], index: Int?
   ) -> some View {
     let connected = host?.state.isConnected == true
+    let draft = app.agentInbox[draft: route]
+    let replyText = draft.reply
     let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let activeOptionId = selectedOptionId ?? item.recommendedOption?.id
-    let activeOption = item.options?.first { $0.id == activeOptionId }
+    let activeOption = draft.activeOption(for: item)
     let recommendedOption = item.recommendedOption
     let isPick = item.renderKind == .pick || item.kind == .defaultChosen
     let isApproval = item.renderKind == .approval
@@ -759,13 +762,17 @@ struct InboxDetailPage: View {
 
     InboxGlassDock(
       placeholder: placeholder,
-      text: $replyText,
+      draft: Binding(
+        get: { app.agentInbox[draft: route] },
+        set: { app.agentInbox[draft: route] = $0 }
+      ),
       canSendText: !trimmed.isEmpty && connected && !busy,
       onSendText: {
         guard let host else { return }
         submitMessageAnswer(
           host: host,
           item: item,
+          draft: draft,
           answer: .reply(option: activeOption?.id, text: trimmed),
           label: nil,
           routes: routes,
@@ -795,6 +802,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: .reply(option: activeOption.id, text: trimmed.isEmpty ? nil : trimmed),
               label: answerLabel,
               routes: routes,
@@ -815,6 +823,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: submission.answer,
               label: approvalLabelText(submission.label),
               routes: routes,
@@ -829,12 +838,13 @@ struct InboxDetailPage: View {
           .buttonStyle(InboxDockButtonStyle(kind: .secondary))
           .disabled(!connected || busy)
 
+          let submission = AgentInboxApprovalSubmission.resolve(action: .primary, note: replyText)
           Button {
             guard let host else { return }
-            let submission = AgentInboxApprovalSubmission.resolve(action: .primary, note: replyText)
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: submission.answer,
               label: approvalLabelText(submission.label),
               routes: routes,
@@ -843,7 +853,7 @@ struct InboxDetailPage: View {
           } label: {
             HStack(spacing: 5) {
               Image(icon: .check).font(Typography.icon(15, .semibold))
-              Text(trimmed.isEmpty ? "Approve" : "Send")
+              Text(submission.consumesNote ? "Send" : "Approve")
             }
           }
           .buttonStyle(InboxDockButtonStyle(kind: .primary))
@@ -855,6 +865,7 @@ struct InboxDetailPage: View {
               submitMessageAnswer(
                 host: host,
                 item: item,
+                draft: draft,
                 answer: .reply(option: nil, text: trimmed),
                 label: nil,
                 routes: routes,
@@ -899,6 +910,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: .reply(option: activeOption?.id, text: trimmed.isEmpty ? nil : trimmed),
               label: nil,
               routes: routes,
@@ -927,11 +939,15 @@ struct InboxDetailPage: View {
     HStack(spacing: 8) {
       Button {
         guard let host else { return }
+        let route = InboxDetailRoute.message(hostId: host.id, itemId: item.id)
+        guard !busy, current == route else { return }
         busy = true
         Task { @MainActor in
           defer { busy = false }
           let ok = await app.agentInbox.reopen(host: host, item: item)
-          if ok { advanceAfterAction(from: routes, index: index) }
+          if ok, current == route, !app.agentInbox[draft: route].hasNote {
+            advanceAfterAction(from: routes, index: index)
+          }
         }
       } label: {
         HStack(spacing: 6) {
@@ -972,19 +988,21 @@ struct InboxDetailPage: View {
   private func submitMessageAnswer(
     host: HostModel,
     item: AgentInboxItem,
+    draft: InboxReplyDraft,
     answer: AgentInboxAnswer,
     label: String?,
     routes: [InboxDetailRoute],
     index: Int?
   ) {
-    guard !busy else { return }
+    let route = InboxDetailRoute.message(hostId: host.id, itemId: item.id)
+    // A text field can commit a change before SwiftUI replaces the previous button action.
+    guard !busy, current == route, app.agentInbox[draft: route] == draft else { return }
     busy = true
     inlineError = nil
     Task { @MainActor in
       defer { busy = false }
-      let ok = await app.agentInbox.answer(host: host, item: item, answer: answer, label: label)
-      if ok {
-        replyText = ""
+      let ok = await app.agentInbox.answer(host: host, item: item, answer: answer, draft: draft, label: label)
+      if ok, current == route, !app.agentInbox[draft: route].hasNote {
         advanceAfterAction(from: routes, index: index)
       }
     }
@@ -993,26 +1011,28 @@ struct InboxDetailPage: View {
   private func submitMessageArchive(
     host: HostModel, item: AgentInboxItem, routes: [InboxDetailRoute], index: Int?
   ) {
-    guard !busy else { return }
+    let route = InboxDetailRoute.message(hostId: host.id, itemId: item.id)
+    guard !busy, current == route else { return }
     busy = true
     inlineError = nil
     Task { @MainActor in
       defer { busy = false }
       let ok = await app.agentInbox.archive(host: host, item: item)
-      if ok { advanceAfterAction(from: routes, index: index) }
+      if ok, current == route { advanceAfterAction(from: routes, index: index) }
     }
   }
 
   private func submitMessageLater(
     host: HostModel, item: AgentInboxItem, routes: [InboxDetailRoute], index: Int?
   ) {
-    guard !busy else { return }
+    let route = InboxDetailRoute.message(hostId: host.id, itemId: item.id)
+    guard !busy, current == route else { return }
     busy = true
     inlineError = nil
     Task { @MainActor in
       defer { busy = false }
       let ok = await app.agentInbox.later(host: host, item: item)
-      if ok { advanceAfterAction(from: routes, index: index) }
+      if ok, current == route { advanceAfterAction(from: routes, index: index) }
     }
   }
 
@@ -1234,7 +1254,7 @@ struct InboxDetailPage: View {
 /// rounded reply/note text field with circular send arrow on top, action buttons row underneath.
 private struct InboxGlassDock<Actions: View>: View {
   let placeholder: String
-  @Binding var text: String
+  @Binding var draft: InboxReplyDraft
   let canSendText: Bool
   let onSendText: () -> Void
   @ViewBuilder var actions: Actions
@@ -1242,14 +1262,31 @@ private struct InboxGlassDock<Actions: View>: View {
   var body: some View {
     VStack(spacing: 8) {
       HStack(spacing: 8) {
-        TextField(placeholder, text: $text, axis: .vertical)
-          .lineLimit(1...4)
-          .font(Typography.scaled(15.5, relativeTo: .body))
-          .foregroundStyle(Palette.ink)
-          .submitLabel(.send)
-          .onSubmit {
-            if canSendText { onSendText() }
+        Group {
+          if let suggestion = draft.suggestion, !draft.text.isEmpty {
+            Button {
+              draft.toggleSuggestion(suggestion)
+            } label: {
+              HStack {
+                Text(verbatim: suggestion)
+                  .multilineTextAlignment(.leading)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                Image(icon: .close)
+              }
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Cancel")
+          } else {
+            TextField(placeholder, text: Binding(get: { draft.reply }, set: { draft.text = $0 }), axis: .vertical)
+              .submitLabel(.send)
+              .onSubmit {
+                if canSendText { onSendText() }
+              }
           }
+        }
+        .lineLimit(1...4)
+        .font(Typography.scaled(15.5, relativeTo: .body))
+        .foregroundStyle(Palette.ink)
 
         Button(action: onSendText) {
           Image(icon: .send)

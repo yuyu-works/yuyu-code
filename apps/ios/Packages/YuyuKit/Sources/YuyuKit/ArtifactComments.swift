@@ -79,6 +79,9 @@ public struct ArtifactComment: Codable, Hashable, Sendable {
   public var author: Author
   public var createdAt: Double
   public var body: String
+  // yuyu: The host uses the stored index, not the array offset, to mark individual comments.
+  public var n: Int?
+  public var sentAt: Double?
 
   /// An agent wrote it, from its session.
   public var byAgent: Bool { author.session != nil }
