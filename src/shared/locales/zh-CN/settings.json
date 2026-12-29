@@ -2401,6 +2401,7 @@
       "signedIn": "{{name}} 已登录。",
       "notSignedIn": "命令已结束，但 {{name}} 还没有登录。",
       "unknown": "命令已结束。{{name}} 不提供登录状态。",
+      "unverified": "暂时无法确认登录状态。",
       "stopped": "登录还没结束，终端就停止了。",
       "copied": "没能打开终端，已复制登录命令。{{reason}}",
       "copyFailed": "没能打开终端，也没能复制登录命令。{{reason}}",
