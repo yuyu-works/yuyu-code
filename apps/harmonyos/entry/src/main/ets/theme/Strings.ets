@@ -1308,7 +1308,7 @@ const EN_STRINGS: YuyuStrings = {
 
 const ZH_STRINGS: YuyuStrings = {
   tabSessions: '会话',
-  tabBots: 'Bots',
+  tabBots: 'Bot',
   tabArtifacts: '产物',
   tabRoutines: '定时任务',
   tabUsage: '用量',
@@ -1321,7 +1321,7 @@ const ZH_STRINGS: YuyuStrings = {
 
   welcomeTagline: '颜值也是生产力。',
   welcomeSubtitle:
-    '随时随地连接你电脑上的 Claude Code、Codex、OpenCode、Pi 等 48 款编码 Agent，全程端到端加密。',
+    '随时随地连接你电脑上的 Claude Code、Codex、OpenCode、Pi 等 48 款编码智能体，全程端到端加密。',
   pairComputer: '配对电脑',
   pairTitle: '添加电脑',
   pairScanQr: '扫描二维码',
@@ -1375,7 +1375,7 @@ const ZH_STRINGS: YuyuStrings = {
   approvalResolved: '已处理',
   questionSubmit: '提交回答',
   questionSubmitted: '已回答',
-  composerPlaceholder: '给 Agent 发消息…',
+  composerPlaceholder: '给智能体发消息…',
   composerSend: '发送',
   composerQueue: '排队',
   composerStop: '停止',
@@ -1448,7 +1448,7 @@ const ZH_STRINGS: YuyuStrings = {
   connectionOffline: '离线',
   unpairHost: '解除配对',
 
-  botsSubtitle: '跨电脑统筹的鱼鱼 Code Bots 与外部消息渠道。',
+  botsSubtitle: '跨电脑统筹的鱼鱼 Code Bot 与外部消息渠道。',
   artifactsSubtitle: '会话生成的沙箱交互页面、文档与画布。',
   usageSubtitle: '已连接电脑的实时套餐额度与 Token 消耗概览。',
   planLimitsHeader: '套餐额度',
@@ -1873,7 +1873,7 @@ const ZH_STRINGS: YuyuStrings = {
   homeSortRecentShort: '最近',
   homeSortName: '名称',
   homeShowEmptyProjects: '显示空项目',
-  homeShowBots: '显示 Bots',
+  homeShowBots: '显示 Bot',
   homeCollapseAll: '全部折叠',
   homeExpandAll: '全部展开',
   homeCollapseAllProjects: '折叠全部项目',
