@@ -495,6 +495,10 @@ function unsetIn(raw: object, settings: SettingsFile, isDamaged = false): Set<st
 /** `settings` without the values at `keys`. */
 function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<string, unknown> {
   const rest: Record<string, unknown> = { ...settings }
+  // An unset default must stay out of sync without looking like an old opt-in on reload.
+  if (settings.idleSessions.compact && keys.has('idleSessions.compactShortCache')) {
+    rest.idleCompactVersion = 1
+  }
   for (const key of keys) {
     const [section = '', field] = key.split('.')
     if (field === undefined) {
