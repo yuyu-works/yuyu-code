@@ -41,7 +41,7 @@ Needs `system.notify`. Shows a notification with the plugin's name on it.
 | `body`    | `string` | At most 500 characters. May be left out.                                                                                                                                                                                                                   |
 | `id`      | `string` | Your name for it, at most 64 characters. Another one with the same `id` replaces it. Left out, Kettu makes one up.                                                                                                                                         |
 | `kind`    | `string` | Which of the plugin's kinds of notifications it is of: the `id` of a [`notice.kind`](./slots.md#noticekind-kinds-of-notifications) entry, which the user can turn off alone. One the manifest does not declare fails the call. Left out, it is of no kind. |
-| `onClick` | any JSON | What `system.notificationClicked` gives back when the user clicks, at most 4,000 characters as JSON. Without it a click brings Kettu's window to the front.                                                                                                |
+| `onClick` | any JSON | What `system.notificationClicked` gives back when the user clicks, at most 4,000 characters as JSON. Kept for at most the 50 most recent notifications per plugin; older values are dropped. Without it a click brings Kettu's window to the front.        |
 
 It gives `{ id, shown }`. `shown` is false when the user's settings kept it from showing: the notifications of plugins or of its `kind` are off, or its `kind` shows only while Kettu is not in front. That is the user's choice and no error, so do not send it again or look for another way.
 
@@ -51,10 +51,10 @@ A plugin that notifies of more than one thing should declare [kinds](./slots.md#
 
 Needs `system.notify`. The user clicked a notification that has an `onClick`. The script is loaded for it when it is not.
 
-| Field     | Type             | Meaning                                                                                                  |
-| --------- | ---------------- | -------------------------------------------------------------------------------------------------------- |
-| `id`      | `string`         | The notification's.                                                                                      |
-| `onClick` | any JSON or null | What you gave. Null when Kettu's background process was restarted since: then go by `id`, or do nothing. |
+| Field     | Type             | Meaning                                                                                                                                                                      |
+| --------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | `string`         | The notification's.                                                                                                                                                          |
+| `onClick` | any JSON or null | What you gave. Null when Kettu's background process was restarted since, or when more than 50 newer notifications of this plugin dropped it: then go by `id`, or do nothing. |
 
 ```js
 // Needs system.notify, system.open and sessions.summary.
@@ -144,7 +144,7 @@ Read it only when the user asks for something that needs it. People copy passwor
 
 Needs `system.shortcuts`. Holds a combination, which then sends `system.shortcut` whatever app is in front. Gives the combination as Kettu writes it, which is how the event names it.
 
-Written as `Mod+Shift+K`: at least two of `Mod`, `Ctrl`, `Alt` and `Shift` with a key, or one of them with a function key, such as `Alt+F9`. `Mod` is Cmd on a Mac and Ctrl elsewhere.
+Written as `Mod+Shift+K`: at least two of `Mod`, `Ctrl`, `Alt` and `Shift` with a key, or one with a function key, such as `Alt+F9` -- always with at least one of `Mod`, `Ctrl` or `Alt` (never `Shift` alone, even with a function key). `Mod` is Cmd on a Mac and Ctrl elsewhere.
 
 It fails when the system, another app, Kettu itself or another plugin has the combination, and says which. Let the user pick another: a [`shortcut` setting](./settings.md#types) records one.
 
