@@ -46,7 +46,6 @@ import {
   RUNS_PAGE,
   WORKING_RUNS,
   type KeptRunFields,
-  type KeptRuns,
   type KeptRunSessions,
   type PermissionScope,
   type Routine,
@@ -98,7 +97,17 @@ import {
   disableRoutineForDelete,
   haltPendingRunsForDelete,
 } from './delete'
-import { isDone, isWorking, messageOf, pauseView, routineName, schedulerRoutine } from './helpers'
+import {
+  asSynced,
+  isDone,
+  isWorking,
+  messageOf,
+  pauseView,
+  routineName,
+  schedulerRoutine,
+  withKeptRuns,
+  withSyncedKeptRuns,
+} from './helpers'
 import {
   routineAccessRevokedNotice,
   type RoutineSessionHooks,
@@ -2777,32 +2786,6 @@ export class RoutinesManager {
     if (!this.deps.threads) return Promise.reject(new Error(t('threadDb.notOpen')))
     return this.deps.threads.routine(name, params)
   }
-}
-
-/** The routine with another choice of kept runs, made where the fields were those of `before`. */
-function withKeptRuns(routine: Routine, kept: KeptRuns, before: KeptRunFields = routine): Routine {
-  const next: Routine & { waitingKeptRunSessions?: KeptRunSessions } = { ...routine }
-  delete next.keepAllRunSessions
-  delete next.syncedKeptRunSessions
-  delete next.waitingKeptRunSessions
-  return { ...next, ...keptRunFields(kept, before) }
-}
-
-/** The routine as the other computers go by it: with the number the user is still asked about. */
-function asSynced(routine: Routine): Routine {
-  const waiting = routine.syncedKeptRunSessions
-  return waiting === undefined ? routine : withKeptRuns(routine, waiting)
-}
-
-/** The routine after another computer's choice, of which fewer runs wait for the user to agree. */
-function withSyncedKeptRuns(routine: Routine, asked: KeptRunFields, hasSessions: boolean): Routine {
-  const kept = keptRunsAsked(asSynced(routine), asked)
-  if (kept === null) return routine
-  if (hasSessions && kept !== 'all' && keepsFewerRuns(kept, keptRunsOf(routine))) {
-    return { ...routine, syncedKeptRunSessions: kept }
-  }
-  // In the fields it came in, or the computers would send each other their own way to say it.
-  return withKeptRuns(routine, kept, asked)
 }
 
 export { routineName }
