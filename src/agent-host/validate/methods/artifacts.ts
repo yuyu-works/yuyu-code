@@ -32,7 +32,7 @@ import { isPersonalAgentV1Rpc } from '@shared/remote/protocol'
 import { invalidParams, personalAgentV1DisabledError } from '../../errors'
 import { longer, ARTIFACT_TITLE_CHARS, ARTIFACT_ID } from '@shared/artifacts'
 import { t } from '../../i18n'
-import { projectFileProblem } from '@shared/artifact-project-file'
+import { isProjectFileHash, projectFileProblem } from '@shared/artifact-project-file'
 import { officeFileProblem } from '@shared/artifact-office-file'
 import { checkedStyle, EDIT_TEXT_CHARS } from '@shared/artifact-runtime/page-messages'
 import { parseArtifactPosition } from '@shared/artifact-positions'
@@ -221,12 +221,18 @@ export function artifactsValidators(
       const path = o.path
       const problem = typeof path === 'string' ? projectFileProblem(path) : 'must be a string'
       if (problem !== null) throw invalidParams(`path ${problem}`)
+      const replace = flag(o, 'replace')
+      const { confirmedHash } = o
+      if (confirmedHash !== undefined && (!replace || !isProjectFileHash(confirmedHash))) {
+        throw invalidParams('confirmedHash must identify the file to replace')
+      }
       return {
         id: artifactId(o),
         version: version(o, 'version'),
         path: path as string,
         sync: flag(o, 'sync'),
-        replace: flag(o, 'replace'),
+        replace,
+        ...(confirmedHash !== undefined && { confirmedHash }),
       }
     },
     'artifacts.stopSync': artifact,

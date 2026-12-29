@@ -17,6 +17,37 @@ import com.anzhiyu.yuyucode.kit.client.readArtifact
 class ArtifactsAndMcpLogicTest {
 
     @Test
+    fun artifactListDistinguishesSyncedAndPendingProjectFiles() = runBlocking {
+        val hash = "a".repeat(64)
+        val channel = FixtureChannel()
+        channel.handle("artifacts.list") {
+            ModelJson.parseToJsonElement(
+                """
+                [
+                  {"id":"a","title":"A","project":"/p","version":1,"projectFile":"a.md"},
+                  {"id":"b","title":"B","project":"/p","version":2,"projectFile":null,
+                   "projectFilePending":{"path":"b.md","reason":"changed","currentHash":"$hash"}},
+                  {"id":"c","title":"C","project":"/p","version":3,"projectFile":null,
+                   "projectFilePending":{"path":"c.md","reason":"unverified"}},
+                  {"id":"d","title":"D","project":"/p","version":1}
+                ]
+                """.trimIndent(),
+            )
+        }
+        val summaries = HostClient(channel).artifacts()
+        assertEquals(4, summaries.size)
+        assertEquals("a.md", summaries[0].projectFile)
+        assertNull(summaries[0].projectFilePending)
+        assertNull(summaries[1].projectFile)
+        assertEquals("b.md", summaries[1].projectFilePending?.path)
+        assertEquals("changed", summaries[1].projectFilePending?.reason)
+        assertEquals(hash, summaries[1].projectFilePending?.currentHash)
+        assertEquals("unverified", summaries[2].projectFilePending?.reason)
+        assertNull(summaries[2].projectFilePending?.currentHash)
+        assertNull(summaries[3].projectFilePending)
+    }
+
+    @Test
     fun artifactCopyablePathPrefersOfficeAndProjectFileAndNeverReturnsTitle() {
         val officeArt = ArtifactSummary(
             id = "a1",

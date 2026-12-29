@@ -18,6 +18,31 @@ private func json(_ text: String) throws -> JSONValue {
     #expect(summary.canvas == false)
     #expect(summary.type == nil)
     #expect(summary.kind == .canvas)
+    #expect(summary.projectFile == nil)
+    #expect(summary.projectFilePending == nil)
+  }
+
+  @Test func distinguishesSyncedAndPendingProjectFiles() throws {
+    let hash = String(repeating: "a", count: 64)
+    let summaries = try json(
+      """
+      [
+        {"id":"a","title":"A","project":"/p","version":1,"projectFile":"a.md"},
+        {"id":"b","title":"B","project":"/p","version":2,"projectFile":null,
+         "projectFilePending":{"path":"b.md","reason":"changed","currentHash":"\(hash)"}},
+        {"id":"c","title":"C","project":"/p","version":3,"projectFile":null,
+         "projectFilePending":{"path":"c.md","reason":"unverified"}}
+      ]
+      """
+    ).decode(as: [ArtifactSummary].self)
+    #expect(summaries[0].projectFile == "a.md")
+    #expect(summaries[0].projectFilePending == nil)
+    #expect(summaries[1].projectFile == nil)
+    #expect(summaries[1].projectFilePending?.path == "b.md")
+    #expect(summaries[1].projectFilePending?.reason == "changed")
+    #expect(summaries[1].projectFilePending?.currentHash == hash)
+    #expect(summaries[2].projectFilePending?.reason == "unverified")
+    #expect(summaries[2].projectFilePending?.currentHash == nil)
   }
 
   @Test func takesItsKindFromItsTypeFirst() throws {
