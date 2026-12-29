@@ -1413,6 +1413,48 @@ test('a sign-in is settled by the server it began at, whichever is in use when t
   assert.equal(wired.logged.length, 1);
 });
 
+test('a relay update during device revocation preserves the pending removal across restart', async t => {
+  const { wired, dir, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-remove-policy-');
+  const server = renewingServer(wired);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  const check = heldReply();
+  wired.probeQueue.push(() => check.reply);
+  const checking = store.recheckActiveCompanyServer();
+  const late = heldReply();
+  const companyRequest = wired.company;
+  wired.company = () => late.reply;
+  const signed = session.service.signer().catch(error => error.code);
+  await settle();
+  wired.company = companyRequest;
+  const relay = 'https://new.corp.example';
+  const discovery = kit.parseInstanceDiscovery(discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, {
+    policy: { version: 2, allowedRelayOrigins: [relay] },
+  }), COMPANY_A_ORIGIN).document;
+  const saved = () => JSON.parse(wired.prefs.get('registryJson'));
+  let answer;
+  store.onServerLeaving = async () => {
+    late.send({ status: 200, body: discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, {
+      policy: { version: 2, allowedRelayOrigins: [relay] },
+    }) });
+    answer = await signed;
+    check.send({ ...probe, discovery });
+    await checking;
+  };
+  store.onServerRemoved = async () => { throw new Error('locked'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(saved().pendingRemovals, [company.id]);
+  assert.equal(answer, 'policy_blocked');
+  const again = restart(wired, dir);
+  assert.equal(again.switchInstance(company.id).ok, false);
+  const cleared = [];
+  again.onServerRemoved = async scope => { cleared.push(scope); };
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+});
+
 test('company relay policy precedes the first signed-in reconnect and takes back only withdrawn sockets', async (t) => {
   const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-relay-rules-');
   const server = renewingServer(wired);

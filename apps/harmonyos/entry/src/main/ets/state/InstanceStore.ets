@@ -555,7 +555,7 @@ export class InstanceStore {
     const generation = accountSession.sessionGeneration;
     const outcome = await this.probeCompanyServer(active.origin, nowMs);
     const current = this.registry.activeInstance();
-    if (current.id !== active.id || access !== relayRegions.companyRelays ||
+    if (this.isLeaving(active.id) || current.id !== active.id || access !== relayRegions.companyRelays ||
       generation !== accountSession.sessionGeneration || JSON.stringify(current.policy) !== JSON.stringify(active.policy)) {
       return outcome;
     }
@@ -1116,6 +1116,12 @@ export class InstanceStore {
     };
   }
 
+  // The durable removal already includes every address of this installation. Its old
+  // account is still bound while revoking the device, but can no longer save policy.
+  private isLeaving(id: string): boolean {
+    return this.leavingId !== '' && this.registry.installationScopes(this.leavingId).includes(id);
+  }
+
   /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
   private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument): 'changed' | 'same' | 'blocked' {
     const policy = document.policy;
@@ -1152,6 +1158,7 @@ export class InstanceStore {
         // Only a pinned request from this binding may update it. A late answer after a switch
         // must not repopulate an old registry entry or change who may use an already-open socket.
         if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
+        if (this.isLeaving(boundRecord.id)) throw new AccountError('policy_blocked');
         const active = this.registry.activeInstance();
         if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
           active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
