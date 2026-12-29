@@ -776,3 +776,87 @@ it('disables write actions in the side-window menu when viewing kept history or 
     del: false,
   })
 })
+
+function borrowedChat(agentId: AgentId) {
+  const replica = thread('pinned')
+  replica.state.session.agentId = agentId
+  replica.state.session.sideChat.route = 'none'
+  useSessionsStore.getState().upsert({ ...useSessionsStore.getState().byId.pinned!, agentId })
+  useThreadsStore.setState({ replicas: { pinned: replica } as never })
+}
+
+function renderSideWindow() {
+  return render(
+    <TooltipProvider>
+      <SideWindow sessionId="pinned" />
+    </TooltipProvider>,
+  )
+}
+
+it('picks an available agent for a first side question on an older computer', async () => {
+  borrowedChat('gemini' as AgentId)
+  const candidates = Promise.withResolvers<{ agents: { agentId: string; name: string }[] }>()
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sides')
+      throw Object.assign(new Error('old'), { code: 'unknown_method' })
+    if (method === 'sessions.sideAgents') return candidates.promise
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  openSide('pinned', { question: 'Explain this' })
+  await settle()
+  const view = renderSideWindow()
+  const send = await view.findByRole('button', { name: 'Send' })
+  expect(send.hasAttribute('disabled')).toBe(true)
+  await act(async () => candidates.resolve({ agents: [{ agentId: 'codex', name: 'Codex' }] }))
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAgents')).toHaveLength(1)
+  expect(send.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(send)
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { sessionId: 'pinned', agentId: 'codex', question: 'Explain this' }],
+  ])
+})
+
+it('keeps the draft when the agent list fails and lets the user retry the lookup', async () => {
+  borrowedChat('kimi' as AgentId)
+  let attempts = 0
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sideAgents' && ++attempts === 1) throw new Error('unavailable')
+    return { agents: [] }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow('pinned', {
+    open: true,
+    setup: { way: 'old', readOnly: false, rereads: null },
+  })
+  const view = renderSideWindow()
+  await settle()
+  fireEvent.change(sideInput()!, { target: { value: 'Still here' } })
+  fireEvent.click(view.getByRole('button', { name: 'Retry' }))
+  await settle()
+  expect(attempts).toBe(2)
+  expect(sideInput()?.value).toBe('Still here')
+  expect(view.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true)
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideAsk')).toBe(false)
+})
+
+it('does not offer a borrowed agent on a saved page', async () => {
+  borrowedChat('gemini' as AgentId)
+  const replica = useThreadsStore.getState().replicas.pinned!
+  useThreadsStore.setState({ replicas: { pinned: { ...replica, kept: true } } })
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sideAgents') return { agents: [{ agentId: 'codex', name: 'Codex' }] }
+    return new Promise(() => {})
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow('pinned', {
+    open: true,
+    setup: { way: 'old', readOnly: false, rereads: null },
+  })
+  const view = renderSideWindow()
+  await settle()
+  fireEvent.change(sideInput()!, { target: { value: 'Not yet' } })
+  expect(view.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true)
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideAgents')).toBe(false)
+})

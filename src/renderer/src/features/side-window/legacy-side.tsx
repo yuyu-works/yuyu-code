@@ -34,6 +34,7 @@ import {
   useSideChatStore,
 } from '@renderer/stores/side-chat'
 import { sideChatPlace, useThreadsStore } from '@renderer/stores/threads'
+import { useAnswerAgent } from './legacy-agents'
 
 const FOLLOW_PX = 80
 
@@ -48,7 +49,14 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
   const tell = (reason: unknown) => setError(errorMessage(reason))
   const running = side?.entries.some((entry) => entry.status === 'answering')
   const botQuestions = useBotSideQuestions(sessionId)
-  const unavailable = !side || (!botQuestions && side.route === 'none' && !side.answerAgent)
+  const needsAgent = !botQuestions && side?.route === 'none'
+  const { answerAgent, chooser } = useAnswerAgent(
+    sessionId,
+    needsAgent && !kept,
+    side?.answerAgent ?? null,
+    sending,
+  )
+  const unavailable = !side || (needsAgent && !answerAgent)
   const blocked = kept || sending || unavailable
 
   const input = useRef<HTMLTextAreaElement>(null)
@@ -153,7 +161,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
           sessionId,
           draft.text,
           draft.quote,
-          botQuestions ? undefined : (side?.answerAgent ?? undefined),
+          botQuestions ? undefined : (answerAgent ?? undefined),
           'queue',
           images,
           undefined,
@@ -294,6 +302,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
           </button>
         </div>
       ))}
+      {chooser}
       <textarea
         ref={input}
         data-side-chat-input={sessionId}

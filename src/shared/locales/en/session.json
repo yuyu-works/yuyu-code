@@ -3216,6 +3216,11 @@
     "allowed": "It may edit now. Ask it again."
   },
   "sideChat": {
+    "pick": {
+      "label": "Answer with",
+      "cost": "Uses {{agent}}’s plan and shares this conversation with it.",
+      "none": "No agent on this computer can answer side questions."
+    },
     "step": {
       "read": "Read {{title}}",
       "search": "Searched {{title}}",
