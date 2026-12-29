@@ -213,7 +213,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         )
         val refused = result is RelayDialResult.Forbidden ||
             (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
-        val current = shared.refusedMainToken ?: shared.given
+        val current = shared.refusedMainToken
         if (refused && !refreshed && current != null && canUseOfficial && clock.remainingMs(timeoutMs) > 0) {
             val renewal = credential(current)
             val fresh = renewal.value()
@@ -231,7 +231,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
             result.socket.close()
             continue
         }
-        return RelayDialOutcome(result, endpoints, current != null || shared.usedNodeToken, shared.timedOut)
+        return RelayDialOutcome(result, endpoints, shared.given != null || shared.usedNodeToken, shared.timedOut)
     }
 }
 
@@ -271,8 +271,7 @@ object RelayDial {
     }
 
     private fun refusalFromHttpStatus(status: Int?): RelayRefusal? = when (status) {
-        401 -> RelayRefusal.UNAUTHORIZED
-        403 -> RelayRefusal.FORBIDDEN
+        // The WebSocket upgrade carries no credential. A 401 or 403 here is a failed route.
         404 -> RelayRefusal.OFFLINE
         408 -> RelayRefusal.TIMEOUT
         429 -> RelayRefusal.TOO_MANY
@@ -428,11 +427,11 @@ object RelayDial {
                         val rejected = refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN
                         val nodeRefused = rejected && endpoint.sendsToken && (nodeToken != null || opening.token != null)
                         // Another path winning the race or an exhausted retry budget cannot undo a refusal.
-                        if (rejected && regions != null) withContext(NonCancellable) {
-                            if (nodeToken != null) regions.refusedNodeToken(relayOrigin, nodeToken)
+                        if (rejected && endpoint.sendsToken) withContext(NonCancellable) {
+                            if (nodeToken != null) regions?.refusedNodeToken(relayOrigin, nodeToken)
                             else sentMainToken?.let {
                                 shared.refusedMainToken = it
-                                regions.refusedMainToken(it)
+                                regions?.refusedMainToken(it)
                             }
                         }
                         if (nodeRefused && nodeToken != null) {

@@ -291,6 +291,46 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `an HTTP rejection of the upgrade cannot reject an unsent relay credential`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+        val original = service.token()
+        val refused = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        for (endpoint in listOf(RelayEndpoint(main), node)) {
+            for (status in listOf(401, 403)) {
+                val attempts = mutableListOf<RelayAttempt>()
+                val result = RemoteChannel.RelayAccess(
+                    main = main, regions = service,
+                    token = { previous ->
+                        if (previous != null) refused.add(previous)
+                        service.token(previous)
+                    },
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingSocket(4401, sent) {
+                            override suspend fun open() {
+                                throw RelaySocketClosedException(null, httpStatus = status)
+                            }
+                        }
+                    },
+                ).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(endpoint) to RelayRoutingMode.AUTO },
+                    attempted = { _, attempt, _ -> attempts.add(attempt) },
+                )
+                assertEquals(RelayDialResult.Unreachable, result.result)
+                assertEquals(listOf(RelayAttempt.UNREACHABLE), attempts)
+                assertTrue(sent.isEmpty())
+                assertTrue(refused.isEmpty())
+                assertEquals(original, service.token())
+                assertEquals(node.token, service.authorizedForDial(node)?.token)
+            }
+        }
+    }
+
+    @Test
     fun `a second refusal and a refusal before an own win both retire the main credential`() {
         for (ownWins in listOf(false, true)) withCloud { cloud ->
             val service = cloud.service
