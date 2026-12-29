@@ -10,7 +10,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
-import type { SessionSummary } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as toastMod from '@renderer/components/ui/toast'
 import {
@@ -25,6 +25,7 @@ import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import * as sessionLinks from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
+import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -116,6 +117,120 @@ afterEach(() => {
   resetInboxRequestsStore()
   vi.restoreAllMocks()
   cleanup()
+})
+
+describe('Inbox hand-off receipts', () => {
+  const item: AgentInboxItem = {
+    id: 'handoff',
+    sessionId: 'running',
+    kind: 'hand_off',
+    renderKind: 'question',
+    title: 'Which option?',
+    taskTitle: 'Review',
+    createdAt: 1,
+    updatedAt: 1,
+    unread: true,
+    status: 'open',
+  }
+  const answered: AgentInboxItem = {
+    ...item,
+    updatedAt: 2,
+    unread: false,
+    status: 'done',
+    done: { at: 2, answer: { text: 'Their answer' } },
+  }
+
+  it.each([true, false])('keeps the winning answer after a conflict (event: %s)', async (event) => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item }, null)
+    const receipt = Promise.withResolvers<never>()
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') return receipt.promise
+      if (method === 'agentInbox.list') return Promise.resolve({ items: [answered] })
+      return undefined
+    })
+    const pending = store.answer(item.id, { text: 'My answer' })
+    if (event) store.receive({ item: answered }, null)
+    receipt.reject({
+      code: 'conflict',
+      data: { reason: ALREADY_ANSWERED },
+      message: 'Already answered',
+    })
+    await expect(pending).rejects.toMatchObject({ code: 'conflict' })
+    await vi.waitFor(() => expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered))
+  })
+
+  it('does not restore a disconnected host on a late failure', async () => {
+    const store = useAgentInboxStore.getState()
+    const hostId = 'a'.repeat(32)
+    store.receive({ item }, hostId)
+    const receipt = Promise.withResolvers<never>()
+    vi.spyOn(hostApi, 'hostAt').mockReturnValueOnce(receipt.promise)
+    const pending = store.answer(item.id, { text: 'Reply' })
+    store.hostClosed(hostId)
+    receipt.reject(new Error('Disconnected'))
+    await expect(pending).rejects.toThrow('Disconnected')
+    expect(useAgentInboxStore.getState().byId[item.id]).toBeUndefined()
+    expect(useAgentInboxStore.getState().hosts[item.id]).toBeUndefined()
+  })
+
+  it('does not retry a legacy answer after another reply during restore', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    let attempts = 0
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') {
+        attempts++
+        return Promise.reject(
+          Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
+        )
+      }
+      if (method === 'sessions.unarchive') {
+        store.receive({ item: answered }, null)
+        return Promise.resolve()
+      }
+      return undefined
+    })
+    await expect(store.answer(item.id, { text: 'My answer' })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(attempts).toBe(1)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered)
+  })
+
+  it('keeps an item reopened before the old answer succeeds', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item }, null)
+    const receipt = Promise.withResolvers<{ item: AgentInboxItem }>()
+    restoreKettu = installRequestInterceptor((method) =>
+      method === 'agentInbox.answer' ? receipt.promise : undefined,
+    )
+    const pending = store.answer(item.id, { text: 'Their answer' })
+    store.receive({ item: answered }, null)
+    const reopened = { ...item, updatedAt: 3, title: 'Another question' }
+    store.receive({ item: reopened }, null)
+    receipt.resolve({ item: answered })
+    await pending
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(reopened)
+  })
+
+  it('keeps the latest read flag when receipts arrive in reverse order', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item }, null)
+    const first = Promise.withResolvers<{ item: AgentInboxItem }>()
+    const latest = { ...item, updatedAt: 3 }
+    restoreKettu = installRequestInterceptor((method, params) => {
+      if (method !== 'agentInbox.markRead') return undefined
+      return (params as { unread: boolean }).unread
+        ? Promise.resolve({ item: latest })
+        : first.promise
+    })
+    const read = store.markRead(item.id)
+    await store.markRead(item.id, true)
+    first.resolve({ item: { ...item, unread: false, updatedAt: 2 } })
+    await read
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(latest)
+  })
 })
 
 describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () => {

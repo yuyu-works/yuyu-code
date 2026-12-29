@@ -31,6 +31,7 @@ interface PromptCall {
 }
 
 let prompts: PromptCall[] = []
+let receipt: Promise<unknown> | undefined
 let guard: ReturnType<typeof mountGuard>
 
 function stubHost(): void {
@@ -41,7 +42,7 @@ function stubHost(): void {
       const p = params as { sessionId: string; content: { type: string; text?: string }[] }
       const text = p.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('')
       prompts.push({ sessionId: p.sessionId, text })
-      return Promise.resolve({})
+      return receipt ?? Promise.resolve({})
     }
     return Promise.resolve({})
   }
@@ -120,6 +121,7 @@ async function renderReply(markdown: string, userReply?: string) {
 
 beforeEach(async () => {
   prompts = []
+  receipt = undefined
   applyLanguage('en')
   stubHost()
   seedStores()
@@ -136,6 +138,8 @@ afterEach(() => {
   guard.restore()
 })
 
+// yuyu: keep the original prompts and matching assertions, but distinguish requesting
+// delivery from external delivery in the button and the folded receipt.
 describe('#12341 two drafts in one reply', () => {
   const CUSTOMER = [
     'title: Customer update',
@@ -156,9 +160,33 @@ describe('#12341 two drafts in one reply', () => {
   const TWO_DRAFTS = `\`\`\`ui draft\n${CUSTOMER}\n\`\`\`\n\n\`\`\`ui draft\n${WAREHOUSE}\n\`\`\``
   const ONE_DRAFT = `\`\`\`ui draft\n${CUSTOMER}\n\`\`\``
 
+  it('labels the actual request and reopens a recipient draft after a refusal', async () => {
+    const pending = Promise.withResolvers<void>()
+    receipt = pending.promise
+    const view = await renderReply(ONE_DRAFT.replace('to:', 'submit: Confirm content\nto:'))
+    expect(screen.queryByRole('button', { name: 'Confirm content' })).toBeNull()
+    expect(view.container.textContent).toContain('Confirm content')
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to send' }))
+    await settle()
+    expect(prompts[0]?.text).toBe('Send it')
+    expect(view.container.textContent).toContain('Asking agent')
+    await act(async () => pending.reject(Object.assign(new Error('Refused'), { code: 'restricted' })))
+    expect(screen.getByRole('button', { name: 'Ask agent to send' })).toBeTruthy()
+
+    receipt = undefined
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the text' }))
+    const field = screen.getByLabelText('Text')
+    fireEvent.change(field, { target: { value: 'Revised text' } })
+    fireEvent.blur(field)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to use edit' }))
+    await settle()
+    expect(prompts[1]?.text).toBe('Use my edited version:\n\nRevised text')
+    expect(view.container.textContent).toContain('Asked agent to use edit')
+  })
+
   it('sends an unambiguous prompt for Customer update and only marks that draft Sent on reopen', async () => {
     const view = await renderReply(TWO_DRAFTS)
-    const buttons = screen.getAllByRole('button', { name: 'Send' })
+    const buttons = screen.getAllByRole('button', { name: 'Ask agent to send' })
     expect(buttons).toHaveLength(2)
 
     act(() => buttons[0]!.click())
@@ -172,7 +200,7 @@ describe('#12341 two drafts in one reply', () => {
     const cards = view.container.querySelectorAll('[data-card="draft"]')
     expect(cards).toHaveLength(2)
     expect(cards[0]!.hasAttribute('data-folded')).toBe(true)
-    expect(cards[0]!.textContent).toContain('Sent')
+    expect(cards[0]!.textContent).toContain('Asked agent to send')
     expect(cards[1]!.hasAttribute('data-folded')).toBe(false)
     expect(cards[1]!.querySelector('button[type="button"]')).not.toBeNull()
 
@@ -182,13 +210,13 @@ describe('#12341 two drafts in one reply', () => {
     const reopened = await renderReply(TWO_DRAFTS, prompts[0]!.text)
     const reopenedCards = reopened.container.querySelectorAll('[data-card="draft"]')
     expect(reopenedCards[0]!.hasAttribute('data-folded')).toBe(true)
-    expect(reopenedCards[0]!.textContent).toContain('Sent')
+    expect(reopenedCards[0]!.textContent).toContain('Asked agent to send')
     expect(reopenedCards[1]!.hasAttribute('data-folded')).toBe(false)
   })
 
   it('sends an unambiguous prompt for Warehouse update and only marks that draft Sent on reopen', async () => {
     const view = await renderReply(TWO_DRAFTS)
-    const buttons = screen.getAllByRole('button', { name: 'Send' })
+    const buttons = screen.getAllByRole('button', { name: 'Ask agent to send' })
     act(() => buttons[1]!.click())
     await settle()
 
@@ -202,12 +230,12 @@ describe('#12341 two drafts in one reply', () => {
     const reopenedCards = reopened.container.querySelectorAll('[data-card="draft"]')
     expect(reopenedCards[0]!.hasAttribute('data-folded')).toBe(false)
     expect(reopenedCards[1]!.hasAttribute('data-folded')).toBe(true)
-    expect(reopenedCards[1]!.textContent).toContain('Sent')
+    expect(reopenedCards[1]!.textContent).toContain('Asked agent to send')
   })
 
   it('keeps the original wording when a reply has only one draft', async () => {
     const view = await renderReply(ONE_DRAFT)
-    act(() => screen.getByRole('button', { name: 'Send' }).click())
+    act(() => screen.getByRole('button', { name: 'Ask agent to send' }).click())
     await settle()
 
     expect(prompts).toHaveLength(1)
@@ -248,7 +276,7 @@ describe('#12341 two drafts in one reply', () => {
     const textarea = screen.getByLabelText('Text')
     fireEvent.change(textarea, { target: { value: 'The parcel arrives Friday.' } })
     fireEvent.blur(textarea)
-    act(() => screen.getAllByRole('button', { name: 'Send' })[0]!.click())
+    act(() => screen.getByRole('button', { name: 'Ask agent to use edit' }).click())
     await settle()
 
     expect(prompts).toHaveLength(1)
@@ -269,7 +297,7 @@ describe('#12341 two drafts in one reply', () => {
       '```ui draft\nto: Bob\nsubject: Rollback\n---\nBody B.\n```',
     ].join('\n\n')
     const view1 = await renderReply(noTitle)
-    act(() => screen.getAllByRole('button', { name: 'Send' })[0]!.click())
+    act(() => screen.getAllByRole('button', { name: 'Ask agent to send' })[0]!.click())
     await settle()
     expect(prompts[0]!.text).toContain('Alice')
     expect(prompts[0]!.text).toContain('Launch')
@@ -299,7 +327,7 @@ describe('#12341 two drafts in one reply', () => {
       '```ui draft\ntitle: Update\nto: Bob\n---\nBody B.\n```',
     ].join('\n\n')
     const view3 = await renderReply(sameTitle)
-    act(() => screen.getAllByRole('button', { name: 'Send' })[0]!.click())
+    act(() => screen.getAllByRole('button', { name: 'Ask agent to send' })[0]!.click())
     await settle()
     expect(prompts[0]!.text).toBe('Send it (draft 1)')
     view3.unmount()
@@ -321,7 +349,7 @@ describe('#12341 two drafts in one reply', () => {
     ].join('\n\n')
 
     const view = await renderReply(zhDrafts)
-    act(() => screen.getAllByRole('button', { name: '发送' })[0]!.click())
+    act(() => screen.getAllByRole('button', { name: '请助手发送' })[0]!.click())
     await settle()
     expect(prompts).toHaveLength(1)
     expect(prompts[0]!.text).toBe('发出去吧（客户通知）')
@@ -331,7 +359,7 @@ describe('#12341 two drafts in one reply', () => {
     const reopened = await renderReply(zhDrafts, prompts[0]!.text)
     const cards = reopened.container.querySelectorAll('[data-card="draft"]')
     expect(cards[0]!.hasAttribute('data-folded')).toBe(true)
-    expect(cards[0]!.textContent).toContain('已发送')
+    expect(cards[0]!.textContent).toContain('已请助手发送')
     expect(cards[1]!.hasAttribute('data-folded')).toBe(false)
     reopened.unmount()
 

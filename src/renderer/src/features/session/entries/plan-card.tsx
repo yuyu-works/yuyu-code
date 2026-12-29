@@ -282,7 +282,7 @@ export function PlanCard({
             denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
             editLabel={answering === '__stop__' ? t('status.stopping') : t('planCard.stop')}
             allowAlways={false}
-            actionsDisabled={kept}
+            actionsDisabled={kept || answering !== null}
             shortcuts
             status="pending"
             onApprove={approve}
@@ -321,6 +321,7 @@ export function PlanCard({
                       variant="tray"
                       size="lg"
                       fullWidth
+                      disabled={answering !== null}
                       value={chosen}
                       onChange={(next) => {
                         touchedRef.current = true
@@ -339,9 +340,11 @@ export function PlanCard({
                     className="ks-plan__note"
                     autoComplete="off"
                     value={note}
+                    readOnly={answering !== null}
                     placeholder={t('planCard.keepPlanning', { agent: agentName })}
                     aria-label={optionName(keepOption)}
                     onChange={(event) => {
+                      if (answering !== null) return
                       touchedRef.current = true
                       setNote(event.target.value)
                     }}

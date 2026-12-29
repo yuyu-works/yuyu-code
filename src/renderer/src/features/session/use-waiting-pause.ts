@@ -1,11 +1,18 @@
 import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import type { ThreadEntry } from '@shared/thread'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
-import { AnswerPause, movedElsewhere, pauseHandlers } from '@renderer/lib/answer-pause'
 import {
+  ANSWER_PAUSE_MS,
+  AnswerPause,
+  movedElsewhere,
+  pauseHandlers,
+} from '@renderer/lib/answer-pause'
+import {
+  acceptedAnswer,
   channelReplyKey,
   entryKey,
-  isOwnAnswer,
+  forgetOwnAnswer,
+  pendingAnswer,
   requestKey,
   suggestionKey,
 } from '@renderer/lib/own-answers'
@@ -28,9 +35,10 @@ export function answerKeyOf(sessionId: string, entry: ThreadEntry): string {
 
 /**
  * Content fingerprint for waiting cards that can mutate in place under the same entry id when
- * folder configuration changes (`project_mcp` / `project_hooks`).
+ * folder configuration changes or a decision is revised.
  */
 export function waitingEntryRevision(entry: ThreadEntry): string | null {
+  if (entry.kind === 'decision') return String(entry.version)
   if (entry.kind === 'project_mcp') {
     return JSON.stringify({
       servers: entry.servers,
@@ -81,13 +89,33 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
     const initial = waitingEntries(sessionId)
     let before = keysOf(initial)
     let beforeRevs = revisionsOf(initial)
+    let emptySince: number | undefined
+    let clickTurn = 0
+    let keyTurn = 0
     const check = () => {
+      const prior = state
       state = stateOf()
       const entries = waitingEntries(sessionId)
-      if (entries.length === 0 && before.length === 0) return
+      if (!entries.length) {
+        emptySince ??= performance.now()
+        return
+      }
+      if (emptySince !== undefined && performance.now() - emptySince >= ANSWER_PAUSE_MS) {
+        before = []
+        beforeRevs.clear()
+      }
+      emptySince = undefined
+      for (const entry of entries) {
+        if (entry.kind !== 'decision') continue
+        const old = prior?.byId[entry.id]
+        if (old?.kind === 'decision' && (old.status !== 'waiting' || old.version !== entry.version)) {
+          forgetOwnAnswer(answerKeyOf(sessionId, entry))
+        }
+      }
       const after = keysOf(entries)
       const afterRevs = revisionsOf(entries)
-      const moved = movedElsewhere(before, after, isOwnAnswer)
+      const previous = before
+      const moved = movedElsewhere(previous, after, acceptedAnswer)
       const mutatedClicks = [...afterRevs].some(
         ([key, rev]) => beforeRevs.has(key) && beforeRevs.get(key) !== rev,
       )
@@ -99,10 +127,30 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
         beforeRevs.get(firstKey) !== afterRevs.get(firstKey)
       before = after
       beforeRevs = afterRevs
-      if (moved.clicks || mutatedClicks) clicks.start(root.current)
-      if (!moved.keys && !mutatedKeys) return
-      keys.start(null)
-      keys.say(titleOf(sessionId, entries[0]!))
+      if (!moved.clicks && !mutatedClicks) return
+      const releaseClicks = !mutatedClicks && !clicks.active
+      const releaseKeys = moved.keys && !mutatedKeys && !keys.active
+      clicks.start(root.current)
+      const click = ++clickTurn
+      if (moved.keys || mutatedKeys) {
+        keyTurn++
+        keys.start(null)
+        keys.say(titleOf(sessionId, entries[0]!))
+      }
+      const key = keyTurn
+      // The patch normally arrives before the receipt. Only the winning request can
+      // shorten this pause, and never a newer pause or one for changed content.
+      for (const id of previous) {
+        if (after.includes(id)) continue
+        pendingAnswer(id)?.then(
+          () => {
+            const still = movedElsewhere(previous, after, acceptedAnswer)
+            if (releaseClicks && click === clickTurn && !still.clicks) clicks.end()
+            if (releaseKeys && key === keyTurn && !still.keys) keys.end()
+          },
+          () => {},
+        )
+      }
     }
     const stops = [
       useThreadsStore.subscribe(() => {
@@ -112,6 +160,8 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
       pauseCardKeys(sessionId, keys),
     ]
     return () => {
+      clickTurn++
+      keyTurn++
       for (const stop of stops) stop()
       clicks.end()
       keys.end()
@@ -120,7 +170,7 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
 
   const handlers = useMemo(() => {
     const onWaitingCard = (target: Element) => {
-      const id = entryIdAt(target)
+      const id = entryIdAt(target, sessionId)
       return id !== null && waitingEntries(sessionId).some((entry) => entry.id === id)
     }
     return pauseHandlers(onWaitingCard, clicks, keys)

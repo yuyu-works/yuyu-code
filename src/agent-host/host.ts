@@ -12329,8 +12329,8 @@ export class AgentHost {
         this.promoteGenUi(sessionId, entryId, state),
       'decisions.answer': (params, { portId, device }) =>
         this.sessions.answerDecision(params, portId, fromDevice(device)),
-      'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
-        this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
+      'decisions.undo': (p, { portId, device }) =>
+        this.sessions.undoDecision(p.sessionId, p.entryId, portId, fromDevice(device), p),
       'agentInbox.list': (params, { portId }) => this.inboxController.list(params, portId),
       'agentInbox.answer': (params, { portId, device }) => {
         const open = this.agentInbox.requireAnswerable(params.id, params.answer)
