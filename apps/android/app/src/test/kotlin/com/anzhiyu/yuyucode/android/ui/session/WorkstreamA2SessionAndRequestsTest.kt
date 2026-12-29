@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -250,6 +251,65 @@ class WorkstreamA2SessionAndRequestsTest {
         assertTrue(ToolNames.isStepCheckTool(ToolEntry(id = "t-4", title = "mcp__kettu__report_step")))
         assertTrue(ToolNames.isStepCheckTool(ToolEntry(id = "t-5", title = "kettu: pick_step_agents")))
         assertFalse(ToolNames.isStepCheckTool(navTool))
+    }
+
+    @Test
+    fun `work stall rows open the named work and never expand the agent prompt`() {
+        fun line(event: String, sid: String = "work", title: String? = null): YuyuEventContent {
+            val raw = """
+                {"id":"u","content":[{"type":"text","text":"Check sessionId=work"}],
+                 "from":{"sessionId":"$sid","hostId":"remote","hostName":"Studio","title":"Draft","event":$event}}
+            """
+            val entry = UserEntry.fromJson(Json.parseToJsonElement(raw).jsonObject)
+            return checkNotNull(entry.yuyuEventContent("local") { target ->
+                assertEquals(SessionRef("remote", "work"), target)
+                title
+            })
+        }
+
+        for (locale in listOf("en", "zh-CN")) {
+            YuyuStrings.currentLocale = locale
+            val zh = locale == "zh-CN"
+            val five = line("""{"kind":"work_stall","minutes":5}""", title = "Review")
+            assertEquals(
+                if (zh) "Studio · Review 还在运行，但已 5 分钟没有动静"
+                else "Studio · Review is still running, with no activity for 5 minutes",
+                five.text,
+            )
+            assertEquals(SessionRef("remote", "work"), five.target)
+            assertFalse(five.canExpand)
+
+            val one = line("""{"kind":"work_stall","minutes":1}""", sid = "")
+            assertEquals(
+                if (zh) "Studio · Draft 还在运行，但已 1 分钟没有动静"
+                else "Studio · Draft is still running, with no activity for 1 minute",
+                one.text,
+            )
+            assertNull(one.target)
+            assertFalse(one.canExpand)
+
+            val local = UserEntry.fromJson(Json.parseToJsonElement("""
+                {"id":"u","from":{"sessionId":"work","title":"Draft","event":{"kind":"work_stall","minutes":5}}}
+            """).jsonObject)
+            val uncached = checkNotNull(local.yuyuEventContent("local") { null })
+            assertEquals(SessionRef("local", "work"), uncached.target)
+            assertEquals(
+                if (zh) "Draft 还在运行，但已 5 分钟没有动静"
+                else "Draft is still running, with no activity for 5 minutes",
+                uncached.text,
+            )
+
+            val unnamed = local.copy(from = local.from?.copy(title = null))
+            val fallback = checkNotNull(unnamed.yuyuEventContent("local") { null })
+            assertTrue(fallback.text.startsWith(if (zh) "工作会话 " else "Work session "))
+
+            for (raw in listOf("""{"kind":"future_event"}""", """{"kind":"work_stall","minutes":0}""")) {
+                val other = line(raw)
+                assertEquals(if (zh) "鱼鱼 Code 给这个会话发了一条消息" else "Yuyu Code sent this session a message", other.text)
+                assertNull(other.target)
+                assertTrue(other.canExpand)
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
