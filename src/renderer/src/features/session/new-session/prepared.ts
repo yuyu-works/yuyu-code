@@ -59,6 +59,7 @@ const FLUSH_ORDER: readonly ConfigOption['category'][] = [
 ]
 
 let target: PrepareTarget | null = null
+let coveredDraftKey: string | null = null
 let shown = false
 let idle = false
 let leftTimer: ReturnType<typeof setTimeout> | null = null
@@ -290,7 +291,13 @@ export function usePrepareFor(next: PrepareTarget | null): void {
     latest.current = next
   })
   useEffect(() => {
-    if (settingsOpen) return
+    if (settingsOpen) {
+      // Migration can change the draft many times while Settings hides it.
+      coveredDraftKey = key
+      return () => {
+        coveredDraftKey = null
+      }
+    }
     prepareFor(latest.current)
   }, [key, settingsOpen])
 }
@@ -908,10 +915,14 @@ export function hostRestarted(hostId: string | null = null): void {
   // Only the host New session's folder is on lost the prepared session.
   if ((target?.hostId ?? null) !== hostId) return
   prepareToken += 1
-  keepDraftOptions(useAgentOptionsStore.getState().prepared)
+  const current = useAgentOptionsStore.getState().prepared
+  keepDraftOptions(current)
   setPrepared(null)
   discarded.clear()
-  if (shown && target && !idle && !useViewStore.getState().settings.open) void prepare(target)
+  if (!shown || !target || idle) return
+  const resumeCovered = current?.summary && current.key === coveredDraftKey
+  if (useViewStore.getState().settings.open && !resumeCovered) return
+  void prepare(target)
 }
 
 /** Tries the failed prepare again, waking an on-demand host when needed. */
