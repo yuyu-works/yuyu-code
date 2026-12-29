@@ -461,10 +461,12 @@ test('nothing gets in that this phone could not take down before', async () => {
 test('a busy server is asked once more after a second', async () => {
   const { world, phone, scan } = await codeRead();
   const busy = () => reply(429, { error: 'rate_limited', retryAfter: 1 });
+  phone.meanwhile = async () => { phone.now += 1000; };
   instead(world, isPost('approve'), busy);
   assert.deepEqual([await obstacleOf(phone.approve(scan.device, scan.code)), phone.waited, world.count('/approve')],
     ['', [1000], 2]);
   const other = await codeRead();
+  other.phone.meanwhile = async () => { other.phone.now += 1000; };
   instead(other.world, isPost('approve'), busy, busy, busy);
   assert.deepEqual([await obstacleOf(other.phone.approve(other.scan.device, other.scan.code)), other.world.count('/approve')],
     ['too-often', 2]);

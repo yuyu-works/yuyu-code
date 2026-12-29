@@ -471,6 +471,7 @@ test('the server says why it does not take an invitation', async () => {
   world.rekeys.length = 0;
   answerWith(world, isAt('/claim'), reply(429, { error: 'rate_limited', retryAfter: 600 }));
   await refuses('too-often');
+  phone.now += 600_000;
   world.isRestoring = true;
   await refuses('restoring');
   world.isRestoring = false;
@@ -484,6 +485,7 @@ test('the server says why it does not take an invitation', async () => {
   assert.equal(await obstacleOf(phone.sync.preview(look.invitation)), 'gone');
   row.isRevoked = false;
   // So many come at once that the server has them wait for a second.
+  phone.meanwhile = async () => { phone.now += 1000; };
   answerWith(world, isAt('/claim'), reply(429, { error: 'rate_limited', retryAfter: 1 }));
   await join(phone, look);
   assert.deepEqual([phone.asking.step, phone.asking.isByLink, wasUsed(world), phone.waited],

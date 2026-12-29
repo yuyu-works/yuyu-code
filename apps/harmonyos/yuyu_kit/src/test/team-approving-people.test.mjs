@@ -122,6 +122,7 @@ test('whoever comes by a link for anybody gets into its project as well', async 
   world.answer = async (request) => {
     if (!isPost('confirm')(request) || !isBusy) return null;
     isBusy = false;
+    phone.meanwhile = async () => { phone.now += 1000; };
     return reply(429, { error: 'rate_limited', retryAfter: 1 });
   };
   await phone.approve(seen, groups);

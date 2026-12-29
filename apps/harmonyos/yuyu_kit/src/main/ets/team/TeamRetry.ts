@@ -1,0 +1,83 @@
+// A team operation can be busy for much longer than the account service itself.
+import { isTeamLeaveStep } from '../protocol/AccountClient';
+import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
+import { isTeamUuid, TeamRequestError } from './TeamHttp';
+import type { TeamSender } from './TeamHttp';
+import { retryLeaveAt } from './TeamLeave';
+
+interface RetryBody {
+  error?: string;
+  retryAfter?: number;
+}
+
+/** An invitation claim has a team in its preview, but none in the URL. This never enters the body. */
+export interface TeamScopedRequest extends AccountRequest {
+  rateTeamId?: string;
+}
+
+/** IDs and pagination offsets do not give a new allowance. Never use a token or a body as a key. */
+function operation(request: TeamScopedRequest): string {
+  const parts = request.path.split('?')[0].split('/');
+  const team = request.rateTeamId ?? (parts[3] === 'teams' ? parts[4] : '');
+  if (!team || !isTeamUuid(team)) return '';
+  if (isTeamLeaveStep(request.path)) return team + '/leave';
+  const route = parts.slice(request.rateTeamId ? 3 : 5)
+    .filter((part: string): boolean => !isTeamUuid(part) && !/^\d+$/.test(part));
+  return team + '/' + request.method + '/' + route.join('/');
+}
+
+/** One instance per server and account, across foreground changes and manual refreshes. */
+export class TeamRetry {
+  private readonly until = new Map<string, number>();
+  private readonly now: () => number;
+  private readonly uptime: () => number;
+
+  constructor(now: () => number, uptime: () => number) {
+    this.now = now;
+    this.uptime = uptime;
+  }
+
+  private remaining(key: string): number {
+    const end = this.until.get(key);
+    if (end === undefined) return 0;
+    const left = end - this.uptime();
+    if (left <= 0) this.until.delete(key);
+    return Math.max(0, left);
+  }
+
+  leaving(team: string): boolean {
+    return this.remaining(team + '/leave') > 0;
+  }
+
+  async send(request: TeamScopedRequest, sender: TeamSender): Promise<AccountResponse> {
+    const key = operation(request);
+    if (key === '') return sender(request);
+    const remaining = this.remaining(key);
+    if (remaining > 0) {
+      throw new TeamRequestError('offline', 'rate_limited', { retryAfter: Math.ceil(remaining / 1000) }, 429);
+    }
+    const current = request.canSend;
+    // The account may renew credentials or wait for a transport before sending.
+    request.canSend = (): boolean => (current?.() ?? true) && this.remaining(key) === 0;
+    const answer = await sender(request);
+    if (answer.status === 429) {
+      let body: RetryBody = {};
+      try {
+        body = JSON.parse(answer.body) as RetryBody;
+      } catch {
+        // An intermediary may only send the HTTP header.
+      }
+      // A hard device quota is not a temporary limit.
+      if (body?.error !== 'quota_exceeded') {
+        const retry = answer.headers?.['retry-after'] ?? answer.headers?.['Retry-After'];
+        const failure = new TeamRequestError('offline', 'rate_limited', { retryAfter: body?.retryAfter, retry }, 429);
+        const now = this.now();
+        const delay = retryLeaveAt(failure, now) - now;
+        if (Number.isFinite(delay) && delay > 0) {
+          this.until.set(key, Math.max(this.until.get(key) ?? 0, this.uptime() + delay));
+        }
+      }
+    }
+    return answer;
+  }
+}

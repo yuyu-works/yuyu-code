@@ -20,7 +20,7 @@ import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
 import type { TeamOwnInvite, TeamScopeKeys } from './TeamKeys';
 import {
-  checkProjectLeave, clearLeftProject, confirmsRemoval, hasLeft, leaveFailure, retryLeaveAt, withoutProject,
+  checkProjectLeave, clearLeftProject, confirmsRemoval, hasLeft, leaveFailure, withoutProject,
 } from './TeamLeave';
 import type { LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle, teamObstacleOf } from './TeamObstacle';
@@ -28,6 +28,7 @@ import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
 import { nextTeamRenewal, TeamRenewer } from './TeamRenewing';
+import { TeamRetry } from './TeamRetry';
 import { TeamRestore } from './TeamRestore';
 import { TeamSigner } from './TeamSigner';
 import { TeamStoreError } from './TeamStore';
@@ -92,6 +93,7 @@ export interface TeamSyncOptions {
   now: () => number;
   /** Milliseconds since startup, including sleep. */
   uptime: () => number;
+  retry?: TeamRetry;
   restoreFor?: (teamId: string) => TeamRestore;
   /** Runs something later, unless the result is called first. */
   after: (delayMs: number, run: () => void) => () => void;
@@ -232,7 +234,7 @@ export class TeamSync {
   private readonly sender: TeamSender;
   /** Previews, confirmations and refreshes use separate APIs but share this sign-in's allowance. */
   private readonly recentRequests: number[] = [];
-  private leaveRetryAt = 0;
+  private readonly retry: TeamRetry;
   private readonly signer: TeamSigner;
   private readonly now: () => number;
   private readonly uptime: () => number;
@@ -266,6 +268,7 @@ export class TeamSync {
     this.place = options.place;
     this.store = options.store;
     const { sender, signer } = options;
+    this.retry = options.retry ?? new TeamRetry(options.now, options.uptime);
     this.sender = limited((request: AccountRequest): Promise<AccountResponse> =>
       this.untilClosed((): Promise<AccountResponse> => {
         if (request.canSend?.() === false) {
@@ -275,7 +278,7 @@ export class TeamSync {
         if (this.recentRequests.length > TEAM_REQUEST_BUDGET) {
           this.recentRequests.shift();
         }
-        return sender(request);
+        return this.retry.send(request, sender);
       }), MOST_REQUESTS);
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
@@ -404,7 +407,6 @@ export class TeamSync {
 
   private teamLeaveFailure(failure: TeamRequestError, view: TeamContent): TeamObstacle {
     if (failure.status === 429) {
-      this.leaveRetryAt = retryLeaveAt(failure, this.now());
       return new TeamObstacle('too-often');
     }
     if (failure.status === 403) {
@@ -436,7 +438,7 @@ export class TeamSync {
           throw new TeamObstacle('team-owner');
         }
         // Never wait and send a team confirmation automatically.
-        if (this.now() < this.leaveRetryAt) {
+        if (this.retry.leaving(teamId)) {
           throw new TeamObstacle('too-often');
         }
         if (confirmed === null) {
@@ -1199,7 +1201,7 @@ export class TeamSync {
     let use: TeamLinkUse;
     try {
       use = await askTwiceIfBusy((delayMs: number): Promise<void> => this.wait(delayMs),
-        (): Promise<TeamLinkUse> => api.useLink(token));
+        (): Promise<TeamLinkUse> => api.useLink(token, teamId));
     } catch (error) {
       const failure = asTeamRequestError(error);
       if (!failure.isDenial) {

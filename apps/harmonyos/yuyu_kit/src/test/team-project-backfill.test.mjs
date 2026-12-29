@@ -107,6 +107,7 @@ test('an outage, throttling, rekey or invalid receipt defers the batch until a f
     };
     await phone.sync.refresh();
     assert.equal(uploads(world).length, before + 1);
+    phone.now += 60_000;
     assert.deepEqual(phone.pauses, {});
   }
   world.answer = null;
@@ -114,6 +115,21 @@ test('an outage, throttling, rekey or invalid receipt defers the batch until a f
   await phone.sync.refresh();
   await phone.sync.refresh();
   assert.deepEqual(epochs(world), Array.from({ length: 6 }, () => [4, 3]));
+});
+
+test('a manual refresh observes the upload delay and rechecks eligibility after it', async () => {
+  const { world, phone, replacement } = await replacementPhone();
+  world.answer = async (r) => isUpload(r) ?
+    reply(429, { error: 'rate_limited' }, { 'Retry-After': '60' }) : null;
+  await phone.sync.refresh();
+  world.answer = null;
+  phone.now += 59_999;
+  await phone.sync.refresh();
+  assert.equal(uploads(world).length, 1);
+  await world.revoke(replacement);
+  phone.now += 1;
+  await phone.sync.refresh();
+  assert.equal(uploads(world).length, 1);
 });
 
 test('a lost receipt can be reconciled with stored zero without overwriting a single envelope', async () => {

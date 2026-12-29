@@ -3,6 +3,7 @@
 import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
 import type { TeamChainHead, TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamDraft, TeamSealedKey } from '../crypto/TeamWriter';
+import type { TeamScopedRequest } from './TeamRetry';
 import { AccountError, isTeamLeaveStep, parseServiceDate, readServiceFailure } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse } from '../protocol/AccountClient';
 import { teamIdText } from './TeamKeys';
@@ -783,8 +784,11 @@ export class TeamApi {
   }
 
   /** Uses an invitation, which works once. */
-  async useLink(token: string): Promise<TeamLinkUse> {
-    const answer = await this.post(`${LINKS}/claim`, { token });
+  async useLink(token: string, teamId?: string): Promise<TeamLinkUse> {
+    const request: TeamScopedRequest = {
+      method: 'POST', path: `${LINKS}/claim`, body: JSON.stringify({ token }), rateTeamId: teamId,
+    };
+    const answer = await this.ask(request);
     return { teamId: id(answer, 'teamId'), inviteId: id(answer, 'inviteId') };
   }
 

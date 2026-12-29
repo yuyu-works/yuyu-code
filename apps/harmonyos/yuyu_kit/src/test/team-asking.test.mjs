@@ -124,6 +124,7 @@ test('the server says why it takes no request, and nothing is left of it', async
   for (let i = 0; i < 5; i++) await askToJoin(world, tang, { at: world.time, status: 'withdrawn' });
   await refuses('too-often');
   world.time += HOUR;
+  phone.now += HOUR;
   await phone.ask(MODEL);
   assert.equal(phone.asking.step, 'waiting');
   // Who runs the team sees everybody's requests, and is told about their own.
@@ -190,6 +191,27 @@ test('the reason to compare digits survives a busy server and a restart', async 
   assert.deepEqual([phone.asking.followsDecline, phone.asking.isScannable, phone.code], [true, false, '']);
 });
 
+test('a request limit affects only that operation in that team across manual attempts', async () => {
+  const { world, phone } = await newPhone();
+  const base = `/api/v1/teams/${world.teamId}`;
+  const sent = () => world.seen.filter(isAsking).length;
+  world.answer = async (request) => isAsking(request) ? reply(429, { error: 'rate_limited', retryAfter: 60 }) : null;
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  phone.now += 59_999;
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  assert.equal(sent(), 1);
+  const other = '/api/v1/teams/2cf6f6ad-f08e-462b-b169-836d2f6988e7';
+  world.answer = async () => reply(200, {});
+  for (const path of [other + '/devices/requests', base + '/leave/preview', base + '/envelopes']) {
+    assert.equal((await phone.sync.sender({ method: 'POST', path })).status, 200);
+    assert.equal(world.seen.at(-1).path, path);
+  }
+  world.answer = null;
+  phone.now += 1;
+  await phone.ask(MODEL);
+  assert.equal(sent(), 3);
+});
+
 test('how the last request ended is told before there is another one', async () => {
   const { world, phone, computer } = await newPhone();
   await phone.ask(MODEL);
@@ -218,6 +240,7 @@ test('what nobody answers, or somebody other than the server, changes nothing ab
     assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), why);
   }
   world.answer = null;
+  phone.now += MINUTE;
   await phone.check();
   assert.deepEqual([phone.asking, phone.team.connection, world.requests.length], [asking, 'online', 1]);
 });

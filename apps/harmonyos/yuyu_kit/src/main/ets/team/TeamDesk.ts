@@ -13,6 +13,7 @@ import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
 import { TeamRestore } from './TeamRestore';
 import { TeamStore } from './TeamStore';
 import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
+import { TeamRetry } from './TeamRetry';
 import { TeamSync } from './TeamSync';
 import type { TeamListAnswer, TeamSnapshot } from './TeamSync';
 
@@ -132,6 +133,7 @@ export class TeamDesk {
   /** By the server's scope, like everything here. */
   private readonly held = new Map<string, Held>();
   /** Only times, scoped to the same server, account and team across sign-ins. */
+  private readonly retries = new Map<string, TeamRetry>();
   private readonly restores = new Map<string, TeamRestore>();
   private readonly uses = new Map<string, TeamLastUse>();
   /** Where the last use is not saved yet. */
@@ -485,6 +487,9 @@ export class TeamDesk {
       this.unsaved.delete(scope);
       this.chosen.delete(scope);
       const prefix = JSON.stringify([scope]).slice(0, -1) + ',';
+      for (const key of this.retries.keys()) {
+        if (key.startsWith(prefix)) this.retries.delete(key);
+      }
       for (const key of this.restores.keys()) {
         if (key.startsWith(prefix)) this.restores.delete(key);
       }
@@ -545,7 +550,11 @@ export class TeamDesk {
     }
     await this.ending.get(scope);
     const { after, files, safe, now, uptime } = this.options;
+    const id = JSON.stringify([scope, accountId]);
+    const retry = this.retries.get(id) ?? new TeamRetry(now, uptime);
+    this.retries.set(id, retry);
     const sync = new TeamSync({
+      retry,
       place: { isHosted: server.isHosted, origin: server.origin, accountId },
       store: new TeamStore(files, safe, scope, accountId),
       sender: (request: AccountRequest): Promise<AccountResponse> =>

@@ -509,6 +509,9 @@ test('a server that takes no more for now is asked again after the next refresh'
   assert.deepEqual([added(team), triesOf(world)], [[0, 0, 0, 0], 1]);
   world.answer = null;
   await phone.look();
+  assert.equal(triesOf(world), 1);
+  phone.now += 60_000;
+  await phone.look();
   assert.deepEqual([added(team), triesOf(world), isSettled(team)], [[0, 1, 1, 0], 3, true]);
 });
 
@@ -518,6 +521,7 @@ test('a busy server is asked once more a moment later', async () => {
   world.answer = async ({ method, path }) => {
     if (method !== 'POST' || !path.endsWith('/chain')) return null;
     world.answer = null;
+    phone.meanwhile = async () => { phone.now += 1000; };
     return reply(429, { error: 'rate_limited', retryAfter: 1 });
   };
   world.changes.due('wrap_limit');
