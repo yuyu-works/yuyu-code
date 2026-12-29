@@ -12,6 +12,7 @@ import type {
   ClientRelayOfficialNode,
   ClientRelayOwnNode,
 } from '@shared/remote/hosts'
+import type { DataLaneRouteKind } from '@shared/remote/relay-pace'
 import type { P2pFailureReason } from '@shared/remote/p2p'
 import { effectiveRtt, failurePenalty } from '@shared/remote/paths'
 import {
@@ -676,6 +677,20 @@ export class HostedRelay {
     if (ownEntries.length === 0) return official.map((entry) => entry.endpoint)
     const combined = [...official, ...ownEntries].sort(compare)
     return combined.map((entry) => entry.endpoint)
+  }
+
+  routeKind(hostId: string, url: string): DataLaneRouteKind {
+    if (url === this.main) return 'main-relay'
+    if (this.ownRelays.get(hostId)?.some((own) => own.url === url)) return 'own-relay'
+    const region =
+      this.source.regionByUrl(url) ??
+      this.devices.ranked(hostId)?.find((entry) => entry.url === url)
+    const group = region ? regionGroupOf(region) : 'community'
+    return group === 'main'
+      ? 'main-relay'
+      : group === 'official'
+        ? 'official-relay'
+        : 'community-relay'
   }
 
   /** Server-reported load penalty in ms for a cloud region URL, or 0. */

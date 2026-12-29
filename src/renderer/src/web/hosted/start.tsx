@@ -478,6 +478,7 @@ async function showApp(
       return {
         key,
         relay: true,
+        routeKind: relays.routeKind(end.host().relay.id, url),
         penaltyMs: relays.regionPenalty(url),
         dial: relayDial(end.host().relay, () => relays.token(), missed, {
           // Asked after the token, so a region it may not go to is never dialed.

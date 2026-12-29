@@ -11,11 +11,10 @@
 import type { PortError, PortErrorCode } from '../port-rpc'
 import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '../terminal-input'
 import { Acknowledger } from './acks'
-import { BYTES_PER_FRAME, readJson, type ChannelMessage } from './channel'
+import { readJson, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
-  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -76,9 +75,9 @@ import { AsideConnection } from './standby'
 import type { Transport } from './transport'
 import { PATH_TRIAL_FEATURE, PathTrial, timePaths, tryPaths } from './trial'
 import { webSocketTransport } from './websocket-transport'
-
-/** What a transport may hold before an upload waits for it to drain, as the host's downloads do. */
-const HIGH_WATER = 256 * 1024
+import { pinged, takePong } from './connection-pings'
+import type { DataLaneRouteKind } from './relay-pace'
+import { UploadQueue } from './upload-queue'
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
@@ -159,6 +158,7 @@ export type Dial = () => Promise<Transport>
 export interface LinkRoute {
   key: string
   relay: boolean
+  routeKind?: DataLaneRouteKind
   /** Optional server-reported load penalty in ms for relay routes. */
   penaltyMs?: number
   dial: Dial
@@ -215,6 +215,7 @@ interface Download {
 
 /** One welcomed connection. */
 interface Session {
+  uploads: UploadQueue
   channel: DeviceChannel
   transport: Transport
   route: LinkRoute
@@ -311,6 +312,7 @@ export function awaitWelcome(
     opened.channel.onMessage((value) => {
       // What follows the welcome before its taker listens, for the taker.
       if (done) return void later.push({ kind: 'json', value })
+      takePong(opened.channel, value)
       const welcome = parseWelcome(value)
       if (welcome) return settle({ welcome, later })
       closing = parseClosing(value)?.reason ?? closing
@@ -678,6 +680,7 @@ export class HostLink {
       this.keptTimer = null
     }
     this.closePendingAttempts()
+    this.session?.uploads.close()
     this.session?.keepalive?.stop()
     this.session?.pings?.stop()
     this.session?.channel.close()
@@ -835,7 +838,7 @@ export class HostLink {
       }
       this.outgoing.add(outgoing)
       this.syncKeepaliveWaiting()
-      if (this.session && !this.replaying) void this.post(this.session, outgoing)
+      if (this.session && !this.replaying) this.post(this.session, outgoing)
       else this.hold(outgoing)
     })
   }
@@ -853,6 +856,11 @@ export class HostLink {
   private abort(outgoing: Outgoing): void {
     if (outgoing.aborted || this.stopped) return
     outgoing.aborted = true
+    if (outgoing.id === null) {
+      this.session?.uploads.cancel(outgoing, (stream) =>
+        this.send({ type: 'stream.cancel', stream }),
+      )
+    }
     const { reject } = outgoing.pending
     outgoing.pending = { resolve: () => {}, reject: () => {} }
     reject(aborted())
@@ -1028,11 +1036,17 @@ export class HostLink {
       closing: null,
       keepalive: null,
       pings: null,
+      uploads: new UploadQueue({
+        routeKind: route.relay ? route.routeKind : 'direct',
+        protocol: welcome.protocol,
+        ping: () => session.pings!.untimed(),
+      }),
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
       const timings =
         this.options.keepalive ?? (route.relay ? DEVICE_RELAY_KEEPALIVE : DEVICE_KEEPALIVE)
       const ping = (): void => {
+        pinged(session.channel, session.pings, session.uploads)
         void session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
       }
       // Another route may do better now.
@@ -1160,11 +1174,12 @@ export class HostLink {
       }
       if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
       outgoing.id = null
-      void this.post(session, outgoing)
+      this.post(session, outgoing)
     }
   }
 
   private ended(session: Session): void {
+    session.uploads.close()
     session.keepalive?.stop()
     session.pings?.stop()
     if (this.session !== session) return
@@ -1495,6 +1510,7 @@ export class HostLink {
       return
     }
     this.taking = true
+    from.uploads.close()
     from.keepalive?.stop()
     from.pings?.stop()
     this.session = null
@@ -1608,12 +1624,18 @@ export class HostLink {
     return outgoing.pending
   }
 
-  private async post(session: Session, outgoing: Outgoing): Promise<void> {
+  private post(session: Session, outgoing: Outgoing): void {
     if (this.session !== session || !this.outgoing.has(outgoing)) return
     if (outgoing.posting === session) return
     outgoing.posting = session
+    if (hasBinary(outgoing.params, 0))
+      return session.uploads.run(outgoing, () => this.sendRequest(session, outgoing, true))
+    void this.sendRequest(session, outgoing, false)
+  }
+
+  private async sendRequest(session: Session, outgoing: Outgoing, binary: boolean): Promise<void> {
     try {
-      const params = hasBinary(outgoing.params, 0)
+      const params = binary
         ? await this.withUploads(session, outgoing, outgoing.params, 0)
         : outgoing.params
       // The connection went while uploading: the request goes again on the next one.
@@ -1663,35 +1685,9 @@ export class HostLink {
     if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
     const stream = this.nextUpload
     this.nextUpload += 2
-    const { channel, transport } = session
-    await channel.send({ type: 'stream.open', stream, size: bytes.length })
-    for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
-      if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
-      await channel.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
-      if (transport.buffered() > HIGH_WATER) await this.waitDrained(transport)
-      if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
-    }
-    await channel.send({ type: 'stream.end', stream })
+    const { channel } = session
+    await session.uploads.upload(outgoing, stream, bytes, channel, (value) => channel.send(value))
     return stream
-  }
-
-  private waitDrained(transport: Transport): Promise<void> {
-    const signal = this.stopController.signal
-    if (signal.aborted) return Promise.resolve()
-    return new Promise((resolve, reject) => {
-      const onStop = (): void => resolve()
-      signal.addEventListener('abort', onStop, { once: true })
-      transport.drained().then(
-        () => {
-          signal.removeEventListener('abort', onStop)
-          resolve()
-        },
-        (error) => {
-          signal.removeEventListener('abort', onStop)
-          reject(error)
-        },
-      )
-    })
   }
 
   private receive(session: Session, value: unknown): void {
@@ -1703,7 +1699,7 @@ export class HostLink {
         void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
         session.pings?.hold()
       }
-      if (own === 'pong') session.pings?.pong(behindOf(value))
+      if (own === 'pong') takePong(session.channel, value, session.pings)
       if (own) return
     }
     const message = value as Record<string, unknown>

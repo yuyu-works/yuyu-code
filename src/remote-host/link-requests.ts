@@ -7,15 +7,32 @@
 
 import { inflateRawSync } from 'node:zlib'
 import type { LogFn } from '../agent-host/storage'
-import { BYTES_PER_FRAME, MAX_MESSAGE } from '@shared/remote/channel'
+import { MAX_MESSAGE } from '@shared/remote/channel'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
 import { portError } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
 import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '@shared/terminal-input'
+import { UploadQueue } from '@shared/remote/upload-queue'
+import type { DataLaneRouteKind } from '@shared/remote/relay-pace'
+import type { Via } from './dial'
+import { paceMemory } from './relay-pace'
 
-/** Bytes the transport may hold before an upload waits for them to leave. */
-const HIGH_WATER = 256 * 1024
+export function desktopUploads(
+  routeKind: DataLaneRouteKind | null,
+  protocol: number,
+  ping: () => void,
+  via: Via,
+  id: string,
+): UploadQueue {
+  const relay = 'relay' in via ? via.relay : null
+  return new UploadQueue({
+    routeKind,
+    protocol,
+    ping,
+    memory: relay ? () => paceMemory(['upload', relay, id]) : undefined,
+  })
+}
 
 /** Deeper than any request nests. */
 const MAX_DEPTH = 64
@@ -25,6 +42,7 @@ const PROGRESS_MS = 1_000
 
 /** The session requests go on. */
 export interface RequestWire {
+  uploads?: UploadQueue
   send(value: unknown): void
   sendBytes(stream: number, data: Uint8Array): Promise<void>
   buffered(): number
@@ -101,6 +119,7 @@ export class LinkRequests {
     this.reject(outgoing, { code: 'unavailable', message: 'The host was not connected' })
   })
   private wire: RequestWire | null = null
+  private queue: UploadQueue | null = null
   /** Whether there was a session before. */
   private attached = false
   private nextWire = 1
@@ -204,12 +223,17 @@ export class LinkRequests {
       this.outgoing.delete(id)
       outgoing.attempt++
       outgoing.cancelled = true
+      if (outgoing.wire === null) this.cancelUpload(outgoing)
     }
     const awaited = [...this.downloads.values()].find(
       (download) => download.awaited.message.id === id,
     )?.awaited
     if (awaited) this.giveUp(awaited.streams)
     this.syncWaiting()
+  }
+
+  private cancelUpload(outgoing: Outgoing): void {
+    this.queue?.cancel(outgoing, (stream) => this.wire?.send({ type: 'stream.cancel', stream }))
   }
 
   /** Has the host stop sending these streams. */
@@ -226,6 +250,8 @@ export class LinkRequests {
    */
   attach(wire: RequestWire, read: number): void {
     this.once?.finish({ error: 'closed' })
+    this.queue?.close()
+    this.queue = wire.uploads ?? new UploadQueue({ protocol: 0, ping: () => {} })
     this.wire = wire
     this.attached = true
     this.syncWaiting()
@@ -246,6 +272,8 @@ export class LinkRequests {
   /** The session went for now: requests wait for the next, and uploads under way stop. */
   detach(): void {
     this.once?.finish({ error: 'closed' })
+    this.queue?.close()
+    this.queue = null
     this.wire = null
     this.syncWaiting()
   }
@@ -253,6 +281,8 @@ export class LinkRequests {
   /** The host's session is gone: nothing more is answered here. */
   lose(): void {
     this.once?.finish({ error: 'closed' })
+    this.queue?.close()
+    this.queue = null
     this.wire = null
     for (const [id, own] of [...this.own]) {
       this.own.delete(id)
@@ -319,7 +349,8 @@ export class LinkRequests {
         portError('invalid_params', 'remote.uploadTooLarge', { max: MAX_UPLOAD_BYTES }),
       )
     }
-    void this.upload(wire, outgoing, attempt, message, uploads)
+    const queue = this.queue!
+    queue.run(outgoing, () => this.upload(wire, outgoing, attempt, message, uploads, queue))
   }
 
   private async upload(
@@ -328,6 +359,7 @@ export class LinkRequests {
     attempt: number,
     message: Record<string, unknown>,
     uploads: Upload[],
+    queue: UploadQueue,
   ): Promise<void> {
     const current = (): boolean =>
       this.wire === wire &&
@@ -340,13 +372,8 @@ export class LinkRequests {
         ref.$stream = stream
         streams.push(stream)
         this.uploads.set(stream, outgoing)
-        wire.send({ type: 'stream.open', stream, size: bytes.length })
-        for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
-          await wire.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
-          if (wire.buffered() > HIGH_WATER) await wire.drained()
-          if (!current()) return
-        }
-        wire.send({ type: 'stream.end', stream })
+        await queue.upload(outgoing, stream, bytes, wire, (value) => wire.send(value))
+        if (!current()) return
       }
       if (current()) this.put(wire, outgoing, message)
     } catch (error) {
@@ -368,6 +395,7 @@ export class LinkRequests {
     this.outgoing.delete(outgoing.id)
     if (outgoing.wire !== null) this.byWire.delete(outgoing.wire)
     outgoing.attempt++
+    this.cancelUpload(outgoing)
     this.syncWaiting()
     this.toMain({ type: 'error', id: outgoing.id, error })
   }

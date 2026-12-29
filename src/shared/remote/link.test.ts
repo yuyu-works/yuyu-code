@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Channel } from './channel'
+import { AsideConnection } from './standby'
+import { RelayPace } from './relay-pace'
+import { BYTES_PER_FRAME, Channel } from './channel'
 import type { DeviceChannel } from './device-channel'
 import { generateKeyPair, Handshake } from './noise'
 import { hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
@@ -1136,5 +1138,205 @@ describe('HostLink onMessage listener isolation (#11916)', () => {
     } finally {
       link.stop()
     }
+  })
+})
+
+describe('main connection uploads', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    })
+  })
+  afterEach(() => void vi.useRealTimers())
+
+  async function connect(routeKind: LinkRoute['routeKind'], protocol = 3, fake = makeFakeOpened()) {
+    const key = await generateKeyPair()
+    const dial = async () => fake.opened.transport
+    const route = { key: 'test', relay: routeKind?.endsWith('-relay') ?? false, routeKind, dial }
+    const link = new HostLink({
+      dial,
+      hostKey: key.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1', platform: 'linux' }),
+      adopt: {
+        opened: fake.opened,
+        welcome: { ...makeWelcome(), protocol, resume: 'token' },
+        later: [],
+        route,
+      },
+    })
+    link.start()
+    return { ...fake, link }
+  }
+
+  it('gives taps and short messages a turn before stream.end on a community relay', async () => {
+    const { link, sent, sentBytes, deliver } = await connect('community-relay')
+    const file = link.request('files.write', new Uint8Array(100_000))
+    await tick()
+    const tap = link.request('sessions.list', {})
+    const chat = link.request('sessions.send', { text: 'Hi' })
+    deliver({ type: 'response', id: 1, result: 1 })
+    deliver({ type: 'response', id: 2, result: 2 })
+    const before = [...sent]
+    const pieces = sentBytes.map(({ data }) => data.length)
+    link.stop()
+    await Promise.allSettled([file, tap, chat])
+    expect(before).not.toContainEqual(expect.objectContaining({ type: 'stream.end' }))
+    expect(pieces).toEqual([8185])
+    await expect(tap).resolves.toBe(1)
+    await expect(chat).resolves.toBe(2)
+  })
+
+  it.each(['direct', 'p2p', 'main-relay', 'official-relay', 'community-relay'] as const)(
+    'leaves frames unchanged on %s without pacing',
+    async (kind) => {
+      const { link, sentBytes, sent, deliver } = await connect(
+        kind,
+        kind === 'community-relay' ? 2 : 3,
+      )
+      const data = new Uint8Array(BYTES_PER_FRAME + 10).map((_, i) => i % 251)
+      const result = link.request('files.write', [
+        new Uint8Array(),
+        data.subarray(0, BYTES_PER_FRAME),
+        data,
+      ])
+      await tick()
+      expect(sentBytes.map(({ stream, data }) => [stream, data.length])).toEqual([
+        [3, BYTES_PER_FRAME],
+        [5, BYTES_PER_FRAME],
+        [5, 10],
+      ])
+      expect(Buffer.concat(sentBytes.slice(1).map((c) => c.data)).equals(data)).toBe(true)
+      expect(sent.at(-1)).toMatchObject({
+        type: 'request',
+        params: [{ $stream: 1 }, { $stream: 3 }, { $stream: 5 }],
+      })
+      deliver({ type: 'response', id: 1, result: 'done' })
+      await expect(result).resolves.toBe('done')
+      link.stop()
+    },
+  )
+
+  it.each(['direct', 'own-relay'] as const)(
+    'sends twelve uploads four at a time over %s',
+    async (kind) => {
+      const { link, sent, deliver } = await connect(kind)
+      const files = Array.from({ length: 12 }, (_, i) =>
+        link.request('files.write', new Uint8Array(i + 1)),
+      )
+      await tick()
+      for (let i = 0; i < 20 && !sent.some((v) => (v as { id?: number }).id === 12); i++) {
+        vi.advanceTimersToNextTimer()
+        await tick()
+      }
+      const open = new Set<number>()
+      let peak = 0
+      const order: number[] = []
+      for (const value of sent) {
+        const { type, id, stream, params } = value as {
+          type: string
+          id: number
+          stream: number
+          params: { $stream: number }
+        }
+        if (type === 'stream.open') {
+          open.add(stream)
+          order.push(stream)
+          peak = Math.max(peak, open.size)
+        }
+        if (type === 'request') {
+          expect(open.delete(params.$stream)).toBe(true)
+          deliver({ type: 'response', id, result: id })
+        }
+      }
+      expect(order).toEqual(Array.from({ length: 12 }, (_, i) => 2 * i + 1))
+      expect(peak).toBe(4)
+      expect(open.size).toBe(0)
+      await expect(Promise.all(files)).resolves.toHaveLength(12)
+      link.stop()
+    },
+  )
+
+  it('drops a queued request and releases a cancelled upload without another byte', async () => {
+    const { link, sent, sentBytes } = await connect('own-relay')
+    const controllers = Array.from({ length: 6 }, () => new AbortController())
+    const files = controllers.map(({ signal }, i) =>
+      link.request('files.write', new Uint8Array(30000 + i), signal).catch((e) => e.name),
+    )
+    await tick()
+    expect(sentBytes.map((c) => c.stream)).toEqual([1])
+    controllers[4]!.abort()
+    controllers[0]!.abort()
+    await tick()
+    vi.advanceTimersByTime(40)
+    await tick()
+    expect(sentBytes.map((c) => c.stream)).toEqual([1, 3])
+    expect(sent).toContainEqual({ type: 'stream.cancel', stream: 1 })
+    expect(sent).toContainEqual({ type: 'stream.open', stream: 9, size: 30005 })
+    expect(sent).not.toContainEqual(expect.objectContaining({ size: 30004 }))
+    link.stop()
+    expect((await Promise.all(files))[4]).toBe('AbortError')
+  })
+
+  it('keeps standby, padded and earlier keepalive replies out of the upload pace', async () => {
+    const fake = makeFakeOpened()
+    const aside = new AsideConnection(
+      fake.opened.channel,
+      {},
+      { timings: { quietMs: 100, answerMs: 500 } },
+    )
+    vi.advanceTimersByTime(101)
+    expect(fake.sent).toEqual([{ type: 'ping' }])
+    aside.promote(0)
+    const { link, sent, deliver } = await connect('community-relay', 3, fake)
+    link.wake()
+    const count = () => sent.filter((v) => (v as { type: string }).type === 'ping').length
+    const earlier = count()
+    expect(earlier).toBeGreaterThan(1)
+    const answers = vi.spyOn(RelayPace.prototype, 'answered')
+    try {
+      const result = link.request('files.write', new Uint8Array(100000)).catch(() => {})
+      await tick()
+      expect(count()).toBe(earlier + 1)
+      deliver({ type: 'pong', pad: 'trial' })
+      for (let i = 0; i < earlier; i++) deliver({ type: 'pong' })
+      expect(answers).not.toHaveBeenCalled()
+      deliver({ type: 'pong' })
+      expect(answers).toHaveBeenCalledTimes(1)
+      link.stop()
+      await result
+    } finally {
+      answers.mockRestore()
+      link.stop()
+    }
+  })
+
+  it('replays the whole upload once when P2P takes over during a wait', async () => {
+    const old = await connect('own-relay')
+    const next = makeFakeOpened()
+    const data = new Uint8Array(90000).map((_, i) => i % 251)
+    const result = old.link.request('files.write', data)
+    await tick()
+    expect(old.sentBytes).toHaveLength(1)
+    const moved = old.link['move'](next.opened, {
+      key: 'peer',
+      relay: false,
+      routeKind: 'p2p',
+      dial: async () => next.opened.transport,
+    })
+    next.deliver({ ...makeWelcome(), protocol: 3, resumed: { request: 0 } })
+    await moved
+    old.deliver({ type: 'pong' })
+    vi.advanceTimersByTime(200)
+    await tick()
+    expect(old.sentBytes).toHaveLength(1)
+    expect(next.sentBytes.map((c) => c.stream)).toEqual([3, 3])
+    expect(Buffer.concat(next.sentBytes.map((c) => c.data)).equals(data)).toBe(true)
+    expect(next.sent.filter((v) => (v as { type: string }).type === 'request')).toEqual([
+      { type: 'request', method: 'files.write', id: 1, params: { $stream: 3 } },
+    ])
+    next.deliver({ type: 'response', id: 1, result: true })
+    await expect(result).resolves.toBe(true)
+    old.link.stop()
   })
 })

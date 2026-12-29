@@ -8,7 +8,7 @@ import { relayOrigin, type HostRelay } from '@shared/remote/relay'
 import { dialRelay } from '@shared/remote/relay-device'
 import type { Hello } from '@shared/remote/protocol'
 import type { RelayProblem } from '@shared/remote/hosts'
-import type { Dial } from '@shared/remote/link'
+import type { Dial, LinkRoute } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
@@ -332,6 +332,10 @@ async function showApp(
   // A host that moved to another relay is no longer reached from this page.
   const relayOf = (next: HostRelay | undefined, last: HostRelay): HostRelay =>
     next && throughHere(next) ? next : last
+  const throughRelay = (dial: Dial) => ({
+    dial,
+    routes: (): LinkRoute[] => [{ key: 'host', relay: true, routeKind: 'own-relay', dial }],
+  })
   boot.step('found')
   const pool = await HostPool.start(
     {
@@ -339,7 +343,7 @@ async function showApp(
       key: device.key,
       client: base.client,
       home: shown,
-      route: (end) => ({ dial: dialHere(end.host().relay, { missed: end.missed }) }),
+      route: (end) => throughRelay(dialHere(end.host().relay, { missed: end.missed })),
       direct: (other) => ({ dial: dialHere(other.relay), routeKind: 'own-relay' }),
       relayOf: () => ({ relay: pageOrigin(), own: true }),
       keep: (next) =>
@@ -365,7 +369,7 @@ async function showApp(
   const { launchApp } = await import('../launch')
   await launchApp(
     {
-      dial: dialHere(shown.relay),
+      ...throughRelay(dialHere(shown.relay)),
       key: device.key,
       hostKey: shown.hostKey,
       relayId: shown.relay.id,
