@@ -311,13 +311,10 @@ final class AgentInboxStore {
       var toCall: [(hostId: String, host: HostModel, client: HostClient)] = []
       for hostId in affected {
         let snapshot = unreadSnapshots[hostId] ?? []
-        guard let host = hostsById[hostId], host.state.isConnected else {
-          for scoped in snapshot {
-            state.applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: scoped.item))
-          }
-          if let host = hostsById[hostId] {
-            errors[hostId] = host.words(for: HostRequestError(code: "offline", message: ""))
-          }
+        guard let host = hostsById[hostId], app?.host(hostId) === host else { continue }
+        guard host.state.isConnected else {
+          for scoped in snapshot { state.restoreUnread(scoped) }
+          errors[hostId] = host.words(for: HostRequestError(code: "offline", message: ""))
           continue
         }
         errors[hostId] = nil
@@ -339,11 +336,13 @@ final class AgentInboxStore {
           }
         }
         for await (hostId, error) in group {
-          if let error, let host = hostsById[hostId] {
+          guard let host = hostsById[hostId], app?.host(hostId) === host else { continue }
+          if let error {
+            var restored = false
             for scoped in unreadSnapshots[hostId] ?? [] {
-              state.applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: scoped.item))
+              if state.restoreUnread(scoped) { restored = true }
             }
-            errors[hostId] = host.words(for: error)
+            if restored { errors[hostId] = host.words(for: error) }
           } else {
             await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil)
           }

@@ -721,6 +721,17 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     tabDot()
   }
 
+  /// A late batch failure only owns the unread bit of the version it changed.
+  @discardableResult
+  public mutating func restoreUnread(_ snapshot: ScopedAgentInboxItem) -> Bool {
+    guard snapshot.item.unread else { return false }
+    var expected = snapshot
+    expected.item.unread = false
+    guard items[snapshot.id] == expected else { return false }
+    items[snapshot.id]?.item.unread = true
+    return true
+  }
+
   /// Optimistically marks all unread items read across all hosts (or a specific host),
   /// returning the set of host ids that had unread items modified.
   @discardableResult

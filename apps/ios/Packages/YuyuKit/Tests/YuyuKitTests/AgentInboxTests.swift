@@ -423,6 +423,28 @@ private func sampleInboxItemJSON(
     #expect(draft.text == "Ready")
   }
 
+  @Test func failedBatchReadCannotReinsertRemovedMessagesOrUndoNewerEvents() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var state = AgentInboxReducerState()
+    for id in ["removed", "changed", "gone", "unchanged"] {
+      state.applyList(hostId: id, items: [original])
+    }
+    let unread = state.unreadItems()
+    state.markAllRead()
+    state.removeHost("removed")
+    var done = original
+    done.status = .done
+    done.unread = false
+    done.updatedAt += 1
+    state.applyEvent(hostId: "changed", event: AgentInboxChangedEvent(item: done))
+    state.applyEvent(hostId: "gone", event: AgentInboxChangedEvent(removedId: original.id))
+    for snapshot in unread { state.restoreUnread(snapshot) }
+    #expect(state.items["removed/msg-1"] == nil)
+    #expect(state.items["changed/msg-1"]?.item == done)
+    #expect(state.items["gone/msg-1"] == nil)
+    #expect(state.items["unchanged/msg-1"]?.item == original)
+  }
+
   @Test func aLateAnswerCannotCloseAReopenedMessageOrRestoreARemovedOne() throws {
     var state = AgentInboxReducerState()
     let open = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
