@@ -988,6 +988,63 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     )
   })
 
+  it.each(['managed_key', 'managed_password'] as const)(
+    'tracks missing %s content when the bookmark and metadata arrive first',
+    async (authType) => {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-sync'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-sync'),
+      })
+      const { id } = await vault.upsertSyncedCredential({ id: 'remote', name: 'Deploy', authType })
+      await vault.upsertServer(
+        {
+          alias: 'build',
+          host: 'build.example.test',
+          username: 'deploy',
+          tier: 'standard',
+          signIn: 'credential',
+          credentialId: id,
+        },
+        { hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:test' } },
+      )
+      const bookmark = () => vault.snapshot().servers[0]!
+      expect(bookmark()).toMatchObject({ credentialId: id, missingCredentialSecret: authType })
+
+      // yuyu: The secret can arrive on its own and must match the bound login's type.
+      const key = { privateKey: randomUUID() }
+      const password = { password: randomUUID() }
+      await secrets.set(id, authType === 'managed_key' ? password : key)
+      expect(bookmark().missingCredentialSecret).toBe(authType)
+      const { id: serverId, alias, host, port, username } = bookmark()
+      await vault.applyProbeResults([
+        {
+          serverId,
+          alias,
+          host,
+          port,
+          username,
+          status: 'auth_failed',
+          errorCode: 'no_credential',
+        },
+      ])
+      expect(bookmark().lastCheck?.errorCode).toBe('no_credential')
+      await secrets.set(id, authType === 'managed_key' ? key : password)
+      expect(bookmark().missingCredentialSecret).toBeUndefined()
+      expect(bookmark().lastCheck).toBeUndefined()
+      await secrets.delete(id)
+      expect(bookmark().missingCredentialSecret).toBe(authType)
+      expect(await readFile(sshVaultFile(dir), 'utf8')).not.toContain('missingCredentialSecret')
+    },
+  )
+
   it.each(['secret', 'metadata'])(
     'keeps the synced login when its %s arrives during an auth type change',
     async (arrival) => {

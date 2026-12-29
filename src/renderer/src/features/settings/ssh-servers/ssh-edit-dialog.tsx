@@ -45,6 +45,7 @@ import {
   formatCredentialOriginSummary,
   formatHostKeyTrustHint,
   formatServerAddress,
+  formatSyncCredentialHint,
   shortHostKeyAlgo,
 } from './ssh-format'
 import {
@@ -316,6 +317,15 @@ function SshEditDialogBody({
     ? ['ssh_config', 'password', 'key']
     : ['password', 'key', 'agent']
 
+  // Keep the draft intact while the requested credential finishes syncing.
+  const latest = servers.find((s) => s.id === server.id) ?? server
+  const credentialNotice =
+    loginMode === 'current' &&
+    !login.savedId &&
+    (latest.syncCredentialIssue || latest.missingCredentialSecret)
+      ? formatSyncCredentialHint(latest, t)
+      : null
+
   const loginSection = (() => {
     if (loginMode === 'changeShared') {
       return (
@@ -414,22 +424,6 @@ function SshEditDialogBody({
     }
     return (
       <>
-        {!currentCred && server.syncCredentialIssue && loginMode === 'current' && (
-          <div className="k-alert" data-tone="amber" role="status">
-            <Icon icon={Alert02Icon} size={16} />
-            <span className="k-alert__body">
-              <small>
-                {server.syncCredentialIssue === 'waiting_credential'
-                  ? t('sshServers.fix.waitingCredentialSync', {
-                      alias: sshServerDisplayName(server),
-                    })
-                  : t('sshServers.fix.credentialSourceConflict', {
-                      alias: sshServerDisplayName(server),
-                    })}
-              </small>
-            </span>
-          </div>
-        )}
         <SshLoginFields
           draft={login}
           onChange={setLogin}
@@ -459,6 +453,7 @@ function SshEditDialogBody({
           </>
         )}
         {currentCred &&
+          !latest.missingCredentialSecret &&
           loginMode === 'current' &&
           login.method === 'password' &&
           loginMethodOf(currentCred) === 'password' && (
@@ -580,6 +575,14 @@ function SshEditDialogBody({
                 />
               )}
             </span>
+            {credentialNotice && (
+              <div className="k-alert" data-tone="amber" role="status">
+                <Icon icon={Alert02Icon} size={16} />
+                <span className="k-alert__body">
+                  <small>{credentialNotice}</small>
+                </span>
+              </div>
+            )}
             {loginSection}
           </div>
 

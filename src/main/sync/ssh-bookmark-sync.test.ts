@@ -1,7 +1,7 @@
 // Two computers that sync SSH bookmarks through a cloud in memory, each with a vault of its own.
 
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -45,6 +45,10 @@ class DomainVault extends FakeVault {
   override put(params: Parameters<FakeVault['put']>[0]) {
     return super.put({ ...params, itemId: `${params.domain}\0${params.itemId}` })
   }
+
+  override delete(params: Parameters<FakeVault['delete']>[0]) {
+    return super.delete({ ...params, itemId: `${params.domain}\0${params.itemId}` })
+  }
 }
 
 let root: string
@@ -60,10 +64,11 @@ async function createDevice(name: string) {
     changed: () => {},
     log,
   })
+  const changed = vi.fn()
   const ssh = await SshVault.load({
     file: sshVaultFile(dir),
     secrets,
-    changed: () => {},
+    changed,
     log,
     sshConfig: { home: dir, file: path.join(dir, 'ssh-config') },
   })
@@ -89,6 +94,7 @@ async function createDevice(name: string) {
   return {
     dir,
     ssh,
+    changed,
     secrets,
     adapter,
     manager,
@@ -326,10 +332,11 @@ describe('a synced SSH bookmark and its named credential', () => {
     }
   }
 
-  async function expectLocalIssue(issue: 'waiting_credential' | 'source_conflict') {
+  async function expectLocalIssue(issue: 'waiting_credential' | 'source_conflict', id: string) {
     const reopened = await createDevice('b')
     expect(reopened.server()?.credentialId).toBeUndefined()
     expect(reopened.server()?.syncCredentialIssue).toBe(issue)
+    expect(reopened.server()?.syncCredentialHint?.id).toBe(id)
     const exported = exportPortableWorkspace(await reopened.adapter.readLocalInput(), {
       optionalDomains: { sshBookmarks: true },
     })
@@ -337,6 +344,7 @@ describe('a synced SSH bookmark and its named credential', () => {
       const entry = bucket['ssh-bookmark:srv-shared']
       expect(entry).toMatchObject({ kind: 'ssh_bookmark', id: 'srv-shared' })
       expect(entry).not.toHaveProperty('syncCredentialIssue')
+      expect(entry).not.toHaveProperty('syncCredentialHint')
     }
   }
 
@@ -357,7 +365,7 @@ describe('a synced SSH bookmark and its named credential', () => {
     })
     expect(b.server()?.credentialId).toBeUndefined()
     expect(b.server()?.syncCredentialIssue).toBe('waiting_credential')
-    await expectLocalIssue('waiting_credential')
+    await expectLocalIssue('waiting_credential', id)
 
     const settled = await b.adapter.applyRemoteChanges({
       settings: {},
@@ -399,6 +407,175 @@ describe('a synced SSH bookmark and its named credential', () => {
     await expectQuiet(a, b)
   })
 
+  async function waitingPair() {
+    const [a, b] = await createPair()
+    const managed = await a.ssh.upsertSyncedCredential({
+      id: 'cred-delayed',
+      name: 'Managed login',
+      authType: 'managed_password',
+    })
+    const { id } = await a.ssh.upsertServer({ ...BOOKMARK, credentialId: managed.id })
+    const delayed = vi.spyOn(b.ssh, 'upsertSyncedCredential').mockRejectedValue(new Error('Busy'))
+    await settle(a, b, 1)
+    expect(b.server()?.syncCredentialIssue).toBe('waiting_credential')
+    return { a, b, id, managed, delayed }
+  }
+
+  for (const arrival of ['next round', 'a later round']) {
+    it.each(['ssh_agent', 'key_file'] as const)(
+      `keeps a local %s chosen while waiting for metadata due in ${arrival}`,
+      async (authType) => {
+        const { a, b, id, managed, delayed } = await waitingPair()
+        const local = await b.ssh.upsertCredential({
+          name: 'Local login',
+          authType,
+          ...(authType === 'key_file' ? { keyFilePath: (await localKeyFile(b)).keyFilePath } : {}),
+        })
+        await b.ssh.upsertServer({ ...BOOKMARK, id, credentialId: local.id })
+        expect(b.server()?.syncCredentialHint?.id).toBe(managed.id)
+        const replay = vi.spyOn(b.ssh, 'upsertServer')
+        if (arrival === 'a later round') {
+          await b.sync()
+          expect(b.server()?.credentialId).toBe(local.id)
+        }
+        delayed.mockRestore()
+        await b.sync()
+        expect(b.server()?.credentialId).toBe(local.id)
+        expect(b.server()?.syncCredentialIssue).toBeUndefined()
+        expect(b.server()?.syncCredentialHint).toMatchObject({ id: managed.id, name: managed.name })
+        await expectQuiet(a, b)
+        expect(a.server()?.credentialId).toBe(managed.id)
+        expect(b.server()?.credentialId).toBe(local.id)
+        expect(await b.manager.listConflicts()).toEqual([])
+        expect(replay).not.toHaveBeenCalled()
+        replay.mockRestore()
+        const exported = exportPortableWorkspace(await b.adapter.readLocalInput(), {
+          optionalDomains: { sshBookmarks: true },
+        })
+        for (const bucket of [exported['hosts-network'], exported.optional]) {
+          expect(JSON.stringify(bucket)).not.toContain(local.id)
+          expect(bucket[`ssh-bookmark:${id}`]).not.toHaveProperty('syncCredentialHint')
+        }
+      },
+    )
+
+    it(`propagates a deletion while waiting for metadata due in ${arrival}`, async () => {
+      const { a, b, id, delayed } = await waitingPair()
+      await b.ssh.deleteServers([id])
+      if (arrival === 'a later round') {
+        await b.sync()
+        expect(b.server()).toBeUndefined()
+      }
+      delayed.mockRestore()
+      await b.sync()
+      expect(b.server()).toBeUndefined()
+      await settle(a, b, 2)
+      expect(a.server()).toBeUndefined()
+      expect(b.server()).toBeUndefined()
+      expect(await a.manager.listConflicts()).toEqual([])
+      expect(await b.manager.listConflicts()).toEqual([])
+      await expectQuiet(a, b)
+    })
+  }
+
+  it('keeps SSH config chosen locally while waiting', async () => {
+    const { a, b, id, managed, delayed } = await waitingPair()
+    await b.ssh.upsertServer({ ...BOOKMARK, id, signIn: 'ssh_config' })
+    delayed.mockRestore()
+    await b.sync()
+    await expectQuiet(a, b)
+    expect(await b.manager.listConflicts()).toEqual([])
+    expect(b.server()?.signIn).toBe('ssh_config')
+    expect(b.server()?.syncCredentialHint?.name).toBe(managed.name)
+    expect(a.server()?.credentialId).toBe(managed.id)
+  })
+
+  it('keeps a local choice made after the name arrives but before its password', async () => {
+    const { a, b, id, managed, delayed } = await waitingPair()
+    delayed.mockRestore()
+    await b.sync()
+    expect(b.server()?.missingCredentialSecret).toBe('managed_password')
+    const agent = await b.ssh.upsertCredential({ name: 'Agent', authType: 'ssh_agent' })
+    await b.ssh.upsertServer({ ...BOOKMARK, id, credentialId: agent.id })
+    await expectQuiet(a, b)
+    await b.secrets.set(managed.id, { password: 'synthetic' })
+    await expectQuiet(a, b)
+    expect(b.server()?.credentialId).toBe(agent.id)
+    expect(b.server()?.syncCredentialHint?.name).toBe(managed.name)
+    expect(a.server()?.credentialId).toBe(managed.id)
+  })
+
+  it('retries a first bookmark write that did not reach the local vault', async () => {
+    const [a, b] = await createPair()
+    const { id } = await a.ssh.upsertServer(BOOKMARK)
+    const blocked = vi.spyOn(b.ssh, 'upsertServer').mockRejectedValue(new Error('Busy'))
+    await settle(a, b, 1)
+    blocked.mockRestore()
+    expect(b.server()).toBeUndefined()
+    await b.sync()
+    expect(b.server()?.id).toBe(id)
+    await expectQuiet(a, b)
+    expect(a.server()?.id).toBe(id)
+  })
+
+  // yuyu: Older peers send an explicit sign-in mode but omit the local file ID.
+  it('keeps the legacy sign-in behavior when a peer switches to a local file', async () => {
+    const [a, b] = await createPair()
+    const { id } = await a.ssh.upsertServer({ ...BOOKMARK, signIn: 'ssh_config' })
+    await settle(a, b, 1)
+    expect(b.server()?.signIn).toBe('ssh_config')
+    const { keyFilePath } = await localKeyFile(a)
+    const local = await a.ssh.upsertCredential({
+      name: 'Local file',
+      authType: 'key_file',
+      keyFilePath,
+    })
+    await a.ssh.upsertServer({ ...BOOKMARK, id, signIn: 'credential', credentialId: local.id })
+    const exported = exportPortableWorkspace(await a.adapter.readLocalInput(), {
+      optionalDomains: { sshBookmarks: true },
+    })
+    for (const bucket of [exported['hosts-network'], exported.optional]) {
+      expect(bucket[`ssh-bookmark:${id}`]).toEqual({ ...bookmark().value, id })
+    }
+    await settle(a, b, 2)
+    expect(b.server()?.signIn).toBe('credential')
+    expect(b.server()?.credentialId).toBeUndefined()
+    expect(b.server()?.syncCredentialIssue).toBeUndefined()
+    expect(a.server()?.credentialId).toBe(local.id)
+    await expectQuiet(a, b)
+  })
+
+  it('keeps SSH config when a legacy bookmark omits the sign-in mode and credential', async () => {
+    const b = await createDevice('b')
+    const { id } = await b.ssh.upsertServer({ ...BOOKMARK, signIn: 'ssh_config' })
+    const value = { ...BOOKMARK, id, kind: 'ssh_bookmark', note: 'An older bookmark' }
+    await b.adapter.applyRemoteChanges({
+      settings: {},
+      upserts: [{ domain: 'hosts-network', itemId: `ssh-bookmark:${id}`, value }],
+      deletes: [],
+    })
+    expect(b.server()).toMatchObject({ signIn: 'ssh_config', note: value.note })
+    expect(b.server()?.credentialId).toBeUndefined()
+  })
+
+  it.each(['waiting_credential', 'source_conflict'])(
+    'skips writing and notifying again for an unchanged %s bookmark',
+    async (issue) => {
+      const { b, local } = await withLocalBinding('ssh_agent')
+      const id = issue === 'source_conflict' ? local.id : 'cred-delayed'
+      const batch = { settings: {}, upserts: [bookmark(id)], deletes: [] }
+      await b.adapter.applyRemoteChanges(batch)
+      expect(b.server()?.syncCredentialIssue).toBe(issue)
+      const file = sshVaultFile(b.dir)
+      const before = await stat(file)
+      b.changed.mockClear()
+      const retry = await b.adapter.applyRemoteChanges(batch)
+      expect(retry.upserts?.[0]?.status).toBe('deferred')
+      expect(b.changed).not.toHaveBeenCalled()
+      expect((await stat(file)).ino).toBe(before.ino)
+    },
+  )
+
   it.each(['key_file', 'ssh_agent'] as const)(
     'keeps a local %s separate from a managed credential with the same ID',
     async (authType) => {
@@ -422,7 +599,13 @@ describe('a synced SSH bookmark and its named credential', () => {
       expect(b.ssh.snapshot().credentials).toContainEqual(local)
       expect(b.server()?.credentialId).toBeUndefined()
       expect(b.server()?.syncCredentialIssue).toBe('source_conflict')
-      await expectLocalIssue('source_conflict')
+      expect(b.server()?.syncCredentialHint).toEqual({
+        id: local.id,
+        name: 'Managed key',
+        authType: 'managed_key',
+        keyFingerprint: KEY_ONE,
+      })
+      await expectLocalIssue('source_conflict', local.id)
     },
   )
 

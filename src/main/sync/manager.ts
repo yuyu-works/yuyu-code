@@ -197,6 +197,8 @@ import {
   openConflicts,
   portableBookmark,
   settleAgreedBookmarks,
+  settleBookmarkLogin,
+  stagedBookmark,
   twinConflict,
   updateKeptBookmarks,
 } from './ssh-bookmarks'
@@ -847,6 +849,7 @@ interface SyncRound {
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
   exported: ExportedSyncItems
+  bookmarks: NonNullable<LocalSyncInput['hostsNetwork']>['sshBookmarks']
   plugins: LocalSyncInput['plugins']
   /** The settings as they are here, with what does not sync. */
   settings: Record<string, unknown>
@@ -3286,6 +3289,7 @@ export class ConfigSyncManager {
     }
     return {
       exported,
+      bookmarks: raw.hostsNetwork?.sshBookmarks ?? raw.optional?.sshBookmarks,
       plugins: raw.plugins,
       settings,
       unset,
@@ -4348,12 +4352,8 @@ export class ConfigSyncManager {
   }
 
   /**
-   * Writes the incoming batch to this computer. The local side is read once more right before, so
-   * what changed since the round began becomes a conflict instead of being overwritten, and once
-   * more after, to see what really landed. A joining mode can change even on a pull with no writes.
-   *
-   * The snapshot comes before that read, since taking it is slow. It holds what was read first,
-   * and nothing that differs from it by then is replaced.
+   * Re-read after the slow backup to protect concurrent edits, then again after applying the
+   * batch to see what landed. A joining mode can change even on a pull with no writes.
    */
   private async applyIncoming(
     round: SyncRound,
@@ -5491,6 +5491,7 @@ export class ConfigSyncManager {
           continue
         }
         if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
+        if (stagedBookmark(entry)) clearPendingApply(entry)
         if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
           // Hold the conflict even while the clear is being written. Only the
           // local choice needs proof of deletion. A first import still retries.
@@ -5761,6 +5762,7 @@ export class ConfigSyncManager {
     const key = itemKey(domain, itemId)
     const value = withoutUnusedFields(exported, state.items[key]?.record.value)
     const pending = state.items[key]
+    settleBookmarkLogin(pending, local.bookmarks, value, computeSyncChecksum)
     if (pending?.pendingMemoryDelete) {
       if (computeSyncChecksum(value) !== pending.record.baseChecksum) {
         delete pending.pendingMemoryDelete
@@ -6840,9 +6842,7 @@ export class ConfigSyncManager {
       } else {
         appliedKeys.add(key)
         if (entry) clearPendingApply(entry)
-        if (entry?.encryptedValue) {
-          delete entry.encryptedValue
-        }
+        if (entry?.encryptedValue) delete entry.encryptedValue
       }
     }
     return appliedKeys

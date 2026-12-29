@@ -139,7 +139,7 @@ import {
   type PortableWorkflowItem,
 } from './provider'
 import { SPLIT_SETTINGS, splitSetting } from './split-settings'
-import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
+import { keepsLocalLogin, resolveSyncedBookmarkCredential } from './ssh-bookmarks'
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
 import { withoutLocalChoices } from './local-agents'
 import {
@@ -2491,12 +2491,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
+            const keep = !replaces && keepsLocalLogin(existingServer, item.credentialId)
             const resolved = resolveSyncedBookmarkCredential({
               item,
               existingServer,
               credentials: snap.credentials,
               deletedCredentialIds: deletedCredIds,
             })
+            const hint =
+              item.credentialId && (keep || resolved.syncCredentialIssue)
+                ? (sshCredentialUpserts.find((c) => c.item.id === item.credentialId)?.item ??
+                  (existingServer?.syncCredentialHint?.id === item.credentialId
+                    ? existingServer.syncCredentialHint
+                    : { id: item.credentialId }))
+                : null
 
             const saved = await this.deps.sshVault.upsertServer(
               {
@@ -2508,27 +2516,27 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 groups: item.groups,
                 tier: item.tier,
                 note: item.note,
-                ...(resolved.signIn !== undefined ? { signIn: resolved.signIn } : {}),
-                ...(resolved.credentialId !== undefined
-                  ? { credentialId: resolved.credentialId }
-                  : {}),
-                syncCredentialIssue: resolved.syncCredentialIssue,
+                signIn: keep ? existingServer?.signIn : resolved.signIn,
+                credentialId: keep ? existingServer?.credentialId : resolved.credentialId,
+                syncCredentialIssue: keep ? null : resolved.syncCredentialIssue,
                 jumpServerId: item.jumpServerId ?? null,
               },
               {
                 preserveId: true,
+                syncCredentialHint: hint,
                 // yuyu: A retry must not take a host key skipped when the address changed.
                 ...(item.hostKey && (replaces || !existingServer?.syncCredentialIssue)
                   ? { hostKey: item.hostKey, replaceHostKey: replaces }
                   : {}),
               },
             )
-            const outcome: SyncApplyItemOutcome = resolved.deferredReason
+            const reason = keep ? null : resolved.deferredReason
+            const outcome: SyncApplyItemOutcome = reason
               ? {
                   domain,
                   itemId,
                   status: 'deferred',
-                  reason: resolved.deferredReason,
+                  reason,
                   // yuyu: The saved bookmark without its login is not a concurrent local edit.
                   pendingLocalChecksum: computeSyncChecksum(sanitizeSshBookmark(saved)),
                 }

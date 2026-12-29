@@ -363,6 +363,11 @@ export class SshSecretsStore {
     return id in this.secrets
   }
 
+  hasLogin(id: string, type: 'managed_key' | 'managed_password'): boolean {
+    const entry = this.secrets[id]
+    return Boolean(type === 'managed_key' ? entry?.privateKey : entry?.password)
+  }
+
   get(id: string): SshCredentialSecret | undefined {
     const entry = this.secrets[id]
     return entry ? { ...entry } : undefined
