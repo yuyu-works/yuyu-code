@@ -162,13 +162,16 @@ extension HostClient {
       guard await stillCurrent() else {
         throw HostRequestError(code: "stale", message: ShownLanguage.localized("Try again"))
       }
+      var targets: [String] = []
       if case .disabled(let id, let off) = change {
+        targets = [id]
         disabled.removeAll { $0 == id }
         if off { disabled.append(id) }
       } else if case .disableGroup(let ids) = change {
+        targets = ids
         for id in ids where !disabled.contains(id) { disabled.append(id) }
       }
-      next = try await updateHostSettings(HostSettingsPatch().disabledAgents(disabled))
+      next = try await updateHostSettings(HostSettingsPatch().disabledAgents(disabled), disabledAgentIds: targets)
     case .remove(let id):
       try await removeAgent(id, trash: false)
       // The removal stands even when the next read fails.

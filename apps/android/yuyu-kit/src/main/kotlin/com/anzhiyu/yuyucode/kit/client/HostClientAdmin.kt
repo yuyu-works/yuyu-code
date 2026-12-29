@@ -98,7 +98,7 @@ fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
     else -> false
 }
 
-suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings {
+suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch, disabledAgentIds: List<String>? = null): HostSettings {
     val remote = patch.json["remote"]
     if (remote != null && (remote !is JsonObject || !remote.keys.all(::canUpdateRemoteSetting))) {
         throw HostRpcException(
@@ -107,7 +107,10 @@ suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSetting
             reason = HostRpcException.REASON_HOST_ONLY_SETTING,
         )
     }
-    return decodeHostSettings(call<JsonObject>("settings.update", buildJsonObject { put("patch", patch.json) }))
+    return decodeHostSettings(call<JsonObject>("settings.update", buildJsonObject {
+        put("patch", patch.json)
+        if (disabledAgentIds != null) put("disabledAgentIds", JsonArray(disabledAgentIds.map { JsonPrimitive(it) }))
+    }))
 }
 
 suspend fun HostClient.setAgentBinary(harnessId: String, path: String): HostSettings =

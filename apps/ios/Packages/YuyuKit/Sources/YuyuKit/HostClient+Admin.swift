@@ -38,7 +38,9 @@ extension HostClient {
   }
 
   /// Refused unless every key the patch sets is the host's; answers with the settings as they are.
-  public func updateHostSettings(_ patch: HostSettingsPatch) async throws -> HostSettings {
+  public func updateHostSettings(
+    _ patch: HostSettingsPatch, disabledAgentIds: [String]? = nil
+  ) async throws -> HostSettings {
     if let remote = patch.json["remote"], remote.objectValue?.keys.allSatisfy(Self.canUpdateRemoteSetting) != true {
       throw HostRequestError(
         code: "forbidden",
@@ -46,7 +48,9 @@ extension HostClient {
           "Change remote access, permissions, direct connections and relays on the host computer.",
           table: "Yuyu"))
     }
-    return try await call("settings.update", ["patch": .object(patch.json)])
+    var params: JSONObject = ["patch": .object(patch.json)]
+    if let disabledAgentIds { params["disabledAgentIds"] = .array(disabledAgentIds.map(JSONValue.string)) }
+    return try await call("settings.update", .object(params))
   }
 
   /// A program on the host for the harness, which the host checks it may run.

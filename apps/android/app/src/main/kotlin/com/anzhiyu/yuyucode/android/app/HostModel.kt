@@ -5203,7 +5203,7 @@ class HostModel(
                     check(settings.reportsDisabledAgents && id != null)
                     val others = settings.disabledAgents.filterNot { it == id }
                     val next = if (action == AccountAction.Enable) others else others + id
-                    client.updateHostSettings(HostSettingsPatch().disabledAgents(next))
+                    client.updateHostSettings(HostSettingsPatch().disabledAgents(next), disabledAgentIds = listOf(id))
                 }
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)

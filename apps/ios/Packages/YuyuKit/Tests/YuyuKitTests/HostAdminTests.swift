@@ -1280,11 +1280,15 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     let channel = RecordingChannel(["settings.update": try JSONValue(encoding: off), "settings.get": settings])
     let client = HostClient(channel: channel)
     _ = try await client.changeAccount(.disabled("codex~c", true), from: initial)
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "codex~c"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "codex~c"]], "disabledAgentIds": ["codex~c"],
+    ])
     await #expect(throws: HostRequestError.self) {
       _ = try await client.changeAccount(.disabled("codex~c", false), from: off)
     }
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex"]], "disabledAgentIds": ["codex~c"],
+    ])
     _ = try await client.changeAccount(.remove("codex~c"), from: off)
     #expect(channel.requests.suffix(2).map(\.method) == ["settings.removeAgent", "settings.get"])
     #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
@@ -1301,7 +1305,13 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     ])
     _ = try await HostClient(channel: channel).changeAccount(.disabled("work", true), from: stale)
     #expect(channel.requests.map(\.method) == ["settings.get", "settings.update"])
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "other", "work"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["work"],
+    ])
+    _ = try await HostClient(channel: channel).changeAccount(.disableGroup(["other", "work"]), from: stale)
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["other", "work"],
+    ])
     let failed = RecordingChannel()
     let write = try? await HostClient(channel: failed).changeAccount(.disabled("work", false), from: stale)
     #expect(write == nil)

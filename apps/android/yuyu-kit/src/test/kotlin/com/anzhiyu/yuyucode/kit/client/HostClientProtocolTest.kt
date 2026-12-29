@@ -580,6 +580,13 @@ class HostClientProtocolTest {
         val updated = client.updateHostSettings(patch)
         assertFalse(updated.general.sessionTitles)
         assertEquals(JsonNull, channel.lastRequest?.params?.get("patch")?.jsonObject?.get("git")?.jsonObject?.get("worktreeRoot"))
+        assertNull(channel.lastRequest?.params?.get("disabledAgentIds"))
+
+        val disable = HostSettingsPatch().disabledAgents(listOf("claude-code", "codex"))
+        client.updateHostSettings(disable, disabledAgentIds = listOf("codex"))
+        val edit = channel.lastRequest!!.params
+        assertEquals(JsonArray(listOf(JsonPrimitive("codex"))), edit["disabledAgentIds"])
+        assertEquals(disable.json, edit["patch"])
 
         // 诊断报告 ZIP 解码
         val report = client.buildReport("crash", ReportRange.TODAY, listOf(ReportExtra.VERBOSE))

@@ -1193,7 +1193,10 @@ export interface AccountAttachResult {
 export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
   /** Refused unless every key it sets is the host's. */
-  'settings.update': { params: { patch: SettingsPatch }; result: HostSettingsPart }
+  'settings.update': {
+    params: { patch: SettingsPatch; disabledAgentIds?: AgentId[] }
+    result: HostSettingsPart
+  }
   /** Adds an agent to a multi-agent harness, in a folder on the host or a new one. */
   'settings.addAgent': {
     params: { harnessId: HarnessId; name: string; folder: string | null; sharedConfig?: boolean }

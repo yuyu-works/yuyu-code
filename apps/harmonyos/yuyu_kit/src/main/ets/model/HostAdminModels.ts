@@ -492,13 +492,18 @@ export interface HostSettingsTerminalPatch {
   shellPath: string | null;
 }
 
+export interface HostAgentToggle {
+  agentId: string;
+  list: string[];
+}
+
 export interface HostSettingsPatch {
   startModes?: Record<string, string | null>;
   terminal?: HostSettingsTerminalPatch;
   general?: HostSettingsGeneralPatch;
   agents?: Record<string, HostSettingsAgentPatch>;
-  /** Replaces the host's whole list. */
-  disabledAgents?: string[];
+  /** A plain array replaces the whole list. */
+  disabledAgents?: string[] | HostAgentToggle;
   proxy?: HostSettingsProxyPatch;
   git?: HostSettingsGitPatch;
   mcp?: HostSettingsMcpPatch;

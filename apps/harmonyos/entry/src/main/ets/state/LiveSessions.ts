@@ -4429,7 +4429,10 @@ export class LiveSessions {
   }
 
   updateHostSettings(patch: HostSettingsPatch): LiveSessionRequest {
-    return this.request('settings.update', { patch: encodeHostSettingsPatch(patch) });
+    const params: WireObject = { patch: encodeHostSettingsPatch(patch) };
+    const disabled = patch.disabledAgents;
+    if (disabled !== undefined && !Array.isArray(disabled)) params.disabledAgentIds = [identifier(disabled.agentId)];
+    return this.request('settings.update', params);
   }
 
   setShellPath(shellPath: string): LiveSessionRequest {

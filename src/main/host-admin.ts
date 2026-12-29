@@ -867,7 +867,7 @@ export class HostAdmin {
       case 'settings.get':
         return this.hostPart()
       case 'settings.update': {
-        const { patch } = fields(params)
+        const { patch, disabledAgentIds: targets } = fields(params)
         const record = fields(patch)
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
@@ -895,10 +895,9 @@ export class HostAdmin {
         assertRemoteSettingsPatchAllowed(settings.get(), record)
         const validated = validateSettingsPatch(record)
         const merged = mergeSettings(settings.get(), validated)
-        await assertSafeScratchSettingsOnDisk(merged, validated, {
-          userDataPath: settings.dataPath,
-        })
-        await applyRemoteSettingsChange(settings, record, this.deps.marketKeys, deviceId)
+        const userDataPath = settings.dataPath
+        await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
+        await applyRemoteSettingsChange(settings, record, this.deps.marketKeys, deviceId, targets)
         return this.hostPart()
       }
       case 'settings.addAgent': {
