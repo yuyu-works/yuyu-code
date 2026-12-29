@@ -6,7 +6,6 @@ import { BackArrow } from '../../components/BackStep';
 import { RoutineWhereRows } from '../../components/RoutineForm';
 import type { RoutineWhereSelection } from '../../components/RoutineForm';
 import { YuyuIcon } from '../../components/YuyuIcon';
-import { NewSessionPage } from '../../pages/NewSessionPage';
 import { accountScopeKey, accountSession } from '../../state/AccountState';
 import { showAppAlert } from '../../state/AppAlert';
 import type { AppStore, HostEventUnsubscribe } from '../../state/AppStore';
@@ -25,7 +24,7 @@ import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { yuyuRoutineText } from '../YuyuRoutineText';
-import { performRoutineAction, routineChanged, routineRevision } from './YuyuRoutineActions';
+import { performRoutineAction, routineChanged, routineRepairDraftOptions, routineRevision } from './YuyuRoutineActions';
 import { RoutineCardAvatar, routineAgentLabel, routineLargeText } from './YuyuRoutineCardParts';
 import { RoutineCardSize, routineCardWords } from './YuyuRoutineCards';
 import { routineElapsed, routineUnread } from './YuyuRoutineCardsModel';
@@ -69,6 +68,7 @@ export struct YuyuRoutineCardPage {
   @Prop isDark: boolean = false;
   onBack: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
+  onRepair: (hostId: string, projectPath: string | null) => void = () => {};
   onDuplicate: (routine: Routine) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenArtifact: (art: ArtifactSummary) => void = () => {};
@@ -96,7 +96,6 @@ export struct YuyuRoutineCardPage {
   @State private sheetTarget: Routine | undefined = undefined;
   @State private sheetZone: string = '';
   @State private sheetRevision: number = 0;
-  @State private repair: Routine | undefined = undefined;
   private promptBase: Routine | undefined = undefined;
   @State private promptEdited: boolean = false;
   private promptSave: Promise<boolean> | undefined = undefined;
@@ -692,10 +691,6 @@ export struct YuyuRoutineCardPage {
   }
 
   private async goBack(): Promise<void> {
-    if (this.repair) {
-      this.repair = undefined;
-      return;
-    }
     if (this.editor) {
       await this.closeEditor();
       return;
@@ -756,10 +751,9 @@ export struct YuyuRoutineCardPage {
       this.fail(words.draftBusy);
       return;
     }
-    this.store.setDraftOptions(draft, { hostId: rt.hostId, agentId: rt.agentId,
-      projectPath: rt.projectPath, noProject: !rt.projectPath });
+    this.store.setDraftOptions(draft, routineRepairDraftOptions(this.store, rt));
     this.store.setDraft(draft, prompt);
-    this.repair = rt;
+    this.onRepair(rt.hostId, rt.projectPath || null);
   }
 
   private async act(action: 'run' | 'delete' | 'toggle', rt: Routine, enabled: boolean = false): Promise<void> {
@@ -1128,8 +1122,8 @@ export struct YuyuRoutineCardPage {
           Refresh({ refreshing: $$this.refreshing }) {
             this.Body();
           }.layoutWeight(1).width('100%').onRefreshing((): void => { void this.reloadAll(); });
-        }.width('100%').height('100%').visibility(this.editor || this.repair ? Visibility.Hidden : Visibility.Visible);
-        if (!this.settings && !this.editor && !this.repair && this.routine() && !this.routine()!.activeRun && this.hostOnline()) {
+        }.width('100%').height('100%').visibility(this.editor ? Visibility.Hidden : Visibility.Visible);
+        if (!this.settings && !this.editor && this.routine() && !this.routine()!.activeRun && this.hostOnline()) {
           this.RunButton();
         }
         if (this.editor) {
@@ -1144,13 +1138,6 @@ export struct YuyuRoutineCardPage {
           radius: { topLeft: 34, topRight: 34 }, backgroundColor: this.palette.desk,
         });
       }.width('100%').constraintSize({ maxWidth: RoutineCardSize.width }).height('100%');
-      if (this.repair) {
-        NewSessionPage({ store: this.store, hosts: this.store.hosts, palette: this.palette, strings: stringsFor(this.lang),
-          isDark: this.isDark, topInset: this.topInset, bottomInset: this.bottomInset, initialHostId: this.repair.hostId,
-          initialProjectPath: this.repair.projectPath ?? '', initialNoProject: !this.repair.projectPath,
-          onBack: (): void => { this.repair = undefined; },
-          onCreated: (id: string): void => { this.repair = undefined; this.onOpenSession(id); } });
-      }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);
   }
 }

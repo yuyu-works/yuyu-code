@@ -1331,3 +1331,81 @@ test('a failed or offline markRoutineSeen surfaces an error and leaves unread ru
     assert.match(list.error, mode === 'offline' ? /offline/i : /Host rejected/);
   }
 });
+
+test('detail repair writes account identity for real NewSessionPage and delegates opening via onRepair', async t => {
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
+  });
+  for (const mode of ['loggedIn', 'needsSignIn', 'legacyNoLogin']) {
+    const repaired = [];
+    const run = { id: 'fail', routineId: 'daily', sessionId: 's', status: 'failed', error: { message: 'boom' }, startedAt: 1 };
+    const { page, store } = await detail(t, {
+      row: { agentId: 'codex', projectPath: '/work/app' },
+      props: { onRepair: (hostId, projectPath) => repaired.push([hostId, projectPath]) },
+      read: async () => ({ runs: [run] }),
+    });
+    const calls = [];
+    const codex = mode === 'loggedIn'
+      ? { id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-codex', signedIn: true, label: 'Work', email: 'codex@example.invalid' } }
+      : mode === 'needsSignIn'
+        ? { id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true, signIn: 'required' }
+        : { id: 'codex', name: '', state: 'ready', registered: true, available: true, enabled: true };
+    const claude = { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, available: true, enabled: true,
+      account: { id: 'acc-claude', signedIn: true, label: 'Work', email: 'claude@example.invalid' } };
+    const agents = mode === 'legacyNoLogin' ? [codex] : [claude, codex];
+    const settings = { general: { defaultAgent: mode === 'legacyNoLogin' ? null : 'claude-code' }, disabledAgents: [], agentOrder: agents.map(a => a.id) };
+    const client = new HostSessions('h1', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      calls.push([method, params]);
+      const reply = result => client.receive({ id, type: 'response', result: structuredClone(result) });
+      if (method === 'settings.get') return reply(settings);
+      if (method === 'agents.list') return reply(agents);
+      if (method === 'projects.list') return reply([{ path: '/work/app', name: 'app' }]);
+      if (method === 'sessions.prepare' || method === 'sessions.create') {
+        return reply({ id: 'sess-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: params.projectPath });
+      }
+      return reply(null);
+    }, update => store.receiveUpdate('h1', update));
+    store.clients.set('h1', client);
+    t.after(() => client.close());
+    await store.refreshHostSettings('h1');
+    await store.refreshHostAgents('h1');
+    if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
+    Object.assign(store, {
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+    });
+
+    textOn(page);
+    await tick();
+    controls(page).find(c => c.label.includes('to fix it')).press();
+    assert.deepEqual(repaired, [['h1', '/work/app']], mode);
+    assert.equal(page.repair, undefined, mode);
+
+    const composer = Object.assign(new NewSessionPage.struct(), {
+      store, hosts: store.hosts, strings: scope.stringsFor('en'), palette: scope.LIGHT_PALETTE,
+      initialHostId: 'h1', initialProjectPath: '/work/app', initialNoProject: false,
+      loadRoles() {}, refreshGitSummary() {}, onCreated() {},
+    });
+    composer.visible = true;
+    composer.restoreDraft();
+    await tick();
+    await tick();
+    composer.syncAgentsFromStore();
+    assert.equal(composer.accountUnavailable(), false, mode);
+    if (mode === 'loggedIn') {
+      assert.equal(composer.agentId, 'codex');
+      assert.equal(composer.explicitAgent, true);
+    } else {
+      assert.equal(composer.explicitAgent, false);
+    }
+    await composer.start();
+    const created = calls.find(([m]) => m === 'sessions.create');
+    assert.ok(created, mode);
+    if (mode === 'loggedIn') assert.equal(created[1].agentId, 'codex');
+    assert.equal(created[1].projectPath, '/work/app');
+  }
+});
