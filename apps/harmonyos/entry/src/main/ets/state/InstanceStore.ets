@@ -632,8 +632,9 @@ export class InstanceStore {
     }
     const access = relayRegions.companyRelays;
     const generation = accountSession.sessionGeneration;
-    const outcome = await this.probeCompanyServer(active.origin, nowMs);
-    const order = outcome.relayOrder ?? 0;
+    const order = ++this.relayRequest;
+    const outcome = await this.checkCompanyServer(active.origin, nowMs);
+    outcome.relayOrder = order;
     const current = this.registry.activeInstance();
     if (this.isLeaving(active.id) || current.id !== active.id || access !== relayRegions.companyRelays ||
       generation !== accountSession.sessionGeneration || order <= (this.acceptedRelays.get(active.id) ?? 0)) {
@@ -713,9 +714,22 @@ export class InstanceStore {
 
   /** Probes a candidate company server (TLS leaf inspection + unauthenticated GET /api/v1/instance). */
   async probeCompanyServer(rawInput: string, nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome> {
+    const access = relayRegions.companyRelays;
+    const generation = accountSession.sessionGeneration;
     const order = ++this.relayRequest;
     const outcome = await this.checkCompanyServer(rawInput, nowMs);
     outcome.relayOrder = order;
+    // A version warning can prevent confirmation. Apply withdrawals immediately
+    // for the current pinned server, without granting any new access here.
+    const current = this.registry.activeInstance();
+    const doc = outcome.discovery;
+    if (access && access === relayRegions.companyRelays && generation === accountSession.sessionGeneration &&
+      accountSession.state.status === 'signedIn' && !this.isLeaving(current.id) &&
+      outcome.ok && outcome.existing?.id === current.id && outcome.trust?.changeStatus === 'unchanged' &&
+      !outcome.trust.hardBlocked && current.mode === 'self-hosted' && doc?.mode === 'self-hosted' &&
+      doc.instanceId === current.instanceId && doc.endpoints.account === current.origin &&
+      outcome.certificate?.fingerprintSha256 === current.certificate?.fingerprintSha256 &&
+      this.updateRelayOrigins(current, doc, order, true) === 'changed') this.publish();
     return outcome;
   }
 
@@ -876,7 +890,7 @@ export class InstanceStore {
     probe: CompanyServerProbeOutcome): number {
     const accepted = this.acceptedRelays.get(record.id) ?? 0;
     const order = probe.relayOrder ?? 0;
-    if (existing && order <= accepted) {
+    if (existing && (order === 0 || order < accepted)) {
       record.policy.allowedRelayOrigins = existing.policy.allowedRelayOrigins.slice();
     }
     return Math.max(accepted, order);
@@ -1234,20 +1248,23 @@ export class InstanceStore {
   }
 
   /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
-  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number): 'changed' | 'same' | 'blocked' {
+  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number,
+    withdrawOnly: boolean = false): 'changed' | 'same' | 'blocked' {
     if (order <= (this.acceptedRelays.get(active.id) ?? 0)) return 'same';
     const policy = document.policy;
     // Omitted policy decodes as version 1 with no permitted relays. It can withdraw access,
     // but never lower our version floor or restore an address from a superseded policy.
     if (policy.policyVersion < active.policy.policyVersion && policy.allowedRelayOrigins.length > 0) return 'blocked';
+    const allowed = withdrawOnly ? active.policy.allowedRelayOrigins.filter(origin =>
+      policy.allowedRelayOrigins.includes(origin)) : policy.allowedRelayOrigins;
     const version = Math.max(policy.policyVersion, active.policy.policyVersion);
     if (active.policy.policyVersion === version &&
-      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) {
+      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(allowed)) {
       // An unchanged answer still supersedes every earlier request.
       this.acceptedRelays.set(active.id, order);
       return 'same';
     }
-    active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
+    active.policy.allowedRelayOrigins = allowed.slice();
     active.policy.policyVersion = version;
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
     this.acceptedRelays.set(active.id, order);

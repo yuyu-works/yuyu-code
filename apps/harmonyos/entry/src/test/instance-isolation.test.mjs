@@ -1592,7 +1592,7 @@ test('company relay decisions have a distinct explanation in both languages', ()
   assert.equal(yuyuInstanceCopy('en').ownRelayDenied, 'Your company hasn’t allowed this relay.');
 });
 
-for (const source of ['recheck', 'account']) {
+for (const source of ['recheck', 'account', 'certificate check']) {
   test('an omitted policy withdraws previously permitted relays during ' + source, async t => {
     const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-withdrawn-policy-');
     const server = renewingServer(wired);
@@ -1616,6 +1616,11 @@ for (const source of ['recheck', 'account']) {
     if (source === 'recheck') {
       wired.probeQueue.push(() => probe);
       await store.recheckActiveCompanyServer();
+    } else if (source === 'certificate check') {
+      wired.probeQueue.push(() => probe);
+      const answer = await store.probeCompanyServer(COMPANY_A_ORIGIN);
+      assert.equal(answer.trust.changeStatus, 'unchanged');
+      assert.ok(answer.policy.policyBlocked);
     } else {
       server.says = {};
       await session.service.signer();
@@ -1628,6 +1633,15 @@ for (const source of ['recheck', 'account']) {
       discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, permitted), COMPANY_A_ORIGIN).document });
     await earlier;
     assert.equal(access.allows(origin), false);
+    if (source === 'certificate check') {
+      // The preview may withdraw a relay but cannot grant it before confirmation.
+      wired.probeQueue.push(() => ({ ...probe, discovery: kit.parseInstanceDiscovery(
+        discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, permitted), COMPANY_A_ORIGIN).document }));
+      const renewed = await store.probeCompanyServer(COMPANY_A_ORIGIN);
+      assert.equal(access.allows(origin), false);
+      assert.equal(store.acknowledgeUnchangedCertificate(renewed), true);
+      assert.equal(access.allows(origin), true);
+    }
     server.says = permitted;
     await session.service.signer();
     assert.equal(access.allows(origin), true);
