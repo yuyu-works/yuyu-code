@@ -1303,6 +1303,90 @@ describe('RoutinesManager', () => {
     expect(updated.botFullAccess).toBeUndefined()
   })
 
+  it.each(['first turn', 'waiting', 'timeout', 'chat change'])(
+    'keeps the original Bot and skips a changed result chat during %s',
+    async (phase) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const chat = {
+          botId: 'bot-a',
+          channelKey: 'channel',
+          chatId: 'old',
+          channelTitle: 'Channel',
+          chatTitle: null,
+          direct: true,
+        }
+        const routine: Routine = {
+          ...ROUTINE,
+          botId: 'bot-a',
+          allowSubsessions: true,
+          ...(phase === 'timeout' ? {} : { deliverTo: chat }),
+        }
+        let open = phase === 'waiting'
+        const hasOpenChildWork = vi.fn((id: string) => open && id === 'bot-a')
+        const settledChildWorkOutcome = vi.fn(() => null)
+        const notifyRunEnded = vi.fn(async () => {})
+        const deliverResult = vi.fn<NonNullable<RoutineBotBridge['deliverResult']>>()
+        const h = setup({
+          initialRoutines: [routine],
+          timings: { minuteMs: 2 },
+          summaryOf: (id) => ({ id, status: 'ready' }) as SessionSummary,
+          bots: {
+            prepareRun: async (botId, source) => ({
+              ok: true,
+              scope: source.scope,
+              prompt: source.prompt,
+              bot: { botId, role: 'work', requestId: source.id, homeHostId: null },
+            }),
+            recordRun: async () => {},
+            hasOpenChildWork,
+            settledChildWorkOutcome,
+            notifyRunEnded,
+            deliverResult,
+          },
+        })
+        const session = await h.running()
+        const runId = h.shown.get(ID)!.activeRun!.id
+        if (open) h.manager.hooks.turnEnded(session, ENDED)
+        const botId = phase === 'chat change' ? 'bot-a' : 'bot-b'
+        await h.manager.update(ID, { botId })
+        if (phase !== 'timeout') {
+          await h.manager.setDelivery(ID, { ...chat, botId, chatId: 'new' })
+        }
+        if (open) {
+          h.manager.settleWaitingRun(session)
+          expect(notifyRunEnded).not.toHaveBeenCalled()
+          open = false
+          h.manager.settleWaitingRun(session)
+          expect(settledChildWorkOutcome).toHaveBeenCalledWith('bot-a', runId)
+        } else if (phase === 'timeout') {
+          await vi.advanceTimersByTimeAsync(120)
+        } else {
+          h.manager.hooks.turnEnded(session, ENDED)
+          expect(hasOpenChildWork).toHaveBeenCalledWith('bot-a', runId)
+        }
+        expect(notifyRunEnded).toHaveBeenCalledTimes(1)
+        expect(notifyRunEnded).toHaveBeenCalledWith(
+          'bot-a',
+          expect.objectContaining({ botId: 'bot-a' }),
+          expect.objectContaining({
+            id: runId,
+            status: phase === 'timeout' ? 'timed_out' : 'succeeded',
+          }),
+        )
+        expect(deliverResult).not.toHaveBeenCalled()
+        await h.manager.runNow(ID)
+        await settle()
+        h.manager.hooks.turnEnded('s-2', ENDED)
+        expect(notifyRunEnded).toHaveBeenLastCalledWith(botId, expect.anything(), expect.anything())
+        expect(deliverResult).toHaveBeenCalledTimes(phase === 'timeout' ? 0 : 1)
+      } finally {
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it('reads a downgrade made while waiting for the same Bot start lock', async () => {
     const first: Routine = {
       ...ROUTINE,

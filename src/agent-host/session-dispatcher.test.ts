@@ -10,7 +10,9 @@ import {
 } from '@shared/agent-host'
 import type { BotGrantLevel } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeTarget } from '@shared/host-dispatch'
+import type { Routine } from '@shared/routines'
 import type { FromSession } from '@shared/thread'
+import { evaluateRoutineTurnEnd } from './routines/subsessions'
 import { type PersistedRemoteDispatch, SessionDispatcher } from './session-dispatcher'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -63,6 +65,8 @@ async function createDispatcher(options: {
   now?: () => number
   turnFromOutside?: () => boolean
   turnCeiling?: () => BotGrantLevel | null | undefined
+  deliverRemoteReport?: () => Promise<void>
+  childWorkSettled?: (sessionId: string) => void
 }) {
   const ownsDir = options.userDataPath === undefined
   const dir = options.userDataPath ?? (await mkdtemp(path.join(os.tmpdir(), 'kettu-dispatcher-')))
@@ -125,7 +129,9 @@ async function createDispatcher(options: {
       }
       return { entryId: `notice-${storedDelegations.length}` }
     },
+    childWorkSettled: options.childWorkSettled,
     deliverRemoteReport: async (report) => {
+      if (options.deliverRemoteReport) await options.deliverRemoteReport()
       reports.push({
         round: report.round,
         targetSessionId: report.targetSessionId,
@@ -2026,6 +2032,163 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
 
 // yuyu: Archiving on its own asks this first, and archives nothing while it is not known.
 describe('SessionDispatcher work still open', () => {
+  const task = {
+    originSessionId: 'routine',
+    targetHost: REMOTE_TARGET,
+    targetProjectPath: null,
+    targetProjectName: null,
+    agentId: 'pi',
+    agentName: 'Pi',
+    prompt: 'Build',
+    report: true,
+  } as const
+
+  it.each(['retry', 'offline', 'next round'])('retries the original head: %s', async (step) => {
+    let lists = 0
+    const summary = makeSummary('ready', 200)
+    const { dispatcher, reports, readLedger } = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'inspect_session') {
+          return { ok: true, data: { summary: lists ? summary : makeSummary('running', 0) } }
+        }
+        if (call.kind === 'send_session') return { ok: true, data: { delivered: 'queued' } }
+        if (call.kind === 'list_sessions') {
+          if (++lists === 1) return { ok: false, code: 'failed', message: 'Timed out' }
+          return { ok: true, data: [summary] }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+    await dispatcher.startRemoteFromTool(task)
+    await dispatcher.sendRemoteFromTool({
+      originSessionId: task.originSessionId,
+      targetHost: REMOTE_TARGET,
+      targetSessionId: 'child',
+      text: 'Next task',
+      now: false,
+      report: true,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await dispatcher.onHostBridgeEvent({
+        kind: 'host_online',
+        hostId: 'remote',
+        hostName: 'Remote',
+      })
+      await dispatcher.onHostBridgeEvent({
+        kind: 'host_online',
+        hostId: 'remote',
+        hostName: 'Remote',
+      })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(lists).toBe(1)
+      expect(reports).toEqual([])
+      if (step === 'offline') {
+        await dispatcher.onHostBridgeEvent({ kind: 'host_offline', hostId: 'remote' })
+      } else if (step === 'next round') {
+        await dispatcher.onHostBridgeEvent({ kind: 'session_update', hostId: 'remote', summary })
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      expect(lists).toBe(step === 'retry' ? 2 : 1)
+      expect(reports.map(({ round }) => round)).toEqual(step === 'offline' ? [] : [1])
+    } finally {
+      vi.useRealTimers()
+    }
+    const ledger = await readLedger()
+    expect(ledger.map(({ settled }) => settled)).toEqual([step !== 'offline', false])
+  })
+
+  it.each([false, true])('recovers a completion racing a stop (stopped: %s)', async (stopped) => {
+    const stopping = Promise.withResolvers<void>()
+    const result = Promise.withResolvers<HostBridgeAnswer>()
+    const summary = makeSummary('ready', 200)
+    const { dispatcher, reports } = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'stop_session') {
+          stopping.resolve()
+          return result.promise
+        }
+        if (call.kind === 'inspect_session') return { ok: true, data: { summary } }
+        if (call.kind === 'list_sessions') return { ok: true, data: [summary] }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+    await dispatcher.startRemoteFromTool(task)
+    const stop = dispatcher.stopRemoteSession('remote', 'child', true, 'routine')
+    await stopping.promise
+    await dispatcher.onHostBridgeEvent({ kind: 'session_update', hostId: 'remote', summary })
+    expect(reports).toEqual([])
+    if (stopped) {
+      result.resolve({ ok: true, data: { stoppedSessions: [] } })
+      await stop
+    } else {
+      result.resolve({ ok: false, code: 'failed', message: 'Stop failed' })
+      await expect(stop).rejects.toThrow('Stop failed')
+    }
+    await vi.waitFor(() => {
+      expect(dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(false)
+    })
+    expect(reports.map(({ round }) => round)).toEqual(stopped ? [] : [1])
+  })
+
+  it.each([false, true])('waits through remote inspection (report: %s)', async (report) => {
+    const inspecting = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { dispatcher, reports } = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'inspect_session') {
+          inspecting.resolve()
+          return reply.promise
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+    await dispatcher.startRemoteFromTool({ ...task, report })
+    const summary = makeSummary('ready', 100)
+    const event = { kind: 'session_update', hostId: 'remote', summary } as const
+    const notifying = dispatcher.onHostBridgeEvent(event)
+    await inspecting.promise
+    await dispatcher.onHostBridgeEvent(event)
+    const turn = (output: string) =>
+      evaluateRoutineTurnEnd({
+        routine: { allowSubsessions: true } as Routine,
+        intent: null,
+        previousTurn: null,
+        result: { stopReason: 'end_turn', output, error: null, usage: null, changedFiles: [] },
+        hasOpenChildWork: dispatcher.hasOpenDispatchFrom('routine', 'reporting'),
+      })
+    expect(turn('First turn').action).toBe(report ? 'wait' : 'finish')
+    expect(reports).toHaveLength(0)
+    reply.resolve({ ok: true, data: { summary, lastReply: 'Built' } })
+    await notifying
+    expect(reports).toHaveLength(report ? 1 : 0)
+    expect(turn('Summary')).toMatchObject({ action: 'finish', end: { output: 'Summary' } })
+  })
+
+  it('rechecks the parent after releasing a report that failed to reach its queue', async () => {
+    const rechecks: string[] = []
+    const { dispatcher, reports } = await createDispatcher({
+      bridge: async () => ({ ok: true, data: makeSummary('running', 0) }),
+      deliverRemoteReport: async () => {
+        throw new Error('Queue unavailable')
+      },
+      childWorkSettled: (id) => {
+        if (!dispatcher.hasOpenDispatchFrom(id, 'reporting')) rechecks.push(id)
+      },
+    })
+    await dispatcher.startRemoteFromTool(task)
+    await dispatcher.onHostBridgeEvent({
+      kind: 'session_update',
+      hostId: 'remote',
+      summary: makeSummary('ready', 100),
+    })
+    expect(rechecks).toEqual(['routine'])
+    expect(reports).toHaveLength(0)
+  })
+
   it.each([false, true])('waits only for remote routine reports (report: %s)', async (report) => {
     const env = await createDispatcher({
       bridge: async () => ({ ok: true, data: makeSummary('running', 0) }),
