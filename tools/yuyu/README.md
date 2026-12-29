@@ -158,10 +158,10 @@ node tools/yuyu/sync-upstream.mjs merge main relay
   `node tools/yuyu/check-leaks.mjs --out`. The scanner checks upstream service references against
   `leaks-baseline.json`, our own catalogs (`yuyu.json`, `HostMessages.json`, `HostMessageTable.ts`),
   mobile string literals, and raw tool/server/skill field reads against `raw-name-reads.json`. When
-  `raw-name-reads.json` flags a new read after a sync, first ask whether that value can ever show
-  `kettu` to a user: if yes, format it through that platform's branding helper; if it is only used
-  for comparison, keys, or lookup and never displayed, add the count and a short reason to
-  `tools/yuyu/raw-name-reads.json`. Review removals before refreshing baselines with `--update`.
+  `raw-name-reads.json` flags a new read after a sync, record the count and reason in
+  `tools/yuyu/raw-name-reads.json` for both displayed and non-display reads: if the value can reach
+  a user, first route it through that platform's branding helper and name that helper in the reason;
+  if it is never displayed, note that it is only used for lookup, keying, or comparison. Review removals before refreshing baselines with `--update`.
 
 ## Releasing
 
@@ -622,12 +622,14 @@ in the code uses `PRODUCT_NAME`, or `appName()` in the window for the name in th
 3. **Raw tool/server/skill field reads**: `tools/yuyu/raw-name-reads.json` tracks per-file counts of
    raw-name property reads (`tool.title`, `entry.title`, `.toolTitle`, `.waitingTitle`, `.serverName`,
    `grant.server`, `elicitation.server`, `tools.mcp`, `tools.skills`, `missingTools`, built-in skill
-   `.name`, `step.title`, etc.) across the four clients' UI code. If a sync or new view increases a
-   count, first decide whether the value can render `kettu` to the user and route it through the
-   platform helper (`toolTitle` / `displayToolTitle` / `displayWorkflowToolName` on desktop,
-   `YuyuBrand.*` on iOS/Android, `YuyuBrand.ts` helpers on HarmonyOS); only record a new entry in
-   `raw-name-reads.json` with a reason when the read is strictly non-display (lookup, keying, or
-   comparison). `--update` only tightens reduced counts and never loosens the baseline.
+   `.name`, `step.title`, etc.) across the four clients' UI code. Reading a raw field to pass into a
+   branding helper still increments the count, so record both displayed and non-display reads in
+   `raw-name-reads.json`: if a sync or new view displays the value, first route it through that
+   platform's helper (`toolTitle` / `displayToolTitle` / `displayWorkflowToolName` on desktop,
+   `YuyuBrand.*` on iOS/Android, `YuyuBrand.ts` helpers on HarmonyOS) and record the count together
+   with the helper used in the reason; if the read is never displayed, record the count and note
+   that it is only used for lookup, keying, or comparison. `--update` only tightens reduced counts
+   and never loosens the baseline.
 
 Where upstream's text says more than the name, such as the fox that was Kettu's picture,
 `src/shared/yuyu/strings.ts` holds what Yuyu Code says instead, by language, namespace and key. It
