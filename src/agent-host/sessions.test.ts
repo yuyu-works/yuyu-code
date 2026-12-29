@@ -49385,7 +49385,7 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
       times: 3,
       sender: { kind: 'routine', id: 'rt-1' },
     })
-    const routineFailId = openRoutineFails[0]!.id
+    const previousFailId = openRoutineFails[0]!.id
 
     // A run that posts `failed` twice via post_inbox in the same turn increments `times` once
     // (3 -> 4, not 5), keeps the newest content, and stays open on turn end.
@@ -49401,6 +49401,14 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     await vi.waitFor(() =>
       expect(sessions.summary(runSelfFailed.id).lastTurn?.reason).toBe('end_turn'),
     )
+    // yuyu: A new run replaces the reply target so a cached answer cannot reach another session.
+    expect(inbox.get(previousFailId)).toBeNull()
+    const currentFailures = inbox
+      .list({ status: 'open' })
+      .filter((item) => item.routineId === 'rt-1' && item.kind === 'failed')
+    expect(currentFailures).toHaveLength(1)
+    const routineFailId = currentFailures[0]!.id
+    expect(routineFailId).not.toBe(previousFailId)
     expect(inbox.get(routineFailId)).toMatchObject({
       status: 'open',
       sessionId: runSelfFailed.id,

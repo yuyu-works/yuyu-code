@@ -357,7 +357,7 @@ export class HostInboxController {
       const requireDelivery =
         typeof params.answer === 'object' ||
         (params.answer === 'approve' &&
-          open.kind === 'report' &&
+          (open.kind === 'report' || open.renderKind === 'approval') &&
           this.deps.sessions().has(open.sessionId))
       const rollback = requireDelivery ? this.deps.store.rollbackForAnswer(open) : undefined
       let delivered = false
@@ -365,7 +365,7 @@ export class HostInboxController {
         delivered = await this.deps
           .sessions()
           .deliverInboxAnswer(open.sessionId, prompt, event, portId, device, {
-            unarchive: typeof params.answer === 'object',
+            unarchive: requireDelivery,
           })
       } catch (error) {
         if (rollback) {

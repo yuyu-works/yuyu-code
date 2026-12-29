@@ -4801,6 +4801,7 @@ export class BotManager {
     const wokeAt = this.now()
     this.touchRequest(request, wokeAt)
     if (escalated.length) {
+      const current = this.workTurnGuard(request)
       const waiting = escalated.some((item) => held?.get(item.snapshot.requestId)?.tracked !== item)
       request.status = waiting ? 'waiting_user' : 'running'
       if (waiting) request.waitingUserSince = wokeAt
@@ -4809,25 +4810,28 @@ export class BotManager {
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
       if (!held) return
-      try {
-        await this.heldAnswers.deliver(
-          request,
-          held,
-          this.workPermissions,
-          () => !this.disposed && this.requests.get(request.id) === request,
-          async (id, { tracked, answer, device }) => {
-            const guardInserted = !this.answeringWorkPermissions.has(id)
-            if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
-            try {
-              await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
-            } finally {
-              if (guardInserted) await this.finishAnsweringWorkPermission(id)
-            }
-          },
-        )
-      } catch (error) {
-        await this.failResumed(bot, request, error)
-      }
+      await this.heldAnswers.deliver(
+        request,
+        held,
+        this.workPermissions,
+        current,
+        async (id, { tracked, answer, device }) => {
+          const guardInserted = !this.answeringWorkPermissions.has(id)
+          if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
+          try {
+            await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
+          } finally {
+            if (guardInserted) await this.finishAnsweringWorkPermission(id)
+          }
+        },
+        async (tracked) => {
+          tracked.escalatedEntryId = null
+          await this.escalateTrackedPermission(tracked, tracked.waiting ?? {}).catch((error) => {
+            this.deps.log('warn', `Could not reopen a held approval: ${String(error)}`)
+          })
+          if (tracked.targetHostId !== null && current()) void this.syncRemoteWorkPermissions(request)
+        },
+      )
       return
     }
     this.heldAnswers.delete(request.id)
@@ -8664,7 +8668,7 @@ export class BotManager {
     })
     if (!req) return
     const prevStatus = req.status
-    req.status = 'waiting_user'
+    if (!this.heldAnswers.has(req.id) || !isReleased(req)) req.status = 'waiting_user'
     setWaitingTitle(req, params.waiting)
     req.escalatedEntryId = entryId
     req.escalatedSessionId = mainSessionId
@@ -8847,7 +8851,8 @@ export class BotManager {
     this.escalatedByRequestId.set(tracked.snapshot.requestId, tracked)
 
     const prevStatus = req.status
-    req.status = 'waiting_user'
+    // A later card must not take an earlier answer out of the queue for a slot.
+    if (!this.heldAnswers.has(req.id) || !isReleased(req)) req.status = 'waiting_user'
     setWaitingTitle(req, waiting)
     req.escalatedEntryId = entryId
     req.escalatedSessionId = mainSessionId
@@ -10758,6 +10763,7 @@ export class BotManager {
   /** Takes a card out of the chat it waits in and asks again where it now belongs. */
   private async askElsewhere(tracked: TrackedWorkPermission, askedIn: string): Promise<void> {
     const { requestId } = tracked.snapshot
+    if (this.heldAnswers.get(tracked.botRequestId)?.get(requestId)?.tracked === tracked) return
     this.deps.sessions.settleBotWorkRequestEntry?.(askedIn, requestId, 'withdrawn')
     if (this.escalatedByRequestId.get(requestId) === tracked) {
       this.escalatedByRequestId.delete(requestId)
