@@ -4,8 +4,10 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PluginSetting } from '@shared/plugin-settings'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import { ModelSetting } from '@renderer/features/marketplace/plugin-setting-model'
+import { PluginSettingRow } from '@renderer/features/marketplace/plugin-settings'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -229,6 +231,27 @@ describe('Plugin ModelSetting models.ask filtering (#13487)', () => {
     await settle()
 
     expect(screen.queryByRole('alert')).toBeNull()
+    const trigger = screen.getByRole('button', { name: 'Summary model' })
+    expect(trigger.getAttribute('aria-invalid')).toBeNull()
+    await openMenu()
+    expect(screen.getByText('Agents')).toBeTruthy()
+    expect(screen.queryByText(/not supported/i)).toBeNull()
+  })
+
+  it('keeps agent models for a plugin that asks to control sessions on first use', async () => {
+    const plugin = {
+      id: 'optional-control',
+      enabled: true,
+      contents: {
+        permissions: ['models.ask'],
+        platform: { optionalPermissions: ['sessions.control'] },
+        settings: [SETTING],
+      },
+      values: { [SETTING.key]: { agent: 'codex', model: 'gpt-5-codex' } },
+    } as unknown as InstalledYuyuPlugin
+    render(<PluginSettingRow plugin={plugin} setting={SETTING} />)
+    await settle()
+
     const trigger = screen.getByRole('button', { name: 'Summary model' })
     expect(trigger.getAttribute('aria-invalid')).toBeNull()
     await openMenu()

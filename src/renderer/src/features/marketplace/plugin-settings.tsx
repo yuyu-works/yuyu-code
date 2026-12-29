@@ -198,7 +198,10 @@ export function PluginSettingRow({
             value={value}
             onCommit={commit}
             focus={focus}
-            pluginPermissions={plugin.contents.permissions}
+            pluginPermissions={[
+              ...plugin.contents.permissions,
+              ...(plugin.contents.platform?.optionalPermissions ?? []),
+            ]}
           />
         </RowFrame>
       )
