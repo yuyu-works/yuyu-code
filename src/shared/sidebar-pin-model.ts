@@ -255,9 +255,13 @@ export function planMultiPinMenu(inputs: readonly PlanPinMenuInput[]): PinMenuPl
     return { mode: 'none', current: null, options: [], canUnpin: false, unpinDisabled: true }
   }
   if (inputs.length === 1) return planPinMenu(inputs[0]!)
-  const plans = inputs.map(planPinMenu)
   const order: readonly PinPlace[] = ['project', 'host', 'sidebar']
   const allSessions = inputs.every((item) => item.kind === 'session')
+  // A legacy session can only pin on its own computer. Offer that scope to the whole selection.
+  const needsHost = allSessions && inputs.some((item) => !item.hostSupportsSidebarPins)
+  const plans = inputs.map((item) =>
+    planPinMenu(needsHost ? { ...item, hasHostLayer: true } : item),
+  )
   const anyPinned = plans.some((plan) => plan.current !== null)
   const commonCurrent = plans.every((plan) => plan.current === plans[0]!.current)
     ? plans[0]!.current
