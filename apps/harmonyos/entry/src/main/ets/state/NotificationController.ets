@@ -946,8 +946,13 @@ class NotificationController {
       }
     }
 
-    const tapParams: NotificationDeepLinkParams = { kind: 'overview', inbox: true,
-      hostId: item.hostId, itemId: item.id, sessionId: item.sessionId, entryId: openReq?.entryId };
+    // Before requests arrive, a session id can also match an unrelated report in the inbox.
+    const summary = !item.request && item.hostId.length > 0 && item.id === item.sessionId &&
+      item.id.startsWith(item.hostId + '/') && item.id.length > item.hostId.length + 1;
+    const tapParams: NotificationDeepLinkParams = summary
+      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId }
+      : { kind: 'overview', inbox: true, hostId: item.hostId, itemId: item.id,
+          sessionId: item.sessionId, entryId: openReq?.entryId };
     const tapAgent = await this.createWantAgent(tapParams, notifId);
     if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];

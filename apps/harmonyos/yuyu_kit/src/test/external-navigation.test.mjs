@@ -348,6 +348,35 @@ test('overview and inbox links route to a host and item without executing public
   assert.equal(parseExternalDeepLink('yuyu://overview?taskId=t1&hostId=h2').taskId, 't1');
 });
 
+test('a cached waiting summary opens the same session as a pre-overview notification', () => {
+  const prefix = 'com.anzhiyu.yuyucode.harmonyos://';
+  const session = 'hostId=mac&sessionId=mac%2Fs%2B1';
+  for (const rawUri of [
+    prefix + 'session?' + session,
+    prefix + 'overview?' + session + '&itemId=mac%2Fs%2B1&inbox=1',
+  ]) {
+    assert.deepEqual(parseExternalDeepLink(rawUri), { kind: 'session', hostId: 'mac', sessionId: 'mac/s+1', rawUri });
+  }
+});
+
+test('only a host-qualified waiting summary can bypass the inbox', () => {
+  const base = 'com.anzhiyu.yuyucode.harmonyos://overview?inbox=1&';
+  const session = 'hostId=mac&sessionId=mac%2Fs&itemId=mac%2Fs';
+  for (const query of [
+    'hostId=mac&sessionId=mac%2Fs', 'hostId=mac&itemId=mac%2Fs', 'sessionId=mac%2Fs&itemId=mac%2Fs',
+    'hostId=mac&sessionId=s&itemId=s', 'hostId=elsewhere&sessionId=mac%2Fs&itemId=mac%2Fs',
+    session + '&entryId=e', session + '&requestId=q', session + '&taskId=t', session + '&routineId=r',
+  ]) {
+    const link = parseExternalDeepLink(base + query);
+    assert.equal(link.kind, 'overview', query);
+    assert.equal(link.inbox, true, query);
+  }
+  const rawUri = base + session + '%3A%3Aq&entryId=e';
+  assert.deepEqual(parseExternalDeepLink(rawUri), {
+    kind: 'overview', inbox: true, hostId: 'mac', sessionId: 'mac/s', itemId: 'mac/s::q', rawUri,
+  });
+});
+
 test('inbox links keep the computer and task or routine even without a session or request id', () => {
   for (const [uri, id] of [
     ['yuyu://inbox?hostId=b&taskId=t', { taskId: 't' }],
