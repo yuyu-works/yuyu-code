@@ -681,6 +681,87 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
     })
   })
 
+  it.each(['before acknowledgement', 'during registration', 'during the result read'])(
+    'reports a child that finishes %s exactly once without reconnecting',
+    async (timing) => {
+      currentMgrB = makeManagerB()
+      const eventsNeeded = vi.fn()
+      const mgrA = makeManagerA(() => currentMgrB, eventsNeeded)
+      await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
+      const botA = await mgrA.create({
+        name: 'Coordinator A',
+        handle: 'coord-a',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'full' }],
+      })
+      const bot = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+        chatLevel: 'full',
+      })
+      const parent = await mgrA.dispatch({
+        botId: botA.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Check release',
+        prompt: 'Check release',
+      })
+      const sessionId = parent.sessionId!
+      const finish = () =>
+        finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'Ready')
+      const accept = currentMgrB.acceptRemoteAgentHandoff.bind(currentMgrB)
+      const read = currentMgrB.readRemoteAgentHandoffResult.bind(currentMgrB)
+      const reads = vi.spyOn(currentMgrB, 'readRemoteAgentHandoffResult')
+      vi.spyOn(currentMgrB, 'acceptRemoteAgentHandoff').mockImplementationOnce(async (input) => {
+        const started = await accept(input)
+        if (timing === 'before acknowledgement') {
+          await finish()
+          await forwardLatestSettledEvent(mgrA)
+        } else if (timing === 'during registration') {
+          const ledger = mgrA.remoteHandoffs as unknown as { persist(): Promise<void> }
+          const persist = ledger.persist.bind(ledger)
+          vi.spyOn(ledger, 'persist').mockImplementationOnce(async () => {
+            await persist()
+            await finish()
+            await forwardLatestSettledEvent(mgrA)
+          })
+        } else {
+          reads.mockImplementationOnce(async (id) => {
+            await finish()
+            const result = await read(id)
+            await forwardLatestSettledEvent(mgrA)
+            return result
+          })
+        }
+        return started
+      })
+      const receipt = await mgrA.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot },
+        sessionId,
+        text: 'Check remote status',
+      })
+      await vi.waitFor(() => expect(fakeA.reports).toHaveLength(1))
+      if (timing !== 'during registration') {
+        expect(eventsNeeded).toHaveBeenCalledWith(true)
+        expect(reads).toHaveBeenCalledWith(receipt.handoffId)
+      }
+      await forwardLatestSettledEvent(mgrA)
+      expect(fakeA.reports).toMatchObject([
+        { sessionId, from: { handoff: { status: 'completed', result: 'Ready' } } },
+      ])
+      expect(fakeA.handoffEntries).toMatchObject([
+        { entryId: receipt.entryId, status: 'completed', summary: 'Ready' },
+      ])
+      expect(fakeB.createdWork).toHaveLength(1)
+      expect(mgrA.remoteHandoffs.hasOpenOutboundForRequest(parent.id)).toBe(false)
+      await finishWorkTurn(mgrA, fakeA, sessionId, 'Checked')
+      const completed = (await mgrA.workOf(botA.id)).find((r) => r.id === parent.id)
+      expect(completed?.status).toBe('delivered')
+    },
+  )
+
   describe('#13178: Cross-host reconnect reconciliation preserves completed results after target host restarts', () => {
     it.each(['active', 'cancelled', 'archived'])(
       'retries only the result read after a reconnect timeout (parent=%s)',

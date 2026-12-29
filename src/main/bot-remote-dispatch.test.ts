@@ -34,6 +34,7 @@ import {
   handleBotRemoteCall,
   readRemoteBotSessionReply,
   listRemoteBotTargets,
+  listRemoteHostBots,
   readRemoteBotSessionState,
   remoteBotWorkDelivery,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
@@ -1752,6 +1753,28 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it('distinguishes Bot discovery from handoff support on older hosts', async () => {
+    const hosts = ['0.2.14', '0.2.17', '0.2.18', SINCE_KETTU_0_2_0, '0.0.0'].map((version) => ({
+      ...makeHost(),
+      id: version,
+      version,
+    }))
+    const bots = [{ id: 'helper' }]
+    const listed = await listRemoteHostBots({
+      hosts,
+      openHostIds: new Set(hosts.map((host) => host.id)),
+      callHost: async () => ({ bots }),
+    })
+    for (const host of listed) expect(host).toMatchObject({ online: true, bots })
+    expect(listed.map((item) => item.handoffUnavailable)).toEqual([
+      expect.stringContaining('Upgrade'),
+      expect.stringContaining('Upgrade'),
+      expect.stringContaining('Upgrade'),
+      undefined,
+      undefined,
+    ])
+  })
+
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
@@ -2026,6 +2049,16 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' },
     })
     expect(results.agent_handoff_follow_up).toEqual({ ok: true, data: { delivered: 'sent' } })
+    await run({
+      kind: 'read_remote_handoff',
+      hostId: HOST_ID,
+      handoffId: 'ho-original',
+      requestBotId: 'bot-1',
+    })
+    expect(callHost).toHaveBeenLastCalledWith(HOST_ID, 'bots.agentHandoffResult', {
+      handoffId: 'ho-original',
+      requestBotId: 'bot-1',
+    })
 
     // Outdated remote host rejecting bots.agentHandoff with unknown_method fails closed as outdated.
     const outdated = await handleBotRemoteCall({

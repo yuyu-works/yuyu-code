@@ -573,6 +573,8 @@ export interface BotSessionBridge {
     sessionId: string,
     entryId: string,
     changes: {
+      handoffId?: string
+      botSessionId?: string | null
       status?: 'sent' | 'completed' | 'failed'
       summary?: string | null
       endedAt?: number
@@ -836,6 +838,8 @@ export interface PersonalRouteMatch {
 }
 
 export interface BotHandoffStarted {
+  /** The remote host may already be working, but its acknowledgement has not arrived. */
+  awaitingReceipt?: true
   /** The session the job runs in, or null while it waits in the Bot's queue. */
   botSessionId: string | null
   entryId: string

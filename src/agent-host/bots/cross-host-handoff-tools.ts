@@ -204,6 +204,7 @@ export async function resolveHandoffTarget(
     if (!found) {
       throw new Error(`Bot ${clean} not found on "${matchedHost.hostName}" (${matchedHost.hostId})`)
     }
+    if (matchedHost.handoffUnavailable) throw new Error(matchedHost.handoffUnavailable)
     return {
       kind: 'remote',
       target: {
@@ -220,11 +221,16 @@ export async function resolveHandoffTarget(
   const lookup = byLocalId ? { background: true, staleConflict: visibleMatch } : undefined
   const remoteHosts = (await deps.listRemoteBots?.(lookup)) ?? []
   const matches: ResolvedHandoffTarget[] = []
+  let unavailable: string | undefined
   if (local) matches.push({ kind: 'local', bot: local })
   for (const host of remoteHosts) {
     if (!host.online) continue
     for (const bot of host.bots) {
       if (!visibleMatch(bot)) continue
+      if (host.handoffUnavailable) {
+        unavailable ??= host.handoffUnavailable
+        continue
+      }
       matches.push({
         kind: 'remote',
         target: {
@@ -237,7 +243,7 @@ export async function resolveHandoffTarget(
     }
   }
 
-  if (matches.length === 0) throw new Error(`Bot ${clean} not found`)
+  if (matches.length === 0) throw new Error(unavailable ?? `Bot ${clean} not found`)
   if (matches.length === 1) return matches[0]!
   if (
     local &&
@@ -392,6 +398,13 @@ export function formatRemoteHandoffResult(
   okResult: (text: string, data?: Record<string, unknown>) => CallToolResult,
 ): CallToolResult {
   const payload: Record<string, unknown> = { ...res }
+  if (res.awaitingReceipt) {
+    return okResult(
+      `Waiting for "${target.hostName}" to confirm the handoff to ${target.bot.name}. ` +
+        'It may already be running. Do not send it again. Its result will be reported here.',
+      payload,
+    )
+  }
   if (target.bot.external) {
     const sent = `Sent to ${target.bot.name} (@${target.bot.handle}) on "${target.hostName}" (${target.hostId}), the user's account elsewhere.`
     return okResult(

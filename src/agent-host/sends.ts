@@ -169,6 +169,14 @@ export class Sends {
       : false
   }
 
+  /** Looks up an acknowledgement without ever starting or replaying the send. */
+  async receipt(scope: string, id: string): Promise<SendAnswer | undefined> {
+    this.prune()
+    const key = keyOf(scope, id)
+    const sent = this.sent.get(key)
+    return sent ? sent.answer : this.running.get(key)
+  }
+
   /**
    * Bounded status check for `sessions.checkSend`: settles quickly with `{ sent: false, pending: true }`
    * when an in-flight send stays wedged past `waitMs` instead of hanging until the RPC timeout.

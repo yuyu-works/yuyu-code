@@ -60,6 +60,7 @@ import {
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
+import { hostIsSince } from '@shared/project-menu'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import {
@@ -1536,6 +1537,9 @@ export async function listRemoteHostBots(params: {
         platform: h.platform,
         online: true,
         bots: listRes.value.bots,
+        ...(listRes.value.bots.length && !hostIsSince(h.version, SINCE_KETTU_0_2_0)
+          ? { handoffUnavailable: remoteHandoffNeedsUpdate(hosts, h.id) }
+          : {}),
       }
     }),
   )
@@ -1631,7 +1635,9 @@ export async function handleBotRemoteCall(params: {
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
           ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
-          ...(call.kind === 'send_session' || call.kind === 'move_bot'
+          ...(call.kind === 'send_session' ||
+          call.kind === 'move_bot' ||
+          call.kind === 'agent_handoff'
             ? { unsent: true as const }
             : {}),
         }
@@ -1774,6 +1780,7 @@ export async function handleBotRemoteCall(params: {
             ok: true,
             data: await callHost(call.hostId, 'bots.agentHandoffResult', {
               handoffId: call.handoffId,
+              ...(call.requestBotId ? { requestBotId: call.requestBotId } : {}),
             }),
           }
         } catch (error) {

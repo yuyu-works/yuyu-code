@@ -12353,12 +12353,7 @@ export class BotManager {
     await this.load()
     await this.requests.recall([params.retryOf, params.after])
     if (params.parentSessionId) await this.recallWorkOf(params.parentSessionId)
-    const bot = this.bots.get(params.botId)
-    if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    this.moves.assertCanStart(bot.id, params.source)
-    if (bot.paused) {
-      throw new HostError('conflict', `Bot "${bot.name}" is paused. Resume it before dispatching.`)
-    }
+    const bot = this.moves.dispatchBot(params.botId, params.source)
     if (params.agentId?.startsWith('external~')) throw invalidParams('Unsupported Bot agent.')
     const title = params.title.trim()
     const prompt = params.prompt.trim()
@@ -12740,7 +12735,7 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
-    this.moves.assertCanStart(bot.id, params.source)
+    this.moves.dispatchBot(bot.id, params.source)
     this.requests.set(request.id, request)
     this.freshRequestRev.set(request.id, [
       this.storage.unreadable[0].revision,
@@ -13421,7 +13416,7 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
-    this.moves.assertCanStart(bot.id, params.source)
+    this.moves.dispatchBot(bot.id, params.source)
     this.requests.set(request.id, request)
     this.freshRequestRev.set(request.id, [
       this.storage.unreadable[0].revision,
@@ -14409,6 +14404,7 @@ export class BotManager {
     try {
       if (fromOutside && level === 'read') this.assertReadHeld(request)
       if (request.targetHostId === null) {
+        if (options?.fromDispatch) this.moves.dispatchBot(bot.id, request.source)
         const extraOptions: Record<string, string | boolean> = {}
         if (request.serviceTier) {
           const meta = offeredServiceTierMeta(
@@ -14473,6 +14469,7 @@ export class BotManager {
             : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
         const cancelled = () => request.status === 'cancelled' && request.endedAt !== null
         if (cancelled() || request.supersededBy || this.disposed) return request
+        if (options?.fromDispatch) this.moves.dispatchBot(bot.id, request.source)
         // Keep the final permission check and the send in the same turn.
         if (
           level === 'full' &&
@@ -15656,8 +15653,8 @@ export class BotManager {
       remoteRetry?: RemoteWorkRetry
     } = {},
   ): Promise<BotReworkRearmHandle | null> {
-    // A live retry update already loaded the ledger. Claim it before the next summary can arrive.
-    if (!options.remoteRetry) await this.load()
+    // Claim a live retry or resume before the next summary can arrive.
+    if (!options.remoteRetry && (!this.loaded || options.resumedAt === undefined)) await this.load()
     if (this.disposed) return null
     if (!this.findLatestRequestForSession(targetHostId, sessionId)) {
       await this.requests.recallSession(sessionId)
@@ -18577,17 +18574,21 @@ export class BotManager {
    * The user sent the work session on over there, which only that computer sees: ended work starts
    * again here too, so the turn that follows is reported and nothing cleans up under it.
    */
-  private async noteRemoteResume(
-    request: BotRequest,
-    event: Extract<BotRemoteEvent, { kind: 'session_update' }>,
-  ): Promise<void> {
+  private async noteRemoteResume(request: BotRequest, event: WorkSessionUpdate): Promise<void> {
     const { resumedAt } = event
-    if (resumedAt === undefined || resumedAt <= (request.remoteResumedAt ?? 0)) return
+    const { sessionId } = request
+    if (!sessionId || resumedAt === undefined || !(resumedAt > (request.remoteResumedAt ?? 0))) {
+      return
+    }
     // The remote turn owns the request before the first await, even on a clock rollback.
     const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
     request.remoteResumedAt = resumedAt
-    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+    if (
+      request.status !== 'paused' &&
+      !BOT_TERMINAL_STATUSES.has(request.status) &&
+      request.archivedAt === null
+    ) {
       const pending = this.pendingRework.get(request.id)
       if (pending) pending.resumedAt = resumedAt
       if (publishStart) this.touchRequest(request)
@@ -18596,7 +18597,7 @@ export class BotManager {
       return
     }
     const options = { byUser: true, resumedAt, resumedBy: event.agentId }
-    await this.rearmForRework(request.targetHostId, event.sessionId, options)
+    await this.rearmForRework(request.targetHostId, sessionId, options)
   }
 
   /** The computer slept or woke: work running here is cut off until it is seen again. */
@@ -20179,6 +20180,18 @@ export class BotManager {
     const wasHeld = request.errorCode === 'bot_dependency_unread'
     if (this.remoteRetries.priorFailure(request, update) || awaitingRemoteTurn(request, update)) {
       return
+    }
+    // A probe can be the first news of a whole turn after a pause, with no running event.
+    if (
+      request.status === 'paused' &&
+      request.targetHostId !== null &&
+      update.resumedAt !== undefined &&
+      update.resumedAt > (request.remoteResumedAt ?? 0)
+    ) {
+      const rearming = this.noteRemoteResume(request, update)
+      const current = this.workTurnGuard(request)
+      await rearming
+      if (!current()) return
     }
     if (
       request.status === 'running' &&
