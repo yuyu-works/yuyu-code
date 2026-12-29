@@ -36,8 +36,8 @@ test('external allow and deny links never produce a notification_action', () => 
       const uri = 'com.anzhiyu.yuyucode.harmonyos://' + route +
         '?hostId=mac-pro&sessionId=mac-pro%2Fsess-9&action=' + action + '&requestId=req-42';
       const navigation = parseExternalDeepLink(uri);
-      assert.equal(navigation.kind, 'session');
-      assert.equal(navigation.sessionId, sessionId);
+      assert.deepEqual(navigation, { kind: 'overview', inbox: true, hostId: 'mac-pro', itemId: 'req-42' });
+      assert.equal(navigation.action, undefined);
     }
   }
 });

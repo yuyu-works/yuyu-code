@@ -1,4 +1,5 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
+import { createServer } from 'node:net'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
 import { needsShell } from '../find-command'
@@ -17,6 +18,20 @@ export function vendorSpawnSpec(
   platform: Platform = process.platform as Platform,
 ): SpawnWords {
   return spawnWords(command, args, needsShell(command, platform))
+}
+
+export async function freePort(noPort: string): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const address = server.address()
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  )
+  if (!address || typeof address === 'string') throw new Error(noPort)
+  return address.port
 }
 
 export interface VendorUsage {

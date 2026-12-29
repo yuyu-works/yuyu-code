@@ -1074,6 +1074,7 @@ import {
   isExternalWorktreeRecord,
   fetchSessionWorktreeRepositories,
   sessionWorktreeRepositories,
+  worktreeProjectLookup,
   worktreeRepositories,
 } from './sessions/worktree-records'
 import {
@@ -2011,6 +2012,7 @@ export class SessionManager {
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
       worktreeProject: (folder) => this.worktreeProject(folder),
+      worktreeProjectLookup: () => this.worktreeProjectLookup(),
       emit: (live, patches, options) => this.emit(live, patches, options),
       update: (live, changes) => this.update(live, changes),
       nextId: (live, prefix) => this.nextId(live, prefix),
@@ -4209,6 +4211,10 @@ export class SessionManager {
       projectPath,
       ...(within || drivePath ? [{ within, drivePath }] : []),
     )
+  }
+
+  worktreeProjectLookup(): (folder: string) => string | null {
+    return worktreeProjectLookup(this.allRecords(), this.deps.platform)
   }
 
   /** The project of the session worktree at `folder`, or null when no session works there. */

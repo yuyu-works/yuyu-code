@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
+import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewScreen
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -136,6 +139,24 @@ fun SecondaryTabPlaceholder(
 
     when (section) {
         AppSection.Sessions -> HomeScreen(app = app, onNavigate = onNavigate)
+        AppSection.Overview, AppSection.Library, AppSection.Computers -> {
+            val requests = app.requests.state.collectAsState().value
+            val dock = if (LocalTabletWorkbenchState.current == null) 72.dp else 0.dp
+            val bar = if (section == AppSection.Overview) 0.dp else requests.barHeightDp.dp
+            val bottom = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+            Box(
+                Modifier.fillMaxSize().padding(
+                    top = if (section == AppSection.Computers) 0.dp else LocalTopBarOverlayPadding.current,
+                    bottom = dock + bar + if (section == AppSection.Computers) 0.dp else bottom,
+                ),
+            ) {
+                when (section) {
+                    AppSection.Overview -> OverviewScreen(app = app, onNavigate = onNavigate)
+                    AppSection.Computers -> HostsListScreen(app = app, onBack = null, onNavigate = onNavigate)
+                    else -> LibraryView(app, onNavigate)
+                }
+            }
+        }
         AppSection.Artifacts -> ArtifactsTabScreen(app = app, onNavigate = onNavigate)
         AppSection.Routines -> if (com.anzhiyu.yuyucode.android.ui.routines.cards.routineCardsEnabled()) {
             com.anzhiyu.yuyucode.android.ui.routines.RoutineCardList(app = app, onNavigate = onNavigate)

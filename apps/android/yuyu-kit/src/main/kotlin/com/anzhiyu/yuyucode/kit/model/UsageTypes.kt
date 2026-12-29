@@ -1404,6 +1404,8 @@ data class PlanLimitSource(
     val primaryHostId: String,
     val hostAgentRefs: List<Pair<String, String>>,
     val status: PlanStatus = PlanStatus(),
+    /** Unlike the detail subtitle, the list must not fall back to an agent's email. */
+    val listAccountLabel: String? = null,
 )
 
 /** One limit pool of a plan, by the window of it that is used the most. */
@@ -1553,6 +1555,8 @@ fun summarizePlanLimitSources(
                         title = agent.name,
                         previewLabel = previewLabel,
                         subtitle = agent.account?.email ?: agent.account?.label?.takeIf { it != agent.name },
+                        listAccountLabel = agent.account?.takeIf { agent.harnessKey == "deveco" && it.kind == "external" }
+                            ?.label?.takeIf { it.isNotBlank() && it != agent.name && '@' !in it },
                         planTier = agent.account?.planTier ?: agent.account?.tier,
                         limits = resolvedLimits,
                         balances = resolvedBalances,
@@ -1570,12 +1574,14 @@ fun summarizePlanLimitSources(
                 if (usage.state != "ready") continue
                 if (usage.limits.isEmpty() && usage.balances.isEmpty()) continue
                 val pKey = "provider:$hostId:${agent.id}:${provider.id}"
+                val accountLabel = provider.activeAccount?.label ?: agent.name
                 byKey[pKey] = PlanLimitSource(
                     cardKey = pKey,
                     agentId = agent.id,
                     title = provider.name,
                     previewLabel = provider.name,
-                    subtitle = provider.activeAccount?.label ?: agent.name,
+                    subtitle = accountLabel,
+                    listAccountLabel = accountLabel,
                     planTier = null,
                     limits = usage.limits,
                     balances = usage.balances,

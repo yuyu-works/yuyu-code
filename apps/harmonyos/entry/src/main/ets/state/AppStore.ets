@@ -12,12 +12,24 @@ import {
   isActiveBotWork,
   projectGroupPath,
   PhoneReportLog,
-  AGENT_INBOX_DEFAULT_LATER_MS,
   AgentInboxAnswer,
   HomeMessageDraft,
   AgentInboxItem,
   AgentInboxStoreState,
-  applyAgentInboxArchiveReports,
+  InboxSenderThread,
+  inboxSenderThreads,
+  taskStepSessions,
+  resolvedInboxSender,
+  shouldFallbackLegacyUnarchive,
+  buildAgentInboxMuteParams,
+  buildAgentInboxRemoveSenderParams,
+  buildAgentInboxRestoreSenderParams,
+  parseAgentInboxListResponse,
+  parseAgentInboxRemoveSenderResult,
+  AGENT_INBOX_DEFAULT_LATER_MS,
+  cloneAgentInboxItemLater,
+  cloneAgentInboxItemRead,
+  cloneAgentInboxItemReopened,
   applyAgentInboxEvent,
   applyAgentInboxList,
   applyAgentInboxMarkAllRead,
@@ -31,9 +43,6 @@ import {
   resolveDisplayedQueue,
   settleOptimisticQueueOrder,
   cloneAgentInboxItemAnswered,
-  cloneAgentInboxItemLater,
-  cloneAgentInboxItemReopened,
-  countArchivableAgentInboxReports,
   countUnreadOpenAgentInbox,
   createEmptyAgentInboxState,
   isUnsupportedAgentInboxRpcError,
@@ -2001,7 +2010,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   sessionBlobsByKey: Record<string, string> = {};
   sessionBlobsRevision: number = 0;
 
-  // Overview v2: multi-host non-blocking Agent Inbox (`agentInbox.*`) & session-local overview state
+  // Inbox messages and drafts remain scoped to the pairing that supplied them.
   agentInboxState: AgentInboxStoreState = createEmptyAgentInboxState();
   agentInboxRevision: number = 0;
   // Each edit gets its own identity, including typing the same words again.
@@ -2011,6 +2020,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   overviewDismissedAlerts: string[] = [];
 
   private agentInboxUnsupportedHosts: Set<string> = new Set();
+  private inboxWrites: Set<string> = new Set();
+  readonly inboxTaskWrites: Set<string> = new Set<string>();
+  readonly inboxReplies: Map<string, string[]> = new Map<string, string[]>();
   private sessionBlobInFlight: Map<string, Promise<string>> = new Map();
   private hydratingEntries: Set<string> = new Set();
   private hostLoadWatchCounts: Map<string, number> = new Map();
@@ -2923,8 +2935,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.globalNeedItems().length;
   }
 
-  // ==================================================================  // Overview v2: Multi-Host Agent Inbox (`agentInbox.*`) & Workbench Actions
-  // ==================================================================
+  // Paired computers can have identical message IDs, senders and session IDs.
   private isAgentInboxMethodUnsupported(err: Object | null | undefined): boolean {
     if (err instanceof HostCallError) {
       return isUnsupportedAgentInboxRpcError(err.code, err.message);
@@ -2937,14 +2948,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.agentInboxUnsupportedHosts.has(hid)) return;
     const client = this.clients.get(hid);
     if (client === undefined || !this.hostOnline(hid)) return;
+    const owner = this.hostWriteOwner(hid);
+    const before = this.agentInboxState;
+    const current = (): boolean => {
+      if (!owner() || before.loadedHosts[hid] !== this.agentInboxState.loadedHosts[hid] ||
+        before.mutedByHost?.get(hid) !== this.agentInboxState.mutedByHost?.get(hid)) return false;
+      for (const row of Object.values(before.byKey)) {
+        if (row.hostId === hid && this.agentInboxState.byKey[row.key] !== row) return false;
+      }
+      return !Object.values(this.agentInboxState.byKey).some(row => row.hostId === hid && !before.byKey[row.key]);
+    };
     try {
       const res = await client.call(client.wire.listAgentInbox('all'));
-      if (this.clients.get(hid) !== client) return;
-      const items = res.agentInboxItems ?? [];
-      this.agentInboxState = applyAgentInboxList(this.agentInboxState, hid, items);
+      if (!current() || res.agentInboxItems === undefined) return;
+      this.agentInboxState = applyAgentInboxList(this.agentInboxState, hid, res.agentInboxItems, res.agentInboxMuted);
       this.agentInboxRevision++;
     } catch (err) {
-      if (this.isAgentInboxMethodUnsupported(err as Object)) {
+      if (current() && this.isAgentInboxMethodUnsupported(err as Object)) {
         this.agentInboxUnsupportedHosts.add(hid);
         this.agentInboxState = applyAgentInboxList(this.agentInboxState, hid, []);
         this.agentInboxRevision++;
@@ -2989,34 +3009,127 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return countUnreadOpenAgentInbox(this.agentInboxState, hostId);
   }
 
-  archivableAgentInboxReportsCount(hostId?: string | null): number {
-    const _rev = this.agentInboxRevision;
-    void _rev;
-    return countArchivableAgentInboxReports(this.agentInboxState, hostId, false);
+  inboxThreads(): InboxSenderThread[] {
+    const state = this.agentInboxState;
+    const archivedTasks = new Set<string>();
+    const bySession = new Map<string, string>();
+    for (const task of this.tasks) {
+      if (task.archivedAt !== undefined) archivedTasks.add(task.hostId + '/' + task.id);
+      for (const step of task.steps ?? []) {
+        for (const sid of taskStepSessions(step)) bySession.set(task.hostId + '/' + sid, task.id);
+      }
+    }
+    return inboxSenderThreads(Object.values(state.byKey), state.mutedByHost,
+      (hostId, sessionId) => this.isSessionArchived(hostId + '/' + sessionId),
+      (hostId, taskId) => archivedTasks.has(hostId + '/' + taskId),
+      (hostId, sessionId) => this.findSession(hostId + '/' + sessionId)?.task?.taskId ??
+        bySession.get(hostId + '/' + sessionId));
+  }
+
+  async markInboxThread(thread: InboxSenderThread, unread: boolean): Promise<boolean> {
+    const items = unread ? [thread.latest] : thread.allItems.filter(item => item.unread);
+    const results = await Promise.all(items.map(item =>
+      this.markAgentInboxRead(thread.hostId, item.id, unread, item)));
+    return results.every(ok => ok);
+  }
+
+  private inboxSenderGuard(thread: InboxSenderThread): () => boolean {
+    const id = thread.hostId;
+    if (!thread.supportsSenderActions || !this.clients.has(id) || !this.hostOnline(id)) return () => false;
+    const active = this.hostWriteGuard(id);
+    const scope = this.overviewResolutionScope(id);
+    const current = (): boolean => active() && this.overviewResolutionScope(id) === scope && this.inboxThreads().some(row =>
+      row.id === thread.id && row.supportsSenderActions && row.latest.id === thread.latest.id &&
+      row.isMuted === thread.isMuted);
+    return current;
+  }
+
+  async changeInboxSender(thread: InboxSenderThread, action: 'mute' | 'unmute'): Promise<boolean> {
+    const current = this.inboxSenderGuard(thread);
+    if (!current()) return false;
+    const id = thread.hostId;
+    try {
+      const raw = await this.requestHost(id, 'agentInbox.mute', buildAgentInboxMuteParams(thread.sender, action === 'mute'),
+        undefined, current, 'noReplay');
+      if (!current()) return false;
+      const muted = parseAgentInboxListResponse(raw).muted;
+      if (!muted) return false;
+      this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { muted });
+      this.agentInboxRevision++;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async removeInboxSender(thread: InboxSenderThread): Promise<(() => Promise<boolean>) | undefined> {
+    const current = this.inboxSenderGuard(thread);
+    if (!current()) return undefined;
+    const id = thread.hostId;
+    const owner = this.hostWriteGuard(id);
+    const scope = this.overviewResolutionScope(id);
+    const active = (): boolean => owner() && this.overviewResolutionScope(id) === scope;
+    const snapshot = this.inboxThreads().find(row => row.id === thread.id);
+    if (!snapshot) return undefined;
+    try {
+      const raw = parseAgentInboxRemoveSenderResult(await this.requestHost(id, 'agentInbox.removeSender',
+        buildAgentInboxRemoveSenderParams(thread.sender), undefined, current, 'noReplay'));
+      if (!active() || !raw || !raw.removedIds.length) return undefined;
+      const removed = new Set<string>(raw.removedIds);
+      const until = raw.undoUntil;
+      for (const item of snapshot.allItems) {
+        if (removed.has(item.id) && this.agentInboxState.byKey[id + '/' + item.id]?.item === item) {
+          this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { removedId: item.id });
+        }
+      }
+      this.agentInboxRevision++;
+      let used = false;
+      return async (): Promise<boolean> => {
+        const valid = (): boolean => active() && this.hostClockNow(id) < until;
+        if (used || !valid()) return false;
+        used = true;
+        try {
+          const restored = await this.requestHost(id, 'agentInbox.restoreSender',
+            buildAgentInboxRestoreSenderParams(thread.sender), undefined, valid, 'noReplay');
+          if (!active()) return false;
+          const items = parseAgentInboxListResponse(restored).items;
+          if (items.length === 0 || items.some(item => {
+            const sender = resolvedInboxSender(item);
+            return !removed.has(item.id) || sender.kind !== thread.sender.kind || sender.id !== thread.sender.id;
+          })) return false;
+          for (const item of items) {
+            if (!this.agentInboxState.byKey[id + '/' + item.id]) {
+              this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { item });
+            }
+          }
+          this.agentInboxRevision++;
+          return true;
+        } catch {
+          return false;
+        }
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   pendingBotDeliveries(hostId?: string | null): BotRequest[] {
     return selectPendingBotWorktreeDeliveries(this.botRequests, hostId);
   }
 
-  /** A receipt or rollback can replace only this write's temporary item on the original connection. */
-  private beginAgentInboxWrite(
-    hostId: string,
-    optimistic: AgentInboxItem | undefined,
-  ): (item: AgentInboxItem | undefined) => void {
-    if (optimistic === undefined) return () => {};
+  private putInboxItem(hostId: string, item: AgentInboxItem): void {
+    this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, { item });
+    this.agentInboxRevision++;
+  }
+
+  /** A receipt or rollback can replace only the item this write left on the original pairing. */
+  private beginAgentInboxWrite(hostId: string, original: AgentInboxItem, optimistic?: AgentInboxItem): () => boolean {
     const owner = this.hostWriteOwner(hostId);
     const pairing = this.hostPairingKey(hostId);
-    const id = optimistic.id;
-    const key = `${hostId}/${id}`;
-    this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, { item: optimistic });
-    this.agentInboxRevision++;
-    return (item: AgentInboxItem | undefined): void => {
-      if (item === undefined || item.id !== id || !owner() ||
-        this.hostPairingKey(hostId) !== pairing || this.agentInboxState.byKey[key]?.item !== optimistic) return;
-      this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, hostId, { item });
-      this.agentInboxRevision++;
-    };
+    const key = hostId + '/' + original.id;
+    if (optimistic !== undefined) this.putInboxItem(hostId, optimistic);
+    return (): boolean => owner() && this.hostPairingKey(hostId) === pairing &&
+      this.agentInboxState.byKey[key]?.item === (optimistic ?? original);
   }
 
   async answerAgentInbox(
@@ -3027,68 +3140,133 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     check?: AnswerCheck,
   ): Promise<AgentInboxItem> {
     const client = this.requireHostClient(hostId);
-    const key = `${hostId}/${id}`;
+    const key = hostId + '/' + id;
     const prev = this.agentInboxState.byKey[key]?.item;
-    const optimistic = prev === undefined ? undefined : cloneAgentInboxItemAnswered(prev, answer, Date.now(), label);
-    const settle = this.beginAgentInboxWrite(hostId, optimistic);
+    if (!prev || prev.status !== 'open') throw new AnswerNotShown('Item changed');
+    const writeKey = JSON.stringify([this.overviewResolutionScope(hostId), key]);
+    if (this.inboxWrites.has(writeKey)) throw new AnswerNotShown('Already sending');
+    const unlocked = this.hostWriteGuard(hostId);
+    const optimistic = cloneAgentInboxItemAnswered(prev, answer, Date.now(), label);
+    check?.(id);
+    this.inboxWrites.add(writeKey);
+    const current = this.beginAgentInboxWrite(hostId, prev, optimistic);
+    const valid = (): boolean => {
+      if (!unlocked() || !current()) return false;
+      try {
+        check?.(id);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     try {
-      const res = await sendAnswer(id, check, (): Promise<LiveSessionUpdate> =>
-        client.call(client.wire.answerAgentInbox(id, answer, label)));
-      if (res.agentInboxItem !== undefined) {
-        settle(res.agentInboxItem);
-        return res.agentInboxItem;
+      const send = (): Promise<LiveSessionUpdate> => client.call(
+        answer === 'archive' ? client.wire.archiveAgentInbox(id) : client.wire.answerAgentInbox(id, answer, label),
+        undefined, valid, 'noReplay');
+      let res: LiveSessionUpdate;
+      try {
+        res = await send();
+      } catch (err) {
+        if (answer === 'archive' || !this.canRestoreInboxSession(hostId, prev, err as Error) || !valid()) throw err as Error;
+        await client.call(client.wire.unarchiveSession(prev.sessionId), undefined, valid, 'noReplay');
+        if (!valid()) throw new AnswerNotShown('Item changed');
+        res = await send();
       }
-      if (prev !== undefined) {
-        return cloneAgentInboxItemAnswered(prev, answer, Date.now(), label);
+      const receipt = res.agentInboxItem;
+      if (!receipt || receipt.id !== id || receipt.sessionId !== prev.sessionId || receipt.status === 'open') {
+        throw new Error('Missing answered inbox item');
       }
-      throw new Error('Missing answered inbox item');
+      if (current()) this.putInboxItem(hostId, receipt);
+      return receipt;
     } catch (caught) {
-      settle(prev);
+      if (current()) this.putInboxItem(hostId, prev);
       throw caught as Error;
+    } finally {
+      this.inboxWrites.delete(writeKey);
     }
   }
 
-  async markAgentInboxRead(hostId: string, id: string, unread: boolean = false): Promise<void> {
-    const key = `${hostId}/${id}`;
-    const prev = this.agentInboxState.byKey[key]?.item;
-    if (prev === undefined || prev.unread === unread) return;
-    if (this.agentInboxUnsupportedHosts.has(hostId)) return;
-    const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return;
-    const optimistic: AgentInboxItem = {
-      id: prev.id,
-      sessionId: prev.sessionId,
-      taskId: prev.taskId,
-      projectPath: prev.projectPath,
-      agentId: prev.agentId,
-      agentName: prev.agentName,
-      harness: prev.harness,
-      botId: prev.botId,
-      kind: prev.kind,
-      renderKind: prev.renderKind,
-      title: prev.title,
-      context: prev.context,
-      taskTitle: prev.taskTitle,
-      createdAt: prev.createdAt,
-      updatedAt: prev.updatedAt,
-      unread,
-      laterAt: prev.laterAt,
-      status: prev.status,
-      options: prev.options,
-      facts: prev.facts,
-      suggestions: prev.suggestions,
-      link: prev.link,
-      artifacts: prev.artifacts,
-      done: prev.done,
-      autoGenerated: prev.autoGenerated,
-      turnId: prev.turnId,
+  private canRestoreInboxSession(hostId: string, item: AgentInboxItem, error: Error): boolean {
+    if (!(error instanceof HostCallError) || !item.sessionId) return false;
+    if (!item.sessionArchived && !this.isSessionArchived(hostId + '/' + item.sessionId)) return false;
+    return shouldFallbackLegacyUnarchive(error.code, error.hostText);
+  }
+
+  // A follow-up to a finished message goes to its session, never to another open item.
+  async replyToCompletedInbox(hostId: string, id: string, text: string, check: AnswerCheck): Promise<void> {
+    const client = this.requireHostClient(hostId);
+    const key = hostId + '/' + id;
+    const item = this.agentInboxState.byKey[key]?.item;
+    if (!item || item.status !== 'done' || !text.trim() || !item.sessionId) throw new AnswerNotShown('Item changed');
+    const owner = this.hostWriteGuard(hostId);
+    const current = (): boolean => {
+      if (!owner() || this.agentInboxState.byKey[key]?.item !== item) return false;
+      try {
+        check(id);
+        return true;
+      } catch {
+        return false;
+      }
     };
-    const settle = this.beginAgentInboxWrite(hostId, optimistic);
+    const writeKey = JSON.stringify([this.overviewResolutionScope(hostId), key]);
+    if (!current() || this.inboxWrites.has(writeKey)) throw new AnswerNotShown('Item changed');
+    this.inboxWrites.add(writeKey);
     try {
-      const res = await client.call(client.wire.markAgentInboxRead(id, unread));
-      settle(res.agentInboxItem);
+      const restore = item.sessionArchived === true || this.isSessionArchived(hostId + '/' + item.sessionId);
+      await this.sendOnce(hostId, 'inbox', item.sessionId, [this.overviewResolutionScope(hostId), id, text],
+        async (requestId: string): Promise<void> => {
+          const send = (unarchive: boolean): Promise<LiveSessionUpdate> => {
+            const request = client.wire.queueText(item.sessionId, text, [], [], requestId);
+            if (unarchive && request.params) request.params['unarchive'] = true;
+            return client.call(request, undefined, current, 'noReplay');
+          };
+          try {
+            await send(restore);
+          } catch (err) {
+            if (!this.canRestoreInboxSession(hostId, item, err as Error) || !current()) throw err as Error;
+            await client.call(client.wire.unarchiveSession(item.sessionId), undefined, current, 'noReplay');
+            if (!current()) throw new AnswerNotShown('Item changed');
+            await send(false);
+          }
+        });
+      if (owner() && this.agentInboxState.byKey[key]?.item.createdAt === item.createdAt) {
+        const replyKey = key + '/' + item.createdAt;
+        const replies = this.inboxReplies.get(replyKey) ?? [];
+        this.inboxReplies.set(replyKey, replies.concat([text]));
+        this.agentInboxRevision++;
+      }
+    } finally {
+      this.inboxWrites.delete(writeKey);
+    }
+  }
+
+  async markAgentInboxRead(hostId: string, id: string, unread: boolean = false,
+    expected?: AgentInboxItem): Promise<boolean> {
+    const key = hostId + '/' + id;
+    const prev = this.agentInboxState.byKey[key]?.item;
+    if (!prev || this.agentInboxUnsupportedHosts.has(hostId)) return false;
+    if (expected && (prev.createdAt !== expected.createdAt || prev.sessionId !== expected.sessionId ||
+      prev.title !== expected.title || prev.context !== expected.context)) return false;
+    if (prev.unread === unread) return true;
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return false;
+    const active = this.hostWriteGuard(hostId);
+    const read = cloneAgentInboxItemRead(prev, unread);
+    const current = this.beginAgentInboxWrite(hostId, prev, expected ? undefined : read);
+    try {
+      const res = await client.call(client.wire.markAgentInboxRead(id, unread), undefined,
+        (): boolean => active() && current(), 'noReplay');
+      if (!current()) return active() && this.agentInboxState.byKey[key]?.item.unread === unread;
+      const receipt = res.agentInboxItem;
+      if (receipt?.id !== id || receipt.sessionId !== prev.sessionId || receipt.unread !== unread) {
+        throw new Error('Missing read receipt');
+      }
+      if (expected && !active()) return false;
+      this.putInboxItem(hostId, expected ? read : receipt);
+      return true;
     } catch {
-      settle(prev);
+      if (!expected && current()) this.putInboxItem(hostId, prev);
+      return false;
     }
   }
 
@@ -3115,7 +3293,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const row = latest.byKey[key];
         byKey[key] = row === before.byKey[key] ? outcome.state.byKey[key] : row;
       }
-      this.agentInboxState = { byKey, loadedHosts: latest.loadedHosts };
+      this.agentInboxState = { byKey, loadedHosts: latest.loadedHosts, mutedByHost: latest.mutedByHost };
       this.agentInboxRevision++;
       return 'read';
     }
@@ -3141,104 +3319,53 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return failedHosts.length ? 'failed' : 'read';
   }
 
-  async laterAgentInbox(hostId: string, id: string, until?: number): Promise<AgentInboxItem> {
-    const client = this.requireHostClient(hostId);
-    const key = `${hostId}/${id}`;
-    const prev = this.agentInboxState.byKey[key]?.item;
-    const nowMs = Date.now();
-    const targetUntil = until !== undefined ? until : nowMs + AGENT_INBOX_DEFAULT_LATER_MS;
-    const optimistic = prev === undefined ? undefined : cloneAgentInboxItemLater(prev, targetUntil, nowMs);
-    const settle = this.beginAgentInboxWrite(hostId, optimistic);
-    try {
-      const res = await client.call(client.wire.laterAgentInbox(id, until));
-      if (res.agentInboxItem !== undefined) {
-        settle(res.agentInboxItem);
-        return res.agentInboxItem;
-      }
-      if (optimistic !== undefined) return optimistic;
-      throw new Error('Missing deferred inbox item');
-    } catch (caught) {
-      settle(prev);
-      throw caught as Error;
-    }
+  async laterAgentInbox(hostId: string, id: string, until?: number, check?: AnswerCheck): Promise<AgentInboxItem> {
+    return this.updateInboxItem(hostId, id, false, check, until);
   }
 
-  async reopenAgentInbox(hostId: string, id: string): Promise<AgentInboxItem> {
+  async reopenAgentInbox(hostId: string, id: string, check?: AnswerCheck): Promise<AgentInboxItem> {
+    return this.updateInboxItem(hostId, id, true, check);
+  }
+
+  private async updateInboxItem(hostId: string, id: string, reopen: boolean, check?: AnswerCheck,
+    until?: number): Promise<AgentInboxItem> {
     const client = this.requireHostClient(hostId);
-    const key = `${hostId}/${id}`;
+    const key = hostId + '/' + id;
     const prev = this.agentInboxState.byKey[key]?.item;
-    const optimistic = prev === undefined ? undefined : cloneAgentInboxItemReopened(prev, Date.now());
-    const settle = this.beginAgentInboxWrite(hostId, optimistic);
-    try {
-      const res = await client.call(client.wire.reopenAgentInbox(id));
-      if (res.agentInboxItem !== undefined) {
-        settle(res.agentInboxItem);
-        return res.agentInboxItem;
+    if (!prev || prev.status !== (reopen ? 'done' : 'open')) throw new AnswerNotShown('Item changed');
+    const owner = this.hostWriteGuard(hostId);
+    if (!owner()) throw new AnswerNotShown('Item changed');
+    check?.(id);
+    // A detail or undo callback rechecks the original message until the frame is sent.
+    const now = Date.now();
+    const optimistic = check ? undefined : (reopen ? cloneAgentInboxItemReopened(prev, now)
+      : cloneAgentInboxItemLater(prev, until ?? now + AGENT_INBOX_DEFAULT_LATER_MS, now));
+    const same = this.beginAgentInboxWrite(hostId, prev, optimistic);
+    const current = (): boolean => {
+      if (!owner() || !same()) return false;
+      try {
+        check?.(id);
+        return true;
+      } catch {
+        return false;
       }
-      if (optimistic !== undefined) return optimistic;
-      throw new Error('Missing reopened inbox item');
-    } catch (caught) {
-      settle(prev);
-      throw caught as Error;
+    };
+    try {
+      const request = reopen ? client.wire.reopenAgentInbox(id) : client.wire.laterAgentInbox(id, until);
+      const res = await client.call(request, undefined, current, 'noReplay');
+      if (res.agentInboxItem?.id !== id || res.agentInboxItem.sessionId !== prev.sessionId) {
+        throw new Error('Missing inbox item');
+      }
+      if (current()) this.putInboxItem(hostId, res.agentInboxItem);
+      return res.agentInboxItem;
+    } catch (err) {
+      if (optimistic && same()) this.putInboxItem(hostId, prev);
+      throw err as Error;
     }
   }
 
   async archiveAgentInbox(hostId: string, id: string, check?: AnswerCheck): Promise<AgentInboxItem> {
-    const client = this.requireHostClient(hostId);
-    const key = `${hostId}/${id}`;
-    const prev = this.agentInboxState.byKey[key]?.item;
-    const optimistic = prev === undefined ? undefined :
-      cloneAgentInboxItemAnswered(prev, 'archive', Date.now(), 'Archived', 'Archived');
-    const settle = this.beginAgentInboxWrite(hostId, optimistic);
-    try {
-      const res = await sendAnswer(id, check, (): Promise<LiveSessionUpdate> =>
-        client.call(client.wire.archiveAgentInbox(id)));
-      if (res.agentInboxItem !== undefined) {
-        settle(res.agentInboxItem);
-        return res.agentInboxItem;
-      }
-      if (optimistic !== undefined) return optimistic;
-      throw new Error('Missing archived inbox item');
-    } catch (caught) {
-      settle(prev);
-      throw caught as Error;
-    }
-  }
-
-  async archiveAgentInboxReports(
-    hostId?: string | null,
-    autoGeneratedOnly: boolean = false,
-  ): Promise<number> {
-    const outcome = applyAgentInboxArchiveReports(this.agentInboxState, {
-      hostId,
-      autoGeneratedOnly,
-      at: Date.now(),
-    });
-    if (outcome.affectedHosts.length === 0) return 0;
-    this.agentInboxState = outcome.state;
-    this.agentInboxRevision++;
-    let archived = 0;
-    const failedHosts: string[] = [];
-    for (let i = 0; i < outcome.affectedHosts.length; i++) {
-      const hid = outcome.affectedHosts[i];
-      if (this.agentInboxUnsupportedHosts.has(hid)) continue;
-      const client = this.clients.get(hid);
-      if (client === undefined || !this.hostOnline(hid)) continue;
-      try {
-        const res = await client.call(
-          client.wire.archiveAgentInboxReports(autoGeneratedOnly ? true : undefined),
-        );
-        archived += res.agentInboxCount ?? 0;
-      } catch (err) {
-        if (!this.isAgentInboxMethodUnsupported(err as Object)) {
-          failedHosts.push(hid);
-        }
-      }
-    }
-    for (let i = 0; i < failedHosts.length; i++) {
-      void this.refreshAgentInbox(failedHosts[i]);
-    }
-    return archived > 0 ? archived : outcome.count;
+    return this.answerAgentInbox(hostId, id, 'archive', 'Archived', check);
   }
 
   deferOverviewItem(key: string): void {
@@ -3270,6 +3397,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const key of this.linkAnswers.keys()) {
       const link = this.linkAnswers.get(key);
       if (key.startsWith(prefix) || link?.recipient.startsWith(prefix)) this.linkAnswers.delete(key);
+    }
+    for (const key of this.inboxReplies.keys()) {
+      if (key.startsWith(prefix)) this.inboxReplies.delete(key);
     }
     for (const key of this.inboxNotes.keys()) {
       if (key.startsWith(prefix)) this.inboxNotes.delete(key);
@@ -5549,11 +5679,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     await client.call(client.wire.markRoutineSeen(routineId));
   }
 
-  async cancelRoutineRun(hostId: string, runId: string): Promise<void> {
+  async cancelRoutineRun(hostId: string, runId: string, current?: () => boolean): Promise<void> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
     try {
-      await client.call(client.wire.cancelRoutineRun(runId));
+      await client.call(client.wire.cancelRoutineRun(runId), undefined, current, current ? 'noReplay' : undefined);
     } catch (error) {
       if (error instanceof HostCallError && error.code === 'not_found') return;
       throw error instanceof Error ? error : new Error('Failed to cancel run');
@@ -5702,7 +5832,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * itself. Returns where it went, undefined when nothing did. Throws `WorkflowStepOver` once the
    * workflow is past that step.
    */
-  async sendWorkflowNote(hostId: string, taskId: string, stepId: string): Promise<string | undefined> {
+  async sendWorkflowNote(hostId: string, taskId: string, stepId: string, current?: () => boolean): Promise<string | undefined> {
     const note = this.workflowNote(hostId, taskId);
     if (!this.prepareDraftSend(workflowNoteId(hostId, taskId, this.workflowOwner()))) return undefined;
     const client = this.requireHostClient(hostId);
@@ -5716,17 +5846,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) throw new WorkflowStepOver();
       return stepId;
     }, async (words: string, requestId: string): Promise<void> => {
-      if (!mine()) throw new HostRequestNotStarted('offline');
-      if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId);
-      else await client.call(client.wire.queueText(stepId, words, [], [], requestId));
+      if (!mine() || (current && !current())) throw new HostRequestNotStarted('offline');
+      if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId, current);
+      else await client.call(client.wire.queueText(stepId, words, [], [], requestId), undefined, current, current ? 'noReplay' : undefined);
     });
   }
 
-  async cancelTask(hostId: string, taskId: string): Promise<TaskViewSummary> {
+  async cancelTask(hostId: string, taskId: string, current?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.cancelTask(taskId));
+    const res = await client.call(client.wire.cancelTask(taskId), undefined, current, current ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      // HostSessions has already published the guarded response.
+      if (current) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
@@ -5734,11 +5866,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  private async addTaskNote(hostId: string, taskId: string, text: string, requestId: string): Promise<TaskViewSummary> {
+  private async addTaskNote(hostId: string, taskId: string, text: string, requestId: string,
+    current?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.addTaskNote(taskId, text, requestId));
+    const res = await client.call(client.wire.addTaskNote(taskId, text, requestId), undefined, current, current ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      if (current) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
@@ -11387,19 +11521,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * Answers a question with what was typed on its notification. An answer goes by the id of its
    * request, which the computer takes once. False when it was not taken, or nobody knows.
    */
-  async submitTypedReply(sessionId: string, requestId: string, text: string): Promise<boolean> {
-    return this.submitNoticeAnswer(sessionId, requestId, [{ question: 0, choices: [], text }]);
+  async submitTypedReply(sessionId: string, requestId: string, text: string, check?: AnswerCheck): Promise<boolean> {
+    return this.submitNoticeAnswer(sessionId, requestId, [{ question: 0, choices: [], text }], check);
   }
 
   /** The same for a choice on the notification. */
-  async submitNoticeAnswer(sessionId: string, requestId: string, answers: QuestionAnswer[]): Promise<boolean> {
+  async submitNoticeAnswer(sessionId: string, requestId: string, answers: QuestionAnswer[],
+    check?: AnswerCheck): Promise<boolean> {
     const refusals: Error[] = [];
     const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'questions',
       (wire: LiveSessions, rawSid: string, id: string): LiveSessionRequest => wire.answer(rawSid, id, answers),
       requestId,
-      undefined,
+      check,
       (error: Error): void => { refusals.push(error); },
     );
     if (res.status === 'already_answered') this.requestWasGone(sessionId);
@@ -12907,26 +13042,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     allows: boolean,
     pendingItemId: string | null = null,
     pendingRequestId: string | null = null,
+    current?: () => boolean,
   ): Promise<OverviewDecisionNoteResult> {
     const requestId = pendingRequestId ?? util.generateRandomUUID();
+    // A queued note, its steer/send-now and any retry must all reach the original pairing.
+    const target = this.target(sessionId);
+    const active = (): boolean => target !== undefined && this.sameSessionConnection(sessionId, target) &&
+      (current === undefined || current());
     return await deliverOverviewDecisionNote({
       queue: async (sid: string, note: string, queueRequestId: string): Promise<string | null> => {
-        const target = this.target(sid);
-        if (target === undefined) throw new Error('offline');
+        if (!target || sid !== sessionId || !active()) throw new Error('offline');
         const update = await target.client.call(
-          target.client.wire.queueText(target.id, note, [], [], queueRequestId),
+          target.client.wire.queueText(target.id, note, [], [], queueRequestId), undefined, active, 'noReplay',
         );
         return update.ack?.itemId ?? null;
       },
       steer: async (sid: string, itemId: string): Promise<void> => {
-        const target = this.target(sid);
-        if (target === undefined) throw new Error('offline');
-        await target.client.call(target.client.wire.queueAction('steer', target.id, itemId));
+        if (!target || sid !== sessionId || !active()) throw new Error('offline');
+        await target.client.call(target.client.wire.queueAction('steer', target.id, itemId), undefined, active, 'noReplay');
       },
       sendNow: async (sid: string, itemId: string): Promise<void> => {
-        const target = this.target(sid);
-        if (target === undefined) throw new Error('offline');
-        await this.sendNow(sid, target, itemId);
+        if (!target || sid !== sessionId || !active()) throw new Error('offline');
+        await this.sendNow(sid, target, itemId, active);
       },
       canLeaveAllowedNoteQueued: (error: Error): boolean =>
         error instanceof HostCallError && (error.code === 'restricted' || error.code === 'busy'),
@@ -13460,12 +13597,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
 
-  private async sendNow(id: string, target: LiveSessionTarget, itemId: string): Promise<void> {
+  private async sendNow(id: string, target: LiveSessionTarget, itemId: string, current?: () => boolean): Promise<void> {
     if (this.queueSends.has(id)) throw new Error('A queued message is already being sent');
     this.queueSends.set(id, itemId);
     if (id === this.activeSessionId) this.queuedSend = itemId;
     try {
-      await target.client.call(target.client.wire.queueAction('sendNow', target.id, itemId));
+      await target.client.call(target.client.wire.queueAction('sendNow', target.id, itemId), undefined,
+        current, current ? 'noReplay' : undefined);
     } finally {
       this.queueSends.delete(id);
       if (id === this.activeSessionId) this.queuedSend = '';

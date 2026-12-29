@@ -399,6 +399,11 @@ export interface TeamWorktreeInspection {
   exists: boolean
   /** The paths in it of what is not committed. */
   dirtyFiles: string[]
+  /** Each ignored directory counts as one entry. */
+  ignoredFiles?: number
+  /** Commits unique to other local branches, excluding known remote history. */
+  otherCommits?: number
+  stashCount?: number
   /** Binds a departure preview to this revision, index and working files. Absent if unreadable. */
   contentDigest?: string
   aheadCommits: number

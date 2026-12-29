@@ -23,7 +23,7 @@ class UsageTypesTest {
         val c = b.copy(id = "codex~3", limitsError = null, credentialExpired = true,
             subscription = AgentStatus.Subscription(exact.copy(checkedAt = 8.0)))
         val hosts = listOf(HostPlanSnapshot("one", listOf(a)), HostPlanSnapshot("two", listOf(b, c)))
-        val combined = summarizePlanLimitSources(hosts, subscriptions = true).single()
+        val combined = summarizePlanLimitSources(hosts).single()
         assertEquals(3, combined.hostAgentRefs.size)
         assertEquals("one", combined.primaryHostId)
         assertEquals(200.0, combined.readAt)
@@ -73,6 +73,30 @@ class UsageTypesTest {
         assertEquals(1, sources.count { it.status.loginRequired })
         assertEquals(2, sources.count { it.limits == listOf(limit) })
         assertEquals(1, sources.count { it.balances.isNotEmpty() })
+    }
+
+    @Test
+    fun usageRowsExposeOnlyTheDevEcoSignInMethodAndExistingProviderIdentity() {
+        val account = AgentAccount("external", "华为账号")
+        val window = AgentStatus("deveco", "DevEco Code", "ready", account = account,
+            limits = listOf(PlanLimit("five_hour", "5-hour", 25.0)))
+        val credits = window.copy(id = "deveco~2", limits = emptyList(),
+            account = account.copy(label = "HUAWEI ID", email = "private@example.invalid"),
+            balances = listOf(ProviderBalance("Balance", 3.0, "credits")))
+        fun source(agent: AgentStatus) =
+            summarizePlanLimitSources(listOf(HostPlanSnapshot("one", listOf(agent)))).single()
+
+        assertEquals("华为账号", source(window).listAccountLabel)
+        assertEquals("HUAWEI ID", source(credits).listAccountLabel)
+        assertNull(source(credits).planTier)
+        assertNull(source(window.copy(id = "other")).listAccountLabel)
+        assertNull(source(window.copy(account = AgentAccount("account", "Work", "private@example.invalid"))).listAccountLabel)
+        assertNull(source(window.copy(account = account.copy(label = "private@example.invalid"))).listAccountLabel)
+
+        val provider = AgentProvider("p", "Provider", AgentProvider.Usage("ready", window.limits),
+            accounts = listOf(AgentProvider.Account(label = "Personal", method = "key", active = true)))
+        val providerAgent = AgentStatus("opencode", "OpenCode", "ready", providers = listOf(provider))
+        assertEquals("Personal", source(providerAgent).listAccountLabel)
     }
 
     private val utcZone = ZoneId.of("UTC")

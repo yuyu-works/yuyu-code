@@ -18,7 +18,6 @@ import {
   type PlanHost,
   type PlanTarget,
 } from './plan-subscriptions'
-import { SUBSCRIPTION_ACCOUNTS } from './yuyu/features'
 
 const today = '2027-01-31'
 function profile(id: PlanAgent['id'], subscription?: AgentSubscription): PlanAgent {
@@ -57,10 +56,7 @@ const expired = { ...local, account: null, credentialExpired: true, signIn: 'req
 
 describe('subscription accounts', () => {
   it('keeps the old empty list, sort choices and requests when off', async () => {
-    expect(SUBSCRIPTION_ACCOUNTS).toBe(false)
-    expect(
-      [local, expired].filter((agent) => showsSubscription(agent, SUBSCRIPTION_ACCOUNTS)),
-    ).toEqual([])
+    expect([local, expired].filter((agent) => showsSubscription(agent, false))).toEqual([])
     expect(isQuotaSortMode('expiry', false)).toBe(false)
     for (const mode of ['name', 'custom', 'risk', 'reset'])
       expect(isQuotaSortMode(mode, false)).toBe(true)
@@ -86,7 +82,7 @@ describe('subscription accounts', () => {
     const empty = { hasReading: false, used: false, reports: true }
     const used = { ...empty, used: true }
     const unsupported = { ...used, reports: false }
-    const off = SUBSCRIPTION_ACCOUNTS
+    const off = false
     expect(planAccountPlacement(local, off, empty)).toBe('hidden')
     expect(planAccountPlacement(expired, off, empty)).toBe('hidden')
     expect(planAccountPlacement(expired, true, empty)).toBe('card')

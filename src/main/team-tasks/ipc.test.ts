@@ -112,6 +112,22 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { teamId: id(), projectId: null, instanceId: 'official', myAccountId: id() },
     { ...project, instanceId: id(), myAccountId: id() },
   ],
+  previewRemoval: [
+    { of: 'server', instanceId: id(), myAccountId: null },
+    {
+      of: 'membership',
+      ...project,
+      instanceId: id(),
+      myAccountId: id(),
+      confirmedEmptyProjects: [id()],
+    },
+  ],
+  finishRemoval: [
+    { previewId: id(), deletes: false, acceptsLoss: false },
+    { previewId: id(), deletes: true, acceptsLoss: true },
+  ],
+  removalResults: [undefined, undefined],
+  ackRemoval: [{ previewId: id() }, { previewId: id() }],
   answerConfirmation: [
     { runId: id(), confirmationId: 'tool-1', decision: 'allow_once' },
     { runId: id(), confirmationId: 'tool-1', decision: 'reject_once' },
@@ -192,6 +208,15 @@ describe('what a window asks of team tasks', () => {
       })
     }
     expect(taken).toEqual([])
+  })
+
+  it('never treats a membership inquiry as permission to delete copies', async () => {
+    const { taken, ask } = recorder()
+    const input = { ...inputs.previewRemoval[1], confirmedEmptyProjects: null }
+    expect(await ask('previewRemoval', input)).toMatchObject({ ok: false, code: 'invalid_input' })
+    const team = { of: 'team', teamId: id(), instanceId: id(), myAccountId: id() }
+    expect(await ask('previewRemoval', { ...team, projectId: id() })).toMatchObject({ ok: true })
+    expect(taken).toEqual([team])
   })
 
   it('counts a text in bytes, and takes IDs only in the way they are written', async () => {
