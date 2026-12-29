@@ -11,6 +11,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -49,6 +51,20 @@ class CommentDelivery internal constructor(
     private suspend fun read(id: String): Map<String, CommentThread> =
         client.call<List<CommentThread>>("artifacts.comments", buildJsonObject { put("id", id) }).associateBy { it.id }
 
+    // Only a definitive miss permits replacing the request with a different set of comments.
+    private suspend fun receipt(session: String, requestId: String): Boolean? {
+        val result = client.request("sessions.checkSend", buildJsonObject {
+            put("scope", session)
+            put("requestId", requestId)
+        }) as? JsonObject ?: return null
+        if ("pending" in result && result["pending"] != JsonPrimitive(false)) return null
+        return when (result["sent"]) {
+            JsonPrimitive(true) -> true
+            JsonPrimitive(false) -> false
+            else -> null
+        }
+    }
+
     suspend fun send(
         id: String,
         title: String,
@@ -64,7 +80,7 @@ class CommentDelivery internal constructor(
                 val before = target.waiting
                 val received = if (before == null) null else {
                     try {
-                        client.checkSend(session, before.send.requestId)
+                        receipt(session, before.send.requestId)
                     } catch (error: HostRpcException) {
                         if (error.code != "unknown_method") throw error
                         null
@@ -119,6 +135,7 @@ class CommentDelivery internal constructor(
     }
 
     private val CommentThread.drafts get() = comments.filter { !it.byAgent && it.sentAt == null }
+    private val CommentThread.userComments get() = comments.filterNot { it.byAgent }
     private val CommentThread.indexed get() = comments.any { it.n != null }
 
     private fun CommentThread.selection(live: CommentThread): CommentThread? {
@@ -138,6 +155,7 @@ class CommentDelivery internal constructor(
         val already = previous?.drafts.orEmpty()
         val added = when {
             indexed -> pending - already.toSet()
+            already.take(pending.size) == pending -> return null
             pending.take(already.size) == already -> pending.drop(already.size)
             else -> pending
         }
@@ -152,15 +170,15 @@ class CommentDelivery internal constructor(
         selected: List<CommentThread>,
     ) = document.writing.withLock {
         val latest = read(id)
-        val ready = selected.mapNotNull { target.delivered[it.id] }.filter { thread ->
+        val ready = selected.mapNotNull { target.delivered[it.id] }.mapNotNull { thread ->
             val live = latest[thread.id]
             when {
                 live == null || !live.isPending -> {
                     target.delivered.remove(thread.id)
-                    false
+                    null
                 }
-                !thread.indexed || thread.drafts.isEmpty() -> live.comments == thread.comments
-                else -> live.indexed && live.drafts.containsAll(thread.drafts)
+                !thread.indexed -> thread.takeIf { !live.indexed && live.userComments == thread.userComments }
+                else -> thread.selection(live)
             }
         }
         if (ready.isNotEmpty()) {

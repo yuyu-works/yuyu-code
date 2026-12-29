@@ -76,6 +76,22 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `a mark retry includes only delivered drafts still pending after another device marks some`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        live = thread(first, later)
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { once.post() }.isFailure)
+        val shown = live
+        live = thread(first.replace("\"n\":4", "\"n\":4,\"sentAt\":20"), later, first.replace("\"n\":4", "\"n\":9"))
+        channel.respondOk("artifacts.markSent")
+        once.post(shown)
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
+        val scope = marks.last().getValue("sentComments").jsonArray.single().jsonObject
+        assertEquals(buildJsonObject { put("n", 8); put("createdAt", 14) }, scope.getValue("comments").jsonArray.single())
+    }
+
+    @Test
     fun `the two sheets share one send and a local reply waits for a legacy mark`() = runTest {
         val once = SendOnce(client, backgroundScope)
         live = thread(first.replace("\"n\":4,", ""))
@@ -123,6 +139,44 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `legacy marking tolerates an agent reply but requires the same user comments`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val user = first.replace("\"n\":4,", "")
+        val agent = answer.replace("\"n\":1,", "")
+        live = thread(user)
+        channel.handle("sessions.queue") {
+            live = thread(user, agent)
+            JsonNull
+        }
+        once.post()
+        assertEquals(1, marks.size)
+        assertFalse(marks.single().containsKey("sentComments"))
+
+        live = thread(user, agent, later.replace("\"n\":8,", ""))
+        channel.handle("sessions.queue") {
+            live = thread(user.replace("first", "edited"), agent, later.replace("\"n\":8,", ""))
+            JsonNull
+        }
+        once.post()
+        assertEquals(2, queues.size)
+        assertEquals(1, marks.size)
+    }
+
+    @Test
+    fun `a shorter legacy selection can retry marking without resending an earlier prefix`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val a = first.replace("\"n\":4,", "")
+        val b = later.replace("\"n\":8,", "")
+        live = thread(a, b)
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { once.post() }.isFailure)
+        channel.respondOk("artifacts.markSent")
+        once.post(thread(a))
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
+    }
+
+    @Test
     fun `a lost receipt is reconciled before sending a changed selection`() = runTest {
         val once = SendOnce(client, backgroundScope)
         channel.fail("sessions.queue", "timeout")
@@ -132,6 +186,26 @@ class CommentDeliveryTest {
         channel.respondOk("sessions.queue")
         once.post()
         testScheduler.runCurrent()
+        assertEquals(2, queues.size)
+        assertFalse(queues.last().text().contains("first"))
+        assertTrue(queues.last().text().contains("later"))
+    }
+
+    @Test
+    fun `a pending or incomplete receipt holds a changed selection until the first send settles`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { once.post() }.isFailure)
+        live = thread(first, later)
+        channel.respondOk("sessions.queue")
+        for (receipt in listOf("""{"sent":false,"pending":true}""", "{}", """{"sent":"false"}""")) {
+            channel.respondJson("sessions.checkSend", receipt)
+            assertTrue(runCatching { once.post() }.isFailure)
+            assertEquals(1, queues.size)
+            assertTrue(marks.isEmpty())
+        }
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        once.post()
         assertEquals(2, queues.size)
         assertFalse(queues.last().text().contains("first"))
         assertTrue(queues.last().text().contains("later"))
