@@ -738,7 +738,7 @@ struct MediaViewer: View {
         decode: { try await MediaLoading.picture($0, label: item.label) },
         file: { try await shareableFile($0, name: item.name) },
         show: { pictures[item.source] = .ready($0, file: $1) })
-    } catch is CancellationError {
+    } catch is CancellationError where Task.isCancelled {
       if case .loading = pictures[item.source] {
         pictures[item.source] = nil
       }
@@ -746,7 +746,10 @@ struct MediaViewer: View {
       let failure = error as? MediaFailure
       // Without an answer from the computer, the copy already on the page is as good as before.
       if failure == nil, case .ready = pictures[item.source] { return }
-      pictures[item.source] = .failed(failure, error.localizedDescription)
+      // yuyu: If the reader stopped but this page is still open, offer a manual retry.
+      let message =
+        error is CancellationError ? MediaFailure.unreadable.localizedDescription : error.localizedDescription
+      pictures[item.source] = .failed(failure, message)
     }
   }
 
