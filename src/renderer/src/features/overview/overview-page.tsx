@@ -144,6 +144,7 @@ import { createOverviewNoteSender } from './session-note-delivery'
 import {
   HomeBatchDetail,
   HomeBlockingEntryBody,
+  HomeLoadingRequest,
   HomeBlockingSuggestionBody,
   HomeBlockingTaskBody,
   NativeBotDeliveryDetail,
@@ -3110,15 +3111,10 @@ export default function OverviewPage() {
                         onLater={() => handleLaterSelected()}
                       />
                     ) : (
-                      <div className="k-ov-stage-scroll">
-                        <div className="k-ov-stage-inner">
-                          {renderSelectedHeader(selectedReview)}
-                          <div className="k-ov-card-skeleton" aria-busy="true">
-                            <Skeleton className="h-4 w-48" />
-                            <Skeleton className="h-24 w-full" />
-                          </div>
-                        </div>
-                      </div>
+                      <HomeLoadingRequest
+                        item={selectedReview.item}
+                        header={renderSelectedHeader(selectedReview)}
+                      />
                     )
                   ) : selectedReview.kind === 'bot_delivery' ? (
                     <NativeBotDeliveryDetail

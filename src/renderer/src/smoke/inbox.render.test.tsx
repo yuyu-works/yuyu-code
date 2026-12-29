@@ -21,6 +21,7 @@ import {
   resolveItemSender,
 } from '@renderer/features/inbox/senders-model'
 import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import OverviewPage from '@renderer/features/overview/overview-page'
 import { NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
@@ -31,6 +32,7 @@ import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -682,6 +684,29 @@ describe('Sidebar request bar', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows the request error and retries only that session from Review', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    const load = vi.fn((id: string) => [question(id)]).mockImplementationOnce(() => {
+      throw new Error('Host busy')
+    })
+    installRequests(load)
+    const { container } = render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const detail = () => container.querySelector('.k-ov-stage-inner')
+    expect(detail()?.querySelector('[role="alert"]')?.textContent).toContain('Host busy')
+    expect(detail()?.querySelector('[aria-busy="true"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await settle()
+    expect(load.mock.calls).toEqual([['waiting'], ['waiting']])
+    expect(detail()?.querySelector('[role="alert"]')).toBeNull()
+    expect(detail()?.textContent).toContain('Retry strategy for waiting?')
   })
 
   it('keeps a failed request visible and loads its question on Retry', async () => {

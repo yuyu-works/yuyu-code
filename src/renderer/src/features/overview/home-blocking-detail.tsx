@@ -102,6 +102,7 @@ import {
   isTruncatedRawInput,
   lastAgentMessageBefore,
   type InboxEntryItem,
+  type InboxLoadingItem,
   type InboxRequestItem,
   type InboxSuggestionItem,
   type InboxTaskItem,
@@ -112,6 +113,35 @@ import {
   useCardRequestFolds,
 } from '@renderer/features/session/entries/request-folds'
 import { useRowFacts } from './use-row-facts'
+import { refreshSessionRequests } from './use-inbox-requests'
+
+export function HomeLoadingRequest({ item, header }: { item: InboxLoadingItem; header: ReactNode }) {
+  const { t } = useTranslation('overview')
+  return (
+    <div className="k-ov-stage-scroll">
+      <div className="k-ov-stage-inner">
+        {header}
+        {item.error ? (
+          <div className="k-ov-card-fallback" role="alert">
+            <p>{markHidden(item.error)}</p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => refreshSessionRequests(item.sessionId)}
+            >
+              {t('inbox.requests.retryLoad')}
+            </Button>
+          </div>
+        ) : (
+          <div className="k-ov-card-skeleton" aria-busy="true">
+            <Skeleton className="h-4 w-48" />
+            <Skeleton className="h-24 w-full" />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
 
 export interface AnsweredHold extends OverviewUndoableHold {
   key: string
