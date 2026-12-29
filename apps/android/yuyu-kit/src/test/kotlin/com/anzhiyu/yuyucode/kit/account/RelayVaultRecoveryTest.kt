@@ -121,8 +121,12 @@ class RelayVaultRecoveryTest {
         runCurrent()
         assertEquals(1, reads)
         assertTrue(original.contentEquals(disk.read(item)))
+        elapsed += 30L
+        active.setActive(true)
+        runCurrent()
+        assertEquals(1, reads, "The relay store must skip the platform's short key retry")
         locked = false
-        elapsed += 4_999L
+        elapsed += 4_969L
         active.setActive(true)
         assertNull(active.token())
         runCurrent()

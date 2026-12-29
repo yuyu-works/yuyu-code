@@ -68,6 +68,7 @@ class AndroidSecureStore(
     private val vaultName: String = VAULT_NAME,
     /** Whether a write may clear a vault whose key is broken for good. Otherwise the write fails. */
     private val startsAnewWhenBroken: Boolean = true,
+    private val retryTransientRead: Boolean = true,
 ) {
     private val prefs = context.getSharedPreferences(vaultName, Context.MODE_PRIVATE)
     private val lock = Any()
@@ -233,6 +234,7 @@ class AndroidSecureStore(
                 if (isPermanentKeyCorruption(e)) {
                     throw IllegalStateException("Master key permanently corrupted for key: $key", e)
                 }
+                if (!retryTransientRead) break
                 if (attempt == 0) {
                     try {
                         Thread.sleep(30L)
@@ -282,6 +284,8 @@ open class AndroidInstanceSecretStoreFactory(
                 vaultName = layout.secureVaultName,
                 // A locked relay key can reject a renewal write while the previous grant is still good.
                 startsAnewWhenBroken = layout.secureVaultName != relayVaultName,
+                // Relay reads have a separate five-second retry window across dials.
+                retryTransientRead = layout.secureVaultName != relayVaultName,
             )
         }
     }
