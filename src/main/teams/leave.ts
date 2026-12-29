@@ -349,6 +349,7 @@ export class DepartureCleanup {
 
 function dropProjectAccess(secrets: StoredTeamSecrets, projectId: string): void {
   delete secrets.projectKeys[projectId]
+  delete secrets.projectBackfills?.[projectId]
   for (const [id, invite] of Object.entries(secrets.inviteSecrets)) {
     if (invite.projectId === projectId) delete secrets.inviteSecrets[id]
   }

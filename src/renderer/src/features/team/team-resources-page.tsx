@@ -9,6 +9,7 @@ import {
   type TeamResourceKind,
   type TeamResourceWithdrawalMode,
   type TeamResourceWithdrawalReason,
+  type TeamRestoredList,
 } from '@shared/teams'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
@@ -166,6 +167,17 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
     detail.summary.lockState.level !== 'none' ||
     (selectedProject !== null && selectedProject.lockState.level !== 'none')
   const blocked = paused || isTeamAway(detail.summary)
+  const republishList =
+    canPublishInScope && detail.summary.myDeviceStatus === 'approved'
+      ? window.kettu?.teams?.republishRestoredList
+      : undefined
+  const listBlocked =
+    blocked ||
+    selectedProject?.writesPaused ||
+    detail.summary.rekeyPending ||
+    detail.summary.restoreReplayMode ||
+    detail.summary.deviceNotAllowed ||
+    busy !== null
   const usedBytes = utf8Bytes(body)
   const overLimit = usedBytes > MAX_PLAIN_TEXT_BYTES
   const hasNul = body.includes('\0')
@@ -199,6 +211,21 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         return
       }
       setComposing(false)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleRepublish = async (list: TeamRestoredList) => {
+    if (!republishList || listBlocked || list.projectId !== selectedProjectId) return
+    setBusy(list.kind)
+    setError(null)
+    try {
+      // Only the main process has the full list, including entries no longer shown here.
+      const res = await republishList(teamId, list.projectId, list.kind)
+      if (!res.ok) setError(formatTeamError(t, res.code))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -566,6 +593,21 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
 
       <Head title={t('teamWorkspace.resources.listHeading')} />
       <TeamCard>
+        {republishList &&
+          detail.restoredLists
+            ?.filter((list) => list.projectId === selectedProjectId)
+            .map((list) => (
+              <TeamLine key={list.kind} title={t(`teamWorkspace.restore.${list.kind}`)}>
+                <Button
+                  size="sm"
+                  disabled={listBlocked}
+                  loading={busy === list.kind}
+                  onClick={() => void handleRepublish(list)}
+                >
+                  {t('teamWorkspace.resources.republishList')}
+                </Button>
+              </TeamLine>
+            ))}
         {scopedResources.length === 0 ? (
           <TeamQuiet text={emptyText(t, detail.summary, 'teamWorkspace.resources.listEmpty')} />
         ) : (

@@ -148,10 +148,12 @@ import {
   parseRecoverTeamInput,
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
+  parseRestoredListArgs,
   parseRolledBackItems,
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
   parseSetProjectMemberRoleInput,
+  parseUpdateProjectMetadataInput,
   parseUuidField,
   parseWithdrawResourceInput,
 } from './teams/ipc-validate'
@@ -2074,6 +2076,10 @@ export function registerIpcHandlers({
     const input = parseCreateProjectInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.createProject(input))
   })
+  handle('teams:project-update', 1, (_, rawInput) => {
+    const input = parseUpdateProjectMetadataInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.updateProjectMetadata(input))
+  })
   handle('teams:project-member-role', 1, (_, rawParams) => {
     const params = parseSetProjectMemberRoleInput(rawParams)
     return onTeam(params.teamId, (teams) => teams.setProjectMemberRole(params))
@@ -2122,6 +2128,10 @@ export function registerIpcHandlers({
   handle('teams:resource-withdraw', 1, (_, rawInput) => {
     const input = parseWithdrawResourceInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.withdrawResourceVersion(input))
+  })
+  handle('teams:republish-restored-list', 3, (_, teamId, projectId, kind) => {
+    const args = parseRestoredListArgs(teamId, projectId, kind)
+    return onTeam(args[0], (teams) => teams.republishRestoredList(...args))
   })
   handle('teams:accept-rolled-back', 2, (_, rawTeamId, rawShown) => {
     const shown = parseRolledBackItems(rawShown)

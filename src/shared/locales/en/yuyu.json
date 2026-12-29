@@ -1375,6 +1375,7 @@
     "resources": {
       "title": "Team resources",
       "scopeTeam": "Team-wide",
+      "republishList": "Republish",
       "scopeProject": "Project: {{name}}",
       "markedBannerTitle": "A resource was stopped for security reasons",
       "markedBannerBody": "Check which versions are active before you start new work.",
@@ -1518,6 +1519,8 @@
       "rotateYtrkBtn": "Replace team recovery code",
       "rotateYtrkHint": "The old code stops working once you replace it.",
       "recoverTeamHeading": "Recover team with recovery code",
+      "recoverSignIn": "Sign in to the same account again. Within 10 minutes, select Next, save a new recovery code and finish recovery. The code you just generated didn’t take effect.",
+      "recoverAccountSignIn": "Sign out in Account settings and sign back in to the same account. Within 10 minutes, return here, enter your original recovery code and save the new one to finish recovery. The code you just generated didn’t take effect.",
       "recoverTeamHint": "This gets the computer in, and you’ll save a new recovery code.",
       "recoverCodeLabel": "Team recovery code",
       "recoverCodePlaceholder": "YTRK-…",
@@ -1581,7 +1584,7 @@
       "goOnBtn": "Go on with older versions",
       "goOnTitle": "Go on with the older versions?",
       "goOnBody": "Everyone has to confirm this once on their own computer. Versions that were withdrawn stay unusable on this one. Skills and prompts can be published again.",
-      "goOnBodyLists": "Everyone has to confirm this once on their own computer. Versions that were withdrawn stay unusable on this one. Skills and prompts can be published again. Code repositories and the lists of active and withdrawn versions can’t be changed for now if they went back."
+      "goOnBodyLists": "Everyone needs to confirm this on their own computer. Disabled or withdrawn versions stay unavailable here. Ask a lead to review and save the project details and repository. A lead or team manager can review the lists under Team resources and select Republish."
     },
     "inviteExtra": {
       "nativeCodeHint": "Paste an invite link or an invite code.",
@@ -1610,7 +1613,7 @@
       "restore_over": "The restore is over, so there’s nothing left to compare.",
       "records_missing": "The server’s records aren’t complete yet. Compare and bring them back first, then confirm.",
       "rolled_back_changed": "What went back has changed. Check the list as it is now, then confirm again.",
-      "list_rolled_back": "This went back to an older version when the server was restored. It still works, but can’t be changed for now.",
+      "list_rolled_back": "The restored server didn’t save this change. Sync, review the content and try again. If you still can’t save it, ask your administrator to update the server.",
       "last_lead": "This person is the only lead on one or more projects.",
       "invalid_code": "That code isn’t right. Check it and try again.",
       "wrong_device_code": "This approval code belongs to another pending device. Paste it into that device’s row instead.",

@@ -922,6 +922,10 @@ export interface IpcInvokeContract
     args: [input: Parameters<TeamsApi['createProject']>[0]]
     result: Awaited<ReturnType<TeamsApi['createProject']>>
   }
+  'teams:project-update': {
+    args: [input: Parameters<NonNullable<TeamsApi['updateProjectMetadata']>>[0]]
+    result: Awaited<ReturnType<NonNullable<TeamsApi['updateProjectMetadata']>>>
+  }
   'teams:project-member-role': {
     args: [params: Parameters<TeamsApi['setProjectMemberRole']>[0]]
     result: Awaited<ReturnType<TeamsApi['setProjectMemberRole']>>
@@ -961,6 +965,10 @@ export interface IpcInvokeContract
   'teams:resource-withdraw': {
     args: [input: Parameters<TeamsApi['withdrawResourceVersion']>[0]]
     result: Awaited<ReturnType<TeamsApi['withdrawResourceVersion']>>
+  }
+  'teams:republish-restored-list': {
+    args: Parameters<NonNullable<TeamsApi['republishRestoredList']>>
+    result: Awaited<ReturnType<NonNullable<TeamsApi['republishRestoredList']>>>
   }
   'teams:accept-rolled-back': {
     args: Parameters<TeamsApi['acceptRolledBack']>

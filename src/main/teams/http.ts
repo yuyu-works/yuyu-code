@@ -147,6 +147,7 @@ export interface WireTeamSummary {
 
 export interface WireMemberRecord {
   accountId: string
+  accountStatus?: string
   displayName?: string | null
   role: 'owner' | 'admin' | 'member'
   status: string
@@ -499,7 +500,15 @@ export class TeamHttpClient {
       backfillEnvelopes?: WireBackfillEnvelopeItem[]
       approvalId?: string
     },
-  ): Promise<TeamHttpResult<{ seq: number; hash: string; epoch: number; receipt: string }>> {
+  ): Promise<
+    TeamHttpResult<{
+      seq: number
+      hash: string
+      epoch: number
+      receipt: string
+      pendingRekeys?: WireRekeyTask[]
+    }>
+  > {
     return this.request('POST', `/api/v1/teams/${teamId}/chain`, body)
   }
 
@@ -804,6 +813,14 @@ export class TeamHttpClient {
     },
   ): Promise<TeamHttpResult<{ stored: number }>> {
     return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/envelopes`, body)
+  }
+
+  updateProjectMetadata(
+    teamId: string,
+    projectId: string,
+    body: { header: string; ciphertext: string; signature: string; commit: WireSignedCommit },
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}`, body)
   }
 
   registerProjectRepo(

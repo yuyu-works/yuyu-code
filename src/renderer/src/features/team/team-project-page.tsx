@@ -78,6 +78,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
   const [projName, setProjName] = useState('')
   const [projDesc, setProjDesc] = useState('')
+  const [editingInfo, setEditingInfo] = useState(false)
   const [enableRecovery, setEnableRecovery] = useState(true)
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
   const [answers, setAnswers] = useState<Record<number, string>>({})
@@ -110,8 +111,8 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   }, [prepared, rotatePrepared])
 
   useEffect(() => {
-    if (projectId === null) nameRef.current?.focus()
-  }, [projectId])
+    if (projectId === null || editingInfo) nameRef.current?.focus()
+  }, [projectId, editingInfo])
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -160,6 +161,32 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       </TeamPageLayout>
     )
   }
+
+  const projectFields = (
+    <>
+      <TeamLine title={t('teamWorkspace.project.nameLabel')}>
+        <SetInput
+          ref={nameRef}
+          type="text"
+          aria-label={t('teamWorkspace.project.nameLabel')}
+          placeholder={t('teamWorkspace.project.namePlaceholder')}
+          value={projName}
+          disabled={busy === 'update-project'}
+          onChange={(e) => setProjName(e.target.value)}
+        />
+      </TeamLine>
+      <TeamLine title={t('teamWorkspace.project.descLabel')}>
+        <SetInput
+          type="text"
+          aria-label={t('teamWorkspace.project.descLabel')}
+          placeholder={t('teamWorkspace.project.descPlaceholder')}
+          value={projDesc}
+          disabled={busy === 'update-project'}
+          onChange={(e) => setProjDesc(e.target.value)}
+        />
+      </TeamLine>
+    </>
+  )
 
   // --- Mode 1: Create new project ---
   if (projectId === null) {
@@ -306,25 +333,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         }
       >
         <TeamCard>
-          <TeamLine title={t('teamWorkspace.project.nameLabel')}>
-            <SetInput
-              ref={nameRef}
-              type="text"
-              aria-label={t('teamWorkspace.project.nameLabel')}
-              placeholder={t('teamWorkspace.project.namePlaceholder')}
-              value={projName}
-              onChange={(e) => setProjName(e.target.value)}
-            />
-          </TeamLine>
-          <TeamLine title={t('teamWorkspace.project.descLabel')}>
-            <SetInput
-              type="text"
-              aria-label={t('teamWorkspace.project.descLabel')}
-              placeholder={t('teamWorkspace.project.descPlaceholder')}
-              value={projDesc}
-              onChange={(e) => setProjDesc(e.target.value)}
-            />
-          </TeamLine>
+          {projectFields}
           <TeamLine
             title={t('teamWorkspace.project.asideRecoveryTitle')}
             note={t('teamWorkspace.project.enableRecoveryHint')}
@@ -409,6 +418,15 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   // Only project leads have write access to a project.
   const canManageProjectDesktop =
     !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && isLead
+  const updateMetadata = canManageProjectDesktop
+    ? window.kettu?.teams?.updateProjectMetadata
+    : undefined
+  const infoReadOnly =
+    readOnly ||
+    project.writesPaused ||
+    detail.summary.rekeyPending ||
+    detail.summary.restoreReplayMode ||
+    detail.summary.deviceNotAllowed
   const canShrinkProjectMember = isLead
   // With nobody left, only the project's own code opens it again, and only the owner may use it.
   const canRecover =
@@ -429,6 +447,34 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
         ? r.activeProjectIds.includes(project.projectId)
         : (r.projectId === project.projectId || r.scope === 'team') && r.active),
   )
+
+  const handleUpdateProject = async () => {
+    const name = projName.trim()
+    const description = projDesc.trim()
+    if (!updateMetadata || infoReadOnly || busy || !name) return
+    const encoder = new TextEncoder()
+    if (encoder.encode(name).length > 128 || encoder.encode(description).length > 2048) {
+      setError(formatTeamError(t, 'validation'))
+      return
+    }
+    setBusy('update-project')
+    setError(null)
+    try {
+      // After a restore, the lead may need to publish the same text again.
+      const res = await updateMetadata({
+        teamId,
+        projectId: project.projectId,
+        name,
+        ...(description ? { description } : {}),
+      })
+      if (res.ok) setEditingInfo(false)
+      else setError(formatTeamError(t, res.code))
+    } catch {
+      setError(formatTeamError(t, 'service'))
+    } finally {
+      setBusy(null)
+    }
+  }
 
   const handleRegisterRepo = async () => {
     const api = window.kettu?.teams
@@ -693,6 +739,24 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       glyph={GitBranchIcon}
       title={project.name ?? project.code}
       state={project.description ? <span>{project.description}</span> : undefined}
+      actions={
+        updateMetadata &&
+        !editingInfo && (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={infoReadOnly || busy !== null}
+            onClick={() => {
+              setProjName(project.name ?? '')
+              setProjDesc(project.description ?? '')
+              setError(null)
+              setEditingInfo(true)
+            }}
+          >
+            {t('teamWorkspace.restore.projectInfo')}
+          </Button>
+        )
+      }
       aside={isWebShrinkOnly ? undefined : aside}
       wide
       notice={
@@ -748,6 +812,32 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           <TeamIcon icon={Alert02Icon} size={16} />
           <div className="yy-team-banner__content">{error}</div>
         </div>
+      )}
+
+      {updateMetadata && editingInfo && (
+        <TeamCard className="mb-4">
+          {projectFields}
+          <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy !== null}
+              onClick={() => {
+                setEditingInfo(false)
+                setError(null)
+              }}
+            >
+              {t('teamWorkspace.common.cancel')}
+            </Button>
+            <Button
+              size="sm"
+              disabled={infoReadOnly || busy !== null || !projName.trim()}
+              onClick={() => void handleUpdateProject()}
+            >
+              {t('teamWorkspace.common.save')}
+            </Button>
+          </div>
+        </TeamCard>
       )}
 
       {rotatePrepared && (

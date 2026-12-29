@@ -510,6 +510,7 @@ const api: YuyuApi = {
           replayRestoreHistory: (teamId) => invoke('teams:replay-restore', teamId),
           leave: (input) => invoke('teams:leave', input),
           createProject: (input) => invoke('teams:project-create', input),
+          updateProjectMetadata: (input) => invoke('teams:project-update', input),
           setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
           removeProjectMember: (teamId, projectId, accountId) =>
             invoke('teams:project-member-remove', teamId, projectId, accountId),
@@ -524,6 +525,8 @@ const api: YuyuApi = {
           publishResourceVersion: (input) => invoke('teams:resource-publish', input),
           activateProjectResources: (params) => invoke('teams:resource-activate', params),
           withdrawResourceVersion: (input) => invoke('teams:resource-withdraw', input),
+          republishRestoredList: (teamId, projectId, kind) =>
+            invoke('teams:republish-restored-list', teamId, projectId, kind),
           resyncScope: (teamId, projectId) => invoke('teams:resync-scope', teamId, projectId),
           acceptRolledBack: (teamId, shown) => invoke('teams:accept-rolled-back', teamId, shown),
           dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),

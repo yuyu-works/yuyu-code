@@ -16,7 +16,6 @@ import type {
   TeamDeviceResetNotice,
   TeamPostRemovalChecklist,
   TeamRecoveryMode,
-  TeamResourceWithdrawalInfo,
   TeamScopeLockState,
   WithdrawalEntry,
 } from '@shared/teams'
@@ -24,6 +23,7 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { instanceDataDir, instancesRootDir } from '../instances/storage'
+import type { WireRekeyTask } from './http'
 
 const FILE_MODE = 0o600
 const DIR_MODE = 0o700
@@ -153,17 +153,30 @@ export interface StoredTeamSecrets {
   approverChallenges: Record<string, StoredApproverChallenge>
   inviteSecrets: Record<string, StoredInviteSecret>
   pendingTransferAccept: StoredPendingTransferAccept | null
+  /** Saved with the recovered device. Even an empty reply needs a fresh task check. */
+  recoveryRekeys?: WireRekeyTask[]
   /** Map of TK epoch (stringified positive integer) -> base64 32-byte TK_e. */
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
+  /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
+  projectBackfills?: Record<
+    string,
+    { through: number; pending: Record<string, Array<[number, number]>> }
+  >
   /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
   offlineCache?: StoredOfflineTeamCache
   /**
    * What a list withdrew of versions that the user then went on without, by
    * `<project id or "team">:<digest>`. Here it is written at once with the lists it is taken from.
    */
-  withdrawnContent?: Record<string, Pick<TeamResourceWithdrawalInfo, 'reason' | 'mode'>>
+  withdrawnContent?: Record<
+    string,
+    Pick<WithdrawalEntry, 'reason' | 'mode'> & {
+      /** Earlier caches kept only a digest. A republished list also needs the original number. */
+      target?: Pick<WithdrawalEntry, 'scope' | 'resourceId' | 'version'>
+    }
+  >
 }
 
 export interface StoredChainCommit {

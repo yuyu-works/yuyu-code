@@ -1,5 +1,5 @@
-import type { TeamResourceScope } from '@shared/teams'
-import type { StoredOfflineTeamCache } from './storage'
+import type { ActivationTableEntry, TeamResourceScope, WithdrawalEntry } from '@shared/teams'
+import type { StoredOfflineTeamCache, StoredTeamSecrets } from './storage'
 
 export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
   `${r.scope}:${r.resourceId}:${r.version}`
@@ -11,6 +11,47 @@ function index<T extends Parameters<typeof resourceKey>[0]>(items: readonly T[])
     if (!result.has(key)) result.set(key, item)
   }
   return result
+}
+
+/** Rebuild a complete list, including stops kept separately when a restore was confirmed. */
+export function withdrawalsForPublication(
+  from: string,
+  entries: readonly WithdrawalEntry[],
+  next: WithdrawalEntry | null,
+  moved: StoredTeamSecrets['withdrawnContent'],
+  versions: readonly ActivationTableEntry[],
+  tables: StoredOfflineTeamCache['activations'] = {},
+): WithdrawalEntry[] {
+  const result = new Map<string, WithdrawalEntry>()
+  const add = (entry: WithdrawalEntry) => {
+    const key = resourceKey(entry)
+    // A later block on new use must never relax an existing stop.
+    if (result.get(key)?.mode !== 'security-stop') result.set(key, entry)
+  }
+  entries.forEach(add)
+  if (next) add(next)
+  if (moved) {
+    const byNumber = index(versions)
+    const byDigest = new Map(versions.map((v) => [v.digestHex, v]))
+    // A verified table identifies a digest even when the body is no longer available here.
+    for (const [projectId, table] of Object.entries(tables)) {
+      if (from !== 'team' && from !== projectId) continue
+      for (const entry of table.entries) byDigest.set(entry.digestHex, entry)
+    }
+    for (const [name, { target, mode, reason }] of Object.entries(moved)) {
+      if (!name.startsWith(from + ':')) continue
+      const digest = name.slice(from.length + 1)
+      const versioned = target ?? byDigest.get(digest)
+      if (!versioned) continue
+      // An inactive version may have left the snapshot. Only a verified replacement with
+      // the same number rules out publishing the old stop for that number.
+      const current = byNumber.get(resourceKey(versioned))
+      if (current && current.digestHex !== digest) continue
+      const { scope, resourceId, version } = versioned
+      add({ scope, resourceId, version, mode, reason })
+    }
+  }
+  return [...result.values()]
 }
 
 /** Pair cached stops with their own tables. A missing or older table can hide a reused number. */
