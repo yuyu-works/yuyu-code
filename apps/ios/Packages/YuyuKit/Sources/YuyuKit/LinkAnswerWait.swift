@@ -16,6 +16,17 @@ public final class LinkAnswerWait {
 
   public init() {}
 
+  /// A fresh tap may reuse the receipt only for the same answered URL request.
+  public func canReopen(_ requested: ToolEntry, answer: ToolEntry) -> Bool {
+    guard allowed, !busy, requested.id == answer.id, answer.permission == nil,
+      let permission = requested.permission, case .url(let server, _, let url) = permission.elicitation,
+      let asked = answer.elicitation, asked.kind == "url", asked.server == server, asked.url == url,
+      case .answered(let id, let kind, _) = answer.permissionResult, kind.allows,
+      let option = permission.options.first(where: { $0.kind.allows })
+    else { return false }
+    return option.id == id && option.kind == kind
+  }
+
   public func begin(connected: @escaping @MainActor () -> Bool, expired: @escaping @MainActor () -> Void) -> UUID? {
     guard !busy else { return nil }
     let id = UUID()

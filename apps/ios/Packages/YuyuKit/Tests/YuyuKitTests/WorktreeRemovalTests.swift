@@ -304,6 +304,14 @@ private let removedSession: JSONObject = [
   }
 
   // The package cannot import the app. Check the actual call site as well as the scripted replies.
+  @Test func sessionMenuWaitsForRemovalBeforeEndingTerminals() throws {
+    let sheet = try appSource("Session/WorktreeRemovalSheet.swift")
+    let end = try #require(sheet.range(of: "await host.endTerminals("))
+    let before = sheet[..<end.lowerBound]
+    #expect(before.contains("try await host.client.removeWorktree("))
+    #expect(before.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("if kept.isEmpty {"))
+  }
+
   @Test func taskPageWaitsForRemovalBeforeEndingTerminals() throws {
     let model = try appSource("Tasks/TaskModel.swift")
     let end = try #require(model.range(of: "await host.endTerminals("))

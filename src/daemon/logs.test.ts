@@ -198,7 +198,15 @@ describe('startLogFollow', () => {
 describe('parseTime calendar validation', () => {
   const NOW = Date.UTC(2026, 5, 15, 12, 0, 0)
 
-  it('rejects nonexistent calendar dates and invalid 24:00 times', () => {
+  it('treats hour 24 at the end of a valid day as the next midnight', () => {
+    expect(parseTime('2026-12-31T24:00:00Z', NOW)).toBe(Date.UTC(2027, 0, 1))
+    expect(parseTime('2024-02-29T24:00:00.000+08:00', NOW)).toBe(Date.UTC(2024, 1, 29, 16))
+    for (const end of ['2026-01-01 24:00', '2026-01-01 24:00:00']) {
+      expect(parseTime(end, NOW)).toBe(new Date(2026, 0, 2).getTime())
+    }
+  })
+
+  it('rejects nonexistent calendar dates and invalid times past midnight', () => {
     for (const invalid of [
       '2026-01-32',
       '2026-02-30',
@@ -206,9 +214,12 @@ describe('parseTime calendar validation', () => {
       '1900-02-29',
       '2026-04-31',
       '2026-06-31',
-      '2026-01-01 24:00',
-      '2026-01-01 24:00:00',
-      '2026-01-01T24:00:00Z',
+      '2026-01-01 24:01',
+      '2026-01-01 24:00:01',
+      '2026-01-01T24:00:00.001Z',
+      '2026-01-01T24:00:00.0001Z',
+      '2026-01-01T25:00:00Z',
+      '2026-02-29T24:00:00Z',
       '2026-02-30T12:00:00Z',
       '2026/02/30',
       '02/30/2026',

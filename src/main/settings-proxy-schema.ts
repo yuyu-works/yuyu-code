@@ -131,30 +131,45 @@ export function checkAgentProxies(value: unknown, path: string): string | null {
   return null
 }
 
-/** Normalizes global proxy settings, trimming whitespace and stripping a single trailing slash. */
-export function normalizeProxy(proxy: ProxySettings): ProxySettings {
+function normalizedUrl(raw: string, fromDisk: boolean): string {
+  // Older settings allowed extra trailing slashes. Keep invalid entries visible for correction.
+  if (fromDisk) {
+    const endpoint = raw.trim().replace(/\/+$/, '')
+    if (checkCustomProxyUrl(endpoint) === null) return endpoint
+  }
+  return normalizeCustomProxyUrl(raw)
+}
+
+/** Normalizes global proxy settings. */
+export function normalizeProxy(proxy: ProxySettings, fromDisk = false): ProxySettings {
   if (proxy.mode === 'environment') return { mode: 'environment' }
   if (proxy.mode === 'off') return { mode: 'off' }
   return {
     mode: 'custom',
-    url: normalizeCustomProxyUrl(proxy.url),
+    url: normalizedUrl(proxy.url, fromDisk),
     noProxy: proxy.noProxy.trim(),
     ...(proxy.applyToBrowser ? { applyToBrowser: true } : {}),
   }
 }
 
-/** Normalizes browser proxy settings, trimming whitespace and stripping a single trailing slash. */
-export function normalizeBrowserProxy(proxy: BrowserProxySettings): BrowserProxySettings {
+/** Normalizes browser proxy settings. */
+export function normalizeBrowserProxy(
+  proxy: BrowserProxySettings,
+  fromDisk = false,
+): BrowserProxySettings {
   if (proxy.mode === 'follow') return { mode: 'follow' }
   if (proxy.mode === 'direct') return { mode: 'direct' }
   return {
     mode: 'custom',
-    url: normalizeCustomProxyUrl(proxy.url),
+    url: normalizedUrl(proxy.url, fromDisk),
     noProxy: proxy.noProxy.trim(),
   }
 }
 
 /** Normalizes a per-agent proxy override, trimming custom URL and bypass list whitespace. */
-export function normalizeAgentProxy(proxy: AgentProxySettings): AgentProxySettings {
-  return normalizeBrowserProxy(proxy)
+export function normalizeAgentProxy(
+  proxy: AgentProxySettings,
+  fromDisk = false,
+): AgentProxySettings {
+  return normalizeBrowserProxy(proxy, fromDisk)
 }

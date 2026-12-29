@@ -533,6 +533,8 @@ final class ElicitationLinkApproval {
   fileprivate var askedToOpen = false
   let wait = LinkAnswerWait()
   var opened = false
+  fileprivate var accountId: String?
+  fileprivate weak var workHost: HostModel?
   // Recheck the recipient that actually received the answer, including a restricted fallback.
   fileprivate weak var recipient: HostModel?
   fileprivate var sessionId: String?
@@ -541,6 +543,16 @@ final class ElicitationLinkApproval {
   init(tool: ToolEntry, page: URL?) {
     self.tool = tool
     self.page = page
+  }
+
+  func canReopen(_ answered: ToolEntry, in model: SessionModel) -> Bool {
+    guard let app = model.host.app, !app.lock.locked, app.account.signedInId.value == accountId,
+      model.host === workHost, app.pairedBotHomeHost(model.host.id) === model.host,
+      let recipient, app.pairedBotHomeHost(recipient.id) === recipient,
+      case .tool(let current) = model.thread?.byId[tool.id],
+      page == answered.elicitation?.url.flatMap(ElicitationSite.web)
+    else { return false }
+    return wait.canReopen(tool, answer: answered) && wait.canReopen(tool, answer: current)
   }
 }
 
@@ -598,6 +610,8 @@ extension RequestAnswerer {
       let option = tool.permission?.options.first(where: { $0.kind.allows == open })
     else { return }
     let wait = link.wait
+    let accountId = workHost.app?.account.signedInId.value
+    guard !link.askedToOpen || link.accountId == accountId else { return }
     let route = link.route ?? botWorkLink
     var target = link.recipient ?? host
     var session = link.sessionId ?? sessionId
@@ -607,7 +621,8 @@ extension RequestAnswerer {
     guard
       let attempt = wait.begin(
         connected: {
-          workHost.state.isConnected && !workHost.wasRemoved && workHost.welcomeGeneration == workGeneration
+          workHost.app?.account.signedInId.value == accountId
+            && workHost.state.isConnected && !workHost.wasRemoved && workHost.welcomeGeneration == workGeneration
             && target.state.isConnected && !target.wasRemoved && target.welcomeGeneration == generation
         }, expired: { failed(noReply) })
     else { return }
@@ -663,6 +678,8 @@ extension RequestAnswerer {
             }
             guard isStillOpen(.permission(tool)) else { return changed() }
             if open { link.askedToOpen = true }
+            link.accountId = accountId
+            link.workHost = workHost
             link.recipient = target
             link.sessionId = session
             link.route = route

@@ -43,7 +43,6 @@ import {
   type RegisterImportConfigDirParams,
   type RegisterImportConfigDirResult,
 } from '@shared/agent-host'
-import { OWNER } from '@shared/artifact-comments'
 import { carriesTool } from '@shared/bot-tools'
 import { flushLog, logFolder, logSecrets, redactLogText, writeLog } from '@shared/log/process-log'
 import {
@@ -481,6 +480,7 @@ import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import { avatarHandlers } from './host/avatar-handlers'
 import { botGroupHandlers } from './host/bot-group-handlers'
+import { commentHandlers } from './host/comment-handlers'
 import { cardHandlers } from './host/card-handlers'
 import { CardDrafts } from './reply-cards/drafts'
 import { ReplyCardStore } from './reply-cards/store'
@@ -619,6 +619,7 @@ import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { atLimitSettingsChanged } from './sessions/notices'
 import { SessionManager } from './sessions'
+import { lowerStepMode } from './sessions/lower-step-mode'
 import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -2885,6 +2886,7 @@ export class AgentHost {
       queuedCommentBatchIds: (sessionId) => this.sessions.commentBatchState(sessionId).queued,
       isQueuePaused: (sessionId) => this.sessions.commentBatchState(sessionId).paused,
       wasRequestDelivered: (sessionId, requestId) => this.sessions.sends.ran(sessionId, requestId),
+      sends: () => this.sessions.sends,
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
       writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
@@ -3529,7 +3531,7 @@ export class AgentHost {
       },
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
-        looksOnly: (sessionId) => this.sessions.sides.ofId(sessionId)?.access === 'read',
+        looksOnly: (sessionId) => this.sessions.sides.looksOnly(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
@@ -4125,10 +4127,9 @@ export class AgentHost {
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
       commentBatches: {
-        turnStarted: (sessionId, batchId) =>
-          this.artifacts.onCommentBatchTurnStarted(sessionId, batchId),
-        turnEnded: (sessionId, batchIds) =>
-          this.artifacts.onCommentBatchTurnEnded(sessionId, batchIds),
+        isStopped: (batchId) => this.artifacts.isCommentBatchStopped(batchId),
+        turnStarted: (sid, batchId) => this.artifacts.onCommentBatchTurnStarted(sid, batchId),
+        turnEnded: (sid, batchIds) => this.artifacts.onCommentBatchTurnEnded(sid, batchIds),
         dropped: (sessionId, batchId) => this.artifacts.onCommentBatchDropped(sessionId, batchId),
         queueChanged: (sessionId) => this.artifacts.onCommentBatchQueueChanged(sessionId),
       },
@@ -5687,6 +5688,7 @@ export class AgentHost {
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
+        lowerStepMode: (...args) => lowerStepMode(this.sessions, ...args),
         send: (sessionId, text, due, options) =>
           this.sessions.sendFromKettu(sessionId, text, due, { ...options, source: 'workflow' }),
         cancel: async (sessionId) => {
@@ -5740,12 +5742,8 @@ export class AgentHost {
       agents: () => this.workflowStepAgents(),
       readAgentOptions: async (agentId) => {
         if (this.agentProviders?.isOfficialDisabled(agentId)) return
-        if (
-          this.agentOptions.known(agentId) &&
-          !(await this.agents.hasStaleConfigOptions(agentId))
-        ) {
-          return
-        }
+        const known = this.agentOptions.known(agentId)
+        if (known && !(await this.agents.hasStaleConfigOptions(agentId))) return
         await this.agents.readFirstOptions(agentId)
       },
       roleHint: async (ref) => {
@@ -12061,7 +12059,7 @@ export class AgentHost {
       shareSurfaces: (id, content) => this.shareSurfaces(id, content),
       runUserSend: (id, fn) => this.userSends.run(id, fn),
       fromDevice,
-      isCommentBatchStopped: (batchId) => artifacts.isCommentBatchStopped(batchId),
+      commentBatches: artifacts.commentBatchesTracker,
       noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
     }
     return {
@@ -12867,7 +12865,8 @@ export class AgentHost {
       },
       'sessions.prompt': (params, ctx) => runSessionPromptRpc(sendRpcDeps, params, ctx),
       'sessions.send': (params, ctx) => runSessionSendRpc(sendRpcDeps, params, ctx),
-      'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
+      'sessions.checkSend': ({ scope, requestId }) =>
+        artifacts.commentBatchesTracker.checkDelivery(sessions.sends, scope, requestId),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
       'sessions.goalAction': ({ sessionId, action }, { portId }) => {
@@ -14193,8 +14192,8 @@ export class AgentHost {
         changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
-      'artifacts.saveToProject': async ({ path: file, ...params }) => ({
-        path: await this.artifactProjectFiles.save({ ...params, file }),
+      'artifacts.saveToProject': async ({ path: file, ...params }, { portId }) => ({
+        path: await this.artifactProjectFiles.save({ ...params, file, portId }),
       }),
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
@@ -14280,28 +14279,7 @@ export class AgentHost {
       'artifacts.createDiagram': ({ fromId, title, starter, locale }) =>
         createDiagramArtifact(artifacts, fromId, title, starter, locale),
       'artifacts.unwatch': ({ id }, { portId }) => artifacts.unwatch(id, portId),
-      'artifacts.comments': ({ id }) => artifacts.threads(id),
-      'artifacts.comment': ({ id, anchor, body }) =>
-        artifacts.addThread(id, { anchor, body, author: { person: OWNER, session: null } }),
-      'artifacts.reply': ({ id, threadId, body }) =>
-        artifacts.reply(id, threadId, { body, author: { person: OWNER, session: null } }),
-      'artifacts.resolve': ({ id, threadId, resolved }) =>
-        artifacts.resolve(id, threadId, resolved),
-      'artifacts.deleteComment': ({ id, threadId }) => artifacts.deleteThread(id, threadId),
-      'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
-        artifacts.deleteComment(id, threadId, commentN),
-      'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
-      'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
-        artifacts.markSent(id, threadIds, sessionId, sentComments),
-      'artifacts.commentBatches': ({ id }) => artifacts.commentBatches(id),
-      'artifacts.startCommentBatch': (params) => artifacts.startCommentBatch(params),
-      'artifacts.stopCommentBatch': ({ id, batchId }) => artifacts.stopCommentBatch(id, batchId),
-      'artifacts.reconcileCommentBatch': ({ id, batchId, requestId }) =>
-        artifacts.reconcileCommentBatch(id, batchId, requestId),
-      'artifacts.dismissCommentBatch': ({ id, batchId }) =>
-        artifacts.dismissCommentBatch(id, batchId),
-      'artifacts.editCommentMessage': ({ id, threadId, commentN, body }) =>
-        artifacts.editComment(id, threadId, commentN, body),
+      ...commentHandlers(artifacts),
       'artifacts.editElement': ({ style, text, ...edit }) =>
         artifacts.editElement({ ...edit, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),

@@ -59,7 +59,7 @@ import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { choicePreview, fitsCard, fitsTitle } from './card-text'
 import { lastingRule, workLine, workTarget, type WorkTarget } from './request-details'
-import { buildNotices, type NoticeAction } from './notices'
+import { buildNotices, sameNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
   IslandGroup,
@@ -1774,49 +1774,6 @@ function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
     const ao = a.options[i]!
     const bo = b.options[i]!
     if (ao.id !== bo.id || ao.label !== bo.label || ao.style !== bo.style) return false
-  }
-  return true
-}
-
-function sameNotice(a: IslandNotice, b: IslandNotice): boolean {
-  if (a === b) return true
-  if (
-    a.key !== b.key ||
-    a.kind !== b.kind ||
-    a.title !== b.title ||
-    a.detail !== b.detail ||
-    a.trailing !== b.trailing ||
-    a.trailingTone !== b.trailingTone ||
-    a.button !== b.button ||
-    a.link !== b.link ||
-    a.marks.length !== b.marks.length
-  ) {
-    return false
-  }
-  if (a.meter !== b.meter) {
-    if (!a.meter || !b.meter) return false
-    if (
-      a.meter.percent !== b.meter.percent ||
-      a.meter.reached !== b.meter.reached ||
-      a.meter.text !== b.meter.text ||
-      a.meter.level !== b.meter.level
-    ) {
-      return false
-    }
-  }
-  for (let i = 0; i < a.marks.length; i++) {
-    const am = a.marks[i]!
-    const bm = b.marks[i]!
-    if (am.harness !== bm.harness || am.color !== bm.color) return false
-  }
-  return true
-}
-
-function sameNotices(a: readonly IslandNotice[], b: readonly IslandNotice[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (!sameNotice(a[i]!, b[i]!)) return false
   }
   return true
 }

@@ -100,6 +100,8 @@ internal fun OverviewReviewQueuePane(
     val allSafeSelected = visibleSafeEntryIds.isNotEmpty() && visibleSafeEntryIds.all { it in selectedBatchEntryIds }
     val showFilterPills = filterCounts.all > OVERVIEW_FILTER_MIN_ITEMS
     val showBatchBar = selecting && selectedBatchEntryIds.any { it in visibleSafeEntryIds }
+    val showFooter = !showBatchBar && showFloatingPanoramaFooter && filterCounts.all > 0
+    val footerBelowList = showFooter && LocalDensity.current.fontScale > 1.3f
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -179,19 +181,18 @@ internal fun OverviewReviewQueuePane(
                     }
                 }
             } else {
-                val largeText = LocalDensity.current.fontScale > 1.3f
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .navigationBarsPadding(),
+                        .then(if (footerBelowList) Modifier else Modifier.navigationBarsPadding()),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = if (showFilterPills) 4.dp else 10.dp,
                         bottom = when {
                             showBatchBar -> 96.dp
-                            showFloatingPanoramaFooter && largeText -> 104.dp
+                            footerBelowList -> 8.dp
                             showFloatingPanoramaFooter -> 84.dp
                             else -> 24.dp
                         },
@@ -320,6 +321,14 @@ internal fun OverviewReviewQueuePane(
                     }
                 }
             }
+            if (footerBelowList) {
+                ReviewRunningFloatingCapsule(
+                    runningJobsCount = runningJobsCount,
+                    onClick = onGoToPanorama,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                        .navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
         }
 
         if (showBatchBar) {
@@ -333,7 +342,7 @@ internal fun OverviewReviewQueuePane(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             )
-        } else if (showFloatingPanoramaFooter && filterCounts.all > 0) {
+        } else if (showFooter && !footerBelowList) {
             ReviewRunningFloatingCapsule(
                 runningJobsCount = runningJobsCount,
                 onClick = onGoToPanorama,

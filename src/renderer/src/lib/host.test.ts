@@ -62,6 +62,7 @@ import {
   toHost,
 } from './host'
 import { onHost } from './host-paths'
+import { launchTarget } from '@renderer/app/restore'
 import { applyLanguage, currentLocale } from './i18n'
 import {
   agentName,
@@ -5698,24 +5699,78 @@ describe('strict session host resolution and no silent local fallback (#11158)',
     }
   })
 
-  it('uses two-phase copy-then-clean migration so an unopened colliding local session keeps all saved data (#11158)', async () => {
-    const createStore = (initial: Record<string, string> = {}): Storage => {
-      const map = new Map<string, string>(Object.entries(initial))
-      return {
-        get length() {
-          return map.size
-        },
-        clear: () => map.clear(),
-        getItem: (k: string) => map.get(k) ?? null,
-        key: (i: number) => [...map.keys()][i] ?? null,
-        removeItem: (k: string) => {
-          map.delete(k)
-        },
-        setItem: (k: string, v: string) => {
-          map.set(k, v)
-        },
-      }
+  function createStore(initial: Record<string, string> = {}): Storage {
+    const map = new Map<string, string>(Object.entries(initial))
+    return {
+      get length() {
+        return map.size
+      },
+      clear: () => map.clear(),
+      getItem: (k: string) => map.get(k) ?? null,
+      key: (i: number) => [...map.keys()][i] ?? null,
+      removeItem: (k: string) => {
+        map.delete(k)
+      },
+      setItem: (k: string, v: string) => {
+        map.set(k, v)
+      },
     }
+  }
+
+  it.each(['local', 'remote', `kettu-host:${HOST_A}:remote`])(
+    'restores the %s session before checking unrelated legacy drafts',
+    async (last) => {
+      const original = JSON.stringify({
+        text: 'Unconfirmed',
+        attachments: [],
+        pendingSend: { requestId: 'held', scope: 'slow', message: 'm', options: 'o', unsure: true },
+      })
+      const storage = createStore({
+        'hosts.sessions.hosts': JSON.stringify([HOST_A]),
+        [`hosts.sessions:${HOST_A}`]: JSON.stringify({
+          sessions: [{ id: 'slow' }, { id: 'remote' }],
+        }),
+        'draft:slow': original,
+        'draft:remote': 'Other draft',
+        'view:v1': JSON.stringify({ lastSessionId: last }),
+      })
+      migrateSessionStorage(storage)
+      const local = new Set(['local'])
+      const slow = Promise.withResolvers<boolean | null>()
+      const probe = vi.fn((id: string) => (id === 'slow' ? slow.promise : Promise.resolve(false)))
+      const launchIds = new Set([last])
+      const launch = finalizeSessionStorageMigration(storage, local, probe, undefined, launchIds)
+      expect(probe.mock.calls.flat()).toEqual(last === 'local' ? [] : ['remote'])
+      expect((await launch).finalized).toBe(false)
+
+      const id = last === 'local' ? last : `kettu-host:${HOST_A}:remote`
+      const target = launchTarget({
+        enabled: true,
+        layout: null,
+        lastSessionId: JSON.parse(storage.getItem('view:v1')!).lastSessionId,
+        main: { kind: 'launch' },
+        byId: { [id]: { id } as SessionSummary },
+      })
+      expect(target).toMatchObject({ kind: 'session', summary: { id } })
+      const background = finalizeSessionStorageMigration(storage, local, probe)
+      expect(probe).toHaveBeenCalledWith('slow')
+      const copy = `draft:kettu-host:${HOST_A}:slow`
+      expect(storage.getItem('draft:slow')).toBe(original)
+      expect(storage.getItem(copy)).toBe(original)
+      expect(storage.getItem('session-keys-unassigned-send:v1:slow')).toBe('held')
+      slow.resolve(null)
+      expect((await background).finalized).toBe(false)
+      expect(storage.getItem('draft:slow')).toBe(original)
+      const retry = await finalizeSessionStorageMigration(storage, local, async () => false)
+      expect(retry.finalized).toBe(true)
+      expect(JSON.parse(storage.getItem(copy)!).pendingSend).toMatchObject({
+        requestId: 'held',
+        scope: `kettu-host:${HOST_A}:slow`,
+      })
+    },
+  )
+
+  it('uses two-phase copy-then-clean migration so an unopened colliding local session keeps all saved data (#11158)', async () => {
     const snapshot = (s: Storage): Record<string, string> => {
       const out: Record<string, string> = {}
       for (let i = 0; i < s.length; i++) {

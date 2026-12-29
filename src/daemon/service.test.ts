@@ -1,9 +1,22 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { checkLogFolder } from './key'
+import { readLogs } from './logs'
 import { logPath } from './paths'
+import { checkCliCommandFolder, resolveCliDaemonTarget } from './runtime'
 import {
   inspectSystemdService,
   installService,
@@ -884,6 +897,48 @@ describeUnix('macOS LaunchAgent service operations', () => {
       target: `gui/${built.deps.uid}/${LAUNCH_AGENT_LABEL}`,
     }
   }
+
+  async function withOfflineData() {
+    const service = makeDarwinDeps()
+    const target = await resolveCliDaemonTarget({
+      ...service.deps,
+      cwd: root,
+      probeControl: async () => null,
+    })
+    await mkdir(path.dirname(target.dataPath), { recursive: true })
+    await symlink(path.join(root, 'offline'), target.dataPath)
+    return { ...service, cli: target }
+  }
+
+  it('reads independent macOS logs while the data volume is offline', async () => {
+    const { cli } = await withOfflineData()
+    await mkdir(cli.logDir, { recursive: true })
+    const line = JSON.stringify({
+      time: '2026-12-29T12:00:00Z',
+      level: 'info',
+      process: 'daemon',
+      source: 'test',
+      message: 'Service stopped',
+    })
+    await writeFile(path.join(cli.logDir, 'daemon.log'), `${line}\n`)
+    await checkCliCommandFolder('logs', cli)
+    await checkLogFolder(cli.logDir)
+    const filter = { process: null, level: null, op: null, since: null, until: null }
+    expect(await readLogs(cli.logDir, filter)).toEqual([expect.stringContaining('Service stopped')])
+    await expect(checkCliCommandFolder('status', cli)).rejects.toThrow(/broken symbolic link/)
+    const local = { ...cli, logDir: path.join(cli.dataPath, 'logs') }
+    await expect(checkCliCommandFolder('logs', local)).rejects.toThrow(/broken symbolic link/)
+  })
+
+  it('can remove the installed LaunchAgent while the data volume is offline', async () => {
+    const { deps, calls, target, dir, cli } = await withOfflineData()
+    await mkdir(dir, { recursive: true })
+    await writeFile(serviceFile(deps), OLD_PLIST)
+    await checkCliCommandFolder('service-uninstall', cli)
+    await expect(uninstallService(deps)).resolves.toBe(true)
+    expect(calls).toMatchObject([{ command: 'launchctl', args: ['bootout', target] }])
+    await expect(stat(serviceFile(deps))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 
   it('installs a fresh LaunchAgent without calling bootout and leaves no staged temp files', async () => {
     const { deps, calls, dir, domain, target } = makeDarwinDeps({}, ({ command, args }) => {

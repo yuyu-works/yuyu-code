@@ -29,6 +29,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.remote.AccountHost
 import com.anzhiyu.yuyucode.kit.remote.AccountPairingFailure
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
+import com.anzhiyu.yuyucode.kit.remote.ClientInfo
 import com.anzhiyu.yuyucode.kit.remote.DirectAddress
 import com.anzhiyu.yuyucode.kit.remote.HostRelay
 import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
@@ -40,6 +41,7 @@ import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
 import com.anzhiyu.yuyucode.kit.remote.PairingCode
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import java.io.File
 import java.nio.file.Files
 
@@ -227,6 +229,60 @@ class ConnectionRelayP0AppTest {
             assertEquals(listOf("https://hk-1.yuyu-code-relay.anzhiyu.com", Relay.MAIN), healedRelay.urls)
             assertEquals(own, healedRelay.own, "Auto-heal must preserve configured own relay endpoint")
             assertEquals("https://hk-1.yuyu-code-relay.anzhiyu.com", healedLast)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a rename reply belongs only to the current pairing`() {
+        val dir = Files.createTempDirectory("pairing-rename").toFile()
+        try {
+            val file = File(dir, "hosts.json")
+            val store = KnownHostStore(file)
+            val host = KnownHost("Computer", ByteArray(32) { 1 })
+            store.save(host)
+            val channel = RemoteChannel(
+                host = host, client = ClientInfo(version = "test"), store = store,
+                deviceKey = { error("No connection expected") },
+            )
+            try {
+                channel.computerRenamed("Studio")
+                assertEquals("Studio", store.find(host.id)?.name)
+            } finally {
+                channel.stop()
+            }
+            store.remove(host.id)
+            channel.computerRenamed("Later")
+            assertNull(KnownHostStore(file).find(host.id))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `offline discovery updates only computers still paired when it finishes`() = runBlocking {
+        val dir = Files.createTempDirectory("pairing-discovery").toFile()
+        try {
+            val file = File(dir, "hosts.json")
+            val store = KnownHostStore(file)
+            val host = KnownHost("Computer", ByteArray(32) { 1 })
+            store.save(host)
+            val discovery = AccountHost(
+                relayId = Relay.hostId(host.publicKey), publicKey = host.publicKey,
+                name = host.name, platform = "darwin", relays = listOf(Relay.MAIN),
+            )
+            val healed = OfflineRelayAutoHeal.heal(listOf(discovery), store, regions = null) { id ->
+                store.remove(id)
+                null
+            }
+            assertTrue(healed.isEmpty())
+            assertNull(KnownHostStore(file).find(host.id))
+
+            store.save(host)
+            val current = OfflineRelayAutoHeal.heal(listOf(discovery), store, regions = null) { null }
+            assertEquals(listOf(host.id), current)
+            assertEquals(discovery.relayId, KnownHostStore(file).find(host.id)?.relay?.id)
         } finally {
             dir.deleteRecursively()
         }

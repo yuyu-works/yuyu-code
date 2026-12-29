@@ -9,6 +9,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   utimes,
   writeFile,
@@ -960,6 +961,63 @@ describeUnix('startDaemon startup failure rollback', () => {
     // The unreadable settings.json directory and its contents must stay completely untouched.
     expect((await lstat(settingsPath)).isDirectory()).toBe(true)
     expect(await readFile(markerPath, 'utf8')).toBe('preserve-user-entry')
+  })
+
+  it('retries the loaded direct port without writing when settings become unreadable', async () => {
+    const fixture = await createDaemonFixture()
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+    const initial = await SettingsStore.load(fixture.dataPath)
+    const port = 54321
+    initial.update({ remote: { enabled: true, direct: { port } } })
+    await initial.flush()
+    const file = path.join(fixture.dataPath, 'settings.json')
+    const retry = vi.spyOn(Hosts.prototype, 'retryDirect')
+    const status = vi.spyOn(Hosts.prototype, 'directStatus')
+    status.mockReturnValue({ state: 'failed', port, reason: 'port_in_use' })
+    retry.mockImplementation(() => {
+      status.mockReturnValue({ state: 'listening', port, addresses: [] })
+    })
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      const socket = fixture.controlSocket
+      await callControl(socket, 'direct.get', undefined, 5000)
+      const update = vi.spyOn(SettingsStore.prototype, 'update')
+      const flush = vi.spyOn(SettingsStore.prototype, 'flush')
+      await rename(file, `${file}.saved`)
+      await mkdir(file)
+      try {
+        const change = callControl(socket, 'direct.port', { port: port + 1 }, 5000)
+        await expect(change).rejects.toMatchObject({ code: 'unavailable' })
+        await expect(callControl(socket, 'direct.port', { port }, 5000)).resolves.toMatchObject({
+          port,
+          status: { state: 'listening', port },
+        })
+        expect(retry).toHaveBeenCalledTimes(1)
+        expect(update).not.toHaveBeenCalled()
+        expect(flush).not.toHaveBeenCalled()
+        expect(await readdir(file)).toEqual([])
+      } finally {
+        await rm(file, { recursive: true })
+        await rename(`${file}.saved`, file)
+      }
+
+      // A readable external edit turns the same request into an actual port change.
+      initial.update({ remote: { direct: { port: port + 1 } } })
+      await initial.flush()
+      await callControl(socket, 'direct.port', { port }, 5000)
+      expect((await SettingsStore.load(fixture.dataPath)).get().remote.direct.port).toBe(port)
+      expect(retry).toHaveBeenCalledTimes(1)
+      throw new Error('seen enough')
+    })
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
   })
 
   it('fails settings write RPCs when settings.json becomes unwritable at runtime without touching the directory (#11701)', async () => {

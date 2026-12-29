@@ -361,6 +361,7 @@ export class RemoteWorkReconciler {
   /** Reconciles matching unfinished remote requests, optionally bounded by a wait budget. */
   reconcileRemoteActiveWork(
     options: {
+      requests?: readonly BotRequest[]
       botId?: string
       hostId?: string
       requestId?: string
@@ -369,7 +370,7 @@ export class RemoteWorkReconciler {
     } = {},
   ): Promise<void> | null {
     if (this.host.disposed() || !this.host.hasRemote()) return null
-    const candidates = [...this.host.requests.values()].filter(
+    const candidates = (options.requests ?? [...this.host.requests.values()]).filter(
       (r) =>
         r.targetHostId !== null &&
         r.sessionId !== null &&

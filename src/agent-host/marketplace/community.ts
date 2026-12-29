@@ -509,7 +509,7 @@ export class MarketCommunityService {
           ...(query.q ? { q: query.q } : {}),
           ...(query.kind ? { listingKind: query.kind } : {}),
           ...(query.category ? { category: query.category } : {}),
-          ...(MARKETPLACE_PEOPLE && query.publisher ? { publisher: query.publisher } : {}),
+          ...(query.publisher ? { publisher: query.publisher } : {}),
           ...(query.sort ? { sort: query.sort } : {}),
           ...(query.runtimeTier !== undefined ? { runtimeTier: query.runtimeTier } : {}),
           ...(query.cursor ? { cursor: query.cursor } : {}),

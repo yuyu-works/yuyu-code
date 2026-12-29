@@ -245,10 +245,8 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       viewStatus: view.status,
       round: latestRound(view, effectiveStepId),
     }) === 'queue'
-  const writes =
-    !gone &&
-    !away &&
-    (openStepId ? !live && redoing === openStepId : live || task.status !== 'running')
+  const pageInput = !openStepId && (live || task.status !== 'running')
+  const writes = !gone && !away && (pageInput || (!live && redoing === effectiveStepId))
   const notices = (
     <>
       <SourceNotice task={task} view={view} source={source} />
@@ -337,10 +335,17 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           source={source}
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
-          redoing={writes}
+          redoing={writes && !workbenchLayout.showNarrowInspector}
           onTabChange={setUserTab}
           focusNeed={focusNeed}
-          onRedo={(on) => setRedoing(on ? effectiveStepId : null)}
+          onRedo={(on) => {
+            setRedoing(on ? effectiveStepId : null)
+            if (on && workbenchLayout.showNarrowInspector) {
+              // Uncover the page composer and keep its target even if the active step changes.
+              setSelectedStepId(effectiveStepId)
+              setInspectorPref(false)
+            }
+          }}
           onClose={() => {
             setInspectorPref(false)
             setSelectedStepId(null)

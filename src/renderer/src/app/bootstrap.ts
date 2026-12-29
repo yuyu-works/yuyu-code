@@ -766,12 +766,15 @@ function botDraftSessions(): Set<string> {
 
 // A Bot list can arrive while the previous pass is probing local archives.
 let migration = Promise.resolve()
-function finalizePendingSessionMigration(): Promise<void> {
-  migration = migration.then(finishSessionMigration, finishSessionMigration)
+function finalizePendingSessionMigration(launchIds?: ReadonlySet<string>): Promise<void> {
+  // A list arriving during startup must not queue unrelated probes ahead of the saved panes.
+  if (!launched && !launchIds) return Promise.resolve()
+  const finish = () => finishSessionMigration(launchIds)
+  migration = migration.then(finish, finish)
   return migration
 }
 
-async function finishSessionMigration(): Promise<void> {
+async function finishSessionMigration(launchIds?: ReadonlySet<string>): Promise<void> {
   if (typeof localStorage === 'undefined') return
   if (!hasPendingSessionStorageMigration(localStorage)) {
     if (!hasUnresolvedDrafts(localStorage)) return
@@ -792,7 +795,7 @@ async function finishSessionMigration(): Promise<void> {
         return result?.summary?.id === sessionId ? true : null
       }
     : undefined
-  const result = await finalizeSessionStorageMigration(localStorage, localIds, checkLocal, () => {
+  const readLive = () => {
     const current = useSessionsStore.getState()
     if (!current.loaded || current.error !== null) return null
     return {
@@ -802,7 +805,14 @@ async function finishSessionMigration(): Promise<void> {
       botSessions: botDraftSessions(),
       canRestoreDraft,
     }
-  })
+  }
+  const result = await finalizeSessionStorageMigration(
+    localStorage,
+    localIds,
+    checkLocal,
+    readLive,
+    launchIds,
+  )
   for (const draft of result.restoredDrafts) {
     const from = rawSessionId(draft)
     refreshMigratedDraft(from, draft)
@@ -933,15 +943,15 @@ let recoveredFromPageCrash = false
 // The sessions of the panes a launch kept for hosts not listed yet.
 const waitingSessions = new Set<string>()
 
-/** Hydrates local saved split/last sessions that are absent from `byId` (e.g. archived sessions). */
+/** Restore the saved panes first. Only a launch without a surviving pane uses lastSessionId. */
 async function hydrateSavedLaunchSessions(): Promise<void> {
-  if (recoveredFromPageCrash) return
+  if (recoveredFromPageCrash || hasPendingSessions()) return
   if (!useSettingsStore.getState().settings.general.restoreLastSession) return
-  if (!hostSupportsArchivedLazy(null)) return
+  const lazy = hostSupportsArchivedLazy(null)
   const { byId } = useSessionsStore.getState()
   const missing = new Set<string>()
   const parsed = readLayout(savedLayout)
-  if (parsed) {
+  if (lazy && parsed) {
     for (const pane of allPanes(parsed)) {
       if (
         pane.view.kind === 'session' &&
@@ -952,22 +962,34 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
       }
     }
   }
-  if (lastSessionId && hostOfSessionKey(lastSessionId) === null && !byId[lastSessionId]) {
-    missing.add(lastSessionId)
+  if (missing.size) {
+    await Promise.allSettled(
+      [...missing].map((id) => hydrateSessionSummary(id, null, { includeFamily: true })),
+    )
   }
-  if (missing.size === 0) return
-  await Promise.allSettled(
-    [...missing].map((id) => hydrateSessionSummary(id, null, { includeFamily: true })),
-  )
+  const { target } = currentLaunchTarget()
+  if (!target || hasPendingSessions()) return
+  if (target.kind === 'layout') {
+    const ids = new Set<string>()
+    for (const { view } of allPanes(target.layout)) {
+      const id = view.kind === 'session' ? view.sessionId : view.parentId
+      if (id) ids.add(id)
+    }
+    if (ids.size) await finalizePendingSessionMigration(ids)
+    return
+  }
+  if (!lastSessionId) return
+  await finalizePendingSessionMigration(new Set([lastSessionId]))
+  if (
+    lazy &&
+    hostOfSessionKey(lastSessionId) === null &&
+    !useSessionsStore.getState().byId[lastSessionId]
+  ) {
+    await hydrateSessionSummary(lastSessionId, null, { includeFamily: true })
+  }
 }
 
-/**
- * Leaves the launch view for the session shown when the app last closed, as Settings › General
- * allows, else for New session.
- */
-function finishLaunch(): void {
-  launched = true
-  if (hasPendingSessions()) return
+function currentLaunchTarget() {
   const { main } = useViewStore.getState()
   // A viewer opened while launch was restoring would go back to the launch view, which nothing
   // leaves again: what launch shows goes beneath it, and the viewer opens over that.
@@ -991,6 +1013,17 @@ function finishLaunch(): void {
       )
     },
   })
+  return { target, over, byId }
+}
+
+/**
+ * Leaves the launch view for the session shown when the app last closed, as Settings › General
+ * allows, else for New session.
+ */
+function finishLaunch(): void {
+  launched = true
+  if (hasPendingSessions()) return
+  const { target, over, byId } = currentLaunchTarget()
   withAutomaticNavigation(() => {
     if (target?.kind === 'layout') {
       for (const pane of allPanes(target.layout)) {
@@ -1605,6 +1638,7 @@ export function bootstrap(): Promise<unknown> {
     void tellDamagedRecords(null) // yuyu: ours
     return hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
+      void finalizePendingSessionMigration()
       void showUnreadableNotices(null)
       void watchUnreadFiles()
       scheduleMarketplaceWarmup()

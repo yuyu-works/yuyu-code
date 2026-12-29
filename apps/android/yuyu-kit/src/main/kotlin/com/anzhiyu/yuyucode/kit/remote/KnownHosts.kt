@@ -401,6 +401,14 @@ class KnownHostStore(val file: File) {
         find(id)?.copy(displayName = KnownHost.normalizeHostDisplayName(displayName))?.also(::save)
     }
 
+    /** Discovery can wait for region data while the pairing changes. */
+    fun updateDiscoveredRelay(expected: KnownHost, relay: HostRelay, lastRelay: String?): Boolean = synchronized(lock) {
+        if (expected.wasRemoved || find(expected.id) != expected) return false
+        val updated = expected.copy(relay = relay, lastRelay = lastRelay ?: expected.lastRelay)
+        if (updated != expected) save(updated)
+        true
+    }
+
     /** 新增或按公钥 ID 覆盖已有主机。A damaged entry of the same computer gives way too. */
     fun save(host: KnownHost) = edit { list ->
         val written = YuyuJson.encodeToJsonElement(KnownHost.serializer(), host)

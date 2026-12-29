@@ -846,6 +846,125 @@ describe('createDeepLinkNavigationCoordinator', () => {
     expect(resolutions).toEqual([{ kind: 'open-task', taskId: 'task-42' }])
   })
 
+  it('starts an artifact read for an unread online host without waiting for a viewer', async () => {
+    const artifact = { id: 'new-artifact', version: 1 }
+    const command = { kind: 'open-artifact', artifactId: artifact.id, fromDeepLink: true } as const
+    const hidden = new Set<string>()
+    const resolutions: unknown[] = []
+    const watching: boolean[] = []
+    const read = deferred<void>()
+    let loaded = false
+    const hydrateArtifact = vi.fn(async () => {
+      await read.promise
+      loaded = true
+      return { status: 'found', artifact } as const
+    })
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: {},
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        artifactsLoaded: true,
+        hiddenArtifactIds: hidden,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        remoteHosts: [{ id: HOST_A, connection: { state: 'online' } }],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => true,
+        isRemoteHostListsFailed: () => false,
+        isRemoteHostArtifactsRead: () => loaded,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: () => null,
+      hydrateArtifact,
+      onPendingChange: (pending, target) =>
+        watching.push(pending && target?.kind === 'open-artifact'),
+      onResolve: (result) => resolutions.push(result),
+    })
+    coordinator.submit(command)
+    coordinator.notify()
+    expect(hydrateArtifact).toHaveBeenCalledTimes(1)
+    coordinator.cancel()
+    read.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions).toEqual([])
+
+    loaded = false
+    coordinator.submit(command)
+    hidden.add(artifact.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions).toEqual([{ kind: 'failed', reason: 'artifact_not_found', notify: true }])
+
+    loaded = false
+    hidden.clear()
+    coordinator.submit(command)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-artifact', artifact, place: null })
+    expect(hydrateArtifact).toHaveBeenCalledTimes(3)
+    expect(coordinator.isPending()).toBe(false)
+    expect(watching).toEqual([true, false, true, false, true, false])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retries a failed list read and keeps watching a host that connects during refresh', async () => {
+    const artifact = { id: 'fresh', version: 1 }
+    const command = { kind: 'open-artifact', artifactId: artifact.id, fromDeepLink: true } as const
+    const resolutions: unknown[] = []
+    const artifactsById: Record<string, typeof artifact> = {}
+    let retry = false
+    let status: 'loading' | 'failed' | 'ready' = 'loading'
+    const hydrateArtifact = vi.fn(async () => {
+      status = retry ? 'ready' : 'failed'
+      return { status: 'error' } as const
+    })
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: {},
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        artifactsById,
+        artifactsLoaded: status === 'ready',
+        artifactsError: status === 'failed' ? 'unavailable' : null,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        remoteHosts: retry
+          ? [
+              { id: HOST_A, connection: { state: 'connecting' } },
+              { id: HOST_B, connection: { state: 'online' } },
+            ]
+          : [],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => false,
+        isRemoteHostListsFailed: () => false,
+        isRemoteHostArtifactsFailed: (id) => id === HOST_B,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: () => null,
+      hydrateArtifact,
+      onResolve: (result) => resolutions.push(result),
+    })
+    coordinator.submit(command)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(resolutions).toEqual([{ kind: 'failed', reason: 'load_failed', notify: true }])
+    // The local read recovers, but a different host fails before the target connects.
+    retry = true
+    coordinator.submit(command)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hydrateArtifact).toHaveBeenCalledTimes(2)
+    expect(coordinator.isPending()).toBe(true)
+    artifactsById[artifact.id] = artifact
+    coordinator.notify()
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-artifact', artifact, place: null })
+    expect(coordinator.isPending()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('opens existing artifacts, refreshes when missing from cache, and reports missing or hidden artifacts', async () => {
     const artifactId = 'art_01M8YG41KWYR99RSENN8EMKZHW'
     const hiddenId = 'art_01M8YG41KWYR99RSENN8EMKZHX'

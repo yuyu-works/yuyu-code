@@ -3,6 +3,8 @@
 import type { HostParams } from '@shared/agent-host'
 import type { PortDevice } from '@shared/remote/device'
 import type { AgentId, FromDevice, UserContent } from '@shared/thread'
+import type { CommentBatchTracker } from '../artifacts/comment-batches'
+import type { CommentDelivery } from '../sends'
 import type { SessionManager } from '../sessions'
 
 export interface SessionSendRpcDeps {
@@ -10,7 +12,7 @@ export interface SessionSendRpcDeps {
   shareSurfaces(sessionId: string, content: readonly UserContent[]): void
   runUserSend<T>(sessionId: string, fn: () => Promise<T>): Promise<T>
   fromDevice(device: PortDevice | null): FromDevice | undefined
-  isCommentBatchStopped(batchId: string): boolean
+  commentBatches: Pick<CommentBatchTracker, 'isStopped' | 'deliver'>
   noteAgentUsed(agentId: AgentId): void
 }
 
@@ -57,6 +59,7 @@ export function runSessionQueueRpc(
     content,
     comments,
     commentBatch,
+    commentScopes,
     language,
     requestId,
     unarchive,
@@ -66,20 +69,30 @@ export function runSessionQueueRpc(
   const { sessions } = deps
   sessions.assertUserWritable(sessionId)
   deps.shareSurfaces(sessionId, content)
-  const queueOptions = {
-    ...(language !== undefined ? { language } : {}),
-    ...(requestId !== undefined ? { requestId } : {}),
-    ...(commentBatch !== undefined ? { commentBatch } : {}),
-    ...(unarchive ? { unarchive } : {}),
-    source: 'user' as const,
-  }
   sessions.dropUnreadMark(sessionId)
   return deps.runUserSend(sessionId, () => {
-    if (commentBatch && deps.isCommentBatchStopped(commentBatch.batchId)) {
+    if (commentBatch && deps.commentBatches.isStopped(commentBatch.batchId)) {
       return Promise.resolve({ itemId: null })
     }
-    const from = deps.fromDevice(device)
-    return sessions.queue(sessionId, content, portId, from, comments, queueOptions)
+    const enqueue = (commentDelivery?: CommentDelivery) =>
+      sessions.queue(sessionId, content, portId, deps.fromDevice(device), comments, {
+        commentDelivery,
+        language,
+        requestId,
+        commentBatch,
+        unarchive,
+        source: 'user',
+      })
+    return commentBatch && commentScopes && requestId
+      ? deps.commentBatches.deliver(
+          sessions.sends,
+          sessionId,
+          requestId,
+          commentBatch,
+          commentScopes,
+          enqueue,
+        )
+      : enqueue()
   })
 }
 

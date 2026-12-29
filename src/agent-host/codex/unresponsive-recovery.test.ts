@@ -22,7 +22,8 @@ import type { SessionEvents, SessionManagerDeps } from '../sessions/deps'
 import { EnvironmentService } from '../shell-env'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
 import { SystemProxyEnv } from '../system-proxy-env'
-import { FakeAppServer, FakeRpcError, threadResponse } from '../testing/fake-app-server'
+import { FakeAppServer, FakeRpcError, threadResponse, turn } from '../testing/fake-app-server'
+import * as usage from '../vendor-usage/codex'
 import { hostSettings } from '../../main/settings-schema'
 import { CodexConnection } from './connection'
 import { codexFatalRuntimeStderr } from './fatal-stderr'
@@ -134,6 +135,108 @@ describe('RpcPeer AbortSignal cancellation', () => {
 })
 
 describe('CodexConnection liveness probing on stalled control-plane RPCs', () => {
+  it('keeps traffic that arrived before an older server declined the local probe', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    server.on('config/read', () => {
+      server.notify('turn/started', { threadId: 'other', turn: { id: 'turn' } })
+      throw new FakeRpcError(-32601, 'method not found: config/read')
+    })
+    server.on('account/read', () => new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const probing = connection.probeLiveness()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await probing).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
+  it('honors an auth_required response at 17s before the probe answers at 20s', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    const account = Promise.withResolvers<unknown>()
+    const config = Promise.withResolvers<unknown>()
+    server.on('account/read', () => account.promise)
+    server.on('config/read', () => config.promise)
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/tmp/work').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(17_000)
+      expect(server.sent('config/read')).toEqual([{ includeLayers: false }])
+      account.resolve({ account: null, requiresOpenaiAuth: true })
+      await vi.advanceTimersByTimeAsync(3_000)
+      config.resolve({ config: {} })
+      expect(await opening).toMatchObject({ kind: 'auth_required' })
+      expect(server.sent('thread/start')).toHaveLength(0)
+      expect(h.unresponsive).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
+  it('keeps a sign-in reply at 12s when the local probe cannot answer until 21s', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    const before = h.accounts.length
+    const account = Promise.withResolvers<unknown>()
+    const config = Promise.withResolvers<unknown>()
+    server.on('account/read', () => account.promise)
+    server.on('config/read', () => config.promise)
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/tmp/work').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(12_000)
+      account.resolve({ account: { type: 'apiKey' }, requiresOpenaiAuth: true })
+      await vi.advanceTimersByTimeAsync(9_000)
+      config.resolve({ config: {} })
+      expect(h.unresponsive).toEqual([])
+      expect(h.accounts).toHaveLength(before + 1)
+      expect(await opening).toMatchObject({ sessionId: 'thread-1' })
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
+  it('probes at 15s and opens immediately when only the account read hangs', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    server.on('account/read', () => new Promise(() => {}))
+    server.on('config/read', () => ({ config: {} }))
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/tmp/work').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(server.sent('config/read')).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await opening).toMatchObject({ sessionId: 'thread-1' })
+      expect(server.sent('config/read')).toEqual([
+        { includeLayers: false },
+        { includeLayers: true, cwd: '/tmp/work' },
+      ])
+      expect(h.unresponsive).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
   it('keeps a busy server and probes again after another thread stops streaming', async () => {
     const server = new FakeAppServer()
     const h = connectionHooks()
@@ -371,6 +474,140 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
       server.on('config/read', () => new Promise(() => {}))
       expect(await connection.probeLiveness(25)).toBe(false)
     } finally {
+      connection.close()
+    }
+  })
+})
+
+describe('Codex /status on a responsive server with stalled account requests', () => {
+  it('counts a late status response as traffic during another probe without applying it', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const balances = vi.fn()
+    h.hooks.balances = balances
+    server.on('initialize', () => ({ userAgent: 'Codex/0.166.0' }))
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    const { sessionId } = await connection.newSession('/tmp/work')
+    const limits = Promise.withResolvers<unknown>()
+    server.on('account/rateLimits/read', () => limits.promise)
+    server.on('config/read', () => new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const status = connection.prompt(sessionId, [{ type: 'text', text: '/status' }])
+      await vi.advanceTimersByTimeAsync(7_000)
+      const probe = connection.probeLiveness()
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(await status).toMatchObject({ stopReason: 'end_turn' })
+      limits.resolve({ rateLimits: { credits: { hasCredits: true, balance: '30' } } })
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(await probe).toBe(true)
+      expect(balances).not.toHaveBeenCalled()
+      const quiet = connection.probeLiveness()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await quiet).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
+  it('keeps the status deadline when the connection closes during local account lookup', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    server.on('initialize', () => ({ userAgent: 'Codex/0.166.0' }))
+    server.on('account/read', () => {
+      throw new FakeRpcError(-32000, 'account unavailable')
+    })
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    const { sessionId } = await connection.newSession('/tmp/work')
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'developer@example.com', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    }))
+    const lookup = vi.spyOn(usage, 'readCodexAccountId').mockReturnValue(new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const finished = vi.fn()
+      const status = connection.prompt(sessionId, [{ type: 'text', text: '/status' }])
+      void status.then(finished, finished)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lookup).toHaveBeenCalledOnce()
+      connection.close()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(finished).toHaveBeenCalledWith(expect.objectContaining({ kind: 'closed' }))
+    } finally {
+      lookup.mockRestore()
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
+  it.each([
+    ['account/rateLimits/read', 'timeout'],
+    ['account/read', 'timeout'],
+    ['account/rateLimits/read', 'cancel'],
+    ['account/read', 'cancel'],
+  ])('releases the session after %s %s and ignores late replies', async (method, action) => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const balances = vi.fn()
+    h.hooks.balances = balances
+    // Keep local history out of the fake clock and exercise the uncached account path.
+    server.on('initialize', () => ({ userAgent: 'Codex/0.166.0' }))
+    server.on('config/read', () => ({ config: {} }))
+    if (method === 'account/read') {
+      server.on('account/read', () => {
+        throw new FakeRpcError(-32000, 'account not available yet')
+      })
+    }
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    const { sessionId } = await connection.newSession('/tmp/work')
+    const before = server.sent(method).length
+    const accounts = h.accounts.length
+    const stalled = Promise.withResolvers<unknown>()
+    server.on(method, () => stalled.promise)
+    vi.useFakeTimers()
+    try {
+      const finished = vi.fn()
+      const status = connection.prompt(sessionId, [{ type: 'text', text: '/status' }])
+      void status.then(finished, finished)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.sent(method)).toHaveLength(before + 1)
+      if (action === 'cancel') {
+        await connection.cancel(sessionId)
+        await vi.advanceTimersByTimeAsync(0)
+      } else {
+        await vi.advanceTimersByTimeAsync(9_999)
+        expect(finished).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      expect(finished).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: action === 'cancel' ? 'cancelled' : 'end_turn' }),
+      )
+
+      const next = connection.prompt(sessionId, [{ type: 'text', text: 'continue' }])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.sent('turn/start')).toHaveLength(1)
+      stalled.resolve({
+        account: { type: 'apiKey' },
+        requiresOpenaiAuth: true,
+        rateLimits: { limitId: 'codex', credits: { hasCredits: true, balance: '30' } },
+      })
+      server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1') })
+      server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+      expect(await next).toMatchObject({ stopReason: 'end_turn' })
+      expect(h.accounts).toHaveLength(accounts)
+      expect(balances).not.toHaveBeenCalled()
+      expect(h.unresponsive).toEqual([])
+      expect(connection.isClosed).toBe(false)
+    } finally {
+      vi.useRealTimers()
       connection.close()
     }
   })

@@ -8,6 +8,7 @@ import type { BotWorkspaceFileContent, DeviceBotWorkspaceFileContent } from '@sh
 import type { DeviceFileContent, FileContent } from '@shared/files'
 import type { MediaGrant, MediaOpenResult } from '@shared/media'
 import {
+  MAX_FILE_STREAMS,
   MAX_MEDIA_STREAMS,
   type FileArchiveParams,
   type FileArchiveResult,
@@ -63,30 +64,42 @@ export const FILE_READ_PIPELINE = 3
  */
 export const MAX_CONCURRENT_MEDIA_READS = Math.max(1, MAX_MEDIA_STREAMS - 4)
 
-interface MediaReadQueueState {
+interface ReadQueueState {
   active: number
   queue: Array<{ probe: boolean; wake: () => void }>
 }
 
-const mediaReadQueues = new WeakMap<HostLink, MediaReadQueueState>()
+// The host counts file and media streams separately, including zero-length probes.
+const mediaReadQueues = new WeakMap<HostLink, ReadQueueState>()
+const fileReadQueues = new WeakMap<HostLink, ReadQueueState>()
 
-function mediaReadQueueOf(link: HostLink): MediaReadQueueState {
-  let state = mediaReadQueues.get(link)
-  if (!state) {
-    state = { active: 0, queue: [] }
-    mediaReadQueues.set(link, state)
-  }
-  return state
-}
-
-async function requestMediaRead(
+function requestRead(
   link: HostLink,
+  method: 'media.read',
   params: MediaReadParams,
   signal?: AbortSignal,
-): Promise<ReadResult> {
-  if (signal?.aborted) throw new DOMException('The media read was aborted', 'AbortError')
-  const state = mediaReadQueueOf(link)
-  if (state.active < MAX_CONCURRENT_MEDIA_READS) {
+): Promise<ReadResult>
+function requestRead(
+  link: HostLink,
+  method: 'file.read',
+  params: FileReadParams,
+  signal?: AbortSignal,
+): Promise<FileBytesResult>
+async function requestRead(
+  link: HostLink,
+  method: 'media.read' | 'file.read',
+  params: MediaReadParams | FileReadParams,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  if (signal?.aborted) throw new DOMException('The read was aborted', 'AbortError')
+  const queues = method === 'file.read' ? fileReadQueues : mediaReadQueues
+  const limit = method === 'file.read' ? MAX_FILE_STREAMS : MAX_CONCURRENT_MEDIA_READS
+  let state = queues.get(link)
+  if (!state) {
+    state = { active: 0, queue: [] }
+    queues.set(link, state)
+  }
+  if (state.active < limit) {
     state.active++
   } else {
     await new Promise<void>((resolve, reject) => {
@@ -100,7 +113,7 @@ async function requestMediaRead(
       const onAbort = () => {
         const index = state.queue.indexOf(entry)
         if (index >= 0) state.queue.splice(index, 1)
-        reject(new DOMException('The media read was aborted', 'AbortError'))
+        reject(new DOMException('The read was aborted', 'AbortError'))
       }
       if (entry.probe) {
         let at = state.queue.length
@@ -118,10 +131,8 @@ async function requestMediaRead(
     })
   }
   try {
-    if (signal?.aborted) throw new DOMException('The media read was aborted', 'AbortError')
-    return (await (signal
-      ? link.request('media.read', params, signal)
-      : link.request('media.read', params))) as ReadResult
+    if (signal?.aborted) throw new DOMException('The read was aborted', 'AbortError')
+    return await (signal ? link.request(method, params, signal) : link.request(method, params))
   } finally {
     const next = state.queue.shift()
     if (next) {
@@ -278,11 +289,12 @@ async function readPart(
   }
   try {
     if (known.kind === 'file' && known.fileParams) {
-      const read = (await link.request(
+      const read = await requestRead(
+        link,
         'file.read',
         { ...known.fileParams, offset, length },
         signal,
-      )) as FileBytesResult
+      )
       if (signal?.aborted) return { kind: 'cancelled' }
       if (read.kind === 'not_found') return { kind: 'not_found', error: 'File not found on host' }
       if (read.kind === 'forbidden') return { kind: 'failed', error: 'Permission denied' }
@@ -315,7 +327,7 @@ async function readPart(
         bytes: read.bytes,
       }
     }
-    const read = await requestMediaRead(link, { ...known.params, offset, length }, signal)
+    const read = await requestRead(link, 'media.read', { ...known.params, offset, length }, signal)
     if (signal?.aborted) return { kind: 'cancelled' }
     if (read.kind === 'not_found') return { kind: 'not_found', error: 'File not found on host' }
     if (read.kind === 'forbidden') return { kind: 'failed', error: 'Permission denied' }
@@ -455,7 +467,7 @@ function isCount(value: unknown): value is number {
 
 /** A grant as a window's would be, for a file on the host. */
 async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpenResult> {
-  const about = await requestMediaRead(link, { ...params, length: 0 })
+  const about = await requestRead(link, 'media.read', { ...params, length: 0 })
   if (about.kind !== 'granted') return about
   const { media } = about
   const mediaMeta = media as VersionedMeta
@@ -503,7 +515,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
     keep(cachedBlob.url, cachedBlob.size)
     return { kind: 'granted', grant: { ...shown, url: cachedBlob.url } }
   }
-  const read = await requestMediaRead(link, params)
+  const read = await requestRead(link, 'media.read', params)
   if (read.kind !== 'granted') return read
   if (read.media.size > MAX_MEDIA_BYTES) {
     return { kind: 'granted', grant: { ...shown, size: read.media.size, tooLarge: true } }
@@ -658,9 +670,11 @@ async function readPipelinedFile(options: {
         scheduledOffset = offset
         fill()
       }
-      const next = queue.shift()
+      // Keep the current read reachable by abortQueued until the host answers.
+      const next = queue[0]
       if (!next) break
       const part = await next.promise
+      queue.shift()
       if (part.kind === 'cancelled' || signal.aborted) {
         abortQueued()
         return { cancelled: true, offset, total }
@@ -950,11 +964,7 @@ export async function downloadRemoteFileWeb(
     path: params.path,
     ...(params.projectPath ? { projectPath: params.projectPath } : {}),
   }
-  const about = (await link.request('file.read', {
-    ...fileParams,
-    offset: 0,
-    length: 0,
-  })) as FileBytesResult
+  const about = await requestRead(link, 'file.read', { ...fileParams, offset: 0, length: 0 })
   if (about.kind === 'is_directory') {
     const base =
       remoteArchiveBaseName(params.suggestedName) ||

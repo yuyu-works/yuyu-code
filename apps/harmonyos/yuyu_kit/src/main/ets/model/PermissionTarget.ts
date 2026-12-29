@@ -59,6 +59,8 @@ const LINE_MARK: string = ' ⏎ ';
 const LINE_END: string = '\0';
 /** What is wider than this is not allowed from a line, as on the computer and the other phones (wide characters count 2). */
 export const TARGET_LINE_UNITS: number = 60;
+/** A batch row can wrap a single command without truncating it. */
+const BATCH_COMMAND_UNITS: number = 120;
 /** More blanks in a row than this are shown as a mark, so that what follows them stays in sight. */
 const LONGEST_BLANK_RUN: number = 16;
 const TAB_WIDTH: number = 4;
@@ -743,7 +745,9 @@ function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string
  * Whether a place with one line may allow the request: `permissionTargetLine` shows all of it, it is short,
  * and it is one step or one file. The computer has the same rule for the notifications it sends.
  */
-export function permissionFitsLine(permission: PermissionRequest, folder: string = ''): boolean {
+export function permissionFitsLine(
+  permission: PermissionRequest, folder: string = '', layout: 'line' | 'batch' = 'line',
+): boolean {
   if (permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
   if (target.missing || target.inputMissing) return false;
@@ -751,15 +755,18 @@ export function permissionFitsLine(permission: PermissionRequest, folder: string
   if (target.kind === 'command' && SEVERAL_STEPS.test(text)) return false;
   if (target.kind !== 'tool' && target.detail.length > 0) return false;
   if (!plainOnLine(text) || !plainOnLine(detailSource(target.detail))) return false;
-  if (widthUnits(permissionTargetLine(target, true, 'raw')) > TARGET_LINE_UNITS) return false;
+  const raw = permissionTargetLine(target, true, 'raw');
+  const limit = layout === 'batch' && target.kind === 'command' && raw === text
+    ? BATCH_COMMAND_UNITS : TARGET_LINE_UNITS;
+  if (widthUnits(raw) > limit) return false;
   if (target.legacyTitle !== undefined) {
     // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
     // then the actual line including its input and any line-count prefix (longer in English).
     if (widthUnits(visibleText(target.legacyTitle)) > TARGET_LINE_UNITS) return false;
     if (widthUnits(legacyTargetLine(target, target.legacyTitle)) > TARGET_LINE_UNITS) return false;
   }
-  if (widthUnits(permissionTargetLine(target, true)) > TARGET_LINE_UNITS) return false;
-  if (widthUnits(permissionTargetLine(target, false)) > TARGET_LINE_UNITS) return false;
+  if (widthUnits(permissionTargetLine(target, true)) > limit) return false;
+  if (widthUnits(permissionTargetLine(target, false)) > limit) return false;
   return true;
 }
 

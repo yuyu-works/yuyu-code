@@ -37,7 +37,14 @@ final class HandoffTransport: Transport {
   func drained(below limit: Int) async { await inner.drained(below: limit) }
 
   func close() {
+    // A discarded candidate can have a frame queued with no reader left to take it.
+    let pump = state.withLock { state in
+      if state.ended == nil { state.ended = TransportError.closed }
+      defer { state.pump = nil }
+      return state.pump
+    }
     inner.close()
+    pump?.resume()
   }
 
   func receive() async throws -> Data {
@@ -127,7 +134,7 @@ final class HandoffTransport: Transport {
           // Waits until a reader takes it, so the host's sending still waits on this side's reading.
           await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let taken = state.withLock { state in
-              if state.ready.isEmpty { return true }
+              if state.ready.isEmpty || state.ended != nil { return true }
               state.pump = continuation
               return false
             }

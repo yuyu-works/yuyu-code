@@ -81,7 +81,7 @@ public struct NewSessionAccount: Sendable, Equatable {
 
   public init?(
     agents: [AgentStatus], settings: HostSettings?, last: String?, explicit: NewSessionChoice? = nil,
-    waiting: Bool = false, requiresChoice: Bool = false
+    waiting: Bool = false, requiresChoice: Bool = false, previousAutomatic: NewSessionChoice? = nil
   ) {
     guard !waiting else { return nil }
     let menu = agents.menuAgents.filter { settings?.disabledAgents.contains($0.id) != true }
@@ -90,7 +90,12 @@ public struct NewSessionAccount: Sendable, Equatable {
       id = explicit.id
       return
     }
-    guard !requiresChoice, let first = menu.first else { return nil }
+    guard let first = menu.first else { return nil }
+    if requiresChoice {
+      guard menu.count == 1, first.registered == true, first.eligibleForDefault,
+        previousAutomatic?.matches(first) != false
+      else { return nil }
+    }
     id = settings?.sessionDefault(in: menu)
       ?? menu.first { $0.id == last }?.id ?? first.id
   }
@@ -213,7 +218,7 @@ public struct SessionAccountSettings: Sendable {
   }
 
   public func readAfterResume(on client: HostClient, connection: Int) async -> Resume? {
-    guard waiting else { return nil }
+    guard waiting || requiresChoice else { return nil }
     do {
       let settings = try await client.hostSettings()
       return Resume(revision: revision, connection: connection, settings: settings, unsupported: false)

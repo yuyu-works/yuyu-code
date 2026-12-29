@@ -1,5 +1,5 @@
 // Applies self-hosted relay links from KETTU_RELAY_LINK / KETTU_RELAY_LINKS at daemon startup.
-// Bounded to MAX_SAVED_OWN_RELAYS entries and cancellable on shutdown or startup rollback so a
+// Bounded to MAX_SAVED_OWN_RELAYS addresses and cancellable on shutdown or startup rollback so a
 // stopping daemon never writes settings or access keys after handing off its data directory.
 
 import {
@@ -77,16 +77,12 @@ async function applyRelayLink(link: string, options: DaemonRelayEnvOptions): Pro
 }
 
 async function applyRelayLinks(raw: string, options: DaemonRelayEnvOptions): Promise<void> {
-  const allItems = raw
+  const items = raw
     .split(/[\r\n,]+/)
     .map((item) => item.trim())
     .filter((item) => item.length > 0)
-  if (allItems.length > MAX_SAVED_OWN_RELAYS) {
-    options.log.warn(
-      `${RELAY_LINKS_ENV} lists ${allItems.length} relays; only the first ${MAX_SAVED_OWN_RELAYS} will be applied`,
-    )
-  }
-  const items = allItems.slice(0, MAX_SAVED_OWN_RELAYS)
+  const addresses = new Set<string>()
+  let warned = false
   // The log names a relay by its place in the variable, since its address and key are private.
   for (const [index, item] of items.entries()) {
     if (stopped(options)) return
@@ -95,6 +91,19 @@ async function applyRelayLinks(raw: string, options: DaemonRelayEnvOptions): Pro
     if (!parsed?.key) {
       options.log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
       continue
+    }
+    // A later link can update the same relay without using another slot.
+    if (!addresses.has(parsed.url)) {
+      if (addresses.size >= MAX_SAVED_OWN_RELAYS) {
+        if (!warned) {
+          options.log.warn(
+            `${RELAY_LINKS_ENV} lists ${items.length} relays; only the first ${MAX_SAVED_OWN_RELAYS} distinct addresses will be applied`,
+          )
+          warned = true
+        }
+        continue
+      }
+      addresses.add(parsed.url)
     }
     const existing = options.getOwnRelays().find((entry) => entry.url === parsed.url)
     if (existing) {

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentId, SideChatEntry, ThreadEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { useKeyboardShortcuts } from '@renderer/app/shortcuts'
@@ -27,9 +27,12 @@ import {
   keepSide,
   loadSides,
   openSide,
+  pickEarlier,
   pickNoticeSide,
 } from '@renderer/features/side-window/side-actions'
+import { SideChatContext } from '@renderer/features/side-window/side-context'
 import SideWindow from '@renderer/features/side-window/side-window'
+import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { useAgentsStore } from '@renderer/stores/agents'
@@ -360,6 +363,38 @@ it('selects a notified side chat only under its own host and parent', () => {
   sessions.upsert({ ...base, id: side, side: { of: parent, access: 'read', readAt: 1 } })
   pickNoticeSide(parent, 'review')
   expect(sideWindowOf(parent)).toMatchObject({ open: true, shown: side })
+})
+
+it.each([
+  { agentId: 'opencode', mainAgent: 'codex', readOnly: true },
+  { agentId: 'codex', mainAgent: 'opencode', readOnly: false },
+] as const)('checks read-only for the $agentId side chat', ({ agentId, mainAgent, readOnly }) => {
+  const mainId = 'pinned'
+  const sideId = 'side-read-only'
+  onTestFinished(() => useSessionsStore.getState().remove(sideId))
+  const sessions = useSessionsStore.getState()
+  const main = sessions.byId[mainId]
+  if (!main) throw new Error('Missing main session')
+  sessions.upsert({ ...main, agentId: mainAgent })
+  sessions.upsert({
+    ...main,
+    id: sideId,
+    agentId,
+    parentId: mainId,
+    side: { of: mainId, access: 'follow', readAt: 1 },
+  })
+  setSideWindow(mainId, {
+    open: true,
+    shown: sideId,
+    setup: { way: 'cached', readOnly, rereads: null },
+  })
+  const { result } = renderHook(useSideComposer, {
+    wrapper: ({ children }) => (
+      <SideChatContext.Provider value={{ mainId, sideId }}>{children}</SideChatContext.Provider>
+    ),
+  })
+  const read = result.current?.mode.approvalModes?.find((mode) => mode.id === 'read')
+  expect(read?.disabled).toBe(agentId === 'opencode')
 })
 
 it('asks OpenCode in a side chat that follows the main chat permissions', async () => {
@@ -702,6 +737,52 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(sideDraft(main).text).toBe('unsent legacy text')
   expect(view.container.querySelector('details')?.textContent).toContain('unsent legacy text')
   expect(readDraft(id)).toBe('')
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: 'Earlier side chat' }))
+  await settle()
+  expect(sideInput()?.value).toBe('unsent legacy text')
+  fireEvent.change(sideInput()!, { target: { value: 'Continue editing' } })
+  expect(sideDraft(main).text).toBe('Continue editing')
+  expect(readDraft(id)).toBe('')
+  expect(methods).not.toContain('sessions.sideAsk')
+})
+
+it('keeps an earlier chat selected when a fresh side chat finishes opening late', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  const opening = Promise.withResolvers<void>()
+  const request = vi.fn(async (method: string) => {
+    if (method !== 'sessions.sideOpen') throw new Error(method)
+    await opening.promise
+    return {
+      ...useSessionsStore.getState().byId[main],
+      id,
+      parentId: main,
+      side: { of: main, access: 'read', readAt: null },
+    }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow(main, { open: true, setup: { way: 'cached', readOnly: true, rereads: null } })
+  openSideChat(main, 'Earlier passage')
+  pickEarlier(main)
+  openSide(main, {
+    fresh: true,
+    passage: { text: 'New passage', entryId: 'a', start: 0, end: 11 },
+  })
+  const view = renderSideWindow()
+  await settle()
+  expect(view.container.querySelector('.ks-side__note')).not.toBeNull()
+  expect(sideInput()).toBeNull()
+  act(() => pickEarlier(main))
+  expect(sideWindowOf(main).openingFresh).toBe(false)
+  await act(async () => opening.resolve())
+  await settle()
+  expect(sideWindowOf(main).shown).toBe(main)
+  expect(sideDraft(main).quote).toBe('Earlier passage')
+  expect(readDraft(id)).toBe('')
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
 it('does not silently switch read-only access when keeping a side chat on an older host', async () => {
@@ -818,4 +899,202 @@ it('disables write actions in the side-window menu when viewing kept history or 
     exportItem: false,
     del: false,
   })
+})
+
+function borrowedChat(agentId: AgentId) {
+  const replica = thread('pinned')
+  replica.state.session.agentId = agentId
+  replica.state.session.sideChat.route = 'none'
+  useSessionsStore.getState().upsert({ ...useSessionsStore.getState().byId.pinned!, agentId })
+  useThreadsStore.setState({ replicas: { pinned: replica } as never })
+}
+
+function renderSideWindow() {
+  return render(
+    <TooltipProvider>
+      <SideWindow sessionId="pinned" />
+    </TooltipProvider>,
+  )
+}
+
+it('picks an available agent for a first side question on an older computer', async () => {
+  borrowedChat('gemini' as AgentId)
+  const candidates = Promise.withResolvers<{ agents: { agentId: string; name: string }[] }>()
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sides')
+      throw Object.assign(new Error('old'), { code: 'unknown_method' })
+    if (method === 'sessions.sideAgents') return candidates.promise
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  openSide('pinned', { question: 'Explain this' })
+  await settle()
+  const view = renderSideWindow()
+  const send = await view.findByRole('button', { name: 'Send' })
+  expect(send.hasAttribute('disabled')).toBe(true)
+  await act(async () => candidates.resolve({ agents: [{ agentId: 'codex', name: 'Codex' }] }))
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAgents')).toHaveLength(1)
+  expect(send.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(send)
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { sessionId: 'pinned', agentId: 'codex', question: 'Explain this' }],
+  ])
+})
+
+it('keeps the draft when the agent list fails and lets the user retry the lookup', async () => {
+  borrowedChat('kimi' as AgentId)
+  let attempts = 0
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sideAgents' && ++attempts === 1) throw new Error('unavailable')
+    return { agents: [] }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow('pinned', {
+    open: true,
+    setup: { way: 'old', readOnly: false, rereads: null },
+  })
+  const view = renderSideWindow()
+  await settle()
+  fireEvent.change(sideInput()!, { target: { value: 'Still here' } })
+  fireEvent.click(view.getByRole('button', { name: 'Retry' }))
+  await settle()
+  expect(attempts).toBe(2)
+  expect(sideInput()?.value).toBe('Still here')
+  expect(view.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true)
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideAsk')).toBe(false)
+})
+
+it('does not offer a borrowed agent on a saved page', async () => {
+  borrowedChat('gemini' as AgentId)
+  const replica = useThreadsStore.getState().replicas.pinned!
+  useThreadsStore.setState({ replicas: { pinned: { ...replica, kept: true } } })
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sideAgents') return { agents: [{ agentId: 'codex', name: 'Codex' }] }
+    return new Promise(() => {})
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow('pinned', {
+    open: true,
+    setup: { way: 'old', readOnly: false, rereads: null },
+  })
+  const view = renderSideWindow()
+  await settle()
+  fireEvent.change(sideInput()!, { target: { value: 'Not yet' } })
+  expect(view.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true)
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideAgents')).toBe(false)
+})
+
+it('uses the available answer agent for a first /btw on an older computer', async () => {
+  borrowedChat('gemini' as AgentId)
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sides')
+      throw Object.assign(new Error('old'), { code: 'unknown_method' })
+    if (method === 'sessions.sideAgents') return { agents: [{ agentId: 'codex', name: 'Codex' }] }
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  writeDraft('pinned', '/btw this')
+  openSide('pinned', { command: '/btw this', question: 'this' })
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { sessionId: 'pinned', agentId: 'codex', question: 'this' }],
+  ])
+  expect(readDraft('pinned')).toBe('')
+})
+
+it('asks Codex beside a Cline conversation without opening a separate session', async () => {
+  borrowedChat('cline' as AgentId)
+  markSessionLocal('side-draft')
+  const earlier = {
+    ...useSessionsStore.getState().byId.pinned!,
+    id: 'side-draft',
+    parentId: 'pinned',
+    title: 'Previous chat',
+    side: { of: 'pinned', access: 'read', readAt: 1 },
+  }
+  useThreadsStore.setState((s) => ({
+    replicas: { ...s.replicas, 'side-draft': thread('side-draft') as never },
+  }))
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sides') {
+      return { sides: [earlier], way: 'separate', readOnly: false, rereads: null }
+    }
+    if (method === 'sessions.sideAgents') return { agents: [{ agentId: 'codex', name: 'Codex' }] }
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  openSide('pinned', { passage: { text: 'This line', entryId: 'a', start: 1, end: 10 } })
+  await settle()
+  const view = renderSideWindow()
+  await settle()
+  expect(view.getByRole('button', { name: 'Open a session' })).toBeTruthy()
+  expect(sideInput()).not.toBeNull()
+  fireEvent.change(sideInput()!, { target: { value: 'Why?' } })
+  fireEvent.click(view.getByRole('button', { name: 'Send' }))
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { agentId: 'codex', question: 'Why?', quote: 'This line' }],
+  ])
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: /Previous chat/ }))
+  await settle()
+  expect(sideInput()).toBeNull()
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: 'Side chat' }))
+  await settle()
+  expect(sideInput()).not.toBeNull()
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideApart')).toBe(false)
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideOpen')).toBe(false)
+})
+
+it('reopens earlier questions and their queue while keeping the new side draft separate', async () => {
+  const failed: SideChatEntry = {
+    id: 'older',
+    question: 'Earlier question',
+    quote: null,
+    agentId: AGENT,
+    route: 'codex',
+    status: 'failed',
+    answer: '',
+    steps: [],
+    saw: null,
+    error: null,
+    askedAt: 1,
+    answeredAt: 2,
+  }
+  const parent = thread('pinned', [failed])
+  const queued = { id: 'later', question: 'Queued question', quote: null, queuedAt: 3 }
+  const session = parent.state.session
+  const sideChat = { ...session.sideChat, queue: [queued] }
+  useThreadsStore.setState({
+    replicas: {
+      pinned: { ...parent, state: { ...parent.state, session: { ...session, sideChat } } },
+    } as never,
+  })
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sideAsk') return { outcome: 'started' }
+    if (method === 'sessions.sideUnqueue') return { removed: true }
+    return new Promise(() => {})
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow('pinned', {
+    open: true,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+  writeDraft('side-draft', 'Do not replace')
+  const view = renderSideWindow()
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: 'Earlier side chat' }))
+  await settle()
+  expect(view.getByText('Queued question')).toBeTruthy()
+  fireEvent.click(view.getByRole('button', { name: 'Retry' }))
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { sessionId: 'pinned', question: 'Earlier question' }],
+  ])
+  expect(readDraft('side-draft')).toBe('Do not replace')
 })

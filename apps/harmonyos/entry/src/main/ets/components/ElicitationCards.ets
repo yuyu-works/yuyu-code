@@ -23,6 +23,10 @@ import type {
   PermissionOption,
   PermissionRequest,
 } from '@yuyu/kit';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import type { AnswerOutcome, AppStore } from '../state/AppStore';
+import type { AnswerCheck } from '@yuyu/kit';
+import { evaluateAnswerOutcome } from '../state/RequestAnswerFeedback';
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { ThemePalette } from '../theme/Palette';
@@ -60,8 +64,20 @@ function cloneLists(source: Record<string, string[]>, key: string, value: string
   return next;
 }
 
+export interface LinkApproval {
+  store: AppStore;
+  sessionId: string;
+  check: AnswerCheck;
+  visible: () => boolean;
+  current: () => boolean;
+  finish?: () => void;
+}
+
 @Component
 export struct ElicitationCard {
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('linkChanged') hostForeground: boolean = true;
+  private linkRevision: number = 0;
+  linkApproval?: () => LinkApproval;
   @Prop @Watch('syncSight') request: PermissionRequest;
   @Prop hostName: string = '';
   @Prop palette: ThemePalette;
@@ -99,7 +115,12 @@ export struct ElicitationCard {
     this.sight.forget();
   }
 
+  linkChanged(): void {
+    this.linkRevision++;
+  }
+
   syncSight(): void {
+    this.linkChanged();
     if (this.request.resolvedOptionId !== undefined) this.sight.forget();
     else this.sight.sync(permissionOpenKey(this.request), true);
   }
@@ -238,23 +259,31 @@ export struct ElicitationCard {
     );
   }
 
-  private openUrlAndAllow(): void {
-    const url = this.request.elicitation?.url ?? '';
+  private async openUrlAndAllow(): Promise<void> {
+    const url = this.request.elicitation?.url;
     const opt = this.allowOption();
-    if (!this.online || this.isBusy() || opt === undefined) return;
-    if (url.length > 0) this.openExternalUrl(url);
-    void this.pending.run(
-      'open',
-      async (): Promise<void> => {
-        await this.onRespondOption(this.request.requestId, opt.optionId);
+    if (!url || !this.hostForeground || !this.online || this.isBusy() || !opt) return;
+    const approval = this.linkApproval?.();
+    if (!approval || !approval.current()) return;
+    const requestId = this.request.requestId;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const revision = this.linkRevision;
+    const current = (): boolean => this.linkRevision === revision && this.hostForeground && this.online &&
+      this.request.requestId === requestId && this.request.elicitation?.url === url && approval.current();
+    let outcome: AnswerOutcome | undefined;
+    const result = await this.pending.run('open', async (): Promise<void> => {
+      outcome = await approval.store.resolveLink(approval.sessionId, requestId, opt.optionId, url, approval.check,
+        { context, visible: approval.visible });
+    }, {
+      groupKey: 'elicitation', timeoutMs: 15000,
+      onError: (err: Error, timedOut: boolean): void => {
+        if (current()) showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert', 3.0);
       },
-      {
-        groupKey: 'elicitation',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert', 3.0);
-        },
-      },
-    );
+    });
+    if (result.status !== 'completed' || !current()) return;
+    const decision = evaluateAnswerOutcome(outcome, this.lang);
+    if (decision.leaveRequest) approval.finish?.();
+    else showAppToast(decision.message, '', undefined, 'alert', 3.0);
   }
 
   private settledLineText(): string {
@@ -265,7 +294,7 @@ export struct ElicitationCard {
     const allowed = permissionAllows(this.request.resultKind);
     if (!allowed) return s.declinedForm.replace('{server}', server);
     const isUrl = this.request.askedElicitation?.kind === 'url' || this.request.elicitation?.kind === 'url';
-    return (isUrl ? s.openedLink : s.submittedForm).replace('{server}', server);
+    return isUrl ? s.allowed : s.submittedForm.replace('{server}', server);
   }
 
   build() {
@@ -394,7 +423,7 @@ export struct ElicitationCard {
               .borderRadius(10)
               .enabled(this.online && !this.isBusy())
               .opacity(this.online && (!this.isBusy() || this.isKeySpinning('open')) ? 1 : 0.55)
-              .onClick((): void => this.openUrlAndAllow());
+              .onClick((): void => { void this.openUrlAndAllow(); });
           }
           .width('100%')
           .padding(10);

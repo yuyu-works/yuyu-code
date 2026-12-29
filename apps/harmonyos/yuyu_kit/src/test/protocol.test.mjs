@@ -211,8 +211,10 @@ test('pairing daemon metadata requires an eligible authenticated welcome and a l
 
 // Use the real pairing channel and RPC codec, with in-memory substitutes for native services.
 async function pairedDaemon(t, discard) {
+  let allowed = true;
   const sent = { 'remote.status': Promise.withResolvers(), 'account.attach': Promise.withResolvers() };
   const fixture = await liveHostFixture({
+    route: discard?.switchAt ? 'relay' : 'direct',
     welcomeFields: discard ? { ...daemonWelcome, features: ['pairing-rollback-v2'] } : daemonWelcome,
     onRequest: request => {
       if (request.method === 'pairing.rollback') {
@@ -236,6 +238,7 @@ async function pairedDaemon(t, discard) {
   LiveHost.beginPairingReview = async () => {
     assert.equal(fixture.messages.length, 0);
     discard?.events.push('review');
+    if (discard?.switchAt === 'review') allowed = false;
     return 'review';
   };
   LiveHost.clearPairingReview = async () => { discard?.events.push('clear'); };
@@ -254,8 +257,13 @@ async function pairedDaemon(t, discard) {
   const host = new LiveHost({
     appVersion: '1', osVersion: '1', device: { name: 'Phone', model: 'test' }, account: grant.account.id,
     getAccount: () => current.account,
+    isOfficialRelayAllowed: () => allowed,
+    getRelayToken: async () => 'account-token',
   }, {
-    onVerificationCode() { host.confirmPairing(true); }, onDisconnect() {}, onReceive() {},
+    onVerificationCode() {
+      if (discard?.switchAt === 'verification') allowed = false;
+      host.confirmPairing(true);
+    }, onDisconnect() {}, onReceive() {},
   });
   t.after(() => host.disconnect());
   const pending = host.pair(pairingLink(fixture.payload), undefined, () => true,
@@ -1258,5 +1266,13 @@ test('the pending link rolls back before disconnect on cancellation or a failed 
       await pairedDaemon(t, { fail, reason, events });
       assert.deepEqual(events, ['review', 'save', 'pairing.rollback', reason === 'removed' ? 'clear' : 'warn']);
     }
+  }
+});
+
+test('official pairing checks permission at review and again before saving', async t => {
+  for (const switchAt of ['review', 'verification']) {
+    const events = [];
+    await pairedDaemon(t, { events, switchAt, reason: 'removed' });
+    assert.deepEqual(events, switchAt === 'review' ? ['review', 'clear'] : ['review', 'pairing.rollback', 'clear']);
   }
 });

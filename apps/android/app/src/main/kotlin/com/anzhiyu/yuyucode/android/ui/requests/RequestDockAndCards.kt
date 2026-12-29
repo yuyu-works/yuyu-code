@@ -1,6 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
-import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import com.anzhiyu.yuyucode.android.ui.common.allowExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -65,7 +65,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -677,7 +676,11 @@ private fun PermissionRequestBody(
 ) {
     val colors = Palette.colors
     val tool = request.tool
-    val options = request.permission.options
+    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
+    val clippedEdit = request.isClippedEdit(presentation)
+    val options = remember(request.permission.options, clippedEdit) {
+        request.permission.options.filterNot { clippedEdit && it.kind == PermissionKind.ALLOW_ALWAYS }
+    }
 
     val diffs = remember(tool) {
         tool.content.filterIsInstance<ToolContent.Diff>()
@@ -696,7 +699,6 @@ private fun PermissionRequestBody(
     val risk = remember(request.permission, tool.toolKind) {
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
-    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
     val folds = LocalRequestFolds.current
     val folded = folds?.sectionsFolded == true
     val allowStep = allowStep(presentation, inOwnSession, folded = folded)
@@ -705,7 +707,9 @@ private fun PermissionRequestBody(
         distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
             .filter { (allowStep != AllowStep.OPEN && !mustShowAll) || !it.option.kind.allows }
     }
-    var unseenAllow by remember(request.id, tool.commandInput, tool.rawInput) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    var unseenAllow by remember(request.answerKey, tool.commandInput, tool.rawInput, clippedEdit) {
+        mutableStateOf<Pair<String, Map<String, Any?>>?>(null)
+    }
     val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
         when {
             folds?.interceptAllow(true) == true -> Unit
@@ -814,7 +818,7 @@ private fun PermissionRequestBody(
                 )
             }
             if (orderedOptions.isEmpty()) {
-                if (allowStep == AllowStep.OPEN || mustShowAll) {
+                if (allowStep == AllowStep.OPEN || mustShowAll || clippedEdit) {
                     PermissionActionCardButton(
                         label = YuyuStrings.t("Deny"),
                         description = null,
@@ -1387,7 +1391,6 @@ private fun ElicitationRequestBody(
     onAnswer: (String, Map<String, Any?>) -> Unit,
 ) {
     val colors = Palette.colors
-    val context = LocalContext.current
 
     when (val elicitation = request.elicitation) {
         is PendingElicitation.Form -> {
@@ -1671,20 +1674,20 @@ private fun ElicitationRequestBody(
                         modifier = Modifier.weight(1f),
                         compact = compact,
                     )
+                    val allowOpt = request.permission.options.firstOrNull { it.kind.allows }
                     val urlFolds = LocalRequestFolds.current
                     val urlFolded = urlFolds?.any == true
                     YuyuButton(
                         text = if (urlFolded) YuyuStrings.t("Show all") else YuyuStrings.t("Open in browser"),
                         onClick = onClick@{
                             if (urlFolds?.interceptAllow(true) == true) return@onClick
-                            // Answering says the user was sent there, so a page that never opened leaves it waiting.
-                            if (!openExternalUrl(context, elicitation.url)) return@onClick
-                            val allowOpt = request.permission.options.firstOrNull { it.kind.allows }
+                            if (allowOpt == null || !allowExternalUrl(elicitation.url)) return@onClick
                             onAnswer(
-                                allowOpt?.kind?.rawValue ?: "allow_once",
-                                if (allowOpt != null) mapOf("optionId" to allowOpt.id) else emptyMap(),
+                                allowOpt.kind.rawValue,
+                                mapOf("optionId" to allowOpt.id, "openUrl" to elicitation.url),
                             )
                         },
+                        enabled = urlFolded || allowOpt != null,
                         style = YuyuButtonStyle.Primary,
                         icon = if (urlFolded) YuyuIcon.ChevronDown else YuyuIcon.External,
                         modifier = Modifier.weight(1.5f),

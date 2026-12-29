@@ -3,7 +3,7 @@
 // of that session, and work of a webhook or a channel that waited, was cut off or goes on runs at
 // the level its entry has then.
 
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1205,7 +1205,13 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
       h.far.transport = (call) =>
         handleBotRemoteCall({
           call,
-          hosts: [{ id: 'far', version } as HostStatus],
+          hosts: [
+            {
+              id: 'far',
+              version,
+              connection: disconnected ? { state: 'offline' } : { state: 'online', peer: true },
+            } as HostStatus,
+          ],
           openHostIds: new Set(disconnected ? [] : ['far']),
           getAccountContext: async () => {
             throw new Error('Unexpected account request')
@@ -1708,6 +1714,60 @@ describe('messages that come one after another in a thread', { timeout: 30_000 }
   const answered = (h: Host) => h.answers.map((item) => item.messageId)
   const settle = (h: Host, count: number) =>
     vi.waitFor(() => expect(h.answers).toHaveLength(count), { timeout: 10_000 })
+
+  async function damageSnapshot(key: string) {
+    const review = path.join(dir, 'state', 'bot-settings-review')
+    await mkdir(review, { recursive: true })
+    const file = path.join(review, `${key}.saved`)
+    await writeFile(file, '{')
+    return file
+  }
+
+  it('keeps mail for a paused Bot with a damaged snapshot when another Bot saves', async () => {
+    const first = await startHost()
+    const a = await botOnChannel(first, 'read')
+    const { id: b } = await first.bots.create({ name: 'Dev', handle: 'dev', agentId: 'codex' })
+    await first.bots.bindChannel(b, CHANNEL, { enabled: true, maxLevel: 'read' })
+    await first.bots.setPaused(a, true)
+    await first.bots.setPaused(b, true)
+    expect(await first.say(a, 'for A', 'thread')).toMatchObject({ reason: 'paused' })
+    await first.stop()
+
+    const file = await damageSnapshot(a)
+    const second = await startHost()
+    expect(await second.say(b, 'for B', 'thread')).toMatchObject({ reason: 'paused' })
+    await second.stop()
+    await rm(file, { force: true })
+
+    const after = await startHost()
+    expect((await after.bots.get(b)).pausedCalls).toMatchObject([{ text: 'for B' }])
+    expect((await after.bots.get(a)).pausedCalls).toMatchObject([{ text: 'for A' }])
+  })
+
+  it('saves accepted messages across a restart despite a damaged runtime snapshot', async () => {
+    const first = await startHost()
+    const botId = await botOnChannel(first, 'full')
+    await first.stop()
+    await damageSnapshot('bots-runtime')
+
+    const before = await startHost()
+    await before.say(botId, 'first', 'thread', 'member', 'm1')
+    await before.reached('first')
+    expect(await before.say(botId, 'second', 'thread', 'member', 'm2')).toEqual({ accepted: true })
+    expect(before.modesFor('second')).toEqual([])
+    const { channelWaiting } = JSON.parse(
+      await readFile(path.join(dir, 'state', 'bots-runtime.json'), 'utf8'),
+    ) as { channelWaiting: Record<string, unknown[]> }
+    expect(channelWaiting[botId]).toMatchObject([{ message: { messageId: 'm2' } }])
+    await before.stop()
+
+    const after = await startHost()
+    await vi.waitFor(() => expect(after.turns).toHaveLength(1), { timeout: 10_000 })
+    expect((await after.work(botId))[0]!.source.messageId).toBe('m1')
+    after.turns[0]!.end()
+    await after.reached('second')
+    expect((await after.work(botId))[0]!.source.messageId).toBe('m2')
+  })
 
   it('are each answered in the turn that was theirs', async () => {
     const h = await startHost('codex', true)

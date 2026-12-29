@@ -2,6 +2,7 @@
 // often it is sent again: over a dropped connection, and after this host restarts.
 
 import path from 'node:path'
+import type { SentThreadScope } from '@shared/artifact-comments'
 import { JsonFile, type LogFn } from './storage'
 
 /** A draft waits in its composer for days before it is sent again. */
@@ -14,12 +15,28 @@ const ID_CHARS = 512
 /** What a send answered that its repeat answers too: an id, or null for a send that has none. */
 export type SendAnswer = string | null
 
+/** Only kept until the accepted message's sent markers have been written. */
+export interface PendingCommentBatch {
+  id: string
+  accountId: string | null
+  batchId: string
+  threadIds: string[]
+  sentComments: SentThreadScope[]
+  note?: string
+}
+
+export interface CommentDelivery {
+  pending: PendingCommentBatch
+  beforeQueue(): Promise<void>
+}
+
 interface SentRecord {
   /** What the send was to: a session, a Bot or a task. */
   scope: string
   id: string
   answer: SendAnswer
   at: number
+  pendingBatch?: PendingCommentBatch
 }
 
 export interface SendsFile {
@@ -93,6 +110,7 @@ export class Sends {
     scope: string,
     id: string | undefined,
     send: () => Promise<SendAnswer>,
+    pendingBatch?: PendingCommentBatch,
   ): Promise<SendAnswer> {
     if (id === undefined) return send()
     const key = keyOf(scope, id)
@@ -102,7 +120,13 @@ export class Sends {
     const running = this.running.get(key)
     if (running) return running
     const run = send().then((answer) => {
-      this.sent.set(key, { scope, id, answer, at: this.now() })
+      this.sent.set(key, {
+        scope,
+        id,
+        answer,
+        at: this.now(),
+        ...(pendingBatch ? { pendingBatch } : {}),
+      })
       this.prune()
       this.save()
       return answer
@@ -153,6 +177,39 @@ export class Sends {
       await send()
       return null
     })
+  }
+
+  storedReceipt(scope: string, id: string): Readonly<SentRecord> | undefined {
+    this.prune()
+    return this.sent.get(keyOf(scope, id))
+  }
+
+  pendingCommentRequests(
+    session: string,
+    id: string,
+    threadId: string,
+    running: ReadonlySet<string>,
+  ): string[] {
+    const requests: string[] = []
+    for (const record of this.sent.values()) {
+      const batch = record.pendingBatch
+      if (
+        record.scope === session &&
+        batch?.id === id &&
+        running.has(batch.batchId) &&
+        batch.threadIds.includes(threadId)
+      ) {
+        requests.push(record.id)
+      }
+    }
+    return requests
+  }
+
+  batchRecorded(scope: string, id: string): void {
+    const record = this.sent.get(keyOf(scope, id))
+    if (!record?.pendingBatch) return
+    delete record.pendingBatch
+    this.save()
   }
 
   /** Whether the send ran, once one that runs now is through. */

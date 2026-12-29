@@ -3606,7 +3606,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
           rejectPathQueryFragment: false,
         })
         if (problem) problems.push(problem)
-        else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings)
+        else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings, true)
         continue
       }
       const lenient = normalizeLenientSettingField(section, key, value[key])
@@ -3742,7 +3742,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       rejectPathQueryFragment: false,
     })
     if (problem) problems.push(problem)
-    else settings.proxy = normalizeProxy(raw.proxy as ProxySettings)
+    else settings.proxy = normalizeProxy(raw.proxy as ProxySettings, true)
   }
   if (raw.agentProxies !== undefined) {
     settings.agentProxies = readAgentProxies(raw.agentProxies, problems)
@@ -4258,7 +4258,7 @@ function readAgentProxies(raw: unknown, problems: string[]): SettingsFile['agent
       problems.push(problem)
       continue
     }
-    const normalized = normalizeAgentProxy(entry as AgentProxySettings)
+    const normalized = normalizeAgentProxy(entry as AgentProxySettings, true)
     if (normalized.mode !== 'follow') proxies[id] = normalized
   }
   return proxies

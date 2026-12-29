@@ -24,6 +24,7 @@ import {
   sessionProxy,
   testProxyConnection,
 } from './proxy'
+import { parseSettingsFile, validateSettingsPatch } from './settings-schema'
 
 describe('testProxyConnection', () => {
   const draft = 'http://alice:p%40ss@proxy.example:8080'
@@ -285,6 +286,29 @@ describe('testProxyConnection', () => {
 })
 
 describe('sessionProxy', () => {
+  it('keeps custom proxy endpoints with extra trailing slashes from disk', () => {
+    const endpoint = 'http://proxy.example:3128'
+    const proxy = { mode: 'custom', url: endpoint + '//', noProxy: '' }
+    const { settings } = parseSettingsFile({
+      version: 1,
+      proxy: { ...proxy, applyToBrowser: true },
+      browser: { proxy: { ...proxy, url: 'https://browser.example:3129///' } },
+      agentProxies: { codex: proxy },
+    })
+    expect(sessionProxy(settings.proxy)).toMatchObject({ proxyRules: endpoint })
+    expect(browserSessionProxy(settings.proxy)).toMatchObject({ proxyRules: endpoint })
+    expect(browserSessionProxy(settings.proxy, settings.browser.proxy)).toMatchObject({
+      proxyRules: 'https://browser.example:3129',
+    })
+    expect(settings.agentProxies.codex).toEqual({ ...proxy, url: endpoint })
+    expect(() => validateSettingsPatch({ proxy })).toThrow()
+    for (const suffix of ['/path//', '/.//', '?q=1//', '#fragment//', ':0//']) {
+      const url = 'http://proxy.example' + suffix
+      const loaded = parseSettingsFile({ version: 1, proxy: { ...proxy, url } })
+      expect(sessionProxy(loaded.settings.proxy), url).toEqual({ mode: 'system' })
+    }
+  })
+
   it('falls back to system mode when proxy mode is environment and no proxy env vars are set', () => {
     expect(sessionProxy({ mode: 'environment' }, {})).toEqual({ mode: 'system' })
     expect(sessionProxy({ mode: 'environment' }, { NO_PROXY: 'localhost,.internal' })).toEqual({

@@ -447,8 +447,10 @@ export class ThreadStore {
     this.restarts[slot.kind] = [...recent, now]
     this.options.log('warn', `Starting the thread ${slot.kind} again`)
     if (slot.kind === 'writer') {
+      // A suspend may still be queued or awaiting its reply. Resume behind it in the same queue.
+      const resumeReader = this.searchReaderSuspended || this.reader?.searchSuspended
       this.searchReaderSuspended = false
-      if (this.reader?.searchSuspended) {
+      if (this.reader && resumeReader) {
         const reader = this.reader
         void this.sendReader<null>({ op: 'resumeSearchReader' })
           .then(() => {

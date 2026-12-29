@@ -17,7 +17,7 @@ export interface SideSetup extends Pick<SideSessions, 'readOnly' | 'rereads'> {
 
 export interface SideWindow {
   open: boolean
-  /** The side chat it shows; null before there is one. */
+  /** The side session, the parent ID for its earlier questions, or null before either. */
   shown: string | null
   /** True while opening a fresh side chat so any prior `shown` session stays unmounted. */
   openingFresh: boolean
