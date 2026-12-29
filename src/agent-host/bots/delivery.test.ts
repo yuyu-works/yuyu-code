@@ -292,6 +292,30 @@ describe('Bot worktree context ROLE.md isolation (#6363)', () => {
     expect(extractWorkDeliveryRules(role)).toBe('')
   })
 
+  it('keeps test paths and delivery clauses next to coordinator tool names', () => {
+    const rules = extractWorkDeliveryRules(
+      [
+        '## 交付',
+        '- 运行 pnpm vitest run tests/send_message.test.ts，通过后推送分支并开 PR 到 dev',
+        '- 不必用 send_message 请示，测试通过后推送分支并开 PR 到 dev',
+        '- Run tests/worker.test.ts, then call `send_message` to report status.',
+        '- 用 `start_session` 派发工作会话，合并前等待 CI 通过',
+        '- Dispatch a worker with `start_session` to open a PR.',
+        '- 须先用 send_message 获得批准，再推送分支到 protected-ref',
+        '- Ask for approval via `send_message`, then merge into gated-main.',
+        '- Push to guarded-branch, but only after confirmation with `send_message`.',
+      ].join('\n'),
+    )
+    expect(rules).toContain(
+      '运行 pnpm vitest run tests/send_message.test.ts，通过后推送分支并开 PR 到 dev',
+    )
+    expect(rules).toContain('测试通过后推送分支并开 PR 到 dev')
+    expect(rules).toContain('Run tests/worker.test.ts')
+    expect(rules).toContain('合并前等待 CI 通过')
+    expect(rules).not.toMatch(/start_session|call `send_message`|Dispatch a worker/)
+    expect(rules).not.toMatch(/protected-ref|gated-main|guarded-branch/)
+  })
+
   it('prevents orchestrator-tool leaks and false drops of worker-facing delivery rules (#11661)', () => {
     const role = [
       '# Main Coordinator',

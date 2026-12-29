@@ -516,8 +516,9 @@ const DELIVERY_HEADING_RE =
 const PERSONA_LINE_RE =
   /^(?:you\s+(?:are|only|act\s+as|serve\s+as)\b|your\s+(?:role|job|responsibility|responsibilities|duty|duties)\s+(?:is|are)\b|as\s+(?:a|an|the|my)\b|act\s+as\b|你(?:是|只|作为|担任|主要负责|专门负责|的职责|的角色|的定位)|作为(?:我的|一个|一名|本)?)/i
 
+// Tool names can also be the stem of a source or test file in a verification command.
 const ORCHESTRATION_TOOL_RE =
-  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b/i
+  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b(?!\.(?:test|spec|[cm]?[jt]sx?|py|go|rs|sh|kt|swift)\b)/i
 
 const NON_WORKER_CONTEXT_RE =
   /\b(?:orchestrat(?:e|es|ing|ion|or)|coordinat(?:e|es|ing|ion|or)|triag(?:e|es|ing)|routing)\b|\b(?:only\s+(?:coordinate|orchestrate|triage|dispatch|delegate|plan|supervise|manage|route|verify))\b|\b(?:never|do\s+not|don't)\s+(?:directly\s+)?(?:edit|modify|change|write|touch)\s+(?:project\s+)?(?:code|files)(?:\s+(?:directly|yourself|in\s+this\s+chat|from\s+this\s+chat))?\b|\b(?:main\s+(?:chat|session|conversation)|sibling\s+chat|new\s+session|incoming\s+(?:message|request|chat|session)|external\s+channel|telegram|feishu|lark|discord|slack|webhook)\b|\b(?:rules|notes|inbox)\/[a-z0-9_.-]+\.md\b|统筹|调度|分流|接单|转交|路由规则|主会话|主聊天|新会话|收到(?:新|任务|消息|请求|需求|工单|问题)|只负责.{0,16}(?:调度|统筹|分流|分派|派发|协调|验收|验证)|(?:不要|禁止|严禁|勿|切勿|绝不).{0,12}(?:自己|亲自|直接|在主会话).{0,12}(?:改代码|写代码|修改代码|修改文件|执行|动手|查代码)|(?:推送|合并).{0,8}(?:通知|消息|告警|提醒|汇报|总结|报告)|Bot\s*工作目录|维护流程文件|渠道回复|飞书|钉钉|群聊|私聊/i
@@ -561,6 +562,28 @@ function isOrchestrationFenceLine(line: string): boolean {
     NON_WORKER_CONTEXT_RE.test(line) ||
     IMPERATIVE_DISPATCH_RE.test(line)
   )
+}
+
+const DELIVERY_CONDITION_RE =
+  /\b(?:if|unless|until|ask|approv\w*|permission|confirm\w*|consent)\b|批准|许可|同意|确认|如果|只有|除非/i
+
+// A coordinator clause can share a list item with a worker's own delivery instructions.
+function deliveryClauses(line: string): string {
+  if (!ORCHESTRATION_TOOL_RE.test(line)) return line
+  const content = line.trimStart().replace(LEADING_MARKERS_RE, '')
+  const parts: string[] = []
+  for (const part of content.split(/(?<=[,，;；。])/)) {
+    if (!ORCHESTRATION_TOOL_RE.test(part)) {
+      parts.push(part)
+      continue
+    }
+    // Keep the original filter when removing a coordinator clause would drop a condition.
+    if (DELIVERY_CONDITION_RE.test(part)) return line
+    if (part.includes('请示') && !/^\s*(?:不必|无需|不用).{0,30}请示/.test(part)) return line
+  }
+  const kept = parts.join('').trim()
+  if (!DELIVERY_LINE_RE.test(kept)) return line
+  return line.slice(0, -content.length) + kept.replace(/[,，;；]$/, '')
 }
 
 function isOrchestrationOrPersonaLine(trimmed: string, inDeliverySection = false): boolean {
@@ -780,14 +803,16 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 
     const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
     const indent = indentWidth(rawLine)
+    const line = deliveryClauses(rawLine)
+    const worker = line.trim()
     if (blockState !== null) {
       if (indent > blockState.indent) {
         if (blockState.kind === 'skip') continue
-        if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
+        if (isOrchestrationOrPersonaLine(worker, currentMode === 'delivery')) {
           if (LIST_ITEM_RE.test(trimmed)) blockState = { kind: 'skip', indent }
           continue
         }
-        pushKeptLine(rawLine)
+        pushKeptLine(line)
         continue
       }
       blockState = null
@@ -796,20 +821,20 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
     if (currentMode === 'excluded' || currentMode === 'work_rules') continue
 
     const isList = LIST_ITEM_RE.test(trimmed)
-    if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
+    if (isOrchestrationOrPersonaLine(worker, currentMode === 'delivery')) {
       if (isList) blockState = { kind: 'skip', indent }
       continue
     }
 
     if (currentMode === 'delivery') {
-      pushKeptLine(rawLine)
+      pushKeptLine(line)
       if (isList) blockState = { kind: 'keep', indent }
       continue
     }
 
-    const content = trimmed.replace(LEADING_MARKERS_RE, '')
+    const content = worker.replace(LEADING_MARKERS_RE, '')
     if (DELIVERY_LINE_RE.test(content)) {
-      pushKeptLine(rawLine)
+      pushKeptLine(line)
       if (isList) blockState = { kind: 'keep', indent }
     }
   }
