@@ -46,7 +46,7 @@ class LateLists<T> {
   /** What the call asked when its answer is still news; older calls' answers no longer are. */
   take(callId: number): T | null {
     const asked = this.waiting.get(callId) ?? null
-    this.answered(callId)
+    if (asked !== null) this.answered(callId)
     return asked
   }
 
@@ -88,10 +88,10 @@ export class BridgeCalls {
   /** Forwards a cross-computer Bot bridge call to the parent. */
   callBots(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextCall++
+    // A targeted SSH wake waits for the port and never answers a full discovery.
+    const fullList = call.kind === 'list_targets' && !call.retryHostId
     const timeoutMs =
-      call.kind === 'list_targets' ||
-      call.kind === 'list_remote_bots' ||
-      call.kind === 'account_context'
+      fullList || call.kind === 'list_remote_bots' || call.kind === 'account_context'
         ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
         : call.kind === 'dispatch_session' || call.kind === 'move_bot'
           ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
@@ -99,7 +99,7 @@ export class BridgeCalls {
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botCalls.delete(callId)) return
-        if (call.kind === 'list_targets') this.lateBotLists.add(callId, true)
+        if (fullList) this.lateBotLists.add(callId, true)
         if (call.kind === 'dispatch_session' && call.bot.requestId) {
           const now = Date.now()
           for (const [id, entry] of this.lateDispatches) {
@@ -123,7 +123,7 @@ export class BridgeCalls {
       }, timeoutMs)
       timer.unref?.()
       this.botCalls.set(callId, {
-        list: call.kind === 'list_targets',
+        list: fullList,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)
