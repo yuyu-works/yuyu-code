@@ -94,6 +94,10 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
     expect(probe).not.toHaveBeenCalled()
     const check = () => pollHostScreenLocked({ ...options, getSystemIdleState: () => 'locked' })
     expect(await Promise.all([check(), check()])).toEqual([true, true])
+    // A cached lock must not outlive an active desktop.
+    expect(await pollHostScreenLocked({ ...options, getSystemIdleState: () => 'active' })).toBe(
+      false,
+    )
     await vi.advanceTimersByTimeAsync(14_999)
     expect(await check()).toBe(true)
     expect(probe).toHaveBeenCalledTimes(1)
