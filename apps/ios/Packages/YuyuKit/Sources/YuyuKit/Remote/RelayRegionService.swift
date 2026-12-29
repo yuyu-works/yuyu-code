@@ -820,7 +820,35 @@ public actor RelayRegionService {
     }
     let owner = rdAccount?.pairingAccount
     let epoch = tokenEpoch
-    let access = await accessToken(refusedRelay ? nil : refused)
+    let declined = refusedRelay ? nil : refused
+    let cache = owner?.grants ?? localGrants
+    if cache.restoring {
+      let (events, signal) = AsyncStream<Void>.makeStream()
+      if let id = cache.observeRestore(signal) {
+        defer {
+          cache.stopObserving(id)
+          signal.finish()
+        }
+        let network = Task {
+          defer { signal.finish() }
+          return await self.requestToken(declined, owner: owner, epoch: epoch)
+        }
+        for await _ in events {
+          guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+          if let held = relayTokenInHand() { return held.token }
+          if mainGrant == nil, relay != nil { return nil }
+        }
+        guard !Task.isCancelled else { return nil }
+        return await network.value
+      }
+    }
+    if let held = relayTokenInHand() { return held.token }
+    return await requestToken(declined, owner: owner, epoch: epoch)
+  }
+
+  private func requestToken(_ declined: String?, owner: PairingAccount?, epoch: UInt64) async -> String? {
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+    let access = await accessToken(declined)
     guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
     // The optional Keychain read may have finished while asking for access.
     guard let access else {

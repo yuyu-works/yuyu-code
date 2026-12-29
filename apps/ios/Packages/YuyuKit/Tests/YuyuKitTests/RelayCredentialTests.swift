@@ -15,6 +15,9 @@ import Testing
   final class Fixture: Sendable {
     let login = FakeAccountService()
     let secrets = MemorySecrets()
+    let suite = "relay-tests-" + UUID().uuidString
+    deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    var defaults: @Sendable () -> UserDefaults { { [suite] in UserDefaults(suiteName: suite)! } }
     let clock = Mutex(Date(timeIntervalSince1970: 1_763_200_000))
     let blocked = Latch()
     let available = Mutex(true)
@@ -38,7 +41,9 @@ import Testing
 
     func account(_ storage: (any SecretStore)? = nil) -> YuyuAccount {
       YuyuAccount(
-        service: login.service, store: AccountStore(store: storage ?? secrets, scope: nil, session: nil, relayUptime: readTick),
+        service: login.service,
+        store: AccountStore(
+          store: storage ?? secrets, defaults: defaults, scope: nil, session: nil, relayUptime: readTick),
         client: AccountClientInfo(name: "Phone", os: "iOS", arch: "arm64", version: "1.0"), language: { "en" })
     }
 
@@ -141,7 +146,9 @@ import Testing
     func read(account: String) throws -> Data? {
       reads.withLock { $0 += 1 }
       let result = try storage.read(account: account)
-      if paused.withLock({ $0 }) { _ = gate.wait(timeout: .now() + 3) }
+      if (account == "test" || account.hasSuffix(".relay-v1")), paused.withLock({ $0 }) {
+        _ = gate.wait(timeout: .now() + 3)
+      }
       if locked.withLock({ $0 }) { throw CocoaError(.fileReadNoPermission) }
       return result
     }
@@ -550,6 +557,32 @@ import Testing
     #expect(held.nodeTokens == fresh.nodeTokens)
   }
 
+  @Test func aRestoredGrantReleasesTheFirstDialWhileTheNetworkIsStillBusy() async throws {
+    let f = Fixture()
+    let first = f.service(await f.signedIn())
+    #expect(await first.token(refused: nil) == "kr1.1")
+    let store = Intermittent()
+    let items = f.secrets.secrets.withLock { $0 }
+    store.storage.secrets.withLock { $0 = items }
+    store.paused.withLock { $0 = true }
+    f.blocked.shut()
+    defer {
+      store.gate.signal()
+      f.blocked.open()
+    }
+    let service = f.service(f.account(store))
+    let reply = Mutex<String?>(nil)
+    let request = Task {
+      let answer = await service.token(refused: nil)
+      reply.withLock { $0 = answer }
+    }
+    try await waitFor { f.blocked.held == 1 }
+    store.gate.signal()
+    try await waitFor(within: .seconds(1)) { reply.withLock { $0 } == "kr1.1" }
+    f.blocked.open()
+    await request.value
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())
@@ -680,7 +713,7 @@ import Testing
   @Test func unavailableSecureStorageStillAllowsInMemoryRenewal() async throws {
     let f = Fixture()
     let cache = RelayCredentials(
-      vault: .init(secrets: Unavailable(), item: "test"),
+      vault: .init(secrets: Unavailable(), item: "test", defaults: f.defaults),
       binding: .init(instance: f.login.service.instance, account: "a", refresh: "test"), uptime: f.readTick)
     #expect(cache.current(main: f.main, now: f.now) == nil)
     let first = try await f.answer("kr1.first")

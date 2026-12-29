@@ -98,6 +98,7 @@ final class RelayCredentials: Sendable {
     var record: Record?
     var loaded = false
     var reading = false
+    var lookingUp: [UUID: AsyncStream<Void>.Continuation] = [:]
     var readBinding: Binding?
     var retryReadAt: ContinuousClock.Instant?
     var ended = false
@@ -253,6 +254,9 @@ final class RelayCredentials: Sendable {
         switch result {
         case .success(let data):
           state.restore(data, from: binding)
+          if state.record != nil {
+            for lookup in state.lookingUp.values { lookup.yield(()) }
+          }
         case .failure:
           state.retryReadAt = self.readClock().advanced(by: .seconds(5))
         }
@@ -261,6 +265,20 @@ final class RelayCredentials: Sendable {
   }
 
   var restoring: Bool { state.withLock { $0.reading } }
+
+  /// Signal a concurrent first dial without making it wait for the optional read.
+  func observeRestore(_ observer: AsyncStream<Void>.Continuation) -> UUID? {
+    state.withLock { state in
+      guard state.reading, !state.loaded else { return nil }
+      let id = UUID()
+      state.lookingUp[id] = observer
+      return id
+    }
+  }
+
+  func stopObserving(_ id: UUID) {
+    state.withLock { $0.lookingUp[id] = nil }
+  }
 
   var revision: UUID { state.withLock { $0.revision } }
 
