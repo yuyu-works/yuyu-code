@@ -11198,10 +11198,16 @@
     },
     "Kept in the keychain of %@. [Create one at Manus](https://manus.im/app#settings/developers)": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kept in the system’s secure storage on %@. [Create one at Manus](https://manus.im/app#settings/developers)"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "存进 %@ 的钥匙串。[去 Manus 生成一个](https://manus.im/app#settings/developers)"
+            "value": "保存在 %@ 的系统安全存储里。[去 Manus 生成一个](https://manus.im/app#settings/developers)"
           }
         }
       }
@@ -84136,10 +84142,16 @@
     },
     "With the key you made, kept in the keychain of %@": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With the key you made, kept in the system’s secure storage on %@"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用你生成的 key，存在 %@ 的钥匙串里"
+            "value": "用你生成的密钥，存在 %@ 的系统安全存储里"
           }
         }
       }

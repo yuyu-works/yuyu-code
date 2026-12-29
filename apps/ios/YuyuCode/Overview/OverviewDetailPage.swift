@@ -879,10 +879,10 @@ private struct OverviewDetailContent: View {
         } label: {
           Text("Undo")
             .font(Typography.scaled(14, .semibold, relativeTo: .footnote))
-            .foregroundStyle(Palette.primaryInk)
+            .foregroundStyle(Palette.att)
             .padding(.horizontal, 14)
             .frame(minHeight: 36)
-            .background(Palette.primaryBg, in: Capsule())
+            .background(Palette.attTint, in: Capsule())
         }
         .buttonStyle(.plain)
       }
@@ -929,20 +929,18 @@ private struct OverviewDetailContent: View {
     let owner = app.account.pairingAccount
     let generation = host.welcomeGeneration
     busy = true
-    inlineError = nil
     Task { @MainActor in
       defer { busy = false }
-      if answer.allows, !(await AppLock.mayAllow()) { return }
-      guard !Task.isCancelled, owner.isCurrent, generation == host.welcomeGeneration,
-        app.isInFront, app.host(host.id) === host, host.state.isConnected,
-        !app.lock.locked, !app.lock.unlocking, selectedStepId == need.stepId, loadedTaskView == view,
-        host.stepDraft(key).wrappedValue == draft else { return }
-      pendingSendBack = nil
-      replyFocused = false
-      app.overviewStore.scheduleWorkflowAnswer(
+      let scheduled = await app.overviewStore.scheduleWorkflowAnswer(
         host: host, view: view, need: need, answer: answer, draft: draft, in: app,
+        owner: owner, generation: generation,
+        currentView: { selectedStepId == need.stepId ? loadedTaskView : nil },
         onComplete: { updated in applyTask(updated, host: host) },
         onError: { inlineError = $0 })
+      guard scheduled else { return }
+      inlineError = nil
+      pendingSendBack = nil
+      replyFocused = false
     }
   }
 

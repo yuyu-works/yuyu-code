@@ -469,6 +469,80 @@ struct OverviewLogicTests {
     #expect(OverviewWaitingDeduplicator.waitingThread(thread) { _ in false } == nil)
   }
 
+  private var workflowEntry: DeferredWorkflowAnswerCoordinator.PendingEntry {
+    .init(
+      key: "h/t/r", hostId: "h", taskId: "t", roundId: "r", title: "Review",
+      actionLabel: "Approve", waitingMessage: "Sending in 5s", phase: .waiting)
+  }
+
+  @Test @MainActor
+  func cancelledWorkflowApprovalDoesNotSend() async {
+    let coordinator = DeferredWorkflowAnswerCoordinator()
+    let need = TaskNeed.review(stepId: "step", roundId: "r")
+    var reservations = 0
+    var sends = 0
+    let result = await coordinator.submit(
+      workflowEntry, need: need, answer: .review(approve: true), mayAllow: { false }, currentNeeds: { [need] },
+      reserve: { reservations += 1; return true }, send: { sends += 1 })
+    #expect(result == .cancelled)
+    #expect(reservations == 0)
+    #expect(coordinator.pending.isEmpty)
+    await coordinator.flushAll()
+    #expect(sends == 0)
+  }
+
+  @Test @MainActor
+  func workflowRoundAnsweredDuringAuthenticationDoesNotSend() async {
+    let coordinator = DeferredWorkflowAnswerCoordinator()
+    let need = TaskNeed.person(stepId: "step", roundId: "r")
+    var open = [need]
+    var sends = 0
+    let result = await coordinator.submit(
+      workflowEntry, need: need, answer: .outcome("Continue"),
+      mayAllow: {
+        await Task.yield()
+        open = [.person(stepId: "step", roundId: "next")]
+        return true
+      },
+      currentNeeds: { open },
+      reserve: { Issue.record("An answered round must not be reserved"); return false },
+      send: { sends += 1 })
+    #expect(result == .handled)
+    #expect(coordinator.pending.isEmpty)
+    await coordinator.flushAll()
+    #expect(sends == 0)
+  }
+
+  @Test @MainActor
+  func undoWithinFiveSecondsOfWorkflowApprovalDoesNotSend() async {
+    let coordinator = DeferredWorkflowAnswerCoordinator()
+    let need = TaskNeed.review(stepId: "step", roundId: "r")
+    var checks = 0
+    var reserved = false
+    var sends = 0
+    let result = await coordinator.submit(
+      workflowEntry, need: need, answer: .review(approve: true),
+      mayAllow: {
+        checks += 1
+        await Task.yield()
+        #expect(!reserved)
+        #expect(coordinator.pending.isEmpty)
+        return true
+      },
+      currentNeeds: { [need] }, reserve: { reserved = true; return true },
+      send: { sends += 1 }, onUndo: { reserved = false })
+    #expect(result == .scheduled)
+    #expect(checks == 1)
+    #expect(reserved)
+    #expect(DeferredWorkflowAnswerCoordinator.holdSeconds == 5)
+    #expect(coordinator.pending[workflowEntry.key]?.phase == .waiting)
+    let undone = coordinator.undo(key: workflowEntry.key)
+    #expect(undone)
+    await coordinator.flushAll()
+    #expect(!reserved)
+    #expect(sends == 0)
+  }
+
   @Test("A second tap during Undo cannot replace the answer or its note")
   @MainActor
   func deferredAnswerKeepsFirstChoice() async {

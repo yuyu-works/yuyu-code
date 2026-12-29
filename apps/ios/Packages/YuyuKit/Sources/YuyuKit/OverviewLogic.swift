@@ -928,6 +928,41 @@ public final class DeferredWorkflowAnswerCoordinator {
 
   public var hasPendingWork: Bool { !records.isEmpty }
 
+  public enum Answer: Sendable {
+    case review(approve: Bool)
+    case outcome(String)
+
+    var allows: Bool {
+      if case .review(false) = self { return false }
+      return true
+    }
+  }
+
+  public enum Submission: Equatable, Sendable {
+    case cancelled, handled, scheduled
+  }
+
+  /// Authenticate the tap before reserving a step or starting Undo. A nil snapshot means the
+  /// user left the original context. A different round on the same step cannot take this answer.
+  public func submit(
+    _ entry: PendingEntry, need: TaskNeed, answer: Answer,
+    mayAllow: @MainActor () async -> Bool,
+    currentNeeds: @MainActor () -> [TaskNeed]?,
+    reserve: @MainActor () -> Bool,
+    send: @escaping @MainActor () async throws -> Void,
+    onFailure: @escaping @MainActor (String) -> Void = { _ in },
+    onUndo: @escaping @MainActor () -> Void = {}
+  ) async -> Submission {
+    guard entry.phase == .waiting, records[entry.key] == nil else { return .cancelled }
+    if answer.allows, !(await mayAllow()) { return .cancelled }
+    guard !Task.isCancelled, records[entry.key] == nil, let needs = currentNeeds() else { return .cancelled }
+    guard needs.contains(need) else { return .handled }
+    guard reserve() else { return .cancelled }
+    let record = Record(entry: entry, send: send, onSuccess: {}, onFailure: onFailure, onUndo: onUndo)
+    enqueue(record, holdDuration: .seconds(Self.holdSeconds))
+    return .scheduled
+  }
+
   public func schedule(
     key: String,
     hostId: String,
@@ -942,9 +977,6 @@ public final class DeferredWorkflowAnswerCoordinator {
     onFailure: @escaping @MainActor (String) -> Void = { _ in },
     onUndo: @escaping @MainActor () -> Void = {}
   ) {
-    // An accidental second tap must never replace an approval or its note during Undo.
-    guard records[key] == nil else { return }
-
     let entry = PendingEntry(
       key: key,
       hostId: hostId,
@@ -956,8 +988,15 @@ public final class DeferredWorkflowAnswerCoordinator {
       phase: .waiting
     )
     let record = Record(entry: entry, send: send, onSuccess: onSuccess, onFailure: onFailure, onUndo: onUndo)
+    enqueue(record, holdDuration: holdDuration)
+  }
+
+  private func enqueue(_ record: Record, holdDuration: Duration) {
+    let key = record.entry.key
+    // An accidental second tap must never replace an approval or its note during Undo.
+    guard records[key] == nil else { return }
     records[key] = record
-    pending[key] = entry
+    pending[key] = record.entry
     onChange?()
 
     record.sleepTask = Task { @MainActor [weak self, weak record] in

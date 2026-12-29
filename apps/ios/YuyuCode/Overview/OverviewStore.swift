@@ -939,24 +939,17 @@ final class OverviewStore {
     deferredAnswers.undo(key: key)
   }
 
-  enum WorkflowAnswer {
-    case review(approve: Bool)
-    case outcome(String)
-
-    var allows: Bool {
-      if case .review(false) = self { return false }
-      return true
-    }
-  }
+  typealias WorkflowAnswer = DeferredWorkflowAnswerCoordinator.Answer
 
   /// Reserve the same step as the task dock through Undo. At commit, hand the reservation to
   /// HostModel.send, which re-reads the exact workflow and round before it sends anything.
   func scheduleWorkflowAnswer(
     host: HostModel, view: TaskView, need: TaskNeed, answer: WorkflowAnswer, draft: String,
-    in app: AppModel,
+    in app: AppModel, owner: PairingAccount, generation: Int,
+    currentView: @MainActor () -> TaskView?,
     onComplete: @escaping @MainActor (TaskView) -> Void,
     onError: @escaping @MainActor (String) -> Void
-  ) {
+  ) async -> Bool {
     let roundId: String
     let actionLabel: String
     let waitingMessage: String
@@ -969,28 +962,42 @@ final class OverviewStore {
       roundId = round
       actionLabel = outcome
       waitingMessage = String(localized: "Sending \u{201C}\(outcome)\u{201D} in 5s")
-    default: return
+    default: return false
     }
     let taskId = view.id
     let key = pendingWorkflowAnswerKey(hostId: host.id, taskId: taskId, roundId: roundId)
     let step = host.stepKey(taskId, need)
-    guard pendingWorkflowAnswers[key] == nil, TaskDock.needs(view).contains(need),
-      host.taskSends.insert(step).inserted else { return }
-    let owner = app.account.pairingAccount
-    let generation = host.welcomeGeneration
+    guard owner.isCurrent, generation == host.welcomeGeneration, available(host, in: app),
+      TaskDock.needs(view).contains(need), !host.taskSends.contains(step) else { return false }
     let note = draft.noteValue
-    var reserved = true
-    let toast = Toast(message: waitingMessage, seconds: DeferredWorkflowAnswerCoordinator.holdSeconds) { [weak self] in
-      self?.deferredAnswers.undo(key: key)
-    }
-    shared.dismissToast[key] = { [weak app, id = toast.id] in
-      if app?.toast?.id == id { app?.toast = nil }
-    }
-    app.toast = toast
-
-    deferredAnswers.schedule(
-      key: key, hostId: host.id, taskId: taskId, roundId: roundId, title: view.summary.title,
-      actionLabel: actionLabel, waitingMessage: waitingMessage,
+    var reserved = false
+    let result = await deferredAnswers.submit(
+      .init(
+        key: key, hostId: host.id, taskId: taskId, roundId: roundId, title: view.summary.title,
+        actionLabel: actionLabel, waitingMessage: waitingMessage, phase: .waiting),
+      need: need, answer: answer, mayAllow: { await AppLock.mayAllow() },
+      currentNeeds: {
+        guard owner.isCurrent, generation == host.welcomeGeneration, app.isInFront, available(host, in: app),
+          let current = currentView(), current.id == taskId else { return nil }
+        // A summary can announce completion before the detail page finishes refreshing.
+        if let latest = host.tasks[taskId], latest.updatedAt > current.summary.updatedAt,
+          latest.status != .running || !latest.needsYou { return [] }
+        return TaskDock.needs(current)
+      },
+      reserve: {
+        guard currentView() == view, host.stepDraft(step).wrappedValue == draft,
+          host.taskSends.insert(step).inserted else { return false }
+        reserved = true
+        let seconds = DeferredWorkflowAnswerCoordinator.holdSeconds
+        let toast = Toast(message: waitingMessage, seconds: seconds) { [weak self] in
+          self?.deferredAnswers.undo(key: key)
+        }
+        shared.dismissToast[key] = { [weak app, id = toast.id] in
+          if app?.toast?.id == id { app?.toast = nil }
+        }
+        app.toast = toast
+        return true
+      },
       send: {
         let offline = HostRequestError(code: "offline", message: String(localized: "Computer is offline"))
         let changed = HostRequestError(code: "conflict", message: HostModel.stepHandled)
@@ -1034,6 +1041,8 @@ final class OverviewStore {
         if reserved { host.taskSends.remove(step) }
       }
     )
+    if result == .handled { onError(HostModel.stepHandled) }
+    return result == .scheduled
   }
 
   private var changed: String {

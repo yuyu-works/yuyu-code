@@ -404,10 +404,21 @@ export const COMPUTER_STORAGE_TEXT = [
     '%@ 上的插件服务未运行。',
   ],
 ]
-const SHARED_MOBILE_TEXT = [
+const IOS_APP_TEXT = [
   ...MAC_PERMISSION_TEXT,
   ...MOBILE_ACCOUNT_TEXT,
   ...COMPUTER_STORAGE_TEXT,
+  // Android adds every key from COMPUTER_STORAGE_TEXT, but only iOS has these two prompts.
+  [
+    'Kept in the keychain of %@. [Create one at Manus](https://manus.im/app#settings/developers)',
+    'Kept in the system’s secure storage on %@. [Create one at Manus](https://manus.im/app#settings/developers)',
+    '保存在 %@ 的系统安全存储里。[去 Manus 生成一个](https://manus.im/app#settings/developers)',
+  ],
+  [
+    'With the key you made, kept in the keychain of %@',
+    'With the key you made, kept in the system’s secure storage on %@',
+    '用你生成的密钥，存在 %@ 的系统安全存储里',
+  ],
 ]
 
 function englishPlural(one, other) {
@@ -470,7 +481,7 @@ const OWN_IOS_EN = new Map([
     "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
     "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
   ],
-  ...SHARED_MOBILE_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
+  ...IOS_APP_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
 ])
 
 // brand-text.ts's rules, with the addresses of brand.ts and the relay's program.
@@ -804,7 +815,7 @@ export function brandCatalogs({ check = false } = {}) {
     }
     const own = new Map(Object.entries(OWN_ZH[path] ?? {}))
     if (path === CATALOGS[0]) {
-      for (const [key, , zh] of SHARED_MOBILE_TEXT) own.set(key, zh)
+      for (const [key, , zh] of IOS_APP_TEXT) own.set(key, zh)
     }
     for (const key of own.keys()) catalog.strings[key] ??= {}
     for (const [key, entry] of Object.entries(catalog.strings)) {

@@ -1171,7 +1171,7 @@ private struct OverviewWorkRow: View {
     } else if item.bucket == .doneUnread {
       Image(icon: .check)
         .font(Typography.icon(19, .semibold))
-        .foregroundStyle(Palette.success)
+        .foregroundStyle(Palette.primaryInk)
     } else if let task = item.task {
       TaskRing(
         states: task.steps.isEmpty ? [item.bucket == .waiting ? .needsYou : .running] : task.steps.map(\.state),
