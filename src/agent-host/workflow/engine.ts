@@ -5597,6 +5597,8 @@ export class TaskEngine implements TaskSessionHooks {
         question ||
         stillAsks(ref.round, summary) ||
         !isFinalRemoteTurn(ref.round, inspect, rt?.baseLastTurnAt, rt?.archived) ||
+        // Legacy stop requests allow an absent owner. Advancing a workflow needs a match.
+        !inspect.remoteStartedBy ||
         !verifyRemoteStopOwnership(ref.task, ref, remote.selfHostId(), inspect))
     ) {
       return this.locked(() => {

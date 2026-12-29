@@ -11944,6 +11944,7 @@ steps:
     ['cancelled', false],
     ['wrong-session', false],
     ['wrong-owner', false],
+    ['missing-owner', false],
     ['stale', false],
     ['invalid-outcome', false],
   ] as const)('checks the archived remote step report on %s', async (kind, accepted) => {
@@ -12011,6 +12012,7 @@ steps:
                 ...created?.params.remoteStartedBy,
                 ...(kind === 'wrong-owner' ? { sessionId: 'another-task' } : {}),
               },
+              ...(kind === 'missing-owner' ? { remoteStartedBy: undefined } : {}),
               lastReply:
                 kind === 'missing'
                   ? null
