@@ -64,6 +64,7 @@ private struct ToolNameSamples: Decodable, Sendable {
   let bodies: [BodySample]
   let context: [ContextSample]
   let builtinSkills: [String]
+  let flatOthers: [String]
 }
 
 @Suite(.serialized) struct ToolNameSamplesTests {
@@ -202,8 +203,17 @@ private struct ToolNameSamples: Decodable, Sendable {
   @Test(arguments: ["en", "zh-Hans"])
   func otherSamplesStayUnbranded(language: String) async throws {
     let samples = try Self.loadSamples()
-    #expect(!samples.others.isEmpty)
+    let titles = samples.others.map(\.title)
+    #expect(titles.contains("mcp__kettu_notes__add"))
+    #expect(titles.contains("mcp__kettu_notes__list_sessions"))
     try await ShownLanguageTestGate.withLanguage(language) {
+      for title in titles + ["mcp__kettu_tidy__sort"] where title.hasPrefix("mcp__") {
+        let call = try #require(YuyuBrand.parseMcpCalls(title, strict: true)?.first)
+        #expect(YuyuBrand.joinedToolName(title) == nil)
+        #expect(YuyuBrand.unlistedJoinedTool(in: title) == nil)
+        #expect(YuyuBrand.toolTitle(title) == title)
+        #expect(SessionActivity.displayTitle(title) == "\(call.server): \(call.tool)")
+      }
       for sample in samples.others {
         let entry = try toolEntry(title: sample.title)
         let searchEntry = try toolEntry(title: sample.title, toolKind: "search")
@@ -220,6 +230,85 @@ private struct ToolNameSamples: Decodable, Sendable {
             #expect(output.contains(kept), "Missing kept \(kept) for \(sample.title) in \(language): \(output)")
           }
         }
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func joinedToolTitlesUseTheSharedList(language: String) async throws {
+    let samples = try Self.loadSamples()
+    #expect(!samples.flatOthers.isEmpty)
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let plugins = ["kettu_tidy__sort", "mcp_kettu_tidy__sort"]
+      for title in samples.flatOthers + plugins + ["  kettu_notes_add  "] {
+        let entry = try toolEntry(title: title)
+        let activity = SessionActivity(entryId: "a", toolKind: .other, title: title, startedAt: 0)
+        let context = ContextList.Item(name: title, detail: nil, tokens: "~1")
+        #expect(YuyuBrand.toolTitle(title) == title)
+        #expect(entry.displayTitle == title)
+        #expect(entry.approvalTitle == title)
+        #expect(activity.displayText(builtinName: { _ in "Localized" }) == title)
+        #expect(YuyuBrand.unlistedJoinedTool(in: title) != nil)
+        #expect(YuyuBrand.permissionBody(lead + title) == lead + title)
+        #expect(context.displayRow(listName: "MCP tools").name == title)
+      }
+      for title in plugins {
+        let joined = try #require(YuyuBrand.joinedToolName(title))
+        let plugin = try #require(PluginToolName(joined))
+        #expect(plugin.plugin == "Tidy" && plugin.tool == "Sort")
+      }
+      for title in ["mcp_kettu_ list_sessions", "mcp__kettu_\tlist_sessions", "mcp_kettu_ notes_add"] {
+        #expect(YuyuBrand.toolTitle(title) == title)
+        #expect(SessionActivity.displayTitle(title) == title)
+        #expect(YuyuBrand.permissionBody(lead + title) == lead + title)
+      }
+      for prefix in ["kettu_", "mcp_kettu_", "mcp__kettu_"] {
+        let title = prefix + "list_sessions"
+        let expected = YuyuBrand.builtinToolTitle("list_sessions")
+        #expect(YuyuBrand.toolTitle(title) == expected)
+        #expect(SessionActivity.displayTitle(title) == expected)
+        #expect(YuyuBrand.permissionBody(lead + title) == lead + expected)
+        let context = ContextList.Item(name: prefix + "notes_add", detail: "kettu", tokens: "~1")
+        #expect(context.displayRow(listName: "MCP tools").name == YuyuBrand.builtinToolTitle("notes_add"))
+      }
+      for prefix in ["kettu: ", "kettu：", "mcp__kettu__", "kettu.", "kettu/"] {
+        let title = prefix + "notes_add"
+        let expected = YuyuBrand.builtinToolTitle("notes_add")
+        #expect(YuyuBrand.toolTitle(title) == expected)
+        #expect(SessionActivity.displayTitle(title) == expected)
+      }
+      let parsed = try #require(YuyuBrand.parseMcpCalls("kettu_notes_add")?.first)
+      #expect(parsed.server == "kettu" && parsed.tool == "notes_add")
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func notificationsMeasureTheFullApprovalLine(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let chinese = language == "zh-Hans"
+      let lead = chinese ? "想使用 " : "Wants to use "
+      let columns = AskedSubject.lineLength - (chinese ? 7 : lead.count) - "kettu_".count
+      for (name, fits) in [("kettu_notes_add", true), ("kettu_" + String(repeating: "a", count: columns), false)] {
+        let raw = lead + name
+        #expect(AskedSubject.fitsLine(raw))
+        #expect(PushNotice.allowsRemoteQuickApproval(raw) == fits)
+        var fields: JSONObject = [
+          "kind": "permission", "sessionId": "s", "requestId": "r", "title": "Notes", "body": .string(raw),
+          "actions": ["allow": ["optionId": "once", "label": "Allow once"]],
+        ]
+        let plain = try push(fields)
+        #expect(plain.allowsQuickApproval(showing: plain.shownText.body) == fits)
+        fields["bodyTemplate"] = ["key": "attention.wantsToUse", "params": ["tool": .string(name)]]
+        fields["parts"] = ["kind": "use", "tool": .string(name)]
+        let content = try push(fields)
+        #expect(content.body == raw && content.shownText.body == raw)
+        let shown = try #require(PushPresentation(content))
+        #expect(shown.body == raw)
+        #expect(shown.notice.allow == (fits ? "once" : nil))
+        fields["parts"] = ["kind": "use", "tool": "kettu_list_sessions"]
+        let other = try push(fields)
+        #expect(!other.allowsQuickApproval(showing: other.shownText.body))
       }
     }
   }

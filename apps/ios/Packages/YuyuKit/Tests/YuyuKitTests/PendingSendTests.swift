@@ -485,6 +485,7 @@ private final class CommentSendHost: HostChannel {
     var eventOrder: [String] = []
     var queueErrors: [any Error] = []
     var lostChecks = 0
+    var checkSend: (@Sendable () async throws -> JSONValue)?
     var commentsErrors: [any Error] = []
     var markErrors: [any Error] = []
     var onQueue: (@Sendable (inout State) -> Void)?
@@ -530,6 +531,7 @@ private final class CommentSendHost: HostChannel {
         return ["itemId": nil]
       }
     case "sessions.checkSend":
+      if let check = state.withLock({ $0.checkSend }) { return try await check() }
       return state.withLock { state in
         if state.lostChecks > 0 {
           state.lostChecks -= 1
@@ -633,6 +635,98 @@ private func makeThread(_ id: String, bodies: [String], startAt: Double = 100) -
 }
 
 @MainActor @Suite struct CommentSendReconciliationTests {
+  @Test(arguments: ["unchanged", "edited", "retargeted"])
+  func anOlderHostAllowsManualCommentRetries(change: String) async throws {
+    let first = makeThread("thr_1", bodies: ["First"])
+    let host = CommentSendHost(threads: [first])
+    host.state.withLock {
+      $0.queueErrors = [HostRequestError(code: "timeout", message: "Timed out")]
+      $0.checkSend = { throw HostRequestError(code: "unknown_method", message: "") }
+    }
+    let once = SendOnce()
+    let client = HostClient(channel: host)
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [first], on: "h1", to: "s1", client: client)
+    }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+    #expect(host.state.withLock { $0.markSentCalls.isEmpty })
+
+    let next = change == "edited" ? makeThread("thr_1", bodies: ["Revised"]) : first
+    let target = change == "retargeted" ? "s2" : "s1"
+    host.state.withLock { $0.threads = [next] }
+    let result = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [next], on: "h1", to: target, client: client)
+    #expect(result.queued)
+    let ids = host.state.withLock { $0.queueRequestIds }
+    #expect(ids.count == 2)
+    #expect(Set(ids).count == (change == "unchanged" ? 1 : 2))
+    #expect(host.state.withLock { $0.threads[0].sentTo } == target)
+    if change == "edited" {
+      #expect(host.state.withLock { $0.queuedTexts.last?.contains("Revised") } == true)
+    }
+  }
+
+  @Test(arguments: ["timeout", "host_offline"])
+  func aFailedCheckStillBlocksChangedComments(code: String) async throws {
+    let first = makeThread("thr_1", bodies: ["First"])
+    let host = CommentSendHost(threads: [first])
+    host.state.withLock {
+      $0.queueErrors = [dropped]
+      $0.checkSend = { throw HostRequestError(code: code, message: "") }
+    }
+    let once = SendOnce(wait: { _ in throw CancellationError() })
+    let client = HostClient(channel: host)
+    for thread in [first, makeThread("thr_1", bodies: ["Revised"])] {
+      host.state.withLock { $0.threads = [thread] }
+      await #expect(throws: HostRequestError.self) {
+        try await once.sendComments(
+          artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client)
+      }
+    }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+    #expect(host.state.withLock { $0.markSentCalls.isEmpty })
+  }
+
+  @Test(.timeLimit(.minutes(1))) func backgroundSuccessWinsOverALateUnsupportedCheck() async throws {
+    let thread = makeThread("thr_1", bodies: ["First"])
+    let host = CommentSendHost(threads: [thread])
+    let waiting = AsyncStream<Void>.makeStream()
+    let confirm = AsyncStream<Void>.makeStream()
+    let marked = AsyncStream<Void>.makeStream()
+    host.state.withLock {
+      $0.queueErrors = [dropped]
+      $0.lostChecks = 1
+    }
+    let once = SendOnce(wait: { _ in
+      waiting.continuation.yield(())
+      var next = confirm.stream.makeAsyncIterator()
+      _ = await next.next()
+    })
+    let client = HostClient(channel: host)
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client,
+        onBackgroundMarked: { marked.continuation.yield(()) })
+    }
+    var ready = waiting.stream.makeAsyncIterator()
+    _ = await ready.next()
+    host.state.withLock {
+      $0.checkSend = {
+        host.state.withLock { $0.checkSend = nil }
+        confirm.continuation.yield(())
+        var finished = marked.stream.makeAsyncIterator()
+        _ = await finished.next()
+        throw HostRequestError(code: "unknown_method", message: "")
+      }
+    }
+    let result = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client)
+    #expect(!result.queued)
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+    #expect(host.state.withLock { $0.markSentCalls } == [["thr_1"]])
+  }
+
   @Test func reopeningAfterALostMarkReceiptSendsTheThreadAgain() async throws {
     var thread = makeThread("thr_1", bodies: ["Revisit the heading"])
     thread.comments[0].n = 0

@@ -4,7 +4,13 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 import { randomUUID } from 'node:crypto'
 import type { AgentStatus, YuyuRole, Project, SessionSummary } from '@shared/agent-host'
-import { isPlainToolSet } from '@shared/bot-tools'
+import {
+  findBotTool,
+  isPlainToolSet,
+  normalizeBotTools,
+  type BotToolLibrary,
+  type BotToolSet,
+} from '@shared/bot-tools'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
   resolveRemoteHostTargetProjects,
@@ -25,6 +31,7 @@ import {
 } from '@shared/host-dispatch'
 import { reachesOwnServer } from '@shared/own-server'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
+import type { HostSettingsPart } from '@shared/remote/host-admin'
 import {
   canWaitForHostPort,
   hostDisplayName,
@@ -32,6 +39,7 @@ import {
   type HostStatus,
 } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
+import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
 import { appName, locale } from './i18n'
 import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
@@ -108,6 +116,19 @@ function settleWithinTimeout<T extends readonly unknown[]>(
       )
     }
   })
+}
+
+/** Older peers ignore byName and look up a tool by ID or by its source and name. */
+function legacyStepTools(tools: BotToolSet, library: BotToolLibrary): BotToolSet {
+  const items = tools.items.map((item) => {
+    if (!item.byName) return item
+    const kept =
+      item.kind === 'skill' ? findBotTool(item, library.skills) : findBotTool(item, library.mcp)
+    if (!kept?.on) return item
+    const { id, name, source } = kept
+    return normalizeBotTools([{ ...item, id, name, source }])[0] ?? item
+  })
+  return { ...tools, items }
 }
 
 function pairedHosts(hosts: readonly HostStatus[]): HostStatus[] {
@@ -325,7 +346,7 @@ export async function handleHostBridgeCall(params: {
   remoteDesktopAgentControl?: (
     call: Extract<HostBridgeCall, { kind: 'remote_desktop_agent_control' }>,
   ) => Promise<unknown> | unknown
-  /** Optional per-host discovery timeout override (ms) forwarded to `listBridgeTargets`. */
+  /** Optional per-host timeout (ms) for discovery and legacy step tool lookups. */
   perHostTimeoutMs?: number
   /** Transparently wakes a standby `on_demand` host and waits until its session port is open. */
   ensureHostOnline?: (hostId: string) => Promise<boolean>
@@ -526,6 +547,30 @@ export async function handleHostBridgeCall(params: {
       }
       case 'create_session': {
         const params = { ...call.params, requestId: call.requestId ?? randomUUID() }
+        const host = hosts.find((item) => item.id === call.hostId)
+        const starter = params.remoteStartedBy
+        const stepTools = starter?.tools
+        if (
+          starter &&
+          stepTools &&
+          !stepTools.installed &&
+          stepTools.items.some((item) => item.byName) &&
+          !hostKnownSince(host?.version, SINCE_KETTU_0_1_109)
+        ) {
+          // A failed lookup leaves the original closed list intact. Create the session only once.
+          const [result] = await settleWithinTimeout(
+            [
+              async () => {
+                const settings = await callHost(call.hostId, 'settings.get', undefined)
+                return legacyStepTools(stepTools, (settings as HostSettingsPart).marketplace)
+              },
+            ] as const,
+            perHostTimeoutMs ?? REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+          )
+          if (result.status === 'fulfilled') {
+            params.remoteStartedBy = { ...starter, tools: result.value }
+          }
+        }
         try {
           const created = (await callHost(call.hostId, 'sessions.create', params)) as SessionSummary
           return { ok: true, data: created }
@@ -543,7 +588,6 @@ export async function handleHostBridgeCall(params: {
               !(rejected === 'from' && params.from)
             )
               throw error
-            const host = hosts.find((item) => item.id === call.hostId)
             const name = host ? hostDisplayName(host) : call.hostId
             return {
               ok: false,

@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { MAX_SSH_CREDENTIALS, type SshCredentialUpsertInput } from '@shared/ssh-vault'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
@@ -792,6 +793,14 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(afterClear.hasPassphrase).toBe(false)
     expect(secrets.has(created.id)).toBe(false)
 
+    // Deletion marks the record before the pending file inspection can finish.
+    const editing = vault.upsertCredential({ ...afterClear, name: 'Renamed' })
+    await Promise.all([
+      expect(editing).rejects.toThrow(/login changed/i),
+      vault.deleteCredential(created.id),
+    ])
+    expect(vault.credentialAuthType(created.id)).toBeUndefined()
+
     // 6. Converting a managed_key credential to key_file allocates a new ID.
     // yuyu: Keep local key inspection unchanged, without another file read for a fingerprint.
     const managed = await vault.upsertCredential({
@@ -822,7 +831,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       privateKey: encryptedPair.private,
       passphrase: 'initial-passphrase',
     })
-    await vault.upsertServer({
+    const bound = await vault.upsertServer({
       alias: 'bound-box',
       host: '10.0.0.50',
       username: 'ops',
@@ -837,6 +846,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       keyFilePath: plainKeyPath,
     })
     expect(forkedKeyFile.id).not.toBe(boundManaged.id)
+    await vault.upsertServer({ ...bound, credentialId: forkedKeyFile.id })
     expect(vault.snapshot().credentials.find((c) => c.id === boundManaged.id)?.authType).toBe(
       'managed_key',
     )
@@ -897,6 +907,14 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
         passphrase: 'new-passphrase',
       }),
     ).rejects.toBeInstanceOf(SshSecretsError)
+    // A separate agent login needs no access to the bound key's existing passphrase.
+    await roVault.upsertServer({ ...bound, credentialId: protectedKey.id })
+    const agent = await roVault.upsertCredential({
+      id: protectedKey.id,
+      name: 'Agent',
+      authType: 'ssh_agent',
+    })
+    expect(agent.id).not.toBe(protectedKey.id)
     expect(await readFile(secretsFile, 'utf8')).toBe(savedSecretsRaw)
   })
 
@@ -1557,6 +1575,76 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       })
       return { secrets, vault }
     }
+
+    const address = { host: '192.0.2.1', username: 'ops', tier: 'standard' } as const
+
+    async function atCapacity(input: SshCredentialUpsertInput) {
+      const credentials = Array.from({ length: MAX_SSH_CREDENTIALS - 1 }, (_, i) => ({
+        id: randomUUID(),
+        name: `Other ${i}`,
+        authType: 'ssh_agent',
+        updatedAt: 1,
+      }))
+      await writeFile(
+        sshVaultFile(dir),
+        JSON.stringify({ version: 1, enabled: true, servers: [], credentials }),
+      )
+      const { vault, secrets } = await open()
+      const { id } = await vault.upsertCredential(input)
+      await vault.upsertServer({ ...address, credentialId: id })
+      return { vault, secrets, id }
+    }
+
+    it.each([
+      ['managed_password', 'managed_key'],
+      ['managed_key', 'ssh_agent'],
+      ['key_file', 'managed_password'],
+    ] as const)('changes an exclusive %s to %s in place at capacity', async (from, to) => {
+      const passphrase = randomUUID()
+      const keyFilePath = join(dir, 'id_ed25519')
+      await writeFile(keyFilePath, generateEd25519Pair(passphrase).private)
+      const inputs = {
+        managed_password: { password: randomUUID() },
+        managed_key: { privateKey: generateEd25519Pair().private.trim() },
+        key_file: { keyFilePath, passphrase },
+        ssh_agent: {},
+      }
+      const { vault, id } = await atCapacity({ name: 'Old', authType: from, ...inputs[from] })
+      const saved = await vault.upsertCredential({ id, name: 'New', authType: to, ...inputs[to] })
+      expect(saved.id).toBe(id)
+      const reopened = await open()
+      const { servers, credentials } = reopened.vault.snapshot()
+      expect(servers[0]?.credentialId).toBe(id)
+      expect(credentials).toHaveLength(MAX_SSH_CREDENTIALS)
+      expect(credentials.find((item) => item.id === id)).toMatchObject({ authType: to })
+      expect(saved.keyFilePath).toBeUndefined()
+      if (to !== 'managed_key') expect(saved.keyFingerprint).toBeUndefined()
+      expect(Object.keys(reopened.secrets.get(id) ?? {})).toEqual(Object.keys(inputs[to]))
+    })
+
+    it.each(['shared', 'hinted', 'pending'])('keeps a %s login at capacity', async (use) => {
+      const password = randomUUID()
+      const { vault, secrets, id } = await atCapacity({
+        name: 'Old',
+        authType: 'managed_password',
+        password,
+      })
+      const other = { ...address, host: '192.0.2.2' }
+      if (use === 'shared') await vault.upsertServer({ ...other, credentialId: id })
+      else if (use === 'hinted') await vault.upsertServer(other, { syncCredentialHint: { id } })
+      else {
+        // An older suggestion can coexist with the missing content of the current login.
+        const [server] = vault.snapshot().servers
+        await vault.upsertServer(server!, { syncCredentialHint: { id: 'earlier' } })
+        await secrets.delete(id)
+        expect(vault.snapshot().servers[0]?.syncCredentialHint?.id).toBe(id)
+      }
+      const before = vault.snapshot()
+      const edit = vault.upsertCredential({ id, name: 'New', authType: 'ssh_agent' })
+      await expect(edit).rejects.toThrow(/maximum/i)
+      expect(vault.snapshot()).toEqual(before)
+      expect(secrets.get(id)?.password === password).toBe(use !== 'pending')
+    })
 
     it('takes a name in any language, generates the alias, and refuses a taken name', async () => {
       const { vault } = await open()

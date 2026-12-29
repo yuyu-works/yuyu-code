@@ -559,6 +559,40 @@ describe('MarketCommunityService', () => {
     expect(pages()).toBe(5)
   })
 
+  it('keeps the publisher on every directory page when people requests are disabled', async () => {
+    const calls: MarketCall[] = []
+    const first = listing()
+    const second = listing({ id: 'abcdefgj23', slug: 'notes' })
+    const market = new MarketCommunityService({
+      userDataPath: root,
+      log,
+      account: () => null,
+      kept: () => [],
+      call: (async (call: MarketCall) => {
+        calls.push(call)
+        if (call.kind !== 'directory') throw new Error(`unexpected ${call.kind}`)
+        if (call.publisher !== first.handle) {
+          return { items: [listing({ id: 'otherabc23', handle: 'bea' })], next: null }
+        }
+        return call.cursor ? { items: [second], next: null } : { items: [first], next: 'page-2' }
+      }) as never,
+      installWorkflow: () => Promise.reject(new Error('not used')),
+    })
+    const publisher = first.handle
+    expect(await market.people({ do: 'author', handle: publisher })).toMatchObject({
+      error: { code: 'catalog_off' },
+    })
+    const page = await market.directory({ publisher })
+    expect(page.items.map((item) => item.id)).toEqual([first.id])
+    expect(page.next).toBe('page-2')
+    const more = await market.directory({ publisher, cursor: page.next! })
+    expect(more.items.map((item) => item.id)).toEqual([second.id])
+    expect(calls).toEqual([
+      { kind: 'directory', publisher },
+      { kind: 'directory', publisher, cursor: 'page-2' },
+    ])
+  })
+
   it('allows reading public directory while signed out without fetching personal listings', async () => {
     const f = fake({ directory: [listing({ visibility: 'public' })], directoryTotal: 86 })
     const result = await service(f, { account: null }).directory({})

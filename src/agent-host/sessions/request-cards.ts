@@ -54,7 +54,7 @@ import type { SessionEntryMap } from './entry-map'
 import type { SessionManagerDeps } from './deps'
 import { ANSWERS_KEPT, ROUTINE_ATTENTION } from './constants'
 import { originKey } from './session-values'
-import { addWorkflowReturn } from './workflow-returns'
+import { addWorkflowReturn, refineWorkflowReturn, type WorkflowReturn } from './workflow-returns'
 
 /** What it needs of the session manager. */
 export interface RequestCardsHost {
@@ -714,29 +714,43 @@ export class RequestCards {
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
     report?: string,
+    details?: {
+      current: () => boolean
+      read: () => Promise<{ text: string; conclusion: string | undefined } | null>
+    },
   ): Promise<void> {
     if (!this.host.records.has(sessionId)) return
     const live = await this.host.revive(sessionId)
+    if (details && !details.current()) return
     const entry: TaskDeliveryEntry = {
       kind: 'task_delivery',
       id: this.host.nextId(live),
       ...delivery,
       after: agentEntryBefore(live.thread),
     }
-    if (report) {
-      const waiting = live.record.archivedAt !== undefined
-      // A step done again ends the task again: its newer report replaces the older one.
-      addWorkflowReturn(live.record, {
-        taskId: delivery.taskId,
-        text: report,
-        ...(waiting ? { waiting: entry } : {}),
-      })
-      if (waiting) {
-        this.host.persist(live)
-        return
+    if (!report) return this.showDelivery(live, entry)
+    const item: WorkflowReturn = { taskId: delivery.taskId, text: report }
+    if (live.record.archivedAt !== undefined) item.waiting = entry
+    addWorkflowReturn(live.record, item)
+    if (item.waiting) this.host.persist(live)
+    else this.showDelivery(live, entry)
+
+    if (!details) return
+    const result = await details.read()
+    if (!result || !this.host.records.has(sessionId)) return
+    const current = await this.host.revive(sessionId)
+    if (!details.current() || !refineWorkflowReturn(current.record, item, result.text)) return
+    const { conclusion } = result
+    if (conclusion && !entry.conclusion) {
+      if (item.waiting) item.waiting.conclusion = conclusion
+      else {
+        const card = current.thread.byId[entry.id]
+        if (card?.kind === 'task_delivery' && card.taskId === item.taskId) {
+          this.host.emit(current, [{ op: 'entry.update', id: card.id, changes: { conclusion } }])
+        }
       }
     }
-    this.showDelivery(live, entry)
+    this.host.persist(current)
   }
 
   async restoreDeliveries(record: SessionRecord): Promise<void> {
@@ -746,7 +760,8 @@ export class RequestCards {
     for (const item of live.record.workflowReturns ?? []) {
       if (!item.waiting) continue
       // The thread may have been read back since, and counts on from the entries it holds.
-      this.showDelivery(live, { ...item.waiting, id: this.host.nextId(live) })
+      item.waiting.id = this.host.nextId(live)
+      this.showDelivery(live, item.waiting)
       delete item.waiting
     }
     this.host.persist(live)

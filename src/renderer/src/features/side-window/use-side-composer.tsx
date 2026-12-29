@@ -4,7 +4,7 @@
 import { Shield01Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { SideAccess } from '@shared/side-sessions'
+import { lookingMode, stopsTools, type SideAccess } from '@shared/side-sessions'
 import type { ConfigOption } from '@shared/thread'
 import type { ModeControlProps } from '@renderer/features/session/composer/mode-control'
 import { useOptionNames } from '@renderer/features/session/composer/option-names'
@@ -39,12 +39,13 @@ export function useSideComposer(): SideComposer | null {
         ? {
             access: summary.side?.access ?? 'read',
             asked: (summary.side?.readAt ?? null) !== null,
+            agentId: summary.agentId,
             agent: agentName(summary.agentId, hostOfSession(summary)),
           }
         : null
     }),
   )
-  const holds = useSideWindow(mainId, (window) => window.setup?.readOnly ?? true)
+  const setupReadOnly = useSideWindow(mainId, (window) => window.setup?.readOnly ?? true)
   const mainMode = useThreadsStore((s) => {
     const mode = (s.replicas[mainId]?.state?.session.config ?? NO_CONFIG).find(
       (option) => option.category === 'mode',
@@ -54,6 +55,10 @@ export function useSideComposer(): SideComposer | null {
       : null
   })
   if (!chat || !own) return null
+  // The setup describes a new side chat. An existing one keeps its agent when the main one changes.
+  const holds = own.asked
+    ? stopsTools(own.agentId) || lookingMode(own.agentId) !== null
+    : setupReadOnly
   const pick = (access: SideAccess): void => void setSideAccess(chat.sideId, access)
   return {
     mode: {

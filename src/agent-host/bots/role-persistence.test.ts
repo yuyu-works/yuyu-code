@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as atomicWrite from '../../main/atomic-write'
 import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/block-write'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type BotChangeOutcome } from '@shared/bots'
@@ -13,6 +14,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HostError } from '../errors'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
+import { BotSettingsFiles } from './settings-files'
 import { BotRoleConflictError, BotStorage, hashRoleMarkdown } from './storage'
 import { BotTools, UPDATE_BOT, type BotAnswer, type BotAsk } from './tools'
 
@@ -102,7 +104,7 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
   const notices: string[] = []
   let warnings: string[]
   let dirtySessions: string[]
-  let origin: 'outside' | 'owner' | undefined
+  let origin: 'outside' | 'owner' | 'report' | undefined
 
   function roleFileOf(botId: string): string {
     return path.join(dir, 'bots', botId, 'ROLE.md')
@@ -133,7 +135,8 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       deleteSession: vi.fn(async () => {}),
       countBotWorkSessions: () => 0,
       isSessionRunning: () => false,
-      turnOrigin: () => origin,
+      // A completion message comes from the work session, even for the owner's work.
+      turnOrigin: () => (origin === 'report' ? 'unattended' : origin),
       workOrigin: () => origin,
       upsertReceiptJob: vi.fn(),
       addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
@@ -306,6 +309,32 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect((await manager.get(id)).roleProposal?.markdown).toBe('overlap')
   })
 
+  it.each([false, true])(
+    'keeps editor changes after own reports (outside: %s)',
+    async (outside) => {
+      origin = 'owner'
+      const { id, file, turn } = await roleTurn()
+      await turn('ready')
+      origin = 'report'
+      await turn('running')
+      if (outside) await manager.roleTurns.begin('other', 'outside')
+      await turn('ready')
+      if (outside) await manager.roleTurns.finish('other')
+      await writeFile(file, 'editor')
+      const view = await manager.get(id)
+      expect(view.roleMarkdown).toBe(outside ? 'approved' : 'editor')
+      expect(view.roleProposal?.markdown).toBe(outside ? 'editor' : undefined)
+    },
+  )
+
+  it('reviews edits made during an own report', async () => {
+    origin = 'report'
+    const { id, file, turn } = await roleTurn()
+    await writeFile(file, 'in report')
+    await turn('ready')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('in report')
+  })
+
   it('accepts editor changes on a Bot with only owner turns', async () => {
     origin = 'owner'
     const { id, file, turn } = await roleTurn()
@@ -350,6 +379,49 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect((await manager.get(id)).roleMarkdown).toBe('mine')
   })
 
+  it('keeps a published Bot edit when finalizing the review backup runs out of space', async () => {
+    const { id } = await roleTurn()
+    const backup = path.join(dir, 'state', 'bot-settings-review', id + '.saved')
+    const replace = atomicWrite.replaceFile
+    let backups = 0
+    const writes = vi.spyOn(atomicWrite, 'replaceFile').mockImplementation(async (...args) => {
+      if (args[0] === backup && ++backups === 2) {
+        throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' })
+      }
+      await replace(...args)
+    })
+    try {
+      const updated = await manager.update(id, { description: 'published' })
+      expect(updated.description).toBe('published')
+      expect((await manager.get(id)).description).toBe('published')
+      const text = await readFile(botJsonOf(id), 'utf8')
+      expect(JSON.parse(text).description).toBe('published')
+      await vi.waitFor(async () => {
+        expect(backups).toBeGreaterThan(2)
+        expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual({ text })
+      })
+    } finally {
+      writes.mockRestore()
+    }
+    await manager.dispose()
+    await startManager()
+    expect((await manager.get(id)).description).toBe('published')
+  })
+
+  it('still rejects a Bot edit if the main file could not be published', async () => {
+    const { id } = await roleTurn()
+    const before = await readFile(botJsonOf(id), 'utf8')
+    const original = (await manager.get(id)).description
+    const release = blockFileWrites(botJsonOf(id))
+    try {
+      await expect(manager.update(id, { description: 'unsaved' })).rejects.toThrow()
+    } finally {
+      release()
+    }
+    expect((await manager.get(id)).description).toBe(original)
+    expect(await readFile(botJsonOf(id), 'utf8')).toBe(before)
+  })
+
   it('keeps settings and grants saved by the app during outside work', async () => {
     const { id, turn } = await roleTurn()
     await manager.update(id, { description: 'from settings' })
@@ -374,6 +446,35 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       description: 'from settings',
       grants: value.grants,
     })
+  })
+
+  it.each([2, 3])('retries snapshot recovery after %i failed writes', async (failures) => {
+    const log = vi.fn()
+    const settings = () => new BotSettingsFiles(dir, log)
+    const file = path.join(dir, 'state', 'routines.json')
+    await settings().write('routines', 'approved')
+    await settings().begin('outside', [])
+    await writeFile(file, 'edited')
+    const replace = atomicWrite.replaceFile
+    let attempts = 0
+    const writes = vi.spyOn(atomicWrite, 'replaceFile').mockImplementation(async (...args) => {
+      if (args[0] === file && ++attempts <= failures) throw new Error('Disk full')
+      await replace(...args)
+    })
+    try {
+      await settings().recover()
+    } finally {
+      writes.mockRestore()
+    }
+    expect(attempts).toBe(3)
+    expect(await readFile(file, 'utf8')).toBe(failures === 2 ? 'approved' : 'edited')
+    expect(log).toHaveBeenCalledTimes(failures === 2 ? 0 : 1)
+    const names = await readdir(settings().folder)
+    expect(names).not.toContain('routines.saved')
+    expect(names.filter((n) => n.endsWith('.damaged'))).toHaveLength(failures === 2 ? 0 : 1)
+    await settings().write('routines', 'newer')
+    await settings().recover()
+    expect(await readFile(file, 'utf8')).toBe('newer')
   })
 
   it('preserves a routine saved in the app across an interrupted outside turn', async () => {

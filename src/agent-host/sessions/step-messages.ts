@@ -68,9 +68,11 @@ function otherWorkRuns(live: Live, entries: readonly ThreadEntry[]): boolean {
 export function steerOptions(
   requeueContent: PromptOptions['requeueContent'],
   automatic: boolean,
+  commentBatchId?: string,
 ): PromptOptions | undefined {
-  if (!requeueContent && !automatic) return undefined
+  if (!requeueContent && !automatic && !commentBatchId) return undefined
   return {
+    ...(commentBatchId ? { commentBatchId } : {}),
     ...(requeueContent ? { requeueContent } : {}),
     ...(automatic ? { betweenSteps: true as const } : {}),
   }

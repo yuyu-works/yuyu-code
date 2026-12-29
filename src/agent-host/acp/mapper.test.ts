@@ -951,6 +951,36 @@ describe('tool calls', () => {
     expect(
       kinds([background({ rawInput: { prompt: 'Explore', run_in_background: true } })]),
     ).not.toContain('background')
+    // Failed or cancelled calls did not start anything in the background.
+    expect(kinds([background({ ...command, status: 'failed' })])).not.toContain('background')
+    expect(
+      kinds([background({ ...command, status: 'cancelled' as ToolCallUpdate['status'] })]),
+    ).not.toContain('background')
+    expect(
+      kinds([background({ _meta: { claudeCode: { toolName: 'Monitor' } }, status: 'failed' })]),
+    ).not.toContain('background')
+    expect(
+      kinds([
+        background({
+          _meta: { claudeCode: { toolName: 'Monitor' } },
+          status: 'cancelled' as ToolCallUpdate['status'],
+        }),
+      ]),
+    ).not.toContain('background')
+    // Plain ACP background commands mark reportsBack: false; Claude Code ACP adapters do not.
+    expect(run([background(command)]).effects.filter((e) => e.kind === 'background')).toEqual([
+      { kind: 'background', reportsBack: false },
+    ])
+    expect(
+      run([background({ ...command, _meta: { claudeCode: { toolName: 'Bash' } } })]).effects.filter(
+        (e) => e.kind === 'background',
+      ),
+    ).toEqual([{ kind: 'background' }])
+    expect(
+      run([background({ _meta: { claudeCode: { toolName: 'Monitor' } } })]).effects.filter(
+        (e) => e.kind === 'background',
+      ),
+    ).toEqual([{ kind: 'background' }])
   })
 
   it("keeps a command's description", () => {

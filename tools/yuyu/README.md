@@ -138,6 +138,8 @@ node tools/yuyu/sync-upstream.mjs merge main relay
 
 ### Reviewing upstream changes
 
+- Run `node tools/yuyu/own-tools.mjs` to include new built-in tool names on desktop and mobile
+  and retain the names used by older sessions.
 - Check new paths and symbols with `git ls-files | grep -i kettu`. Preserve plugin IDs, saved
   data, IPC fields, protocol labels, environment variables and serialization compatibility.
 - Keep Yuyu Code changes under `src/shared/yuyu/` and `tools/yuyu/`. Retain the contributor

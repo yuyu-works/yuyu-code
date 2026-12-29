@@ -163,6 +163,98 @@ it('keeps a dispatch ledger that did not all read before it is written again', a
   expect(await readFile(backup, 'utf8')).toBe(text)
 })
 
+it('sets damaged snapshots aside and restores the other settings as usual', async () => {
+  const dir = await tempFolder('settings-review-')
+  const first = await start(dir)
+  const window = first.connect()
+  const create = (name: string) =>
+    window.request('bots.create', { name, handle: name, agentId: 'fake-agent' })
+  const bad = await create('alpha')
+  const good = await create('beta')
+  const routine = await window.request('routines.create', {
+    name: 'Read',
+    prompt: 'Read notes',
+    agentId: 'fake-agent',
+    botId: bad.id,
+    projectPath: null,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 15,
+    keptRunSessions: 10,
+  })
+  await first.stop()
+
+  const folder = path.join(dir, 'state', 'bot-settings-review')
+  await mkdir(folder, { recursive: true })
+  const config = (id: string) => path.join(dir, 'bots', id, 'bot.json')
+  const backup = (key: string) => path.join(folder, key + '.saved')
+  await writeFile(backup(bad.id), '{')
+  await writeFile(backup('routines'), '{"text":42}')
+  const approvedGood = await readFile(config(good.id), 'utf8')
+  await writeFile(backup(good.id), JSON.stringify({ text: approvedGood }))
+  await writeFile(config(good.id), '{}')
+
+  const next = await start(dir)
+  const port = next.connect()
+  const { bots } = await port.request('bots.list', undefined)
+  expect(bots.map((b) => b.name).sort()).toEqual(['alpha', 'beta'])
+  const { routines } = await port.request('routines.list', undefined)
+  expect(routines[0]).toMatchObject({
+    id: routine.id,
+    enabled: true,
+    nextRunAt: expect.any(Number),
+  })
+  expect((await next.host.routines.listRawForSync())[0]?.id).toBe(routine.id)
+  const names = await readdir(folder)
+  expect(names.some((name) => name.endsWith('.saved'))).toBe(false)
+  const copy = (key: string, suffix: string) =>
+    readFile(
+      path.join(
+        folder,
+        names.find((n) => n.startsWith(key) && n.endsWith(suffix))!,
+      ),
+      'utf8',
+    )
+  expect(await copy(bad.id, '.damaged')).toBe('{')
+  expect(await copy('routines', '.damaged')).toBe('{"text":42}')
+  expect(await copy(good.id, '.draft')).toBe('{}')
+  await next.host.bots.roleTurns.begin('outside-child', 'outside')
+  await port.request('bots.update', { botId: bad.id, changes: { name: 'updated' } })
+  await next.host.bots.roleTurns.finish('outside-child')
+  await next.stop()
+  const later = (await start(dir)).connect()
+  expect(
+    (await later.request('bots.list', undefined)).bots.find((b) => b.id === bad.id)?.name,
+  ).toBe('updated')
+  await expect(later.request('routines.runNow', { routineId: routine.id })).resolves.toHaveProperty(
+    'id',
+  )
+})
+
+it('restores pending cleanups from the runtime file despite a damaged snapshot', async () => {
+  const dir = await tempFolder('runtime-review-')
+  const folder = path.join(dir, 'state', 'bot-settings-review')
+  const runtime = path.join(dir, 'state', 'bots-runtime.json')
+  const backup = path.join(folder, 'bots-runtime.saved')
+  await mkdir(folder, { recursive: true })
+  const text = JSON.stringify({ version: 1, heldCleanups: ['keep'] })
+  await writeFile(runtime, text)
+  await writeFile(backup, '{')
+  const next = await start(dir)
+  await next.connect().request('bots.list', undefined)
+  const bots = next.host.bots
+  expect(bots.workUnread).toBe(false)
+  const actions = bots['deliveryActions']
+  expect(actions.heldCleanups.has('keep')).toBe(true)
+  await actions.sweepDeliveries()
+  expect(actions['deliveriesSweptAt']).toBeGreaterThan(0)
+  await bots['saveRuntimeNow']()
+  await next.stop()
+  expect(JSON.parse(await readFile(runtime, 'utf8')).heldCleanups).toEqual(['keep'])
+  await expect(readFile(backup)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
 it('keeps no copy and tells nothing when every file reads', async () => {
   const { dir, ids } = await threeSessions()
   const host = await start(dir)

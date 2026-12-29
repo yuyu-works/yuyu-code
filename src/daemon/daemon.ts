@@ -534,7 +534,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'direct.port': async ({ port }) => {
       const running = starting()
       const before = running.directStatus()
-      await syncWritableDaemonSettings(settings)
+      if (port === settings.get().remote.direct.port && !settings.hasPendingWrite) {
+        // Pick up external edits, but a transient read failure need not block a no-write retry.
+        await settings.syncFromDisk().catch(() => false)
+        requireWritableDaemonSettings(settings)
+      } else {
+        await syncWritableDaemonSettings(settings)
+      }
       if (port !== settings.get().remote.direct.port) {
         await saveSettingsChange({ remote: { direct: { port } } })
       } else if (before?.state === 'listening') {

@@ -3,8 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
-import { carriesTool, type BotToolLibrary } from '@shared/bot-tools'
-import type { HostBridgeCall } from '@shared/host-dispatch'
+import {
+  carriesTool,
+  parseBotToolSet,
+  resolveBotTools,
+  type BotToolLibrary,
+  type BotToolSet,
+} from '@shared/bot-tools'
+import type { HostBridgeCall, HostBridgeCreateSessionParams } from '@shared/host-dispatch'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
@@ -21,6 +27,7 @@ import { createValidators } from '../validate'
 import { TaskEngine, type TaskEngineDeps } from './engine'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import type { WorkflowAgent } from './picks'
+import { stepToolSet } from './remote'
 
 const HOST = 'host-mini'
 const dirs: string[] = []
@@ -215,7 +222,103 @@ async function pairedPeer(state: string, library: BotToolLibrary) {
   return { sessions, toolSets, prompts }
 }
 
+async function createOnPeer(
+  version: string,
+  tools: BotToolSet | undefined,
+  readSettings: () => Promise<unknown>,
+  perHostTimeoutMs?: number,
+) {
+  const methods: string[] = []
+  const creates: HostBridgeCreateSessionParams[] = []
+  const answer = await handleHostBridgeCall({
+    call: {
+      kind: 'create_session',
+      hostId: HOST,
+      params: {
+        agentId: 'claude-code',
+        projectPath: '/srv/app',
+        remoteStartedBy: { hostId: 'origin', sessionId: 'task-1', ...(tools ? { tools } : {}) },
+      },
+    },
+    hosts: [{ id: HOST, version } as HostStatus],
+    openHostIds: new Set([HOST]),
+    perHostTimeoutMs,
+    callHost: async (_id, method, payload) => {
+      methods.push(method)
+      if (method === 'settings.get') return readSettings()
+      if (method === 'sessions.create') creates.push(payload as HostBridgeCreateSessionParams)
+      return { id: 'step-1', status: 'running' }
+    },
+  })
+  expect(answer.ok).toBe(true)
+  expect(creates).toHaveLength(1)
+  return { methods, sent: creates[0]!.remoteStartedBy?.tools }
+}
+
 describe('remote workflow step skills and MCP servers (#11117)', () => {
+  it.each(['0.2.14', '0.2.17'])('resolves named step tools for a %s peer', async (version) => {
+    const library = remoteLibrary()
+    library.skills[1]!.agents = 'all'
+    library.mcp[0]!.agents = 'all'
+    const tools = stepToolSet({ skills: ['skill-step', 'skill-off'], mcp: ['mcp-step'] })!
+    const { sent, methods } = await createOnPeer(version, tools, async () => ({
+      marketplace: library,
+    }))
+    // The old parser keeps only the original fields. Resolution then uses ID or source and name.
+    const parsed = parseBotToolSet(sent)!
+    const carry = resolveBotTools(
+      {
+        installed: parsed.installed,
+        items: parsed.items.map(({ kind, id, name, source }) => ({ kind, id, name, source })),
+      },
+      library,
+    )
+    expect(carriesTool('skill', library.skills[1]!, carry, 'claude-code')).toBe(true)
+    expect(carriesTool('mcp', library.mcp[0]!, carry, 'claude-code')).toBe(true)
+    expect(carriesTool('skill', library.skills[0]!, carry, 'claude-code')).toBe(false)
+    expect(carriesTool('skill', library.skills[2]!, carry, 'claude-code')).toBe(false)
+    expect(carriesTool('skill', library.skills[3]!, carry, 'claude-code')).toBe(false)
+    expect(carriesTool('mcp', library.mcp[1]!, carry, 'claude-code')).toBe(false)
+    expect(methods).toEqual(['settings.get', 'sessions.create'])
+    expect(sent).toMatchObject({
+      installed: false,
+      items: [
+        { id: 'catalog:skill-step', source: 'catalog' },
+        { name: 'skill-off' },
+        { id: 'registry:mcp-step', source: 'registry' },
+      ],
+    })
+    expect(sent!.items[2]).not.toHaveProperty('spec')
+    expect(tools.items[0]!.id).toBe('skill-step')
+  })
+
+  it('keeps the native tool selection of a current peer or a legacy sender', async () => {
+    const tools = stepToolSet({ skills: ['skill-step'], mcp: [] })!
+    const settings = async () => ({ marketplace: remoteLibrary() })
+    const current = await createOnPeer('0.2.18', tools, settings)
+    expect(current).toEqual({ methods: ['sessions.create'], sent: tools })
+    for (const version of ['0.2.17', '0.2.18']) {
+      const legacy = await createOnPeer(version, undefined, settings)
+      expect(legacy).toEqual({ methods: ['sessions.create'], sent: undefined })
+    }
+  })
+
+  it('keeps the closed list on a failed or slow lookup and reads it again on retry', async () => {
+    const tools = stepToolSet({ skills: [], mcp: ['mcp-step'] })!
+    const delayed = Promise.withResolvers<unknown>()
+    const failed = await createOnPeer('0.2.17', tools, async () => {
+      throw new Error('Temporarily unavailable')
+    })
+    expect(failed.sent).toEqual(tools)
+    const slow = await createOnPeer('0.2.17', tools, () => delayed.promise, 5)
+    expect(slow.sent).toEqual(tools)
+    const settings = { marketplace: remoteLibrary() }
+    delayed.resolve(settings)
+    const retry = await createOnPeer('0.2.17', tools, async () => settings)
+    expect(retry.sent?.items[0]?.id).toBe('registry:mcp-step')
+    expect(slow.methods).toEqual(['settings.get', 'sessions.create'])
+  })
+
   it('carries only the step named tools to the paired computer, isolates the next step, and reports missing tools', async () => {
     const remoteRepo = tempDir()
     const peerState = tempDir()
@@ -342,6 +445,7 @@ describe('remote workflow step skills and MCP servers (#11117)', () => {
           const host = {
             id: HOST,
             name: 'mac-mini',
+            version: '0.2.18',
             connection: { state: 'connected' },
           } as unknown as HostStatus
           return handleHostBridgeCall({
@@ -438,6 +542,7 @@ describe('remote workflow step skills and MCP servers (#11117)', () => {
     ]
     const seenPayloads: Record<string, unknown>[] = []
     const callHost = async (_hostId: string, method: string, payload: unknown) => {
+      if (method === 'settings.get') return { marketplace: remoteLibrary() }
       expect(method).toBe('sessions.create')
       const body = payload as Record<string, unknown>
       seenPayloads.push(body)

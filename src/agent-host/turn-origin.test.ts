@@ -259,7 +259,6 @@ const PASSED_ON_IN = [
   'host.ts sendFromTool',
   'host.ts sendMessage',
   'host.ts sessions.botSend',
-  'host.ts sessions.queue',
   'host.ts sessions.toolSend',
   'sessions.ts adopt',
   'sessions.ts deliverCrossHostReport',

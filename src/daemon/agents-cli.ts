@@ -896,13 +896,17 @@ export async function readStreamUtf8(
 
 async function resolvePromptInput(
   input: { prompt?: string; promptFile?: string },
-  io: { stdin: NodeJS.ReadableStream; stdinIsTTY: boolean; cwd: string },
+  io: { stdin: NodeJS.ReadableStream; stdinIsTTY: boolean; cwd: string; platform: NodeJS.Platform },
 ): Promise<{ ok: true; text: string } | { ok: false; message: string; code: number }> {
   let raw: string
   if (input.prompt !== undefined) {
     raw = input.prompt
   } else if (input.promptFile !== undefined) {
-    if (input.promptFile === '-') {
+    const pipedStdin =
+      io.platform !== 'win32' &&
+      !io.stdinIsTTY &&
+      (input.promptFile === '/dev/stdin' || input.promptFile === '/dev/fd/0')
+    if (input.promptFile === '-' || pipedStdin) {
       try {
         raw = await readStreamUtf8(io.stdin, PROMPT_FILE_MAX_BYTES)
       } catch (error) {
@@ -1224,7 +1228,7 @@ export async function runAgentsCli(
         ...(command.prompt !== undefined ? { prompt: command.prompt } : {}),
         ...(command.promptFile !== undefined ? { promptFile: command.promptFile } : {}),
       },
-      { stdin, stdinIsTTY, cwd },
+      { stdin, stdinIsTTY, cwd, platform },
     )
     if (!prompt.ok) {
       writeErr(`${CLI_NAME} agents run: ${prompt.message}\n`)
@@ -1247,7 +1251,7 @@ export async function runAgentsCli(
         ...(command.prompt !== undefined ? { prompt: command.prompt } : {}),
         ...(command.promptFile !== undefined ? { promptFile: command.promptFile } : {}),
       },
-      { stdin, stdinIsTTY, cwd },
+      { stdin, stdinIsTTY, cwd, platform },
     )
     if (!prompt.ok) {
       writeErr(`${CLI_NAME} agents send: ${prompt.message}\n`)

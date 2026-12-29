@@ -35,6 +35,7 @@ import {
   openSideChat,
   setSideDraft,
   sideDraft,
+  sideOverride,
 } from '@renderer/stores/side-chat'
 import { sideChatsOf, useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -47,6 +48,7 @@ import {
 } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
+import { legacySideSend } from './legacy-side-send'
 
 /** A passage of the main conversation, as its selection gives it. */
 export type AskedPassage = DraftQuoteInput & SidePassage
@@ -82,7 +84,8 @@ export function loadSides(sessionId: string): Promise<SideSetup | null> {
     } catch (error) {
       if (errorCode(error) !== 'unknown_method') {
         // A previously detected old host is not permission to ask after a failed refresh.
-        if (sideWindowOf(sessionId).setup?.way === 'old') {
+        const { setup, shown } = sideWindowOf(sessionId)
+        if (setup?.way === 'old' || setup?.way === 'separate' || shown === sessionId) {
           setSideWindow(sessionId, { setup: null, error: errorMessage(error) })
         }
         throw error
@@ -260,22 +263,34 @@ async function show(
     pageIsKept(sessionId) || !sideWindowOf(sessionId).open || (request && !request.current())
   if (closed()) return
   const { passage, question } = options
-  if (setup?.way === 'old') {
+  const earlier = asksHere(setup) && sideWindowOf(sessionId).shown === sessionId
+  if (setup?.way === 'old' || (earlier && !options.fresh && !options.command)) {
     const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
     const bot = session?.origin === 'bot_main'
     if (bot && !canAskBotAside(session)) return
     if (question && request && (bot || options.command)) {
       // Keep the command in its own draft until the host accepts the question.
       openSideChat(sessionId)
+      const side = session?.sideChat
+      let answerAgent = side?.answerAgent
+      if (!bot && side?.route === 'none') {
+        const { agents } = await host('sessions.sideAgents', { sessionId })
+        if (closed() || sideWindowOf(sessionId).setup?.way !== 'old') return
+        const picked = sideOverride(sessionId).agentId ?? answerAgent
+        const selected = agents.find((agent) => agent.agentId === picked) ?? agents[0]
+        if (!selected) return
+        answerAgent = selected.agentId
+      }
       request.sending = true
+      const picks = bot ? null : legacySideSend(sessionId, side, answerAgent)
       await askSide(
         sessionId,
         question,
         null,
+        picks?.agentId,
+        picks?.mode ?? 'queue',
         undefined,
-        'queue',
-        undefined,
-        undefined,
+        picks?.overrides,
         request.accepted,
       )
       request.accepted()
@@ -293,8 +308,13 @@ async function show(
     return
   }
   if (!asksHere(setup)) {
-    setSideWindow(sessionId, { shown: lastShown(sessionId) })
     if (passage) heldPassages.set(sessionId, passage)
+    const shown = setup?.way === 'separate' ? null : lastShown(sessionId)
+    if (setup?.way === 'separate') {
+      const quote = passage && joinSideQuotes(sideDraft(sessionId).quote, passage.text)
+      openSideChat(sessionId, quote ?? undefined)
+    }
+    setSideWindow(sessionId, { shown })
     return
   }
   const side = (options.fresh ? null : lastShown(sessionId)) ?? (await openBlank(sessionId))
@@ -348,6 +368,14 @@ export function toggleSide(sessionId: string): void {
 
 export function newSide(sessionId: string): void {
   openSide(sessionId, { fresh: true })
+}
+
+/** Keep the parent draft, queue and answers together, separate from a fork's composer. */
+export function pickEarlier(sessionId: string): void {
+  if (!asksHere(sideWindowOf(sessionId).setup)) return
+  cancelSideQuestion(sessionId)
+  setSideWindow(sessionId, { shown: sessionId, error: null })
+  openSideChat(sessionId)
 }
 
 export function pickSide(sessionId: string, sideId: string): void {
@@ -407,7 +435,8 @@ export async function keepSide(sessionId: string, sideId: string): Promise<void>
 /** Opens a session given the conversation as text, for an agent that cannot answer beside it. */
 export async function openApart(sessionId: string): Promise<void> {
   if (pageIsKept(sessionId) || sideWindowOf(sessionId).setup?.way !== 'separate') return
-  const passage = heldPassages.get(sessionId)
+  const parent = useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat
+  const passage = !parent || sideDraft(sessionId).quote ? heldPassages.get(sessionId) : undefined
   const apart = await host('sessions.sideApart', { sessionId })
   useSessionsStore.getState().upsert(apart)
   if (passage) quoteInto(apart.id, { ...passage, sessionId })

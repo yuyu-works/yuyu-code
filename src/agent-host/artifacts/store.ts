@@ -36,6 +36,7 @@ import { compareVersions, type ArtifactChanges } from '@shared/artifact-changes'
 import { DIAGRAM_FILE } from '@shared/diagram/format'
 import { HostError } from '../errors'
 import { t, tEnglish } from '../i18n'
+import type { Sends } from '../sends'
 import type { LogFn } from '../storage'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
 import { contentPath, versionKey } from './content'
@@ -121,6 +122,7 @@ export interface ArtifactStoreDeps {
   isQueuePaused?(sessionId: string): boolean
   /** Whether a `sessions.queue` request with `requestId` was already delivered to `sessionId`. */
   wasRequestDelivered?(sessionId: string, requestId: string): Promise<boolean>
+  sends?(): Sends
   /** The owner's seen version of it moved, for every port, since every device lists it. */
   seen?(id: string, version: number): void
   /**
@@ -993,12 +995,29 @@ export class ArtifactStore {
     return thread
   }
 
+  /** A fast reply or resolve must update the accepted batch, even if its first write failed. */
+  private async recoverCommentBatch(
+    id: string,
+    threadId: string,
+    sessionId: string,
+  ): Promise<void> {
+    const running = this.deps.runningCommentBatchIds?.(sessionId)
+    if (!running?.size) return
+    const sends = this.deps.sends?.()
+    if (!sends) return
+    for (const request of sends.pendingCommentRequests(sessionId, id, threadId, running)) {
+      await this.commentBatchesTracker.checkDelivery(sends, sessionId, request)
+    }
+  }
+
   async reply(
     id: string,
     threadId: string,
     input: { author: CommentAuthor; body: string },
     { project }: Reach = {},
   ): Promise<CommentThread> {
+    if (input.author.session !== null)
+      await this.recoverCommentBatch(id, threadId, input.author.session)
     const thread = await this.call('reply', {
       id,
       project: project ?? null,
@@ -1028,6 +1047,7 @@ export class ArtifactStore {
     sessionId: string,
     { project }: Reach = {},
   ): Promise<CommentThread> {
+    await this.recoverCommentBatch(id, threadId, sessionId)
     const thread = await this.call('markThreadChanged', {
       id,
       project: project ?? null,

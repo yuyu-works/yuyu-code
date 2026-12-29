@@ -9,6 +9,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -359,6 +360,89 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
     }
   })
 
+  it.each(['backup', 'repair', 'new damage'])('retries blocked edits after %s', async (mode) => {
+    const dir = await makeTempDir()
+    const syncDir = join(dir, 'sync', 'acc_pro_1')
+    const file = join(syncDir, 'config.json')
+    const original = '{"enabled":true}'
+    let now = 1_735_500_000_000
+    // Occupy the exclusive backup name so the first move fails on every platform.
+    const prior = join(syncDir, `config.corrupt-${now}.json`)
+    await mkdir(syncDir, { recursive: true })
+    await writeFile(prior, 'previous backup')
+    await writeFile(file, original)
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-retry',
+      getDeviceName: () => 'Host',
+      getAccountStatus: makeProAccount,
+      isCloudEnabled: () => true,
+      getAccessToken: async () => null,
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: makeStubAdapter(),
+      createBackend: makeStubBackend,
+      now: () => now,
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+    const repaired = mode !== 'backup'
+    try {
+      await service.start()
+      await expect(service.setDomainEnabled('settings', !repaired)).rejects.toThrow(
+        t('settings.syncBackupFailed'),
+      )
+      expect(await readFile(file, 'utf8')).toBe(original)
+      now++
+      if (repaired) {
+        // An older backup does not establish what happened to the blocked file.
+        await rename(file, join(syncDir, 'under-repair.json'))
+        await expect(service.setDomainEnabled('settings', false)).rejects.toThrow(
+          t('settings.syncBackupFailed'),
+        )
+        expect(await exists(file)).toBe(false)
+        const config = failSafePersistedConfig()
+        config.enabled = true
+        config.coreDomains.settings = true
+        config.coreDomains.themes = true
+        config.optionalDomains.routines = true
+        await writeFile(file, JSON.stringify(config))
+      }
+      if (mode === 'new damage') {
+        // A rejected edit can leave the repaired file in place until the next save.
+        await expect(service.setBackend('unknown-backend')).rejects.toThrow(/Unknown sync storage/)
+        await writeFile(file, '{broken again')
+        await expect(service.setDomainEnabled('settings', false)).rejects.toThrow(
+          t('settings.syncDamaged'),
+        )
+        expect(await exists(file)).toBe(false)
+        expect(await readFile(join(syncDir, `config.corrupt-${now}.json`), 'utf8')).toBe(
+          '{broken again',
+        )
+        expect((await service.getState()).enabled).toBe(false)
+        return
+      }
+      expect((await service.getState()).enabled).toBe(false)
+      await Promise.all([
+        service.setDomainEnabled('settings', !repaired),
+        service.setDomainEnabled('skills', true),
+      ])
+      const expected = {
+        enabled: false,
+        coreDomains: { settings: !repaired, skills: true, themes: repaired, secrets: false },
+        optionalDomains: { routines: repaired },
+        autoTrustPairedKeyHandoff: false,
+        requireExecutableGate: true,
+      }
+      expect(await service.getState()).toMatchObject({ ...expected, error: null })
+      expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject(expected)
+      expect(await readFile(prior, 'utf8')).toBe('previous backup')
+      const backup = join(syncDir, `config.corrupt-${now}.json`)
+      if (repaired) expect(await exists(backup)).toBe(false)
+      else expect(await readFile(backup, 'utf8')).toBe(original)
+    } finally {
+      service.stop()
+    }
+  })
+
   it('rejects non-object/missing-version configs and blocks writes when quarantine backup fails', async () => {
     expect(parsePersistedSyncConfig(null)).toMatchObject({ ok: false })
     expect(parsePersistedSyncConfig([])).toMatchObject({ ok: false })
@@ -426,6 +510,14 @@ describe('sync/config.json corrupt and incompatible version handling (#12854)', 
           t('settings.syncBackupFailed'),
         )
         expect(await readFile(roConfigPath, 'utf8')).toBe('{broken-ro')
+        await chmod(roSyncDir, 0o700)
+        const recovered = await roService.setAutoTrustKeyHandoff(true)
+        expect(recovered).toMatchObject({
+          enabled: false,
+          autoTrustPairedKeyHandoff: true,
+          requireExecutableGate: true,
+          error: null,
+        })
       } finally {
         roService.stop()
         await chmod(roSyncDir, 0o700)

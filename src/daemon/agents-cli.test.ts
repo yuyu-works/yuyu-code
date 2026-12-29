@@ -512,6 +512,38 @@ describe('runAgentsCli end-to-end against loopback ArtifactService', () => {
     expect(JSON.parse(toggleOut)).toEqual({ enabled: true })
   })
 
+  it('reads POSIX stdin aliases as bounded pipes for run and send', async () => {
+    const h = await startMockHost(true)
+    const run = async (args: string[], file: string, chunks: string[]) => {
+      let stderr = ''
+      const argv = [...args, '--prompt-file', file, '--data', h.dataDir]
+      const code = await runAgentsCli(argv, {
+        platform: 'linux',
+        stdinIsTTY: false,
+        stdin: Readable.from(chunks),
+        stdout: () => {},
+        stderr: (text) => {
+          stderr += text
+        },
+      })
+      return { code, stderr }
+    }
+    const start = ['run', '--project', '/repo', '--agent', 'codex']
+    const send = ['send', 'sess-e2e-1']
+    for (const file of ['/dev/stdin', '/dev/fd/0']) {
+      const large = await run(start, file, ['a'.repeat(PROMPT_FILE_MAX_BYTES), 'b'])
+      expect(large.code).toBe(1)
+      expect(large.stderr).toContain('Prompt exceeds maximum size')
+    }
+    expect(h.sessions.size).toBe(0)
+    expect((await run(start, '/dev/stdin', ['Start', ' here'])).code).toBe(0)
+    expect((await run(send, '/dev/fd/0', ['Follow', ' up'])).code).toBe(0)
+    expect(h.sessions.get('sess-e2e-1')?.turns.map((turn) => turn.user)).toEqual([
+      'Start here',
+      'Follow up',
+    ])
+  })
+
   it('rejects oversized and non-regular --prompt-file paths upfront and bounds streaming reads', async () => {
     const dir = await makeTempDir()
     const runPromptFile = async (promptFile: string) => {

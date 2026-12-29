@@ -144,18 +144,16 @@ export function prepareCommentBatches(db: DatabaseSync) {
       UPDATE artifact_comment_batch_items
       SET outcome = 'asked', updated_at = ?
       WHERE artifact_id = ? AND batch_id = ? AND thread_id = ? AND outcome = 'queued'`),
-    markBatchCommentsSent: sql(`
+    markAllCommentsSent: sql(`
       UPDATE artifact_comments
       SET sent_at = ?, sent_to = ?, sent_batch_id = ?
       WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL`),
-    markBatchCommentSent: sql(`
+    markCommentSent: sql(`
       UPDATE artifact_comments
       SET sent_at = ?, sent_to = ?, sent_batch_id = ?
-      WHERE artifact_id = ? AND thread_id = ? AND n = ? AND session_id IS NULL AND sent_at IS NULL`),
-    markBatchCommentSentAt: sql(`
-      UPDATE artifact_comments
-      SET sent_at = ?, sent_to = ?, sent_batch_id = ?
-      WHERE artifact_id = ? AND thread_id = ? AND n = ? AND created_at = ? AND session_id IS NULL AND sent_at IS NULL`),
+      WHERE artifact_id = ? AND thread_id = ? AND n = ?
+        AND created_at = COALESCE(?, created_at) AND body = COALESCE(?, body)
+        AND session_id IS NULL AND sent_at IS NULL`),
     hasUnsentComment: sql(`
       SELECT 1 AS has_unsent FROM artifact_comments
       WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL
@@ -310,28 +308,37 @@ export function readActiveBatches(
   })
 }
 
+/** Both batch delivery and a separate receipt must leave edits made during delivery pending.
+ * Older clients can omit the body, the timestamp or the entire scope. */
+function markCommentsSent(
+  sql: CommentBatchStatements,
+  { id, at, sessionId }: { id: string; at: number; sessionId: string },
+  threadId: string,
+  batchId: string | null,
+  scope: SentThreadScope | undefined,
+): boolean {
+  if (scope === undefined) {
+    sql.markAllCommentsSent.run(at, sessionId, batchId, id, threadId)
+    return true
+  }
+  for (const ref of scope.comments) {
+    sql.markCommentSent.run(
+      at,
+      sessionId,
+      batchId,
+      id,
+      threadId,
+      ref.n,
+      ref.createdAt ?? null,
+      ref.body ?? null,
+    )
+  }
+  return sql.hasUnsentComment.get(id, threadId) === undefined
+}
+
 export function insertCommentBatch(
   batchSql: CommentBatchStatements,
-  threadSql: {
-    assertThread: (threadId: string) => void
-    markCommentSentAt: (
-      at: number,
-      sessionId: string,
-      artifactId: string,
-      threadId: string,
-      n: number,
-      createdAt: number,
-    ) => void
-    markCommentSent: (
-      at: number,
-      sessionId: string,
-      artifactId: string,
-      threadId: string,
-      n: number,
-    ) => void
-    markCommentsSent: (at: number, sessionId: string, artifactId: string, threadId: string) => void
-    hasUnsentComment: (artifactId: string, threadId: string) => boolean
-  },
+  assertThread: (threadId: string) => void,
   params: {
     id: string
     batchId: string
@@ -349,7 +356,7 @@ export function insertCommentBatch(
   if (existing) return existing
 
   const uniqueIds = [...new Set(params.threadIds)]
-  for (const threadId of uniqueIds) threadSql.assertThread(threadId)
+  for (const threadId of uniqueIds) assertThread(threadId)
 
   const status: CommentBatchStatus = params.queued ? 'queued' : 'running'
   batchSql.insertBatch.run(
@@ -371,46 +378,7 @@ export function insertCommentBatch(
   uniqueIds.forEach((threadId, seq) => {
     batchSql.insertBatchItem.run(params.id, params.batchId, seq, threadId, params.at)
     const scope = scopeByThread?.get(threadId)
-    if (scope !== undefined) {
-      for (const ref of scope.comments) {
-        if (ref.createdAt !== undefined) {
-          batchSql.markBatchCommentSentAt.run(
-            params.at,
-            params.sessionId,
-            params.batchId,
-            params.id,
-            threadId,
-            ref.n,
-            ref.createdAt,
-          )
-        } else {
-          batchSql.markBatchCommentSent.run(
-            params.at,
-            params.sessionId,
-            params.batchId,
-            params.id,
-            threadId,
-            ref.n,
-          )
-        }
-      }
-      if (!threadSql.hasUnsentComment(params.id, threadId)) {
-        batchSql.setThreadBatchSent.run(
-          params.at,
-          params.sessionId,
-          params.batchId,
-          params.id,
-          threadId,
-        )
-      }
-    } else {
-      batchSql.markBatchCommentsSent.run(
-        params.at,
-        params.sessionId,
-        params.batchId,
-        params.id,
-        threadId,
-      )
+    if (markCommentsSent(batchSql, params, threadId, params.batchId, scope)) {
       batchSql.setThreadBatchSent.run(
         params.at,
         params.sessionId,
@@ -530,14 +498,17 @@ export function markThreadChangedInDb(
   const batch = params.batchId ? readOneBatch(batchSql, params.id, params.batchId) : null
   const beforeVersion = batch ? batch.beforeVersion : null
   const afterVersion = batch && params.head > batch.beforeVersion ? params.head : null
-  batchSql.setThreadChanged.run(
-    params.at,
-    params.sessionId,
-    beforeVersion,
-    afterVersion,
-    params.id,
-    params.threadId,
-  )
+  // A resolve applies to the delivered revision. Keep intervening drafts in the send list.
+  if (!batch || !batchSql.hasUnsentComment.get(params.id, params.threadId)) {
+    batchSql.setThreadChanged.run(
+      params.at,
+      params.sessionId,
+      beforeVersion,
+      afterVersion,
+      params.id,
+      params.threadId,
+    )
+  }
   if (batch) {
     batchSql.updateBatchItem.run(
       'changed',
@@ -609,25 +580,9 @@ export function deleteCommentInDb<TThread>(
 }
 
 export function markThreadsSentInDb(
+  batchSql: CommentBatchStatements,
   threadSql: {
     assertThread: (threadId: string) => void
-    markCommentSentAt: (
-      at: number,
-      sessionId: string,
-      artifactId: string,
-      threadId: string,
-      n: number,
-      createdAt: number,
-    ) => void
-    markCommentSent: (
-      at: number,
-      sessionId: string,
-      artifactId: string,
-      threadId: string,
-      n: number,
-    ) => void
-    markCommentsSent: (at: number, sessionId: string, artifactId: string, threadId: string) => void
-    hasUnsentComment: (artifactId: string, threadId: string) => boolean
     setSent: (at: number | null, to: string | null, artifactId: string, threadId: string) => void
   },
   params: {
@@ -645,29 +600,10 @@ export function markThreadsSentInDb(
   for (const threadId of params.threadIds) {
     threadSql.assertThread(threadId)
     const scope = scopeByThread?.get(threadId)
-    if (scope !== undefined) {
-      for (const ref of scope.comments) {
-        if (ref.createdAt !== undefined) {
-          threadSql.markCommentSentAt(
-            params.at,
-            params.sessionId,
-            params.id,
-            threadId,
-            ref.n,
-            ref.createdAt,
-          )
-        } else {
-          threadSql.markCommentSent(params.at, params.sessionId, params.id, threadId, ref.n)
-        }
-      }
-      if (threadSql.hasUnsentComment(params.id, threadId)) {
-        threadSql.setSent(null, null, params.id, threadId)
-      } else {
-        threadSql.setSent(params.at, params.sessionId, params.id, threadId)
-      }
-    } else {
+    if (markCommentsSent(batchSql, params, threadId, null, scope)) {
       threadSql.setSent(params.at, params.sessionId, params.id, threadId)
-      threadSql.markCommentsSent(params.at, params.sessionId, params.id, threadId)
+    } else {
+      threadSql.setSent(null, null, params.id, threadId)
     }
   }
   return null
@@ -683,23 +619,6 @@ export interface CommentBatchDbHost {
   threadRow: (artifactId: string, threadId: string) => Row
   threadNow: (artifactId: string, threadId: string) => unknown
   commentAt: (artifactId: string, threadId: string, n: number) => Row | undefined
-  markCommentSentAt: (
-    at: number,
-    sessionId: string,
-    artifactId: string,
-    threadId: string,
-    n: number,
-    createdAt: number,
-  ) => void
-  markCommentSent: (
-    at: number,
-    sessionId: string,
-    artifactId: string,
-    threadId: string,
-    n: number,
-  ) => void
-  markCommentsSent: (at: number, sessionId: string, artifactId: string, threadId: string) => void
-  hasUnsentComment: (artifactId: string, threadId: string) => boolean
   transaction: <T>(run: () => T) => T
   fail: (message: string, code: 'not_found' | 'conflict') => Error
 }
@@ -776,28 +695,18 @@ export function runCommentBatchCall(
       return host.transaction(() => {
         const id = String(p.id)
         const artifact = host.artifactIn(id, null, true, (p.accountId as string | null) ?? null)
-        return insertCommentBatch(
-          bSql,
-          {
-            assertThread: (tid) => void host.threadRow(id, tid),
-            markCommentSentAt: host.markCommentSentAt,
-            markCommentSent: host.markCommentSent,
-            markCommentsSent: host.markCommentsSent,
-            hasUnsentComment: host.hasUnsentComment,
-          },
-          {
-            id,
-            batchId: String(p.batchId),
-            sentBy: String(p.sentBy),
-            sessionId: String(p.sessionId),
-            threadIds: p.threadIds as readonly string[],
-            note: (p.note as string | null) ?? null,
-            sentComments: p.sentComments as readonly SentThreadScope[] | undefined,
-            queued: Boolean(p.queued),
-            head: artifact.head,
-            at: Number(p.at),
-          },
-        )
+        return insertCommentBatch(bSql, (tid) => void host.threadRow(id, tid), {
+          id,
+          batchId: String(p.batchId),
+          sentBy: String(p.sentBy),
+          sessionId: String(p.sessionId),
+          threadIds: p.threadIds as readonly string[],
+          note: (p.note as string | null) ?? null,
+          sentComments: p.sentComments as readonly SentThreadScope[] | undefined,
+          queued: Boolean(p.queued),
+          head: artifact.head,
+          at: Number(p.at),
+        })
       })
     case 'settleCommentBatch':
       return host.transaction(() => {

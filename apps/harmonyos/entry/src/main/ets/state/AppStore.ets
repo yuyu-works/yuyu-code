@@ -12627,6 +12627,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const update = await client.call(client.wire.checkSend(scope, requestId), undefined, current, current ? 'noReplay' : undefined);
     const answer = update.result as Record<string, Object> | null | undefined;
     if (typeof answer?.['sent'] !== 'boolean') {
+      // A malformed reply cannot authorize a manual retry on an older host.
+      if (requireFinal) throw new HostResponseError('invalid_message');
       throw new HostCallError('unknown_method', 'Unknown method');
     }
     // Only a final negative receipt lets a changed batch replace its request id.

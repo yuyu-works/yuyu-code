@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { isPending } from '@shared/artifact-comments'
+import { isPending, snapshotSentComments } from '@shared/artifact-comments'
 import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import type { OutputSpeed } from '@shared/output-speed'
@@ -2736,6 +2736,56 @@ describe("the thread database's comments", () => {
     ])
     db.close()
   })
+
+  it.each(['markSent', 'startCommentBatch'])(
+    '%s leaves an in-place edit pending while marking unchanged replies sent',
+    (method) => {
+      const db = withArtifact()
+      add(db)
+      const thread = { id: ID, project: null, threadId: T1 }
+      const original = db.replyThread({ ...thread, author: owner, body: 'Also bold', at: 6 })
+      const params = {
+        id: ID,
+        threadIds: [T1],
+        sessionId: 's2',
+        at: 8,
+        sentComments: snapshotSentComments([original]),
+      }
+      db.commentBatchCall({
+        name: 'editComment',
+        params: { ...thread, commentN: 0, body: 'Make it blue' },
+      })
+      if (method === 'markSent') db.markThreadsSent(params)
+      else {
+        db.commentBatchCall({
+          name: method,
+          params: { ...params, batchId: 'b1', sentBy: 'owner', queued: false },
+        })
+      }
+      const [after] = db.artifactThreads({ id: ID, project: null })
+      expect(after).toMatchObject({
+        sentAt: null,
+        sentTo: null,
+        comments: [
+          { n: 0, createdAt: 5, body: 'Make it blue', sentAt: null },
+          { n: 1, createdAt: 6, body: 'Also bold', sentAt: 8 },
+        ],
+      })
+      if (method === 'startCommentBatch') {
+        db.commentBatchCall({
+          name: 'markThreadChanged',
+          params: { ...thread, sessionId: 's2', at: 9 },
+        })
+        db.commentBatchCall({
+          name: 'settleCommentBatch',
+          params: { id: ID, batchId: 'b1', status: 'completed', at: 10 },
+        })
+        const [updated] = db.artifactThreads({ id: ID, project: null })
+        expect(isPending(updated!)).toBe(true)
+      }
+      db.close()
+    },
+  )
 
   it('guards scoped markSent against delete-and-reinsert at the same n and reopened concurrent replies', () => {
     const db = withArtifact()

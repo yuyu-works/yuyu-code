@@ -4213,7 +4213,7 @@ async function start(): Promise<void> {
     account.onResume(jumpMs)
     account.retryAvatar()
     instances.wake()
-    relayToken.resume()
+    relayToken.resume(jumpMs === undefined)
     remoteHost.resume()
     configSync?.resumed()
     externalBrowser.probeExtensionsOnResume()

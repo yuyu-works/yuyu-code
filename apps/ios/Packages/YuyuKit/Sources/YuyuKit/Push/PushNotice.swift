@@ -274,7 +274,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
   public static func allowsRemoteQuickApproval(_ body: String?) -> Bool {
     guard let raw = body?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
     guard !raw.contains(where: \.isNewline) else { return false }
-    let shown = YuyuBrand.permissionBody(raw)
+    let shown = YuyuBrand.permissionBody(raw, style: .approvalLayout)
     if shown.contains("…") || shown.contains("...") || raw.contains("…") || raw.contains("...") {
       return false
     }

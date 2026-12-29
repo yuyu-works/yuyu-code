@@ -7,12 +7,14 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetSessionApproval
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.push.AttentionParts
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import java.io.File
@@ -527,6 +529,69 @@ class NotificationReplySupportTest {
             permission = perm,
         )
         return ThreadRequest.Questions(tool = tool, permission = perm, questions = listOf(q))
+    }
+
+    @Test
+    fun `a forwarded bare prompt can gain both actions when its unique question arrives`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?")
+        val other = pendingQuestionRequest("old", "Which icon?")
+        val question = pendingQuestionRequest("q", notice.body, listOf("Red", "Blue"))
+        fun match(vararg requests: ThreadRequest) =
+            NotificationReplySupport.matchAttentionQuestion(notice, requests.toList())
+        assertNull(match())
+        assertNull(match(other))
+        val found = requireNotNull(match(other, question))
+        assertEquals("q", found.permission.requestId)
+        val spec = requireNotNull(NotificationReplySupport.fromPendingQuestions("q", found.questions))
+        val actions = NotificationReplySupport.resolveQuestionActions(spec, showsDetails = true)
+        assertEquals(listOf("Red", "Blue"), actions.optionActions.map { it.label })
+        assertTrue(actions.showTextReply)
+        assertFalse(NotificationReplySupport.resolveQuestionActions(spec, showsDetails = false).hasAnyAction)
+        val locked = NotificationReplySupport.resolveQuestionActions(spec, true, appLockEnabled = true)
+        assertTrue(locked.showOpenAction && locked.optionActions.isEmpty() && !locked.showTextReply)
+        val secret = question.copy(questions = listOf(question.questions.single().copy(secret = true)))
+        val hidden = requireNotNull(NotificationReplySupport.fromPendingQuestions("q", requireNotNull(match(secret)).questions))
+        assertFalse(NotificationReplySupport.resolveQuestionActions(hidden, true).hasAnyAction)
+        assertNull(match(question, pendingQuestionRequest("q2", notice.body, listOf("Yellow"))))
+        assertNull(match(pendingQuestionRequest("spaces", "Which  color?")))
+        val headerOnly = question.questions.single().copy(header = notice.body, question = "")
+        assertNull(match(question.copy(questions = listOf(headerOnly))))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice.copy(body = "Which…"), listOf(question)))
+        val literal = pendingQuestionRequest("literal", "Question: Which color?")
+        val prefixed = notice.copy(body = "Question: Which color?")
+        assertEquals(literal, NotificationReplySupport.matchAttentionQuestion(prefixed, listOf(question, literal)))
+    }
+
+    @Test
+    fun `a bare prompt can wait for a question but never borrow the survivor of a duplicate pair`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?")
+        val first = pendingQuestionRequest("first", notice.body)
+        val second = pendingQuestionRequest("second", notice.body)
+        fun pending() = YuyuNotificationManager.PendingQuestionNotice(
+            notice, "Studio", "Theme", notice.body, true, null, YuyuNotificationSoundScenario.APPROVAL,
+        )
+        val late = pending()
+        assertNull(late.match(emptyList()))
+        assertEquals(first, late.match(listOf(first)))
+        val ambiguous = pending()
+        assertNull(ambiguous.match(listOf(first, second)))
+        assertNull(ambiguous.match(listOf(second)))
+        assertEquals(second, pending().match(listOf(second)))
+    }
+
+    @Test
+    fun `a forwarded question id works without a prefix and cannot fall back to another request`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?", denyRequestId = "q")
+        val other = pendingQuestionRequest("old", notice.body)
+        val question = pendingQuestionRequest("q", notice.body)
+        val both = listOf(other, question)
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice, listOf(other)))
+        assertEquals(question, NotificationReplySupport.matchAttentionQuestion(notice, both))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice, both + question))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice.copy(parts = AttentionParts.Run("pwd")), both))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(notice.copy(risk = PermissionRisk.DESTRUCTIVE), both))
+        val allow = notice.copy(allowOnce = HostAttention.AllowOnce("q", "once"))
+        assertNull(NotificationReplySupport.matchAttentionQuestion(allow, both))
     }
 
     @Test

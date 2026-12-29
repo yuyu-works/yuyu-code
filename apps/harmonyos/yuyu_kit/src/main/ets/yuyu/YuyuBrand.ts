@@ -4,8 +4,9 @@
 // sync, as src/shared/yuyu/brand.ts does for the desktop and YuyuBrand does for iOS and Android.
 
 import type { McpToolRef, PermissionRequest, SessionActivity } from '../model/DomainModels';
-import { approvalToolLabel } from '../model/SessionMenuModel';
+import { approvalToolLabel, unlistedJoinedTool } from '../model/SessionMenuModel';
 import type { ApprovalToolLabel } from '../model/SessionMenuModel';
+import { YUYU_OWN_TOOLS } from './OwnTools';
 
 export const YUYU_NAME: string = 'Yuyu Code';
 export const YUYU_CHINESE_NAME: string = '鱼鱼 Code';
@@ -131,7 +132,7 @@ const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const COLON_KETTU_RE: RegExp = /^kettu[ \t]*[:：][ \t]*([a-z0-9_]+)$/;
 const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
 const DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
-const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
+const WRAPPED_KETTU_RE: RegExp = /^mcp__?(kettu_(?!_)[a-z0-9_]+)$/;
 const APPROVAL_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
 
 export function approvalDisplayTool(permission: PermissionRequest): McpToolRef | undefined {
@@ -193,8 +194,26 @@ export function externalApprovalTitle(permission: PermissionRequest): string | u
   return `${match[1]}: ${match[2]}`;
 }
 
-/** An activity can describe a script with several calls. Only this read-only summary
- * accepts a list of dotted calls, never a permission or its input. */
+/** A script heading may name a list of calls. Only listed dotted names get a label on an approval. */
+export function yuyuApprovalScriptTitle(title: string, zh: boolean): string {
+  if (!title.includes('kettu.') || /[\r\n\u2028\u2029]/.test(title)) return title;
+  const names: string[] = [];
+  let hasOwn = false;
+  for (const part of title.split(',')) {
+    const name = part.trim();
+    const call = DOTTED_CALL_RE.exec(name);
+    if (call === null) return title;
+    if (call[1] === KETTU_SERVER && YUYU_OWN_TOOLS.has(call[2])) {
+      names.push(builtinYuyuToolTitle(call[2], zh));
+      hasOwn = true;
+    } else {
+      names.push(name);
+    }
+  }
+  return hasOwn ? names.join(', ') : title;
+}
+
+/** The activity summary can also label dotted calls to newer tools. */
 export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boolean): string {
   if (activity === undefined) return '';
   const detail = activity.detail?.trim() ?? '';
@@ -205,10 +224,11 @@ export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boo
   const formatExternal = activity.toolKind === 'other' || activity.toolKind === 'execute';
   const parts = title.split(',').map((part: string): string => part.trim());
   const script = allowAmbiguous && parts.some((part: string): boolean => part.startsWith('kettu.')) &&
-    parts.every((part: string): boolean => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part));
+    parts.every((part: string): boolean => DOTTED_CALL_RE.test(part));
   const names: string[] = [];
   let hasOwn = false;
   for (const part of parts) {
+    if (unlistedJoinedTool(part) !== undefined) return title;
     const call = script ? part.replace('.', ': ') : part;
     const tool = APPROVAL_TOOL_RE.exec(call)?.[1] ??
       (allowAmbiguous && !script
@@ -397,14 +417,24 @@ export function displayYuyuToolTitle(
 ): string {
   if (!title.includes(KETTU_SERVER)) return title;
   const allowAmbiguous = allowsAmbiguousYuyuToolTitle(toolKind, rawInput);
+  return displayToolNames(title, chinese, allowAmbiguous, false);
+}
+
+/** The context list can name the built-in server separately, including for newer tools. */
+export function builtinYuyuContextToolTitle(tool: string, chinese: boolean): string {
+  const shown = displayToolNames(tool, chinese, true, true);
+  return shown !== tool && shown.startsWith(yuyuShownName(chinese)) ? shown : builtinYuyuToolTitle(tool, chinese);
+}
+
+function displayToolNames(title: string, chinese: boolean, allowAmbiguous: boolean, builtinServer: boolean): string {
   const parts = title.split(',');
   const names: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     const name = parts[i].trim();
+    if (!builtinServer && unlistedJoinedTool(name) !== undefined) return title;
     const direct = parseMcpCall(name, allowAmbiguous);
-    const call = direct ?? (allowAmbiguous && WRAPPED_KETTU_RE.test(name)
-      ? parseMcpCall(name.replace(WRAPPED_KETTU_RE, 'kettu: '), true)
-      : null);
+    const wrapped = direct === null && allowAmbiguous ? WRAPPED_KETTU_RE.exec(name)?.[1] : undefined;
+    const call = wrapped === undefined ? direct : parseMcpCall(wrapped);
     if (call !== null && call.server === KETTU_SERVER) {
       names.push(builtinYuyuToolTitle(call.tool, chinese));
     } else if (call !== null || (allowAmbiguous && builtinYuyuToolName(name) !== name)) {

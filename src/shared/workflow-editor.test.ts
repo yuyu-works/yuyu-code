@@ -672,6 +672,33 @@ describe('workflow-editor shared helpers (#6398, #6410)', () => {
       return hydrateWorkflowEditorDraft(initial, outcome)
     }
 
+    it('opens an unfinished copy as saved with its problems still visible', () => {
+      const yaml = 'format: 2\nname: Ship Flow\nsteps: []\n'
+      const state = editWorkflowEditorDraft(hydrateExisting(defaultWorkflowYaml()), READY, yaml)
+      const begun = beginWorkflowEditorSave(state, {
+        loadState: READY,
+        workflowId: 'ship-flow',
+        asCopy: true,
+      })
+      if (!begun.allowed) throw new Error('expected save as copy')
+      expect(begun.snapshot.targetId).toBeUndefined()
+      const problems = [{ at: 'steps', message: 'Missing step' }]
+      const entry = makeEntry({ id: 'copy', workflow: null, approval: 'pending', problems })
+      const saved = settleWorkflowEditorSave(begun.state, {
+        loadState: READY,
+        snapshot: begun.snapshot,
+        workflowId: 'ship-flow',
+        entry,
+        problems,
+      })
+      expect(saved).toMatchObject({
+        saved: true,
+        stillDirty: false,
+        shouldNavigateToEntry: true,
+        state: { serverProblems: problems, savedYaml: yaml, entry },
+      })
+    })
+
     it('keeps dirty state and requires saving B when editing A -> B while save A is in flight', () => {
       const baseYaml = defaultWorkflowYaml()
       const yamlA = patchWorkflowMeta(baseYaml, { name: 'Workflow A' })

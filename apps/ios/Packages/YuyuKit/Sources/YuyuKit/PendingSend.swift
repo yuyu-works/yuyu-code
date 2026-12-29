@@ -358,7 +358,8 @@ public final class SendOnce {
       }
     }
 
-    let missing = try await reconcileCommentQueue(deliveryScope, client: client)
+    let checking = unconfirmedComments[deliveryScope]
+    let retry = try await reconcileCommentQueue(deliveryScope, client: client)
     // yuyu: After a missed refresh a second sheet can still show a successfully marked batch.
     // Do not enqueue a sent or replaced comment, or pick up replies added since the tap.
     var stale: [String] = []
@@ -405,7 +406,14 @@ public final class SendOnce {
       }
     }
     let snapshots = pending.map(CommentThreadSnapshot.init(thread:))
-    let existingDelivered = deliveredComments[deliveryScope] ?? [:]
+    var existingDelivered = deliveredComments[deliveryScope] ?? [:]
+    // A background receipt can finish marking during the check. Unindexed threads still
+    // carry the sheet's older flags, so keep that confirmation for this attempt alone.
+    if let checking, unconfirmedComments[deliveryScope] == nil, kept[checking.key] == nil {
+      for snapshot in checking.snapshots where !snapshot.hasIndices {
+        existingDelivered[snapshot.threadId] = snapshot
+      }
+    }
     var toDeliver: [CommentThread] = []
     for (thread, snapshot) in zip(pending, snapshots) {
       let previous = existingDelivered[thread.id]
@@ -431,8 +439,12 @@ public final class SendOnce {
       let place = "comments:\(artifactId)"
       // Identical words can come from a replacement comment with a different index or timestamp.
       let identity = [message.sent] + toDeliver.map { PendingSend.fingerprint($0.comments) }
-      if let missing, missing.message != PendingSend.fingerprint(identity) { kept[missing] = nil }
-      if let prior = unconfirmedComments[deliveryScope], prior.key.message != PendingSend.fingerprint(identity) {
+      let fingerprint = PendingSend.fingerprint(identity)
+      if let retry, retry.message != fingerprint {
+        kept[retry] = nil
+        if unconfirmedComments[deliveryScope]?.key == retry { unconfirmedComments[deliveryScope] = nil }
+      }
+      if let prior = unconfirmedComments[deliveryScope], prior.key.message != fingerprint {
         throw prior.error
       }
       _ = try await self(
@@ -461,7 +473,7 @@ public final class SendOnce {
             return try await client.queue(sessionId, content: [.text(message.text)], requestId: requestId)
           } catch {
             if PendingSend.mayHaveArrived(error) {
-              let key = Key(place: place, hostId: hostId, scope: sessionId, message: PendingSend.fingerprint(identity))
+              let key = Key(place: place, hostId: hostId, scope: sessionId, message: fingerprint)
               unconfirmedComments[deliveryScope] = UnconfirmedComments(
                 key: key, snapshots: queuedSnapshots, error: error)
             }
@@ -487,7 +499,7 @@ public final class SendOnce {
   }
 
   /// A reply changes the message while a previous queue may still be waiting for confirmation.
-  /// Reconcile it before composing the next batch. Until then only an identical retry is safe.
+  /// Return the key a manual retry can reuse unchanged or supersede with an edited batch.
   private func reconcileCommentQueue(_ scope: CommentDeliveryScope, client: HostClient) async throws -> Key? {
     guard let prior = unconfirmedComments[scope], let attempt = kept[prior.key] else { return nil }
     do {
@@ -501,7 +513,9 @@ public final class SendOnce {
       recordDelivered(prior.snapshots, in: scope)
       return nil
     } catch let error as HostRequestError where error.code == "unknown_method" {
-      return nil
+      // Older hosts cannot confirm the queue. Keep its id until we know what the user
+      // wants to send, without treating an unsupported check as a delivery receipt.
+      return kept[prior.key] == attempt ? prior.key : nil
     }
   }
 

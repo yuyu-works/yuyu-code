@@ -141,8 +141,30 @@ export function estimateFlowLabelSize(
   }
 }
 
+// A missing step has index -1, which would turn even a forward arrow into a back arrow.
+// Filter before classifying arrows, keeping the definition intact for editing and validation.
+function withKnownTargets(workflow: Workflow): Workflow {
+  const ids = new Set(workflow.steps.map((step) => step.id))
+  const known = (id: string) => ids.has(id)
+  if (workflow.steps.every((step) => step.outcomes.every((o) => o.to.every(known)))) return workflow
+  return {
+    ...workflow,
+    steps: workflow.steps.map((step) => ({
+      ...step,
+      outcomes: step.outcomes.flatMap((outcome) => {
+        const to = outcome.to.filter(known)
+        return outcome.end || to.length > 0 ? [{ ...outcome, to }] : []
+      }),
+    })),
+  }
+}
+
 /** The row of each step: one below the lowest step an arrow forward comes from. */
 export function rowsOf(workflow: Workflow): Map<string, number> {
+  return stepRows(withKnownTargets(workflow))
+}
+
+function stepRows(workflow: Workflow): Map<string, number> {
   const rows = new Map<string, number>()
   // Forward arrows only go to later steps, so one pass in order settles every row.
   workflow.steps.forEach((step, i) => {
@@ -164,9 +186,10 @@ export function rowsOf(workflow: Workflow): Map<string, number> {
  * Lists every side-lane edge (back-arrows and skip-row forward arrows) with the exact edge ID
  * `layoutFlow` assigns, so callers can pre-measure their rendered label widths before layout.
  */
-export function flowLaneEdges(workflow: Workflow): FlowEdgeRef[] {
-  if (workflow.steps.length === 0) return []
-  const rows = rowsOf(workflow)
+export function flowLaneEdges(definition: Workflow): FlowEdgeRef[] {
+  if (definition.steps.length === 0) return []
+  const workflow = withKnownTargets(definition)
+  const rows = stepRows(workflow)
   const rowCount = Math.max(...rows.values()) + 1
   const out: FlowEdgeRef[] = []
 
@@ -295,7 +318,7 @@ function placeSideLanes(
  * `lengthOf`, each row runs as far down as its longest step needs instead of `nodeH`.
  */
 export function layoutFlow(
-  workflow: Workflow,
+  definition: Workflow,
   m: FlowMetrics,
   options?: ((stepId: string) => number) | FlowLayoutOptions,
 ): FlowLayout {
@@ -313,7 +336,8 @@ export function layoutFlow(
     slot: SLOT,
     pad: PAD,
   } = m
-  const rows = rowsOf(workflow)
+  const workflow = withKnownTargets(definition)
+  const rows = stepRows(workflow)
   const rowCount = Math.max(...rows.values()) + 1
   const byRow: string[][] = Array.from({ length: rowCount }, () => [])
   for (const step of workflow.steps) byRow[rows.get(step.id)!]!.push(step.id)

@@ -1297,13 +1297,11 @@ export interface SshAddressParts {
 }
 
 /**
- * Splits `user@host:port`, `host:port`, `[v6]:port` and bare hosts (IPv6 and `~/.ssh/config`
- * aliases included). Rejects URL schemes (`ssh://…`, `https://…`), multi-colon non-IPv6 inputs,
- * option-like hosts, whitespace, and out-of-range ports.
+ * Splits bare hosts, SSH addresses and SSH URLs containing only an endpoint.
+ * The extracted fields still have to pass the same host, username and port checks.
  */
 export function parseSshAddressInput(raw: string): SshAddressParts | null {
-  let text = raw.trim()
-  if (!text || SSH_ADDRESS_SCHEME_RE.test(text)) return null
+  let text = raw.trim().replace(/^ssh:\/\/([^/\s]+)\/?$/i, '$1')
   // `ssh root@host -p 2222` as copied from a provider's console.
   let flagPort: number | undefined
   const sshCmd = /^ssh\s+(.+)$/i.exec(text)
@@ -1515,7 +1513,7 @@ export type SshLoginChange =
   | { kind: 'keep' }
   /** Point the server at a login another server uses. */
   | { kind: 'saved'; credentialId: string }
-  /** Change the login in place, for every server that shares it. */
+  /** Ask the host to update this login. Changing its type may return a new ID. */
   | { kind: 'update'; credentialId: string; name: string; input: SshLoginInput }
   /** Give the server a login of its own, leaving any shared one to the others. */
   | { kind: 'own'; input: SshLoginInput; name: string }
@@ -1543,10 +1541,12 @@ export async function applySshLoginChange(
     case 'saved':
       return { credentialId: change.credentialId }
     case 'update': {
-      const existing = await api.upsertCredential(
+      const saved = await api.upsertCredential(
         loginUpsertInput(change.input, change.name, change.credentialId),
       )
-      return { credentialId: existing.id }
+      return saved.id === change.credentialId
+        ? { credentialId: saved.id }
+        : { credentialId: saved.id, created: saved.id }
     }
     case 'own': {
       const created = await api.upsertCredential(loginUpsertInput(change.input, change.name))

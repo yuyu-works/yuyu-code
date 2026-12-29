@@ -184,6 +184,7 @@ import {
 import {
   errorDetail,
   inlineCode,
+  MCP_STATUS_PAGINATION,
   McpStartup,
   mcpStatusMessage,
   reconnectMessage,
@@ -1351,7 +1352,9 @@ export class CodexConnection implements AgentConnection {
     refreshToken: boolean,
     signal?: AbortSignal,
   ): Promise<GetAccountResponse> {
-    if (signal) return this.rpc.request('account/read', { refreshToken }, undefined, signal)
+    if (signal) {
+      return this.rpc.request('account/read', { refreshToken }, undefined, signal, 'activity')
+    }
     if (!refreshToken) {
       return this.call<GetAccountResponse>('account/read', { refreshToken: false })
     }
@@ -5739,16 +5742,13 @@ export class CodexConnection implements AgentConnection {
 
   private async statusAnswer(record: ThreadRecord, signal: AbortSignal): Promise<string> {
     await this.syncContextUsage(record)
-    const limits = await statusRead(this.stallTimers, signal, (s) => this.readLimits(s)).catch(
-      (error: unknown) => {
-        if (this.isClosed) throw this.toError(error)
-        if (!signal.aborted) this.hooks.log('warn', `Could not read Codex's limits: ${error}`)
-        return null
-      },
-    )
+    const limits = await statusRead(signal, (s) => this.readLimits(s)).catch((error: unknown) => {
+      if (this.isClosed) throw this.toError(error)
+      if (!signal.aborted) this.hooks.log('warn', `Could not read Codex's limits: ${error}`)
+      return null
+    })
     const account =
-      this.account ??
-      (await statusRead(this.stallTimers, signal, (s) => this.refreshAccount({ signal: s })))
+      this.account ?? (await statusRead(signal, (s) => this.refreshAccount({ signal: s })))
     if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
     const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
     const rawApproval = record.followConfigPolicy
@@ -5799,8 +5799,7 @@ export class CodexConnection implements AgentConnection {
 
   private async mcpPages(threadId: string | null): Promise<McpServerStatus[]> {
     return collectPaginatedItems<McpServerStatus>({
-      source: 'Codex',
-      itemLabel: 'MCP servers',
+      ...MCP_STATUS_PAGINATION,
       log: (level, message) => this.hooks.log(level, message),
       keyOf: (server) => server.name,
       fetchPage: async (cursor) => {
@@ -5888,9 +5887,9 @@ export class CodexConnection implements AgentConnection {
 
   async readLimits(signal?: AbortSignal): Promise<PlanLimit[]> {
     const method = 'account/rateLimits/read'
-    const response = signal
-      ? await this.rpc.request<GetAccountRateLimitsResponse>(method, undefined, undefined, signal)
-      : await this.call<GetAccountRateLimitsResponse>(method)
+    const response: GetAccountRateLimitsResponse = signal
+      ? await this.rpc.request(method, undefined, undefined, signal, 'activity')
+      : await this.call(method)
     this.syncPlanFromLimits(rateLimitsPlanType(response))
     const now = Date.now()
     const mapped = mapRateLimitsResponse(response, now)

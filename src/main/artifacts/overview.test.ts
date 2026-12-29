@@ -159,7 +159,7 @@ describe('writeArtifactFolder precheck and rollback', () => {
     }
   })
 
-  it('rejects overlong UTF-8 segments before writing any file or creating the folder', async () => {
+  it('rejects overlong UTF-8 segments on Linux before creating the folder', async () => {
     await mkdir(path.join(dir, 'stored'), { recursive: true })
     const longName = `${'漢'.repeat(100)}.txt`
     const files: ArtifactContentFile[] = [
@@ -173,7 +173,9 @@ describe('writeArtifactFolder precheck and rollback', () => {
     await writeFile(files[1]!.file, 'abc', 'utf8')
 
     const targetDir = path.join(dir, 'out-long')
-    await expect(writeArtifactFolder(targetDir, files, null)).rejects.toThrow(longName)
+    await expect(
+      writeArtifactFolder(targetDir, files, null, { platform: 'linux' }),
+    ).rejects.toThrow(longName)
     await expect(access(targetDir)).rejects.toThrow()
   })
 

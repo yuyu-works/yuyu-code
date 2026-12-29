@@ -106,6 +106,39 @@ it('starts its workers again after they exit, and answers the requests after tha
   expect((await store.load('s1'))?.entries).toHaveLength(2)
 })
 
+it('resumes search when the writer exits before the reader acknowledges suspension', async () => {
+  let firstWriter: Crashable | undefined
+  let readerSearches = 0
+  const store = open((data) => {
+    const inner = inThreadWorker(data)
+    if (!data.reader) {
+      const worker = crashable(inner)
+      firstWriter ??= worker
+      return worker
+    }
+    return {
+      ...inner,
+      postMessage(request) {
+        inner.postMessage(request)
+        if (request.op === 'search') readerSearches++
+        if (request.op === 'closeSearchReader' && request.suspend) firstWriter?.crash()
+      },
+    }
+  })
+  await store.ready
+  await store.write('s1', change('recoverable'))
+  await vi.waitFor(async () => {
+    expect((await store.search(['recoverable'])).candidates).toHaveLength(1)
+    expect(readerSearches).toBeGreaterThan(0)
+  })
+  await expect(store.rebuildSearchIndex()).rejects.toThrow('writer stopped')
+  await store.write('s2', change('afterrestart'))
+  const before = readerSearches
+  const result = await store.search(['afterrestart'])
+  expect(readerSearches).toBeGreaterThan(before)
+  expect(result.candidates.map((item) => item.sessionId)).toEqual(['s2'])
+})
+
 it('answers a page read while a full load is still running', async () => {
   let release = (): void => {}
   const held = new Promise<void>((resolve) => {

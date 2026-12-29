@@ -1489,6 +1489,28 @@ describe('retryableTurn', () => {
   }
   const approval: ThreadEntry = { ...user, id: 'u:approval', approval: true }
 
+  it('retries the latest failure on an older host without sending a target', () => {
+    const summary = { lastTurn: { reason: 'failed' as const, endedAt: 10 } }
+    const target = { noticeId: failed.id, turnId: 'legacy-10' }
+    const thread = state([user, failed])
+    for (const clicked of [target, undefined]) {
+      const retry = retryContext(thread, summary, clicked)
+      expect(retry?.content).toEqual(user.content)
+      expect(retry?.failure).toBeUndefined()
+    }
+    const newer = { lastTurn: { ...summary.lastTurn, endedAt: 11 } }
+    expect(retryContext(thread, newer, target)).toBeNull()
+    expect(retryContext(thread, { lastTurn: null }, target)).toBeNull()
+    expect(retryContext(thread, { ...summary, status: 'running' }, target)).toBeNull()
+    const held = { ...thread, session: { ...thread.session, heldOutside: true } }
+    expect(retryContext(held, summary, target)).toBeNull()
+    expect(retryContext(state([user, failed, plan]), summary, target)).toBeNull()
+    expect(retryContext(state([user, failed, done]), summary, target)).toBeNull()
+    expect(retryContext(thread, summary, { ...target, noticeId: 'other' })).toBeNull()
+    const upgraded = { ...summary, supportsTargetedRetry: true as const }
+    expect(retryContext(thread, upgraded, target)?.failure).toEqual(target)
+  })
+
   it('binds retries to a known host and the failure on the clicked card, including a partial page', () => {
     const summary = {
       supportsTargetedRetry: true as const,
