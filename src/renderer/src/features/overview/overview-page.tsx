@@ -691,8 +691,17 @@ export default function OverviewPage() {
     if (answeredHold) return answeredHold.key
     if (messageSentHold) return messageSentHold.key
     if (pickedOpen && visibleKeys.includes(pickedOpen)) return pickedOpen
+    if (pickedOpen?.startsWith('loading:')) {
+      const resolved = flatVisibleQueue.find(
+        (row) =>
+          row.kind === 'blocking' &&
+          row.item.source !== 'task' &&
+          `loading:${row.item.sessionId}` === pickedOpen,
+      )
+      if (resolved) return resolved.key
+    }
     return visibleKeys[0] ?? null
-  }, [answeredHold, messageSentHold, pickedOpen, visibleKeys])
+  }, [answeredHold, messageSentHold, pickedOpen, visibleKeys, flatVisibleQueue])
 
   const selectedReview = useMemo(
     () => (activeKey ? (flatVisibleQueue.find((i) => i.key === activeKey) ?? null) : null),

@@ -12,7 +12,11 @@ import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  inboxUndoQueue,
+  openInboxItem,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { formatInboxDetailTime, formatInboxTime } from '@renderer/features/inbox/time-format'
@@ -523,7 +527,8 @@ describe('Inbox request bar answers', () => {
       useSessionsStore.setState({ byId: { waiting: summary } })
     }
     updateSummary(entries)
-    const request = vi.fn((method: string, _params: unknown) => {
+    type TestRequest = (method: string, params: unknown) => Promise<unknown>
+    const request = vi.fn<TestRequest>((method) => {
       if (method === 'sessions.requests') {
         return Promise.resolve({ entries: read(hostEntries), askedAt: {}, suggestions: [] })
       }

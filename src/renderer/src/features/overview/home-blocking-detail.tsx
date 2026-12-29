@@ -115,7 +115,13 @@ import {
 import { useRowFacts } from './use-row-facts'
 import { refreshSessionRequests } from './use-inbox-requests'
 
-export function HomeLoadingRequest({ item, header }: { item: InboxLoadingItem; header: ReactNode }) {
+export function HomeLoadingRequest({
+  item,
+  header,
+}: {
+  item: InboxLoadingItem
+  header: ReactNode
+}) {
   const { t } = useTranslation('overview')
   return (
     <div className="k-ov-stage-scroll">

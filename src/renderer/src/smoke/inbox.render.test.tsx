@@ -475,13 +475,13 @@ describe('Narrow Inbox', () => {
   }
 
   it('marks only the opened sender read and shows the next hand-off after Back', async () => {
-    const markRead = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockImplementation(
-      async (id, unread = false) => {
+    const markRead = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
         useAgentInboxStore.setState(({ byId }) => ({
           byId: { ...byId, [id]: { ...byId[id]!, unread } },
         }))
-      },
-    )
+      })
     const pay = { ...ITEMS[3]!, projectPath: '/work/pay' }
     const docs = {
       ...pay,
@@ -689,9 +689,11 @@ describe('Sidebar request bar', () => {
   it('shows the request error and retries only that session from Review', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
     useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
-    const load = vi.fn((id: string) => [question(id)]).mockImplementationOnce(() => {
-      throw new Error('Host busy')
-    })
+    const load = vi
+      .fn((id: string) => [question(id)])
+      .mockImplementationOnce(() => {
+        throw new Error('Host busy')
+      })
     installRequests(load)
     const { container } = render(
       <TooltipProvider>
@@ -709,10 +711,46 @@ describe('Sidebar request bar', () => {
     expect(detail()?.textContent).toContain('Retry strategy for waiting?')
   })
 
-  it('keeps a failed request visible and loads its question on Retry', async () => {
-    const load = vi.fn((id: string) => [question(id)]).mockImplementationOnce(() => {
-      throw new Error('Host busy')
+  it('keeps the retried session selected when its request sorts below another session', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
+    useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+    const waiting = useSessionsStore.getState().byId.waiting
+    if (!waiting) throw new Error('Missing waiting session')
+    useSessionsStore.setState((s) => ({
+      byId: { ...s.byId, running: { ...waiting, id: 'running', title: 'Another session' } },
+    }))
+    let failed = false
+    const load = vi.fn((id: string) => {
+      if (id === 'running' && !failed) {
+        failed = true
+        throw new Error('Second host busy')
+      }
+      return [question(id)]
     })
+    installRequests(load)
+    const { container } = render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const row = container.querySelector('[data-home-row-key="loading:running"]')
+    if (!row) throw new Error('Missing failed request')
+    fireEvent.click(row)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await settle()
+    expect(load.mock.calls.map(([id]) => id).sort()).toEqual(['running', 'running', 'waiting'])
+    expect(container.querySelector('.k-ov-stage-inner')?.textContent).toContain(
+      'Retry strategy for running?',
+    )
+  })
+
+  it('keeps a failed request visible and loads its question on Retry', async () => {
+    const load = vi
+      .fn((id: string) => [question(id)])
+      .mockImplementationOnce(() => {
+        throw new Error('Host busy')
+      })
     await showRequests(load)
     fireEvent.click(bar()!)
     await settle()
