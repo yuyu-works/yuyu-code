@@ -15,9 +15,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 
 /** The task and artifact sheets share a document's receipts even after changing the target session. */
@@ -51,9 +53,19 @@ class CommentDelivery internal constructor(
     suspend fun reply(id: String, threadId: String, body: String): CommentThread =
         documents.getOrPut(id) { Document(id) }.writing.withLock { client.reply(id, threadId, body) }
 
-    // Delivery needs a complete read. A partial preview is not a receipt.
-    private suspend fun read(id: String): Map<String, CommentThread> =
-        client.call<List<CommentThread>>("artifacts.comments", buildJsonObject { put("id", id) }).associateBy { it.id }
+    private data class Snapshot(val threads: Map<String, CommentThread>, val complete: Boolean)
+
+    private suspend fun read(id: String): Snapshot {
+        val rows = client.call<JsonArray>("artifacts.comments", buildJsonObject { put("id", id) })
+        val threads = rows.mapNotNull { row ->
+            try {
+                ModelJson.decodeFromJsonElement<CommentThread>(row)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        return Snapshot(threads.associateBy { it.id }, complete = threads.size == rows.size)
+    }
 
     // A pending, missing or unreadable result is not a miss.
     private suspend fun receipt(send: PendingSend): Boolean {
@@ -98,7 +110,7 @@ class CommentDelivery internal constructor(
                 if (received) document.received(batch) else missed.add(batch)
             }
 
-            val current = read(id)
+            val current = read(id).threads
             val selected = shown.distinctBy { it.id }.mapNotNull { thread ->
                 current[thread.id]?.let { thread.selection(it) }
             }
@@ -208,7 +220,9 @@ class CommentDelivery internal constructor(
         for ((session, batches) in delivered.groupBy { it.send.scope }) {
             val done = mutableSetOf<String>()
             val ready = batches.flatMap { it.threads }.groupBy { it.id }.mapNotNull { (id, scopes) ->
-                val live = latest[id]
+                val live = latest.threads[id]
+                // A missing row in a partial read is not proof that the thread was deleted.
+                if (live == null && !latest.complete) return@mapNotNull null
                 if (live == null || !live.isPending) {
                     done.add(id)
                     return@mapNotNull null

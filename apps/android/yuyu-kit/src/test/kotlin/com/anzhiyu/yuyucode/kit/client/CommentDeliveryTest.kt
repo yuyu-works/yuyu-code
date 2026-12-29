@@ -12,6 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
@@ -265,6 +267,31 @@ class CommentDeliveryTest {
         assertEquals(1, channel.recorded.count { it.method == "sessions.checkSend" })
         assertEquals(1, queues.size)
         assertTrue(marks.isEmpty())
+    }
+
+    @Test
+    fun `an unreadable neighbor cannot block an intact thread or erase its own receipt`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val other = thread(later).copy(id = "u")
+        var damaged = false
+        channel.handle("artifacts.comments") {
+            buildJsonArray {
+                add(ModelJson.encodeToJsonElement(live))
+                if (damaged) add(buildJsonObject { put("id", "u"); put("anchor", JsonNull) })
+                else add(ModelJson.encodeToJsonElement(other))
+                add(JsonNull)
+            }
+        }
+        channel.handle("sessions.queue") {
+            damaged = true
+            JsonNull
+        }
+        assertTrue(once.comments.send("doc", "Page", 1, listOf(live, other), "s"))
+        assertEquals(JsonPrimitive("t"), marks.single().getValue("threadIds").jsonArray.single())
+        damaged = false
+        assertTrue(once.post(other))
+        assertEquals(1, queues.size)
+        assertEquals(JsonPrimitive("u"), marks.last().getValue("threadIds").jsonArray.single())
     }
 
     @Test
