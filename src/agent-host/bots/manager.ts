@@ -1242,6 +1242,12 @@ export class BotManager {
         this.refreshReleaseForRequest(this.bots.get(req.botId) ?? bot, req)
       },
       rememberIgnoredRemoteSession: (req) => this.rememberIgnoredRemoteSession(req),
+      remoteStopResolved: async (request, stopped) => {
+        this.touchRequest(request)
+        await this.persistRequests()
+        this.emitRequest(request)
+        if (stopped && request.status === 'cancelled') this.cleanCancelledWork(request)
+      },
     })
     this.workLevels = new WorkLevels({
       deps: this.deps,
@@ -1455,6 +1461,7 @@ export class BotManager {
     await this.channels.load({ deferSync: options?.deferChannelSync })
     if (this.disposed) return
     await this.stopRevokedRoutineWork()
+    void this.remoteReconciler.flushStops()
     if (this.disposed) return
     await this.endInterruptedRuns()
     if (this.disposed) return
@@ -5050,6 +5057,7 @@ export class BotManager {
     if (request.source.kind === 'channel' || request.source.kind === 'webhook') {
       this.exposedDetails.add(request.source)
     }
+    if (request.pendingRemoteStop) return { ...request, summary: tYuyu('botRemoteStopPending') }
     return request
   }
 
@@ -5202,6 +5210,7 @@ export class BotManager {
       if (req.targetHostId === null) continue
       if (
         req.pendingRoutineStop ||
+        req.pendingRemoteStop ||
         !BOT_TERMINAL_STATUSES.has(req.status) ||
         req.archivedAt === null
       )
@@ -14521,7 +14530,7 @@ export class BotManager {
     this.deliveryCleanupFailures.delete(requestId)
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
-    if (request.pendingRoutineStop) {
+    if (request.pendingRoutineStop || request.pendingRemoteStop) {
       throw new HostError('conflict', 'The previous work session has not stopped yet.')
     }
     const bot = this.bots.get(request.botId)
@@ -14999,6 +15008,7 @@ export class BotManager {
   ): Promise<BotRequest> {
     const revoked = reason === 'revoked'
     const unsent = reason === 'unsent'
+    if (reason === 'user' && request.pendingRemoteStop) return request
     const bot = this.bots.get(request.botId)
     const now = this.now()
     // Establish the terminal cancelled state and drop pending reports before stopping the session
@@ -15006,6 +15016,12 @@ export class BotManager {
     request.status = 'cancelled'
     this.remoteRetries.delete(request.id)
     if (revoked && request.targetHostId && request.sessionId) request.pendingRoutineStop = true
+    if (reason === 'user' && request.targetHostId && request.sessionId) {
+      request.pendingRemoteStop = {
+        resumedAt: request.remoteResumedAt ?? 0,
+        turnEndedAt: this.knownTurnEnd(request),
+      }
+    }
     request.waitingTitle = null
     request.escalatedEntryId = null
     request.escalatedSessionId = null
@@ -15027,6 +15043,7 @@ export class BotManager {
     this.clearWorkStallMonitor(request.id)
     this.dropPendingReport(request.botId, request.id)
     const chatSessionId = bot ? this.chatSessionOfRequest(bot, request) : null
+    if (request.pendingRemoteStop) await this.persistRequests()
     // An unsent retry may still reference its previous session.
     if (!unsent && request.sessionId) {
       if (bot && chatSessionId) {
@@ -15059,11 +15076,7 @@ export class BotManager {
         title: request.summary,
       })
     }
-    if (!unsent && request.worktree && !request.delivery && !request.pendingRoutineStop) {
-      // The turn just stopped ended later than the last one seen from that computer.
-      if (request.targetHostId !== null) this.lastWorkTurnEndedAt.delete(request.id)
-      void this.deliveryActions.cleanUpUndelivered(request, 'request-cancelled')
-    }
+    if (!unsent && !request.pendingRoutineStop && !request.pendingRemoteStop) this.cleanCancelledWork(request)
     if (bot) {
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
@@ -15095,6 +15108,13 @@ export class BotManager {
       }
     }
     return request
+  }
+
+  private cleanCancelledWork(request: BotRequest): void {
+    if (!request.worktree || request.delivery || !request.sessionId) return
+    // The turn just stopped ended later than the last one seen from that computer.
+    if (request.targetHostId !== null) this.lastWorkTurnEndedAt.delete(request.id)
+    void this.deliveryActions.cleanUpUndelivered(request, 'request-cancelled')
   }
 
   private async stopRevokedSession(sessionId: string): Promise<void> {
@@ -15458,6 +15478,7 @@ export class BotManager {
     options: { clearArchived: boolean; byUser?: boolean; resumedAt?: number },
   ): BotRequestReworkSnapshot {
     const token = Symbol('bot-rework-rearm')
+    delete request.pendingRemoteStop
     const hadFolderReported = this.folderReported.delete(request.id)
     const hadPendingReport = this.dropPendingReport(request.botId, request.id)
     const hadSuppressedDelivery = this.suppressedDeliveries.delete(request.id)
@@ -15718,7 +15739,7 @@ export class BotManager {
   /** The existing remote session cannot be lowered in place. Never widen its original grant. */
   private canRetryRemoteWork(request: BotRequest, level?: BotGrantLevel): boolean {
     const bot = this.bots.get(request.botId)
-    if (!bot || bot.paused || request.pendingRoutineStop) return false
+    if (!bot || bot.paused || request.pendingRoutineStop || request.pendingRemoteStop) return false
     const original = workPermissionCeiling(request)
     if (original === 'full' && this.routineAccessRevoked(request)) return false
     const granted = grantLevelForTarget(
@@ -18254,6 +18275,7 @@ export class BotManager {
           .filter((r) => r.pendingRoutineStop && r.targetHostId === event.hostId)
           .map((r) => this.retryRoutineStop(r)),
       )
+      await this.remoteReconciler.flushStops(event.hostId)
       await this.remoteRetries.reconnect(event.hostId)
       await this.settleCutWork(event.hostId)
       // Waiting work does not get marked as cut. Its last answer or status may have been lost.

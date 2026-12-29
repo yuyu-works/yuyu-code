@@ -1009,6 +1009,24 @@ function toRemoteRequestSessionMatch(best: SessionSummary): BotRemoteRequestSess
   }
 }
 
+/** A detached or reassigned session is no longer the target of a pending stop. */
+function sessionStateAnswer(
+  call: BotSessionStateRemoteCall,
+  summary: SessionSummary,
+): BotRemoteAnswer {
+  const { owner } = call
+  if (
+    owner &&
+    (summary.id !== call.sessionId ||
+      summary.bot?.role !== 'work' ||
+      summary.bot.botId !== owner.botId ||
+      summary.bot.requestId !== owner.requestId)
+  ) {
+    return { ok: true, data: null }
+  }
+  return { ok: true, data: remoteSessionState(summary) }
+}
+
 /** Reads a Bot work session's state on another computer, as its summary says it. */
 export async function readRemoteBotSessionState(params: {
   call: BotSessionStateRemoteCall
@@ -1029,7 +1047,7 @@ export async function readRemoteBotSessionState(params: {
         }
       }
       if (!res.summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-      return { ok: true, data: remoteSessionState(res.summary) }
+      return sessionStateAnswer(call, res.summary)
     } catch (error) {
       if (!isUnknownRemoteMethod(error, 'sessions.summary')) throw error
     }
@@ -1044,7 +1062,7 @@ export async function readRemoteBotSessionState(params: {
   }
   const summary = list.find((s) => s.id === call.sessionId)
   if (!summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-  return { ok: true, data: remoteSessionState(summary) }
+  return sessionStateAnswer(call, summary)
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 import { isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
+import { DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS } from '../workflow/remote-stops'
 import { completedAfterWait } from './request-times'
 import { setWorkErrorTemplate } from './manager-state'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
@@ -130,6 +131,7 @@ export interface RemoteWorkReconcilerHost {
   ): Promise<string[]>
   archiveSettledRequest(request: BotRequest): Promise<void>
   rememberIgnoredRemoteSession(request: BotRequest): void
+  remoteStopResolved(request: BotRequest, stopped: boolean): Promise<void>
 }
 
 export type ReconcileRemoteOutcome =
@@ -142,12 +144,18 @@ export type ReconcileRemoteOutcome =
 
 /** Reconciles remote Bot work sessions against online hosts without false positives. */
 export class RemoteWorkReconciler {
+  private readonly stopping = new Set<BotRequest>()
+  private readonly stopAgain = new Set<BotRequest>()
+  private readonly stopTimers = new Map<BotRequest, ReturnType<typeof setTimeout>>()
   private readonly lastProbedAt = new Map<string, number>()
 
   constructor(private readonly host: RemoteWorkReconcilerHost) {}
 
   clear(): void {
     this.lastProbedAt.clear()
+    for (const timer of this.stopTimers.values()) clearTimeout(timer)
+    this.stopTimers.clear()
+    this.stopAgain.clear()
   }
 
   /** Probes a local or remote work session, separating explicit missing from offline/errors. */
@@ -422,34 +430,111 @@ export class RemoteWorkReconciler {
     }
   }
 
-  /** Stops a remote work session during cancelRequest and upgrades to failed if confirmed missing. */
-  async stopOrMarkMissingRemote(request: BotRequest): Promise<void> {
-    if (request.targetHostId === null || !request.sessionId) return
-    const { targetHostId, sessionId } = request
-    const stillCurrent = () =>
+  /** A reconnect can arrive before the first stop has even reported that the peer went away. */
+  async flushStops(hostId?: string): Promise<void> {
+    if (this.host.disposed() || !this.host.hasRemote()) return
+    for (const request of this.host.requests.values()) {
+      if (!request.pendingRemoteStop || (hostId && request.targetHostId !== hostId)) continue
+      await this.stopOrMarkMissingRemote(request, 0)
+    }
+  }
+
+  /** Only an immediate cancellation can use the session without first inspecting its owner. */
+  async stopOrMarkMissingRemote(request: BotRequest, retry?: number): Promise<void> {
+    const { pendingRemoteStop: entry, targetHostId: hostId, sessionId } = request
+    if (!entry || !hostId || !sessionId || this.host.disposed()) return
+    if (this.stopping.has(request)) {
+      if (retry !== undefined) this.stopAgain.add(request)
+      return
+    }
+    this.stopping.add(request)
+    clearTimeout(this.stopTimers.get(request))
+    this.stopTimers.delete(request)
+    const current = () =>
       !this.host.disposed() &&
       this.host.requests.get(request.id) === request &&
-      request.targetHostId === targetHostId &&
-      request.sessionId === sessionId
-    const stopRes = await this.host
-      .callRemote({
-        kind: 'stop_session',
-        hostId: request.targetHostId,
-        sessionId: request.sessionId,
-      })
-      .catch(() => null)
-    if (
-      stopRes &&
-      stillCurrent() &&
-      classifyRemoteWorkProbe(stopRes, request.targetHostName).kind === 'missing' &&
-      !this.isWithinMissingGrace(request)
-    ) {
-      const probe = await this.readWorkStateProbe(request)
-      if (probe.kind === 'missing' && stillCurrent()) {
-        request.status = 'failed'
-        setWorkErrorTemplate(request, remoteMissingWorkError(request), 'bot_session_gone')
-        this.host.rememberIgnoredRemoteSession(request)
-        request.sessionId = null
+      request.pendingRemoteStop === entry &&
+      request.status === 'cancelled' &&
+      request.targetHostId === hostId &&
+      request.sessionId === sessionId &&
+      (request.remoteResumedAt ?? 0) === entry.resumedAt
+    const settle = async (stopped: boolean) => {
+      delete request.pendingRemoteStop
+      if (retry !== undefined) await this.host.remoteStopResolved(request, stopped)
+    }
+    const later = () => {
+      const attempt = retry ?? 0
+      const delay = DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS[attempt]
+      if (delay === undefined || !current()) return
+      const timer = setTimeout(() => {
+        this.stopTimers.delete(request)
+        if (current()) void this.stopOrMarkMissingRemote(request, attempt + 1)
+      }, delay)
+      timer.unref?.()
+      this.stopTimers.set(request, timer)
+    }
+    try {
+      if (!current()) return
+      if (retry !== undefined) {
+        const answer = await this.host.callRemote({
+          kind: 'session_state',
+          hostId,
+          sessionId,
+          owner: { botId: request.botId, requestId: request.id },
+        })
+        if (!current()) return
+        // A successful null answer means the session is no longer owned by this request.
+        if (answer.ok && answer.data === null) return await settle(false)
+        const probe = classifyRemoteWorkProbe(answer, request.targetHostName)
+        if (probe.kind === 'missing' && !this.isWithinMissingGrace(request)) {
+          return await settle(false)
+        }
+        if (probe.kind !== 'found') {
+          if (answer.ok || answer.code !== 'offline') later()
+          return
+        }
+        const state = probe.state
+        if (typeof state.status !== 'string') return later()
+        if (
+          state.archivedAt != null ||
+          (state.resumedAt ?? 0) !== entry.resumedAt ||
+          (entry.turnEndedAt !== null &&
+            state.lastTurnEndedAt != null &&
+            state.lastTurnEndedAt !== entry.turnEndedAt) ||
+          (!state.workPending &&
+            !state.permissionCount &&
+            !plannedLimitContinueAt(state) &&
+            state.status !== 'running' &&
+            state.status !== 'starting' &&
+            state.status !== 'awaiting_permission')
+        ) {
+          return await settle(false)
+        }
+      }
+      if (!current()) return
+      const stop = await this.host.callRemote({ kind: 'stop_session', hostId, sessionId })
+      if (!current()) return
+      if (stop.ok) return await settle(true)
+      if (
+        classifyRemoteWorkProbe(stop, request.targetHostName).kind === 'missing' &&
+        !this.isWithinMissingGrace(request)
+      ) {
+        const probe = await this.readWorkStateProbe(request)
+        if (probe.kind === 'missing' && current()) {
+          if (retry === undefined) {
+            request.status = 'failed'
+            setWorkErrorTemplate(request, remoteMissingWorkError(request), 'bot_session_gone')
+            this.host.rememberIgnoredRemoteSession(request)
+            request.sessionId = null
+          }
+          return await settle(false)
+        }
+      }
+      if (stop.code !== 'offline') later()
+    } finally {
+      this.stopping.delete(request)
+      if (this.stopAgain.delete(request) && current()) {
+        await this.stopOrMarkMissingRemote(request, 0)
       }
     }
   }

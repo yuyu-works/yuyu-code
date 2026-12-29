@@ -1365,6 +1365,18 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { reportCeiling: isBotGrantLevel(o.reportCeiling) ? o.reportCeiling : ('read' as const) }
       : {}),
     ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
+    ...(o.status === 'cancelled' &&
+    typeof o.targetHostId === 'string' &&
+    isRecord(o.pendingRemoteStop) &&
+    (o.pendingRemoteStop.resumedAt === 0 || isTime(o.pendingRemoteStop.resumedAt)) &&
+    (o.pendingRemoteStop.turnEndedAt === null || isTime(o.pendingRemoteStop.turnEndedAt))
+      ? {
+          pendingRemoteStop: {
+            resumedAt: o.pendingRemoteStop.resumedAt,
+            turnEndedAt: o.pendingRemoteStop.turnEndedAt,
+          },
+        }
+      : {}),
     ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }

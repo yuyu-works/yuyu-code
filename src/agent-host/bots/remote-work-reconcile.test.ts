@@ -503,6 +503,7 @@ describe('remote missing work session reconciliation', () => {
       removeEndedRequestsForSession: async () => [],
       archiveSettledRequest: async () => {},
       rememberIgnoredRemoteSession: () => {},
+      remoteStopResolved: async () => {},
     })
     expect(reconciler.reconcileRemoteActiveWork()).toBeNull()
   })

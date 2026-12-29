@@ -2846,18 +2846,14 @@ export interface BotRequest extends ErrorTemplate {
   permissionMode?: WorkflowPermissionMode | null
   /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
   level?: BotGrantLevel
-  /**
-   * Set when a turn that someone else set off sent this work: the highest level what comes of it
-   * may get, both the work it starts and what its reports lead to. Only the host uses it.
-   */
+  /** Host-only ceiling on work and reports from a turn someone else set off. */
   turnCeiling?: BotGrantLevel
-  /**
-   * The same for what its reports lead to alone, since such a turn wrote to it on another computer,
-   * whose reports do not say whose turn they are about. It only ever goes down.
-   */
+  /** Reports from a remote session do not identify the turn. This ceiling only goes down. */
   reportCeiling?: BotGrantLevel
   /** A paired computer has not acknowledged stopping this revoked run yet. */
   pendingRoutineStop?: true
+  /** The cancelled session's turn on the runner's clock, until the runner confirms the stop. */
+  pendingRemoteStop?: { resumedAt: number; turnEndedAt: number | null }
   /** True when the user allowed this target just this once from a card. */
   once?: true
   /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
@@ -3578,7 +3574,12 @@ export type BotRemoteCall =
       from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
-  | { kind: 'session_state'; hostId: string; sessionId: string }
+  | {
+      kind: 'session_state'
+      hostId: string
+      sessionId: string
+      owner?: { botId: string; requestId: string }
+    }
   | {
       kind: 'find_request_session'
       hostId: string
