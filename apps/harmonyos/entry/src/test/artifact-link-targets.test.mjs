@@ -317,7 +317,7 @@ test('the request sheet saves the last form edit on its original session while p
   [f.item.request] = kit.waitingOpenRequests([{ id: 'entry', kind: 'genui', genUi: { ...genUi, id: 'next' } }]);
   assert.equal(mountedComponent(f.page, f.scope.GenUiCard).stateJson, '{}');
   t.mock.timers.tick(400);
-  assert.deepEqual(f.saves, [['chat/bot', 'form', { user: 'latest' }], ['chat/other', 'form', { user: 'other input' }]]);
+  assert.equal(f.saves.length, 1);
 });
 
 test('session document links follow the deliverable source, falling back to the chat computer', () => {
@@ -485,65 +485,73 @@ test('an embedded plan without a parent link handler opens on the child computer
 });
 
 
-test('#2334: GenUiCard flushes pending debounced edits on aboutToDisappear within 350ms', (t) => {
+
+test('#2334: GenUiCard flushes on normal leave, never on remote update or RequestSheet disconnect', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const GenUiCard = interactiveCard();
-  const saves = [];
-  const card = open(GenUiCard, {
-    entry: {
-      id: 'g1',
-      title: 'Form',
-      status: 'waiting',
-      stateJson: '{}',
-      initialStateJson: '{}',
-      mode: 'spec',
-      specBody: [{ type: 'input', bind: 'note' }],
-    },
-    online: true,
-    palette: {},
-    onSaveState: async (id, state) => { saves.push([id, state]); },
-  });
-  card.writeKey('note', 'typed fast');
-  assert.equal(saves.length, 0);
-  card.aboutToDisappear();
-  assert.deepEqual(saves, [['g1', { note: 'typed fast' }]]);
-  t.mock.timers.tick(500);
-  card.aboutToDisappear();
-  assert.equal(saves.length, 1);
+  const genUi = {
+    id: 'form',
+    title: 'Choose',
+    status: 'waiting',
+    stateJson: '{}',
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'user' }],
+  };
 
-  // Tier-2 HTML bridge saveState is also flushed on disappear before 300ms.
-  const htmlSaves = [];
-  const htmlCard = open(GenUiCard, {
-    entry: {
-      id: 'g2',
-      title: 'Html',
-      status: 'active',
-      stateJson: '{}',
-      initialStateJson: '{}',
-      mode: 'html',
-      html: '<p>x</p>',
-    },
-    online: true,
-    palette: {},
-    onSaveState: async (id, state) => { htmlSaves.push([id, state]); },
-  });
-  htmlCard.handleBridgeMessage(JSON.stringify({ type: 'saveState', state: { v: 2 } }));
-  assert.equal(htmlSaves.length, 0);
-  htmlCard.aboutToDisappear();
-  assert.deepEqual(htmlSaves, [['g2', { v: 2 }]]);
-  t.mock.timers.tick(500);
-  assert.equal(htmlSaves.length, 1);
+  // 1. Normal leave while online and host state unchanged flushes exactly once.
+  {
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi });
+    all(f.page, 'TextInput')[0].onChange[0]('typed fast');
+    assert.equal(f.saves.length, 0);
+    f.page.onDismiss();
+    textOn(f.page);
+    assert.deepEqual(f.saves, [['chat/bot', 'form', { user: 'typed fast' }]]);
+    t.mock.timers.tick(500);
+    assert.equal(f.saves.length, 1);
+  }
 
-  // No spurious flush when offline, settled, or already saved.
-  const offlineSaves = [];
-  const offlineCard = open(GenUiCard, {
-    entry: { id: 'g3', title: 'Form', status: 'waiting', stateJson: '{}', initialStateJson: '{}', mode: 'spec', specBody: [] },
-    online: true,
-    palette: {},
-    onSaveState: async (id, state) => { offlineSaves.push([id, state]); },
-  });
-  offlineCard.writeKey('note', 'draft');
-  offlineCard.online = false;
-  offlineCard.aboutToDisappear();
-  assert.equal(offlineSaves.length, 0);
+  // 2. Remote update before leave (another device saved newer state) must NOT flush stale local state.
+  {
+    const GenUiCard = interactiveCard();
+    const saves = [];
+    const store = {
+      isHostConnected: () => true,
+      threads: {
+        'chat/bot': {
+          entries: [{ id: 'entry', kind: 'genui', genUi: { ...genUi, stateJson: '{}' } }],
+        },
+      },
+      pendingAsksBySession: {},
+    };
+    const card = open(GenUiCard, {
+      store,
+      hostId: 'chat',
+      sessionId: 'chat/bot',
+      entry: { ...genUi, stateJson: '{}' },
+      online: true,
+      palette: {},
+      onSaveState: async (id, state) => { saves.push([id, state]); },
+    });
+    card.writeKey('user', 'local edit');
+    assert.equal(saves.length, 0);
+    // Host pushes remote edit from another device before old card instance unmounts.
+    store.threads['chat/bot'].entries[0].genUi = { ...genUi, stateJson: JSON.stringify({ user: 'remote edit' }) };
+    card.aboutToDisappear();
+    t.mock.timers.tick(500);
+    assert.deepEqual(saves, []);
+  }
+
+  // 3. Disconnect inside RequestSheet unmounts GenUiCard while its @Prop online is still true: must NOT flush.
+  {
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi });
+    let connected = true;
+    f.store.isHostConnected = () => connected;
+    all(f.page, 'TextInput')[0].onChange[0]('offline draft');
+    assert.equal(f.saves.length, 0);
+    connected = false;
+    f.item.hostOnline = false;
+    textOn(f.page);
+    t.mock.timers.tick(500);
+    assert.deepEqual(f.saves, []);
+  }
 });

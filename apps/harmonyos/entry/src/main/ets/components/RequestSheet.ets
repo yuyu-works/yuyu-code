@@ -790,6 +790,9 @@ export struct RequestSheet {
         });
       } else if (req.kind === 'genui' && req.entry?.genUi !== undefined && item.sessionId !== undefined) {
         GenUiCard({
+          store: this.store,
+          hostId: item.hostId,
+          sessionId: item.sessionId!,
           entry: req.entry.genUi,
           onOpenArtifactLink: this.artifactOpener(item),
           online: item.hostOnline,

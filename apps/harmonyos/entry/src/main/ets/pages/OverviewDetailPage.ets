@@ -1820,6 +1820,9 @@ export struct OverviewDetailPage {
       });
     } else if (req !== undefined && req.kind === 'genui' && req.entry?.genUi !== undefined && need.sessionId !== undefined) {
       GenUiCard({
+        store: this.store,
+        hostId: need.hostId,
+        sessionId: need.sessionId!,
         entry: req.entry.genUi,
         onOpenArtifactLink: this.onOpenArtifactLink !== undefined && need.hostId.length > 0
           ? (url: string): void => this.onOpenArtifactLink?.(url, need.hostId) : undefined,

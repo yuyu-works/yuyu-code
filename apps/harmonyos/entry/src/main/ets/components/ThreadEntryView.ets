@@ -989,6 +989,9 @@ export struct StoreThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'genui' && this.row.entries[0].genUi !== undefined) {
         GenUiCard({
+          store: this.store,
+          hostId: this.hostId.length > 0 ? this.hostId : this.sessionId.split('/')[0],
+          sessionId: this.sessionId,
           entry: this.row.entries[0].genUi,
           onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.hostId.length > 0
             ? (url: string): void => this.onOpenArtifactLink?.(url, this.hostId) : undefined,

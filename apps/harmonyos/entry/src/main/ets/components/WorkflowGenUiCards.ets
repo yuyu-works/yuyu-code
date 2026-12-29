@@ -14,7 +14,10 @@ import type {
   GenUiStateScalar,
   GenUiTabItem,
   GenUiTableColumn,
+  OpenRequest,
+  ThreadEntry,
 } from '@yuyu/kit';
+import type { AppStore } from '../state/AppStore';
 import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -207,6 +210,9 @@ function chunkGenUiChildren(children: GenUiNode[], cols: number): GenUiNode[][] 
 
 @Component
 export struct GenUiCard {
+  store?: AppStore;
+  @Prop hostId: string = '';
+  @Prop sessionId: string = '';
   @Prop @Watch('syncFromEntry') entry: GenUiEntry;
   onOpenArtifactLink?: (url: string) => void;
   @Prop online: boolean = true;
@@ -223,6 +229,7 @@ export struct GenUiCard {
   private saveTimer: number = -1;
   private hasPendingSave: boolean = false;
   private boundEntryId: string = '';
+  private baseStateJson: string = '{}';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -252,6 +259,39 @@ export struct GenUiCard {
     this.hasPendingSave = false;
   }
 
+  private canFlushPendingSave(): boolean {
+    const store = this.store;
+    const hostId = this.hostId.length > 0 ? this.hostId : this.sessionId.split('/')[0];
+    if (store === undefined || hostId.length === 0 || this.sessionId.length === 0) return false;
+    if (!store.isHostConnected(hostId)) return false;
+    let matched = false;
+    const thread = store.threads[this.sessionId];
+    if (thread !== undefined) {
+      const liveEntry = thread.entries.find((e: ThreadEntry): boolean =>
+        e.kind === 'genui' && e.genUi?.id === this.entry.id);
+      if (liveEntry?.genUi !== undefined) {
+        const g = liveEntry.genUi;
+        if ((g.status !== 'waiting' && g.status !== 'active') || g.stateJson !== this.baseStateJson) {
+          return false;
+        }
+        matched = true;
+      }
+    }
+    const asks = store.pendingAsksBySession[this.sessionId];
+    if (asks !== undefined) {
+      const req = asks.requests.find((r: OpenRequest): boolean =>
+        r.kind === 'genui' && r.entry?.genUi?.id === this.entry.id);
+      if (req?.entry?.genUi !== undefined) {
+        const g = req.entry.genUi;
+        if ((g.status !== 'waiting' && g.status !== 'active') || g.stateJson !== this.baseStateJson) {
+          return false;
+        }
+        matched = true;
+      }
+    }
+    return matched;
+  }
+
   private scheduleSave(delayMs: number): void {
     this.cancelPendingSave();
     if (!this.canSaveState()) return;
@@ -260,7 +300,7 @@ export struct GenUiCard {
       this.saveTimer = -1;
       if (!this.hasPendingSave) return;
       this.hasPendingSave = false;
-      if (this.canSaveState()) {
+      if (this.canSaveState() && (this.store === undefined || this.canFlushPendingSave())) {
         void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
       }
     }, delayMs);
@@ -269,13 +309,13 @@ export struct GenUiCard {
   private flushPendingSave(): void {
     if (!this.hasPendingSave) return;
     this.cancelPendingSave();
-    if (this.canSaveState()) {
-      void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
-    }
+    if (!this.canSaveState() || !this.canFlushPendingSave()) return;
+    void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
   }
 
   aboutToAppear(): void {
     this.boundEntryId = this.entry.id;
+    this.baseStateJson = this.entry.stateJson;
     this.stateJson = this.entry.stateJson;
     this.promotedId = this.entry.artifactId ?? '';
   }
@@ -305,6 +345,7 @@ export struct GenUiCard {
     if (this.boundEntryId.length > 0 && this.entry.id !== this.boundEntryId) {
       this.cancelPendingSave();
       this.boundEntryId = this.entry.id;
+      this.baseStateJson = this.entry.stateJson;
       this.stateJson = this.entry.stateJson;
       this.promotedId = this.entry.artifactId ?? '';
       return;
@@ -312,7 +353,16 @@ export struct GenUiCard {
     this.boundEntryId = this.entry.id;
     if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
       this.cancelPendingSave();
+      this.baseStateJson = this.entry.stateJson;
       this.stateJson = this.entry.stateJson;
+    } else if (this.entry.stateJson !== this.baseStateJson) {
+      if (this.entry.stateJson === this.stateJson) {
+        this.baseStateJson = this.entry.stateJson;
+      } else {
+        this.cancelPendingSave();
+        this.baseStateJson = this.entry.stateJson;
+        this.stateJson = this.entry.stateJson;
+      }
     }
     if (this.entry.artifactId !== undefined && this.entry.artifactId.length > 0) {
       this.promotedId = this.entry.artifactId;
