@@ -49,9 +49,11 @@ import com.anzhiyu.yuyucode.android.ui.bots.ScopedBotItem
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.main.RouteHostGate
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewPanoramaView
 import com.anzhiyu.yuyucode.android.ui.session.SessionTitleSubtitle
 import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
 import com.anzhiyu.yuyucode.android.ui.settings.AppearancePreviewCard
@@ -61,6 +63,8 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
+import com.anzhiyu.yuyucode.kit.model.HostLoad
+import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -264,6 +268,44 @@ class LargeTextAndNarrowLayoutTest {
             job.cancel()
             RuntimeEnvironment.setFontScale(1f)
             YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    @Test
+    fun panoramaKeepsLoadAndReviewCountsReadableAtLargeText() = withComputer { app, host ->
+        val online = host.state.value.copy(
+            linkVisual = HostLinkVisual.Online,
+            load = HostLoad(0.0, HostLoad.Cpu(25.0, 4.0), HostLoad.Memory(1.0, 4.0)),
+        )
+        withScene(320, 820, 2f, content = {
+            OverviewPanoramaView(
+                app = app, isWide = false, scopedHosts = listOf(host to online), effectiveHostFilter = null,
+                reviewCounts = OverviewDecisionCounts(18, 2, 1), liveJobs = emptyList(),
+                routinesByHost = emptyMap(), refreshNonce = 0, nowMs = 0L,
+                onGoToReview = {}, onNavigate = {}, onSwitchSection = {}, onShowToast = {},
+            )
+        }) {
+            for (label in listOf("CPU 25%", "Mem 25%")) {
+                val (_, layout) = assertTextUnclipped(label)
+                assertEquals(1, layout.lineCount)
+            }
+            val summary = YuyuStrings.tf("%lld blocking · %lld review · %lld failed", 18L, 2L, 1L)
+            assertFalse(assertTextUnclipped(summary).second.hasVisualOverflow)
+        }
+    }
+
+    private fun withComputer(test: (AppModel, HostModel) -> Unit) {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        val host = HostModel(
+            KnownHost(name = "Studio", publicKey = ByteArray(32) { 4 }),
+            FixtureChannel(), deviceCache = null, app = app, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            test(app, host)
+        } finally {
+            host.stop()
+            Thread.setDefaultUncaughtExceptionHandler(handler)
         }
     }
 
