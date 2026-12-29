@@ -18,6 +18,7 @@ import TaskPage from '@renderer/features/tasks/task-page'
 import { forgetHostSessions, fromHostEvent, sessionHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -391,7 +392,10 @@ describe('workflow flowchart model snapshot stability (#13054, #13543)', () => {
     )
     await settle()
     guard.expectNoCrash('TaskPage flow mode paused on input step')
-    expect(screen.queryByPlaceholderText('Select items')).not.toBeNull()
+    const inputs = getProtectedOverlayRoots().flatMap((root) =>
+      Array.from(root.querySelectorAll('textarea[placeholder="Select items"]')),
+    )
+    expect(inputs).toHaveLength(1)
   })
 })
 
