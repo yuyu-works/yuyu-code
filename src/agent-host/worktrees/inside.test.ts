@@ -581,6 +581,89 @@ const ELSEWHERE_TOO: [string, Put][] = [
   ],
 ]
 
+describe('a missing worktree with a submodule', () => {
+  async function missing(names: readonly string[] = ['app'], pushed = false) {
+    const work = await makeWork(names)
+    const { at, origin } = work
+    git(at, 'submodule', '--quiet', 'add', origin, 'part')
+    const part = path.join(at, 'part')
+    if (!pushed) await commit(part, 'only-here.txt')
+    const oid = git(part, 'rev-parse', 'HEAD')
+    const gitDir = partGitDir(at)
+    await rm(at, { recursive: true })
+    return { work, gitDir, oid }
+  }
+
+  it.each(REPOSITORIES)('protects its commits before cleaning %s', async (_what, names) => {
+    const { work, gitDir, oid } = await missing(names)
+    const error = await cleanUp(work).catch((e: unknown) => e)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect(error).toMatchObject({ code: 'conflict', found: { path: gitDir, reason: 'unpushed' } })
+    for (const folder of work.folders.slice(0, -1)) expect(await isThere(folder)).toBe(true)
+  })
+
+  it.each(['prune', 'recreate'] as const)('protects its commits during %s', async (action) => {
+    const { work, gitDir, oid } = await missing()
+    const error = await worktrees[action](work.project, work.record).catch((e: unknown) => e)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+    expect(error).toMatchObject({ code: 'conflict', found: { path: gitDir, reason: 'unpushed' } })
+  })
+
+  it('keeps a local commit reachable only from the submodule reflog', async () => {
+    const { work, gitDir, oid } = await missing()
+    git(gitDir, '--git-dir=.', '--work-tree=.', 'update-ref', 'HEAD', 'origin/main', oid)
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it('protects its commits during repository-wide pruning', async () => {
+    const { work, gitDir, oid } = await missing()
+    await worktrees.prune(work.project)
+    expect(hasCommit(gitDir, oid)).toBe(true)
+  })
+
+  it('keeps the entry when its submodule cannot be checked', async () => {
+    const { work, gitDir } = await missing()
+    await rm(path.join(gitDir, 'HEAD'))
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(path.join(gitDir, 'objects'))).toBe(true)
+  })
+
+  it('allows a second confirmation only for the commits reviewed', async () => {
+    const { work, gitDir, oid } = await missing()
+    const { project, record } = work
+    const state = await worktrees.inspect(project, record)
+    const remove = (hiddenWork: string) =>
+      worktrees.remove(project, record, {
+        branch: 'delete',
+        confirmed: true,
+        checkHiddenWork: true,
+        fromClient: true,
+        expected: { ...state, hiddenWork },
+      })
+    const warning = async (token: string) => {
+      const error = await remove(token).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code: 'conflict', data: { hiddenWork: expect.any(String) } })
+      return (error as { data: { hiddenWork: string } }).data.hiddenWork
+    }
+    const first = await warning('')
+    const args = ['--git-dir=.', '--work-tree=.']
+    const next = git(gitDir, ...args, 'commit-tree', 'HEAD^{tree}', '-p', oid, '-m', 'new')
+    git(gitDir, ...args, 'update-ref', 'HEAD', next)
+    const second = await warning(first)
+    expect(second).not.toBe(first)
+    expect(hasCommit(gitDir, next)).toBe(true)
+    await expect(remove(second)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(gitDir)).toBe(false)
+  })
+
+  it('drops an entry with only remote commits', async () => {
+    const { work, gitDir } = await missing(['app'], true)
+    await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(gitDir)).toBe(false)
+  })
+})
+
 describe.each(REPOSITORIES)('confirmed removal of %s', (_name, names) => {
   async function prepare() {
     const work = await makeWork(names)

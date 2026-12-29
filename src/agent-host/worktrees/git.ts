@@ -2493,10 +2493,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function dropEntry(
     repoPath: string,
     worktreePath: string,
-    { onlySettled }: Pick<RemoveWorktreeOptions, 'onlySettled'> = {},
+    options?: RemoveWorktreeOptions,
   ): Promise<void> {
     const own = await entryOf(repoPath, worktreePath)
-    if (!own || (own.locked && !onlySettled)) return
+    if (!own || (own.locked && !options?.onlySettled)) return
+    // Pruning and recreating also come here, without a removal review.
+    if (!options?.confirmed || options.onlySettled) {
+      await assertNothingHidden(repoPath, own.path)
+    }
     // Without its folder, git knows it only by the path it lists.
     const result = await git(
       repoPath,
@@ -2508,20 +2512,32 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   /** Stops when the folder has something to lose that `state` does not show. */
   async function assertNothingHidden(
-    record: WorktreeRecord,
-    state: WorktreeInspection,
-    options: RemoveWorktreeOptions,
+    projectPath: string,
+    folder: string,
+    state?: WorktreeInspection,
+    options?: RemoveWorktreeOptions,
   ): Promise<void> {
     const review =
-      options.confirmed && !options.onlySettled
-        ? new HiddenWorkReview(record.path, options.branch)
+      options?.confirmed && !options.onlySettled
+        ? new HiddenWorkReview(folder, options.branch)
         : null
-    const seen = state.repositories ?? [{ ...state, path: record.path }]
+    const seen = state?.repositories ?? [{ ...state, repo: projectPath, path: folder }]
+    const missing: string[] = []
+    for (const entry of seen) {
+      if (entry.exists || (state && !(await isDirectory(entry.repo)))) continue
+      const target = state ? (await entryOf(entry.repo, entry.path))?.path : entry.path
+      if (!target) continue
+      const entries = p.join(await commonDirOf(entry.repo), 'worktrees')
+      const gitDir = await ownEntryOf(entries, target)
+      if (!gitDir) throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
+      missing.push(gitDir)
+    }
     const found = await findHiddenWork({
       ...(review ? { review } : {}),
       exec,
       platform,
-      root: await canonicalOrResolved(record.path),
+      root: state?.exists ? await canonicalOrResolved(folder) : null,
+      missing,
       own: await Promise.all(
         seen
           .filter((entry) => entry.exists)
@@ -2534,12 +2550,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
     if (found === null) return
     const token = found.reason === 'unknown' ? undefined : review?.token()
-    if (token && token === options.expected.hiddenWork) return
+    if (token && token === options?.expected.hiddenWork) return
     const why = [found.reason, ...(found.cause ? [found.cause] : [])].join(', ')
-    deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
+    deps.log?.('info', `Kept ${folder} for ${found.path} (${why})`)
     throw new HiddenWorkError(found, {
       details: token && review ? review.details : [found],
-      needsDesktop: options.fromClient === true && options.expected.hiddenWork === undefined,
+      needsDesktop: options?.fromClient === true && options.expected.hiddenWork === undefined,
       token,
     })
   }
@@ -2584,13 +2600,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (at) throw new HostError('restricted', t('worktree.commitsOnNoBranch', { path: at.path }))
     }
 
+    if (options.onlySettled || !options.confirmed || options.checkHiddenWork) {
+      await assertNothingHidden(projectPath, record.path, state, options)
+    }
     if (record.repositories && record.repositories.length > 0) {
       return removeTaskFolder(record, state, options)
     }
 
-    if (state.exists && (options.onlySettled || !options.confirmed || options.checkHiddenWork)) {
-      await assertNothingHidden(record, state, options)
-    }
     if (options.stillWanted?.() === false) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
@@ -2668,7 +2684,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     )
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
     if (options.onlySettled || !options.confirmed || options.checkHiddenWork) {
-      if (state.exists) await assertNothingHidden(record, state, options)
       // Git refuses to remove one that is locked or has submodules, by when the others would be gone.
       for (const { repo, path: folder } of ordered) {
         if ((await entryOf(repo, folder))?.locked) {
@@ -3297,8 +3312,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const going: ListedWorktree[] = []
       for (const entry of stale) {
         if (entry.locked) continue
-        if (asked(entry)) going.push(entry)
-        else if (await isGoneForSure(entry.path)) going.push(entry)
+        if (!asked(entry) && !(await isGoneForSure(entry.path))) continue
+        try {
+          await assertNothingHidden(projectPath, entry.path)
+          going.push(entry)
+        } catch (error) {
+          if (asked(entry)) throw error
+          deps.log?.('warn', `Kept the worktree entry ${entry.path}: ${messageOf(error)}`)
+        }
       }
       if (going.length === 0) return
       await savedCommits.keep(
