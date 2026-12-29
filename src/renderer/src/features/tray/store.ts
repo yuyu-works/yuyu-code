@@ -187,7 +187,7 @@ export function trayController(
     const { shown, settings } = store.getState()
     if (!shown || !hasUsageWidget(settings)) return
     const current = opening
-    void readUsage(() => current === opening)
+    void readUsage(() => current === opening, 'auto')
   }, now)
 
   const tiles = new PlacedEntries({
@@ -285,7 +285,10 @@ export function trayController(
   }
 
   /** Reads today's hourly and 7-day usage summaries + scan status when the Usage widget is shown. */
-  async function readUsage(live: () => boolean, force = false): Promise<void> {
+  async function readUsage(
+    live: () => boolean,
+    kind: 'manual' | 'auto' | 'force' = 'manual',
+  ): Promise<void> {
     const settings = store.getState().settings
     const scope = usageScopeOf(settings)
     const bounds = trayUsageBounds(now())
@@ -293,7 +296,7 @@ export function trayController(
     const key = trayUsageKey(scope, todayStart)
     const current = store.getState()
     if (
-      !force &&
+      kind !== 'force' &&
       requestedKey === key &&
       current.usageToday.loadingKey === key &&
       current.usageWeek.loadingKey === key
@@ -301,7 +304,7 @@ export function trayController(
       return
     }
     requestedKey = key
-    const done = usageReads.start(null)
+    const done = usageReads.start(null, kind === 'auto' ? 'auto' : 'manual')
     const todaySeq = ++todayReadSeq
     const weekSeq = ++weekReadSeq
     const statusSeq = ++statusReadSeq
@@ -530,7 +533,7 @@ export function trayController(
 
   function refreshUsage(): void {
     const openId = opening
-    void readUsage(() => openId === opening, true)
+    void readUsage(() => openId === opening, 'force')
   }
 
   function syncClock(at: number): void {

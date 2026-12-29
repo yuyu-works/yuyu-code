@@ -209,7 +209,17 @@ describe('usage changes across computers', () => {
     vi.unstubAllGlobals()
   })
 
-  it('coalesces changes for only the reporting computer from the end of each read', async () => {
+  async function firstScan(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(2_000)
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(reads('usage.total')).toEqual(['remote'])
+    hostAt.mockClear()
+  }
+
+  it('shows the first scan immediately and spaces later changes from each automatic read', async () => {
+    await firstScan()
     usageChanged('remote')
     await vi.advanceTimersByTimeAsync(9_999)
     usageChanged('remote')
@@ -231,8 +241,8 @@ describe('usage changes across computers', () => {
   })
 
   it('keeps pending changes while hidden and catches up once on return', async () => {
-    usageChanged('remote')
     visibility(true)
+    usageChanged('remote')
     await vi.advanceTimersByTimeAsync(30_000)
     usageChanged('remote')
     usageChanged('remote')
@@ -244,35 +254,96 @@ describe('usage changes across computers', () => {
   })
 
   it('reads new filters and manual refreshes immediately, consuming earlier changes', async () => {
+    await firstScan()
     usageChanged('remote')
     setUsageFilters({ range: { kind: '30' } })
     await loadToday()
     await vi.advanceTimersByTimeAsync(0)
     expect(reads('usage.summary')).toEqual([null, 'remote'])
     expect(useUsageStore.getState().page?.filters.range.kind).toBe('30')
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(reads('usage.summary')).toEqual([null, 'remote'])
     expect(reads('usage.total')).toEqual([null, 'remote'])
+    hostAt.mockClear()
+    await firstScan()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(hostAt).not.toHaveBeenCalled()
   })
 
   it('shows a manual sync without waiting out the automatic interval', async () => {
+    await firstScan()
     usageChanged('remote')
     await syncUsage('remote')
+    await vi.advanceTimersByTimeAsync(0)
     expect(reads('usage.summary')).toEqual(['remote'])
     expect(reads('usage.total')).toEqual(['remote'])
+    hostAt.mockClear()
+    await firstScan()
+    await syncUsage('remote')
+    await firstScan()
     await vi.advanceTimersByTimeAsync(10_000)
+    expect(hostAt).not.toHaveBeenCalled()
+  })
+
+  it('does not mark another computer fresh when its change is still pending', async () => {
+    await vi.advanceTimersByTimeAsync(10_000)
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
     expect(reads('usage.summary')).toEqual(['remote'])
-    expect(reads('usage.total')).toEqual(['remote'])
+    hostAt.mockClear()
+    usageChanged('remote')
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual([null])
+    usagePageShown(false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    hostAt.mockClear()
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual([null, 'remote'])
+  })
+
+  it('allows the next scan on a fresh page reopened during the previous interval', async () => {
+    await firstScan()
+    usagePageShown(false)
+    usagePageShown(true)
+    expect(reads('usage.summary')).toEqual([])
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+  })
+
+  it('keeps the automatic interval when the new day requires a whole page', async () => {
+    await vi.advanceTimersByTimeAsync(12 * HOUR)
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual([null, 'remote'])
+    hostAt.mockClear()
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(reads('usage.summary')).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(reads('usage.summary')).toEqual(['remote'])
+  })
+
+  it('refreshes the shared unfiltered tile once when both computers change', async () => {
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    hostAt.mockClear()
+    usageChanged('remote')
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(10_000)
+    const tiles = hostAt.mock.calls.filter(
+      ([, method, params]) => method === 'usage.summary' && !params.project,
+    )
+    expect(tiles.map(([hostId]) => hostId)).toEqual([null, 'remote'])
   })
 
   it('keeps changes during a full read and skips a page that has closed', async () => {
     const page = loadUsagePage()
-    usageChanged('remote')
-    await page
     hostAt.mockClear()
-    await vi.advanceTimersByTimeAsync(9_999)
-    expect(hostAt).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
+    usageChanged('remote')
+    expect(reads('usage.summary')).toEqual([])
+    await page
+    await vi.advanceTimersByTimeAsync(0)
     expect(reads('usage.summary')).toEqual(['remote'])
     usageChanged('remote')
     usagePageShown(false)
@@ -287,6 +358,11 @@ describe('usage changes across computers', () => {
   it('paces scan completions in the menu bar and drops pending reads on close', async () => {
     const { createTrayStore, trayController } = await import('@renderer/features/tray/store')
     let receive!: (event: HostEvent) => void
+    const appearance = { trayWidgets: [{ kind: 'usage' }] }
+    let setScope!: (settings: {
+      appearance: typeof appearance
+      usage: { fromComputer: boolean }
+    }) => void
     const subscribe = () => () => {}
     const status = {
       scanning: null,
@@ -303,8 +379,11 @@ describe('usage changes across computers', () => {
     const summary = vi.fn(async () => ({}))
     const api = {
       settings: {
-        get: async () => ({ appearance: { trayWidgets: [{ kind: 'usage' }] } }),
-        onChanged: subscribe,
+        get: async () => ({ appearance }),
+        onChanged: (listener: typeof setScope) => {
+          setScope = listener
+          return () => {}
+        },
       },
       themes: { get: async () => null, onChanged: subscribe },
       remote: { status: async () => null, onChanged: subscribe },
@@ -326,21 +405,41 @@ describe('usage changes across computers', () => {
     } as unknown as TrayPanelApi
     const panel = trayController(api, createTrayStore())
     panel.open()
-    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(2_000)
     expect(summary).toHaveBeenCalledTimes(2)
     scans()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(summary).toHaveBeenCalledTimes(4)
     scans()
     await vi.advanceTimersByTimeAsync(9_999)
-    expect(summary).toHaveBeenCalledTimes(2)
-    await vi.advanceTimersByTimeAsync(1)
     expect(summary).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(summary).toHaveBeenCalledTimes(6)
     panel.refreshUsage()
     await vi.advanceTimersByTimeAsync(0)
-    expect(summary).toHaveBeenCalledTimes(6)
+    expect(summary).toHaveBeenCalledTimes(8)
+    scans()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(summary).toHaveBeenCalledTimes(10)
+    visibility(true)
+    scans()
+    await vi.advanceTimersByTimeAsync(15_000)
+    scans()
+    expect(summary).toHaveBeenCalledTimes(10)
+    visibility(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(summary).toHaveBeenCalledTimes(12)
+    scans()
+    setScope({ appearance, usage: { fromComputer: false } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(summary).toHaveBeenCalledTimes(14)
+    scans()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(summary).toHaveBeenCalledTimes(16)
     scans()
     panel.close()
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(summary).toHaveBeenCalledTimes(6)
+    expect(summary).toHaveBeenCalledTimes(16)
   })
 })
 
