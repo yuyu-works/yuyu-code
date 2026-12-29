@@ -44,6 +44,17 @@ describe('BotStorage space', () => {
     expect(space.totalBytes).toBeGreaterThanOrEqual(6 + 1 + 1 + 3)
   })
 
+  it('keeps notes and inbox readable when the temporary directory loops', async () => {
+    await writeFile(path.join(root, 'notes', 'plan.md'), 'plan')
+    await writeFile(path.join(root, 'inbox', 'input.txt'), 'input')
+    await rm(path.join(root, 'tmp'), { recursive: true })
+    await symlink('tmp', path.join(root, 'tmp'), 'dir')
+    const space = await storage.listSpace(BOT, 'darwin')
+    expect(space.temp).toEqual([])
+    expect(space.notes.map((file) => file.name)).toEqual(['plan.md'])
+    expect(space.inbox.map((file) => file.name)).toEqual(['input.txt'])
+  })
+
   it('lists nothing for a part replaced by a link out of the space', async () => {
     const outside = path.join(tmpDir, 'outside')
     await mkdir(outside)

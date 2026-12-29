@@ -2093,7 +2093,8 @@ export class BotStorage {
       try {
         real = await realpath(target)
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ELOOP') return []
         throw error
       }
       // A part replaced by a link out of the space lists nothing.
