@@ -301,6 +301,34 @@ describe('Settings links', () => {
     expect(links.filter(({ target }) => !known.has(target))).toEqual([])
   })
 
+  it('shows the auto-close switch only for external browser engines', async () => {
+    seedStores()
+    const { settings } = useSettingsStore.getState()
+    const { row } = CATALOG['browser.auto-close-tabs']
+    openSettings('browser')
+    const view = render(<SettingsContent />)
+    try {
+      for (const defaultEngine of ['extension', 'autoconnect', 'builtin'] as const) {
+        const browser = {
+          ...settings.browser,
+          defaultEngine,
+          autoCloseTabs: defaultEngine === 'extension',
+        }
+        act(() => useSettingsStore.setState({ settings: { ...settings, browser } }))
+        await settle()
+        const field = view.baseElement.querySelector(`[data-setting-row="${row}"]`)
+        if (defaultEngine === 'builtin') expect(field).toBeNull()
+        else {
+          const toggle = field?.querySelector('[role="switch"]')
+          expect(toggle?.getAttribute('aria-checked')).toBe(String(browser.autoCloseTabs))
+        }
+      }
+    } finally {
+      view.unmount()
+      useSettingsStore.setState({ settings })
+    }
+  })
+
   it('takes former places of moved rows to where they are now', async () => {
     seedStores()
     openSettings('general')
@@ -310,6 +338,7 @@ describe('Settings links', () => {
       for (const [from, row, section, item, shown] of [
         ['browser', 'proxy', 'advanced', null, 'browser-proxy'],
         ['workflows', 'bots-manage', 'bots', null, 'bots-manage'],
+        ['workflows', 'bots-max-concurrent', 'bots', null, 'bots-max-concurrent'],
         [
           'workflows',
           'auto-archive-finished-bot-work',
