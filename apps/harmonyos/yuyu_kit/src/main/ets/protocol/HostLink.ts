@@ -1055,7 +1055,9 @@ export class HostLink {
     if (routePref.startsWith('prefer:own:')) {
       const targetOrigin = routePref.slice('prefer:own:'.length);
       const matched = owns.find((ep: OwnRelayEndpoint): boolean => ep.url === targetOrigin);
-      if (matched === undefined || this.times.isCoolingDown(`relay ${matched.url}`)) {
+      // A host may still advertise a withdrawn choice. It cannot displace an allowed standby.
+      if (matched === undefined || this.options.ownRelayAccess?.allows(matched.url) === false ||
+        this.times.isCoolingDown(`relay ${matched.url}`)) {
         return null;
       }
       return matched.url;

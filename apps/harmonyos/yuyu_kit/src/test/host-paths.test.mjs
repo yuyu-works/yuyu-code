@@ -435,6 +435,30 @@ test('moving off an incomplete snapshot rereads it and ignores the old stream', 
   assert.deepEqual(f.received, [{ type: 'response', id: 82, result: { title: 'fresh' } }]);
 });
 
+test('a withdrawn manual choice keeps the allowed standby on return to the foreground', async t => {
+  const first = 'https://first.corp.test';
+  const other = 'https://other.corp.test';
+  const ownRelayAccess = new OwnRelayAccess(origin => origin === other);
+  const f = await clocked(t, { direct: [0], [first]: [10], [other]: [10] }, {
+    direct: true, available: [first, other], relayPreference: 'prefer:own:' + first,
+    relay: { id: 'a'.repeat(26), urls: [], owns: [{ url: first }, { url: other }] },
+    linkOptions: { ownRelayAccess },
+  });
+  await f.until(() => f.link.standby?.isStandby);
+  const { current, standby } = f;
+  assert.equal(standby.path, other);
+  // Count from the established standby, after the initial race against the LAN path.
+  const before = f.dialed(other);
+  f.link.setForeground(false);
+  f.link.setForeground(true);
+  await f.pass(0);
+  assert.equal(standby.closed, false);
+  assert.equal(f.standby, standby);
+  assert.equal(f.current, current);
+  assert.equal(f.dialed(other), before);
+  assert.equal(f.dialed(first), 0);
+});
+
 test('a withdrawn standby cannot take over a healthy direct session', async t => {
   const url = 'https://company.example';
   let allowed = true;
