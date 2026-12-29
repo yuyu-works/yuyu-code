@@ -77,6 +77,17 @@ export function startTerminalHost(
   let projects: ProjectRegistry | null = null
   const reclaimer = new TerminalHostReclaimer({ warn })
   let shuttingDown = false
+  let opening = 0
+
+  // Window requests bypass main. Count them before even the home or project lookup starts.
+  async function openTerminal<T>(open: () => Promise<T>): Promise<T> {
+    opening++
+    try {
+      return await open()
+    } finally {
+      opening--
+    }
+  }
 
   function init(message: Extract<MainToTerminalHost, { type: 'terminal-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
@@ -134,8 +145,8 @@ export function startTerminalHost(
     manager = terminals
     server = new PortServer(
       {
-        'terminals.create': (port, params) => terminals.create(port, params),
-        'terminals.signIn': (port, params) => terminals.signIn(port, params),
+        'terminals.create': (port, params) => openTerminal(() => terminals.create(port, params)),
+        'terminals.signIn': (port, params) => openTerminal(() => terminals.signIn(port, params)),
         'terminals.list': (_, params) => terminals.list(params.projectPath),
         'terminals.assign': (_, params) => terminals.assign(params.projectPath, params.sessionId),
         'terminals.attach': (port, params) => terminals.attach(port, params.id),
@@ -251,7 +262,7 @@ export function startTerminalHost(
               send({
                 type: 'terminal-host:idle-status',
                 requestId: message.requestId,
-                idle: list.length === 0,
+                idle: opening === 0 && list.length === 0,
               })
             }
           })

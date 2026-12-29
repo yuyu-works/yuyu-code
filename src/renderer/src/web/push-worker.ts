@@ -178,7 +178,18 @@ async function open(worker: PushWorkerScope, event: NotificationEvent): Promise<
   const page = pages.find((client) => client.focused) ?? pages[0]
   if (page) {
     await page.focus()
-    page.postMessage(click)
+    // An older page may still be running under this worker. Send one command it can open.
+    const { command } = click
+    if (command.kind === 'open-inbox-item' && command.sessionId) {
+      const { sessionId, hostId } = command
+      page.postMessage({
+        ...click,
+        command: { kind: 'open-session', sessionId, ...(hostId ? { hostId } : {}) },
+        inboxItemId: command.itemId,
+      } satisfies PushClick)
+    } else {
+      page.postMessage(click)
+    }
     return
   }
   await keepClick(click)

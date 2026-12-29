@@ -9,6 +9,9 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { readDraft } from '@renderer/features/session/composer/drafts'
 import {
   discardPrepared,
+  enterNewSession,
+  hostRestarted,
+  leaveNewSession,
   prepareFor,
   retryPrepare,
   usePrepareFor,
@@ -108,6 +111,69 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     Object.assign(window.kettu, { agents: originalAgents, hosts: originalHosts })
     guard.restore()
   })
+
+  it.each([false, true])(
+    'restarts only an unchanged prepared draft under Settings (changed project: %s)',
+    async (changed) => {
+      const paths: string[] = []
+      Object.assign(window.kettu, {
+        agents: {
+          ...originalAgents,
+          request: (method: string, params: { projectPath: string }) => {
+            if (method !== 'sessions.prepare') return Promise.resolve(undefined)
+            paths.push(params.projectPath)
+            return Promise.resolve({
+              id: `prepared-${paths.length}`,
+              agentId: 'claude-code',
+              projectPath: params.projectPath,
+              status: 'ready',
+              prepared: {
+                openedAt: Date.now(),
+                config: [],
+                commands: [{ name: 'review', description: 'Review changes' }],
+              },
+            })
+          },
+        },
+      })
+      function Harness({ path }: { path: string }) {
+        usePrepareFor({
+          hostId: null,
+          agentId: 'claude-code' as AgentId,
+          projectPath: path,
+          parentId: null,
+        })
+        return null
+      }
+      const first = '/repo/first'
+      const last = changed ? '/repo/last' : first
+      enterNewSession()
+      try {
+        const view = render(<Harness path={first} />, guard.rootOptions)
+        await settle()
+        expect(paths).toEqual([first])
+        act(() => openSettings('migration'))
+        if (changed) {
+          view.rerender(<Harness path="/repo/other" />)
+          view.rerender(<Harness path={last} />)
+        }
+        await act(async () => {
+          hostRestarted()
+          await settle()
+        })
+        expect(paths).toEqual(changed ? [first] : [first, first])
+        if (!changed) {
+          const prepared = useAgentOptionsStore.getState().prepared?.summary?.prepared
+          expect(prepared?.commands?.[0]?.name).toBe('review')
+        }
+        act(() => closeSettings())
+        await settle()
+        expect(paths).toEqual([first, last])
+      } finally {
+        leaveNewSession()
+      }
+    },
+  )
 
   it('suppresses usePrepareFor prewarming while Settings cover is open and resumes on close (#12487)', async () => {
     const prepareCalls: unknown[] = []

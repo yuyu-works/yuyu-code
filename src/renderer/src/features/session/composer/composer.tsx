@@ -3654,18 +3654,17 @@ function ComposerInner({
           !side && (
             <>
               <ComposerSlot box={box} />
-              {!starting && (
-                <PromptStashControl
-                  scopeKey={stash.scopeKey}
-                  items={stash.items}
-                  draft={stash.draft}
-                  disabled={stash.disabled}
-                  onStash={stash.stashCurrent}
-                  onRestore={stash.restoreEntry}
-                  onRemove={stash.removeEntry}
-                  onClearAll={stash.clearAll}
-                />
-              )}
+              <PromptStashControl
+                scopeKey={stash.scopeKey}
+                items={stash.items}
+                draft={stash.draft}
+                starting={starting}
+                disabled={stash.disabled}
+                onStash={stash.stashCurrent}
+                onRestore={stash.restoreEntry}
+                onRemove={stash.removeEntry}
+                onClearAll={stash.clearAll}
+              />
               {controls && (
                 <OptionMenus
                   options={rightOthers}

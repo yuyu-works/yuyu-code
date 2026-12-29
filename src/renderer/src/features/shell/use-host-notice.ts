@@ -5,6 +5,7 @@
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
 import { isRunning } from '@renderer/features/sidebar/session-menu-model'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { isWeb } from '@renderer/lib/platform'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useOtherHosts } from '@renderer/stores/hosts'
@@ -74,8 +75,12 @@ export function useHostNoticeSpot(): 'bar' | 'corner' | null {
   const hidden = useViewStore((s) =>
     narrow ? !s.sidebarDrawer : s.sidebarCollapsed && s.sidebarPeek === null,
   )
-  // Settings covers the sidebar and says it at the foot of its own.
+  const onboarding = useSettingsStore((s) => !isWeb && s.loaded && !s.settings.onboarding.done)
   const settings = useViewStore((s) => s.settings.open)
-  if (!hidden || phone || settings) return null
+  const themedNav = useThemeComponent('settings.nav')
+  if (phone) return null
+  // Onboarding makes the sidebar inert. Only the built-in settings navigation has a card.
+  if (onboarding || (settings && themedNav)) return 'corner'
+  if (!hidden || settings) return null
   return activity && !narrow ? 'bar' : 'corner'
 }

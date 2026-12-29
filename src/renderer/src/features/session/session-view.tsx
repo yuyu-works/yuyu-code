@@ -666,8 +666,13 @@ function SessionBody({
 
   // Treat null and undefined identically as the default composer so selection actions match it.
   const hasCustomComposer = composer !== null && composer !== undefined
+  // Manual restore needs only the summary and can restore the owning project in one step.
   const archivedFooter =
-    archivedBar !== undefined || isLeftBotChat(summary) || isSubagent || hasCustomComposer
+    archivedBar !== undefined ||
+    isLeftBotChat(summary) ||
+    isSubagent ||
+    hasCustomComposer ||
+    (summary.autoArchived == null && (!session || archivedProject !== null || unreadableWorktree))
 
   let body
   if (!session && away) {

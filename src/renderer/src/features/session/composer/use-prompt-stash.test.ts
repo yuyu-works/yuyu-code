@@ -1206,7 +1206,8 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
       undoStashRemoval,
       useStashUndoStore,
     } = await import('./stash-undo')
-    const offered = () => useStashUndoStore.getState().byScope['session-target']
+    // yuyu: each removal now has its own undo, newest first.
+    const offered = () => useStashUndoStore.getState().byScope['session-target']?.[0]
 
     const attOther = sampleAttachment('att-other-session')
     const attTarget = sampleAttachment('att-target-session')
@@ -1292,14 +1293,15 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     })
   })
 
-  it('brings back everything removed within the window together, and releases attachments after it', async () => {
+  // yuyu: undoing an accidental second removal must leave the first removal intact.
+  it('undoes a single removal or clear without extending earlier attachment lifetimes', async () => {
     vi.useFakeTimers()
     try {
       const stashStore = await import('@renderer/stores/prompt-stash')
       const undo = await import('./stash-undo')
       const scopeKey = 'session-undo'
-      const stash = (text: string, now: number) =>
-        stashStore.stashPrompt(
+      const stash = (text: string, now: number) => {
+        const { entry } = stashStore.stashPrompt(
           {
             scopeKey,
             text,
@@ -1310,27 +1312,37 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
             browserAnnotations: [],
           },
           now,
-        ).entry!
+        )
+        if (!entry) throw new Error('Missing stashed prompt')
+        return entry
+      }
       const texts = () => stashStore.stashedPrompts().map((item) => item.text)
       const first = stash('first', 1_000)
-      stash('second', 2_000)
+      const second = stash('second', 2_000)
       stash('third', 3_000)
+      stash('fourth', 4_000)
 
       undo.removeStashedPromptEntry(scopeKey, first.id)
+      const firstUndo = undo.useStashUndoStore.getState().byScope[scopeKey]?.[0]
       vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS - 1)
+      undo.removeStashedPromptEntry(scopeKey, second.id)
+      undo.undoStashRemoval(scopeKey)
+      expect(texts()).toEqual(['fourth', 'third', 'second'])
       undo.clearStashedPromptEntriesForScope(scopeKey)
-      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS - 1)
       expect(texts()).toEqual([])
       expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
 
-      undo.undoStashRemoval(scopeKey)
-      expect(texts()).toEqual(['third', 'second', 'first'])
-      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS)
-      expect(releaseUnusedSavedAttachmentsMock).not.toHaveBeenCalled()
-
-      undo.removeStashedPromptEntry(scopeKey, first.id)
-      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS)
+      vi.advanceTimersByTime(1)
       expect(releaseUnusedSavedAttachmentsMock).toHaveBeenCalledExactlyOnceWith(first.attachments)
+      const held = new Set<string>()
+      stashStore.retainStashedAttachmentIds(held)
+      expect(held).toEqual(new Set(['att-second', 'att-third', 'att-fourth']))
+      undo.undoStashRemoval(scopeKey, firstUndo)
+      expect(texts()).toEqual([])
+      undo.undoStashRemoval(scopeKey)
+      expect(texts()).toEqual(['fourth', 'third', 'second'])
+      vi.advanceTimersByTime(undo.STASH_UNDO_WINDOW_MS)
+      expect(releaseUnusedSavedAttachmentsMock).toHaveBeenCalledTimes(1)
       expect(undo.useStashUndoStore.getState().byScope[scopeKey]).toBeUndefined()
     } finally {
       vi.useRealTimers()

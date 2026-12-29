@@ -189,7 +189,7 @@ import {
 } from './idle-gc'
 import { IslandBridge } from './island/bridge'
 import { listIslandDisplays, watchIslandDisplays, watchWindowDisplay } from './island/displays'
-import { registerIslandDriver } from './island/driver'
+import { desktopIslandSwitches, registerIslandDriver } from './island/driver'
 import { ISLAND_HOST_EVENTS, ISLAND_HOST_METHODS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
@@ -1529,18 +1529,14 @@ async function start(): Promise<void> {
     ? new DesktopExpiry(userDataPath, () => settings.get(), currentLocale)
     : null
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // Keep snapshot writes and host subscriptions behind the existing island switch.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
   })
-  const islandEnabled = (): boolean =>
-    process.platform === 'darwin' &&
-    nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-    settings.get().notifications.island
+  const helperAllowed = (): boolean =>
+    nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) && settings.get().notifications.island
   const island = new IslandBridge({
-    enabled: islandEnabled,
-    snapshotEnabled: islandEnabled,
+    ...desktopIslandSwitches(process.platform, helperAllowed),
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates
@@ -2511,7 +2507,7 @@ async function start(): Promise<void> {
     },
     media: hostMedia,
     directWindowEvents: true,
-    wakeOnDemand: (hostId) => onDemandWaker.trigger(hostId),
+    wakeOnDemand: (hostId, method) => onDemandWaker.trigger(hostId, method),
   })
   const onDemandWaker = createOnDemandHostWaker({
     hosts: () => remoteHost.hosts,

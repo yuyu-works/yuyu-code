@@ -141,10 +141,10 @@ afterEach(() => {
   clearChangesCache()
 })
 
-it('hides commit and undo on a committed turn while keeping read-only recorded diff review (#11353)', async () => {
+// yuyu: Git can omit ignored and committed files. Let the host verify the recorded edits.
+it.each(['a.ts', 'ignored_dir/cache.txt'])('reviews and undoes %s (#11353)', async (file) => {
   const toolIds = seedTurnSession('s-clean', REPO, [
-    { path: `${REPO}/a.ts`, oldText: 'const a = 1\n', newText: 'const a = 2\n' },
-    { path: `${REPO}/b.ts`, oldText: 'const b = 1\n', newText: 'const b = 2\n' },
+    { path: `${REPO}/${file}`, oldText: null, newText: 'const a = 2\n' },
   ])
   useGitStore.setState({
     status: { [REPO]: makeGitStatus(REPO, REPO, { staged: 0, unstaged: 0, untracked: 0 }, 10) },
@@ -157,11 +157,13 @@ it('hides commit and undo on a committed turn while keeping read-only recorded d
   )
   await settle()
 
-  expect(container.querySelector('[data-changes-undo]')).toBeNull()
+  expect(container.querySelector<HTMLButtonElement>('[data-changes-undo]')?.disabled).toBe(false)
   expect(container.querySelector('[data-commit-split]')).toBeNull()
 
   const actionButtons = [
-    ...container.querySelectorAll<HTMLButtonElement>('.ks-changes__actions button'),
+    ...container.querySelectorAll<HTMLButtonElement>(
+      '.ks-changes__actions button:not([data-changes-undo])',
+    ),
   ]
   expect(actionButtons).toHaveLength(1)
   fireEvent.click(actionButtons[0]!)
@@ -170,9 +172,10 @@ it('hides commit and undo on a committed turn while keeping read-only recorded d
   expect(container.querySelector('[data-diff-block]')).not.toBeNull()
 })
 
-it('preselects only remaining dirty files for commit and disables undo after a partial commit (#11353)', async () => {
+// yuyu: Dirty file selection governs commit only, including in mixed turns.
+it.each(['a.ts', 'ignored_dir/cache.txt'])('commits only dirty paths with %s', async (file) => {
   const toolIds = seedTurnSession('s-partial', REPO, [
-    { path: `${REPO}/a.ts`, oldText: 'const a = 1\n', newText: 'const a = 2\n' },
+    { path: `${REPO}/${file}`, oldText: 'const a = 1\n', newText: 'const a = 2\n' },
     { path: `${REPO}/b.ts`, oldText: 'const b = 1\n', newText: 'const b = 2\n' },
   ])
   changesResponse = [
@@ -191,7 +194,7 @@ it('preselects only remaining dirty files for commit and disables undo after a p
 
   const undoBtn = container.querySelector<HTMLButtonElement>('[data-changes-undo]')
   expect(undoBtn).not.toBeNull()
-  expect(undoBtn!.disabled).toBe(true)
+  expect(undoBtn!.disabled).toBe(false)
 
   const commitMain = container.querySelector<HTMLButtonElement>('[data-commit-split-main]')
   expect(commitMain).not.toBeNull()

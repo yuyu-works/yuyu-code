@@ -7,6 +7,14 @@ import type { ClientNativePluginHost } from '../native-plugins/host'
 import type { SettingsStore } from '../settings'
 import type { IslandBridge } from './bridge'
 
+// Desktop widgets use the sanitized snapshot even when the macOS helper is off.
+export function desktopIslandSwitches(platform: string, allowed: () => boolean) {
+  return {
+    enabled: () => platform === 'darwin' && allowed(),
+    snapshotEnabled: () => true,
+  }
+}
+
 export interface IslandDriverBinding {
   syncFromSettings: (enabled: boolean) => void
 }

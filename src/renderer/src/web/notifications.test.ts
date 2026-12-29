@@ -218,9 +218,20 @@ describe('web notifyAttention', () => {
         open: vi.fn(),
       },
     )
+    postMessage.mockClear()
+    opened.mockClear()
     const summary = await clickLastShown()
     const command = { kind: 'open-inbox-item', itemId: 'summary-1', sessionId: 'sess-1' }
     expect(summary?.data).toEqual({ type: 'kettu-notification-click', host: 'relay-peer', command })
+    // An already open older page only understands open-session. New pages prefer the item.
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'kettu-notification-click',
+      host: 'relay-peer',
+      command: { kind: 'open-session', sessionId: 'sess-1' },
+      inboxItemId: 'summary-1',
+    })
+    expect(opened).toHaveBeenCalledTimes(1)
     expect(opened).toHaveBeenLastCalledWith({ ...command, hostId: 'peer-host-id' })
 
     // 3. Known host belonging to neither this page nor `others` (another tab's host) -> ignored.

@@ -219,12 +219,12 @@ export function isHostOnDemandWakeable(
   )
 }
 
-/** A targeted call can wait through dialing and the gap between welcome and port delivery. */
-export function canWaitForHostPort(host: HostStatus): boolean {
+/** Only an explicit request can retry a failed SSH wake. Polls keep the standby rules. */
+export function canWaitForHostPort(host: HostStatus, retryFailed = false): boolean {
   return (
     host.connection.state === 'connecting' ||
     host.connection.state === 'online' ||
-    isHostOnDemandStandby(host)
+    (retryFailed ? isHostOnDemandWakeable(host) : isHostOnDemandStandby(host))
   )
 }
 

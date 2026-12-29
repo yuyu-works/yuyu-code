@@ -161,13 +161,13 @@ describe("a Bot's chat rows", () => {
     expect(toggle()).toBeNull()
   })
 
-  it('list the unlisted work under way of a Bot with one chat below its main chat (#9679, #12797)', async () => {
-    patchBot({ chats: [chat('main', 'bot-main', 'main')] })
+  it('keep project work reachable under a Bot with one chat (#9679, #12797)', async () => {
+    patchBot({ chats: [chat('main', 'bot-main', 'main')], showWorkInProjects: true })
     const { container, row } = await mount()
     const toggle = () => container.querySelector('.kettu-bot-row__expand')
     expect(toggle()).toBeNull()
 
-    // Project-visible work already listed under an active project stays off the Bot row.
+    // yuyu: the project can be folded or truncated, so the Bot must still offer the work.
     act(() =>
       setWork('Fix project issue', {
         status: 'running',
@@ -182,11 +182,26 @@ describe("a Bot's chat rows", () => {
       }),
     )
     await settle()
+    expect(toggle()?.textContent).toBe('1 task')
+    expect(titles(container)).toEqual(['Main chat', 'Fix project issue'])
+    const projectWork = row('Fix project issue')
+    if (!projectWork) throw new Error('Missing project work')
+    fireEvent.click(projectWork)
+    await settle()
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'session',
+      sessionId: 'Fix project issue',
+    })
+    act(() => setSession('Fix project issue', { status: 'ready', directPermissionCount: 1 }))
+    expect(row('Fix project issue')).not.toBeNull()
+    act(() => setSession('Fix project issue', { directPermissionCount: 0 }))
     expect(toggle()).toBeNull()
-    expect(row('Fix project issue')).toBeNull()
 
     // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
-    act(() => setWork('Fix the build', { status: 'running' }))
+    act(() => {
+      patchBot({ showWorkInProjects: false })
+      setWork('Fix the build', { status: 'running' })
+    })
     // yuyu: the visible work count retains its unit, as in the released sidebar.
     expect(toggle()?.querySelector('.kettu-bot-row__count')?.textContent).toBe('1')
     expect(toggle()?.textContent).toBe('1 task')

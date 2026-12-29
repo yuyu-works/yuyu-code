@@ -1427,32 +1427,6 @@ async function buildPlan(options: {
     const reversed = reverseFileOps({ exists: disk.exists, text: disk.rawText }, item.ops)
     const gitState = gitStates.get(item.key)
 
-    if (!reversed.ok && reversed.status === 'unsupported') {
-      pushBlocked(
-        item,
-        rootMeta,
-        conflictRootMeta,
-        reversed.action,
-        reversed.status,
-        reversed.reason,
-        disk.textLf,
-      )
-      continue
-    }
-
-    if (gitState?.clean) {
-      pushBlocked(
-        item,
-        rootMeta,
-        conflictRootMeta,
-        reversed.action,
-        'conflict',
-        'already_committed',
-        disk.textLf,
-      )
-      continue
-    }
-
     if (!reversed.ok) {
       pushBlocked(
         item,
@@ -1499,7 +1473,9 @@ async function buildPlan(options: {
       originalMode: disk.mode,
       originalNlink: disk.nlink,
       writeBytes,
-      ...(gitState
+      // A matching committed edit is reversible in the worktree. Still catch a file
+      // that becomes clean during the write, while another process is committing.
+      ...(gitState && !gitState.clean
         ? { gitInfo: { topLevel: gitState.topLevel, repoRelPath: gitState.repoRelPath } }
         : {}),
     })
@@ -1891,9 +1867,7 @@ export async function applyTurnUndo(options: {
           ...(options.gitExec ? { exec: options.gitExec } : {}),
         }))
       ) {
-        await rollbackApplied(applied, platform, maxBytes, options.wrapInPlaceHandle)
-        const refreshed = await buildPlan(buildPlanOptions)
-        return { status: 'conflict', preview: refreshed.preview }
+        return await recoverMidUndoChange(write.relative)
       }
 
       if (write.action === 'delete') {
