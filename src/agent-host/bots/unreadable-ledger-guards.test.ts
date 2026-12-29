@@ -917,6 +917,53 @@ describe('unreadable Bot ledger guards', () => {
       expect(await cleanUp()).toMatchObject({ ...stopped, told: [{ entries: 1 }] })
     })
 
+    it.each([false, true])('recovers triage past the first page (legacy: %s)', async (legacy) => {
+      const at = clock - 3 * 24 * 60 * 60_000
+      const request = job('old-triage', {
+        createdAt: at,
+        sessionId: 's-triage',
+        worktree: true,
+        delivery: {
+          summary: 'Tests failed',
+          checks: [],
+          checksMs: null,
+          rule: 'Run CI',
+          steps: [{ kind: 'ci', state: 'failed' }],
+          base: 'dev',
+          added: 1,
+          removed: 0,
+          files: 1,
+          reportedAt: clock,
+          triaging: true,
+        },
+      })
+      const seed = new BotStorage(dir, log)
+      const pending = { ...request, id: 'pending-triage', sessionId: 's-pending' }
+      await seed.saveRequests([
+        request,
+        pending,
+        ...Array.from({ length: 100 }, (_, i) => job('new-' + i)),
+      ])
+      await seed.saveRuntime({
+        ...(await seed.loadRuntime()),
+        pendingReports: { [bot.id]: [pending.id] },
+      })
+      await seed.close()
+      inDatabase((db) => {
+        if (legacy) {
+          db.prepare('UPDATE requests SET open = 0 WHERE id IN (?, ?)').run(request.id, pending.id)
+        } else {
+          const row = db.prepare('SELECT open FROM requests WHERE id = ?').get(request.id)
+          expect(row?.open).toBe(1)
+        }
+      })
+      const host = await start()
+      expect(host['deliveryTriage'].hasPending(pending.id)).toBe(true)
+      const saved = JSON.parse(String(rowText(request.id))) as BotRequest
+      expect(saved.delivery?.steps).toEqual(request.delivery?.steps)
+      expect(saved.delivery?.triaging).toBeUndefined()
+    })
+
     it('cleans up nothing either while the row is older than what a start reads', async () => {
       const days = 24 * 60 * 60_000
       const at = clock - 3 * days
