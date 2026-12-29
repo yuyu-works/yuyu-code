@@ -1985,11 +1985,14 @@ internal fun overviewPermissionActions(
 ): OverviewPermissionActions {
     val options = request.permission.options
     val isDestructive = resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE
-    val step = allowStep(buildPermissionRequestPresentation(request), inOwnSession = false, folded = folded)
     val once = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
     val always = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }
-        .takeIf { step == AllowStep.ANSWER && !isDestructive }
-    return OverviewPermissionActions(step, once ?: always, always.takeIf { once != null })
+    if (isDestructive && once == null && always != null) {
+        return OverviewPermissionActions(AllowStep.OPEN, null, null)
+    }
+    val step = allowStep(buildPermissionRequestPresentation(request), inOwnSession = false, folded = folded)
+    val lasting = always.takeIf { step == AllowStep.ANSWER && !isDestructive }
+    return OverviewPermissionActions(step, once ?: lasting, lasting.takeIf { once != null })
 }
 
 @OptIn(ExperimentalLayoutApi::class)

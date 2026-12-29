@@ -47,7 +47,12 @@ class OverviewPlanPermissionOptionTest {
         assertEquals(AllowStep.ANSWER, result.step)
         assertEquals(once, result.primary)
         assertNull(result.always)
-        val lastingOnly = actions(dangerous.copy(options = listOf(always)))
+    }
+
+    @Test
+    fun destructiveCommandsWithOnlyLastingAccessOpenTheSessionInstead() {
+        val lastingOnly = actions(permission.copy(risk = PermissionRisk.DESTRUCTIVE, options = listOf(always)))
+        assertEquals(AllowStep.OPEN, lastingOnly.step)
         assertNull(lastingOnly.primary)
         assertNull(lastingOnly.always)
     }
