@@ -274,9 +274,19 @@ internal class TeamSync(
                 known.values.filter { it.id !in listed && it.id in kept },
         )
         onProgress()
+        // A routine refresh can still open verified content while key tasks are throttled.
+        // An explicit action such as revoking this device must see the failure immediately.
+        var taskLimit: TeamCallException.Refused? = null
+        val tasks = try {
+            api.keyTasks(team)
+        } catch (e: TeamCallException.Refused) {
+            if (!e.isTooOften || api.requestsLeft == null) throw e
+            taskLimit = e
+            null
+        }
+        if (tasks != null) checkTasks(tasks)
         // Both handoffs come before opening any texts, including those activated by a project.
-        readTasks()
-        if (deliver && login != null && former == null && !isRestoring && !saved.leavingTeam &&
+        if (tasks != null && deliver && login != null && former == null && !isRestoring && !saved.leavingTeam &&
             saved.clearingProject == null && api.isCurrent(login)
         ) {
             TeamProjectBackfill(account, session, api, store, login, roster).run(grants.keys, ::writesPaused)
@@ -302,6 +312,8 @@ internal class TeamSync(
             readResourceLists = if (lacksResources.isEmpty()) emptySet() else listed.filterTo(HashSet()) { it !in lacksResources },
         )
         dropUnused()
+        // Do not proceed to any further writes until the task list has been checked.
+        taskLimit?.let { throw it }
     }
 
     /**
@@ -505,8 +517,9 @@ internal class TeamSync(
      * Reads which keys have to change, and shows since when. The owner of a team, their devices and the codes on
      * paper stay in whatever the server says, so one that wants them out is not followed in anything.
      */
-    suspend fun readTasks(): List<KeyTask> {
-        val tasks = api.keyTasks(team)
+    suspend fun readTasks(): List<KeyTask> = checkTasks(api.keyTasks(team))
+
+    private suspend fun checkTasks(tasks: List<KeyTask>): List<KeyTask> {
         fun isForbidden(task: KeyTask): Boolean {
             val state = session.ledger!!.state!!
             if (task.project != null) return false
