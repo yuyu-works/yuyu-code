@@ -154,7 +154,7 @@ async function setup(modes: readonly string[], refuseMode = false) {
     })
     return id
   }
-  return { sessions, startFull, targets, attached, projectHooks, file, prompted }
+  return { sessions, startFull, targets, attached, projectHooks, file, prompted, connection }
 }
 
 function stored(id: string, over: Partial<SessionRecord>): SessionRecord {
@@ -317,6 +317,22 @@ describe('the live mode before the policy a session started with (#9133)', () =>
       expect(await sessions.toolMode(child.id)).toMatchObject({ id: mode })
     },
   )
+
+  it('holds an explicitly selected Kimi child when the agent refuses the native mode', async () => {
+    const { sessions, prompted } = await setup(['auto', 'default', 'yolo'], true)
+    const parent = await sessions.create({ agentId: 'kimi', projectPath: repo })
+    await sessions.open(parent.id)
+    await expect(
+      sessions.create({
+        agentId: 'kimi',
+        projectPath: repo,
+        startedBy: parent.id,
+        options: { mode: 'yolo' },
+        prompt: [{ type: 'text', text: 'Check' }],
+      }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    expect(prompted).toEqual([])
+  })
 
   it.each(['auto', 'yolo'])(
     'accepts the old client selection %s without a capability flag',
@@ -490,6 +506,19 @@ describe('Kimi workflow step permissions at the first prompt', () => {
       })
     },
   )
+
+  it('stops a Kimi step if the connection closes before confirming the cap', async () => {
+    const { sessions, prompted, connection } = await setup(['auto', 'default'])
+    const apply = connection.setConfigOption
+    connection.setConfigOption = async (...args) => {
+      connection.isClosed = true
+      return apply(...args)
+    }
+    await expect(start(sessions, { source: 'explicit', level: 'auto' })).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    expect(prompted).toEqual([])
+  })
 
   it('fails before sending when Kimi reports a refused switch under an explicit level', async () => {
     const { sessions, prompted } = await setup(['yolo', 'default'], true)

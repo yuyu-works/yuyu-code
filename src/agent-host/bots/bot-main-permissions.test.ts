@@ -2177,29 +2177,34 @@ describe("A Bot main chat's permissions in its workspace", () => {
       initial: string,
       mode?: string,
       level: BotGrantLevel = 'full',
-      options?: { refuse?: boolean; synthetic?: boolean },
+      options?: { refuse?: boolean; synthetic?: boolean; missing?: boolean },
     ) {
       const onPrompt = vi.fn()
       const h = createHarness({
         agentId: 'kimi',
-        initialConfig: [
-          {
-            id: 'mode',
-            name: 'Output format',
-            type: 'select',
-            category: 'other',
-            value: 'plain',
-            choices: ['plain', 'auto'].map((value) => ({ value, name: value })),
-          },
-          {
-            id: options?.synthetic ? '__mode' : 'native_permission',
-            name: 'Permission',
-            type: 'select',
-            category: 'mode',
-            value: initial,
-            choices: ['default', 'plan', 'auto', 'yolo'].map((value) => ({ value, name: value })),
-          },
-        ],
+        initialConfig: options?.missing
+          ? []
+          : [
+              {
+                id: 'mode',
+                name: 'Output format',
+                type: 'select',
+                category: 'other',
+                value: 'plain',
+                choices: ['plain', 'auto'].map((value) => ({ value, name: value })),
+              },
+              {
+                id: options?.synthetic ? '__mode' : 'native_permission',
+                name: 'Permission',
+                type: 'select',
+                category: 'mode',
+                value: initial,
+                choices: ['default', 'plan', 'auto', 'yolo'].map((value) => ({
+                  value,
+                  name: value,
+                })),
+              },
+            ],
         botWorkHasFullAccess: () => level === 'full',
         refuseMode: options?.refuse === true,
         onPrompt,
@@ -2278,6 +2283,12 @@ describe("A Bot main chat's permissions in its workspace", () => {
       const h = dispatch('yolo')
       expect(await h.sessions.toolMode(await h.start())).toMatchObject({ id: 'yolo' })
       expect(h.setConfigCalls).toEqual([])
+    })
+
+    it('holds a capped job when Kimi reports no native mode', async () => {
+      const h = dispatch('auto', undefined, 'commands', { missing: true })
+      await expect(h.start()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.onPrompt).not.toHaveBeenCalled()
     })
 
     it('holds the native default under a commands grant', async () => {
