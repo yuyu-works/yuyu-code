@@ -32,7 +32,7 @@ function silentBridge(own: Record<string, unknown>): unknown {
   })
 }
 
-async function readSettings(client: { platform: string; client?: 'web' }) {
+async function readSettings(client: { platform: string; client?: 'web'; hosts?: unknown }) {
   const kettu = silentBridge({
     client: 'desktop',
     systemLocale: 'en',
@@ -139,4 +139,53 @@ it('sets the lock screen on General, in the browser only', { timeout: 20_000 }, 
   const app = page((await readSettings({ platform: 'darwin' })).pages, 'general')
   expect(ids(app)).not.toContain('web-lock')
   expect(ids(app)).not.toContain('web-lock-timeout')
+})
+
+it('offers and sends only settings the selected host reports', { timeout: 20_000 }, async () => {
+  const { hostSettingsPart } = await import('@shared/remote/host-admin')
+  const { DEFAULT_SETTINGS } = await import('@shared/settings')
+  const part = hostSettingsPart(DEFAULT_SETTINGS)
+  const writes = vi.fn()
+  const request = async (_id: string, method: string, params: unknown) => {
+    if (method !== 'settings.update') return new Promise<never>(() => {})
+    writes(params)
+    return part
+  }
+  await readSettings({ platform: 'darwin', hosts: silentBridge({ request }) })
+  const { hostScope, hostScopeEvent, HostScopeContext } = await import('@renderer/stores/host-scope')
+  const { useSettingsSections, useClientParts } = await import('./pages')
+  const id = 'settings-host'
+  const scope = hostScope(id)
+  const { update } = scope.useSettingsStore.getState()
+  let pages: SectionDef[] = []
+  function Probe() {
+    pages = useSettingsSections(useClientParts()).flat()
+    return null
+  }
+
+  delete part.general.toolLoopAbortCap
+  delete part.general.replyCards
+  for (const version of ['neither', 'reply only', 'both']) {
+    if (version === 'reply only') part.general.replyCards = 'off'
+    if (version === 'both') part.general.toolLoopAbortCap = null
+    hostScopeEvent(id, { type: 'settings.changed', settings: structuredClone(part) })
+    renderToStaticMarkup(
+      createElement(HostScopeContext.Provider, { value: scope }, createElement(Probe)),
+    )
+    const cap = version === 'both'
+    const cards = version !== 'neither'
+    expect(ids(page(pages, 'agents')).includes('tool-loop-abort-cap')).toBe(cap)
+    expect(ids(page(pages, 'conversation')).includes('reply-cards')).toBe(cards)
+
+    // A control still on screen as the host changes cannot send an unsupported setting.
+    writes.mockClear()
+    const capPatch = { general: { toolLoopAbortCap: 6 } } as const
+    const cardsPatch = { general: { replyCards: 'auto' } } as const
+    await update(capPatch)
+    await update(cardsPatch)
+    expect(writes.mock.calls).toEqual([
+      ...(cap ? [[{ patch: capPatch }]] : []),
+      ...(cards ? [[{ patch: cardsPatch }]] : []),
+    ])
+  }
 })
