@@ -5011,7 +5011,7 @@ export class AgentHost {
         ...routineSessions(
           this.sessions,
           () => this.env.ready(),
-          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId),
+          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId, 'reporting'),
         ),
         recheckContinuations: (botId, id) => this.sessions.recheckRoutineTurns(botId, id),
         cancel: async (sessionId, routineAccessRevoked) => {
