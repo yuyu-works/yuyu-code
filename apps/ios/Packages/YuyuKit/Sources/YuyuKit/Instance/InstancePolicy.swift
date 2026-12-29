@@ -68,6 +68,8 @@ public struct InstancePolicy: Equatable, Sendable {
   public var allowsOfficialAuthFallback: Bool
   /// The only self-hosted relays this device may use, as canonical origins; nil without such a list.
   public var allowedRelayOrigins: [String]?
+  /// Device management can narrow a company's list but cannot supply it for the server.
+  public var hasServerRelayList: Bool
 
   /// With the public internet closed, the official service is out of reach without being blocked itself.
   public var canSignIn: Bool { blockingReasons.isEmpty && (egress != .hosted || allowsOfficialDomains) }
@@ -191,7 +193,8 @@ public struct InstancePolicy: Equatable, Sendable {
       allowsShortPairingCodes: allowsOfficialDomains,
       allowsProblemReportUpload: allowsOfficialDomains,
       allowsOfficialAuthFallback: allowsOfficialDomains,
-      allowedRelayOrigins: allowedRelayOrigins)
+      allowedRelayOrigins: allowedRelayOrigins,
+      hasServerRelayList: serverFlags?.allowedRelayOrigins != nil)
   }
 }
 
@@ -352,7 +355,8 @@ public enum InstanceEgressGuard {
     url: URL,
     kind: AuxiliaryRequestKind,
     instance: ServerInstance,
-    policy: InstancePolicy
+    policy: InstancePolicy,
+    signedIn: Bool = true
   ) -> EgressDecision {
     let host = url.host?.lowercased() ?? ""
     if !policy.allowsOfficialDomains && isOfficialHost(host) {
@@ -382,12 +386,33 @@ public enum InstanceEgressGuard {
       if isOfficialHost(host) {
         return policy.allowsOfficialRelay ? .allowed : .blocked(.officialDomainBlocked(host: host))
       }
+      // A company account needs an explicit origin. Personal and account-free pairing
+      // keep their existing rules, including any limits from device management.
+      if instance.isPrivate && signedIn && !policy.hasServerRelayList {
+        return .blocked(.relayNotListed(host: host))
+      }
       if let listed = policy.allowedRelayOrigins {
         guard let origin = relayOrigin(of: url), listed.contains(origin) else {
           return .blocked(.relayNotListed(host: host))
         }
       }
       return .allowed
+    }
+  }
+
+  /// Discovery and previously paired computers share this check. Read the account at the
+  /// request itself, since the screens can still be catching up with a new sign-in.
+  public static func relayCheck(
+    instance: ServerInstance,
+    policy: @escaping @Sendable () -> InstancePolicy,
+    account: @escaping @Sendable () -> PairingAccount
+  ) -> @Sendable (URL) throws -> Void {
+    { url in
+      if case .blocked(let reason) = evaluateAuxiliaryRequest(
+        url: url, kind: .ownRelay, instance: instance, policy: policy(), signedIn: account().id != nil)
+      {
+        throw InstanceEgressBlockedError(reason: reason, url: url)
+      }
     }
   }
 

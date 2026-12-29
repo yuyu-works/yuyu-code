@@ -60,6 +60,8 @@ public actor RemoteChannel: HostChannel {
     var canUseOfficial: Bool { allowed() && (account == nil || account?() != nil) }
     /// Opens a socket to a relay, through the pin of a region at an IP address.
     public var open: @Sendable (URL, _ pin: String?) throws -> any RelaySocket
+    /// Company rules can change after the socket opens, including when the user signs in.
+    let recheckOwnRelay: (@Sendable (URL) throws -> Void)?
     /// The relay regions: the host's ranked by the whole path, and this device's fastest told to
     /// it. Without them, the relays a welcome names in their order.
     public var regions: RelayRegionService?
@@ -75,6 +77,7 @@ public actor RemoteChannel: HostChannel {
       main: String = Relay.main, token: @escaping @Sendable (_ refused: String?) async -> String?,
       account: (@Sendable () -> String?)? = nil, regions: RelayRegionService? = nil,
       allowed: @escaping @Sendable () -> Bool = { true },
+      recheckOwnRelay: (@Sendable (URL) throws -> Void)? = nil,
       open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket = {
         URLSessionRelaySocket(url: $0, pin: $1)
       }
@@ -84,6 +87,7 @@ public actor RemoteChannel: HostChannel {
       self.account = account
       self.regions = regions
       self.allowed = allowed
+      self.recheckOwnRelay = recheckOwnRelay
       self.open = open
     }
   }
@@ -1154,10 +1158,8 @@ public actor RemoteChannel: HostChannel {
     wake()
   }
 
-  /// The device signed in, out or to another account: any active or standby official Kettu relay
-  /// connection ends immediately on sign-out or account switch while direct and owner-hosted relay
-  /// connections remain undisturbed; hosts of another account wait and hosts this account may reach
-  /// are tried again at once.
+  /// A change of account or company policy withdraws only the paths it no longer permits.
+  /// Hosts of another account wait and hosts this account may reach are tried again at once.
   public func accountChanged() {
     guard !stopped, !ended else { return }
     let signedIn = account()
@@ -1168,21 +1170,21 @@ public actor RemoteChannel: HostChannel {
       releaseRD(viewer.request, withdrawn: true)
     }
     func mustDrop(_ reach: HostReach, _ account: String?) -> Bool {
-      onKettuRelay(reach) && (signedIn == nil || account != signedIn)
+      (onKettuRelay(reach) && (signedIn == nil || account != signedIn)) || relay?.barsOwnRelay(reach) == true
     }
     closeP2pConnections { signedIn == nil || $0.account != signedIn }
     if let aside, mustDrop(aside.reach, aside.account) {
       aside.close()
       self.aside = nil
     }
-    var closedOfficialStandby = false
+    var closedStandby = false
     let cancelledStandbyJoin =
       joining && (signedIn == nil || signedIn != standbyJoinAccount || host.belongsElsewhere(signedIn: signedIn))
     if cancelledStandbyJoin { cancelStandbyJoin() }
     if let standby, mustDrop(standby.reach, standby.account) {
       standby.close()
       self.standby = nil
-      closedOfficialStandby = true
+      closedStandby = true
     }
     if let moving, mustDrop(moving.reach, moving.account) {
       moving.transport.close()
@@ -1204,7 +1206,7 @@ public actor RemoteChannel: HostChannel {
         self.session?.intentionalClose = true
         keepAside = false
         session.transport.close()
-      } else if closedOfficialStandby || cancelledStandbyJoin, standby == nil, !session.reach.isRelay {
+      } else if closedStandby || cancelledStandbyJoin, standby == nil, !session.reach.isRelay {
         Task { await joinStandby() }
       }
       return
@@ -1356,7 +1358,9 @@ public actor RemoteChannel: HostChannel {
         // already has a fresh sign-in from the top of this iteration.
         let official = onKettuRelay(session.reach)
         let staleAccount = official && session.account != (move == nil ? account() : signedIn)
-        let staleRelay = staleAccount || (official && relay?.canUseOfficial != true)
+        let staleRelay =
+          staleAccount || (official && relay?.canUseOfficial != true)
+          || relay?.barsOwnRelay(session.reach) == true
         if staleRelay, pairing != nil {
           // Cleanup must survive cancellation of the pairing task.
           stalePairingRollback = Task { [session] in await Self.rollBackStalePairing(session, welcome) }
@@ -1655,7 +1659,7 @@ public actor RemoteChannel: HostChannel {
         now: timing.now, connect: connect)
       let (transport, ciphers, reach) = (opened.transport, opened.ciphers, opened.reach)
       // Do not send a hello (which can consume a pairing code) over a relay turned off mid-handshake.
-      if onKettuRelay(reach), self.relay?.canUseOfficial != true {
+      if (onKettuRelay(reach) && self.relay?.canUseOfficial != true) || self.relay?.barsOwnRelay(reach) == true {
         transport.close()
         if pairing == nil { interrupted = true }
         return .failed(relay: nil)
@@ -2505,6 +2509,7 @@ public actor RemoteChannel: HostChannel {
   }
 
   static func mayMove(to reach: HostReach, via access: RelayAccess?) async -> Bool {
+    if access?.barsOwnRelay(reach) == true { return false }
     guard case .relay(let origin, _, _, false) = reach else { return true }
     guard let access else { return false }
     if let regions = access.regions, await regions.excludes(origin, comparing: true) { return false }
@@ -3161,7 +3166,7 @@ public actor RemoteChannel: HostChannel {
   /// configuration, the official-relay setting, and the signed-in account.
   private func standbyReachAllowed(_ reach: HostReach, owner: String?) async -> Bool {
     guard case .relay(let origin, _, _, _) = reach,
-      let access = relay,
+      let access = relay, !access.barsOwnRelay(reach),
       let hostRelay = host.relay,
       let session, !session.withdrawn, !session.reach.isRelay
     else { return false }

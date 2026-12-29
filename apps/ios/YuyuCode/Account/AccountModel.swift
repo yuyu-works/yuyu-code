@@ -218,13 +218,8 @@ final class AccountModel {
     }
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
-    let checkRelay: @Sendable (URL) throws -> Void = { url in
-      if case .blocked(let reason) = InstanceEgressGuard.evaluateAuxiliaryRequest(
-        url: url, kind: .ownRelay, instance: instance, policy: policy())
-      {
-        throw InstanceEgressBlockedError(reason: reason, url: url)
-      }
-    }
+    let checkRelay = InstanceEgressGuard.relayCheck(
+      instance: instance, policy: policy, account: { core.pairingAccount })
     self.checkRelay = checkRelay
     let useOfficialRegions = !sample && launchPolicy.allowsOfficialRelay
     let regions =
@@ -247,6 +242,7 @@ final class AccountModel {
         policy().allowsOfficialRelay
           && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
       },
+      recheckOwnRelay: instance.isPrivate ? checkRelay : nil,
       open: { url, pin in
         try checkRelay(url)
         return URLSessionRelaySocket(url: url, pin: pin)

@@ -485,6 +485,13 @@ final class AppModel {
     if now.allowsOfficialRelay != before.allowsOfficialRelay {
       allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
     }
+    if activeInstance.isPrivate && account.isSignedIn,
+      now.hasServerRelayList != before.hasServerRelayList || now.allowedRelayOrigins != before.allowedRelayOrigins
+        || now.blockingReasons != before.blockingReasons
+    {
+      // A change of list can withdraw the path already in use, just like a change of account.
+      allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
+    }
   }
 
   /// Applies the end of a policy the moment it comes, while the app stays open.

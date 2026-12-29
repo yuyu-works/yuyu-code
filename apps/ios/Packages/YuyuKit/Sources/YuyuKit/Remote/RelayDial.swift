@@ -158,6 +158,13 @@ actor DialToken {
 }
 
 extension RemoteChannel.RelayAccess {
+  /// Reuse the dial check when a socket is kept through a policy change or a handoff.
+  func barsOwnRelay(_ reach: HostReach) -> Bool {
+    guard let recheckOwnRelay, case .relay(let origin, _, _, true) = reach else { return false }
+    guard let url = URL(string: origin) else { return true }
+    return (try? recheckOwnRelay(url)) == nil
+  }
+
   /// Try the same routes again with one fresh credential only on an official auth refusal.
   /// A renewal can also change the permitted regions and their individual node tokens.
   func dial(
