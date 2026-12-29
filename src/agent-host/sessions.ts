@@ -5943,12 +5943,8 @@ export class SessionManager {
     return this.requestCards.settingsRecorded(sessionId, items)
   }
 
-  taskDelivered(
-    sessionId: string,
-    delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
-    report?: string,
-  ): Promise<void> {
-    return this.requestCards.taskDelivered(sessionId, delivery, report)
+  taskDelivered(...args: Parameters<RequestCards['taskDelivered']>): Promise<void> {
+    return this.requestCards.taskDelivered(...args)
   }
 
   /** The delivery of a task in the conversation it started from, for Save and Publish. */
@@ -23037,8 +23033,6 @@ export class SessionManager {
     if (options?.failure) {
       const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
       if (live.opening || live.turn || !this.isLiveCurrent(sessionId, live)) return 'skipped'
-      if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread)) await this.ensureWhole(live)
-      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
     }
     if (switchAgent) {
       return this.userActions.during(sessionId, () =>
@@ -23088,6 +23082,10 @@ export class SessionManager {
         if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
       }
       return 'started'
+    }
+    if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread, !!options?.failure)) {
+      await this.ensureWhole(live)
+      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
     }
     if (this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
       throw busyError(live.thread.session.status)
@@ -23149,7 +23147,7 @@ export class SessionManager {
         )
         return 'started'
       }
-      if (!failed.prompt.reportBatch) this.clearReturnedForRetry(sessionId, failed.content)
+      if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
       this.startTurn(
         live,
@@ -23297,6 +23295,10 @@ export class SessionManager {
       if (live.opening) await live.opening
       if (live.closing || live.removing || this.live.get(sessionId) !== live) return 'skipped'
     }
+    if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread, !!target)) {
+      await this.ensureWhole(live)
+      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
+    }
 
     const prevStatus = live.thread.session.status
     if (
@@ -23424,7 +23426,7 @@ export class SessionManager {
       delete live.record.cancelledLimit
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         live.used = true
-        if (!failed.prompt.reportBatch) this.clearReturnedForRetry(sessionId, failed.content)
+        if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
         this.startTurn(
           live,
           [CARRIED_ON],

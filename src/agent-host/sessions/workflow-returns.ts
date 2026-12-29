@@ -67,13 +67,30 @@ function lineOf({ taskId, text }: WorkflowReturn): string {
 /** Adds a report in place of an older one of its workflow. The newest stay whole. */
 export function addWorkflowReturn(record: SessionRecord, item: WorkflowReturn): void {
   const others = (record.workflowReturns ?? []).filter((other) => other.taskId !== item.taskId)
-  const items = [...others, item]
+  record.workflowReturns = [...others, item]
+  trimReports(record.workflowReturns)
+}
+
+/** A slow step may only refine the same report while it still waits for its first message. */
+export function refineWorkflowReturn(
+  record: SessionRecord,
+  item: WorkflowReturn,
+  text: string,
+): boolean {
+  const items = record.workflowReturns
+  if (!items?.includes(item) || item.message || item.reached || item.answered || joining.has(item))
+    return false
+  item.text = text
+  trimReports(items)
+  return true
+}
+
+function trimReports(items: WorkflowReturn[]): void {
   let room = MAX_REPORTS_CHARS
   for (const report of items.toReversed()) {
     if (report.text.length > room) report.text = lineOf(report)
     room -= report.text.length
   }
-  record.workflowReturns = items
 }
 
 const agentHas = (record: SessionRecord, item: WorkflowReturn): boolean =>

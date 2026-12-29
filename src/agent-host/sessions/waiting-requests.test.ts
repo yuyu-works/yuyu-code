@@ -258,6 +258,38 @@ describe('pending command approvals', () => {
     return { ...app, id, target, map, answer, abort, current, initial, toolEntryId }
   }
 
+  it('keeps the phone approval when only the cwd trailing separator changes', async () => {
+    const { id, sessions, initial, target, map, current, answer, notices } = await start('ACP')
+    target.apply(map('/old/'))
+    expect(await current()).toBe(initial)
+    expect(notices).toHaveLength(1)
+    await sessions.respond(id, initial, yes, phone)
+    expect(await answer).toEqual(yes)
+  })
+
+  it.each([
+    ['/', '//'],
+    ['relative', 'relative/'],
+    ['/old/link/..', '/old/'],
+    ['/old/..', '/old/../'],
+  ])('keeps cwd changes from %s to %s distinct', async (before, after) => {
+    const { target, map, current, abort } = await start('ACP')
+    target.apply(map(before))
+    const previous = await current()
+    target.apply(map(after))
+    expect(await current()).not.toBe(previous)
+    abort.abort()
+  })
+
+  it('still checks other execution fields when the cwd gains a slash', async () => {
+    const { target, map, current, abort } = await start('ACP')
+    target.apply(map('/old', { env: { cwd: '/data' } }))
+    const previous = await current()
+    target.apply(map('/old/', { env: { cwd: '/data/' } }))
+    expect(await current()).not.toBe(previous)
+    abort.abort()
+  })
+
   it.each(['ACP', 'Codex', 'Claude'] as const)(
     'rejects a disconnected phone response after %s changes cwd',
     async (provider) => {
