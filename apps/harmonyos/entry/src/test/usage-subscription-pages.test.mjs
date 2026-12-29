@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { launch } from './external-arrival.mjs';
+import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
+import { shellRouteFor } from '../main/ets/yuyu/parity/YuyuShellModel.ts';
+import { reportedPlans } from '../main/ets/state/UsageLimitsFeed.ts';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as model from '../main/ets/state/UsageLimitsModel.ts';
 import * as format from '../main/ets/state/UsageLimitsFormat.ts';
@@ -177,6 +181,72 @@ test('stopped usage is identified as the last reading, and a balance is not an u
     balances: [{ label: 'Balance', amount: 100, currency: 'credits', expiresAt: now + 86400000 }] });
   assert.match(textOn(detail), /余额.*100/);
   assert.doesNotMatch(textOn(detail), /尚未读取|会自动续费/);
+});
+
+function usageCardRoute() {
+  const { UsageTabView } = load('pages/UsageTabView.ets', { ...pages(),
+    usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}) });
+  const { YuyuShellPage } = load('yuyu/parity/YuyuShellPage.ets', { UsageTabView, ShellNav, shellRouteFor });
+  const { page } = launch({ ShellNav, IOS_PARITY_UI: true, SUBSCRIPTION_DATES: subscriptions.SUBSCRIPTION_DATES,
+    securityLock: { isLocked: false }, accountScopeKey: () => 'official', emptyInstanceSnapshot: () => ({ gate: '' }) });
+  page.syncShellOwner();
+  const nav = page.shellNav();
+  return async (selected, fresh) => {
+    const listed = Promise.withResolvers();
+    const store = { hosts: [host], planLimitDisplayMode: 'used', usageLimits: { cards: [selected] },
+      openUsage() {}, closeUsage() {}, waitForUsageAgents: () => listed.promise };
+    nav.openUsageCard(selected);
+    const view = open(YuyuShellPage, { route: page.topRoute().parity, nav, store, palette: {}, strings: { language: 'en' } });
+    assert.match(textOn(view), /Reading/);
+    store.usageLimits = { cards: fresh };
+    listed.resolve();
+    await new Promise(setImmediate);
+    return textOn(view);
+  };
+}
+
+function providerCards(...ids) {
+  const providers = ids.map(id => ({ id, name: 'Provider', usage: {
+    state: 'ready', observedAt: now,
+    limits: [{ window: 'five_hour', label: '5h', state: 'ok', usedPercent: id === 'one' ? 23 : 78, observedAt: now }],
+    balances: [{ label: 'Balance', currency: 'credits', amount: id === 'one' ? 315 : 902 }],
+  } }));
+  return reportedPlans(host.hostId, [{ id: 'opencode~work', name: 'OpenCode', state: 'ready', providers }]).cards;
+}
+
+test('opening an OpenCode provider card shows its limits and balance', async () => {
+  const [selected] = providerCards('one');
+  const detail = await usageCardRoute()(selected, providerCards('one'));
+  assert.match(detail, /23%.*315 credits/);
+  assert.doesNotMatch(detail, /No plan limits/);
+});
+
+test('two providers on one OpenCode agent open separately even with identical names and reversed order', async () => {
+  const visit = usageCardRoute();
+  const [first, second] = providerCards('one', 'two');
+  const fresh = providerCards('two', 'one');
+  const one = await visit(first, fresh);
+  assert.match(one, /23%.*315 credits/);
+  assert.doesNotMatch(one, /78%|902 credits/);
+  const two = await visit(second, fresh);
+  assert.match(two, /78%.*902 credits/);
+  assert.doesNotMatch(two, /23%|315 credits/);
+});
+
+test('a removed provider never falls back to another on the same OpenCode agent', async () => {
+  const [removed] = providerCards('one', 'two');
+  const detail = await usageCardRoute()(removed, providerCards('two'));
+  assert.match(detail, /No plan limits/);
+  assert.doesNotMatch(detail, /23%|315 credits|78%|902 credits/);
+});
+
+test('an ordinary account card still opens its own limits through the shell', async () => {
+  const account = card({ state: 'ready', limits: [
+    { window: 'five_hour', label: '5h', state: 'ok', usedPercent: 47, observedAt: now },
+  ] });
+  const detail = await usageCardRoute()(account, [...providerCards('one'), account]);
+  assert.match(detail, /example@example.invalid.*47%/);
+  assert.doesNotMatch(detail, /23%|315 credits|No plan limits/);
 });
 
 test('an agent link waits for its own place, stays on the same account, then returns to its agent', async () => {
