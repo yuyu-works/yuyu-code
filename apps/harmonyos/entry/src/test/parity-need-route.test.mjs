@@ -1971,6 +1971,32 @@ for (const fallback of [false, true]) {
   });
 }
 
+test('a closed detail records its receipt without navigating away from the new selection', async t => {
+  const gate = Promise.withResolvers();
+  const first = request('a');
+  const second = { ...request('b'), id: 'another' };
+  const rows = [first, second];
+  const recorded = [], navigation = [];
+  const { page } = mount(t, {
+    globalNeedItems: ids => rows.filter(row => !ids || ids.includes(row.hostId)),
+    resolvePermissionOutcome: () => gate.promise,
+    markRequestAnsweredOptimistically() {},
+    recordOverviewResolved: record => recorded.push(record.hostId),
+  });
+  const detail = detailFor(t, page, first);
+  detail.onSelectKey = key => navigation.push(key);
+  detail.onBack = () => navigation.push('back');
+  const perm = first.request.entry.permission;
+  const sending = detail.submitPlainPermission(detail.view.item, first, perm, perm.options[1]);
+  detail.aboutToDisappear();
+  rows.shift(); // The computer removes the answered item before its receipt.
+  detailFor(t, page, second);
+  gate.resolve({ status: 'answered' });
+  await sending;
+  assert.deepEqual(recorded, ['a']);
+  assert.deepEqual(navigation, []);
+});
+
 test('a late decision note cannot create an undo toast in a replacement account', async t => {
   const gate = Promise.withResolvers();
   const need = request('a');

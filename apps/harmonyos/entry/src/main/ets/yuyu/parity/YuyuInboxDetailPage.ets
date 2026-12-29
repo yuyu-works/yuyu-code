@@ -316,6 +316,7 @@ export struct YuyuInboxDetailPage {
   }
 
   private refreshQueue(): void {
+    if (this.closed) return;
     // A local optimistic answer is not a new request the user has reviewed.
     if (this.submitting && this.view.item?.kind === 'message') return;
     this.desk.refresh(this.queueItems(), this.submitting);
@@ -576,16 +577,16 @@ export struct YuyuInboxDetailPage {
   }
 
   private advanceAfterResolve(resolvedKey: string): void {
-    const moved = this.desk.key === resolvedKey;
+    if (this.closed || this.desk.key !== resolvedKey) return;
     const live = this.queueItems();
-    if (moved && this.view.item?.kind === 'message' && live.some(row =>
+    if (this.view.item?.kind === 'message' && live.some(row =>
       row.key === resolvedKey && row.inboxItem?.status === 'done')) {
       this.desk.refresh(live);
       this.showDesk(false);
       return;
     }
     const more = this.desk.moveOn(resolvedKey, live);
-    this.showDesk(moved);
+    this.showDesk(true);
     if (!more && shouldLeaveOverviewDetail(0, this.pendingNote !== null, this.embedded)) {
       this.onBack();
     }
@@ -755,6 +756,7 @@ export struct YuyuInboxDetailPage {
     if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() ||
       this.retryingNote || this.submitting || this.pendingNote === null) return;
     const pending = this.pendingNote;
+    const visible = this.linkPage();
     if (!pending.current()) return;
     this.retryingNote = true;
     try {
@@ -774,7 +776,7 @@ export struct YuyuInboxDetailPage {
           this.pendingNote = null;
         }
         this.store.showToast(pending.successLabel, pending.undoLabel, pending.onUndo, 'check-circle', 4);
-        if (shouldLeaveOverviewDetail(this.queueItems().length, this.pendingNote !== null, this.embedded)) {
+        if (visible() && shouldLeaveOverviewDetail(this.queueItems().length, this.pendingNote !== null, this.embedded)) {
           this.onBack();
         }
         return;
