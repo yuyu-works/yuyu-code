@@ -138,11 +138,11 @@ async function readAll(project, path) {
 
 Needs `files.write`. Gives `{ path, size, version }`. The folders above the file are made when they are missing.
 
-| Option            | Type                                | Meaning                                                                                                                     |
-| ----------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `text` / `base64` | `string`                            | The content, one of the two.                                                                                                |
-| `mode`            | `'replace' \| 'create' \| 'append'` | `'replace'` when left out: the whole file at once. `'create'` fails when something is there. `'append'` adds to the end.    |
-| `version`         | `string`                            | The version you read. The call fails when the file is not that any more, so a change by the user or an agent is never lost. |
+| Option            | Type                                | Meaning                                                                                                                                                           |
+| ----------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text` / `base64` | `string`                            | The content, one of the two.                                                                                                                                      |
+| `mode`            | `'replace' \| 'create' \| 'append'` | `'replace'` when left out: the whole file at once. `'create'` fails when something is there. `'append'` adds to the end.                                          |
+| `version`         | `string`                            | The version you read. The call fails when the file is not that any more, so a change by the user or an agent is never lost. Cannot be used with `mode: 'create'`. |
 
 Pass `version` whenever you write back what you read:
 

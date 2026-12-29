@@ -177,7 +177,7 @@ struct UsageView: View {
   // MARK: Statistics
 
   @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
-    if model.board != nil, !model.neverCounted {
+    if !model.neverCounted, model.board != nil || model.error != nil || !hosts.contains(where: \.state.isConnected) {
       Section {
         UsageTools(
           model: model, hosts: hosts, names: names, accountName: account(quota)?.name,
@@ -199,7 +199,8 @@ struct UsageView: View {
     let calendar = UsageCalendar()
     let today = calendar.day(of: Date.now.timeIntervalSince1970 * 1000)
     let first = model.board?.first
-    let selection = model.behind
+    let selection =
+      model.behind
       ? model.window?.span ?? calendar.range(model.range, today: today, first: first)
       : model.board?.range
     return UsageDatesDrawer(calendar: calendar, today: today, first: first, range: selection) {
@@ -429,14 +430,12 @@ private struct UsageBar: ViewModifier {
       if chevron {
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
-      if let at = model.readAt, model.showingSaved {
-        let time = at.timeIntervalSince1970 * 1000
-        let stamp = Calendar.current.isDate(at, inSameDayAs: now) ? UsageFormat.clock(time) : UsageFormat.monthDayTime(time)
-        Text(verbatim: "· " + String(localized: "Last read \(stamp)")).fixedSize()
+      if let at = model.readAt, model.showingSaved || (!model.busy && !model.loading) {
+        let offline = !hosts.isEmpty && !hosts.contains(where: \.mayAnswer)
+        Text(verbatim: "· " + UsageFormat.lastRead(at, now: now, offline: offline))
+          .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
       } else if model.busy || model.loading {
         Text("· \(String(localized: "Reading…"))").fixedSize()
-      } else if let at = model.readAt {
-        Text(verbatim: "· \(UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: max(now, at)))").fixedSize()
       }
     }
     .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3).monospacedDigit()

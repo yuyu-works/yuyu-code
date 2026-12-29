@@ -30,6 +30,7 @@ internal class SubscriptionAlerts(
     private var login: SubscriptionLogin? = null
     private var issued by mutableStateOf(restored.associate { it.substringBefore(':') to it.substringAfter(':') })
     private val pending = mutableMapOf<String, Any>()
+    private val shown = mutableMapOf<String, Set<String>>()
     private val seen = linkedMapOf<String, String>()
     private val fingerprint = Regex("[a-f0-9]{32}")
 
@@ -40,6 +41,7 @@ internal class SubscriptionAlerts(
 
     fun clear() {
         pending.clear()
+        shown.clear()
         seen.clear()
         val hosts = issued.keys
         if (hosts.isNotEmpty()) remember(emptyMap())
@@ -53,6 +55,7 @@ internal class SubscriptionAlerts(
     }
 
     private fun withdraw(hostId: String) {
+        shown.remove(hostId)
         if (hostId in issued) remember(issued - hostId)
         update(hostId, null)
     }
@@ -138,6 +141,10 @@ internal class SubscriptionAlerts(
         if (pending[hostId] !== ticket) return
         pending.remove(hostId)
         val host = currentHost() ?: return
+        // A renewal can shrink a batch to accounts already reported. Remove the
+        // stale notification even if deduplication suppresses its replacement.
+        val active = keys.toSet()
+        if (shown[hostId]?.any { it !in active } == true) withdraw(hostId)
         if (key in seen || keys.all { it in seen }) return
 
         // The live event has no canonical account binding. Its tap opens this computer's Usage page.
@@ -153,6 +160,7 @@ internal class SubscriptionAlerts(
         // The live event carries no desktop presence. Do not assume the user is away.
         val alert = PushPresentation.subscription(content, prefs, away = false) ?: return
         if (!update(hostId, alert)) return
+        shown[hostId] = active
         remember(issued + (hostId to content.tag))
         for (item in keys) seen[item] = hostId
         seen[key] = hostId
