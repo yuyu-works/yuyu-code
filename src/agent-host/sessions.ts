@@ -44102,9 +44102,10 @@ export class SessionManager {
       return true
     }
     const record = this.recordOf(sessionId)
+    // A tool-given step name also locks out generated titles. The tool may still revise it.
     if (
       record.customTitle !== undefined ||
-      (record.origin === 'task' && record.task?.titleLocked)
+      (record.origin === 'task' && record.task?.titleLocked && record.titleSource !== 'given')
     ) {
       return false
     }
