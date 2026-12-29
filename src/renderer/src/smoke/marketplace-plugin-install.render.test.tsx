@@ -317,6 +317,81 @@ it('rechecks expired plugin consent after leaving and submits only the fresh tok
   expect(installs.map(([, params]) => params.token)).toEqual(['fresh'])
 })
 
+it.each(['same', 'changed', 'wrong archive', 'wrong plugin'])(
+  'rechecks expired local zip consent on the original computer (%s)',
+  async (change) => {
+    const source = { kind: 'local', path: '/downloads/widgets.zip', zip: 'theme-widgets' } as const
+    const plan = { ...makePlan('old'), source, digest: 'original' }
+    const host = makeHost(async () => plan)
+    function FromZip() {
+      const install = usePluginInstall()
+      const copy = { kind: 'local', path: '/copies/old' } as const
+      return (
+        <button type="button" onClick={() => void install.start(copy, { scope: host.scope })}>
+          Install archive
+        </button>
+      )
+    }
+    render(
+      <HostScopeContext.Provider value={LOCAL_SCOPE}>
+        <PluginInstallHost />
+        <FromZip />
+      </HostScopeContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Install archive' }))
+    const original = await findConsent()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000)
+    host.request.mockClear().mockImplementation(async (method) => {
+      if (method === 'market.inspectLocal') {
+        const unpackedFrom = change === 'wrong archive' ? '/downloads/other.zip' : source.path
+        const copy = { valid: true, subpath: '', localPath: '/copies/new', unpackedFrom }
+        return { path: source.path, isFile: true, items: [{ ...copy, kind: 'agent-plugin' }] }
+      }
+      if (method === 'plugins.inspect') {
+        const zip = change === 'wrong plugin' ? 'other' : source.zip
+        return {
+          ...plan,
+          source: { ...source, zip },
+          contents: { ...plan.contents, name: zip },
+          token: 'fresh',
+          digest: change === 'same' ? plan.digest : 'changed',
+        }
+      }
+      if (method === 'plugins.install') return installedTheme()
+      return undefined
+    })
+    fireEvent.click(within(original).getByRole('button', { name: 'Install' }))
+    await waitFor(() =>
+      expect(host.request).toHaveBeenCalledWith('market.inspectLocal', { path: source.path }),
+    )
+    if (change === 'wrong archive') {
+      await waitFor(() =>
+        expect(host.request).toHaveBeenCalledWith('market.releaseLocal', { path: '/copies/new' }),
+      )
+      expect(host.request.mock.calls.some(([method]) => method === 'plugins.inspect')).toBe(false)
+    } else {
+      await waitFor(() =>
+        expect(host.request).toHaveBeenCalledWith('plugins.inspect', {
+          ...INSPECT,
+          source: { kind: 'local', path: '/copies/new' },
+        }),
+      )
+      if (change === 'same') await waitFor(() => expect(consent()).toBeNull())
+      if (change === 'changed') {
+        await waitFor(() => expect(consent()).not.toBe(original))
+        await findConsent()
+      }
+      if (change === 'wrong plugin') {
+        await waitFor(() =>
+          expect(host.request).toHaveBeenCalledWith('plugins.discard', { token: 'fresh' }),
+        )
+      }
+    }
+    const installs = host.request.mock.calls.filter(([method]) => method === 'plugins.install')
+    expect(installs.map(([, params]) => params.token)).toEqual(change === 'same' ? ['fresh'] : [])
+  },
+)
+
 it('shows expired plugin consent again when the host evicted a package that changed', async () => {
   const plan = { ...makePlan('old'), digest: 'original' }
   const host = makeHost(async () => plan)
