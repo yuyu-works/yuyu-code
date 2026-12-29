@@ -2067,6 +2067,7 @@
     "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
   },
   "remoteCompat": {
+    "stoppedTurnOnly": "那台电脑的版本较旧，只停这一轮，目标可能还会继续。",
     "hostTooOld": "那台电脑上的鱼鱼 Code 需要升级到 {{version}} 或更高版本才能使用此功能，请更新后重试。",
     "hostTooOldNamed": "请将「{{host}}」上的鱼鱼 Code 更新到 {{version}} 或更高版本后再使用此功能。",
     "hostTooOldNamedVersion": "「{{host}}」当前运行的是鱼鱼 Code {{currentVersion}}，暂不支持此功能。请将「{{host}}」上的鱼鱼 Code 更新到 {{version}} 或更高版本。"

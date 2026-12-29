@@ -2153,6 +2153,7 @@
     "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
   "remoteCompat": {
+    "stoppedTurnOnly": "The older version on that computer can only stop the current turn. The goal may continue.",
     "hostTooOld": "That computer needs Yuyu Code {{version}} or newer for this action. Update Yuyu Code there and try again.",
     "hostTooOldNamed": "Update Yuyu Code on “{{host}}” to {{version}} or newer to use this action.",
     "hostTooOldNamedVersion": "“{{host}}” is running Yuyu Code {{currentVersion}}, which does not support this action yet. Update Yuyu Code on “{{host}}” to {{version}} or newer."

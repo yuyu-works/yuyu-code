@@ -326,6 +326,27 @@ describe('multi-host agentInbox store reducer', () => {
     expect(done.map((i) => i.id)).toEqual(['done2', 'done1'])
   })
 
+  it('keeps only open auto-archive summaries from archived sessions on active tasks', () => {
+    const summary = makeInboxItem({
+      id: 'summary',
+      kind: 'report',
+      renderKind: 'report',
+      autoArchiveSummary: true,
+      sessionArchived: true,
+    })
+    const byId = {
+      summary,
+      ordinary: makeInboxItem({ id: 'ordinary', kind: 'report', sessionArchived: true }),
+      closed: makeInboxItem({ ...summary, id: 'closed', status: 'done' }),
+      hidden: makeInboxItem({ ...summary, id: 'hidden', taskId: 'archived-task' }),
+    }
+    const visible = selectOpenAgentInboxItems(byId, 10_000, {
+      sessionsById: { [summary.sessionId]: { archivedAt: 8_500 } },
+      tasksById: { 'archived-task': { archivedAt: 9_000 } },
+    })
+    expect(visible).toEqual([summary])
+  })
+
   it('filters open inbox items whose owning task or session is archived (#6675)', () => {
     const now = 10_000
     const byId: Record<string, AgentInboxItem> = {

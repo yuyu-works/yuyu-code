@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PortRequestError } from '@shared/port-rpc'
 import { SINCE_KETTU_0_1_112 } from '@shared/yuyu/kettu-version'
 import { computeGoalBudget, type SessionGoal } from '@shared/session-goal'
+import * as toastModule from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { GoalComposerBar, GoalStopButton } from '@renderer/features/session/composer/goal-bar'
 import { GoalChip } from '@renderer/features/session/goal-chip'
@@ -237,13 +238,15 @@ describe('Kimi Code native Goal desktop UI', () => {
     )
     await settle()
 
-    // Pause degrades seamlessly to sessions.cancel with no error banner.
+    const toast = vi.spyOn(toastModule, 'toast').mockImplementation(() => {})
+    // A legacy host only stops the current turn. Do not report the goal as paused.
     fireEvent.click(getByTestId('goal-gap-pause'))
     await waitFor(() => {
       expect(rpcCalls).toContainEqual({
         method: 'sessions.cancel',
         params: { sessionId: 's-kimi' },
       })
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining('only stop the current turn'))
     })
     expect(onError).not.toHaveBeenCalled()
 
@@ -265,6 +268,8 @@ describe('Kimi Code native Goal desktop UI', () => {
     })
     expect(onError.mock.calls[0]![0]).toContain(SINCE_KETTU_0_1_112)
     expect(onError.mock.calls[0]![0]).not.toContain('Unknown method')
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(rpcCalls.filter((call) => call.method === 'sessions.cancel')).toHaveLength(1)
     guard.expectNoCrash('GoalComposerBar cross-version fallback')
   })
 })

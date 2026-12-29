@@ -10,6 +10,7 @@ import {
   type RemoteHostCompatInfo,
 } from '@shared/remote-session-compat'
 import type { SessionGoalAction } from '@shared/session-goal'
+import { toast } from '@renderer/components/ui/toast'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { errorMessage, host, resolveSessionHost } from './host'
 import { i18n } from './i18n'
@@ -64,11 +65,13 @@ export async function dispatchGoalAction(
   action: SessionGoalAction,
 ): Promise<{ fallback: 'cancel' | null }> {
   try {
-    return await runCompatGoalAction({
+    const result = await runCompatGoalAction({
       action,
       callGoalAction: () => host('sessions.goalAction', { sessionId, action }),
       callCancelFallback: () => host('sessions.cancel', { sessionId }),
     })
+    if (result.fallback === 'cancel') toast(i18n.t('session:remoteCompat.stoppedTurnOnly'))
+    return result
   } catch (error) {
     throw wrapUpgradeError('sessions.goalAction', sessionId, error)
   }

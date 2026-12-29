@@ -20,6 +20,7 @@ import { followShownSession } from '@renderer/app/actions'
 import { InboxMessageView } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxSenders } from '@renderer/features/inbox/senders-model'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
+import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -191,6 +192,16 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       byId: { 'ibx-sum-1': summaryItem },
       hosts: { 'ibx-sum-1': null },
     })
+    const previous = useOverviewUiStore.getState()
+    try {
+      expect(openInboxItem(summaryItem.id, null, archivedSession.id)).toBe(true)
+      expect(useOverviewUiStore.getState()).toMatchObject({
+        tab: 'review',
+        pickedOpen: `msg:${summaryItem.id}`,
+      })
+    } finally {
+      useOverviewUiStore.setState(previous)
+    }
 
     let failAnswer = true
     const answerCalls: unknown[] = []
