@@ -1,8 +1,9 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { relaySummary, type RemoteStatus } from '@shared/remote/status'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { HostAway } from '@renderer/features/session/session-states'
+import { AccountHostsState } from '@renderer/features/settings/host-account'
 import { connectionText } from '@renderer/features/settings/host-text'
 import { OwnFailureText } from '@renderer/features/settings/pair-steps'
 import { relayInUse } from '@renderer/features/settings/relay-text'
@@ -62,6 +63,31 @@ const report = {
   keyEnd: null,
 }
 const blocked = { ...report, blockedByPolicy: true as const }
+
+it('explains when company policy blocks every enabled relay for computer discovery', async () => {
+  await applyLanguage('zh-CN')
+  const { status } = useRemoteStore.getState()
+  const other = { ...report, id: 'office', url: 'https://office.example' }
+  const signedOut = i18n.t('settings:hosts.account.signedOut.title')
+  const update = (ownRelays: (typeof report)[]) =>
+    act(() => {
+      useRemoteStore.setState({ status: { ...ONLINE_STATUS, relay: { state: 'off', ownRelays } } })
+    })
+  try {
+    update([])
+    const { container } = render(<AccountHostsState discovered={{ state: 'signed_out' }} />)
+    expect(container.textContent).toContain(signedOut)
+    update([blocked, { ...other, enabled: false }])
+    expect(container.textContent).toContain('公司没有允许这个中继')
+    expect(container.textContent).not.toContain(signedOut)
+    expect(screen.queryByRole('button')).toBeNull()
+    update([blocked, other])
+    expect(container.textContent).toContain(signedOut)
+  } finally {
+    cleanup()
+    useRemoteStore.setState({ status })
+  }
+})
 
 it('omits a relay refusal by company policy from the active routes only', () => {
   const saved = { state: 'off' as const, ownRelays: [blocked] }
