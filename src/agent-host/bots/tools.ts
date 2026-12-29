@@ -90,7 +90,7 @@ import {
   resolveHandoffTarget,
 } from './cross-host-handoff-tools'
 import type { RemoteHostBots } from '@shared/bot-remote-handoff'
-import type { RemoteHandoffCallParams } from './remote-handoffs'
+import type { RemoteBotListOptions, RemoteHandoffCallParams } from './remote-handoffs'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
@@ -1143,7 +1143,7 @@ export interface BotToolsDeps {
   handoffAsk?(params: BotHandoffParams): Promise<BotTargetAccessAsk | null>
   /** Whether a session may find a Bot at all; a private Bot hides from all but a few. */
   canSeeBot?(sessionId: string, botId: string): boolean
-  listRemoteBots?(options?: { host?: string; background?: boolean }): Promise<RemoteHostBots[]>
+  listRemoteBots?(options?: RemoteBotListOptions): Promise<RemoteHostBots[]>
   localHostRef?(): { hostId: string; hostName: string }
   canSeeRemoteBot?(sessionId: string, bot: BotView): boolean
   remoteHandoffAsk?(params: RemoteHandoffCallParams): Promise<BotTargetAccessAsk | null>

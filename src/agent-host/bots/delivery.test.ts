@@ -292,6 +292,19 @@ describe('Bot worktree context ROLE.md isolation (#6363)', () => {
     expect(extractWorkDeliveryRules(role)).toBe('')
   })
 
+  it('never turns a conditional delivery into a bare command by removing a tool clause', () => {
+    const rules = extractWorkDeliveryRules(
+      [
+        '## Delivery',
+        '- 先用 send_message 等用户点头，再推送分支并开 PR 到 dev',
+        '- Push to staging, but only after sign-off via `send_message`.',
+        '- Run pnpm test.',
+      ].join('\n'),
+    )
+    expect(rules).not.toMatch(/推送|staging|send_message/)
+    expect(rules).toContain('Run pnpm test.')
+  })
+
   it('keeps test paths and delivery clauses next to coordinator tool names', () => {
     const rules = extractWorkDeliveryRules(
       [

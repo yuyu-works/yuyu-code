@@ -579,8 +579,13 @@ function isOrchestrationFenceLine(line: string): boolean {
   )
 }
 
-const DELIVERY_CONDITION_RE =
-  /\b(?:if|unless|until|ask|approv\w*|permission|confirm\w*|consent)\b|批准|许可|同意|确认|如果|只有|除非/i
+// Strip only standalone routing or reporting instructions. An unfamiliar clause
+// may contain a prerequisite for pushing, merging or releasing the work.
+const SEPARATE_COORDINATOR_CLAUSES = [
+  /^(?:不必|无需|不用)(?:使?用|调用)?\s*send_message\s*请示$/i,
+  /^(?:使?用|调用)\s*start_session\s*派发工作会话$/i,
+  /^(?:then\s+)?(?:call|use)\s+send_message\s+to\s+report\s+(?:status|progress)$/i,
+]
 
 // A coordinator clause can share a list item with a worker's own delivery instructions.
 function deliveryClauses(line: string): string {
@@ -592,9 +597,11 @@ function deliveryClauses(line: string): string {
       parts.push(part)
       continue
     }
-    // Keep the original filter when removing a coordinator clause would drop a condition.
-    if (DELIVERY_CONDITION_RE.test(part)) return line
-    if (part.includes('请示') && !/^\s*(?:不必|无需|不用).{0,30}请示/.test(part)) return line
+    const clause = part
+      .trim()
+      .replace(/`/g, '')
+      .replace(/[,，;；。.]+$/, '')
+    if (!SEPARATE_COORDINATOR_CLAUSES.some((pattern) => pattern.test(clause))) return line
   }
   const kept = parts.join('').trim()
   if (!DELIVERY_LINE_RE.test(kept)) return line

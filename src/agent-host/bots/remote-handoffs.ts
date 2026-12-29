@@ -68,6 +68,15 @@ const MENTION_REMOTE_TIMEOUT_MS = 2_000
 const MAX_SETTLED_RECORDS = 200
 const REMOTE_HANDOFFS_VERSION = 1
 
+export interface RemoteBotListOptions {
+  host?: string
+  hostId?: string
+  allowCached?: boolean
+  background?: boolean
+  /** An expired match may require an explicit host but must never supply a target. */
+  staleConflict?(bot: BotView): boolean
+}
+
 /** Origin host metadata recorded on a receiving Bot's `BotHandoffRecord` for a cross-host handoff. */
 export interface BotHandoffRemoteSource {
   hostId: string
@@ -681,12 +690,7 @@ export class RemoteBotHandoffs {
   }
 
   /** Lists Bots hosted on paired hosts, with a short TTL cache when `allowCached` is set. */
-  async listRemoteBots(options?: {
-    host?: string
-    hostId?: string
-    allowCached?: boolean
-    background?: boolean
-  }): Promise<RemoteHostBots[]> {
+  async listRemoteBots(options?: RemoteBotListOptions): Promise<RemoteHostBots[]> {
     if (!this.host.deps.remote) return []
     const now = this.host.now()
     const explicitHost = options?.hostId ?? options?.host
@@ -727,6 +731,11 @@ export class RemoteBotHandoffs {
       // A local lookup must not wait for discovery. A later lookup can use this same read.
       if (options?.background && explicitHost === undefined) {
         void pending.catch(() => {})
+        const conflict = options.staleConflict
+        const stale = this.remoteBotsCache?.items
+        if (conflict && stale?.some((host) => host.online && host.bots.some(conflict))) {
+          throw new Error('Bot matches multiple hosts. Pass the "host" parameter to disambiguate.')
+        }
         return []
       }
       const items = await pending
@@ -1079,7 +1088,7 @@ export class RemoteBotHandoffs {
           const parent = this.host.requests.get(record.sourceRequestId)
           const generation = this.host.requestGenerationOf?.(record.sourceRequestId) ?? 0
           if (!parent || BOT_TERMINAL_STATUSES.has(parent.status)) return
-          if (!matchesRequestAttempt(record, parent, generation)) return
+          if (!matchesRequestAttempt(record, parent, generation, 'tracking')) return
         }
         void this.readResult(record, Math.min(delay * 2, WAITING_LOOK_MAX_MS)).catch((error) =>
           this.host.deps.log('warn', `Failed to reconcile remote handoff: ${String(error)}`),
@@ -1607,7 +1616,7 @@ export function admitInboundRemoteHandoff(params: {
 /** Builds cross-host BotTools deps so `host.ts` wires them in one compact spread. */
 export function botToolsCrossHostDeps(
   getRemoteHandoffs: () => {
-    listRemoteBots(options?: { host?: string; background?: boolean }): Promise<RemoteHostBots[]>
+    listRemoteBots(options?: RemoteBotListOptions): Promise<RemoteHostBots[]>
     canSeeRemoteBot(sessionId: string, bot: BotView): boolean
     remoteHandoffAsk(params: RemoteHandoffCallParams): Promise<BotTargetAccessCardDraft | null>
     startRemoteHandoff(
@@ -1617,8 +1626,7 @@ export function botToolsCrossHostDeps(
   localHostRef: () => { hostId: string; hostName: string },
 ) {
   return {
-    listRemoteBots: (options?: { host?: string; background?: boolean }) =>
-      getRemoteHandoffs().listRemoteBots(options),
+    listRemoteBots: (options?: RemoteBotListOptions) => getRemoteHandoffs().listRemoteBots(options),
     localHostRef,
     canSeeRemoteBot: (sessionId: string, bot: BotView) =>
       getRemoteHandoffs().canSeeRemoteBot(sessionId, bot),

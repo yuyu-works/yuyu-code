@@ -682,9 +682,9 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
   })
 
   describe('#13178: Cross-host reconnect reconciliation preserves completed results after target host restarts', () => {
-    it.each([false, true])(
-      'retries only the result read after a reconnect timeout (cancelled=%s)',
-      async (cancelled) => {
+    it.each(['active', 'cancelled', 'archived'])(
+      'retries only the result read after a reconnect timeout (parent=%s)',
+      async (state) => {
         currentMgrB = makeManagerB()
         const mgrA = makeManagerA(() => currentMgrB)
         await Promise.all([loadAndRecover(mgrA), loadAndRecover(currentMgrB)])
@@ -716,6 +716,15 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         })
         await finishWorkTurn(mgrA, fakeA, sessionId, 'Waiting')
         await finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'Completed')
+        if (state === 'archived') {
+          const stop = { callerSessionId: 'owner', targetHostId: null, cascade: false }
+          const stopId = mgrA.beginSessionStop({ ...stop, sessionId })
+          await mgrA.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId] })
+          const work = fakeA.workStates.get(sessionId)
+          if (!work) throw new Error('Missing parent work session')
+          fakeA.workStates.set(sessionId, { ...work, archivedAt: ++clock })
+          expect((await mgrA.archiveRequest(parent.id)).status).toBe('paused')
+        }
         const remote = mgrA['deps'].remote!
         let reads = 0
         mgrA['deps'].remote = async (call) => {
@@ -728,16 +737,22 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
         try {
           await mgrA.onRemoteEvent({ kind: 'host_online', hostId: 'host-b', hostName: 'Host B' })
           expect(reads).toBe(1)
-          if (cancelled) await mgrA.cancelRequest(parent.id)
+          if (state === 'cancelled') await mgrA.cancelRequest(parent.id)
           await vi.advanceTimersByTimeAsync(120_000)
-          expect(reads).toBe(cancelled ? 1 : 2)
+          // yuyu: An archived pause still needs its result read, but must never wake.
+          expect(reads).toBe(state === 'cancelled' ? 1 : 2)
         } finally {
           vi.useRealTimers()
         }
         const reports = () => fakeA.reports.filter((report) => report.sessionId === sessionId)
-        if (!cancelled) await vi.waitFor(() => expect(reports()).toHaveLength(1))
+        if (state === 'active') await vi.waitFor(() => expect(reports()).toHaveLength(1))
+        if (state === 'archived') {
+          await vi.waitFor(() => {
+            expect(mgrA.hasUnfinishedRequestForWorkSession(sessionId)).toBe(false)
+          })
+        }
         await forwardLatestSettledEvent(mgrA)
-        expect(reports()).toHaveLength(cancelled ? 0 : 1)
+        expect(reports()).toHaveLength(state === 'active' ? 1 : 0)
         expect(fakeB.createdWork).toHaveLength(1)
         expect(mgrA.remoteHandoffs.hasOpenOutboundForRequest(parent.id)).toBe(false)
       },

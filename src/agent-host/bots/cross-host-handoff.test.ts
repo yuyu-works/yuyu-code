@@ -328,6 +328,72 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     }
   })
 
+  it('keeps a known local id conflict after expiry without revealing stale or private Bots', async () => {
+    const local = makeBotView({ id: 'shared-id', handle: 'helper' })
+    const other = makeBotView({ id: local.id, handle: 'other-helper' })
+    const refresh = Promise.withResolvers<BotRemoteAnswer>()
+    const callRemote = vi
+      .fn(() => refresh.promise)
+      .mockResolvedValueOnce({
+        ok: true,
+        data: [{ hostId: 'host-b', hostName: 'Elsewhere', online: true, bots: [other] }],
+      })
+    let now = 1
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => now,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    let visible = true
+    const h = makeToolsHarness({
+      localBots: [local],
+      listRemoteBots: (options) => remote.listRemoteBots(options),
+      canSeeRemoteBot: () => visible,
+    })
+    const send = () => h.tools.call(h.caller, HANDOFF_TO_BOT, { bot: local.id, text: 'Check' })
+    await remote.listRemoteBots()
+    now += 5_001
+    try {
+      const conflict = await send()
+      expect(resultText(conflict)).toContain('matches multiple hosts')
+      expect(resultText(conflict)).not.toMatch(/other-helper|host-b|Elsewhere/)
+      expect(h.localHandoffs).toHaveLength(0)
+      visible = false
+      expect((await send()).isError).toBeUndefined()
+      expect(h.localHandoffs).toHaveLength(1)
+      expect(h.remoteHandoffs).toHaveLength(0)
+      expect(callRemote).toHaveBeenCalledTimes(2)
+    } finally {
+      refresh.resolve({ ok: true, data: [] })
+    }
+  })
+
+  it('includes remote Bots on the first list when no local Bot is visible', async () => {
+    const visible = makeBotView({ id: 'remote-public', handle: 'remote-helper' })
+    const hidden = makeBotView({ id: 'remote-private', handle: 'remote-secret' })
+    const callRemote = vi.fn(async (): Promise<BotRemoteAnswer> => ({
+      ok: true,
+      data: [{ hostId: 'host-b', hostName: 'B', online: true, bots: [visible, hidden] }],
+    }))
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    const h = makeToolsHarness({
+      localBots: [makeBotView({ id: 'local-private' })],
+      canSeeBot: () => false,
+      canSeeRemoteBot: (_, bot) => bot.id === visible.id,
+      listRemoteBots: (options) => remote.listRemoteBots(options),
+    })
+    const list = await h.tools.call(h.caller, LIST_BOTS, {})
+    expect(resultText(list)).toContain(visible.id)
+    expect(resultText(list)).not.toMatch(/local-private|remote-private/)
+    const again = await h.tools.call(h.caller, LIST_BOTS, {})
+    expect(resultText(again)).toContain(visible.id)
+    expect(callRemote).toHaveBeenCalledTimes(1)
+  })
+
   it('lists local and paired online remote Bots while hiding private remote Bots and supporting optional host filter', async () => {
     const localBot = makeBotView({ id: 'bot-a', name: 'Alpha', handle: 'alpha' })
     const remoteBot = makeBotView({ id: 'bot-b', name: 'Helper', handle: 'helper-bot' })

@@ -669,6 +669,52 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     })
   })
 
+  it('keeps an archived pause open until the last local handoff settles', async () => {
+    const manager = makeManager()
+    await loadAndRecover(manager)
+    const botA = await createBot(manager, 'Bot A', 'bot-a', 'full')
+    const botB = await createBot(manager, 'Bot B', 'bot-b')
+    const botC = await createBot(manager, 'Bot C', 'bot-c')
+    const parent = await manager.dispatch({
+      botId: botA.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Check both builds',
+      prompt: 'Check both builds',
+    })
+    const sessionId = parent.sessionId
+    if (!sessionId) throw new Error('Missing parent work session')
+    const b = await manager.handoff({ botId: botB.id, sessionId, text: 'Check iOS' })
+    const c = await manager.handoff({ botId: botC.id, sessionId, text: 'Check Android' })
+    if (!b.botSessionId || !c.botSessionId) throw new Error('Missing child work session')
+    await finishTurn(manager, sessionId, 'Waiting for both checks.')
+    const stop = { callerSessionId: 'owner', targetHostId: null, cascade: false }
+    const stopId = manager.beginSessionStop({ ...stop, sessionId })
+    await manager.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId] })
+    const archived: BotWorkSessionState = {
+      status: 'closed',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      workPending: false,
+      archivedAt: ++clock,
+    }
+    fake.workStates.set(sessionId, archived)
+    await manager.onLocalSessionUpdate({ sessionId, ...archived })
+    const status = async () => (await manager.workOf(botA.id, parent.id))[0]?.status
+    expect(await status()).toBe('paused')
+    await expect(manager.deleteRequests([parent.id])).rejects.toMatchObject({ code: 'restricted' })
+
+    await finishTurn(manager, b.botSessionId, 'iOS passed.')
+    await manager.onLocalSessionUpdate({ sessionId, ...archived })
+    expect(await status()).toBe('paused')
+    await finishTurn(manager, c.botSessionId, 'Android passed.')
+    expect(manager.hasUnfinishedRequestForWorkSession(sessionId)).toBe(false)
+    expect(await status()).toBe('cancelled')
+    expect(fake.reports.some((report) => report.sessionId === sessionId)).toBe(false)
+    expect((await manager.deleteRequests([parent.id])).deletedRequestIds).toContain(parent.id)
+  })
+
   it('handles downstream cancellation, parent cancellation, and cascaded stop_session cleanly', async () => {
     const manager = makeManager()
     await loadAndRecover(manager)
