@@ -112,9 +112,12 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
     guard.restore()
   })
 
-  it.each([false, true])(
-    'restarts only an unchanged prepared draft under Settings (changed project: %s)',
-    async (changed) => {
+  it.each(['same project', 'changed project', 'second reconnect'])(
+    'restarts only an unchanged prepared draft under Settings (%s)',
+    async (scenario) => {
+      const changed = scenario === 'changed project'
+      const reconnect = scenario === 'second reconnect'
+      const stale = Promise.withResolvers<void>()
       const paths: string[] = []
       Object.assign(window.kettu, {
         agents: {
@@ -122,7 +125,7 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
           request: (method: string, params: { projectPath: string }) => {
             if (method !== 'sessions.prepare') return Promise.resolve(undefined)
             paths.push(params.projectPath)
-            return Promise.resolve({
+            const summary = {
               id: `prepared-${paths.length}`,
               agentId: 'claude-code',
               projectPath: params.projectPath,
@@ -132,7 +135,9 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
                 config: [],
                 commands: [{ name: 'review', description: 'Review changes' }],
               },
-            })
+            }
+            if (reconnect && paths.length === 2) return stale.promise.then(() => summary)
+            return Promise.resolve(summary)
           },
         },
       })
@@ -162,13 +167,21 @@ describe('Prepare suppression, SideWindow fresh open, TopologyCard live sync, an
           await settle()
         })
         expect(paths).toEqual(changed ? [first] : [first, first])
+        if (reconnect) {
+          await act(async () => {
+            hostRestarted()
+            stale.resolve()
+            await settle()
+          })
+          expect(useAgentOptionsStore.getState().prepared?.summary?.id).toBe('prepared-3')
+        }
         if (!changed) {
           const prepared = useAgentOptionsStore.getState().prepared?.summary?.prepared
           expect(prepared?.commands?.[0]?.name).toBe('review')
         }
         act(() => closeSettings())
         await settle()
-        expect(paths).toEqual([first, last])
+        expect(paths).toEqual(reconnect ? [first, first, first] : [first, last])
       } finally {
         leaveNewSession()
       }
