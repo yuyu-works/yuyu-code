@@ -568,6 +568,9 @@ class AppModel(val context: Context) {
             if (hostById(host.id) === host) routineDrafts.remove(host.id, id)
         },
     )
+    internal val overviewPreferences
+        get() = context.getSharedPreferences(activeScope.layout.prefsName, Context.MODE_PRIVATE)
+
     val agentInbox = AgentInboxStore(scope)
     internal val overviewWorkflowAnswers = com.anzhiyu.yuyucode.kit.model.DeferredWorkflowAnswerCoordinator(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(

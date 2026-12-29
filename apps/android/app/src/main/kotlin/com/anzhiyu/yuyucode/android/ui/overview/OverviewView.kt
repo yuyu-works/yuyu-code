@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -198,7 +197,7 @@ internal fun OverviewView(
                             }
                         }
                         if (kind == OverviewKind.ALL && !editing) {
-                            item(key = "away") { OverviewAwayCard(projection, onNavigate, onOpenInbox) }
+                            item(key = "away") { OverviewAwayCard(app, projection, onNavigate, onOpenInbox) }
                         }
                         if (groups.isEmpty()) {
                             item(key = "empty") {
@@ -555,6 +554,7 @@ private fun OverviewWorkRow(
 
 @Composable
 private fun OverviewAwayCard(
+    app: AppModel,
     projection: OverviewProjection,
     onNavigate: (AppRoute) -> Unit,
     onOpenInbox: () -> Unit,
@@ -563,7 +563,6 @@ private fun OverviewAwayCard(
     val ids = projection.waiting.map { it.id }
     val reports = projection.reports
     val batch = tracker.activeBatchKey(ids, reports.map { it.id }) ?: return
-    val context = LocalContext.current
     val colors = Palette.colors
     Column(
         Modifier.fillMaxWidth().padding(top = 6.dp).background(colors.subtle, RoundedCornerShape(16.dp)).padding(14.dp),
@@ -590,7 +589,7 @@ private fun OverviewAwayCard(
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             TextButton(onClick = onOpenInbox) { Text(YuyuStrings.t("Inbox"), color = colors.primaryInk) }
-            TextButton(onClick = { dismissOverviewAway(context, batch) }) {
+            TextButton(onClick = { dismissOverviewAway(app, batch) }) {
                 Text(YuyuStrings.t("Got it"), color = colors.ink2)
             }
         }

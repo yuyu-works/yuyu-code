@@ -1,13 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -43,9 +41,8 @@ import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 
-private const val OVERVIEW_PREFERENCES = "overview"
-private const val BACKGROUNDED_AT = "backgroundedAt"
-private const val DISMISSED_BATCH = "dismissedBatchKey"
+private const val BACKGROUNDED_AT = "overview.backgroundedAt"
+private const val DISMISSED_BATCH = "overview.dismissedBatchKey"
 
 // Track absence at the app root. Switching between tabs is not an absence.
 internal var overviewAway by mutableStateOf(OverviewAwayTracker(), neverEqualPolicy())
@@ -54,10 +51,9 @@ internal var overviewAway by mutableStateOf(OverviewAwayTracker(), neverEqualPol
 @Composable
 internal fun TrackOverviewAbsence(app: AppModel) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val context = LocalContext.current
-    DisposableEffect(lifecycle, context, app) {
-        val prefs = context.getSharedPreferences(OVERVIEW_PREFERENCES, Context.MODE_PRIVATE)
-        val tracker = overviewAway
+    val prefs = app.overviewPreferences
+    DisposableEffect(lifecycle, prefs, app) {
+        val tracker = OverviewAwayTracker()
         tracker.dismissedBatchKey = prefs.getString(DISMISSED_BATCH, null)
         prefs.getLong(BACKGROUNDED_AT, 0L).takeIf { it > 0 }?.let(tracker::didLeaveForeground)
         val observer = LifecycleEventObserver { _, event ->
@@ -81,10 +77,10 @@ internal fun TrackOverviewAbsence(app: AppModel) {
     }
 }
 
-internal fun dismissOverviewAway(context: Context, key: String) {
+internal fun dismissOverviewAway(app: AppModel, key: String) {
     val tracker = overviewAway
     tracker.dismiss(key)
-    context.getSharedPreferences(OVERVIEW_PREFERENCES, Context.MODE_PRIVATE)
+    app.overviewPreferences
         .edit().putString(DISMISSED_BATCH, key).apply()
     overviewAway = tracker
 }
