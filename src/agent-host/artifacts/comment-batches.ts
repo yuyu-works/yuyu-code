@@ -724,27 +724,9 @@ export class CommentBatchTracker {
             const enriched = this.withQueueState(batch)
             this.remember(enriched)
             this.host.batchUpdated?.(enriched.artifactId, enriched)
-            continue
           }
-          // Leave very fresh queued batches alone while their `sessions.queue` RPC may still be
-          // in flight during an unrelated turn's completion.
-          if (at - batch.createdAt < ORPHAN_GRACE_MS) continue
-          const settled = await this.host
-            .call('settleCommentBatch', {
-              id: batch.artifactId,
-              batchId: batch.id,
-              status: 'stopped',
-              at,
-              accountId: this.host.account(),
-            })
-            .catch(() => null)
-          this.forget(batch.artifactId, sessionId, batch.id)
-          this.requestIds.delete(batch.id)
-          if (settled) {
-            this.host.commented(batch.artifactId)
-            this.host.sendActivity(batch.artifactId)
-            this.host.batchUpdated?.(batch.artifactId, settled.batch)
-          }
+          // A different turn ending tells us nothing about a delayed queue request.
+          // Stop, queue removal and delivery reconciliation settle those batches.
         }
         return
       }

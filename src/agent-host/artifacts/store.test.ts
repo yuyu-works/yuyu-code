@@ -1939,6 +1939,55 @@ describe('the version its owner has looked at', () => {
 })
 
 describe('comment batches, active thread tracking, stop, queueing, and reload recovery', () => {
+  it('keeps a delayed comment batch when the previous turn ends before delivery', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-comment-delay-'))
+    dirs.push(folder)
+    let now = 1_000
+    const threads = threadsAt(folder)
+    const running = new Set<string>()
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      now: () => now,
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      runningCommentBatchIds: () => running,
+      queuedCommentBatchIds: () => new Set(),
+    })
+    closers.push(async () => {
+      store.stop()
+      await threads.close()
+    })
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 's1',
+      title: 'Page',
+      files: [{ path: 'index.html', data: Buffer.from('<body><p>Alpha</p></body>') }],
+      pages: 1,
+      note: null,
+    })
+    const thread = await store.addThread(id, {
+      anchor: anchor('Alpha', 6),
+      author: { person: 'owner', session: null },
+      body: 'Change alpha',
+    })
+    const batch = await store.startCommentBatch({
+      id,
+      threadIds: [thread.id],
+      sessionId: 's1',
+      requestId: 'slow',
+    })
+    now += 6_000
+    await store.commentBatchesTracker.onTurnEnded('s1', [])
+    expect((await store.commentBatches(id))[0]?.status).toBe('queued')
+    running.add(batch.id)
+    await store.commentBatchesTracker.onBatchTurnStarted('s1', batch.id)
+    expect((await store.commentBatches(id))[0]?.status).toBe('running')
+    expect((await store.threads(id))[0]?.sentAt).not.toBeNull()
+  })
+
   const anchor = (text: string, offset: number) => ({
     version: 1,
     path: 'index.html',
