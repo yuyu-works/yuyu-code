@@ -256,6 +256,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
 import {
@@ -2850,10 +2851,7 @@ function settledCopies(list: readonly MarketSkill[], next: readonly MarketSkill[
   })
 }
 
-/**
- * A kept list with an edit applied; throws when it would then repeat a name or run past `max`,
- * or, unless it is the plugin service's own, drop or add an item a plugin brought.
- */
+/** Apply the edit and check the list size, unique names and plugin ownership. */
 function editedList<T extends MarketItem>(
   list: readonly T[],
   edit: ListEdit<T>,
@@ -2884,14 +2882,17 @@ function editedList<T extends MarketItem>(
   return next
 }
 
-/**
- * A server after an edit. No client says what its keys were given for: that is carried on here,
- * except for a server that Undo brings back as it was.
- */
-function withOwnKeyTargets(server: MarketServer, before: readonly MarketServer[]): MarketServer {
-  const next = { ...server }
-  if (server.source !== 'plugin') delete next.keyTargets
+// Carry key targets from the previous entry, or the original that Undo restores.
+function editedServer(server: MarketServer, before: readonly MarketServer[]): MarketServer {
   const previous = before.find((item) => item.id === server.id)
+  const next = { ...server }
+  if (server.source !== 'plugin') {
+    if (previous?.name !== server.name && isAppMcpName(server.name)) {
+      // yuyu: new names only
+      throw new SettingsError(t('settings.reservedServer', { name: server.name }))
+    }
+    delete next.keyTargets
+  }
   const keyTargets = carriedKeyTargets(previous ?? (server.keyTargets && server), next, true)
   return keyTargets ? { ...next, keyTargets } : next
 }
@@ -3096,9 +3097,7 @@ export function mergeSettings(
   }
   if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
     const marketplace = edit('marketplace')
-    marketplace.mcp = marketplace.mcp.map((item) =>
-      withOwnKeyTargets(item, current.marketplace.mcp),
-    )
+    marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current.marketplace.mcp))
   }
   if (patch.marketplace?.skillsEdit) {
     const marketplace = edit('marketplace')

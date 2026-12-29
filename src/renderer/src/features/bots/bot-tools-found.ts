@@ -1,6 +1,7 @@
 // The skills and MCP servers a Bot's agent keeps itself, which the add dialog offers while the Bot
 // leaves out what is installed on the computer. Adding one brings it into Kettu for the Bot.
 
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
@@ -26,7 +27,7 @@ export interface FoundTool extends ToolText {
 /** A name the library does not have yet. */
 function freeName(wanted: string, taken: ReadonlySet<string>): string {
   let name = wanted
-  for (let i = 2; taken.has(name.toLowerCase()) || name === 'kettu'; i++) name = `${wanted}-${i}`
+  for (let i = 2; taken.has(name.toLowerCase()) || isAppMcpName(name); i++) name = `${wanted}-${i}` // yuyu: app names
   return name
 }
 
