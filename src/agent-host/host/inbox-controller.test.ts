@@ -385,6 +385,48 @@ describe('HostInboxController.answer delivery rollback', () => {
     expect(done.item.status).toBe('done')
   })
 
+  it('settles an explicit approval when the session has been deleted', async () => {
+    const { store, controller, deliverInboxAnswer } = makeController({ has: () => false })
+    const { id } = store.add({
+      sessionId: 'deleted',
+      kind: 'report',
+      renderKind: 'approval',
+      title: 'Approve the draft?',
+      taskTitle: 'Draft',
+    })
+    deliverInboxAnswer.mockResolvedValueOnce(false)
+    const result = await controller.answer({ id, answer: 'approve' })
+    expect(result.item.status).toBe('done')
+    expect(store.get(id)?.done?.answer).toBe('approve')
+  })
+
+  it.each(['restore', 'queue'])(
+    'keeps a report archivable after an approval fails to %s',
+    async (failure) => {
+      const { store, controller, deliverInboxAnswer } = makeController()
+      const { id } = store.add({
+        sessionId: 'archived',
+        kind: 'report',
+        renderKind: 'approval',
+        title: 'Approve the draft?',
+        taskTitle: 'Draft',
+      })
+      if (failure === 'restore') {
+        deliverInboxAnswer.mockRejectedValueOnce(new HostError('unavailable', 'Cannot restore'))
+      } else {
+        deliverInboxAnswer.mockResolvedValueOnce(false)
+      }
+      await expect(controller.answer({ id, answer: 'approve' })).rejects.toMatchObject({
+        code: 'unavailable',
+      })
+      expect(deliverInboxAnswer.mock.calls[0]?.[5]).toMatchObject({ unarchive: true })
+      expect(store.get(id)?.status).toBe('open')
+      const closed = await controller.answer({ id, answer: 'archive' })
+      expect(closed.item).toMatchObject({ status: 'done', done: { answer: 'archive' } })
+      expect(deliverInboxAnswer).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('rolls back text and option replies when delivery fails, but still completes plain Done when session is gone', async () => {
     const { store, controller, deliverInboxAnswer } = makeController()
     const withOptions = store.add({

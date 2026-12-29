@@ -441,7 +441,9 @@ import {
 } from './manager-state'
 import {
   type TrackedWorkPermission,
+  escalatedForWork,
   HeldWorkAnswers,
+  restoreReleasedApprovals,
   SETTLED_WORK_PERMISSIONS_KEPT,
   workPermissionKey,
   workRequestInput,
@@ -4792,13 +4794,7 @@ export class BotManager {
   private async resumeReleased(bot: Bot, request: BotRequest): Promise<void> {
     delete request.releasedAt
     const held = this.heldAnswers.get(request.id)
-    const escalated = [...this.workPermissions.values()].filter(
-      (item) =>
-        item.botRequestId === request.id &&
-        item.workSessionId === request.sessionId &&
-        item.targetHostId === request.targetHostId &&
-        item.state === 'escalated',
-    )
+    const escalated = escalatedForWork(request, this.workPermissions.values())
     const wokeAt = this.now()
     this.touchRequest(request, wokeAt)
     if (escalated.length) {
@@ -4816,15 +4812,10 @@ export class BotManager {
         held,
         this.workPermissions,
         current,
-        async (id, { tracked, answer, device }) => {
-          const guardInserted = !this.answeringWorkPermissions.has(id)
-          if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
-          try {
-            await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
-          } finally {
-            if (guardInserted) await this.finishAnsweringWorkPermission(id)
-          }
-        },
+        this.answeringWorkPermissions,
+        ({ tracked, answer, device }) =>
+          this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device),
+        (id) => this.finishAnsweringWorkPermission(id),
         async (tracked) => {
           tracked.escalatedEntryId = null
           await this.escalateTrackedPermission(tracked, tracked.waiting ?? {}).catch((error) => {
@@ -4837,6 +4828,15 @@ export class BotManager {
     }
     this.heldAnswers.delete(request.id)
     request.status = 'running'
+    if (!held && hasCard(request)) {
+      const waiting = await restoreReleasedApprovals(request, this.workTurnGuard(request), {
+        pending: this.deps.sessions.pendingWorkPermissions,
+        ask: (card) => this.onWorkPermissionRequested(card),
+        probe: () => this.readWorkStateProbe(request),
+        sync: () => this.syncRemoteWorkPermissions(request),
+      })
+      if (waiting) return
+    }
     const priorTurnEndedAt = this.priorTurnEnd(request)
     this.wakeBoundaries.set(request.id, { wokeAt, priorTurnEndedAt })
     try {
@@ -20320,6 +20320,10 @@ export class BotManager {
         update.permissionCount > 0 ||
         (turnFailure === null && update.workPending === true)
       if (stillWaiting) {
+        const asks = update.permissionCount > 0 || update.status === 'awaiting_permission'
+        if (request.targetHostId && asks) {
+          void this.syncRemoteWorkPermissions(request)
+        }
         if (request.branch !== prevBranch || request.archivedAt !== prevArchivedAt) {
           this.touchRequest(request)
           await this.persistRequests()

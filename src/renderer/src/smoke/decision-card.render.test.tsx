@@ -274,43 +274,48 @@ describe('Decision revisions', () => {
 })
 
 describe('Decision answer locks', () => {
-  it.each([false, true])('unlocks after an answer and undo in one frame (full=%s)', async (full) => {
-    const old = Promise.withResolvers<void>()
-    const request = open(full, () => old.promise)
-    if (full) {
-      fireEvent.change(document.querySelector('.ks-dec__note')!, { target: { value: 'Old' } })
-    }
-    pick()
-    expect(request).toHaveBeenCalledTimes(1)
-    act(() => {
-      const replica = useThreadsStore.getState().replicas[sessionId]!
-      useThreadsStore.setState({
-        replicas: { [sessionId]: { ...replica, seq: 0, gap: null, older: null } },
+  it.each([false, true])(
+    'unlocks after an answer and undo in one frame (full=%s)',
+    async (full) => {
+      const old = Promise.withResolvers<void>()
+      const request = open(full, () => old.promise)
+      if (full) {
+        fireEvent.change(document.querySelector('.ks-dec__note')!, { target: { value: 'Old' } })
+      }
+      pick()
+      expect(request).toHaveBeenCalledTimes(1)
+      act(() => {
+        const replica = useThreadsStore.getState().replicas[sessionId]!
+        useThreadsStore.setState({
+          replicas: { [sessionId]: { ...replica, seq: 0, gap: null, older: null } },
+        })
+        receiveBatch({
+          sessionId,
+          seq: 1,
+          patches: [
+            {
+              op: 'entry.update',
+              id: entryId,
+              changes: { status: 'answered', answer: decision(1, 1234).answer },
+            },
+          ],
+        })
+        receiveBatch({
+          sessionId,
+          seq: 2,
+          patches: [
+            { op: 'entry.update', id: entryId, changes: { status: 'waiting', answer: null } },
+          ],
+        })
+        flushFrame()
       })
-      receiveBatch({
-        sessionId,
-        seq: 1,
-        patches: [
-          {
-            op: 'entry.update',
-            id: entryId,
-            changes: { status: 'answered', answer: decision(1, 1234).answer },
-          },
-        ],
-      })
-      receiveBatch({
-        sessionId,
-        seq: 2,
-        patches: [{ op: 'entry.update', id: entryId, changes: { status: 'waiting', answer: null } }],
-      })
-      flushFrame()
-    })
-    expect(useThreadsStore.getState().replicas[sessionId]?.seq).toBe(2)
-    await act(async () => old.resolve())
-    await act(async () => pick())
-    expect(request).toHaveBeenCalledTimes(2)
-    expect(request.mock.calls[1]![1]).not.toHaveProperty('note')
-  })
+      expect(useThreadsStore.getState().replicas[sessionId]?.seq).toBe(2)
+      await act(async () => old.resolve())
+      await act(async () => pick())
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(request.mock.calls[1]![1]).not.toHaveProperty('note')
+    },
+  )
 
   it('forgets the accepted answer when a decision reopens under the same id', async () => {
     open(false)

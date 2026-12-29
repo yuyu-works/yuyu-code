@@ -117,7 +117,10 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
       for (const entry of entries) {
         if (entry.kind !== 'decision') continue
         const old = prior?.byId[entry.id]
-        if (old?.kind === 'decision' && (old.status !== 'waiting' || old.version !== entry.version)) {
+        if (
+          old?.kind === 'decision' &&
+          (old.status !== 'waiting' || old.version !== entry.version)
+        ) {
           forgetOwnAnswer(answerKeyOf(sessionId, entry))
         }
       }

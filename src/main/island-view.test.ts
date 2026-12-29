@@ -837,6 +837,7 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
     let clock = NOW
     const helper = new FakeIslandHelper()
     const open = vi.fn()
+    let focused = false
     let remoteInitial: SessionSummary[] = [
       makeSession('remote-1', {
         status: 'running',
@@ -856,7 +857,7 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
     const bridge = new IslandBridge({
       enabled: () => true,
       allowed: () => true,
-      windowFocused: () => false,
+      windowFocused: () => focused,
       colorMode: () => 'dark',
       version: '0.1.89',
       locale: () => 'en',
@@ -1056,13 +1057,20 @@ describe('Dynamic Island collapsed diffing, stuck sync, and reduceMotion (#3155)
       body: 'Replied, 2 background tasks still running \u00b7 Started the build.',
     })
 
-    bridge.remoteAttention('mac-mini', {
+    const sideNotice = {
       kind: 'permission',
       sessionId: 'remote-1',
       sideSessionId: 'side',
       title: 'Side chat',
       body: 'Review',
-    })
+    } as const
+    // Only the focused window knows which of the remote side chats it has open.
+    focused = true
+    const beforeSide = helper.sent.length
+    expect(bridge.remoteAttention('mac-mini', sideNotice)).toBe(false)
+    expect(helper.sent).toHaveLength(beforeSide)
+    focused = false
+    expect(bridge.remoteAttention('mac-mini', sideNotice)).toBe(true)
     const pop = helper.sent.at(-1)
     if (pop?.type !== 'pop' || !pop.action) throw new Error('Missing side navigation')
     expect(pop.row).toBeNull()

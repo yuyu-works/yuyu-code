@@ -1517,6 +1517,46 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     }
   })
 
+  it('does not let a late answer receipt close a reopened work card', async () => {
+    const { sessions } = createSessionHarness()
+    await sessions.load()
+    const bot = makeBot()
+    const { sessionId } = await sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const requestId = 'retry'
+    const draft: Omit<BotWorkRequestEntry, 'id' | 'after'> = {
+      kind: 'bot_work_request',
+      workSessionId: 'work',
+      workSessionTitle: 'Check',
+      workAgentId: 'claude-code',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Check',
+      toolKind: 'execute',
+      locations: [],
+      permission: { requestId, options: ALLOW_AND_DENY, risky: true },
+      permissionResult: null,
+    }
+    const receipt = Promise.withResolvers<NonNullable<ToolEntry['permissionResult']>>()
+    vi.spyOn(sessions['deps'], 'botWorkRequestAnswered').mockReturnValueOnce(receipt.promise)
+    const original = await sessions.addBotWorkRequestEntry(sessionId, draft)
+    const answer = { optionId: 'allow-once' }
+    const result = { ...answer, kind: 'allow_once' as const }
+    const pending = sessions.respond(sessionId, requestId, answer)
+    expect(sessions.settleBotWorkRequestEntry(sessionId, requestId, result)).toBe(true)
+    const retry = await sessions.addBotWorkRequestEntry(sessionId, draft)
+    expect(retry).not.toBe(original)
+    receipt.resolve(result)
+    await pending
+    expect(sessions.summary(sessionId).permissionCount).toBe(1)
+    await sessions.respond(sessionId, requestId, answer)
+    expect(sessions.summary(sessionId).permissionCount).toBe(0)
+  })
+
   it('records device on settleBotWorkRequestEntry so late main-chat responses fail with ALREADY_ANSWERED and clears badge (#4603)', async () => {
     const h = createSessionHarness()
     await h.sessions.load()
@@ -3577,6 +3617,78 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       expect((await stored()).status).toBe('running')
     },
   )
+
+  it('reopens only requests that still wait after the home host restarts', async () => {
+    const { h, bot, sessionId, chat, allow, deny } = await pausedApprovals()
+    await h.manager.answerEscalatedWorkRequest(chat, 'one', allow)
+    await h.manager.dispose()
+    const pending = makePermissionSnapshot({
+      workSessionId: sessionId,
+      botId: bot.id,
+      requestId: 'two',
+      toolEntryId: 'tool-two',
+      permission: { requestId: 'two', options: ALLOW_AND_DENY, risky: true },
+    })
+    const next = createManagerHarness({
+      pendingWorkPermissions: (id) => (id === sessionId ? [pending] : []),
+    })
+    await next.manager.load()
+    await next.manager.setPaused(bot.id, false)
+    await vi.waitFor(() => expect(next.addedCards).toHaveLength(1))
+    expect(next.addedCards[0]!.entry.permission?.requestId).toBe('two')
+    expect(next.sent).toEqual([])
+    await next.manager.answerEscalatedWorkRequest(next.addedCards[0]!.mainSessionId, 'two', deny)
+    expect(next.forwardedAnswers).toEqual([{ sessionId, requestId: 'two', answer: deny }])
+  })
+
+  it('recovers two live remote approvals after restarting with a released job', async () => {
+    const { h, bot, work, sessionId, chat, allow, deny } = await pausedApprovals()
+    await h.manager.answerEscalatedWorkRequest(chat, 'one', allow)
+    await h.manager.dispose()
+    const storage = new BotStorage(tmpDir, () => {})
+    await storage.saveRequests(
+      (await storage.loadRequests()).map((job) =>
+        job.id === work.id ? { ...job, targetHostId: 'far', targetHostName: 'Far' } : job,
+      ),
+    )
+    const replies: string[] = []
+    const entries = ['one', 'two'].map((id) => ({
+      kind: 'tool',
+      id: 'tool-' + id,
+      toolKind: 'execute',
+      title: 'Check',
+      status: 'pending',
+      locations: [],
+      content: [],
+      permission: { requestId: id, options: ALLOW_AND_DENY, risky: true },
+      permissionResult: null,
+    }))
+    const next = createManagerHarness(
+      {},
+      {
+        remote: async (call) => {
+          if (call.kind === 'session_state') {
+            return { ok: true, data: { status: 'awaiting_permission', permissionCount: 2 } }
+          }
+          if (call.kind === 'read_work_requests') return { ok: true, data: entries }
+          if (call.kind === 'respond_permission' && call.sessionId === sessionId) {
+            replies.push(call.requestId)
+            return { ok: true, data: null }
+          }
+          return { ok: false, code: 'failed', message: 'Unexpected call' }
+        },
+      },
+    )
+    await next.manager.load()
+    await next.manager.setPaused(bot.id, false)
+    await vi.waitFor(() => expect(next.addedCards).toHaveLength(2), { timeout: 8000 })
+    expect(replies).toEqual([])
+    for (const card of next.addedCards) {
+      const id = card.entry.permission!.requestId
+      await next.manager.answerEscalatedWorkRequest(card.mainSessionId, id, deny)
+    }
+    expect(replies).toEqual(['one', 'two'])
+  })
 
   it('holds separate answers from chat and work while a released job is paused', async () => {
     const { h, bot, sessionId, chat, phone, allow, deny, stored } = await pausedApprovals()
