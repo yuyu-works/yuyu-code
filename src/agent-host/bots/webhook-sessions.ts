@@ -67,6 +67,31 @@ export function neverStarted(request: BotRequest): boolean {
   return request.sessionId === null && (request.status === 'failed' || request.status === 'expired')
 }
 
+/** Retry the opening delivery only if no attempt ever got a session. */
+export function canRetryWebhookDelivery(
+  key: string,
+  requests: ReadonlyMap<string, BotRequest>,
+  starting: (id: string) => boolean,
+): boolean {
+  let found = false
+  for (const request of requests.values()) {
+    if (request.joinedDedupKeys?.includes(key)) return false
+    if (request.dedupKey !== key) continue
+    found = true
+    const seen = new Set<string>()
+    let attempt = request
+    for (;;) {
+      if (attempt.startedAt !== null || !neverStarted(attempt) || starting(attempt.id)) return false
+      if (!attempt.supersededBy) break
+      seen.add(attempt.id)
+      const next = requests.get(attempt.supersededBy)
+      if (!next || seen.has(next.id)) return false
+      attempt = next
+    }
+  }
+  return found
+}
+
 interface WebhookSend {
   workId: string
   hostId: string

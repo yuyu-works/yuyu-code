@@ -819,6 +819,101 @@ describe('Bot webhook entries', () => {
     })
   })
 
+  async function queueGitHubDelivery(keyed = false) {
+    const { bot, webhookId, secret } = await botWithEntry()
+    await manager.update(bot.id, { limits: { ...bot.limits, maxConcurrent: 1 } })
+    await manager.handleWebhookCall(githubCall(webhookId, secret, 'ahead'))
+    const first = sessions.created[0]
+    if (first === undefined) throw new Error('Expected the first job to occupy the slot')
+    const send = (headers: Record<string, string> = {}) =>
+      manager.handleWebhookCall(
+        githubCall(webhookId, secret, 'queued', {
+          ...(keyed ? { 'x-kettu-key': 'pr-7' } : {}),
+          ...headers,
+        }),
+      )
+    expect(await send()).toEqual({ status: 'accepted' })
+    expect(await send()).toEqual({ status: 'accepted' })
+    const pending = (await manager.workOf(bot.id)).find((work) => work.status === 'queued')
+    if (pending === undefined) throw new Error('Expected queued work')
+    expect(await manager.workOf(bot.id)).toHaveLength(2)
+    const failStart = async () => {
+      const create = vi.mocked(sessions.bridge.createWorkSession)
+      create.mockRejectedValueOnce(new Error('Could not create session'))
+      await finish(first.sessionId)
+      await vi.waitFor(async () => {
+        const work = (await manager.workOf(bot.id)).find((item) => item.id === pending.id)
+        expect(work).toMatchObject({ status: 'failed', sessionId: null })
+      })
+    }
+    return { bot, pending, send, failStart }
+  }
+
+  it('keeps a GitHub delivery cancelled in the queue from reopening', async () => {
+    const { bot, pending, send } = await queueGitHubDelivery()
+    await manager.cancelRequest(pending.id)
+    expect(await send()).toEqual({ status: 'accepted' })
+    expect(await manager.workOf(bot.id)).toHaveLength(2)
+    expect(sessions.created).toHaveLength(1)
+  })
+
+  it.each([false, true])(
+    'retries only the original GitHub delivery after queued work failed to start (keyed: %s)',
+    async (keyed) => {
+      const { bot, send, failStart } = await queueGitHubDelivery(keyed)
+      const accepted = { status: 'accepted' }
+      await failStart()
+      if (keyed) {
+        await manager.dispose()
+        manager = makeManager()
+        await manager.load()
+      }
+      expect(await send({ 'x-github-delivery': 'changed' })).toEqual(accepted)
+      expect(await send({ 'x-kettu-key': 'other' })).toEqual(accepted)
+      expect(sessions.created).toHaveLength(1)
+      expect(await Promise.all([send(), send()])).toEqual([accepted, accepted])
+      expect(sessions.created).toHaveLength(2)
+      expect(await send()).toEqual(accepted)
+      expect(sessions.created).toHaveLength(2)
+      expect(await manager.workOf(bot.id)).toHaveLength(3)
+    },
+  )
+
+  it('keeps a GitHub delivery settled if its replacement ran and failed to restart', async () => {
+    const { bot, pending, send, failStart } = await queueGitHubDelivery()
+    await failStart()
+    const replacement = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Retry the check',
+      prompt: 'Check the failed run again.',
+      retryOf: pending.id,
+    })
+    expect(replacement.status).toBe('running')
+    await manager.cancelRequest(replacement.id)
+    const create = vi.mocked(sessions.bridge.createWorkSession)
+    create.mockRejectedValueOnce(new Error('Could not restart'))
+    expect((await manager.retryPending(replacement.id)).status).toBe('failed')
+    expect(await send()).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(2)
+  })
+
+  it('keeps a started delivery settled when a manual restart cannot create a session', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    const send = () => manager.handleWebhookCall(githubCall(webhookId, secret, 'started'))
+    await send()
+    const [work] = await manager.workOf(bot.id)
+    if (work === undefined) throw new Error('Expected running work')
+    await manager.cancelRequest(work.id)
+    const create = vi.mocked(sessions.bridge.createWorkSession)
+    create.mockRejectedValueOnce(new Error('Could not restart'))
+    expect(await manager.retryPending(work.id)).toMatchObject({ status: 'failed', sessionId: null })
+    expect(await send()).toEqual({ status: 'accepted' })
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(await manager.workOf(bot.id)).toHaveLength(1)
+  })
+
   it('starts the work of a delivery that comes again when the first came to nothing', async () => {
     const { bot, webhookId, secret } = await botWithEntry()
     const send = (delivery: string) =>
@@ -2136,6 +2231,34 @@ describe('Bot webhook entries', () => {
     expect(await manager.handleWebhookCall(g2)).toEqual({ status: 'accepted' })
     expect(sessions.created).toHaveLength(5)
   })
+})
+
+it('waits for the result of an in-flight GitHub retry before settling a duplicate', async () => {
+  const dedup = new SignedWebhookDedup<string>(1000)
+  const call = githubCall('hook-1', 'test-secret', 'd-1')
+  const start = vi.fn(async () => 'opened')
+  let retryable = false
+  const send = () =>
+    dedup.resolveCall(
+      'hook-1',
+      { kind: 'github' },
+      call,
+      () => 1000,
+      start,
+      (result) => result === 'opened',
+      () => 'repeat',
+      'webhook:hook-1:d-1',
+      () => retryable,
+    )
+  expect(await send()).toBe('opened')
+  retryable = true
+  start.mockResolvedValueOnce('rejected')
+  const first = send()
+  retryable = false
+  const second = send()
+  retryable = true
+  expect(await Promise.all([first, second])).toEqual(['rejected', 'opened'])
+  expect(start).toHaveBeenCalledTimes(3)
 })
 
 it('releases only the original joined delivery after restart and forgets retired signatures', async () => {
