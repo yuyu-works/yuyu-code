@@ -1,11 +1,15 @@
 import {
   AccountViewState, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
-  isUnsupportedAgentInboxRpcError, parseAgentInboxListResult, SECOND_TAP_MS,
+  isUnsupportedAgentInboxRpcError, parseAgentInboxListResponse, SECOND_TAP_MS, TEAM_INSTANCES, InboxDetailReadTracker,
 } from '@yuyu/kit';
-import type { AgentInboxStoreState, TaskViewSummary, TeamDeskState } from '@yuyu/kit';
-import { RequestSheet } from '../../components/RequestSheet';
+import type { AgentInboxStoreState, InboxSenderThread, TaskViewSummary, TeamDeskState } from '@yuyu/kit';
+import {
+  buildUnifiedReviewItems, inboxMessageReviewKey, reviewItemRevision,
+} from '../../components/OverviewReviewTypes';
+import { HOST_FOREGROUND_KEY } from '../../entryability/EntryAbility';
+import { scaledFont } from '../../theme/Typography';
+import { YuyuInboxDetailPage } from './YuyuInboxDetailPage';
 import { TaskDock } from '../../components/TaskDock';
-import { showAppAlert } from '../../state/AppAlert';
 import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { HostCallError } from '../../state/HostSessions';
@@ -18,11 +22,14 @@ import { projectStrings } from '../../theme/ProjectStrings';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { teamOverviewRows } from '../YuyuTeamViewText';
-import { answerChoices, choosePermissions, needDestination } from './YuyuNeedActions';
 import { needWords } from './YuyuNeedText';
-import { needCardIdentity } from './YuyuNeedModel';
-import type { NeedRead } from './YuyuNeedModel';
-import { LegacyOverview, YuyuNeedPage } from './YuyuNeedPage';
+import { needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
+import type { NeedRead, InboxCandidate, InboxTarget, NeedReview } from './YuyuNeedModel';
+import { YuyuNeedPage } from './YuyuNeedPage';
+
+interface RawInboxList {
+  items?: Object[];
+}
 
 interface InboxSource {
   id: string;
@@ -42,7 +49,8 @@ function unsupportedInbox(error: Error): boolean {
 // An event or a newer store refresh can overtake a list. Only compare the computer that answered.
 function changedInbox(before: AgentInboxStoreState, after: AgentInboxStoreState, id: string): boolean {
   if (before === after) return false;
-  if (before.loadedHosts[id] !== after.loadedHosts[id]) return true;
+  if (before.loadedHosts[id] !== after.loadedHosts[id] ||
+    before.mutedByHost?.get(id) !== after.mutedByHost?.get(id)) return true;
   for (const key of Object.keys(before.byKey)) {
     if (before.byKey[key].hostId === id && before.byKey[key] !== after.byKey[key]) return true;
   }
@@ -64,21 +72,27 @@ export struct YuyuNeedRoute {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop reduceMotion: boolean = false;
-  onOpenDocument: (host: string, task: string, artifact: string, version: number, title: string, round: string) => void = () => {};
+  @Prop @Watch('sync') targetHostId: string = '';
+  @Prop @Watch('sync') targetId: string = '';
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('sync') foreground: boolean = true;
+  onOpenDocument: (hostId: string, artifactId: string, title: string, version?: number) => void = () => {};
+  onOpenLink: (url: string) => void = () => {};
   onOpenArtifactLink: (url: string, host: string) => void = () => {};
 
   onLeave: () => void = () => {};
-  onOpenTeam: (teamId: string, requestId: string) => void = () => {};
+  onOpenWaitingDevice: (teamId: string, requestId: string) => void = () => {};
   onOpenTeamMembers: (teamId: string) => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
-  onOpenDetail: (reviewKey: string, hostId: string) => void = () => {};
-  onOpenLegacy: (target: LegacyOverview) => void = () => {};
+  onSelectTarget: (hostId: string, id: string) => void = () => {};
+  @State private selected: InboxTarget = { hostId: '', key: '' };
+  private matched: string = '';
+  private tracker: InboxDetailReadTracker = new InboxDetailReadTracker();
+  private writing: Set<string> = new Set<string>();
 
   @State private actionGeneration: number = 0;
-  private batchBusy: boolean = false;
   private marking: boolean = false;
   private lastOpen: string = '';
   private openedAt: number = 0;
@@ -90,6 +104,7 @@ export struct YuyuNeedRoute {
   private taskReads: Set<string> = new Set();
 
   aboutToAppear(): void {
+    this.store.requestsCameUp();
     this.stop = this.store.onHostConnectionChange(() => this.sync());
     this.sync();
   }
@@ -98,6 +113,7 @@ export struct YuyuNeedRoute {
     this.stop?.();
     this.stop = undefined;
     this.taskReads.clear();
+    this.tracker.reset();
     this.sources.forEach(source => this.drop(source));
     this.readings = [];
   }
@@ -135,10 +151,12 @@ export struct YuyuNeedRoute {
       if (source.phase === 'reading' && store.isHostConnected(id)) void this.read(source);
     }
     this.publish();
+    this.locate();
+    this.syncRead();
     const tasks = new Set<string>();
-    if (this.isWide && this.pageVisible && !this.security.locked) {
+    if (this.selected.key && this.pageVisible && !this.security.locked) {
       for (const item of store.globalNeedItems()) {
-        if (!item.hostOnline || !item.task) continue;
+        if (!item.hostOnline || !item.task || item.hostId !== this.selected.hostId || item.id !== this.selected.key) continue;
         const key = JSON.stringify([this.connection(item.hostId), item.task.id, item.task.updatedAt]);
         tasks.add(key);
         if (!this.taskReads.has(key)) void store.loadTaskView(item.hostId, item.task.id, item.task.updatedAt);
@@ -165,7 +183,7 @@ export struct YuyuNeedRoute {
         else if (ask?.loading && phase === 'ready') phase = 'reading';
       }
       // Menus span computers. A card only needs a fresh guard when its own source or the lock changes.
-      const cardVersion = this.isWide ? JSON.stringify([source.generation, this.locks]) : undefined;
+      const cardVersion = JSON.stringify([source.generation, this.locks]);
       next.push({ hostId: source.id, phase, missing, cardVersion });
     });
     if (JSON.stringify(next) !== JSON.stringify(this.readings)) this.readings = next;
@@ -183,7 +201,7 @@ export struct YuyuNeedRoute {
     let result: Object | null = null;
     let unsupported = false;
     try {
-      result = await store.requestHost(id, 'agentInbox.list', buildAgentInboxListParams('all'),
+      result = await store.requestHost(id, 'agentInbox.list', buildAgentInboxListParams('all', undefined, true),
         cancel => { source.cancel = cancel; }, current);
     } catch (error) {
       unsupported = unsupportedInbox(error as Error);
@@ -197,14 +215,14 @@ export struct YuyuNeedRoute {
     } else if (changedInbox(before, store.agentInboxState, id)) {
       source.phase = store.agentInboxState.loadedHosts[id] ? 'ready' : 'failed';
     } else {
-      const rows = Array.isArray(result) ? result : (result as Record<string, Object> | null)?.['items'];
-      const items = parseAgentInboxListResult(result);
-      if (!Array.isArray(rows) || rows.length !== items.length) {
+      const rows = Array.isArray(result) ? result : (result as RawInboxList | null)?.items;
+      const list = parseAgentInboxListResponse(result);
+      if (!Array.isArray(rows) || rows.length !== list.items.length) {
         source.phase = 'failed';
       } else {
         source.phase = 'ready';
         // Publish only a validated read. No inbox action or optimistic answer is issued here.
-        store.agentInboxState = applyAgentInboxList(store.agentInboxState, id, items);
+        store.agentInboxState = applyAgentInboxList(store.agentInboxState, id, list.items, list.muted);
         store.agentInboxRevision++;
       }
     }
@@ -245,35 +263,6 @@ export struct YuyuNeedRoute {
       this.store.isHostConnected(source.id);
   }
 
-  private confirmBatch(items: NeedItem[], allow: boolean): void {
-    if (!this.stop || this.batchBusy) return;
-    const picked = choosePermissions(this.store, items, allow, this.language, (id: string): () => boolean => {
-      const source = this.sources.get(id);
-      return (): boolean => !!source && this.connected(source) &&
-        this.readings.some(read => read.hostId === id && read.phase === 'ready' && !read.missing?.includes('sessions.requests'));
-    });
-    const words = needWords(this.language);
-    if (picked.length === 0) {
-      this.store.showToast(words.skipped, '', undefined, 'alert');
-      return;
-    }
-    const active = this.activeOwner();
-    const strings = overviewStrings(this.language);
-    const lines = picked.map((pick, index) =>
-      String(index + 1) + '. ' + pick.hostName + ' · ' + pick.title).join('\n');
-    this.batchBusy = true;
-    const dismiss = (): void => { this.batchBusy = false; };
-    showAppAlert(this.getUIContext(), {
-      title: (allow ? words.allow : words.deny).replace('{n}', String(picked.length)),
-      message: picked.length > 5 ? words.scroll.replace('{n}', String(picked.length)) + '\n' + lines : lines,
-      primaryButton: { value: strings.queueCancelBatch, action: dismiss },
-      secondaryButton: {
-        value: allow ? strings.queueBatchAllowAll : strings.queueBatchDenyAll,
-        action: (): void => { void answerChoices(this.store, picked, allow, this.language, active).finally(dismiss); },
-      },
-    }, active, dismiss);
-  }
-
   private async markAll(ids: string[]): Promise<void> {
     if (this.marking || !this.stop) return;
     const active = this.activeOwner();
@@ -312,39 +301,6 @@ export struct YuyuNeedRoute {
     }
   }
 
-  private open(kind: 'job' | 'done' | 'request' | 'delivery' | 'message' | 'team', hostId: string, key: string,
-    group?: NeedItem[]): void {
-    if (!this.stop) return;
-    const token = JSON.stringify([kind, hostId, key]);
-    if (this.lastOpen === token && Date.now() - this.openedAt < SECOND_TAP_MS) return;
-    this.lastOpen = token;
-    this.openedAt = Date.now();
-    const gone = (): void => this.store.showToast(needWords(this.language).gone, '', undefined, 'alert');
-    if (kind === 'team') {
-      if (teamOverviewRows(this.teamState, this.language).some(r => r.teamId === hostId && r.requestId === key)) {
-        this.onOpenTeam(hostId, key);
-      } else gone();
-      return;
-    }
-    const source = this.sources.get(hostId);
-    if ((kind !== 'done' || hostId) && (!source || !this.connected(source))) return gone();
-    if (kind === 'request') {
-      const matches = this.store.globalNeedItems().filter(row => row.hostId === hostId && row.id === key);
-      if (matches.length !== 1 || !matches[0].hostOnline) return gone();
-      if (group) this.store.openRequestSheet(key, null, 'all', group);
-      else this.store.openRequestSheet(key, hostId);
-      return;
-    }
-    const target = needDestination(this.store, hostId, key, kind, this.language, this.teamState);
-    if (!target) return gone();
-    if (target.kind === 'team') this.onOpenTeamMembers(target.id);
-    else if (target.kind === 'session') this.onOpenSession(target.id);
-    else if (target.kind === 'bot') this.onOpenBot(target.hostId, target.id);
-    else if (target.kind === 'task') this.onOpenTask(target.hostId, target.id);
-    else if (target.kind === 'routine') this.onOpenRoutine(target.hostId, target.id);
-    else this.onOpenDetail(target.id, target.hostId);
-  }
-
   private cardGuard(item: NeedItem): () => boolean {
     const active = this.activeOwner();
     const source = this.sources.get(item.hostId);
@@ -352,7 +308,7 @@ export struct YuyuNeedRoute {
     const locks = securityLock.lockCount;
     const shown = needCardIdentity(item);
     return (): boolean => {
-      if (!this.pageVisible || !this.isWide || this.store.inForeground === false || !active() ||
+      if (!this.pageVisible || this.store.inForeground === false || !active() ||
         !source || !this.connected(source) || (home && home !== source &&
           (this.sources.get(home.id) !== home || home.connection !== this.connection(home.id))) ||
         securityLock.lockCount !== locks || this.security.locked || securityLock.snapshot().locked) return false;
@@ -366,7 +322,7 @@ export struct YuyuNeedRoute {
   }
 
   private openSource(item: NeedItem): void {
-    if (!this.stop || !this.pageVisible || !this.isWide || securityLock.snapshot().locked ||
+    if (!this.stop || !this.pageVisible || securityLock.snapshot().locked ||
       !this.store.globalNeedItems().some(row => row.hostId === item.hostId && row.id === item.id &&
         row.sessionId === item.sessionId && row.task?.id === item.task?.id && row.botId === item.botId)) return;
     if (item.task) this.onOpenTask(item.hostId, item.task.id);
@@ -375,40 +331,189 @@ export struct YuyuNeedRoute {
     else if (item.botId) this.onOpenBot(item.botHomeHostId ?? item.hostId, item.botId);
   }
 
+  // Pin a legacy alias to its one matching row. Losing that row must never pick a sibling.
+  private locate(): void {
+    const token = JSON.stringify([this.targetHostId, this.targetId]);
+    if (this.matched === token) return;
+    if (!this.targetId) {
+      this.matched = token;
+      this.selected = { hostId: '', key: '' };
+      this.tracker.reset();
+      return;
+    }
+    const candidates: InboxCandidate[] = [];
+    for (const row of buildUnifiedReviewItems(this.store, null)) {
+      const item = row.needItem;
+      const request = item?.request;
+      const inner = request?.asks ?? request;
+      const aliases = [item?.id ?? '', inner?.entry?.question?.requestId ?? '', request?.id ?? '', inner?.entryId ?? '', inner?.entry?.permission?.requestId ?? '',
+        item?.sessionId ?? '', row.botRequest?.id ?? '', item?.task?.id ?? ''];
+      if (item?.sessionId?.startsWith(row.hostId + '/')) aliases.push(item.sessionId.slice(row.hostId.length + 1));
+      candidates.push({ hostId: row.hostId, key: row.key, aliases });
+    }
+    for (const thread of this.store.inboxThreads()) {
+      for (const item of thread.allItems) {
+        candidates.push({ hostId: thread.hostId, key: inboxMessageReviewKey(thread.hostId, item.id),
+          aliases: [item.id, thread.hostId + '/' + item.id] });
+      }
+    }
+    const selected = resolveInboxTarget(this.targetHostId, this.targetId, candidates);
+    if (selected) this.matched = token;
+    const next: InboxTarget = selected ?? { hostId: this.targetHostId, key: '' };
+    if (next.key !== this.selected.key || next.hostId !== this.selected.hostId) this.selected = next;
+  }
+
+  private selectedThread(): InboxSenderThread | undefined {
+    if (!this.selected.key) return undefined;
+    return this.store.inboxThreads().find(thread => thread.hostId === this.selected.hostId &&
+      thread.allItems.some(msg => inboxMessageReviewKey(thread.hostId, msg.id) === this.selected.key));
+  }
+
+  private syncRead(): void {
+    const thread = this.selectedThread();
+    if (!thread) {
+      this.tracker.reset();
+      return;
+    }
+    const active = this.pageVisible && !this.security.locked && this.store.isHostConnected(thread.hostId) &&
+      !this.store.requestSheetOpen;
+    if (this.tracker.shouldAutoMarkSenderRead(thread, active, this.foreground && this.store.inForeground !== false)) {
+      void this.store.markInboxThread(thread, false);
+    }
+  }
+
+  private async threadAction(thread: InboxSenderThread, action: string): Promise<void> {
+    if (!this.stop || !this.pageVisible || securityLock.snapshot().locked || this.writing.has(thread.id)) return;
+    const source = this.sources.get(thread.hostId);
+    const live = this.store.inboxThreads().find(row => row.id === thread.id);
+    if (!source || !this.connected(source) || !live || JSON.stringify(live) !== JSON.stringify(thread)) return;
+    const active = this.activeOwner();
+    const words = needWords(this.language);
+    const strings = overviewStrings(this.language);
+    this.writing.add(thread.id);
+    let ok = false;
+    try {
+      if (action === 'read' || action === 'unread') {
+        if (action === 'unread') this.tracker.didMarkUnread(thread.id, thread.latest.id);
+        ok = await this.store.markInboxThread(live, action === 'unread');
+      } else if (action === 'mute' || action === 'unmute') {
+        ok = await this.store.changeInboxSender(live, action);
+      } else if (action === 'remove') {
+        const undo = await this.store.removeInboxSender(live);
+        if (undo && active() && this.connected(source)) {
+          if (thread.allItems.some(item => inboxMessageReviewKey(thread.hostId, item.id) === this.selected.key)) {
+            this.onSelectTarget('', '');
+          }
+          this.store.showToast(words.removed, strings.detailUndo, (): void => {
+            void undo().then((restored: boolean): void => {
+              this.store.showToast(restored ? strings.toastUndone : strings.toastUndoFailed);
+            });
+          }, 'check-circle', 4);
+          ok = true;
+        }
+      }
+      if (!ok && active() && this.connected(source)) this.store.showToast(words.writeFailed, '', undefined, 'alert');
+    } finally {
+      this.writing.delete(thread.id);
+    }
+  }
+
+  private openTeam(teamId: string, requestId: string): void {
+    if (!TEAM_INSTANCES || !this.stop || !this.pageVisible || securityLock.snapshot().locked) return;
+    if (teamOverviewRows(this.teamState, this.language).some(row => row.teamId === teamId && row.requestId === requestId)) {
+      this.onOpenWaitingDevice(teamId, requestId);
+    } else this.store.showToast(needWords(this.language).gone);
+  }
+
+  private open(row: NeedReview): void {
+    if (!this.stop || !this.pageVisible || securityLock.snapshot().locked) return;
+    const token = JSON.stringify([row.hostId, row.key]);
+    if (token === this.lastOpen && Date.now() - this.openedAt < SECOND_TAP_MS) return;
+    this.lastOpen = token;
+    this.openedAt = Date.now();
+    if (row.thread) {
+      const thread = this.store.inboxThreads().find(item => item.id === row.thread?.id);
+      if (!thread || thread.latest.id !== row.messageId) return this.store.showToast(needWords(this.language).gone);
+      if (thread.sender.kind === 'bot' && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
+        void this.store.markInboxThread(thread, false);
+        this.onOpenBot(row.hostId, thread.sender.id);
+        return;
+      }
+    } else {
+      const matches = buildUnifiedReviewItems(this.store, null).filter(item => item.hostId === row.hostId && item.key === row.key);
+      if (matches.length !== 1 || reviewItemRevision(matches[0], this.language) !== row.revision) {
+        this.store.showToast(needWords(this.language).gone);
+        return;
+      }
+    }
+    this.onSelectTarget(row.hostId, row.key);
+  }
+
+  private detailVersion(): string {
+    const item = this.store.globalNeedItems().find(row => row.hostId === this.selected.hostId && row.id === this.selected.key);
+    const home = item?.botHomeHostId;
+    return JSON.stringify([this.selected.hostId, this.readings.find(read => read.hostId === this.selected.hostId)?.cardVersion,
+      home ? this.readings.find(read => read.hostId === home)?.cardVersion : '', securityLock.lockCount,
+      this.connection(this.selected.hostId), home ? this.connection(home) : '']);
+  }
+
   @Builder
-  private Card(item: NeedItem) {
-    RequestSheet({
-      store: this.store, palette: this.palette, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
-      lang: this.language, initialItemId: item.id, scopeHostId: item.hostId, inlineCurrent: this.cardGuard(item),
-      inlineVisible: this.pageVisible,
-      inlineLinkVisible: (): boolean => !!this.stop && this.pageVisible && this.isWide && !this.store.requestSheetOpen,
-      onOpenItem: row => this.openSource(row), onOpenSession: this.onOpenSession, onOpenArtifactLink: this.onOpenArtifactLink,
-      inlineTask: (row: NeedItem, view: TaskViewSummary): void => {
-        NeedTask({
-          store: this.store, item: row, view: withSessionChanges(view, { needs: view.needs.slice(0, 1) }),
-          palette: this.palette, isDark: this.isDark, language: this.language,
-          current: this.cardGuard(row), onOpen: (): void => this.openSource(row), onOpenDocument: this.onOpenDocument,
-        });
-      },
-    });
+  private Detail() {
+    ForEach([this.detailVersion()], (version: string) => {
+      YuyuInboxDetailPage({
+        store: this.store, palette: this.palette, lang: this.language, isDark: this.isDark, embedded: this.isWide,
+        topInset: this.topInset, bottomInset: this.bottomInset, hostScope: this.selected.hostId,
+        hostId: this.selected.hostId, rowId: this.selected.key, pageVisible: this.pageVisible,
+        visitCurrent: (): boolean => !!this.stop && this.pageVisible && !this.security.locked &&
+          !securityLock.snapshot().locked && this.foreground && this.store.inForeground !== false &&
+          this.store.isHostConnected(this.selected.hostId) && version === this.detailVersion(),
+        onBack: (): void => this.onSelectTarget('', ''),
+        onSelectKey: (key: string): void => this.onSelectTarget(key ? this.selected.hostId : '', key),
+        onOpenSession: this.onOpenSession, onOpenTask: this.onOpenTask, onOpenBot: this.onOpenBot,
+        onOpenRoutine: this.onOpenRoutine, onOpenDocument: this.onOpenDocument,
+        onOpenLink: this.onOpenLink, onOpenArtifactLink: this.onOpenArtifactLink,
+        taskCard: (row: NeedItem, view: TaskViewSummary): void => {
+          NeedTask({
+            store: this.store, item: row, view: withSessionChanges(view, { needs: view.needs.slice(0, 1) }),
+            palette: this.palette, isDark: this.isDark, language: this.language,
+            current: this.cardGuard(row), onOpen: (): void => this.openSource(row),
+            onOpenDocument: (host, task, artifact, number, title, round) => this.onOpenDocument(host, artifact, title, number),
+          });
+        },
+      });
+    }, (version: string): string => version);
   }
 
   build() {
-    YuyuNeedPage({
-      store: this.store, readings: this.readings, palette: this.palette, language: this.language, isWide: this.isWide,
-      isDark: this.isDark, textSizeIndex: this.textSizeIndex, topInset: this.topInset, bottomInset: this.bottomInset,
-      reduceMotion: this.reduceMotion, requestCard: (item: NeedItem): void => { this.Card(item); }, onLeave: this.onLeave,
-      onRefresh: () => this.refresh(), onRetry: (id: string) => this.refresh(id),
-      actionGeneration: this.actionGeneration,
-      onOpenTeam: (id, key) => this.open('team', id, key),
-      onOpenRequest: (id, key, group) => this.open('request', id, key, group),
-      onBatch: (items, allow) => this.confirmBatch(items, allow),
-      onMarkAllRead: (ids: string[]) => { void this.markAll(ids); },
-      onOpenMessage: (id, key) => this.open('message', id, key),
-      onOpenDelivery: (id, key) => this.open('delivery', id, key),
-      onOpenJob: (id, key) => this.open('job', id, key), onOpenDone: (id, key) => this.open('done', id, key),
-      onOpenLegacy: this.onOpenLegacy,
-    });
+    Row() {
+      if (this.isWide || !this.targetId) {
+        Column() {
+          YuyuNeedPage({
+            store: this.store, readings: this.readings, palette: this.palette, language: this.language,
+            isWide: this.isWide, isDark: this.isDark, textSizeIndex: this.textSizeIndex, topInset: this.topInset,
+            bottomInset: this.bottomInset, selectedHost: this.selected.hostId, selectedItem: this.selected.key,
+            actionGeneration: this.actionGeneration, onRefresh: () => this.refresh(), onRetry: id => this.refresh(id),
+            onOpenTeam: (teamId, requestId) => this.openTeam(teamId, requestId), onOpen: row => this.open(row),
+            onMarkAllRead: ids => { void this.markAll(ids); },
+            onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
+          });
+        }.width(this.isWide ? '40%' : '100%').height('100%');
+      }
+      if (this.isWide || this.targetId) {
+        Column({ space: 16 }) {
+          if (this.selected.key) {
+            this.Detail();
+          } else {
+            Text(this.targetId ? needWords(this.language).gone : needWords(this.language).pick)
+              .fontColor(this.palette.ink2).fontSize(scaledFont(16, this.textSizeIndex)).textAlign(TextAlign.Center);
+            if (this.targetId) {
+              Button(needWords(this.language).inbox).onClick((): void => this.onSelectTarget('', ''));
+            }
+          }
+        }
+        .layoutWeight(1).height('100%').justifyContent(FlexAlign.Center).backgroundColor(this.palette.app);
+      }
+    }.width('100%').height('100%');
   }
 }
 
