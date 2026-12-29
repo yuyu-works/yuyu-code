@@ -219,7 +219,8 @@ extension TeamSync {
           var covered = Set<TeamDepartureSlot>()
           do throws(TeamObstacle) {
             let (_, record) = try await current(review.team, account.api.forOneSync())
-            try await retryParked(slots, held: held, team: record, excluding: [], covered: &covered, before: review.expires)
+            try await retryParked(
+              slots, held: held, team: record, excluding: [], covered: &covered, before: review.expires)
           } catch {
             switch error {
             case .tooOften: throw .rateLimited

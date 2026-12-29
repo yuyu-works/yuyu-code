@@ -94,8 +94,11 @@ extension TeamSync {
           let receipts = owed.delivered?[project ?? ""] ?? []
           let deviceID = TeamIDs.text(id)
           if (first...state.epoch).allSatisfy({
-            receipts.contains(Int($0)) || covered.contains(TeamDepartureSlot(project: project, device: deviceID, epoch: $0))
-          }) { continue }
+            receipts.contains(Int($0))
+              || covered.contains(TeamDepartureSlot(project: project, device: deviceID, epoch: $0))
+          }) {
+            continue
+          }
         }
         return .unreached
       }

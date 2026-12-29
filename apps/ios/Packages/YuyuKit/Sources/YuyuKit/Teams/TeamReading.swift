@@ -644,8 +644,9 @@ extension TeamSync {
           guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: sending) else { continue }
           do throws(TeamServerError) {
             for batch in keys.batches(of: plan.limit) {
-              guard try await deliver(
-                batch, from: own.id, project: area.project, group: id, held: held, look: look, api: look.api)
+              guard
+                try await deliver(
+                  batch, from: own.id, project: area.project, group: id, held: held, look: look, api: look.api)
               else { break }
               for key in batch { delivered[scope, default: []].insert(Int(key.epoch)) }
               held.saved.owed[id]?.delivered = delivered

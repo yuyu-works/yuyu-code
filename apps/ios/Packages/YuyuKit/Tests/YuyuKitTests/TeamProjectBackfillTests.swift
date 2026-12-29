@@ -107,7 +107,9 @@ struct TeamProjectBackfillTests {
         checkpoint.withLock { if $0 == nil { $0 = saved } }
       }
       return try await s.world.fetch(request)
-    } access: { _ in .token(phone.person.id) }
+    } access: { _ in
+      .token(phone.person.id)
+    }
     await phone.start(api).refresh()
     let posts = s.world.now.asked.filter { $0.hasSuffix("/envelopes") }
     try #require(posts.count == 2 && posts[0] != posts[1])
@@ -130,7 +132,9 @@ struct TeamProjectBackfillTests {
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
       }
       return result
-    } access: { _ in .token(phone.person.id) }
+    } access: { _ in
+      .token(phone.person.id)
+    }
     let sync = phone.start(api)
     await sync.refresh()
     #expect(s.uploads.count == 1)
@@ -278,7 +282,9 @@ struct TeamProjectBackfillTests {
         s.world.change { $0.once["\(s.project)/envelopes"] = .refusal(409, "team_conflict") }
       }
       return try await s.world.fetch(request)
-    } access: { _ in .token(s.phone.person.id) }
+    } access: { _ in
+      .token(s.phone.person.id)
+    }
     await s.phone.start(api).refresh()
     #expect(s.epochs == [[4, 3]])
     for _ in 0..<8 {
