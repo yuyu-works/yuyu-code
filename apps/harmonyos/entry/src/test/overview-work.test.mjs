@@ -85,6 +85,22 @@ function dispatch(more = {}) {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const button = (page, label) => controls(page).find(c => c.label === label);
 
+test('the filter strip starts at the card edge and leaves refresh aligned when the chips overflow', () => {
+  const { page, store } = fixture();
+  for (const props of [{}, { isWide: true }, { textSizeIndex: 5 }]) {
+    store.sessions = props.isWide || props.textSizeIndex ? [session('a', 'build')] : [];
+    const work = page(props);
+    const [strip] = all(work, 'Scroll');
+    assert.equal(strip.scrollable[0], 'ScrollDirection.Horizontal');
+    assert.equal(strip.align?.[0], 'Alignment.Start');
+    assert.equal(strip.layoutWeight[0], 1);
+    const cards = all(work, 'List')[0].padding[0];
+    const bar = all(work, 'Row').find(row => row.padding?.[0].left)?.padding[0];
+    assert.equal(bar.left, cards.left);
+    assert.equal(bar.right, cards.right);
+  }
+});
+
 test('project rows announce unread activity and state, and the fold action follows the group', () => {
   const { store, page } = fixture();
   store.sessions = [

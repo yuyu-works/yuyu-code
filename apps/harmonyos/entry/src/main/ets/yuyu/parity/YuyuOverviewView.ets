@@ -29,6 +29,7 @@ import { overviewCount, overviewDuration, overviewWords } from './YuyuOverviewTe
 import type { OverviewWords } from './YuyuOverviewText';
 
 const KINDS: OverviewKind[] = ['all', 'workflow', 'session', 'bot', 'routine'];
+const LIST_EDGE = 14;
 
 // The inbox and project list replace each other. Returning to the list should not present a
 // dismissed batch again, or carry its dismissal to another account using the same store.
@@ -334,7 +335,7 @@ export struct YuyuOverviewView {
             this.Chip(() => overviewKindName(kind, this.w()) + ' ' + this.count(kind), () => this.filter(kind), this.kind === kind);
           }, (kind: OverviewKind): string => JSON.stringify([kind, this.count(kind), this.kind, this.language]));
         }
-      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
+      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off);
       if (this.options().length || this.editing) {
         if (this.editing) {
           this.Chip(() => this.w().cancel, () => { if (!this.busy) this.cancel(); });
@@ -344,7 +345,7 @@ export struct YuyuOverviewView {
       }
       GlassButton({ icon: 'refresh', label: this.w().refresh, palette: this.palette, isDark: this.isDark,
         onTap: () => this.refresh() });
-    }.width('100%').padding({ left: 14, right: 10, top: 6, bottom: 9 });
+    }.width('100%').padding({ left: LIST_EDGE, right: LIST_EDGE, top: 6, bottom: 9 });
   }
 
   @Builder
@@ -588,7 +589,7 @@ export struct YuyuOverviewView {
             this.Chip(() => overviewCount(this.w().quietProjects, this.view.quietProjects), () => this.filter('session'));
           }
         }
-      }.width('100%').layoutWeight(1).padding({ left: 14, right: 14 }).scrollBar(BarState.Off)
+      }.width('100%').layoutWeight(1).padding({ left: LIST_EDGE, right: LIST_EDGE }).scrollBar(BarState.Off)
       .contentEndOffset(this.editing ? 14 : this.bottomInset + 14);
       if (this.editing) {
         this.BatchBar();
