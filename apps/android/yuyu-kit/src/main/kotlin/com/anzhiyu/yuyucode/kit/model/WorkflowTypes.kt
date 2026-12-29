@@ -926,7 +926,29 @@ data class TaskStepSummary(
     val endedAt: Double? = null,
     /** The short name its agent gave the latest round. */
     val generatedTitle: String? = null,
-)
+    val displayName: String? = null,
+    val mode: String? = null,
+    val roundStartedAt: Double? = null,
+) {
+    val shownName: String get() = displayName?.takeIf { it.isNotBlank() } ?: name
+    val effectiveRoundStartedAt: Double? get() = roundStartedAt ?: startedAt
+}
+
+@Serializable
+data class TaskSummaryEdge(
+    val from: String,
+    val outcome: String,
+    val to: List<String> = emptyList(),
+    val label: String? = null,
+    val end: TaskEnd? = null,
+    val back: Boolean? = null,
+    val taken: Int? = null,
+    val limit: Int? = null,
+) {
+    val isBack: Boolean get() = back == true
+    val takenCount: Int get() = taken ?: 0
+    val shownLabel: String get() = label?.takeIf { it.isNotBlank() } ?: outcome
+}
 
 /** 任务来源会话。 */
 @Serializable
@@ -962,7 +984,13 @@ data class TaskSummary(
     val updatedAt: Double = 0.0,
     val endedAt: Double? = null,
     val from: TaskFrom? = null,
+    val workflowShortName: String? = null,
+    /** Null means a legacy host. Do not infer connectors from the step order. */
+    val edges: List<TaskSummaryEdge>? = null,
+    val sendBackLimit: Int? = null,
 ) {
+    val shownWorkflowName: String get() = workflowShortName?.takeIf { it.isNotBlank() } ?: workflowName
+
     /** True while this workflow task is actively running and has not been closed or archived. */
     val isActiveWorkflowTask: Boolean
         get() = archivedAt == null && status == TaskStatus.RUNNING && end == null
