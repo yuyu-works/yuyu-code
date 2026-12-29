@@ -108,7 +108,12 @@ function phone(overrides = {}, beforeOpen = () => {}) {
       showToast: (text) => done.push(['toast', text]),
       globalNeedItems: () => items,
       isHostConnected: () => store.online,
-      resolvePermissionOutcome: async (...args) => { done.push(['permission', ...args]); return { status: 'answered' }; },
+      overviewResolutionScope: id => 'pairing/' + id,
+      resolvePermissionOutcome: async (id, request, choice, note, check) => {
+        check(request);
+        done.push(['permission', id, request, choice]);
+        return { status: 'answered' };
+      },
       submitNoticeAnswer: async (id, requestId, given) => {
         assert.deepEqual(given, [{ question: 0, choices: given[0].choices }]);
         done.push(['question', id, requestId, given[0].choices]);
@@ -193,6 +198,23 @@ test('changed content with an unchanged request id only opens the exact inbox it
     await app.press(first);
     assert.deepEqual(app.done, [['need', 'mac', 'mac/s1::req-1']]);
     assert.ok(!JSON.stringify([...on.stored]).includes('npm test'));
+  }
+});
+
+test('a queued notification decision is checked again at the point of sending', async () => {
+  for (const changed of ['request', 'computer', 'locked']) {
+    const on = phone();
+    const app = on.start([permission()]);
+    await app.post(app.items);
+    const send = app.store.resolvePermissionOutcome;
+    app.store.resolvePermissionOutcome = (...args) => {
+      if (changed === 'request') app.items[0].request.entry.permission = { ...PERMISSION, title: 'Changed' };
+      if (changed === 'computer') app.store.overviewResolutionScope = () => 'repaired';
+      if (changed === 'locked') app.page.security.locked = true;
+      return send(...args);
+    };
+    await app.press(on.button('notifActionAllowOnce'));
+    assert.equal(app.done.some(call => call[0] === 'permission'), false);
   }
 });
 

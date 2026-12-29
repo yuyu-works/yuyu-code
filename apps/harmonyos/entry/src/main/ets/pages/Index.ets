@@ -13,6 +13,7 @@ import { systemShare } from '@kit.ShareKit';
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
+  AnswerNotShown,
   ARTIFACT_LINK_PREFIX,
   closedShareSheet,
   COMPACT_SPLIT_MIN_VP,
@@ -3645,6 +3646,7 @@ struct Index {
         return;
       }
       const top = this.topRoute();
+      if (link.kind === 'overview' && top?.kind === 'overview') return;
       if (link.kind === 'new_session' && (top?.kind === 'create' ||
         (this.store.hosts.length === 0 && this.store.pairing.active))) return;
       if (IOS_PARITY_UI && link.kind === 'usage' && top?.parity?.kind === 'usage' &&
@@ -3783,16 +3785,25 @@ struct Index {
       this.openSessionWithExternalPlan(sessionId, press.entryId);
       return;
     }
+    const host = sessionId.split('/')[0];
+    const scope = this.store.overviewResolutionScope(host);
     const before = noticedRequest(this.store.globalNeedItems(), sessionId, press.requestId);
     const content = before ? NoticeSubjects.content(before) : '';
-    const verified = !!press.digest && content.length > 0 && await NoticeSubjects.digest(content) === press.digest;
-    if (this.security.locked || securityLock.isLocked) return;
+    const verified = !!scope && !!press.digest && content.length > 0 && await NoticeSubjects.digest(content) === press.digest;
+    if (this.security.locked || securityLock.isLocked || scope !== this.store.overviewResolutionScope(host)) return;
     const items = this.store.globalNeedItems();
     const target = noticedRequest(items, sessionId, press.requestId);
     if (target === undefined && (press.action === 'allow' || press.action === 'deny' || press.action === 'reply')) {
       this.tellIfGone(sessionId, press.requestId);
     }
     const matches = verified && target?.hostOnline === true && NoticeSubjects.content(target) === content;
+    const check = (id: string): void => {
+      const current = noticedRequest(this.store.globalNeedItems(), sessionId, id);
+      if (!matches || !current?.hostOnline || id !== press.requestId || this.security.locked || securityLock.isLocked ||
+        scope !== this.store.overviewResolutionScope(host) || NoticeSubjects.content(current) !== content) {
+        throw new AnswerNotShown(id);
+      }
+    };
     const asked = matches && target ? (target.request?.asks ?? target.request) : undefined;
     const entry = asked?.entry;
     if (press.action === 'allow' || press.action === 'deny') {
@@ -3807,7 +3818,7 @@ struct Index {
       ));
       if (perm !== undefined && chosen !== undefined && noticeAllows) {
         try {
-          const result = await this.store.resolvePermissionOutcome(sessionId, perm.requestId, chosen.optionId);
+          const result = await this.store.resolvePermissionOutcome(sessionId, perm.requestId, chosen.optionId, undefined, check);
           if (result.status === 'answered' || result.status === 'already_answered') return;
           if (result.error) this.store.showToast(result.error, '', undefined, 'alert', 4.5);
         } catch {
@@ -3822,7 +3833,7 @@ struct Index {
     if (press.action === 'reply' && asked?.kind === 'questions' && entry?.question !== undefined) {
       if (press.replyText.length > 0) {
         try {
-          if (await this.store.submitTypedReply(sessionId, entry.question.requestId, press.replyText)) {
+          if (await this.store.submitTypedReply(sessionId, entry.question.requestId, press.replyText, check)) {
             return;
           }
         } catch {
@@ -3832,7 +3843,7 @@ struct Index {
         const choiceAnswer = noticeQuestionChoiceAnswer(press, entry.question);
         if (choiceAnswer !== undefined) {
           try {
-            if (await this.store.submitNoticeAnswer(sessionId, entry.question.requestId, [choiceAnswer])) return;
+            if (await this.store.submitNoticeAnswer(sessionId, entry.question.requestId, [choiceAnswer], check)) return;
           } catch {
             // Fall through to open the inbox item so the user can retry interactively.
           }
@@ -3841,7 +3852,8 @@ struct Index {
         }
       }
     }
-    this.pushShell({ kind: 'need', hostId: sessionId.split('/')[0],
+    if (scope !== this.store.overviewResolutionScope(host)) return;
+    this.pushShell({ kind: 'need', hostId: host,
       targetId: press.itemId || press.requestId || press.entryId || sessionId });
     if (press.replyText.length > 0) {
       const draft = this.store.draftText(sessionId);

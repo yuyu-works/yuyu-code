@@ -11454,19 +11454,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * Answers a question with what was typed on its notification. An answer goes by the id of its
    * request, which the computer takes once. False when it was not taken, or nobody knows.
    */
-  async submitTypedReply(sessionId: string, requestId: string, text: string): Promise<boolean> {
-    return this.submitNoticeAnswer(sessionId, requestId, [{ question: 0, choices: [], text }]);
+  async submitTypedReply(sessionId: string, requestId: string, text: string, check?: AnswerCheck): Promise<boolean> {
+    return this.submitNoticeAnswer(sessionId, requestId, [{ question: 0, choices: [], text }], check);
   }
 
   /** The same for a choice on the notification. */
-  async submitNoticeAnswer(sessionId: string, requestId: string, answers: QuestionAnswer[]): Promise<boolean> {
+  async submitNoticeAnswer(sessionId: string, requestId: string, answers: QuestionAnswer[],
+    check?: AnswerCheck): Promise<boolean> {
     const refusals: Error[] = [];
     const res = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'questions',
       (wire: LiveSessions, rawSid: string, id: string): LiveSessionRequest => wire.answer(rawSid, id, answers),
       requestId,
-      undefined,
+      check,
       (error: Error): void => { refusals.push(error); },
     );
     if (res.status === 'already_answered') this.requestWasGone(sessionId);
