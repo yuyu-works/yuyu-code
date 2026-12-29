@@ -94,6 +94,18 @@ struct TeamProjectBackfillTests {
     #expect(s.epochs == [[4], [3]])
   }
 
+  @Test func aProjectRotationResumesDeliveryOnTheNextRefresh() async throws {
+    let s = try Setting()
+    let sync = s.phone.start()
+    // Let another client handle the rotation. Only the project record advances.
+    s.world.change { $0.wait(for: "something_new", in: s.project) }
+    await sync.refresh()
+    #expect(s.uploads.isEmpty)
+    s.world.renew()
+    await sync.refresh()
+    #expect(s.epochs == [[4, 3]])
+  }
+
   @Test func rotationAlreadySuppliedTheLatestKey() async throws {
     let s = try Setting()
     let another = s.world.join("New member")

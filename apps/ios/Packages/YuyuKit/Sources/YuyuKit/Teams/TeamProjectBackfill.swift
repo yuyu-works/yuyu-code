@@ -93,8 +93,7 @@ extension TeamSync {
   /// resending a sealed request after a wait.
   func backfill(_ held: Held, _ look: Look, team: TeamRecord, project: TeamRecord, id: String) async {
     guard look.listed != nil, !look.isRestoring, !look.isBehind, !look.gaps.contains(nil),
-      !look.gaps.contains(id), !held.isPaused(id), !project.state.recovering,
-      !held.renewals.contains(where: { $0.project == nil || $0.project == id }),
+      !look.gaps.contains(id), !held.isPaused(id),
       let own = held.device, let sender = team.state.devices[own.id], !sender.revoked, sender.kind <= 2,
       sender.account == account.bytes
     else { return }
@@ -102,7 +101,11 @@ extension TeamSync {
     progress.discover(team: team, project: project, sender: own.id)
     defer { if !isOver { held.saved[id].backfill = progress } }
     guard !progress.isEmpty else { return }
-    guard look.allowsDelivery(to: sender, id: TeamIDs.text(own.id)) else {
+    // A project rotation can finish without a team commit. Revisit this project on the next pass
+    // even if the team and the project list have not changed.
+    guard !project.state.recovering, !held.renewals.contains(where: { $0.project == nil || $0.project == id }),
+      look.allowsDelivery(to: sender, id: TeamIDs.text(own.id))
+    else {
       look.retryBackfill = true
       return
     }
