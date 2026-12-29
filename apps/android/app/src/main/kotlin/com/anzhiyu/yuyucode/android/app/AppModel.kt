@@ -1705,7 +1705,7 @@ class AppModel(val context: Context) {
             if (relayChanged && activeScope.instance.isSelfHosted && account.status.value is AccountStatus.SignedIn) {
                 externalPairing.relayPolicyChanged()
                 pairingOwners.values.toList().forEach { it.recheckPairingRelay() }
-                hostModels.values.toList().forEach { it.remote?.accountChanged() }
+                hostModels.values.toList().forEach { it.remote?.relayPolicyChanged() }
             }
             syncRegionsActive()
         }
@@ -2013,8 +2013,12 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications()
     }
 
-    fun buildRelayAccess(): RemoteChannel.RelayAccess =
-        activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
+    fun buildRelayAccess(): RemoteChannel.RelayAccess {
+        val owner = activeScope
+        val access = owner.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
+        if (!owner.instance.isSelfHosted) return access
+        return access.copy(companyOwner = { owner.account.profileIdentities.value })
+    }
 
     /** 根据当前默认网络能力判断是否处于仅蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）。 */
     private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean? {

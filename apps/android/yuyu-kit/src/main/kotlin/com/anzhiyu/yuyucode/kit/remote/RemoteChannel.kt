@@ -211,6 +211,8 @@ class RemoteChannel private constructor(
         val open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
         val rdProbe: suspend (String, String) -> Boolean = ::probeRdRelay,
         val rdOpen: (String, String) -> RelaySocket = ::openRdRelaySocket,
+        /** A fresh identity for every company sign-in and profile change. Personal access has none. */
+        val companyOwner: () -> Any? = { null },
         val allowsOwnRelay: (String) -> Boolean = { true },
     )
 
@@ -301,7 +303,11 @@ class RemoteChannel private constructor(
     }
 
     private sealed class AttemptResult {
-        data class Welcomed(val session: ActiveSession, val welcome: Welcome) : AttemptResult()
+        data class Welcomed(
+            val session: ActiveSession,
+            val welcome: Welcome,
+            val joining: JoiningRelay? = null,
+        ) : AttemptResult()
         data class Closing(val reason: ClosingReason) : AttemptResult()
         data class Failed(val relay: RelayProblem?, val failure: ConnectionFailure? = null) : AttemptResult()
         data object Refused : AttemptResult()
@@ -405,6 +411,36 @@ class RemoteChannel private constructor(
         var withdrawn = false
     }
     private var pairingRelay: PairingRelay? = null
+    private val joiningRelays = mutableSetOf<JoiningRelay>()
+
+    /** One actual relay per dial after joined. Keep it visible until installation under the channel lock. */
+    private inner class JoiningRelay(val forStandby: Boolean = false) {
+        private val owner = relay?.companyOwner?.invoke()
+        private val account = clientProvider().account
+        private var closed = false
+        private lateinit var reach: HostReach
+        lateinit var transport: Transport
+            private set
+
+        fun attachLocked(connection: Transport, path: HostReach): Boolean {
+            reach = path
+            transport = connection
+            if (!allowedLocked()) return false
+            joiningRelays.add(this)
+            return true
+        }
+
+        fun allowedLocked(): Boolean = !closed && !stopped &&
+            owner === relay?.companyOwner?.invoke() &&
+            (owner == null || clientProvider().account == account) &&
+            if (onKettuRelay(reach)) !officialUnavailable(reach) && clientProvider().account == account
+            else !ownRelayWithdrawn(reach)
+
+        fun releaseLocked() {
+            closed = true
+            joiningRelays.remove(this)
+        }
+    }
     private class PairingRollback {
         val reply = CompletableDeferred<JsonElement?>()
         val result = CompletableDeferred<PairingRollbackOutcome>()
@@ -1021,13 +1057,20 @@ class RemoteChannel private constructor(
 
     /** A QR or link pairing can wait indefinitely for approval before there is a session to close. */
     fun recheckPairingRelay() {
-        val transport = synchronized(lock) {
-            val checking = pairingRelay ?: return
-            if (checking.withdrawn || !ownRelayWithdrawn(checking.reach)) return
-            checking.withdrawn = true
-            checking.transport
+        val withdrawn = mutableSetOf<Transport>()
+        synchronized(lock) {
+            for (joining in joiningRelays.filterNot { it.allowedLocked() }) {
+                joining.releaseLocked()
+                if (joining.forStandby) standbyJoinEpoch++
+                withdrawn.add(joining.transport)
+            }
+            val checking = pairingRelay
+            if (checking != null && !checking.withdrawn && ownRelayWithdrawn(checking.reach)) {
+                checking.withdrawn = true
+                withdrawn.add(checking.transport)
+            }
         }
-        transport.close()
+        for (transport in withdrawn) transport.close()
     }
 
     /**
@@ -1412,7 +1455,12 @@ class RemoteChannel private constructor(
      * - Wakes disconnected or recoverable `OTHER_ACCOUNT`-ended channels so they reconnect immediately
      *   with the updated `hello.account`.
      */
-    fun accountChanged() {
+    fun accountChanged() = recheckConnections(accountChanged = true)
+
+    /** Refreshing the company list must not cancel a LAN dial or a permitted relay handshake. */
+    fun relayPolicyChanged() = recheckConnections(accountChanged = false)
+
+    private fun recheckConnections(accountChanged: Boolean) {
         recheckPairingRelay()
         val closeProbes = mutableSetOf<Transport>()
         val withdrawnLanes: List<ClientDataLane>
@@ -1425,10 +1473,10 @@ class RemoteChannel private constructor(
             checkRdViewersLocked()
             withdrawnLanes = ownDataLanes.filterValues { relay?.allowsOwnRelay(it) != true }.keys.toList()
             for (lane in withdrawnLanes) ownDataLanes.remove(lane)
-            standbyJoinEpoch += 1L
+            if (accountChanged) standbyJoinEpoch += 1L
             val signedIn = clientProvider().account
             val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
-            bindLocalPairingLocked(signedIn)
+            if (accountChanged) bindLocalPairingLocked(signedIn)
             val hostBelongsElsewhere = _host.belongsToOtherAccount(signedIn)
             val activeAccount = session?.sentAccount ?: sentAccount
             val mustDropOfficial = !signedInNow || signedIn != activeAccount
@@ -1454,6 +1502,8 @@ class RemoteChannel private constructor(
                 } else if (closeStandbyConn != null && standby == null && !currentSession.reach.isRelay) {
                     rejoinStandby = true
                 }
+            } else if (!accountChanged) {
+                if (!ended) wakeLocked()
             } else {
                 times.clearFailures()
                 clearRegionCooldownsBeforeAttempt = true
@@ -1629,6 +1679,7 @@ class RemoteChannel private constructor(
         val pairingWaiter: CompletableDeferred<KnownHost>?
         val movedTransport: Transport?
         val ownLanes: List<ClientDataLane>
+        val joining: List<Transport>
         val asides: List<AsideConnection>
         val p2pToClose: List<PeerOffer>
         synchronized(lock) {
@@ -1655,6 +1706,8 @@ class RemoteChannel private constructor(
             failbackTimerJob = null
             movedTransport = movedTarget?.session?.transport
             movedTarget = null
+            joining = joiningRelays.map { it.transport }
+            joiningRelays.clear()
             ownLanes = ownDataLanes.keys.toList()
             ownDataLanes.clear()
             asides = clearAsidesLocked()
@@ -1668,6 +1721,7 @@ class RemoteChannel private constructor(
         }
         pairingWaiter?.completeExceptionally(CancellationException("Channel stopped"))
         movedTransport?.close()
+        for (transport in joining) transport.close()
         for (lane in ownLanes) lane.close()
         for (a in asides) a.close()
         for (offer in p2pToClose) offer.close()
@@ -1764,13 +1818,18 @@ class RemoteChannel private constructor(
                     var dropStaleWelcome = false
                     var droppedPairing = false
                     val stoppedNow = synchronized(lock) {
+                        val withdrawn = result.joining?.let {
+                            val denied = !it.allowedLocked()
+                            it.releaseLocked()
+                            denied
+                        } == true
                         if (stopped) return@synchronized true
                         val currentAccount = clientProvider().account
                         val staleOfficial = onKettuRelay(active.reach) &&
                             (officialUnavailable(active.reach) || (pairing == null && active.sentAccount != currentAccount))
                         val staleOwn = ownRelayWithdrawn(active.reach) || pairingRelay?.withdrawn == true
-                        if (staleOfficial || staleOwn) {
-                            droppedPairing = currentPairing != null && staleOwn
+                        if (staleOfficial || staleOwn || withdrawn) {
+                            droppedPairing = currentPairing != null && (staleOwn || withdrawn)
                             dropStaleWelcome = true
                             return@synchronized false
                         }
@@ -2183,6 +2242,21 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun attemptRound(resume: ResumeRequest?): AttemptResult {
+        val joining = JoiningRelay()
+        var welcomed = false
+        try {
+            val result = attemptRound(resume, joining)
+            if (result is AttemptResult.Welcomed && result.session.reach.isRelay) {
+                welcomed = true
+                return result.copy(joining = joining)
+            }
+            return result
+        } finally {
+            if (!welcomed) synchronized(lock) { joining.releaseLocked() }
+        }
+    }
+
+    private suspend fun attemptRound(resume: ResumeRequest?, joining: JoiningRelay): AttemptResult {
         clearRegionCooldownsIfAsked()
         val clock = RelayTokenWait(nowMonotonicMs)
         val ctx = synchronized(lock) {
@@ -2249,6 +2323,7 @@ class RemoteChannel private constructor(
                 val work = async {
                     val key = deviceKey()
                     val opened = raceHandshakes(
+                        joining = joining,
                         addresses = directAddresses,
                         relayRoute = relayRoute,
                         hostKey = hostSnapshot.publicKey,
@@ -2287,7 +2362,9 @@ class RemoteChannel private constructor(
                             computerLive = true,
                             p2p = peers != null,
                         )
-                        if (pairingDev != null) synchronized(lock) {
+                        synchronized(lock) {
+                            if (opened.reach.isRelay && !joining.allowedLocked()) throw PairingException.Dropped()
+                            if (pairingDev == null) return@synchronized
                             check(!stopped && pairingRollback == null)
                             val reach = opened.reach
                             if (reach is HostReach.Relay && !onKettuRelay(reach)) {
@@ -2445,6 +2522,7 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun raceHandshakes(
+        joining: JoiningRelay,
         addresses: List<DirectAddress>,
         relayRoute: (suspend () -> Pair<Transport, HostReach>)?,
         hostKey: ByteArray,
@@ -2505,9 +2583,9 @@ class RemoteChannel private constructor(
                 val res = runCatching {
                     val (tr, reach) = relayRoute()
                     openedTransport = tr
-                    if (!raceJob.isActive) {
+                    if (!synchronized(lock) { raceJob.isActive && joining.attachLocked(tr, reach) }) {
                         tr.close()
-                        throw CancellationException("Handshake race already finished")
+                        throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
                     }
                     val route = withTimeoutOrNull(clock.remainingMs(dialLimitMs)) {
                         shake(tr, reach, hostKey, key, psk)
@@ -2563,10 +2641,7 @@ class RemoteChannel private constructor(
                         val res = outcome.result
                         if (res.isSuccess) {
                             val opened = res.getOrThrow()
-                            val unavailable = !outcome.isDirect && synchronized(lock) {
-                                (onKettuRelay(opened.reach) && officialUnavailable(opened.reach)) ||
-                                    ownRelayWithdrawn(opened.reach)
-                            }
+                            val unavailable = !outcome.isDirect && synchronized(lock) { !joining.allowedLocked() }
                             if (unavailable) {
                                 opened.transport.close()
                                 continue
@@ -2574,7 +2649,7 @@ class RemoteChannel private constructor(
                             winner = opened
                         } else {
                             val err = res.exceptionOrNull()
-                            if (err is RefusedException) {
+                            if (err is RefusedException && (outcome.isDirect || synchronized(lock) { joining.allowedLocked() })) {
                                 refused = true
                                 onRefused()
                             }
@@ -2609,6 +2684,7 @@ class RemoteChannel private constructor(
             )
         } finally {
             raceJob.cancel()
+            if (winner?.reach?.isRelay != true) synchronized(lock) { joining.releaseLocked() }
             results.close()
             while (true) {
                 val late = results.tryReceive().getOrNull() ?: break
@@ -4378,6 +4454,7 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun joinStandby() {
+        val joining = JoiningRelay(forStandby = true)
         val prep = synchronized(lock) {
             val active = session
             if (stopped || ended || !foreground || joiningStandby || standby != null || aside != null ||
@@ -4412,7 +4489,7 @@ class RemoteChannel private constructor(
                             !stopped && connectionId == prep.fromConn && standbyJoinEpoch == prep.fromEpoch &&
                                 session != null && standby == null && aside == null &&
                                 (!onKettuRelay(reach) || clientProvider().account == prep.fromAccount) &&
-                                standbyReachAllowedLocked(reach)
+                                standbyReachAllowedLocked(reach) && joining.attachLocked(tr, reach)
                         }
                         if (!allowedBeforeShake) return@withTimeoutOrNull null
                         shake(tr, reach, prep.hostKey, prep.deviceKey, null)
@@ -4429,7 +4506,7 @@ class RemoteChannel private constructor(
                         session == null || standby != null || aside != null ||
                         handoff == null || token == null ||
                         (onKettuRelay(opened.reach) && clientProvider().account != prep.fromAccount) ||
-                        !standbyReachAllowedLocked(opened.reach)
+                        !standbyReachAllowedLocked(opened.reach) || !joining.allowedLocked()
                     ) {
                         return@synchronized
                     }
@@ -4453,13 +4530,17 @@ class RemoteChannel private constructor(
                         }
                         times.sample(opened.reach.pathKey, opened.rttMs.toDouble())
                         standby = makeAsideLocked(handoff, ch, opened.reach, dialedMs)
+                        joining.releaseLocked()
                         handedOff = true
                     } catch (_: Throwable) {
                         handedOff = false
                     }
                 }
             } finally {
-                if (!handedOff) transport?.close()
+                if (!handedOff) {
+                    synchronized(lock) { joining.releaseLocked() }
+                    transport?.close()
+                }
             }
             relay?.regions?.let(::leaveBarredRelays)
         } finally {
