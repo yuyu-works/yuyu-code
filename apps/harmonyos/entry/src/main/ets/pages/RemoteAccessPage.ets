@@ -1888,7 +1888,8 @@ export struct RemoteAccessPage {
                       })
                         .placeholderColor(this.palette.faint)
                         .type(InputType.Number)
-                        .height(38)
+                        .constraintSize({ minHeight: 40 })
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                         .layoutWeight(1)
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1900,8 +1901,9 @@ export struct RemoteAccessPage {
                           this.directPortError = '';
                         });
                       Button(providersThemesStrings(this.strings.language).save)
-                        .height(38)
-                        .padding({ left: 14, right: 14 })
+                        .constraintSize({ minHeight: 40 })
+                        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
                         .borderRadius(10)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.onFill)

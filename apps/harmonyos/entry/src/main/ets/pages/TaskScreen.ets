@@ -1277,7 +1277,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
@@ -1286,7 +1288,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).save).fontSize(14).fontWeight(600).fontColor(this.palette.onFill);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.control)
@@ -1328,7 +1332,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)

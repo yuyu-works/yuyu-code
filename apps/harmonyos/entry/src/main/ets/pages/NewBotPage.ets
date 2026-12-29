@@ -1037,7 +1037,8 @@ export struct NewBotPage {
                     .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(10)
-                    .height(38)
+                    .constraintSize({ minHeight: 40 })
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                     .onChange((v: string): void => {
                       this.name = v;
                       if (!this.handleEditedManually) {
@@ -1056,8 +1057,8 @@ export struct NewBotPage {
                       .fontColor(this.palette.ink)
                       .backgroundColor(Color.Transparent)
                       .layoutWeight(1)
-                      .height(34)
-                      .padding(0)
+                      .constraintSize({ minHeight: 38 })
+                      .padding({ top: 6, bottom: 6 })
                       .onChange((v: string): void => {
                         this.handle = sanitizeBotHandleInput(v);
                         this.handleEditedManually = true;

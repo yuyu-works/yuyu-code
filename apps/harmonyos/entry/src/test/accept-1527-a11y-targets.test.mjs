@@ -931,3 +931,20 @@ test('BotSettingsPage, BotChannelEntryPage, BotWebhookDetailPage, and BotWorkRec
   assert.ok(!bwr.includes(".layoutWeight(1)\n              .height(34)\n              .padding(0)"), 'BotWorkRecordPage search input should grow with large text');
   assert.ok(bwr.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })\n              .accessibilityRole(AccessibilityRoleType.BUTTON)\n              .accessibilityText(botV2Strings(this.lang()).close)"), 'BotWorkRecordPage clear search button should have 48x48 hit target and label');
 });
+
+test('TaskScreen, RemoteAccessPage, NewBotPage, and TaskDocumentScreen grow fixed-height form buttons and inputs', () => {
+  const ts = readEts('pages/TaskScreen.ets');
+  assert.ok(!ts.includes("Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);\n          }\n          .height(38)"), 'TaskScreen rename buttons should grow with large text');
+
+  const ra = readEts('pages/RemoteAccessPage.ets');
+  assert.ok(!ra.includes(".type(InputType.Number)\n                        .height(38)"), 'RemoteAccessPage direct port input should grow with large text');
+  assert.ok(!ra.includes("Button(providersThemesStrings(this.strings.language).save)\n                        .height(38)"), 'RemoteAccessPage save port button should grow with large text');
+
+  const nb = readEts('pages/NewBotPage.ets');
+  assert.ok(!nb.includes(".borderRadius(10)\n                    .height(38)\n                    .onChange((v: string): void => {"), 'NewBotPage name input should grow with large text');
+  assert.ok(!nb.includes(".layoutWeight(1)\n                      .height(34)\n                      .padding(0)"), 'NewBotPage handle input should grow with large text');
+
+  const td = readEts('pages/TaskDocumentScreen.ets');
+  assert.ok(!td.includes("Button(documentWords(this.lang).sendReply)\n                  .height(36)"), 'TaskDocumentScreen reply button should grow with large text');
+  assert.ok(!td.includes("Button(documentWords(this.lang).add)\n          .height(38)"), 'TaskDocumentScreen add comment button should grow with large text');
+});

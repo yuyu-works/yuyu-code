@@ -737,7 +737,8 @@ export struct TaskDocumentScreen {
                     else this.replyDrafts.delete(thr.id);
                   });
                 Button(documentWords(this.lang).sendReply)
-                  .height(36).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
                   .onClick((): void => { void this.threadAction([thr], 'reply'); });
               }.width('100%');
@@ -809,7 +810,8 @@ export struct TaskDocumentScreen {
           .enabled(!this.commentBusy)
           .onChange((value: string): void => { this.commentText = value; });
         Button(documentWords(this.lang).add)
-          .height(38).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+          .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.canComment() && this.commentText.trim().length > 0)
           .onClick((): void => { void this.postComment(); });
       }.width('100%');
