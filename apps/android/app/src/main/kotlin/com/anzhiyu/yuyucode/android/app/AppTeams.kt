@@ -379,7 +379,10 @@ internal class AppTeams(
     fun letIn(request: String): LettingIn = lettingIn.getOrPut(request, ::LettingIn)
 
     suspend fun lookAtWaiting(team: String) {
-        directory?.lookAtWaiting(team)
+        val directory = directory ?: return
+        // An open approval page polls every few seconds. Leave restores to the directory's timer.
+        if (directory.state.value.teams.any { it.id == team && it.isRestoring }) return
+        directory.lookAtWaiting(team)
     }
 
     /** Null without teams to look it up in. */
