@@ -236,7 +236,7 @@ type OwnerDecision = 'disconnected' | 'read-only'
 // finishes, so count that refresh too and serialize every start with an idle stop.
 class HostPermissions extends DesktopPermissions {
   private bridgeOps = 0
-  private idleStopInFlight: Promise<void> | null = null
+  idleStopInFlight: Promise<void> | null = null
 
   override async connect<T>(work: () => Promise<T>): Promise<T> {
     this.bridgeOps++
@@ -438,7 +438,10 @@ export class RemoteDesktopHostService {
       if (runState.state === 'failed' || runState.state === 'off') {
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
-        } else if (this.windowGates.size > 0) {
+        } else if (
+          this.windowGates.size > 0 &&
+          (runState.state === 'failed' || !this.permissions.idleStopInFlight)
+        ) {
           this.revokeComputerLive('remote_disabled')
         }
       }
