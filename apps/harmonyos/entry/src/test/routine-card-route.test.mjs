@@ -17,6 +17,7 @@ test('one detail destination opens the routine card page in both release and deb
       popRoute: () => actions.push('back'), openSessionInStack: id => actions.push(id),
       openNewRoutine: (_, rt) => actions.push(rt.id),
       openBot: (host, id) => actions.push([host, id]), openArtifactViewer: art => actions.push(art.title),
+      openNewSession: (host, projectPath) => actions.push(['repair', host, projectPath]),
     });
     page.ActiveNavRoute({ kind: 'routine_detail', hostId: 'host', routineId: 'daily' });
     const [[kind, shown]] = actions;
@@ -27,7 +28,8 @@ test('one detail destination opens the routine card page in both release and deb
     shown.onOpenSession('host/session');
     shown.onDuplicate({ id: 'daily' });
     shown.onBack();
-    assert.deepEqual(actions.slice(1), ['host/session', 'daily', 'back']);
+    shown.onRepair('host', '/work/app');
+    assert.deepEqual(actions.slice(1), ['host/session', 'daily', 'back', ['repair', 'host', '/work/app']]);
   }
 });
 
@@ -39,7 +41,7 @@ test('legacy main tabs and split slot open YuyuRoutinesRoute in release and debu
       ...cards, IOS_PARITY_UI: false, BuildProfile: { DEBUG: debug },
       AppStorage: { get: () => '' }, TAB_TOP_BAR_HEIGHT: 54, DOCK_HEIGHT: 60, BOTTOM_DOCK_HEIGHT: 56, GLASS_MATERIAL: {},
 
-      YuyuRoutinesRoute: props => mounted.push(['new', props.root, props.scopeHostId]),
+      YuyuRoutinesRoute: props => mounted.push(['new', props.root, props.scopeHostId, props]),
       RoutinesTabView: () => mounted.push(['old']),
       TabTopBar: props => topBars.push(props.currentTab),
       RequestBar: () => {}, HomeSessionsTab: () => {}, ArtifactsTabView: () => {}, UsageTabView: () => {},
@@ -53,14 +55,19 @@ test('legacy main tabs and split slot open YuyuRoutinesRoute in release and debu
       hdsTabBarBottomMargin: () => 12, requestBarBottomMargin: () => 80, usageRefreshing: () => false,
       accountId: () => '', accountInitial: () => 'A', accountAvatarUrl: () => '', overviewCount: () => 0,
       switchToTab: () => {}, openNewRoutine: () => {}, openRoutine: () => {}, openSessionInStack: () => {},
+      openNewSession: (host, projectPath) => mounted.push(['repair', host, projectPath]),
     });
     page.build = () => page.SplitDetailSlot();
     textOn(page);
-    assert.deepEqual(mounted, [['new', true, '']]);
+    assert.deepEqual(mounted.map(([kind, root, host]) => [kind, root, host]), [['new', true, '']]);
+    mounted[0][3].onRepair('h1', '/work/app');
+    assert.deepEqual(mounted[1], ['repair', 'h1', '/work/app']);
     mounted.length = 0;
     page.build = () => page.OldMainTabs();
     textOn(page);
-    assert.deepEqual(mounted, [['new', true, '']]);
+    assert.deepEqual(mounted.map(([kind, root, host]) => [kind, root, host]), [['new', true, '']]);
+    mounted[0][3].onRepair('h1', null);
+    assert.deepEqual(mounted[1], ['repair', 'h1', null]);
     assert.deepEqual(topBars, []);
     page.currentTab = 0;
     textOn(page);
