@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import android.app.Application
+import android.content.res.Configuration
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -40,23 +42,47 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.theme.AppearanceMode
+import com.anzhiyu.yuyucode.android.theme.ThemePreviewColors
+import com.anzhiyu.yuyucode.android.ui.bots.BotDirectoryCard
+import com.anzhiyu.yuyucode.android.ui.bots.ScopedBotItem
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.main.RouteHostGate
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewPanoramaView
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilter
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilterCounts
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewItem
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewQueuePane
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineClock
+import com.anzhiyu.yuyucode.android.ui.routines.RoutinePageContent
+import com.anzhiyu.yuyucode.android.ui.routines.RoutinePageState
 import com.anzhiyu.yuyucode.android.ui.session.SessionTitleSubtitle
 import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
+import com.anzhiyu.yuyucode.android.ui.settings.AppearancePreviewCard
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
+import com.anzhiyu.yuyucode.kit.model.HostLoad
+import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
+import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
+import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
@@ -91,7 +117,7 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LargeTextAndNarrowLayoutTest {
 
-    private class Scene(
+    internal class Scene(
         private val window: ViewGroup,
         private val widthPx: Int,
         private val heightPx: Int,
@@ -226,7 +252,7 @@ class LargeTextAndNarrowLayoutTest {
         }
     }
 
-    private fun withScene(
+    internal fun withScene(
         widthDp: Int,
         heightDp: Int,
         fontScale: Float,
@@ -258,6 +284,139 @@ class LargeTextAndNarrowLayoutTest {
             job.cancel()
             RuntimeEnvironment.setFontScale(1f)
             YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    @Test
+    fun runNowDoesNotCoverRoutineDetailsAtLargeText() = withComputer { app, host ->
+        val page = RoutinePageState(app, host, "daily", CoroutineScope(Dispatchers.Main.immediate))
+        page.accept(Routine(
+            id = "daily", name = "Daily project check", prompt = "Check the reports", agentId = "claude-code",
+            trigger = RoutineTrigger(schedule = Schedule.Every(60, 0.0)), nextRunAt = 3_600_000.0,
+        ))
+        val clock = RoutineClock(0L, java.time.ZoneOffset.UTC, zh = false, use24 = true)
+        for (width in listOf(320, 412)) {
+            withScene(width, 568, 2f, content = {
+                RoutinePageContent(page, host.state.value, clock, online = true, back = {}, navigate = {})
+            }) {
+                val button = assertButtonOnScreen("Run now")
+                assertTrue(requireNotNull(scroller()).boundsInRoot.bottom <= button.boundsInRoot.top)
+            }
+        }
+    }
+
+    @Test
+    fun runningJobsStayBelowTheScrollableReviewList() = withComputer { _, host ->
+        val state = host.state.value
+        val source = NeedItem(
+            host, state, null, NeedItem.Kind.BotMain(BotView("bot", "Assistant"), "s", null), null, 1.0,
+        )
+        val entries = List(8) { n ->
+            val entry = WaitingRequestEntry("entry$n", source, samplePermissionRequests().first(), askedAt = 1.0)
+            OverviewReviewItem.Blocking("item$n", entry, host, state, 1L, false)
+        }
+        withScene(320, 640, 2f, content = {
+            OverviewReviewQueuePane(
+                filteredTeamItems = emptyList(),
+                filteredGroups = OverviewDecisionGroups(entries, emptyList(), emptyList(), OverviewDecisionCounts(8, 0, 0)),
+                activeFilter = OverviewReviewFilter.All, filterCounts = OverviewReviewFilterCounts(8, 8, 0, 0, 0),
+                onSelectFilter = {}, selectedItemKey = null, highlightSelection = false, selecting = false,
+                selectedBatchEntryIds = emptySet(), visibleSafeEntryIds = emptySet(), batchBusy = false,
+                onToggleSelectEntry = {}, onToggleSelectAllSafe = {}, onRunBatchAllow = {},
+                onOpenItem = {}, onOpenTeamItem = {}, allHostStates = mapOf(host.id to state),
+                answersByHost = emptyMap(), requestSnapshot = RequestStore.Snapshot(),
+                showHostInRows = false, nowMs = 1L, runningJobsCount = 4,
+                showFloatingPanoramaFooter = true, onGoToPanorama = {},
+            )
+        }) {
+            val button = assertButtonOnScreen(YuyuStrings.tf("%lld jobs running", 4L))
+            assertTrue(requireNotNull(scroller()).boundsInRoot.bottom <= button.boundsInRoot.top)
+        }
+    }
+
+    @Test
+    fun panoramaKeepsLoadAndReviewCountsReadableAtLargeText() = withComputer { app, host ->
+        val online = host.state.value.copy(
+            linkVisual = HostLinkVisual.Online,
+            load = HostLoad(0.0, HostLoad.Cpu(25.0, 4.0), HostLoad.Memory(1.0, 4.0)),
+        )
+        withScene(320, 820, 2f, content = {
+            OverviewPanoramaView(
+                app = app, isWide = false, scopedHosts = listOf(host to online), effectiveHostFilter = null,
+                reviewCounts = OverviewDecisionCounts(18, 2, 1), liveJobs = emptyList(),
+                routinesByHost = emptyMap(), refreshNonce = 0, nowMs = 0L,
+                onGoToReview = {}, onNavigate = {}, onSwitchSection = {}, onShowToast = {},
+            )
+        }) {
+            for (label in listOf("CPU 25%", "Mem 25%")) {
+                val (_, layout) = assertTextUnclipped(label)
+                assertEquals(1, layout.lineCount)
+            }
+            val summary = YuyuStrings.tf("%lld blocking · %lld review · %lld failed", 18L, 2L, 1L)
+            assertFalse(assertTextUnclipped(summary).second.hasVisualOverflow)
+        }
+    }
+
+    private fun withComputer(test: (AppModel, HostModel) -> Unit) {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        val host = HostModel(
+            KnownHost(name = "Studio", publicKey = ByteArray(32) { 4 }),
+            FixtureChannel(), deviceCache = null, app = app, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            test(app, host)
+        } finally {
+            host.stop()
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
+    }
+
+    @Test
+    fun selectedSystemAppearanceKeepsTheWholeLabelAtLargeText() {
+        withScene(320, 640, 2f, locale = "zh-CN", content = {
+            Row(Modifier.size(260.dp, 300.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AppearanceMode.entries.forEach { mode ->
+                    AppearancePreviewCard(
+                        mode, ThemePreviewColors.kettu(false), ThemePreviewColors.kettu(true),
+                        selected = mode == AppearanceMode.System, onClick = {}, modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }) {
+            val (_, layout) = assertTextUnclipped(YuyuStrings.t("System"))
+            assertFalse(layout.hasVisualOverflow)
+            assertTrue(layout.lineCount <= 2)
+        }
+    }
+
+    @Test
+    fun personalBotNameFitsBesideItsControlsAtLargeText() {
+        val host = HostModel(
+            KnownHost(name = "Studio", publicKey = ByteArray(32) { 2 }),
+            FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val bot = BotView(id = "bot", name = "My assistant", handle = "helper")
+            val item = ScopedBotItem(
+                host, host.state.value.copy(supportsPersonalAgent = true), bot, emptyList(),
+                isPersonalAgent = true,
+            )
+            withScene(320, 700, 2f, content = {
+                Box(Modifier.size(288.dp, 600.dp)) {
+                    BotDirectoryCard(item, true, {}, {}, {}, {}, {})
+                }
+            }) {
+                val (name, layout) = assertTextUnclipped(bot.name)
+                assertTrue(name.boundsInRoot.width >= layout.size.width - 1f)
+                val last = layout.lineCount - 1
+                assertFalse(layout.isLineEllipsized(last))
+                assertEquals(bot.name.length, layout.getLineEnd(last, visibleEnd = true))
+                assertTrue(layout.getLineRight(last) <= name.boundsInRoot.width + 1f)
+                assertTrue(hasText("@helper"))
+            }
+        } finally {
+            host.stop()
         }
     }
 
@@ -467,6 +626,41 @@ class LargeTextAndNarrowLayoutTest {
             scrollToEnd()
             assertFalse(hasText(hint))
             assertTrue(answers.isEmpty())
+        }
+    }
+
+    @Test
+    fun longEditsScrollWithTheirActionsOnTabletLandscapeAndUnfoldedScreens() {
+        val request = ThreadRequest.Permission(
+            tool = ToolEntry(
+                id = "edits", title = "Edit files", toolKind = ToolEntry.Kind.EDIT,
+                content = (1..3).map { file ->
+                    ToolContent.Diff(path = "file$file.txt", newText = (1..9).joinToString("\n"))
+                },
+            ),
+            permission = samplePermissionRequests().first().permission.copy(reason = null),
+        )
+        for ((width, height) in listOf(800 to 1280, 892 to 412, 720 to 675)) {
+            val pause = settledPause(listOf(request))
+            withScene(width, height, 1.5f, content = {
+                val config = Configuration(LocalConfiguration.current).apply {
+                    screenWidthDp = width
+                    screenHeightDp = height
+                    smallestScreenWidthDp = minOf(width, height)
+                }
+                CompositionLocalProvider(LocalConfiguration provides config) {
+                    RequestDock(
+                        listOf(request), pause, activeIndex = 0, onSelectIndex = {},
+                        replyInstead = false, onToggleReplyInstead = {}, onAnswer = { _, _, _ -> },
+                    )
+                }
+            }) {
+                val action = YuyuStrings.t("Reject with note…")
+                assertFalse(hasText(YuyuStrings.t("Scroll down")))
+                assertTrue(findTextNode(action).first.boundsInRoot.height == 0f)
+                scrollToEnd()
+                assertButtonOnScreen(action)
+            }
         }
     }
 

@@ -1864,7 +1864,7 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
 
     const tools = await router.tools(server, caller)
     expect(tools).toEqual([])
-    expect(remote.calls()).toBe(1)
+    expect(remote.calls()).toBe(3)
     expect(logs.some((msg) => msg.includes('empty-pager'))).toBe(true)
     expect(
       logs.every((msg) => !msg.includes('127.0.0.1') && !msg.includes('top-secret-value')),
@@ -1899,7 +1899,7 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
     expect(logs.every((msg) => !msg.includes('top-secret-value'))).toBe(true)
   })
 
-  it('stops when a page returns only already-seen tools even with a fresh cursor', async () => {
+  it('stops after consecutive pages of already-seen tools even with fresh cursors', async () => {
     const remote = await pagedHttpServer((cursor, call) => {
       if (call > 20) return { tools: [] }
       if (cursor === undefined) {
@@ -1916,18 +1916,18 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
 
     const tools = await router.tools(server, caller)
     expect(tools.map((t) => t.name)).toEqual(['alpha'])
-    expect(remote.calls()).toBe(2)
+    expect(remote.calls()).toBe(4)
     expect(logs.some((msg) => msg.includes('dup-pager'))).toBe(true)
   })
 
-  it('caps pagination at the maximum page limit and preserves tools collected so far', async () => {
+  it('continues past an empty intermediate page and page 100', async () => {
     const remote = await pagedHttpServer((_cursor, call) =>
-      call < 150
-        ? {
+      call === 2
+        ? { tools: [], nextCursor: 'p2' }
+        : {
             tools: [{ name: `tool-${call}`, inputSchema: { type: 'object' } }],
-            nextCursor: `p${call}`,
-          }
-        : { tools: [] },
+            ...(call < 101 ? { nextCursor: `p${call}` } : {}),
+          },
     )
     const server = httpServerDef(remote.url, 'many-pages')
     const { router, logs, dir } = await setup([server])
@@ -1936,9 +1936,9 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
     const tools = await router.tools(server, caller)
     expect(tools).toHaveLength(100)
     expect(tools[0]?.name).toBe('tool-1')
-    expect(tools[99]?.name).toBe('tool-100')
-    expect(remote.calls()).toBe(100)
-    expect(logs.some((msg) => msg.includes('many-pages'))).toBe(true)
+    expect(tools[99]?.name).toBe('tool-101')
+    expect(remote.calls()).toBe(101)
+    expect(logs.some((msg) => msg.includes('many-pages'))).toBe(false)
   })
 
   it('keeps paginating when Kettu itself filters out every tool on an earlier page via toolsOff', async () => {

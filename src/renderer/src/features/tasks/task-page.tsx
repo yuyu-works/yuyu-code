@@ -247,10 +247,14 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       viewStatus: view.status,
       round: latestRound(view, effectiveStepId),
     }) === 'queue'
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   const writes =
     !gone &&
     !away &&
     (openStepId ? !live && redoing === openStepId : live || task.status !== 'running')
+=======
+  const writes = !gone && !away && (live ? !openStepId : redoing === effectiveStepId)
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   const notices = (
     <>
       <SourceNotice task={task} view={view} source={source} />
@@ -317,7 +321,11 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
             </div>
           </div>
         )}
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
         <div className="k-wfp__foot relative z-10" hidden={!writes}>
+=======
+        <div className="k-wfp__foot" hidden={!writes}>
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
           <StepActionComposer
             key={task.id}
             task={task}
@@ -339,10 +347,17 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           source={source}
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
-          redoing={writes}
+          redoing={writes && !workbenchLayout.showNarrowInspector}
           onTabChange={setUserTab}
           focusNeed={focusNeed}
-          onRedo={(on) => setRedoing(on ? effectiveStepId : null)}
+          onRedo={(on) => {
+            setRedoing(on ? effectiveStepId : null)
+            if (on && workbenchLayout.showNarrowInspector) {
+              // Uncover the page composer and keep its target even if the active step changes.
+              setSelectedStepId(effectiveStepId)
+              setInspectorPref(false)
+            }
+          }}
           onClose={() => {
             setInspectorPref(false)
             setSelectedStepId(null)

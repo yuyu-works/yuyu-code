@@ -159,6 +159,7 @@ class ShareSession(private val id: String, private val client: HostClient) {
             input.connection != connection -> Availability.Loading
             read == Availability.CheckFailed && failed == null -> Availability.Failed
             read != Availability.Ready -> read
+            status?.canShare(id, client.cloudSharing) != true -> Availability.Forbidden
             pending && !(input.companyOff && page == null) -> Availability.Pending
             page == null && !input.companyOff && failed == null && input.cloudEnabled &&
                 service?.account != null && !service.canShare && status?.cloudflare == null &&
@@ -176,8 +177,9 @@ class ShareSession(private val id: String, private val client: HostClient) {
         if (request != 0L) return
         val before = event
         val prior = write
-        val answer = client.sharingStatus()
-        if (request == 0L && before == event && prior === write) applyStatus(answer)
+        val answer = runCatching { client.sharingStatus() }
+        currentCoroutineContext().ensureActive()
+        if (request == 0L && before == event && prior === write) applyStatus(answer.getOrThrow())
     }
 
     /** An event may be the answer itself. A conflicting response cannot authorize a write. */

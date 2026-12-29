@@ -325,6 +325,7 @@ interface PendingGate {
 /** Original payload of a steered message waiting in Pi's steering queue. */
 interface PendingSteer {
   text: string
+  commentBatchId?: string
   images: readonly PiImage[]
   content?: readonly UserContent[]
   acked: boolean
@@ -2644,6 +2645,7 @@ export class PiConnection implements AgentConnection {
     const pending: PendingSteer = {
       text: message,
       images,
+      ...(options?.commentBatchId ? { commentBatchId: options.commentBatchId } : {}),
       ...(content ? { content } : {}),
       acked: false,
     }
@@ -2835,7 +2837,8 @@ export class PiConnection implements AgentConnection {
         return
       case 'queue_update':
         session.queued = (event.steering?.length ?? 0) + (event.followUp?.length ?? 0)
-        this.reconcilePendingSteers(session, event.steering ?? [])
+        // An empty queue can precede the clear_queue reply that needs the original steers.
+        if (!proc.cancelling) this.reconcilePendingSteers(session, event.steering ?? [])
         return
       case 'thinking_level_changed':
         if (event.level !== session.level) {
@@ -3180,9 +3183,10 @@ export class PiConnection implements AgentConnection {
   }
 
   private toRequeued(item: PendingSteer): RequeuedMessage {
-    if (item.images.length === 0 && !item.content) return item.text
+    if (item.images.length === 0 && !item.content && !item.commentBatchId) return item.text
     return {
       text: item.text,
+      ...(item.commentBatchId ? { commentBatchId: item.commentBatchId } : {}),
       ...(item.images.length > 0
         ? {
             images: item.images.map((image) => ({

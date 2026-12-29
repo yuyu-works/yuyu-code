@@ -32,7 +32,7 @@ import {
   type BackgroundWorkState,
 } from './scheduled-tasks'
 export { backgroundWorkState, isScheduledOnlyBackground, type BackgroundWorkState }
-import type { CommentBatchMessage } from './artifact-comments'
+import type { CommentBatchMessage, SentThreadScope } from './artifact-comments'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -4405,6 +4405,8 @@ export interface HostContract
       content: UserContent[]
       comments?: QueuedComments
       commentBatch?: CommentBatchMessage
+      /** Create the batch with this send. Never stored in the queued prompt or transcript. */
+      commentScopes?: SentThreadScope[]
       language?: string
       /**
        * The client's id of this message, as on every other method that sends one: a retry with it

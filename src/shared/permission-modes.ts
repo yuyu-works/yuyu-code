@@ -640,14 +640,39 @@ export function narrowTaskPermissionPolicy(
   return base
 }
 
+/** Recover a native choice saved before its harness was ranked, without changing the task. */
+export function normalizeStepPermissionPolicy(
+  policy: TaskPermissionPolicy | null,
+): TaskPermissionPolicy | null {
+  if (!policy?.agentId || !policy.mode) return policy
+  const source = harnessOf(policy.agentId)
+  if (!isRankedHarness(source)) return policy
+  const native = permissionModeRank(source, policy.mode)
+  if (native === null) return policy
+  const rank = Math.min(
+    native,
+    policy.level ? workflowPermissionRank(policy.level) : FULL_ACCESS_RANK,
+    policy.ceiling ? workflowPermissionRank(policy.ceiling) : FULL_ACCESS_RANK,
+    policy.readOnly ? 1 : FULL_ACCESS_RANK,
+  ) as ModeRank
+  const level = workflowPermissionForRank(rank)
+  if (native > rank) {
+    const limited = { ...policy, level }
+    delete limited.mode
+    return limited
+  }
+  return level === policy.level ? policy : { ...policy, level }
+}
+
 /**
  * Whether `policy` has no ranked level applicable to `targetAgentId` and should fall back to
  * `targetAgentId`'s configured default mode before applying any step ceiling.
  */
 export function needsStepDefaultPermissionFallback(
-  policy: TaskPermissionPolicy | null,
+  saved: TaskPermissionPolicy | null,
   targetAgentId: AgentId,
 ): boolean {
+  const policy = normalizeStepPermissionPolicy(saved)
   return (
     policy === null ||
     (policy.level === null &&
@@ -660,10 +685,11 @@ export function needsStepDefaultPermissionFallback(
  * `policy`, narrowing without ever widening beyond the agent default.
  */
 export function applyStepDefaultPermissionFallback(
-  policy: TaskPermissionPolicy | null,
+  saved: TaskPermissionPolicy | null,
   fallback: TaskPermissionPolicy | null,
 ): TaskPermissionPolicy | null {
-  if (fallback === null) return policy
+  const policy = normalizeStepPermissionPolicy(saved)
+  if (fallback === null || policy?.level != null) return policy
   const cap =
     policy?.ceiling !== undefined
       ? { level: policy.ceiling, ...(policy.readOnly ? { readOnly: true } : {}) }
@@ -831,7 +857,8 @@ export function resolveWorkflowStepPermission(input: {
   targetConfig?: readonly ConfigOption[]
   allowFullAccess?: boolean
 }): { mode: { optionId: string; value: string } | null; fullAccess: boolean } {
-  const { policy, targetAgentId, targetConfig, allowFullAccess = true } = input
+  const { targetAgentId, targetConfig, allowFullAccess = true } = input
+  const policy = normalizeStepPermissionPolicy(input.policy)
   if (!policy) return { mode: null, fullAccess: false }
 
   const targetHarness = harnessOf(targetAgentId)

@@ -532,6 +532,7 @@ extension ElicitationLinkApproval {
 struct ApprovedElicitationLink: View {
   let link: ElicitationLinkApproval
   let model: SessionModel
+  var answered: ToolEntry?
   @Environment(\.openURL) private var openURL
   @Environment(\.requestAnswerer) private var envAnswerer
 
@@ -541,6 +542,11 @@ struct ApprovedElicitationLink: View {
   }
 
   private func retry() {
+    if let answered, link.wait.allowed {
+      guard link.canReopen(answered, in: model) else { return }
+      link.open(using: openURL, model: model)
+      return
+    }
     let answerer = envAnswerer ?? model.answerer
     answerer.answerLink(link, open: true, workHost: model.host) { [weak model, openURL, link] in
       link.open(using: openURL, model: model)
@@ -565,9 +571,12 @@ struct ElicitationLine: View {
         device: model.otherDevice(details?.device)
       ) {
         if let link, !link.opened || finishing {
-          ApprovedElicitationLink(link: link, model: model)
-        } else if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
+          ApprovedElicitationLink(link: link, model: model, answered: tool)
+        } else if finishing, model.elicitationLinks.attemptedLink(for: tool.id) == nil,
+          let page = asked.url.flatMap(ElicitationSite.web)
+        {
           LineButton(title: Text("Open again"), icon: .external) {
+            guard model.host.app?.lock.locked == false else { return }
             openURL(page) { accepted in
               if !accepted { model.fail(String(localized: "This iPhone couldn’t open the link. Try again.")) }
             }

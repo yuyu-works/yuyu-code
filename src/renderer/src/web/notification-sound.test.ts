@@ -80,6 +80,56 @@ describe('web notification sound interruption handling', () => {
     vi.clearAllMocks()
   })
 
+  it('plays once when a suspended context needs 150 ms to resume', async () => {
+    const { playWebNotificationSound } = await import('@renderer/lib/notification-sound')
+    ctx.state = 'suspended'
+    const resume = Promise.withResolvers<void>()
+    ctx.resumeImpl = () => resume.promise
+    const play = playWebNotificationSound('glass')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(ctx.sources).toHaveLength(0)
+    ctx.state = 'running'
+    resume.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ctx.sources).toHaveLength(1)
+    expect(ctx.sources[0]!.start).toHaveBeenCalledTimes(1)
+    ctx.sources[0]!.onended?.()
+    await expect(play).resolves.toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('never plays a superseded or expired sound after resuming', async () => {
+    const { playWebNotificationSound } = await import('@renderer/lib/notification-sound')
+    ctx.state = 'suspended'
+    let resume!: () => void
+    ctx.resumeImpl = () =>
+      new Promise<void>((resolve) => {
+        resume = () => {
+          ctx.state = 'running'
+          resolve()
+        }
+      })
+    const first = playWebNotificationSound('glass')
+    ctx.state = 'running'
+    const next = playWebNotificationSound('pop')
+    await vi.advanceTimersByTimeAsync(0)
+    resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ctx.sources).toHaveLength(1)
+    ctx.sources[0]!.onended?.()
+    await expect(next).resolves.toBe(true)
+    await expect(first).resolves.toBe(true)
+
+    ctx.state = 'suspended'
+    const expired = playWebNotificationSound('glass')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(expired).resolves.toBe(false)
+    resume()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ctx.sources).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('skips playback when an interrupted AudioContext does not resume promptly, then recovers once running', async () => {
     let finishResume: (() => void) | null = null
     ctx.state = 'interrupted'

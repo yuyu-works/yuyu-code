@@ -404,7 +404,11 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     )
     const secrets: Pick<SshSecretsStore, 'isPlainText' | 'hasLogin'> = {
       isPlainText: () => false,
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       hasLogin: (id, type) => id === 'cred' && type === 'managed_password',
+=======
+      hasLogin: () => true,
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     }
     const vault = await SshVault.load({
       file,

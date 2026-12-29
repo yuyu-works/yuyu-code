@@ -27,17 +27,40 @@ export function sendErrorMessage(error: unknown): string {
 }
 
 /** Resolves to whether the host says the message arrived, while `current` says someone waits. */
-export function askWhetherSent(
+export async function askWhetherSent(
   hostId: string | null,
   pending: PendingSend,
   current: () => boolean,
+  onUnconfirmed?: () => void,
 ): Promise<boolean> {
   const { scope, requestId } = pending
-  return confirmSend({
-    ask: () => hostAt(hostId, 'sessions.checkSend', { scope, requestId }),
+  const ask = () => hostAt(hostId, 'sessions.checkSend', { scope, requestId })
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  // A saved, expired check gets one fresh lookup on return, never a new send.
+  if (pending.unconfirmed) return confirmSend({ ask, current, wait, waits: [0] })
+  if (hostId !== null || isWebClient()) return confirmSend({ ask, current, wait })
+
+  let running = false
+  const check = async () => {
+    const reply = await ask()
+    if (!reply.sent) running = reply.pending === true
+    return reply
+  }
+  const arrived = await confirmSend({
+    ask: check,
     current,
-    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    waits: hostId === null && !isWebClient() ? LOCAL_CONFIRM_WAITS_MS : CONFIRM_WAITS_MS,
+    wait,
+    waits: LOCAL_CONFIRM_WAITS_MS,
+  })
+  if (arrived || !running || !onUnconfirmed || !current()) return arrived
+  // Keep the short local warning deadline. Only a host still processing the send
+  // needs the slower checks, within the same overall budget as a remote host.
+  onUnconfirmed()
+  return confirmSend({
+    ask: check,
+    current: () => running && current(),
+    wait: (ms) => (running ? wait(ms) : Promise.resolve()),
+    waits: CONFIRM_WAITS_MS.slice(LOCAL_CONFIRM_WAITS_MS.length),
   })
 }
 

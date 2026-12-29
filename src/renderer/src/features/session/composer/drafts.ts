@@ -118,7 +118,11 @@ export {
 
 // Renderer-only provenance. A retry keeps the original request's origin even
 // when it times out again after an upgrade.
-export type DraftPendingSend = PendingSend & { localRequestId?: string }
+export type DraftPendingSend = PendingSend & {
+  localRequestId?: string
+  /** The original text was edited away. A late receipt may still resolve its request ID. */
+  rewritten?: true
+}
 
 interface Draft {
   text: string
@@ -517,7 +521,7 @@ function write(sessionId: string, draft: Draft): void {
 
 export function writeDraft(sessionId: string, text: string): void {
   const next = normalizeLineBreaks(text)
-  noteDraftText(sessionId, next)
+  const rewritten = noteDraftText(sessionId, next)
   const current = read(sessionId)
   rememberUndoRefs(sessionId, current)
   const retained = undoInlineRefs.get(sessionId)
@@ -534,6 +538,7 @@ export function writeDraft(sessionId: string, text: string): void {
     next,
     '[[model:',
   )
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   const hostMentions = restoreMissingRefs(
     current.hostMentions,
     retained?.hostMentions,
@@ -548,6 +553,13 @@ export function writeDraft(sessionId: string, text: string): void {
     modelMentions,
     hostMentions,
   })
+=======
+  const pendingSend =
+    rewritten && current.pendingSend
+      ? { ...current.pendingSend, rewritten: true as const }
+      : current.pendingSend
+  write(sessionId, { ...current, text: next, quotes, sessionMentions, modelMentions, pendingSend })
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {

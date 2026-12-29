@@ -1509,7 +1509,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
   const ownOrigin = 'https://own.example:7443';
   const ownPin = encodeBase64Url(new Uint8Array(32).fill(10));
 
-  async function openLink({ mode, relay, direct = false, relayDelay = 0 }) {
+  async function openLink({ mode, relay, direct = false, relayDelay = 0, changeAtHello = false }) {
     let officialAllowed = true;
     const rounds = [];
     const connected = [];
@@ -1535,6 +1535,10 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
               write(bytes) { frameHandler(bytes); },
               message(msg) {
                 if (msg.kind === 'json' && msg.value.type === 'hello') {
+                  if (changeAtHello) {
+                    officialAllowed = false;
+                    link.relayChanged();
+                  }
                   if (msg.value.standby === 'join') {
                     round.standby = true;
                     void channel.send({ kind: 'json', value: { type: 'standby' } });
@@ -1588,12 +1592,19 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
       id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: direct ? 'direct' : 'relay',
       addresses: direct ? [{ host: '192.168.1.2', port: 1234 }] : [], relay,
     }, key);
-    await until(() => connected.length >= 1);
+    if (changeAtHello) await until(() => rounds[0]?.closed || connected.length > 0);
+    else await until(() => connected.length >= 1);
     return {
       link, rounds, connected, states,
       disableOfficial() { officialAllowed = false; link.relayChanged(); },
     };
   }
+
+  const changing = await openLink({
+    mode: 'official-ip', relay: { id: 'a'.repeat(26), urls: [RELAY_URL] }, changeAtHello: true,
+  });
+  assert.equal(changing.connected.length, 0);
+  assert.equal(changing.rounds[0].closed, true);
 
   // 1) Official bare-IP relay disconnects immediately even while backgrounded with resumeCursor.
   const official = await openLink({ mode: 'official-ip', relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL] } });

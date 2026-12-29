@@ -638,6 +638,7 @@ import {
   awaitingRemoteTurn,
   completedAfterWait,
   noteInterruptedWait,
+  noteRunnerResume,
   noteTurnEnd,
   requestTimes,
 } from './request-times'
@@ -1258,7 +1259,8 @@ export class BotManager {
       requests: this.requests,
       localState: (sessionId) => this.deps.sessions.workState?.(sessionId) ?? null,
       remoteState: async (request) => {
-        if (this.remoteReconciler.cutRetry(request)) return null
+        if (this.reconcilingRequestIds.has(request.id) || this.remoteReconciler.cutRetry(request))
+          return null
         const probe = await this.readWorkStateProbe(request)
         if (probe.kind === 'found') return probe.state
         return probe.kind === 'missing' ? 'gone' : null
@@ -1308,7 +1310,8 @@ export class BotManager {
       isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
       failMissingWork: (req) => this.failMissingWork(req),
       applySessionState: (req, state) => this.applySessionState(req, state),
-      noteWorkerSeen: (hostId, sessionId, state) => this.workers.seen(hostId, sessionId, state),
+      noteWorkerSeen: (hostId, sessionId, state) =>
+        this.workers.seen(hostId, sessionId, state, true),
       removeEndedRequestsForSession: (hostId, sessionId, excludeIds) =>
         this.removeEndedRequestsForSession(hostId, sessionId, excludeIds),
       archiveSettledRequest: async (req) => {
@@ -15950,20 +15953,18 @@ export class BotManager {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
     const id = requestId?.trim()
-    const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
-      botId,
-      ...(id ? { requestId: id } : {}),
-      force: true,
-      waitMs: REMOTE_RECONCILE_WAIT_MS,
-    })
-    if (remoteReconcile) await remoteReconcile
     const list = () =>
       [...this.requests.values()]
         .filter((r) => r.botId === botId && (id === undefined || r.id === id))
         .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
         .slice(0, limit)
-    const asking = this.workers.catchUpRemote(list())
-    if (asking) await asking
+    const visible = list()
+    const checking = this.remoteReconciler.reconcileRemoteActiveWork({
+      requests: visible,
+      force: true,
+      waitMs: REMOTE_RECONCILE_WAIT_MS,
+    })
+    await Promise.all([checking, this.workers.catchUpRemote(visible)])
     return list().map((request) => this.workers.shownRemote(this.exposeRequest(request)))
   }
 
@@ -18579,12 +18580,17 @@ export class BotManager {
     // The remote turn owns the request before the first await, even on a clock rollback.
     const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     request.remoteResumedAt = resumedAt
     if (
       request.status !== 'paused' &&
       !BOT_TERMINAL_STATUSES.has(request.status) &&
       request.archivedAt === null
     ) {
+=======
+    noteRunnerResume(request, resumedAt, request.status === 'waiting_user' && isLeftToUser(request))
+    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       const pending = this.pendingRework.get(request.id)
       if (pending) pending.resumedAt = resumedAt
       if (publishStart) this.touchRequest(request)
@@ -19069,11 +19075,22 @@ export class BotManager {
         })
       }
     }
+    await this.settleIdleHandoffs(options.botId)
+  }
+
+  private async settleIdleHandoffs(botId?: string, requestId?: string): Promise<void> {
     if (this.disposed) return
     const ready = (h: BotHandoffRecord) =>
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       (!options.botId || h.botId === options.botId) &&
       !this.startingHandoffs.has(h.id) &&
       h.phase === 'waiting_requests' &&
+=======
+      (!botId || h.botId === botId) &&
+      !this.startingHandoffs.has(h.id) &&
+      h.phase === 'waiting_requests' &&
+      (!requestId || handoffRequestIds(h).includes(requestId)) &&
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       !this.hasActiveHandoffRequests(h) &&
       !this.hasPendingMainReportForHandoff(h.botId, h) &&
       !this.hasActiveChildHandoffs(h)
@@ -19082,7 +19099,11 @@ export class BotManager {
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
       if (this.disposed) return
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       if (!this.handoffs.has(handoff.id) || !ready(handoff)) continue
+=======
+      if (this.handoffs.get(handoff.id) !== handoff || !ready(handoff)) continue
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       await this.settleHandoffFromRequests(handoff)
     }
   }
@@ -20177,6 +20198,7 @@ export class BotManager {
     if (this.remoteRetries.priorFailure(request, update) || awaitingRemoteTurn(request, update)) {
       return
     }
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     // A probe can be the first news of a whole turn after a pause, with no running event.
     const { resumedAt } = update
     const priorResume = request.remoteResumedAt ?? 0
@@ -20187,6 +20209,12 @@ export class BotManager {
         await rearming
         if (!current()) return
       } else if (request.status === 'running') request.remoteResumedAt = resumedAt
+=======
+    const waiting = request.status === 'waiting_user' && isLeftToUser(request)
+    const priorResume = request.remoteResumedAt
+    if (request.status === 'running' || waiting) {
+      noteRunnerResume(request, update.resumedAt, waiting)
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     }
     const retryResult = request.remoteRetry && hasRetryResult(update)
     const cutBefore = request.cutAt
@@ -20630,6 +20658,7 @@ export class BotManager {
       request.continuesAt === prevContinuesAt &&
       !clearedStaleEscalation
     ) {
+      if (waiting && request.remoteResumedAt !== priorResume) await this.persistRequests()
       return
     }
     this.touchRequest(request)
@@ -20806,6 +20835,10 @@ export class BotManager {
       }
     }
     if (!scheduled) {
+      // A sibling may have finished while both still counted each other as active.
+      if (this.handoffs.size && sameTurn() && request.status === status) {
+        await this.settleIdleHandoffs(bot.id, request.id)
+      }
       const latest = this.requests.get(request.id)
       if (latest && this.deliveryActions.canAutoArchiveFinishedWork(latest)) {
         await this.deliveryActions.maybeAutoArchiveFinishedWork(latest)

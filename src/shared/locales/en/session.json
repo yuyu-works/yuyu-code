@@ -3289,6 +3289,7 @@
     "waiting": "Needs you",
     "replying": "Replying",
     "answered": "Answered: {{name}}",
+    "earlier": "Earlier side chat",
     "exportOld": "Export the earlier side chat…",
     "blank": "It knows everything in the main chat, and asking here does not interrupt it.",
     "suggest": {
@@ -3341,6 +3342,11 @@
     "allowed": "It may edit now. Ask it again."
   },
   "sideChat": {
+    "pick": {
+      "label": "Answer with",
+      "cost": "Uses {{agent}}’s plan and shares this conversation with it.",
+      "none": "No agent on this computer can answer side questions."
+    },
     "step": {
       "read": "Read {{title}}",
       "search": "Searched {{title}}",

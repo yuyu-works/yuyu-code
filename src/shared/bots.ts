@@ -2414,6 +2414,7 @@ export interface Bot extends BotToolFields {
 
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
+  damagedMove?: string
   pendingMove?: { moveId: string; hostId: string; hostName: string; at: number; movedTo?: string }
   /** For an external Bot, how its account does. */
   externalState?: ExternalBotState

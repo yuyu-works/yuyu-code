@@ -62,10 +62,16 @@ object NotificationReplySupport {
     private val NUMBERED_OPTION_REGEX = Regex("""(?:^|\s{2,}|\n)\s*(\d+)\.\s+(.+?)(?=(?:\s{2,}\d+\.\s+|\n\s*\d+\.\s+|$))""")
     private val WHITESPACE_REGEX = Regex("""\s+""")
 
+    // A forwarded notice can contain just the original prompt. Only a waiting request
+    // can tell such a notice apart from an unstructured permission.
+    internal fun canMatchQuestion(attention: HostAttention): Boolean =
+        attention.kind == HostAttention.Kind.PERMISSION && attention.allowOnce == null && !attention.isDestructive &&
+            (attention.parts is AttentionParts.Ask || attention.parts == null &&
+                (attention.body.isNotBlank() || !attention.denyRequestId.isNullOrBlank() || !attention.requestId.isNullOrBlank()))
+
     /** Returns true when [attention] represents a waiting user question rather than a tool permission. */
     fun isQuestionAttention(attention: HostAttention): Boolean {
-        if (attention.kind != HostAttention.Kind.PERMISSION) return false
-        if (attention.allowOnce != null || attention.isDestructive) return false
+        if (!canMatchQuestion(attention)) return false
         return when (attention.parts) {
             is AttentionParts.Ask -> true
             null -> {
@@ -99,18 +105,28 @@ object NotificationReplySupport {
     fun matchAttentionQuestion(
         attention: HostAttention,
         waiting: List<ThreadRequest>,
+        onAmbiguous: () -> Unit = {},
     ): ThreadRequest.Questions? {
-        if (!isQuestionAttention(attention)) return null
+        if (!canMatchQuestion(attention)) return null
         val candidates = waiting.filterIsInstance<ThreadRequest.Questions>()
         if (candidates.isEmpty()) return null
+        fun unique(matches: List<ThreadRequest.Questions>): ThreadRequest.Questions? {
+            if (matches.size > 1) onAmbiguous()
+            return matches.singleOrNull()
+        }
 
-        val explicitId = attention.denyRequestId?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitId = (attention.denyRequestId ?: attention.requestId)?.trim()?.takeIf { it.isNotEmpty() }
         if (explicitId != null) {
-            return candidates.firstOrNull { it.permission.requestId == explicitId }
+            return unique(candidates.filter { it.permission.requestId == explicitId })
         }
 
         val partsPrompt = (attention.parts as? AttentionParts.Ask)?.question?.trim()?.takeIf { it.isNotEmpty() }
         val bodyPrompt = extractQuestionPromptFromBody(attention.body)
+        if (attention.parts == null) {
+            val raw = attention.body.trim()
+            val exact = candidates.filter { it.questions.firstOrNull()?.question?.trim() == raw }
+            if (exact.isNotEmpty() || bodyPrompt == null) return unique(exact)
+        }
         val rawPrompt = partsPrompt ?: bodyPrompt ?: return null
         val normPrompt = normalizePrompt(rawPrompt)
         val strippedPartsPrompt = partsPrompt?.let { normalizePrompt(stripTrailingNumberedOptions(it)) }
@@ -133,7 +149,7 @@ object NotificationReplySupport {
                 true
             }
         }
-        return matched.singleOrNull()
+        return unique(matched)
     }
 
     private fun stripTrailingNumberedOptions(text: String): String {
@@ -414,8 +430,14 @@ object PendingWidgetApprovalCache {
     fun get(hostId: String, sessionId: String): CachedPendingApproval? =
         entries[key(hostId, sessionId)]
 
-    fun remove(hostId: String, sessionId: String) {
-        entries.remove(key(hostId, sessionId))
+    fun remove(hostId: String, sessionId: String, requestId: String? = null) {
+        val key = key(hostId, sessionId)
+        if (requestId == null) {
+            entries.remove(key)
+        } else {
+            val cached = entries[key] ?: return
+            if (cached.requestId == requestId) entries.remove(key, cached)
+        }
     }
 
     fun clear() {

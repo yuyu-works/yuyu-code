@@ -10,6 +10,78 @@ const makeUrl = (index: number): string => `https://relay-${index}.example.test`
 const makeLink = (index: number): string => `${makeUrl(index)}#key=${makeKey(index)}`
 
 describe('startDaemonRelayEnv', () => {
+  it.each([5, MAX_SAVED_OWN_RELAYS + 1])(
+    'counts %i distinct relays after duplicates and still updates a repeated address',
+    async (total) => {
+      const links = Array.from({ length: total }, (_, i) => makeLink(i + 1))
+      const first = links.slice(0, 4)
+      const updated = `${makeUrl(1)}#key=${makeKey(99)}`
+      const items = [...first, ...first, ...links.slice(4), updated]
+      const relays: OwnRelayConfig[] = []
+      const keys = new Map<string, string | null>()
+      const logs: string[] = []
+      const warnings: string[] = []
+      const updates: string[] = []
+      await startDaemonRelayEnv({
+        env: { [RELAY_LINKS_ENV]: items.join('\n') },
+        signal: new AbortController().signal,
+        isStopping: () => false,
+        getOwnRelays: () => relays,
+        getAccessKey: (id) => keys.get(id) ?? null,
+        useOwn: async () => ({ ok: false, problem: 'unreachable' }),
+        addOwn: async ({ url, key, pin }) => {
+          const id = `own-${relays.length + 1}`
+          relays.push({ id, name: null, url, pin, enabled: true })
+          keys.set(id, key)
+          return { ok: true, url, pin, version: '1.0.0' }
+        },
+        updateOwn: async ({ id, url, key, pin }) => {
+          updates.push(id)
+          keys.set(id, key ?? null)
+          return { ok: true, url: url ?? '', pin: pin ?? null, version: '1.0.0' }
+        },
+        log: {
+          info: (msg) => logs.push(msg),
+          warn: (msg) => warnings.push(msg),
+          error: (msg) => logs.push(msg),
+        },
+      })
+      const count = Math.min(total, MAX_SAVED_OWN_RELAYS)
+      expect(relays.map((entry) => entry.url)).toEqual(
+        Array.from({ length: count }, (_, i) => makeUrl(i + 1)),
+      )
+      expect(updates).toEqual(['own-1'])
+      expect(keys.get('own-1') === makeKey(99)).toBe(true)
+      expect(warnings).toHaveLength(total > MAX_SAVED_OWN_RELAYS ? 1 : 0)
+      const combined = [...logs, ...warnings].join('\n')
+      expect(combined).not.toContain('example.test')
+      expect(combined).not.toContain('krk_')
+    },
+  )
+
+  it('skips malformed links and lets the last relay retry a failed check at capacity', async () => {
+    const links = Array.from({ length: MAX_SAVED_OWN_RELAYS }, (_, i) => makeLink(i + 1))
+    const last = makeUrl(MAX_SAVED_OWN_RELAYS)
+    const attempts: string[] = []
+    const items = [makeUrl(99), ...links, makeLink(MAX_SAVED_OWN_RELAYS)]
+    await startDaemonRelayEnv({
+      env: { [RELAY_LINKS_ENV]: items.join(',') },
+      signal: new AbortController().signal,
+      isStopping: () => false,
+      getOwnRelays: () => [],
+      getAccessKey: () => null,
+      useOwn: async () => ({ ok: false, problem: 'unreachable' }),
+      addOwn: async ({ url, pin }) => {
+        attempts.push(url)
+        if (attempts.length === MAX_SAVED_OWN_RELAYS) return { ok: false, problem: 'unreachable' }
+        return { ok: true, url, pin, version: '1.0.0' }
+      },
+      updateOwn: async () => ({ ok: false, problem: 'unreachable' }),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    })
+    expect(attempts.slice(-2)).toEqual([last, last])
+  })
+
   it('caps KETTU_RELAY_LINKS at MAX_SAVED_OWN_RELAYS and logs without exposing URLs or keys', async () => {
     const total = MAX_SAVED_OWN_RELAYS + 3
     const links = Array.from({ length: total }, (_, i) => makeLink(i + 1))

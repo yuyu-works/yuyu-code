@@ -18,7 +18,11 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import { anchorLabel } from './anchors'
 import {
   CommentSendError,
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   canBindCommentBatch,
+=======
+  matchesCommentSend,
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   retrySendOperation,
   sendThreads,
   type CommentsArtifact,
@@ -80,6 +84,7 @@ export function CommentSendControl({
   const [note, setNote] = useState('')
   const [sending, setSending] = useState(false)
   const [failed, setFailed] = useState<{ op: CommentSendOperation; error: string } | null>(null)
+  const latest = useRef({ note, target, heldIds })
 
   const all = useMemo(() => threads ?? [], [threads])
   const numbers = useMemo(() => threadNumbers(all), [all])
@@ -178,8 +183,19 @@ export function CommentSendControl({
     run
       .then(
         (outcome) => {
-          setNote('')
           setFailed(null)
+          // A receipt for an earlier draft must not dismiss or clear the user's current edits.
+          const current = latest.current
+          if (current.note !== note || current.target !== target || current.heldIds !== heldIds) {
+            return
+          }
+          if (
+            failed?.op.enqueued === 'sent' &&
+            !matchesCommentSend(failed.op, artifact, chosen, target, note)
+          ) {
+            return
+          }
+          setNote('')
           onSetHoldAll(false, [])
           onOpenChange(false)
           // Suppress the toast when the viewer's own top progress notice is already visible so the
@@ -214,6 +230,7 @@ export function CommentSendControl({
     failed,
     target,
     note,
+    heldIds,
     all,
     onSetHoldAll,
     onOpenChange,
@@ -225,6 +242,7 @@ export function CommentSendControl({
 
   const submitRef = useRef(submit)
   useLayoutEffect(() => {
+    latest.current = { note, target, heldIds }
     submitRef.current = submit
   })
 

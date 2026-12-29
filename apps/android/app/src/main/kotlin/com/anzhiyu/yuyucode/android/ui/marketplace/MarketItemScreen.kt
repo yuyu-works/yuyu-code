@@ -93,7 +93,7 @@ import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
@@ -1254,10 +1254,8 @@ private fun MarketItemContent(
                     showSkillAgentsSheet = null
                     scope.launch {
                         runCatching {
-                            val updatedList = settings.skills.map {
-                                if (it.id == skId) it.copy(agents = nextAgents) else it
-                            }
-                            settings = activeHost.client.setMarketSkills(updatedList)
+                            val updated = currentSkill.copy(agents = nextAgents)
+                            settings = activeHost.client.editMarketSkills(put = listOf(updated))
                             activeHost.marketplaceState.markInstalledDirty()
                             app.showToast(YuyuStrings.t("Saved"))
                         }.onFailure { error = it.message }
@@ -2481,7 +2479,7 @@ internal fun MarketMcpInstallFlowSheet(
                                     )
                                     val updated = activeHost.client.editMarketServers(
                                         put = listOf(added),
-                                        kept = currentServers,
+                                        isCurrent = { attempt.isCurrent },
                                     )
                                     if (!attempt.isCurrent) return@submit
                                     onSettingsUpdated(updated)

@@ -88,7 +88,7 @@ test('only parity report drafts store and restore range, pairing and guard state
     page.phoneRangeKind = 'twoDays';
     await page.buildBundle();
     page.keptForPairing = 'hostkey';
-    const fields = ['phoneRangeKind', 'previewAt', 'keptForPairing', 'draftGuard', 'previewGuard'];
+    const fields = ['phoneRangeKind', 'previewAt', 'keptForPairing', 'draftGuard', 'previewGuard', 'extrasPairing'];
     const expected = fields.map(key => page[key]);
     page.aboutToDisappear();
     const draft = route.reportDraft;
@@ -969,6 +969,7 @@ test('after pairing again the visible actions can keep or remove the old referen
     replaceOffice(store, env);
     const restored = reopen();
     assert.match(textOn(restored), /previous pairing with Office.*KR-7F3K2Q/);
+    assert.doesNotMatch(textOn(restored), /Recent messages|Crash dumps/);
     assert.doesNotMatch(textOn(restored), /Retry phone upload|Send report/);
     pressReport(restored, keep ? 'Keep reference' : 'Remove reference');
     pressReport(restored, 'Preview report');
@@ -1114,6 +1115,60 @@ test('classic report retries keep the existing computer selection and upload flo
   await page.submitBundle();
   assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
   assert.equal(calls.at(-1)[3], 'KR-7F3K2Q');
+});
+
+test('computer diagnostics are opt-in, invalidate both previews and clear when logs are removed', async () => {
+  const { page, calls } = parityReport();
+  const off = { titles: false, messages: false, verbose: false, dumps: false };
+  const labels = /Session titles|Recent messages|Detailed records|Crash dumps/;
+  assert.doesNotMatch(textOn(page), labels);
+  all(page, 'Toggle')[1].onChange[0](true);
+  assert.match(textOn(page), /Session titles.*Recent messages.*Detailed records.*Crash dumps/s);
+  assert.deepEqual(page.selectedExtras(), off);
+  await page.buildBundle();
+  assert.deepEqual(calls[0][4], off);
+  for (const [index, key] of Object.keys(off).entries()) {
+    all(page, 'Toggle')[index + 2].onChange[0](true);
+    assert.equal(page.phone, null);
+    assert.equal(page.builtReport(), null);
+    await page.buildBundle();
+    assert.deepEqual(calls.at(-1)[4], { ...off, [key]: true });
+    all(page, 'Toggle')[index + 2].onChange[0](false);
+    assert.equal(page.phone, null);
+    assert.equal(page.builtReport(), null);
+    await page.buildBundle();
+    assert.deepEqual(calls.at(-1)[4], off);
+  }
+  all(page, 'Toggle')[5].onChange[0](true);
+  all(page, 'Toggle')[1].onChange[0](false);
+  assert.doesNotMatch(textOn(page), labels);
+  all(page, 'Toggle')[1].onChange[0](true);
+  assert.deepEqual(page.selectedExtras(), off);
+});
+
+test('computer diagnostics stay with their pairing through a failed preview, retry and route restore', async () => {
+  const { page, calls, store, env, reopen } = parityReport();
+  all(page, 'Toggle')[1].onChange[0](true);
+  const messages = all(page, 'Toggle')[3];
+  assert.ok(messages);
+  messages.onChange[0](true);
+  const build = store.buildHostProblemReport;
+  store.buildHostProblemReport = async () => { throw new Error('offline'); };
+  await page.buildBundle();
+  assert.equal(page.phone, null);
+  store.buildHostProblemReport = build;
+  page.aboutToDisappear();
+  const restored = reopen();
+  await restored.buildBundle();
+  assert.deepEqual(calls[0][4], { titles: false, messages: true, verbose: false, dumps: false });
+  replaceOffice(store, env);
+  await restored.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build']);
+  await restored.buildBundle();
+  assert.deepEqual(calls[1][4], { titles: false, messages: false, verbose: false, dumps: false });
+  all(restored, 'Toggle')[5].onChange[0](true);
+  await restored.buildBundle();
+  assert.deepEqual(calls[2][4], { titles: false, messages: false, verbose: false, dumps: true });
 });
 
 test('separate log windows drive the phone filter and computer request, stay on the route and invalidate preview', async () => {

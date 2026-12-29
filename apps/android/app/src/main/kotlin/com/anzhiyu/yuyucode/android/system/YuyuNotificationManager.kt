@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
@@ -113,6 +114,7 @@ internal fun resolveApprovalNotificationContent(
     kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
     requestLoaded: Boolean = false,
     appLockEnabled: Boolean = false,
+    openWhilePending: Boolean = false,
 ): ApprovalNotificationContent {
     val alreadyFormatted = requestLoaded || kept.fromLoadedRequest
     val rawSummary = kept.summaryTemplate?.text ?: kept.summary?.takeIf { it.isNotBlank() } ?: summary
@@ -128,7 +130,7 @@ internal fun resolveApprovalNotificationContent(
         showsDetails = showsDetails,
         isDestructive = isDestructive,
         requireBiometricForAllow = requireBiometricForAllow,
-        opensWithoutAllow = (allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
+        opensWithoutAllow = (openWhilePending || allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
         appLockEnabled = appLockEnabled,
     )
     return ApprovalNotificationContent(
@@ -214,6 +216,13 @@ class YuyuNotificationManager(
         fun typedAnswerNotificationId(hostId: String, sessionId: String, requestId: String): Int =
             "typed:$hostId:$sessionId:$requestId".hashCode()
 
+        // PendingIntent matches data, not extras. A tap awaiting unlock must keep its original target.
+        private fun answerTarget(hostId: String, sessionId: String, requestId: String, option: String? = null): Uri =
+            Uri.Builder().scheme("app").authority(YuyuBrand.APPLICATION_ID)
+                .appendPath("answer").appendPath(hostId).appendPath(sessionId).appendPath(requestId)
+                .apply { if (option != null) appendPath(option) }
+                .build()
+
         /** 构造通知栏 / 流体云展开卡上的「允许一次 / 拒绝」广播 PendingIntent。 */
         fun quickActionPendingIntent(
             context: Context,
@@ -227,6 +236,7 @@ class YuyuNotificationManager(
         ): PendingIntent {
             val intent = Intent(context, NotificationActionReceiver::class.java).apply {
                 this.action = action
+                data = answerTarget(hostId, sessionId, requestId, optionId)
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
                 putExtra(EXTRA_REQUEST_ID, requestId)
@@ -330,7 +340,13 @@ class YuyuNotificationManager(
         val details: Boolean,
         val agentName: String?,
         val soundScenario: YuyuNotificationSoundScenario,
-    )
+    ) {
+        // A later read with one duplicate left cannot tell which one triggered this notice.
+        private var ambiguous = false
+
+        internal fun match(waiting: List<ThreadRequest>): ThreadRequest.Questions? =
+            if (ambiguous) null else NotificationReplySupport.matchAttentionQuestion(attention, waiting) { ambiguous = true }
+    }
 
     private class Shown(
         val kind: HostAttention.Kind,
@@ -675,8 +691,9 @@ class YuyuNotificationManager(
             kept = kept,
             requestLoaded = requestLoaded,
             appLockEnabled = appLockEnabled,
+            openWhilePending = pendingQuestion != null && !requestLoaded,
         )
-        val resolvedDenyId = content.actions.denyRequestId
+        val resolvedDenyId = questionSpec?.requestId ?: content.actions.denyRequestId
         if (resolvedDenyId != null) {
             PendingWidgetApprovalCache.put(
                 CachedPendingApproval(
@@ -723,7 +740,7 @@ class YuyuNotificationManager(
             .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
-        val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
+        val effectiveQuestion = questionSpec ?: if (!requestLoaded && !isDestructive && allowOnce == null) {
             NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
@@ -778,7 +795,7 @@ class YuyuNotificationManager(
             kind = HostAttention.Kind.PERMISSION,
             notification = builder.build(),
             requestId = resolvedDenyId,
-            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            pendingQuestion = if (questionSpec == null) pendingQuestion else null,
             preserveApplied = alertConfig.preserveApplied,
         )
     }
@@ -905,7 +922,7 @@ class YuyuNotificationManager(
             .setVisibility(display.visibility)
             .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
-        post(hostId, sessionId, HostAttention.Kind.PERMISSION, notification)
+        runCatching { NotificationManagerCompat.from(context).notify("answer:$hostId:$sessionId", notifId, notification) }
     }
 
     internal fun showTypedAnswerUnused(saved: SavedAnswer) {
@@ -1281,8 +1298,32 @@ class YuyuNotificationManager(
     }
 
     private fun isPosted(id: Int): Boolean = runCatching {
-        NotificationManagerCompat.from(context).activeNotifications.any { it.id == id }
+        NotificationManagerCompat.from(context).activeNotifications.any { it.id == id && it.tag == null }
     }.getOrDefault(false)
+
+    /** Live Updates represent all outstanding requests and are refreshed from the session list. */
+    internal fun cancelAnswered(hostId: String, sessionId: String, requestId: String) {
+        PendingWidgetApprovalCache.remove(hostId, sessionId, requestId)
+        val entryKey = key(hostId, sessionId)
+        val current = shown[entryKey]
+        val id = notificationId(hostId, sessionId)
+        val manager = NotificationManagerCompat.from(context)
+        if (current != null) {
+            if (current.requestId != requestId || !shown.remove(entryKey, current)) return
+        } else {
+            // On cold start, use the identity saved on the posted notification.
+            val matches = runCatching {
+                manager.activeNotifications.any { posted ->
+                    posted.id == id && posted.tag == null && posted.notification.extras.run {
+                        getString(EXTRA_HOST_ID) == hostId && getString(EXTRA_SESSION_ID) == sessionId &&
+                            getString(EXTRA_REQUEST_ID) == requestId
+                    }
+                }
+            }.getOrDefault(false)
+            if (!matches) return
+        }
+        manager.cancel(id)
+    }
 
     /** 撤回指定会话已处理的通知。 */
     fun cancelForSession(hostId: String, sessionId: String) {
@@ -1291,6 +1332,7 @@ class YuyuNotificationManager(
         val nm = NotificationManagerCompat.from(context)
         val childId = notificationId(hostId, sessionId)
         nm.cancel(childId)
+        nm.cancel("answer:$hostId:$sessionId", childId)
         // Withdraw the per-host Bot replies group summary once no child notifications remain in that group.
         val groupKey = BotReplyCatchUpTracker.groupKeyForHost(hostId)
         val summaryId = botRepliesSummaryNotificationId(hostId)
@@ -1525,6 +1567,11 @@ class YuyuNotificationManager(
             requestId = requestId,
             pendingQuestion = pendingQuestion,
         )
+        if (requestId != null) {
+            notification.extras.putString(EXTRA_HOST_ID, hostId)
+            notification.extras.putString(EXTRA_SESSION_ID, sessionId)
+            notification.extras.putString(EXTRA_REQUEST_ID, requestId)
+        }
         runCatching { NotificationManagerCompat.from(context).notify(notificationId(hostId, sessionId), notification) }
     }
 
@@ -1558,22 +1605,9 @@ class YuyuNotificationManager(
         optionId: String?,
         notifId: Int,
         salt: Int,
-    ): PendingIntent {
-        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
-            this.action = action
-            putExtra(EXTRA_HOST_ID, hostId)
-            putExtra(EXTRA_SESSION_ID, sessionId)
-            putExtra(EXTRA_REQUEST_ID, requestId)
-            if (optionId != null) putExtra(EXTRA_OPTION_ID, optionId)
-            putExtra(EXTRA_NOTIFICATION_ID, notifId)
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            notifId * 31 + salt,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    ): PendingIntent = quickActionPendingIntent(
+        context, action, hostId, sessionId, requestId, optionId, notifId, notifId * 31 + salt,
+    )
 
     private fun questionChoicePendingIntent(
         hostId: String,
@@ -1585,6 +1619,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_CHOICE
+            data = answerTarget(hostId, sessionId, requestId, choiceIndex.toString())
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1612,6 +1647,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_REPLY
+            data = answerTarget(hostId, sessionId, requestId)
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1725,7 +1761,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val hostId = intent.getStringExtra(YuyuNotificationManager.EXTRA_HOST_ID) ?: return
         val sessionId = intent.getStringExtra(YuyuNotificationManager.EXTRA_SESSION_ID) ?: return
         val requestId = intent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID) ?: return
-        val notifId = intent.getIntExtra(YuyuNotificationManager.EXTRA_NOTIFICATION_ID, 0)
 
         val appContext = context.applicationContext
         val app = (appContext as? YuyuApplication)?.appModel
@@ -1749,7 +1784,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
             NotificationActionDisposition.SEND -> Unit
         }
 
-        val dismiss = { dismissNotificationAfterAction(appContext, hostId, sessionId, notifId) }
+        val dismiss = {
+            (app?.notifications ?: YuyuNotificationManager(appContext)).cancelAnswered(hostId, sessionId, requestId)
+        }
 
         when (intent.action) {
             YuyuNotificationManager.ACTION_QUESTION_REPLY -> {
@@ -1805,23 +1842,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 allow = allow,
                 onAccepted = dismiss,
             )
-        }
-    }
-
-    private fun dismissNotificationAfterAction(
-        context: Context,
-        hostId: String,
-        sessionId: String,
-        notifId: Int,
-    ) {
-        PendingWidgetApprovalCache.remove(hostId, sessionId)
-        // Avoid cancelling the promoted Live Update card directly so single-island keep-alive stays intact.
-        if (notifId == LiveUpdatesController.LIVE_PROMOTED_NOTIFICATION_ID || notifId == 0) {
-            NotificationManagerCompat.from(context).cancel(
-                YuyuNotificationManager.sessionNotificationId(hostId, sessionId),
-            )
-        } else {
-            NotificationManagerCompat.from(context).cancel(notifId)
         }
     }
 

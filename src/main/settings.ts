@@ -650,12 +650,11 @@ export class SettingsStore {
     if (!(read.kind === 'ok' && isRecord(read.value) && 'onboarding' in read.value)) {
       loaded.settings.onboarding = { done: true, step: 'welcome' }
     }
-    // Quitting before finishing onboarding leaves no mode chosen on the next launch, so any
-    // step past the mode choice resets back to `choose`.
+    // Only the local choice saves the agents step with cloud explicitly off.
     const resetUnfinishedOnboarding =
       !loaded.settings.onboarding.done &&
       (loaded.settings.onboarding.step === 'sign-in' ||
-        loaded.settings.onboarding.step === 'agents')
+        (loaded.settings.onboarding.step === 'agents' && loaded.settings.cloud.enabled))
     if (resetUnfinishedOnboarding) {
       loaded.settings.onboarding = { done: false, step: 'choose' }
     }

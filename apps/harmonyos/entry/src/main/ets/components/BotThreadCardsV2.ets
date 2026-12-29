@@ -10,6 +10,7 @@
 // 8. BotWorkRequestCard (bot_work_request)
 // 9. BotWorkReadOnlyBar (SessionDetailPage bottom bar when session.origin === 'bot_work')
 
+import type { LinkApproval } from './ElicitationCards';
 import { showAppAlert } from '../state/AppAlert';
 import {
   AnswerNotShown,
@@ -1838,6 +1839,7 @@ export struct BotChannelReplyCard {
 
 @Component
 export struct BotWorkRequestCard {
+  linkVisible: () => boolean = (): boolean => false;
   private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
@@ -2120,7 +2122,9 @@ export struct BotWorkRequestCard {
     if (outcome.status === 'failed') {
       throw new Error(outcome.error ?? botActionFailedLead('bot_answer_request', this.lang));
     }
-    if (outcome.status === 'answered') this.onAnswered();
+    if (outcome.status === 'answered') {
+      this.onAnswered();
+    }
   }
 
   build() {
@@ -2322,7 +2326,22 @@ export struct BotWorkRequestCard {
             const outcome = await this.store.submitElicitationForm(sessionId, requestId, values, this.check);
             if (sessionId === this.sessionId && this.planOrForm()?.requestId === requestId) this.finishReply(outcome);
           },
-          onRespondOption: (requestId: string, optionId: string): Promise<void> => this.sendPermission(requestId, optionId),
+          onRespondOption: (requestId: string, optionId: string): Promise<void> =>
+            this.sendPermission(requestId, optionId),
+          linkApproval: (): LinkApproval => {
+            const sessionId = this.sessionId;
+            const hostId = this.hostId;
+            const requestId = this.planOrForm()?.requestId;
+            const permission = JSON.stringify(this.planOrForm());
+            const current = (): boolean => !this.closed && this.hostForeground && !this.answersWait &&
+              this.hostId === hostId && this.sessionId === sessionId && botWorkRequestWaits(this.entry) &&
+              JSON.stringify(this.planOrForm()) === permission;
+            return { store: this.store, sessionId, current, visible: this.linkVisible, finish: (): void => this.onAnswered(),
+              check: (id: string): void => {
+                if (!current() || id !== requestId) throw new AnswerNotShown('');
+                this.check?.(id);
+              } };
+          },
         });
       } else if (botWorkRequestWaits(this.entry) && this.entry.permission !== undefined) {
         Column({ space: 7 }) {

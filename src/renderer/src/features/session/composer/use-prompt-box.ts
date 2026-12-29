@@ -384,6 +384,7 @@ export function usePromptBox({
     setError(pendingSendError(nextPendingState))
   }, [draft, source, closeHistory, pendingSendError])
   useEffect(() => showsDraft(draft, () => editor.current?.text() ?? source.text), [draft, source])
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   // Sync external draft mutations (e.g. failed send restore) when a kept composer becomes visible
   // again from an Activity slot, without clobbering restored input-history browsing.
   const needsRevealSync = useRef(false)
@@ -445,6 +446,23 @@ export function usePromptBox({
   }, [])
   // A send that got no answer, from before the app restarted or the session was left, too.
   useEffect(() => watchDraftSend(draft, hostId), [draft, hostId])
+=======
+  const isTargetHostOnline = () =>
+    hostId !== null
+      ? isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection)
+      : isWeb
+        ? isHostOnline(useWebHostStore.getState().host?.connection)
+        : true
+  const online = useSyncExternalStore(
+    hostId === null ? useWebHostStore.subscribe : useHostsStore.subscribe,
+    isTargetHostOnline,
+    isTargetHostOnline,
+  )
+  // Recheck a missed receipt when the session opens or its host comes back.
+  useEffect(() => {
+    if (online) watchDraftSend(draft, hostId)
+  }, [draft, hostId, online])
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 
   const activeHostId = useRef(hostId)
   useEffect(() => {
@@ -480,12 +498,6 @@ export function usePromptBox({
   // A pick that is still open, or waiting for its grants, makes a second one a no-op.
   const picking = useRef(false)
   const full = attachments.length >= ATTACHMENT_LIMIT
-  const isTargetHostOnline = () =>
-    hostId !== null
-      ? isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection)
-      : isWeb
-        ? isHostOnline(useWebHostStore.getState().host?.connection)
-        : true
   const openRemoteFolderPicker = useStableCallback(() => {
     if (disabled) return
     if (attachmentsDisabled) {

@@ -2036,7 +2036,7 @@ async function pendingAccountDial(t, origin, { replacement = 'fresh', own = fals
   const { store } = openApp(new Map(), {
     accountSession, deviceKey: async () => ({}), deviceInfo: { marketName: 'Phone' },
     relayRegions: {
-      mainCredential: credential, dialed() {},
+      relayOn: true, mainCredential: credential, dialed() {},
       relayCredentialCheck: () => ({ canSend: () => true, refused() {} }),
     },
     HarmonyTransportDialer: class {

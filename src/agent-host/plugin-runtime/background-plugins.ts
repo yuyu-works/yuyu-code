@@ -9,7 +9,12 @@ import {
   type PluginBackgroundDecl,
   type PluginBackgroundInfo,
 } from '@shared/plugin-background'
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import { PluginRequestError } from '@shared/plugin-host'
+=======
+import { PluginRestores } from './restore'
+import { CorruptPluginStorage } from './storage'
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 
 /** How often the clock is looked at while a schedule waits: a timer stands still in sleep. */
 const LOOK_MS = 30_000
@@ -51,6 +56,7 @@ export interface BackgroundDeps {
   /** The installed plugins that may run in the background. */
   plugins(): readonly BackgroundPlugin[]
   read(pluginId: string): Promise<unknown>
+  moveAside(pluginId: string): Promise<void>
   write(pluginId: string, kept: unknown): Promise<unknown>
   /** Lets go of what was read for a plugin that is off or gone. */
   forget(pluginId: string): void
@@ -89,6 +95,7 @@ function keptOf(value: unknown): Kept {
 }
 
 export class BackgroundPlugins {
+  private readonly restores: PluginRestores
   private readonly kept = new Map<string, Kept>()
   /** The plugins waiting to be loaded, or loading, null once they are. */
   private readonly loading = new Map<string, ReturnType<typeof setTimeout> | null>()
@@ -105,6 +112,7 @@ export class BackgroundPlugins {
 
   constructor(private readonly deps: BackgroundDeps) {
     this.now = deps.now ?? Date.now
+    this.restores = new PluginRestores((message) => deps.log(message))
   }
 
   /** Kettu's own start-up work is done, so plugins may run by themselves from here on. */
@@ -125,6 +133,7 @@ export class BackgroundPlugins {
         this.failures.delete(id)
         this.deps.forget(id)
       }
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       let unread = false
       for (const plugin of plugins) {
         if (!plugin.on) continue
@@ -138,6 +147,16 @@ export class BackgroundPlugins {
         }
       }
       // Arm due wakes first so a simultaneous storage retry cannot cancel their timer.
+=======
+      for (const plugin of plugins) {
+        if (!plugin.on) continue
+        await this.restores.run(
+          `schedules of ${plugin.id}`,
+          () => this.follow(plugin),
+          () => this.retry(plugin.id),
+        )
+      }
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       this.look()
       clearTimeout(this.reread)
       if (unread && !this.ended) {
@@ -214,7 +233,11 @@ export class BackgroundPlugins {
 
   dispose(): void {
     this.ended = true
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     clearTimeout(this.reread)
+=======
+    this.restores.dispose()
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     if (this.timer) clearTimeout(this.timer)
     for (const timer of this.loading.values()) if (timer) clearTimeout(timer)
     this.loading.clear()
@@ -239,10 +262,38 @@ export class BackgroundPlugins {
   private async keptBy(pluginId: string): Promise<Kept> {
     let kept = this.kept.get(pluginId)
     if (!kept) {
-      kept = keptOf(await this.deps.read(pluginId))
+      let value: unknown
+      try {
+        value = await this.deps.read(pluginId)
+        if (
+          value != null &&
+          (!isRecord(value) ||
+            (value.schedules !== undefined && !isRecord(value.schedules)) ||
+            (value.cancelled !== undefined && !Array.isArray(value.cancelled)))
+        ) {
+          throw new CorruptPluginStorage(`The background schedules of ${pluginId} are corrupt`)
+        }
+      } catch (error) {
+        if (!(error instanceof CorruptPluginStorage)) throw error
+        // Do not cache defaults or overwrite the original unless it was safely moved aside.
+        await this.deps.moveAside(pluginId)
+        value = null
+      }
+      kept = keptOf(value)
       this.kept.set(pluginId, kept)
     }
     return kept
+  }
+
+  /** A retry runs after the original settle, so recheck the current manifest and permissions. */
+  private retry(pluginId: string): Promise<void> {
+    return this.queued(async () => {
+      if (this.ended) return
+      const plugin = this.deps.plugins().find((item) => item.id === pluginId)
+      if (!plugin?.on) return
+      await this.follow(plugin)
+      this.look()
+    })
   }
 
   private async follow(plugin: BackgroundPlugin): Promise<void> {

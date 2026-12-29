@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import type { VersionSummary } from '@shared/artifacts'
-import type { CommentBatchMessage } from '@shared/artifact-comments'
+import type { CommentBatchMessage, SentThreadScope } from '@shared/artifact-comments'
 import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import {
@@ -165,7 +165,12 @@ export async function sendToSession(
   target: string,
   text: string,
   images: UserContent[] = [],
-  options?: { requestId?: string; commentBatch?: CommentBatchMessage; onArrived?: () => void },
+  options?: {
+    requestId?: string
+    commentBatch?: CommentBatchMessage
+    commentScopes?: SentThreadScope[]
+    onArrived?: () => void
+  },
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
     await draftInNewSession(project, (key) => {
@@ -176,6 +181,7 @@ export async function sendToSession(
     return 'drafted'
   }
   const content: UserContent[] = [{ type: 'text', text }, ...images]
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   await sendSessionMessage({
     sessionId: target,
     content,
@@ -187,6 +193,27 @@ export async function sendToSession(
     ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
     onArrived: options?.onArrived,
   })
+=======
+  const send = (requestId: string) =>
+    host('sessions.queue', {
+      sessionId: target,
+      content,
+      ...(options?.commentBatch ? { commentBatch: options.commentBatch } : {}),
+      ...(options?.commentScopes ? { commentScopes: options.commentScopes } : {}),
+      requestId,
+    })
+  if (options?.requestId) await send(options.requestId)
+  else {
+    await sendOnce({
+      place: 'to-session',
+      hostId: sessionHost(target),
+      scope: target,
+      sent: content,
+      send,
+      onArrived: options?.onArrived,
+    })
+  }
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   return 'sent'
 }
 

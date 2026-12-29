@@ -274,12 +274,14 @@ export function pairDevice(
     let counting = false
     let settled = false
     let shortCode: string | null = null
-    let shortCodeAsked = false
-    let waitingExpiresAt: number | null = null
+    let pendingCode: { link: string; generation: number } | null = null
+    // Discovery can interrupt a short code before its waiting link has been printed.
+    let latestWaiting: Extract<PairingState, { state: 'waiting' }> | null = null
     let waitingGeneration = 0
-    let waitingShown = false
+    let waitingLink: string | null = null
     let activePrompt: 'none' | 'link' | 'discovery' = 'none'
     let linkPrompt: AbortController | null = null
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     let activeDiscoveryId: number | null = null
     let discoveryPrompt: AbortController | null = null
     let queuedLink: Extract<PairingState, { state: 'confirm' | 'waiting' }> | null = null
@@ -287,6 +289,9 @@ export function pairDevice(
       number,
       Extract<DiscoveryRequestEvent['request'], { state: 'confirm' }>
     >()
+=======
+    let discoveryPrompt: { requestId: number; controller: AbortController } | null = null
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     let approvedDiscovery: { requestId: number; name: string } | null = null
     const seenDiscovery = new Set<number>()
     const closedDiscovery = new Set<number>()
@@ -394,7 +399,7 @@ export function pairDevice(
         'What follows # in a link is only read on the phone, never sent to the website.\n' +
         (mintedShortCode
           ? 'For the short code, the Kettu account service keeps the link for a while.\n\n'
-          : shortCodeAsked
+          : createShortCode
             ? 'No 8-character code could be made; use the link instead.\n\n'
             : shortCodeOffered
               ? 'For an 8-character code to type instead, run kettu pair --code, which hands the link to\n' +
@@ -430,37 +435,50 @@ export function pairDevice(
           discoveryBlock +
           autoApproveBlock,
       )
-      waitingShown = true
-      waitingExpiresAt = pairing.expiresAt
+      waitingLink = pairing.link
       startCountdown(pairing.expiresAt)
     }
 
     const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
-      const generation = ++waitingGeneration
+      latestWaiting = pairing
       const cancelled = cancelLinkPrompt()
-      if (waitingShown) {
-        if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
-        waitingExpiresAt = pairing.expiresAt
-        if (activePrompt === 'none') startCountdown(pairing.expiresAt)
+      if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
+      if (waitingLink === pairing.link) {
+        if (activePrompt === 'none' && !approvedDiscovery) startCountdown(pairing.expiresAt)
         return
       }
-      if (!createShortCode || shortCodeAsked) {
-        if (cancelled) terminal.write('\nThe device disconnected before it was added.\n\n')
-        renderWaiting(pairing, shortCode)
-        return
-      }
-      shortCodeAsked = true
+      if (pendingCode?.link === pairing.link && pendingCode.generation === waitingGeneration) return
+      // Releasing a pairing attempt can change the direct addresses in the link.
+      const generation = ++waitingGeneration
+      stopCounting()
+      waitingLink = null
+      if (shortCode) void revokeShortCode?.(shortCode).catch(() => undefined)
+      shortCode = null
+      if (activePrompt === 'discovery' || approvedDiscovery || pairing.expiresAt <= now()) return
+      if (!createShortCode) return renderWaiting(pairing, null)
+      pendingCode = { link: pairing.link, generation }
       void createShortCode(pairing.link, pairing.expiresAt)
         .catch(() => null)
         .then((minted) => {
-          if (settled) {
+          if (pendingCode?.generation === generation) pendingCode = null
+          if (
+            settled ||
+            generation !== waitingGeneration ||
+            activePrompt !== 'none' ||
+            approvedDiscovery ||
+            pairing.expiresAt <= now()
+          ) {
             if (minted) void revokeShortCode?.(minted).catch(() => undefined)
             return
           }
           shortCode = minted
-          if (generation !== waitingGeneration || activePrompt !== 'none' || waitingShown) return
           renderWaiting(pairing, minted)
         })
+    }
+
+    const resumeWaiting = (): void => {
+      if (settled || activePrompt !== 'none' || approvedDiscovery) return
+      if (latestWaiting && latestWaiting.expiresAt > now()) waiting(latestWaiting)
     }
 
     const confirm = async (
@@ -468,6 +486,7 @@ export function pairDevice(
       verificationCode?: string,
       attempt?: string,
     ): Promise<void> => {
+      latestWaiting = null
       const replaced = cancelLinkPrompt()
       const prompt = new AbortController()
       waitingGeneration++
@@ -539,9 +558,14 @@ export function pairDevice(
     ): Promise<void> => {
       waitingGeneration++
       activePrompt = 'discovery'
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       activeDiscoveryId = requestId
       const prompt = new AbortController()
       discoveryPrompt = prompt
+=======
+      const controller = new AbortController()
+      discoveryPrompt = { requestId, controller }
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       stopCounting()
       const { device, code, deviceConfirmed } = request
       const defaultName = normalizeDeviceName(device.name) ?? device.name
@@ -572,14 +596,22 @@ export function pairDevice(
                 ? 'Its user already confirmed the code. Check that it matches before adding.\n\n'
                 : 'Confirm that this code matches the one shown on the device before adding.\n\n'),
           )
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
           const add = await askForPrompt('Add this device? [y/N] ', undefined, prompt.signal)
           if (settled || prompt.signal.aborted) return
           if (add === null) {
             return finish(1, '\nNo answer; stopped.')
           }
+=======
+          const add = await askForPrompt('Add this device? [y/N] ', undefined, controller.signal)
+          if (settled) return
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
             return
+          }
+          if (add === null) {
+            return finish(1, '\nNo answer; stopped.')
           }
           if (!/^y(es)?$/i.test(add.trim())) {
             const outcome = await client.call('requests.answer', {
@@ -594,14 +626,22 @@ export function pairDevice(
             }
             return
           }
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
           const typed = await askForPrompt('Name: ', device.name, prompt.signal)
           if (settled || prompt.signal.aborted) return
           if (typed === null) {
             return finish(1, '\nNo answer; stopped.')
           }
+=======
+          const typed = await askForPrompt('Name: ', device.name, controller.signal)
+          if (settled) return
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
             return
+          }
+          if (typed === null) {
+            return finish(1, '\nNo answer; stopped.')
           }
           name = normalizeDeviceName(typed) ?? device.name
         }
@@ -620,11 +660,18 @@ export function pairDevice(
             : `Approved ${name}. Waiting for ${device.name} to confirm the code…\n`,
         )
       } finally {
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
         activeDiscoveryId = null
         discoveryPrompt = null
         activePrompt = 'none'
         if (!drainPrompts() && !settled && !approvedDiscovery && waitingExpiresAt !== null) {
           startCountdown(waitingExpiresAt)
+=======
+        if (discoveryPrompt?.requestId === requestId) discoveryPrompt = null
+        if (!settled && activePrompt === 'discovery') {
+          activePrompt = 'none'
+          resumeWaiting()
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
         }
       }
     }
@@ -660,6 +707,10 @@ export function pairDevice(
       }
       if (event.request.state === 'closed') {
         closedDiscovery.add(event.requestId)
+        if (discoveryPrompt?.requestId === event.requestId) {
+          if (event.request.reason === 'added') latestWaiting = null
+          discoveryPrompt.controller.abort()
+        }
         if (approvedDiscovery?.requestId === event.requestId) {
           const name = approvedDiscovery.name
           approvedDiscovery = null
@@ -669,9 +720,7 @@ export function pairDevice(
           }
           const reason = DISCOVERY_ENDS[event.request.reason]
           terminal.write(`The account request ended (${reason}).\n`)
-          if (waitingExpiresAt !== null && activePrompt === 'none') {
-            startCountdown(waitingExpiresAt)
-          }
+          resumeWaiting()
         }
         return
       }

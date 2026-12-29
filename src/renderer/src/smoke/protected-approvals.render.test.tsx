@@ -1,9 +1,13 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import type { BotGrantAsk } from '@shared/bots'
+=======
+import type { BotGrantAsk, BotRequest } from '@shared/bots'
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import type { ToolEntry } from '@shared/thread'
-import type { TaskView } from '@shared/workflow'
+import type { CircuitBreakerKind, TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { RequestCardBody } from '@renderer/features/inbox/request-card'
@@ -13,7 +17,12 @@ import { PermissionEntry } from '@renderer/features/session/entries/permission-c
 import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { SyncDialogsHost } from '@renderer/features/settings/sync-dialogs'
 import { NeedCards } from '@renderer/features/tasks/needs'
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+=======
+import * as rpc from '@renderer/lib/host'
+import { applyLanguage } from '@renderer/lib/i18n'
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
@@ -21,6 +30,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/features/session/entries/use-diff-stats', () => ({
@@ -329,6 +339,7 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(protectedText()).toContain('src/a.ts')
   })
 
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   it('keeps a cleared retry empty when the protected input is mounted again', async () => {
     const view = {
       id: 'retry-card',
@@ -362,11 +373,50 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       needs: [{ kind: 'person', stepId: 'brief', roundId: 'retry' }],
     } as unknown as TaskView
     const mount = () =>
+=======
+  describe('stopping a workflow paused at a limit', () => {
+    const taskId = 'paused-workflow'
+
+    beforeEach(() => {
+      const { main } = useViewStore.getState()
+      useViewStore.setState({ main: { kind: 'task', taskId } })
+      return () => {
+        vi.restoreAllMocks()
+        useTasksStore.getState().removed(taskId)
+        useViewStore.setState({ main })
+      }
+    })
+
+    async function pausedCard(reason: CircuitBreakerKind, source: boolean) {
+      const rounds = reason === 'max_rounds'
+      const view = {
+        id: taskId,
+        projectPath: PROJECT,
+        title: 'Release',
+        status: 'running',
+        from: source ? { sessionId: SESSION } : null,
+        steps: [],
+        agents: [],
+        needs: [
+          {
+            kind: 'circuit_breaker',
+            stepId: 'release',
+            reason,
+            rounds: 10,
+            limit: rounds ? 10 : 30,
+            elapsedMs: rounds ? 1000 : 30 * 60_000,
+            maxRounds: rounds ? 10 : null,
+            maxDurationMinutes: rounds ? null : 30,
+          },
+        ],
+      } as unknown as TaskView
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       render(
         <TooltipProvider>
           <NeedCards view={view} />
         </TooltipProvider>,
       )
+<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     try {
       const first = mount()
       await settle()
@@ -386,6 +436,52 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       cleanup()
       useTasksStore.getState().clearNeedDraft(view.id, 'person:retry')
     }
+=======
+      await settle()
+      const stop = queryInProtected<HTMLButtonElement>('button').find((button) =>
+        button.textContent?.startsWith('Stop workflow'),
+      )
+      expect(stop).toBeDefined()
+      const cancelled: TaskView = { ...view, status: 'cancelled', needs: [] }
+      return { stop: stop!, cancelled }
+    }
+
+    it.each([
+      ['max_rounds', false],
+      ['max_rounds', true],
+      ['max_duration', false],
+      ['max_duration', true],
+    ] as const)('stops once on the first click at %s (source: %s)', async (reason, source) => {
+      const { stop, cancelled } = await pausedCard(reason, source)
+      const receipt = Promise.withResolvers<TaskView>()
+      const send = vi.spyOn(rpc, 'host').mockReturnValue(receipt.promise)
+      fireEvent.click(stop)
+      expect(send).toHaveBeenCalledExactlyOnceWith('tasks.cancel', { taskId })
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+      expect(stop.disabled).toBe(true)
+      fireEvent.click(stop)
+      await act(async () => receipt.resolve(cancelled))
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(useViewStore.getState().main).toEqual({ kind: 'task', taskId })
+    })
+
+    it('lets the user retry immediately when stopping fails', async () => {
+      const { stop, cancelled } = await pausedCard('max_duration', true)
+      const send = vi
+        .spyOn(rpc, 'host')
+        .mockRejectedValueOnce(new Error('Host unavailable'))
+        .mockResolvedValueOnce(cancelled)
+      await act(async () => fireEvent.click(stop))
+      expect(send).toHaveBeenCalledExactlyOnceWith('tasks.cancel', { taskId })
+      expect(protectedText()).toContain('Host unavailable')
+      expect(stop.disabled).toBe(false)
+      await act(async () => fireEvent.click(stop))
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(send).toHaveBeenNthCalledWith(2, 'tasks.cancel', { taskId })
+      expect(protectedText()).not.toContain('Host unavailable')
+      expect(useViewStore.getState().main).toEqual({ kind: 'task', taskId })
+    })
+>>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   })
 
   it('wraps PendingGrantAskRow in BotSettings inside ProtectedSurface', async () => {

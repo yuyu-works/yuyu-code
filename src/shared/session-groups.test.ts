@@ -14,6 +14,8 @@ import {
   reachedLimit,
   runningSubagentCounts,
   runningSubagents,
+  sessionModel,
+  taskCancellationLimit,
 } from './session-groups'
 
 const NOW = Date.UTC(2026, 11, 17, 12, 0, 0)
@@ -129,6 +131,56 @@ describe('session-groups officialDisabled filtering (#6702)', () => {
       'claude-code',
     ])
     expect(reachedLimit(disabledCodex, undefined, NOW)).toBeNull()
+  })
+})
+
+describe('scheduled cancellation limits', () => {
+  const previous = {
+    reason: 'limit',
+    endedAt: NOW - 1_000,
+    limit: {
+      account: 'Original plan',
+      label: '5-hour',
+      window: 'five_hour_gemini_models',
+      resetsAt: NOW + 1_000,
+    },
+  } as const
+
+  it('only falls back to a timed limit on the same account and model pool', () => {
+    const agent = makeAgent({
+      limits: [],
+      account: { kind: 'account', label: 'Original plan', email: null },
+    })
+    const model = sessionModel(undefined, 'gemini-3-pro')
+    const active = { agent, model, provider: false }
+    expect(taskCancellationLimit(previous, NOW, active)?.resetsAt).toBe(NOW + 1_000)
+    const otherModel = { ...active, model: sessionModel(undefined, 'claude-sonnet-4') }
+    expect(taskCancellationLimit(previous, NOW, otherModel)).toBeNull()
+    const otherAccount = { ...active, agent: makeAgent({ limits: [] }) }
+    expect(taskCancellationLimit(previous, NOW, otherAccount)).toBeNull()
+    expect(taskCancellationLimit(previous, NOW, { ...active, provider: true })).toBeNull()
+  })
+
+  it('does not clear a timed rejection with an older reading or an unrelated pool', () => {
+    const reading = makeLimit({ window: previous.limit.window, state: 'ok' })
+    const agent = makeAgent({
+      account: { kind: 'account', label: previous.limit.account, email: null },
+      limits: [reading, makeLimit({ observedAt: NOW })],
+    })
+    const active = { agent, model: sessionModel(undefined, 'gemini-3-pro'), provider: false }
+    expect(taskCancellationLimit(previous, NOW, active)?.resetsAt).toBe(NOW + 1_000)
+    reading.observedAt = NOW
+    expect(taskCancellationLimit(previous, NOW, active)).toBeNull()
+  })
+
+  it('uses the current window and its own reset time even after a different limit', () => {
+    const limit = makeLimit({ state: 'reached', resetsAt: NOW + 10_000 })
+    const agent = makeAgent({ limits: [limit] })
+    const active = { agent, model: sessionModel(undefined, 'claude-sonnet-4'), provider: false }
+    expect(taskCancellationLimit(previous, NOW, active)?.resetsAt).toBe(NOW + 10_000)
+    expect(taskCancellationLimit(previous, NOW + 10_000, active)).toBeNull()
+    const covered = makeAgent({ limits: [{ ...limit, extraUsage: true }] })
+    expect(taskCancellationLimit(previous, NOW, { ...active, agent: covered })).toBeNull()
   })
 })
 

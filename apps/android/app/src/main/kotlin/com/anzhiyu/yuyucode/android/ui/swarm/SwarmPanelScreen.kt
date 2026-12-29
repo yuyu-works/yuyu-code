@@ -39,6 +39,7 @@ import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.kit.model.SubagentNames
 import com.anzhiyu.yuyucode.kit.model.SubagentRan
+import com.anzhiyu.yuyucode.kit.model.SwarmLaneTask
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTaskStatus
 import com.anzhiyu.yuyucode.kit.model.SwarmMember
 import com.anzhiyu.yuyucode.kit.model.computeSwarmTimelineSpan
@@ -49,6 +50,14 @@ import java.util.Locale
 private const val DONE_FREEZE_PAD_MS: Long = 2L * 60_000L
 private val WIDE_PANEL_BREAKPOINT = 700.dp
 private val WIDE_BOARD_MAX_WIDTH = 880.dp
+
+internal fun SwarmApprovalOpenRequest.target(tasks: List<SwarmLaneTask>): SwarmLaneTask? {
+    val waiting = tasks.filter { it.status == SwarmLaneTaskStatus.WAITING && it.approval?.sessionId == sessionId }
+    if (!entryId.isNullOrBlank() && entryId != "pending") {
+        return waiting.firstOrNull { it.approval?.entryId == entryId }
+    }
+    return waiting.firstOrNull { it.approval?.entryId != "pending" } ?: waiting.firstOrNull()
+}
 
 /** The key of a member in a map of them: its name in any case. */
 internal fun swarmMemberKey(name: String): String = name.trim().lowercase(Locale.ROOT)
@@ -163,24 +172,18 @@ fun SwarmPanelScreen(
 
     // Consume one-shot approval open requests emitted by the thread's `Open` button.
     val openReq = SwarmUiCoordinator.approvalOpenRequest
-    LaunchedEffect(openReq?.nonce, lanes?.tasks) {
-        if (openReq == null || lanes == null) return@LaunchedEffect
+    LaunchedEffect(openReq?.nonce, lanes?.tasks, ctx.loading, swarmId, ctx.coordinatorSessionId) {
+        if (openReq == null) return@LaunchedEffect
         val matchesSwarm = openReq.swarmId == swarmId || openReq.swarmId == ctx.coordinatorSessionId
         if (!matchesSwarm) return@LaunchedEffect
 
-        val target = lanes.tasks.firstOrNull { task ->
-            task.status == SwarmLaneTaskStatus.WAITING &&
-                task.approval?.sessionId == openReq.sessionId &&
-                (openReq.entryId == null || task.approval?.entryId == openReq.entryId)
-        } ?: lanes.tasks.firstOrNull { task ->
-            task.status == SwarmLaneTaskStatus.WAITING && task.approval?.sessionId == openReq.sessionId
-        } ?: lanes.tasks.firstOrNull { task ->
-            task.status == SwarmLaneTaskStatus.WAITING
-        }
-
-        if (target != null) {
-            activeTaskId = target.id
-        }
+        val tasks = lanes?.tasks.orEmpty()
+        val target = openReq.target(tasks)
+        if (target == null && (ctx.loading || tasks.any {
+                it.approval?.sessionId == openReq.sessionId && it.approval?.entryId == "pending"
+            })
+        ) return@LaunchedEffect
+        activeTaskId = target?.id
         SwarmUiCoordinator.clearApprovalOpen(openReq.nonce)
     }
 

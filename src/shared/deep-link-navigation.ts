@@ -312,7 +312,7 @@ export interface DeepLinkNavigationCoordinatorOptions<
   /** One-shot read-only refresh when an artifact link is missing from the cached lists. */
   hydrateArtifact?: (artifactId: string) => Promise<DeepLinkArtifactHydrationResult<A>>
   onResolve(resolution: DeepLinkResolution<S, P, A, R>): void
-  onPendingChange?(pending: boolean): void
+  onPendingChange?(pending: boolean, command?: DeepLinkNavigationCommand): void
   localTimeoutMs?: number
   remoteTimeoutMs?: number
 }
@@ -362,7 +362,7 @@ export function createDeepLinkNavigationCoordinator<
   const setPendingState = (next: boolean): void => {
     if (pendingReported === next) return
     pendingReported = next
-    options.onPendingChange?.(next)
+    options.onPendingChange?.(next, active?.command)
   }
 
   const clearActive = (): void => {
@@ -456,14 +456,6 @@ export function createDeepLinkNavigationCoordinator<
         if (!active || active.token !== token) return
         active.hydratingArtifact = false
         active.hydratedArtifactResult = result
-        if (result.status === 'found' && active.command.kind === 'open-artifact') {
-          finish({
-            kind: 'open-artifact',
-            artifact: result.artifact,
-            place: active.command.place ?? null,
-          })
-          return
-        }
         evaluateActive(false)
       })
   }
@@ -654,7 +646,9 @@ export function createDeepLinkNavigationCoordinator<
     const found =
       snapshot.artifactsById && Object.hasOwn(snapshot.artifactsById, command.artifactId)
         ? snapshot.artifactsById[command.artifactId]!
-        : null
+        : pending.hydratedArtifactResult?.status === 'found'
+          ? pending.hydratedArtifactResult.artifact
+          : null
     if (found) {
       return { kind: 'open-artifact', artifact: found, place: command.place ?? null }
     }
@@ -664,20 +658,21 @@ export function createDeepLinkNavigationCoordinator<
     const localReady = snapshot.artifactsLoaded ?? true
     const localFailed =
       !localReady && ((snapshot.artifactsError ?? null) !== null || snapshot.localHostFailed)
-    if (!localReady && !localFailed) return 'wait'
-    if (hasAnyPendingRemoteHosts(snapshot, 'artifacts')) return 'wait'
-
-    if (options.hydrateArtifact && !localFailed) {
+    // A link may be the only reader. A previous list error can be retried on a live connection.
+    if (options.hydrateArtifact && (localReady || !snapshot.localHostFailed)) {
       if (pending.hydratingArtifact) return 'wait'
       if (pending.hydratedArtifactResult === null) {
         startArtifactHydration(pending, command.artifactId)
         return 'wait'
       }
-      if (pending.hydratedArtifactResult.status === 'error') {
-        return { kind: 'failed', reason: 'load_failed', notify }
-      }
     }
 
+    // One failed list cannot rule out a match on a computer that is still connecting.
+    if (hasAnyPendingRemoteHosts(snapshot, 'artifacts')) return 'wait'
+    if (pending.hydratedArtifactResult?.status === 'error') {
+      return { kind: 'failed', reason: 'load_failed', notify }
+    }
+    if (!localReady && !localFailed) return 'wait'
     if (localFailed || anyRemoteArtifactsFailed(snapshot)) {
       return { kind: 'failed', reason: 'load_failed', notify }
     }

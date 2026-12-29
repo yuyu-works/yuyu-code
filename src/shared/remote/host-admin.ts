@@ -1145,6 +1145,7 @@ export const ARTIFACT_RECORDS = [
   'deleteComment',
   'deleteCommentMessage',
   'commentBatches',
+  'queueCommentBatches',
   'projectFiles',
   'officeFiles',
 ] as const

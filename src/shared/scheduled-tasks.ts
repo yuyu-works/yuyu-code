@@ -103,14 +103,16 @@ export function isScheduledOnlyBackground(still: BackgroundWorkCounts | null | u
 }
 
 /**
- * Whether the session's latest turn ended on an active usage/plan limit (so sending an `ask_agent`
- * cancel prompt would fail immediately against the exhausted model quota).
+ * A past limit without a reset time cannot tell us whether a scheduled task can be cancelled
+ * now. Let the user try that cancellation, while retaining the limit for other operations.
  */
 export function isQuotaLimitedTurn(
   lastTurn: { reason?: string; limit?: { resetsAt?: number | null } | null } | null | undefined,
   now = Date.now(),
+  scheduledCancellation = false,
 ): boolean {
   if (lastTurn?.reason !== 'limit') return false
   const resetsAt = lastTurn.limit?.resetsAt
-  return !(typeof resetsAt === 'number' && Number.isFinite(resetsAt) && now >= resetsAt)
+  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return !scheduledCancellation
+  return now < resetsAt
 }

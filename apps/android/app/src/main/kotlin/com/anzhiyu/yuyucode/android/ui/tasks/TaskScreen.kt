@@ -1353,6 +1353,11 @@ fun TaskDocumentScreen(
                 list
             }
         }
+        val commentTarget = targetSessions.firstOrNull()?.let { first ->
+            remember(host, currentDoc.artifactId) {
+                app.taskScreenState.commentTarget(host.id, currentDoc.artifactId, first.id)
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { showCommentsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1364,6 +1369,7 @@ fun TaskDocumentScreen(
                 threads = comments,
                 hideSendFooter = isReviewing,
                 targetSessions = targetSessions,
+                commentTarget = commentTarget,
                 agents = hostUi.agents,
                 onThreadsChanged = { comments = it },
                 onToast = { app.showToast(it) },
