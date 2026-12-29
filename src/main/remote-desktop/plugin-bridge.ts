@@ -820,6 +820,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await Promise.resolve(binding.dispose()).catch(() => {})
     }
     this.stopping = false
+    this.resetState()
     this.setRunState({ state: 'off' })
   }
 
@@ -838,6 +839,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await this.stop()
     }
 
+    this.resetState()
     this.setRunState({ state: 'starting' })
     const socketPath = allocateNativePluginDataSocketPath({
       platform: this.platform,
@@ -871,6 +873,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await Promise.resolve(binding.dispose()).catch(() => {})
       this.binding = null
       const detail = error instanceof Error ? error.message : String(error)
+      this.resetState()
       this.setRunState({ state: 'failed', reason: 'missing', detail })
       throw new PortRequestError({ code: 'unavailable', message: detail })
     }
@@ -946,6 +949,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       }
       this.clearCover('exit')
       this.rejectAllPending(exitError)
+      this.resetState()
       if (!this.stopping) {
         this.setRunState({
           state: 'failed',
@@ -1222,6 +1226,22 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       this.pendingStdio.delete(id)
       pending.reject(error)
     }
+  }
+
+  private resetState(): void {
+    const empty = emptyPluginState()
+    if (
+      this._state.version === null &&
+      !this._state.hardwareEncoder &&
+      !this._state.permissions.screenRecording &&
+      !this._state.permissions.accessibility &&
+      this._state.displays.length === 0 &&
+      this._state.capabilities.length === 0
+    ) {
+      return
+    }
+    this._state = empty
+    this.events.emit('state', this.state)
   }
 
   private setRunState(next: NativePluginRunState): void {

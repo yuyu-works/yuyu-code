@@ -21,6 +21,12 @@ export class DesktopPermissions {
   private connecting = 0
   private pending = false
   private restarting?: Promise<void>
+  private probing = 0
+  private stopping = 0
+
+  get isProbing(): boolean {
+    return this.probing > 0 || this.stopping > 0
+  }
 
   constructor(
     private readonly deps: RemoteDesktopHostServiceDeps,
@@ -66,7 +72,12 @@ export class DesktopPermissions {
   }
 
   private async restart(epoch: number): Promise<void> {
-    await this.host.bridge.stop()
+    this.stopping++
+    try {
+      await this.host.bridge.stop()
+    } finally {
+      this.stopping--
+    }
     if (this.host.epoch() === epoch) await this.probe(true)
   }
 
@@ -78,13 +89,19 @@ export class DesktopPermissions {
     })
   }
 
-  async start(program: string, restarting = false): Promise<RemoteDesktopPluginState> {
+  async start(
+    program: string,
+    restarting = false,
+    deferUpdate = false,
+  ): Promise<RemoteDesktopPluginState> {
     const epoch = this.host.epoch()
     if (!restarting && this.restarting) await this.restarting
     this.assertEnabled()
     const state = await this.host.bridge.ensureStarted(program, this.assertEnabled)
     this.assertEnabled()
-    if (this.host.epoch() === epoch) this.host.update(state, state.version !== null)
+    if (!deferUpdate && this.host.epoch() === epoch) {
+      this.host.update(state, state.version !== null)
+    }
     return state
   }
 
@@ -92,12 +109,24 @@ export class DesktopPermissions {
     const { program } = this.deps
     const { host } = this
     if (!this.deps.supported || !program || !host.enabled()) return host.status()
+    const epoch = host.epoch()
+    let probed: RemoteDesktopPluginState
+    this.probing++
     try {
-      await this.start(program, restarting)
-      host.update(await host.bridge.probe(), true)
+      await this.start(program, restarting, true)
+      probed = await host.bridge.probe()
     } catch (error) {
       if (!host.enabled()) return host.status()
       throw error
+    } finally {
+      this.probing--
+    }
+    if (
+      host.epoch() === epoch &&
+      host.bridge.runState.state !== 'failed' &&
+      host.bridge.runState.state !== 'off'
+    ) {
+      host.update(probed, true)
     }
     const { permissions, displays } = host.state()
     if (

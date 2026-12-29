@@ -412,8 +412,8 @@ class PermissionPanel {
 
   private refreshRecording(): void {
     void refreshScreen()
-      .then(() => this.draw())
       .catch((error: unknown) => log.error('Could not refresh screen access', error))
+      .finally(() => this.draw())
   }
 
   private draw(): void {

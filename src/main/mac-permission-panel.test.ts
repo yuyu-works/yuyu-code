@@ -1,13 +1,19 @@
 import { EventEmitter } from 'node:events'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Rectangle } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PERMISSION_CHANNELS as PANEL, type PermissionPanelState } from '@shared/computer-overlay'
 import type { NativePluginRunState } from '@shared/native-plugins'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import type { ManagedNativeProcess } from './native-plugins/host'
+import { PluginStreamBus } from '../remote-host/plugin-stream-bus'
 import { RemoteDesktopHostService } from './remote-desktop/host-service'
-import type {
-  RemoteDesktopPluginBridge,
-  RemoteDesktopPluginState,
+import {
+  LocalRemoteDesktopPluginBridge,
+  type RemoteDesktopPluginBridge,
+  type RemoteDesktopPluginState,
 } from './remote-desktop/plugin-bridge'
 
 class FakeWebContents extends EventEmitter {
@@ -206,6 +212,7 @@ describe('mac permission panel remoteDesktop readiness', () => {
   let settings = structuredClone(DEFAULT_SETTINGS)
   let desktop: RemoteDesktopHostService | null = null
   const services: RemoteDesktopHostService[] = []
+  const extraCleanups: (() => Promise<unknown>)[] = []
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -244,6 +251,9 @@ describe('mac permission panel remoteDesktop readiness', () => {
     vi.useRealTimers()
     for (const svc of services.splice(0)) {
       await svc.dispose()
+    }
+    for (const clean of extraCleanups.splice(0).reverse()) {
+      await clean()
     }
   })
 
@@ -420,5 +430,138 @@ describe('mac permission panel remoteDesktop readiness', () => {
     })
     await vi.advanceTimersByTimeAsync(300)
     expect(sentStates(win).some((state) => state.remoteDesktop)).toBe(false)
+  })
+
+  it('invalidates permissions when helper reports both true on rd.ready then exits before rd.probe completes', async () => {
+    const socketDir = await mkdtemp(join(tmpdir(), 'kettu-rd-panel-'))
+    extraCleanups.push(() => rm(socketDir, { recursive: true, force: true }))
+    const streamBus = new PluginStreamBus({
+      platform: 'darwin',
+      socketDir,
+      openDataStream: () => Promise.reject(new Error('unused')),
+      permissions: { isEnabled: () => true, hasPermission: () => true },
+    })
+    extraCleanups.push(() => streamBus.dispose())
+
+    const displays = [
+      {
+        id: 1,
+        index: 0,
+        name: 'Built-in',
+        width: 1440,
+        height: 900,
+        scaleFactor: 2,
+        primary: true,
+      },
+    ]
+    let spawnCount = 0
+    const spawnProcess = vi.fn((): ManagedNativeProcess => {
+      const idx = ++spawnCount
+      let stdout: (chunk: Uint8Array) => void = () => {}
+      let exit: (code: number | null, signal: string | null) => void = () => {}
+      const emit = (msg: object) =>
+        queueMicrotask(() => stdout(Buffer.from(`${JSON.stringify(msg)}\n`)))
+      return {
+        write: (line) => {
+          const msg = JSON.parse(line) as { type: string; id?: number }
+          if (msg.type === 'kettu.handshake') {
+            emit({
+              type: 'rd.ready',
+              version: '1.1.6',
+              hardwareEncoder: true,
+              permissions:
+                idx === 1
+                  ? { screenRecording: false, accessibility: true }
+                  : { screenRecording: true, accessibility: true },
+              displays,
+            })
+          } else if (msg.type === 'quit') {
+            queueMicrotask(() => exit(0, null))
+          } else if (msg.type === 'rd.probe' && msg.id !== undefined) {
+            if (idx === 1) {
+              emit({
+                type: 'rd.probe.result',
+                id: msg.id,
+                version: '1.1.6',
+                hardwareEncoder: true,
+                permissions: { screenRecording: false, accessibility: true },
+                displays,
+              })
+            } else if (idx === 2) {
+              // Helper reported both permissions true in rd.ready, then crashes before answering rd.probe.
+              queueMicrotask(() => exit(1, null))
+            } else {
+              emit({
+                type: 'rd.probe.result',
+                id: msg.id,
+                version: '1.1.6',
+                hardwareEncoder: true,
+                permissions: { screenRecording: true, accessibility: true },
+                displays,
+              })
+            }
+          }
+        },
+        onStdout: (listener) => {
+          stdout = listener
+        },
+        onStderr: () => {},
+        onExit: (listener) => {
+          exit = listener
+        },
+        kill: () => exit(null, 'SIGKILL'),
+      }
+    })
+
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+      spawnProcess,
+      streamBus,
+    })
+    extraCleanups.push(() => realBridge.dispose())
+    desktop = createService(realBridge)
+
+    // Start the initial helper with missing screen recording.
+    await desktop.start()
+    expect(desktop.getStatus().permissionsReady).toBe(false)
+
+    const ready = requestMacPermission({
+      permission: 'screen-recording',
+      both: true,
+      remote: vi.fn(async () => {}),
+    })
+    const win = mocks.createdWindows[0]!
+    mocks.ipcEmitter.emit(PANEL.height, makeEvent(win), 100)
+    await ready
+
+    // User grants Screen Recording -> restarts helper (#2), which emits rd.ready(true, true) then exits on rd.probe.
+    mocks.recording.mockResolvedValue(true)
+    await vi.advanceTimersByTimeAsync(5500)
+
+    expect(spawnCount).toBe(2)
+    expect(realBridge.runState.state).toBe('failed')
+    expect(desktop.getStatus()).toMatchObject({
+      permissionsReady: false,
+      permissions: { screenRecording: false, accessibility: false },
+    })
+    const states = sentStates(win)
+    expect(states.some((state) => state.stage === 'done')).toBe(true)
+    expect(states.some((state) => state.remoteDesktop)).toBe(false)
+
+    // Once a healthy helper (#3) starts and finishes probing, permissions become ready,
+    // and stopping it invalidates them again.
+    await desktop.handleRequest(
+      { kind: 'local', deviceId: 'local', deviceName: 'This Mac', via: 'local' },
+      'remoteDesktop.probePermissions',
+      {},
+    )
+    expect(desktop.getStatus().permissionsReady).toBe(true)
+
+    await realBridge.stop()
+    expect(desktop.getStatus()).toMatchObject({
+      permissionsReady: false,
+      permissions: { screenRecording: false, accessibility: false },
+    })
   })
 })
