@@ -1280,8 +1280,9 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     const sent = Promise.withResolvers<void>()
     let release!: () => void
     let first = true
+    const joined = Promise.withResolvers<void>()
     const dial = vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 14_000))
+      await joined.promise
       return {
         ...transport,
         send: (frame: Uint8Array) => {
@@ -1311,6 +1312,7 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
       link.start()
       await vi.advanceTimersByTimeAsync(15_000 + 100 + 14_000)
       expect(dial).toHaveBeenCalledTimes(2)
+      joined.resolve()
       await sent.promise
       await vi.advanceTimersByTimeAsync(2_000)
       expect(retryDelay).toHaveBeenCalledTimes(1)
