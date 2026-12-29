@@ -95,7 +95,7 @@ test('SSH submits once, counts live aliases case-insensitively and explains each
   assert.equal(updated.servers.at(-1).alias, 'last');
   assert.deepEqual(model.skipped, [
     { alias: 'ExIsting', reason: 'existing' }, { alias: 'bad', reason: 'invalid' },
-    { alias: 'extra', reason: 'full' }, { alias: 'LAST', reason: 'existing' },
+    { alias: 'extra', reason: 'full' }, { alias: 'LAST', reason: 'full' },
   ]);
   assert.deepEqual(model.selected, []);
   assert.ok(model.added(2));
@@ -297,4 +297,44 @@ test('SSH import times out out of sending when importServers stalls before or af
   assert.equal(model.phase, 'ready');
   assert.equal(model.uncertain, true);
   assert.ok(model.added(0));
+});
+
+test('SSH reports full rather than existing when adjacent case-colliding candidates hit the 500-server limit', async () => {
+  // 499 active servers + ['web', 'WEB']: host imports 'web' to reach 500 and skips 'WEB' due to the limit.
+  const fullCase = setup([host('web'), host('WEB')]);
+  const servers499 = Array.from({ length: 499 }, (_, i) => host('db' + i, { id: String(i) }));
+  fullCase.handlers['sshVault.get'] = () => ({ enabled: true, servers: servers499, credentials: [] });
+  fullCase.handlers['sshVault.importServers'] = () => {
+    const added = host('web', { id: '500' });
+    servers499.push(added);
+    return { imported: [added], skipped: ['WEB'] };
+  };
+  await fullCase.model.load(fullCase.rpc);
+  fullCase.model.toggleAll('');
+  assert.equal(await fullCase.model.submit(fullCase.rpc, () => {}), false);
+  assert.deepEqual(fullCase.model.skipped, [{ alias: 'WEB', reason: 'full' }]);
+
+  // Already at 500 servers with a duplicate alias: host checks limit before duplicate.
+  const atLimit = setup([host('existing')]);
+  const servers500 = Array.from({ length: 500 }, (_, i) => host(i ? 'srv' + i : 'existing', { id: String(i) }));
+  atLimit.handlers['sshVault.get'] = () => ({ enabled: true, servers: servers500, credentials: [] });
+  atLimit.handlers['sshVault.importServers'] = () => ({ imported: [], skipped: ['existing'] });
+  await atLimit.model.load(atLimit.rpc);
+  atLimit.model.toggleAll('');
+  assert.equal(await atLimit.model.submit(atLimit.rpc, () => {}), false);
+  assert.deepEqual(atLimit.model.skipped, [{ alias: 'existing', reason: 'full' }]);
+
+  // Below the 500-server limit (498 + ['web', 'WEB']): second case-colliding candidate is still 'existing'.
+  const underLimit = setup([host('web'), host('WEB')]);
+  const servers498 = Array.from({ length: 498 }, (_, i) => host('db' + i, { id: String(i) }));
+  underLimit.handlers['sshVault.get'] = () => ({ enabled: true, servers: servers498, credentials: [] });
+  underLimit.handlers['sshVault.importServers'] = () => {
+    const added = host('web', { id: '499' });
+    servers498.push(added);
+    return { imported: [added], skipped: ['WEB'] };
+  };
+  await underLimit.model.load(underLimit.rpc);
+  underLimit.model.toggleAll('');
+  assert.equal(await underLimit.model.submit(underLimit.rpc, () => {}), false);
+  assert.deepEqual(underLimit.model.skipped, [{ alias: 'WEB', reason: 'existing' }]);
 });
