@@ -264,17 +264,19 @@ final class VoiceInputController {
 
   private func keepInterrupted(_ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool) {
     guard let app else { return }
-    let receipt = destination?.keep(words)
-    // The original screen can still show the insertion if storage fails. Never fill another
-    // account's editor. Until the write completes the store rejects automatic editor callbacks.
-    if receipt != nil, !switching, let destination, destination.belongs(to: app.account.pairingAccount),
+    let editing =
+      !switching && onAutoFinish != nil && destination?.belongs(to: app.account.pairingAccount) == true
+      && app.account.pairingAccount.isCurrent
+    let receipt = destination?.keep(words, editing: editing)
+    if editing, receipt != nil, destination?.belongs(to: app.account.pairingAccount) == true,
       app.account.pairingAccount.isCurrent
     {
       onAutoFinish?(words)
     }
     Task { [weak app] in
       if let receipt, await receipt.value {
-        if !switching { app?.interruptedVoiceRevision += 1 }
+        // The live composer may already contain newer edits when the disk acknowledges the insertion.
+        if !switching && !editing { app?.interruptedVoiceRevision += 1 }
       } else if let app {
         Self.reportInterruptedText(in: app)
       }

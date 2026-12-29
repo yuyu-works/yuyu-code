@@ -1455,6 +1455,15 @@ struct BotChatView: View {
       .onAppear {
         firstVoice.onAutoFinish = { text in
           let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+          // A paused recording has already changed the stored draft. Advance this writer's
+          // comparison value before the next keystroke, without replacing the editor on receipt.
+          if let writer = firstWriter, writer.isCurrent, writer.target == currentFirstMessageTarget,
+            let saved = app.draftStore.reopenVoice(
+              .session(writer.target.draftKey, on: writer.target.hostId), for: app.account.signedInId.value),
+            saved.draft.text == inserted.text
+          {
+            writer.update(saved.draft)
+          }
           firstDraft = inserted.text
           firstCaret = inserted.caretUTF16Offset
           firstMoveCaret = inserted.caretUTF16Offset

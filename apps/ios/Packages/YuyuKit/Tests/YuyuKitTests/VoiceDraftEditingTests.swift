@@ -116,4 +116,40 @@ import Testing
     let failed = pause.take()
     #expect(failed == nil)
   }
+
+  @Test func typingInTheOriginalEditorSurvivesALateSpeechReceipt() async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let resume = DispatchSemaphore(value: 0)
+    let first = Mutex(true)
+    defer { resume.signal() }
+    let store = DraftStore(
+      folder: folder,
+      beforeWrite: { _ in
+        guard
+          first.withLock({ value in
+            defer { value = false }; return value
+          })
+        else { return }
+        signal.yield(())
+        _ = resume.wait(timeout: .now() + 10)
+      }, schedule: { _, _ in }, voiceAccount: { "account-a" })
+    let target = DraftStore.VoiceTarget.session("thread", on: "host")
+    let draft = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "", caret: 0))
+    let receipt = try #require(draft.keep("partial", editing: true))
+    for await _ in started { break }
+    // Stay in the original editor. A delayed acknowledgement must never reopen the old snapshot.
+    store.save(SessionDraft(text: "partial"), for: "thread", on: "host")
+    store.save(SessionDraft(text: "partial continued"), for: "thread", on: "host")
+    resume.signal()
+    #expect(await receipt.value)
+    #expect(store.reopenVoice(target, for: "account-a")?.draft.text == "partial continued")
+    #expect(await store.flushAndWait())
+    let cold = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    #expect(cold.draft("thread", on: "host")?.text == "partial continued")
+    let other = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
+    #expect(other.draft("thread", on: "host")?.text == "")
+  }
 }

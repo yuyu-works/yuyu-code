@@ -716,6 +716,13 @@ public final class DraftStore: Sendable {
     }
     let key = Self.voiceKey(voiceAccount())
     guard state.voiceEditors[file] == .opened(key) else { return false }
+    // Inserting the preview triggers an automatic save. Don't queue a second copy that
+    // could outlive a failed write. A real edit can supersede the staged text immediately.
+    if let item = state.pending[file] ?? state.writing[file],
+      item.voiceReceipts.contains(where: { $0.account == key }), let edit, voices[key]?.draft == edit
+    {
+      return false
+    }
     voices[key] = edit.map { .init(hostId: host, draft: $0) }
     if voices.isEmpty {
       state.voiceEditors[file] = .ordinary
@@ -759,8 +766,9 @@ public final class DraftStore: Sendable {
 
     /// Stage synchronously in the outgoing store before its final flush. The receipt follows
     /// the protected file write and can outlive both the old composer and the microphone.
-    public func keep(_ transcript: String) -> Task<Bool, Never>? {
-      store.keep(transcript, in: self)
+    /// Only the still-visible original composer may continue typing without reopening the draft.
+    public func keep(_ transcript: String, editing: Bool = false) -> Task<Bool, Never>? {
+      store.keep(transcript, in: self, editing: editing)
     }
   }
 
@@ -798,7 +806,7 @@ public final class DraftStore: Sendable {
     }
   }
 
-  private func keep(_ transcript: String, in target: VoiceDraft) -> Task<Bool, Never>? {
+  private func keep(_ transcript: String, in target: VoiceDraft, editing: Bool) -> Task<Bool, Never>? {
     let file = target.file
     let inserted = VoiceTranscriptInsertion.insert(transcript, into: target.text, caretUTF16Offset: target.caret)
     guard inserted.text != target.text else { return nil }
@@ -822,7 +830,8 @@ public final class DraftStore: Sendable {
       var draft = SessionDraft(text: "")
       draft.interruptedVoice = voices
       if file == newSessionFile { state.newSessionRevision += 1 }
-      state.voiceEditors[file] = .interrupted
+      let live = editing && target.owner.isCurrent && voiceAccount?() == target.owner.id
+      state.voiceEditors[file] = live ? .opened(key) : .interrupted
       let consuming = state.pending[file]?.consuming
       let item = Pending(
         hostId: target.hostId, generation: target.generation, draft: draft, consuming: consuming,

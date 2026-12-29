@@ -440,9 +440,17 @@ import Testing
     let failure = try controller(from: "private func fail(_ issue:", to: "private func autoFinish(")
     let rescue = try #require(failure.range(of: "pausedTranscript.take()"))
     let cancellation = try #require(failure.range(of: "cancel()"))
-    #expect(rescue.lowerBound < cancellation.lowerBound)
+    try #require(rescue.upperBound <= cancellation.lowerBound)
     #expect(failure[rescue.upperBound..<cancellation.lowerBound].contains("interrupt()"))
     let cancel = try controller(from: "func cancel()", to: "private func stopCapture(")
     #expect(cancel.contains("pausedTranscript.cancel()"))
+  }
+
+  @Test func aVisibleVoiceInsertionIsNotReopenedByItsDiskReceipt() throws {
+    let keep = try controller(from: "private func keepInterrupted(", to: "static func reportInterruptedText(")
+    #expect(keep.contains("keep(words, editing: editing)"))
+    #expect(keep.contains("if !switching && !editing"))
+    #expect(keep.contains("destination?.belongs(to: app.account.pairingAccount) == true"))
+    #expect(keep.contains("app.account.pairingAccount.isCurrent"))
   }
 }
