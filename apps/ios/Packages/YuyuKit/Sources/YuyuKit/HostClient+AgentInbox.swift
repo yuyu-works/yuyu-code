@@ -104,7 +104,7 @@ extension HostClient {
     return result.item
   }
 
-  /// Marks all open non-blocking Agent messages on the host as read (`agentInbox.markAllRead`).
+  /// Marks all unread Agent messages on the host as read (`agentInbox.markAllRead`).
   /// Older hosts without `agentInbox.markAllRead` return `0`.
   @discardableResult
   public func agentInboxMarkAllRead() async throws -> Int {
@@ -114,6 +114,15 @@ extension HostClient {
     } catch let error as HostRequestError where error.isUnsupportedMethod {
       return 0
     }
+  }
+
+  /// The host sends its allRead event before the result. The mark bounds that window in the event stream.
+  public func agentInboxMarkAllRead(mark: UUID) async throws -> (count: Int, marked: Bool) {
+    let method = "agentInbox.markAllRead"
+    let asked = ContinuousClock.now
+    let reply = try await channel.request(method, .object([:]), mark: mark)
+    let result: AgentInboxMarkAllReadResult = try Self.reading(method, since: asked) { try reply.result.decode() }
+    return (result.count, reply.marked)
   }
 
   /// Defers an open message to the end of the Messages list (`agentInbox.later`).

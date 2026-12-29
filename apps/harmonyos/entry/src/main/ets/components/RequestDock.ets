@@ -283,6 +283,7 @@ export struct RequestDock {
   onOpenRequest: (entryId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
   @State private comparison: DockComparison | undefined = undefined;
@@ -403,7 +404,11 @@ export struct RequestDock {
     let outcome: AnswerOutcome | undefined = undefined;
     const result = await this.pendingActions.run(
       `${this.pendingGroup(reqId)}:${actionId}`,
-      async (): Promise<void> => { outcome = await send(); },
+      async (): Promise<void> => {
+        const reading = this.pendingRead?.();
+        if (reading && (!await reading || key !== this.shownKey())) return;
+        outcome = await send();
+      },
       { groupKey: this.pendingGroup(reqId), timeoutMs: url ? 15000 : undefined },
     );
     // A late answer must never dismiss another request or overwrite its draft.

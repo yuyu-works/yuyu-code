@@ -282,7 +282,17 @@ internal fun InboxView(
             scopeWaitingEntries(waiting, scopedHost), hostPairs, AgentInboxStoreState(), scopedHost, later, now,
         ).allOrdered
     }
-    val threads = remember(inbox, states, scopedHost) { inbox.visibleInboxThreads(states, scopedHost) }
+    val allThreads = remember(inbox, states) { inbox.visibleInboxThreads(states) }
+    val threads = remember(allThreads, scopedHost) {
+        if (scopedHost == null) allThreads else allThreads.filter { it.hostId == scopedHost }
+    }
+    // The RPC is computer-wide, independent of both the project and computer filters.
+    val unreadHosts = remember(allThreads) {
+        allThreads.filter { thread -> thread.allItems.any { it.unread } }.mapTo(mutableSetOf()) { it.hostId }
+    }
+    val readable = ui.hosts.filter { host ->
+        host.id in unreadHosts && app.agentInbox.canMarkAllRead(host, states[host.id]?.onlineEpoch)
+    }
     val allMessages = remember(threads, hostPairs, now) {
         val byId = hostPairs.associateBy { it.first.id }
         threads.flatMap { thread ->
@@ -422,13 +432,11 @@ internal fun InboxView(
                     item(key = "inbox-toolbar") {
                         InboxToolbar(
                             projects, activeProject, onBack, onProject = { project = it },
-                            hasUnread = filtered.any(::isUnread),
+                            hasUnread = readable.isNotEmpty(),
                             onRead = {
-                                filtered.forEach { row ->
-                                    threadFor(row)?.let { thread ->
-                                        app.agentInbox.markSenderRead(row.host, thread)
-                                    }
-                                }
+                                app.agentInbox.markAllRead(readable.filter { host ->
+                                    host.state.value.onlineEpoch == states[host.id]?.onlineEpoch
+                                })
                             },
                             onRefresh = {
                                 if (!refreshing) {
@@ -623,7 +631,7 @@ private fun InboxToolbar(
             Text(YuyuStrings.t("Inbox"), color = colors.ink, style = YuyuType.navTitle, modifier = Modifier.weight(1f))
         }
         if (hasUnread) {
-            InboxIcon(YuyuIcon.MailOpen, YuyuStrings.t("Mark all as read"), onRead)
+            InboxIcon(YuyuIcon.CheckDouble, YuyuStrings.t("Mark all as read"), onRead)
         }
         InboxIcon(YuyuIcon.Refresh, YuyuStrings.t("Refresh"), onRefresh)
     }

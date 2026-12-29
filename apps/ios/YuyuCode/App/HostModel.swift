@@ -2589,6 +2589,7 @@ final class HostModel: Identifiable {
     case .state(let state):
       if self.state == .connected && state != .connected {
         dropped()
+        if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
         app?.pairingRequests.dropped(id)
         clearMarketAccount()
       }
@@ -2704,6 +2705,7 @@ final class HostModel: Identifiable {
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
       welcomeGeneration += 1
+      if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
       connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
@@ -2721,6 +2723,7 @@ final class HostModel: Identifiable {
     case .terminalsRestarted(let ids):
       terminalFeed?.yield(.terminalsRestarted(ids))
     case .answered(let mark):
+      if app?.host(id) === self { app?.agentInbox.markAllReadAnswered(hostId: id, mark: mark) }
       terminalFeed?.yield(.answered(mark))
     case .closing(let reason):
       closing = reason

@@ -2028,30 +2028,41 @@ async function failedInboxReread(t, prime = false) {
   page.sync();
   const visible = () => review().map(row => row.needItem.request.entry.permission.requestId).sort();
   assert.deepEqual(visible(), ['other', 'token1']);
-  return { store, sent, page, visible };
+  return { store, sent, page, visible, finish };
 }
 
-test('recovering the identical approval publishes that the visible card can answer again', async t => {
-  const { store, sent, page } = await failedInboxReread(t, true);
+function denyOnDetail(detail) {
+  const item = detail.view.item;
+  const permission = item.needItem.request.entry.permission;
+  return detail.submitPlainPermission(item, item.needItem, permission, permission.options[1]);
+}
+
+test('one tap on a retained approval retries the failed read and answers the identical item once', async t => {
+  const { store, sent, page, finish } = await failedInboxReread(t, true);
   const failed = store.pendingAsksBySession;
   assert.equal(failed['h1/s'].readKey, '');
   const need = store.globalNeedItems().find(item => item.hostId === 'h1');
   const detail = detailFor(t, page, need);
-  const item = detail.view.item;
-  const check = detail.checkFor(item);
-  assert.equal(detail.mayAnswer(item), false);
-  page.refresh('h1');
-  returnAsk(sent.at(-1), 'token1');
+  const start = sent.length;
+  const first = denyOnDetail(detail);
+  const duplicate = denyOnDetail(detail);
+  await tick();
+  assert.deepEqual(sent.slice(start).map(frame => frame.call.method), ['sessions.requests']);
+  assert.equal(sent[start].client, store.clients.get('h1'));
+  assert.equal(detail.submitting, true);
+  returnAsk(sent[start], 'token1');
   await tick();
   assert.notEqual(store.pendingAsksBySession, failed);
   assert.notEqual(store.pendingAsksBySession['h1/s'].readKey, '');
-  page.sync();
-  assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'ready');
-  assert.equal(detail.mayAnswer(item), true);
-  assert.doesNotThrow(() => check('token1'));
+  assert.deepEqual(sent.slice(start).map(frame => frame.call.method), ['sessions.requests', 'permissions.respond']);
+  assert.equal(sent[start + 1].call.params.requestId, 'token1');
+  finish(start + 1);
+  await Promise.all([first, duplicate]);
+  assert.equal(detail.submitting, false);
+  assert.equal(sent.filter(frame => frame.call.method === 'permissions.respond').length, 1);
 });
 
-test('a failed snapshot leaves the previous approval visible but only the other computer can answer', async t => {
+test('the final send guard still rejects an unread snapshot on just the affected computer', async t => {
   const { store, page } = await failedInboxReread(t);
   for (const id of ['h1', 'h2']) {
     const need = store.globalNeedItems().find(item => item.hostId === id);
@@ -2059,10 +2070,52 @@ test('a failed snapshot leaves the previous approval visible but only the other 
     const item = detail.view.item;
     const check = detail.checkFor(item);
     const send = () => check(need.request.entry.permission.requestId);
-    assert.equal(detail.mayAnswer(item), id === 'h2');
     if (id === 'h1') assert.throws(send, kit.AnswerNotShown);
     else assert.doesNotThrow(send);
   }
+});
+
+test('an Inbox approval times out after 15 seconds and the next tap can finish on a fresh read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store, sent, notices, review, finish } = overviewBatch(t, 1);
+  delete store.refreshPendingAsks;
+  store.refreshPendingAsks(['h1/s'], true);
+  returnAsk(sent[0], 'token1');
+  await tick();
+  const [item] = review();
+  const detail = open(YuyuInboxDetailPage, { store, rowId: item.key, lang: 'en' });
+  t.after(() => detail.aboutToDisappear());
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  detail.drawn.id = detail.desk.idOf(item);
+  store.refreshPendingAsks(['h1/s'], true);
+  assert.equal(store.readingPendingAsks('h1/s'), true);
+  const start = sent.length;
+  const pending = denyOnDetail(detail);
+  await tick();
+  t.mock.timers.tick(14999);
+  await tick();
+  assert.equal(detail.submitting, true);
+  assert.deepEqual(notices, []);
+  assert.equal(sent.length, start);
+  t.mock.timers.tick(1);
+  await pending;
+  assert.equal(detail.submitting, false);
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0]);
+  assert.notEqual(notices[0], scope.overviewStrings('en').detailItemChanged);
+  assert.equal(sent.length, start);
+  const retry = denyOnDetail(detail);
+  await tick();
+  assert.equal(sent.length, start + 1);
+  returnAsk(sent[start], 'token1');
+  await tick();
+  assert.equal(sent[start + 1]?.call.method, 'permissions.respond');
+  assert.equal(sent[start + 1].call.params.requestId, 'token1');
+  finish(start + 1);
+  await retry;
+  returnAsk(sent[start - 1], 'replacement');
+  await tick();
+  assert.equal(sent.filter(frame => frame.call.method === 'permissions.respond').length, 1);
 });
 
 for (const retry of ['toolbar', 'failed computer']) {
@@ -2446,4 +2499,40 @@ test('inbox task and routine links select only the matching computer and return 
   rows.push({ ...rows[3], id: 'b/s::other', request: request('b', 'safe', 'other').request });
   assert.equal(follow('yuyu://inbox?hostId=b&routineId=r').key, '');
   assert.deepEqual(selections, [['', ''], ['', '']]);
+});
+
+test('the Inbox detail’s embedded RequestDock waits for the live settings request and answers once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store, sent, review, finish } = overviewBatch(t, 1);
+  const request = pagerRow('settings').request;
+  store.pendingAsksBySession['h1/s'].requests = [request];
+  const [item] = review();
+  const detail = open(YuyuInboxDetailPage, { store, rowId: item.key, palette: LIGHT_PALETTE, lang: 'en' });
+  t.after(() => detail.aboutToDisappear());
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+  detail.drawn.id = detail.desk.idOf(item);
+  docks.length = 0;
+  detail.BlockingRequestView(item, item.needItem, request);
+  assert.equal(docks.length, 1);
+  const { RequestDock } = load('components/RequestDock.ets', {
+    ...scope, ...botFeedback, ...requestFeedback, IOS_PARITY_UI: true, PendingActionTracker, showAppToast() {},
+  });
+  const dock = Object.assign(new RequestDock.struct(), docks[0]);
+  const read = Promise.withResolvers();
+  const waits = [];
+  let reading = true;
+  store.readingPendingAsks = id => reading && id === 'h1/s';
+  store.waitForPendingAsks = id => { waits.push(id); return read.promise; };
+  const first = dock.runAction(dock.current(), 'keep');
+  const duplicate = dock.runAction(dock.current(), 'keep');
+  await tick();
+  assert.deepEqual(waits, ['h1/s']);
+  assert.equal(sent.length, 0);
+  reading = false;
+  read.resolve();
+  await tick();
+  assert.deepEqual(sent.map(({ call }) => [call.method, call.params.decision]), [['settings.answerChange', 'keep']]);
+  finish(0);
+  await Promise.all([first, duplicate]);
+  assert.equal(sent.filter(({ call }) => call.method === 'settings.answerChange').length, 1);
 });
