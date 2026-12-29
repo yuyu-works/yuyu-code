@@ -1,0 +1,241 @@
+// Exercise the same projections, controls and write guards used by the project list.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as words from '../main/ets/yuyu/parity/YuyuOverviewText.ts';
+
+function fixture() {
+  const actions = [];
+  const toasts = [];
+  const opened = [];
+  const scope = {
+    ...kit, ...words,
+    buildUnifiedReviewItems: store => store.needs.map(needItem => ({ needItem })),
+    teamOverviewRows: () => [],
+    securityLock: { isLocked: false, lockCount: 0, snapshot: () => ({ locked: false }) },
+    emptySecuritySnapshot: () => ({ locked: false }),
+    accountScopeKey: () => 'account',
+    accountSession: { sessionGeneration: 1 },
+    AppStorage: { get() {} },
+    Scroller: class { scrollTo() {} },
+    LengthMetrics: { vp: n => n },
+    scaledFont: n => n,
+    formatRelativeTimestamp: () => 'now',
+    showAppAlert: (ctx, buttons) => { actions.push(buttons.secondaryButton.action); },
+  };
+  for (const name of ['CatalogHost', 'ArchiveUndo', 'OverviewStore', 'OverviewActions', 'OverviewFlowViews',
+    'OverviewDetailPage', 'OverviewView']) {
+    Object.assign(scope, load('yuyu/parity/Yuyu' + name + '.ets', scope));
+  }
+  const store = {
+    hosts: [{ id: 'a', name: 'Mac' }, { id: 'b', name: 'Linux' }],
+    hostsUnread: false, unreadableHostIds: [], failedListHosts: [], homeListReads: {}, routinesErrorByHost: {},
+    demoOnly: true, hostProjectsByHost: {}, dustHiddenSessionIds: [], dustHiddenTaskIds: [],
+    tasks: [], sessions: [], subSessions: [], taskSessions: [], botSessions: [], archivedSessions: [], routines: [],
+    artifacts: [], needs: [], threads: [], botRequests: [],
+    bots: [{ hostId: 'a', id: 'bot', name: 'Deployer' }, { hostId: 'b', id: 'bot', name: 'Impostor' }],
+    generation: { a: 1, b: 1 },
+    inboxThreads: () => store.threads,
+    isHostConnected: id => store.hosts.some(h => h.id === id && !h.offline),
+    hostOnline: id => store.isHostConnected(id),
+    hasPairedHost: id => store.hosts.some(h => h.id === id),
+    botById: (host, id) => store.bots.find(bot => bot.id === id && bot.hostId === host),
+    resolveBotHomeHost: (worker, ref) => ref?.homeHostId || worker,
+    findSession: id => store.sessions.concat(store.botSessions, store.archivedSessions).find(s => s.id === id),
+    projectNameFor: (h, path) => path.split('/').at(-1),
+    onPhoneClock: (host, at) => at,
+    workflowOwner: () => 'owner',
+    hostPairingKey: id => id,
+    hostConnectionGeneration: id => store.generation[id],
+    sessionOutputsFor: () => undefined, refreshSessionOutputs: async () => {},
+    showToast: (...args) => toasts.push(args),
+    onHostConnectionChange: () => () => {}, refreshAgentInbox: async () => {},
+    workflowNote: () => ({ text: () => '', isSending: () => false, unanswered: () => undefined }),
+    workflowNoteRevision: 0,
+  };
+  const view = (kind = 'all', away = new kit.OverviewAwayTracker()) => scope.projectOverview(store, 'en', kind, away);
+  const inspect = item => open(scope.YuyuOverviewDetailPage, {
+    store, item, palette: {}, onOpenBot: (host, id) => opened.push([host, id]),
+  });
+  const page = props => open(scope.YuyuOverviewView, { store, palette: {}, getUIContext: () => ({}), detailId: '', ...props });
+  const targets = rows => rows.map(row => new scope.OverviewSelection(store, row));
+  return { store, scope, view, inspect, opened, toasts, targets, page, actions };
+}
+
+function session(host, id, more = {}) {
+  return {
+    id: host + '/' + id, rawId: id, hostId: host, hostName: host === 'a' ? 'Mac' : 'Linux',
+    title: 'Work ' + id, origin: 'user', agentName: 'Ada', agentId: 'ada', status: 'running', phase: 'running',
+    projectName: 'repo', projectPath: '/repo', createdAt: 200, updatedAt: 900,
+    pendingRequestCount: 0, unread: false, ...more,
+  };
+}
+
+function dispatch(more = {}) {
+  return {
+    id: 'req', hostId: 'a', targetHostId: 'b', botId: 'bot', title: '', agentId: 'ada', projectPath: '/repo',
+    projectName: 'repo', createdAt: 100, updatedAt: 800, status: 'queued', prompt: 'Publish a report', ...more,
+  };
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const button = (page, label) => controls(page).find(c => c.label === label);
+
+test('a dispatch and its worker session appear once and open only the paired home Bot', () => {
+  const { store, view, inspect, opened } = fixture();
+  store.botRequests = [dispatch({ status: 'running', sessionId: 'remote' })];
+  store.botSessions = [session('b', 'remote', {
+    origin: 'bot_work', bot: { botId: 'bot', homeHostId: 'a' },
+  })];
+  const jobs = view('bot').active;
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
+  assert.equal(job.hostId, 'b');
+  assert.equal(job.botHostId, 'a');
+  assert.equal(job.botName, 'Deployer');
+  assert.equal(job.canStop, true);
+  const openBot = button(inspect(job), 'Open Bot');
+  openBot.press();
+  assert.deepEqual(opened, [['a', 'bot']]);
+  store.hosts = store.hosts.filter(host => host.id !== 'a');
+  openBot.press();
+  assert.equal(opened.length, 1, 'a stale tap cannot fall back to a worker Bot with the same ID');
+  store.botSessions = [{ ...store.botSessions[0], status: 'awaiting_permission', phase: 'needs_you', pendingRequestCount: 1 }];
+  const waiting = view().active;
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0].bucket, kit.OverviewBucket.waiting);
+  assert.equal(waiting[0].canStop, false);
+  assert.equal(waiting[0].canArchive, false);
+});
+
+test('queued work has a target before the session exists and cannot open an unpaired same-ID Bot', () => {
+  const { store, view, inspect, opened } = fixture();
+  store.botRequests = [dispatch()];
+  const [row] = view().active;
+  assert.equal(row.hostId, 'b');
+  assert.equal(row.botHostId, 'a');
+  assert.equal(row.canStop, false);
+  const page = inspect(row);
+  assert.match(textOn(page), /Queued/);
+  const openBot = button(page, 'Open Bot');
+  openBot.press();
+  store.botRequests = [dispatch({ hostId: 'unpaired' })];
+  openBot.press();
+  assert.deepEqual(opened, [['a', 'bot']]);
+  const [unpaired] = view().active;
+  assert.equal(unpaired.botHostId, undefined);
+  assert.notEqual(unpaired.title, 'Impostor');
+  const stale = inspect(unpaired);
+  assert.doesNotMatch(textOn(stale), /Impostor/);
+  assert.equal(button(stale, 'Open Bot'), undefined);
+});
+
+test('a rejected stop shows the row failure and never reports success even on repeated taps', async () => {
+  const { store, page, actions, toasts } = fixture();
+  store.sessions = [session('a', 'stop')];
+  const sent = [];
+  store.sessionActionResult = async (id, action, valid) => {
+    sent.push([id, action, valid()]);
+    return { ok: false, error: new Error('rejected') };
+  };
+  const work = page({});
+  button(work, 'Select').press();
+  button(work, 'Select all').press();
+  const stop = button(work, 'Stop 1');
+  stop.press();
+  stop.press();
+  assert.equal(actions.length, 1);
+  actions[0]();
+  actions[0]();
+  await tick();
+  assert.deepEqual(sent, [['a/stop', 'cancel', true]]);
+  assert.equal(toasts.length, 0);
+  assert.match(textOn(work), /Mac · Work stop · Failed/);
+});
+
+test('batch stops skip a replaced connection but still finish on the other computer', async () => {
+  const { store, scope, view, targets, toasts } = fixture();
+  store.sessions = [session('a', 'work'), session('b', 'work')];
+  const projection = view();
+  assert.equal(scope.overviewTarget(projection, '', 'work'), undefined);
+  assert.equal(scope.overviewTarget(projection, 'b', 'session:work').session.id, 'b/work');
+  const selection = targets(projection.active);
+  store.generation.a++;
+  const sent = [];
+  store.sessionActionResult = async id => { sent.push(id); return { ok: true }; };
+  const result = await scope.runOverviewBatch(store, selection, 'stop', 'en');
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failures.length, 1);
+  assert.deepEqual(sent, ['b/work']);
+  assert.equal(toasts[0][0], 'Stopped (1)');
+});
+
+test('undo restores only acknowledged archives, once, on computers still paired to the original runs', async () => {
+  const { store, scope, view, targets, toasts } = fixture();
+  const quiet = { phase: 'idle', status: 'idle' };
+  store.sessions = [session('a', 'first', quiet), session('b', 'second', quiet), session('b', 'failed', quiet)];
+  const restored = [];
+  store.archiveSession = async (id, children, valid) => {
+    if (!valid() || !children || id === 'b/failed') return false;
+    store.archivedSessions.push({ ...store.findSession(id), archivedAt: 1000 });
+    store.sessions = store.sessions.filter(s => s.id !== id);
+    return true;
+  };
+  store.unarchiveSessionRestoringPin = async (id, pin, valid) => {
+    if (!valid()) return false;
+    restored.push(id);
+    return true;
+  };
+  const result = await scope.runOverviewBatch(store, targets(view().idle), 'archive', 'en');
+  assert.equal(result.succeeded, 2);
+  assert.equal(result.failures.length, 1);
+  assert.deepEqual(toasts[0].slice(0, 2), ['Archived (2) · Failed (1)', 'Undo']);
+  store.generation.a++;
+  toasts[0][2]();
+  toasts[0][2]();
+  await tick();
+  assert.deepEqual(restored, ['b/second']);
+  assert.equal(toasts[1][0], 'Restored (1) · Failed (1)');
+});
+
+test('an unread hand-off and the matching approval count once, separate from offline and team work', () => {
+  const { store, scope } = fixture();
+  store.sessions = [session('a', 'job'), session('b', 'job')];
+  store.hosts[1].offline = true;
+  store.needs = [{ id: 'request', hostId: 'a', sessionId: 'a/job', title: 'Review permissions' }];
+  store.threads = [{
+    id: 'thread', hostId: 'a', hasWaitingHandOff: true, hasUnread: true, sender: { kind: 'session', id: 'job' },
+    latest: { id: 'message', title: 'Please review', sessionId: 'job', createdAt: 201, updatedAt: 202 },
+  }];
+  const away = new kit.OverviewAwayTracker();
+  away.didLeaveForeground(100);
+  away.didBecomeActive(1_000_000);
+  const project = () => scope.projectOverview(store, 'en', 'all', away, ['team:1']);
+  const first = project();
+  assert.equal(first.active.length, 2);
+  assert.equal(first.offline[0].id, 'b');
+  assert.equal(first.waitingIds.length, 2);
+  assert.equal(first.summaries.length, 1);
+  assert.equal(first.groups[0].items[0].request.id, 'request');
+  assert.ok(first.awayKey);
+  away.dismiss(first.awayKey);
+  assert.equal(project().awayKey, '');
+});
+
+test('old computers show flat progress and selectable steps instead of an invented graph', () => {
+  const { scope } = fixture();
+  const task = { steps: [
+    { id: 'first', name: 'Inspect', rounds: 1, state: 'done' },
+    { id: 'last', name: 'Publish', rounds: 1, state: 'running' },
+  ] };
+  const opened = [];
+  const page = open(scope.YuyuOverviewFlowViews, { task, palette: {}, expanded: true, onStep: id => opened.push(id) });
+  assert.match(textOn(page), /1\/2/);
+  assert.equal(all(page, 'Canvas').length, 0);
+  controls(page).find(c => c.label.includes('Publish')).press();
+  assert.deepEqual(opened, ['last']);
+  page.task = { ...task, edges: [{ from: 'first', to: ['last'], outcome: 'ok', taken: 1 }] };
+  assert.equal(all(page, 'Canvas').length, 1);
+  assert.ok(page.chart.edges.some(edge => edge.from === 'first' && edge.to === 'last'));
+});
