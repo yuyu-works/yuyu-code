@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Project } from '@shared/agent-host'
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
@@ -26,12 +27,14 @@ import { samePath } from '../paths'
 import {
   deliveryActionText,
   deliveryAfterAction,
+  deliveryChangesTarget,
   deliveryCleaned,
   DeliveryGoesOnError,
   deliveryMerged,
   isMissingWorktreeOrRepoError,
 } from './delivery'
 import type { RequestLedger } from './request-ledger'
+import { assertNotReplaced } from './replaced-work'
 import { HeldCleanups } from './held-cleanups'
 import type {
   WatchedMap,
@@ -331,6 +334,7 @@ export class DeliveryActions {
           : { ...discarded, cleanedAt: this.host.now() }
       await this.host.syncRemoteDelivery(request)
     } else {
+      assertNotReplaced(request)
       if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
         throw new HostError('conflict', 'This change was already merged or discarded.')
       }
@@ -339,7 +343,18 @@ export class DeliveryActions {
       if (choosing && !botDeliveryCanAct(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }
-      if (action === 'merge' && request.worktree && request.sessionId) {
+      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
+      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
+      const baseAwareDelivery =
+        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
+      // The cleanup probe also accepts a merge into the last reported target.
+      if (
+        action === 'merge' &&
+        request.worktree &&
+        request.sessionId &&
+        !deliveryChangesTarget(baseAwareDelivery)
+      ) {
+        const { branch, sessionId } = request
         const held = this.workSessionCleanupHold(request)
         const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
           held !== null
@@ -347,6 +362,22 @@ export class DeliveryActions {
               ? 'merged_kept'
               : 'kept'
             : await this.host.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
+        // A different device may have chosen another action or reported another PR during fetch.
+        const current = this.host.requests.get(request.id)
+        if (
+          current !== request ||
+          current.sessionId !== sessionId ||
+          current.branch !== branch ||
+          !current.delivery ||
+          !isDeepStrictEqual(current.delivery.steps, delivery.steps) ||
+          current.delivery.base !== delivery.base ||
+          current.delivery.choice !== delivery.choice ||
+          current.delivery.held !== delivery.held ||
+          !botDeliveryCanAct(current.delivery)
+        ) {
+          if (current) this.showDelivery(bot, current)
+          throw new HostError('conflict', 'This delivery changed while checking the merge.')
+        }
         if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
           await this.convergeDeliveryMerged(request.id, precheck)
           if (request.projectPath) {
@@ -365,10 +396,7 @@ export class DeliveryActions {
           return this.host.requests.get(request.id) ?? request
         }
       }
-      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
-      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
-      const baseAwareDelivery =
-        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
+      assertNotReplaced(request)
       const next = deliveryAfterAction(baseAwareDelivery, action)
       const text = deliveryActionText(action, next, note)
       request.delivery = next

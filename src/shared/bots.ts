@@ -3223,6 +3223,8 @@ export function groupBotAttempts<T extends BotRequest>(
 
 /** Live snapshot of a target host's online state, projects, agents and load. */
 export interface BotHostTarget extends HostReach {
+  /** A failed SSH wake may be retried on explicit dispatch, never by polling. */
+  retryWake?: true
   /** The paired app's version, when known, for checking the records it can take. */
   version?: string
   /** null for this local Home Host. */
@@ -3518,7 +3520,7 @@ type BotWorkOwner = { botId: string; requestId: string }
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
-  | { kind: 'list_targets' }
+  | { kind: 'list_targets'; retryHostId?: string }
   | { kind: 'account_context' }
   | {
       kind: 'dispatch_session'
@@ -3628,9 +3630,9 @@ export type BotRemoteCall =
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
-  | { kind: 'list_remote_bots'; hostId?: string }
+  | { kind: 'list_remote_bots'; hostId?: string; handoffOnly?: boolean }
   | { kind: 'agent_handoff'; hostId: string; payload: RemoteAgentHandoffParams }
-  | { kind: 'read_remote_handoff'; hostId: string; handoffId: string }
+  | { kind: 'read_remote_handoff'; hostId: string; handoffId: string; requestBotId?: string }
   | { kind: 'agent_handoff_follow_up'; hostId: string; payload: RemoteAgentHandoffFollowUpParams }
 
 /** A remote delivery, the user's decision about it, or cleanup of its worktree. */

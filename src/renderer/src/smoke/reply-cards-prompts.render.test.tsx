@@ -32,12 +32,14 @@ interface PromptCall {
 
 let prompts: PromptCall[] = []
 let receipt: Promise<unknown> | undefined
+let confirmation: Promise<{ sent: boolean }> | undefined
 let guard: ReturnType<typeof mountGuard>
 
 function stubHost(): void {
   const api = window.kettu as unknown as Record<string, unknown>
   const noop = () => () => {}
   const request = (method: string, params: unknown): Promise<unknown> => {
+    if (method === 'sessions.checkSend' && confirmation) return confirmation
     if (method === 'sessions.prompt') {
       const p = params as { sessionId: string; content: { type: string; text?: string }[] }
       const text = p.content.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('')
@@ -122,6 +124,7 @@ async function renderReply(markdown: string, userReply?: string) {
 beforeEach(async () => {
   prompts = []
   receipt = undefined
+  confirmation = undefined
   applyLanguage('en')
   stubHost()
   seedStores()
@@ -159,6 +162,49 @@ describe('#12341 two drafts in one reply', () => {
 
   const TWO_DRAFTS = `\`\`\`ui draft\n${CUSTOMER}\n\`\`\`\n\n\`\`\`ui draft\n${WAREHOUSE}\n\`\`\``
   const ONE_DRAFT = `\`\`\`ui draft\n${CUSTOMER}\n\`\`\``
+
+  it('does not confirm or resend a recipient draft while its receipt is pending', async () => {
+    const pending = Promise.withResolvers<void>()
+    receipt = pending.promise
+    const view = await renderReply(ONE_DRAFT)
+    const send = { name: 'Ask agent to send' }
+    fireEvent.click(screen.getByRole('button', send))
+    await settle()
+    expect(view.container.textContent).toContain('Asking agent')
+    expect(view.container.querySelector('.rc-settled [data-state="ok"]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    const again = screen.getByRole<HTMLButtonElement>('button', { name: /Asking agent/ })
+    expect(again.disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Edit the text' })).toBeNull()
+    fireEvent.click(again)
+    await settle()
+    expect(prompts).toEqual([{ sessionId: SESSION, text: 'Send it' }])
+    await act(async () => pending.resolve())
+    await settle()
+    expect(prompts).toHaveLength(1)
+  })
+
+  it('ignores late confirmation of a timed-out send after the edited draft was accepted', async () => {
+    const pending = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<{ sent: boolean }>()
+    receipt = pending.promise
+    confirmation = late.promise
+    const view = await renderReply(ONE_DRAFT)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to send' }))
+    await act(async () => pending.reject(Object.assign(new Error('Timed out'), { code: 'timeout' })))
+    receipt = undefined
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the text' }))
+    const field = screen.getByLabelText('Text')
+    fireEvent.change(field, { target: { value: 'Revised text' } })
+    fireEvent.blur(field)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to use edit' }))
+    await settle()
+    expect(view.container.textContent).toContain('Asked agent to use edit')
+    await act(async () => late.resolve({ sent: true }))
+    await settle()
+    expect(view.container.textContent).toContain('Asked agent to use edit')
+  })
 
   it('labels the actual request and reopens a recipient draft after a refusal', async () => {
     const pending = Promise.withResolvers<void>()

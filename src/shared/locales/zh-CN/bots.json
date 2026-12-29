@@ -180,6 +180,7 @@
     "waitingBotHandles": "{{bot}} 正在处理这个请求",
     "openInBot": "在 {{bot}} 中处理",
     "escalatedFrom": "来自",
+    "projectUnknown": "未提供项目路径",
     "botFallback": "Bot",
     "repliedExternal": "已回传外部渠道",
     "attempt": "第 {{count}} 次",

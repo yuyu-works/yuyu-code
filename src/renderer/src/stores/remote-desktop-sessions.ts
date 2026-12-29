@@ -1,10 +1,7 @@
-// Global Remote Desktop viewer session pool & keep-alive store.
-// Decouples Data Lane / P2P connection and WebCodecs decoding lifecycle from React view mounting
-// so navigating back to the Remote Desktop hub or switching to a chat session suspends streaming
-// (`video.pause: true`, zero bandwidth) with a 5-minute idle keep-alive timeout instead of tearing
-// down the connection. Explicit disconnect (or idle expiry / window unload) closes cleanly.
+// Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
+import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
   isLostRemoteDesktopHost,
@@ -1021,6 +1018,7 @@ function startConnection(
   commitSnapshot(
     entry,
     {
+      hostName: entry.hostName,
       lastFrameDataUrl,
       ...previous,
       phase: options?.automatic ? 'reconnecting' : 'connecting',
@@ -1500,7 +1498,10 @@ export function connectRemoteDesktopSession(
   hostName: string,
   options?: { intent?: 'page' | 'window'; bypassP2pBackoff?: boolean },
 ): void {
-  const entry = getOrCreateEntry(hostId, hostName)
+  const existing = managed.get(remoteDesktopSessionKey(hostId))
+  const retry = existing && !isRemoteDesktopSessionAlive(existing.snapshot.phase)
+  const entry = retry ? existing : getOrCreateEntry(hostId, hostName)
+  if (retry && hostName) entry.hostName = hostName
   entry.pendingIntent = !entry.snapshot.attached
   if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) return
   startConnection(entry, { bypassP2pBackoff: options?.bypassP2pBackoff })
@@ -1567,6 +1568,7 @@ export function disconnectRemoteDesktopSession(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  if (hostId && origin === 'user') useScreenWindowsStore.getState().cancelMove?.(hostId)
   releaseEntryInputs(entry)
   entry.connectEpoch += 1
   teardownTransport(entry, true)
@@ -1647,13 +1649,10 @@ export function forgetRemoteDesktopHost(hostId: string): void {
   const key = remoteDesktopSessionKey(hostId)
   const entry = managed.get(key)
   if (!entry) return
-  if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) {
-    releaseEntryInputs(entry)
-    entry.connectEpoch += 1
-    teardownTransport(entry, true)
-  } else {
-    teardownTransport(entry, false)
-  }
+  const alive = isRemoteDesktopSessionAlive(entry.snapshot.phase)
+  if (alive) releaseEntryInputs(entry)
+  entry.connectEpoch += 1
+  teardownTransport(entry, alive)
   managed.delete(key)
   useRemoteDesktopSessionsStore.setState((state) => {
     if (!(key in state.byKey) && state.lastActiveKey !== key) return state
@@ -1672,6 +1671,7 @@ export function pruneRemoteDesktopSessions(
   hosts: readonly { id: string; connection: HostConnection }[],
 ): void {
   const kept = new Set(hosts.filter((h) => !isLostRemoteDesktopHost(h.connection)).map((h) => h.id))
+  useScreenWindowsStore.getState().pruneWindows?.(kept)
   const selfKey = remoteDesktopSessionKey(null)
   for (const key of [...managed.keys()]) {
     if (key !== selfKey && !kept.has(key)) forgetRemoteDesktopHost(key)
@@ -1705,6 +1705,7 @@ export async function setRemoteDesktopMode(
 
 async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promise<void> {
   const { activeController, viewerId } = entry.snapshot
+  if (entry.hostId) useScreenWindowsStore.getState().cancelMove?.(entry.hostId)
   if (mode === 'view') releaseEntryInputs(entry)
   else if (activeController && activeController.viewerId !== viewerId) {
     return takeOverRemoteDesktopSession(entry.hostId)

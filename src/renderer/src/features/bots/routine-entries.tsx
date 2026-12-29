@@ -31,6 +31,7 @@ import { ROUTINE_KEEP_ALL_RUNS_FEATURE } from '@shared/remote/protocol'
 import { activeRoutineEditingError, displayedRoutineFields } from '@shared/routine-editing-draft'
 import {
   BOT_ROUTINE_LEVELS,
+  canRunRoutineNow,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
   DEFAULT_SCOPE,
@@ -329,6 +330,39 @@ function BotGuardrailsFacts({ bot }: { bot: BotView }) {
   )
 }
 
+function RunNowButton({
+  routine,
+  onError,
+}: {
+  routine: RoutineView
+  onError?: (message: string | null) => void
+}) {
+  const { t } = useTranslation('bots')
+  const [starting, setStarting] = useState(false)
+  if (!canRunRoutineNow(routine)) return null
+  const start = () => {
+    if (starting) return
+    onError?.(null)
+    setStarting(true)
+    void useRoutinesStore
+      .getState()
+      .runNow(routine.id)
+      .catch((error: unknown) => (onError ? onError(errorMessage(error)) : warn(error)))
+      .finally(() => setStarting(false))
+  }
+  return (
+    <SetButton
+      variant={onError ? 'secondary' : 'ghost'}
+      icon={<Icon icon={PlayIcon} size={14} />}
+      aria-label={t('manage.routineRunNow')}
+      disabled={starting}
+      onClick={start}
+    >
+      {t('manage.routineRunNow')}
+    </SetButton>
+  )
+}
+
 /** Routines belonging to this Bot inside Bot Settings -> Who can reach it. */
 export function BotRoutineRows({
   bot,
@@ -372,7 +406,7 @@ export function BotRoutineRows({
               right={
                 <span className="kbm-pair">
                   <RoutineStatePill routine={routine} />
-                  {activeRun ? (
+                  {activeRun && (
                     <SetButton
                       variant="ghost"
                       icon={
@@ -397,21 +431,8 @@ export function BotRoutineRows({
                     >
                       {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}
                     </SetButton>
-                  ) : (
-                    <SetButton
-                      variant="ghost"
-                      icon={<Icon icon={PlayIcon} size={14} />}
-                      aria-label={t('manage.routineRunNow')}
-                      onClick={() => {
-                        void useRoutinesStore
-                          .getState()
-                          .runNow(routine.id)
-                          .catch((error: unknown) => warn(error))
-                      }}
-                    >
-                      {t('manage.routineRunNow')}
-                    </SetButton>
                   )}
+                  <RunNowButton routine={routine} />
                   <SettingSwitch
                     label={t(
                       routine.enabled
@@ -867,14 +888,6 @@ function BotRoutineBody({
     void saver.commit('prompt')
   }
 
-  const runNow = () => {
-    setNonDraftError(null)
-    void useRoutinesStore
-      .getState()
-      .runNow(routine.id)
-      .catch((failure: unknown) => setNonDraftError(errorMessage(failure)))
-  }
-
   const openRun = () => {
     if (!activeRun?.sessionId || openingRun) return
     setNonDraftError(null)
@@ -939,7 +952,7 @@ function BotRoutineBody({
         }
         actions={
           <span className="kbr-hero-actions">
-            {activeRun ? (
+            {activeRun && (
               <>
                 {(activeRun.status !== 'queued' || activeRun.sessionId) && (
                   <SetButton
@@ -964,11 +977,8 @@ function BotRoutineBody({
                   {t(stopping ? 'manage.routineStoppingRun' : 'manage.routineStopRun')}
                 </SetButton>
               </>
-            ) : (
-              <SetButton icon={<Icon icon={PlayIcon} size={14} />} onClick={runNow}>
-                {t('manage.routineRunNow')}
-              </SetButton>
             )}
+            <RunNowButton routine={routine} onError={setNonDraftError} />
             <SettingSwitch
               label={t(
                 routine.enabled ? 'manage.routineDisableSwitch' : 'manage.routineEnableSwitch',

@@ -33,6 +33,7 @@ export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const { useSettingsStore } = useHostScope()
+  const setsReplyCards = useSettingsStore((s) => s.settings.general.replyCards !== undefined)
   const board = group('board', t('conversation.groups.board'))
   const composer = group('composer', t('conversation.groups.composer'))
   const display = group('display', t('conversation.groups.display'))
@@ -156,12 +157,16 @@ export function useConversationSection(): SectionDef {
           <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
         ),
       },
-      {
-        id: 'reply-cards',
-        setting: 'conversation.reply-cards',
-        group: display,
-        render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
-      },
+      ...(setsReplyCards
+        ? ([
+            {
+              id: 'reply-cards',
+              setting: 'conversation.reply-cards',
+              group: display,
+              render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
+            },
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'session-titles',
         setting: 'general.session-titles',

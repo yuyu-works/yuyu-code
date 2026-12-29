@@ -238,3 +238,59 @@ it('distinguishes a successful retry from a session reconnect until the next fai
   expect(screen.getAllByText('Can’t connect').length).toBeGreaterThan(0)
   expect(screen.queryAllByText('Connection check passed')).toHaveLength(0)
 })
+
+it('recovers a successful check after the window closed without hiding newer failures', async () => {
+  const failed = { state: 'error' as const, reason: 'fetch failed', at: 1_700_000_000_000 }
+  let insight: McpServerInsight = {
+    serverId: SERVER.id,
+    state: failed,
+    tools: CACHED_TOOLS,
+    agents: [],
+    changes: null,
+  }
+  const show = (scope: HostScope) =>
+    render(
+      <TooltipProvider>
+        <HostScopeContext.Provider value={scope}>
+          <ServerView
+            thing={makeThing()}
+            tab="installed"
+            back={{ label: 'Back', onBack: () => {} }}
+          />
+        </HostScopeContext.Provider>
+      </TooltipProvider>,
+    )
+  const first = makeScope(() => insight)
+  const windowView = show(first.scope)
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  await act(async () => {
+    fireEvent.click(retry)
+  })
+  expect(first.request).toHaveBeenCalledWith('market.checkMcp', { serverId: SERVER.id })
+  windowView.unmount()
+
+  // The check finished with no window listening. Only the host snapshot survives.
+  const next = makeScope(() => insight)
+  next.request.mockResolvedValueOnce({
+    [SERVER.id]: {
+      state: 'connected',
+      tools: 2,
+      startMs: 5,
+      initializeMs: 5,
+      toolsMs: 5,
+      sessionErrorAt: failed.at,
+    },
+  })
+  await next.useMarketplace.getState().loadMcpChecks()
+  show(next.scope)
+  expect(await screen.findByText('Last session error')).toBeTruthy()
+  expect(screen.getAllByText('Connection check passed').length).toBeGreaterThan(0)
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+  insight = { ...insight, state: { ...failed, at: failed.at + 1 } }
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
+  expect(screen.queryAllByText('Connection check passed')).toHaveLength(0)
+})

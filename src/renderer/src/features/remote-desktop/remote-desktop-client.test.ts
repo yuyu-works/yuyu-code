@@ -5142,6 +5142,122 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     expect(fake.isClosed()).toBe(true)
   })
 
+  async function windowHandover() {
+    const hooks: {
+      changed?: (windows: ScreenWindowState[]) => void
+      frame?: (frame: ScreenWindowLastFrame) => void
+    } = {}
+    const open = vi.fn<(target: ScreenHandover) => void>()
+    const close = vi.fn<(hostId: string, requestId?: string) => void>()
+    const api = {
+      list: async () => [],
+      onChanged: (listener: (windows: ScreenWindowState[]) => void) => {
+        hooks.changed = listener
+        return () => {}
+      },
+      onLastFrame: (listener: (frame: ScreenWindowLastFrame) => void) => {
+        hooks.frame = listener
+        return () => {}
+      },
+      onOpenFailed: () => () => {},
+      focus: vi.fn(),
+      open,
+      close,
+    }
+    vi.stubGlobal('window', { kettu: { screenWindows: api } })
+    const screens = await import('@renderer/stores/screen-windows')
+    const { useScreenWindowsStore } = await import('@renderer/stores/screen-window-list')
+    screens.resetScreenWindowsForTest()
+    screens.initScreenWindows()
+    const lanes: ReturnType<typeof createFakeBinaryHandle>[] = []
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => {
+        const lane = createFakeBinaryHandle()
+        lanes.push(lane)
+        return lane.handle
+      },
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+    })
+    return {
+      screens,
+      hooks,
+      open,
+      close,
+      lanes,
+      state: useScreenWindowsStore.getState,
+      live: () => lanes.at(-1)!.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' }),
+      restore() {
+        screens.resetScreenWindowsForTest()
+        vi.unstubAllGlobals()
+      },
+    }
+  }
+
+  it.each(['disconnect', 'cancel', 'read-only'] as const)(
+    'cancels a pending window on %s and ignores its late takeover',
+    async (action) => {
+      const w = await windowHandover()
+      const id = 'host-pending'
+      try {
+        if (action === 'cancel') {
+          w.screens.openScreenInOwnWindow(id, 'Studio')
+          w.live()
+        } else {
+          attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+          w.live()
+          w.screens.moveScreenOut(id)
+        }
+        const [target] = w.open.mock.calls[0]!
+        if (action !== 'cancel') w.hooks.changed?.([{ ...target, taken: false }])
+        if (action === 'disconnect') disconnectRemoteDesktopSession(id, 'user')
+        if (action === 'cancel') w.screens.cancelOpenScreenInOwnWindow(id)
+        if (action === 'read-only') {
+          await setRemoteDesktopMode(id, 'view')
+          w.lanes[0]!.emit({
+            type: 'control',
+            message: { type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null },
+          })
+        }
+        expect(w.close).toHaveBeenCalledWith(id, target.requestId)
+        expect(w.state().opening[id]).toBeUndefined()
+        w.hooks.changed?.([{ ...target, taken: true }])
+        expect(w.state().windows).toHaveLength(0)
+        expect(w.lanes[0]!.isClosed()).toBe(action !== 'read-only')
+        expect(useRemoteDesktopSessionsStore.getState().byKey[id]).toMatchObject(
+          action === 'read-only' ? { phase: 'live', mode: 'view' } : { phase: 'closed' },
+        )
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
+  it('keeps the original connection and the new move when a cancelled move reports taken', async () => {
+    const w = await windowHandover()
+    const id = 'host-retry'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      w.live()
+      w.screens.moveScreenOut(id)
+      w.screens.cancelOpenScreenInOwnWindow(id)
+      w.screens.moveScreenOut(id)
+      const [first] = w.open.mock.calls[0]!
+      const [second] = w.open.mock.calls[1]!
+      expect(first.requestId).not.toBe(second.requestId)
+      w.hooks.changed?.([{ ...first, taken: true }])
+      expect(w.state().opening[id]).toBe(true)
+      expect(w.lanes[0]!.isClosed()).toBe(false)
+      w.hooks.changed?.([{ ...second, taken: true }])
+      expect(w.state().opening[id]).toBeUndefined()
+      expect(w.lanes[0]!.isClosed()).toBe(true)
+      expect(w.close).not.toHaveBeenCalledWith(id, second.requestId)
+    } finally {
+      w.restore()
+    }
+  })
+
   it('opens a standalone window straight from a hub card, preserves handover order, and handles failures without blank windows', async () => {
     const hooks: {
       onChanged?: (windows: ScreenWindowState[]) => void
@@ -5201,8 +5317,10 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       expect(openSpy).not.toHaveBeenCalled()
 
       opens[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+      // yuyu: Both fresh and resumed handovers identify the specific window being opened.
       expect(openSpy).toHaveBeenCalledWith({
         hostId: 'host-w1',
+        requestId: expect.any(String),
         hostName: 'Studio Mac',
         mode: 'control',
         quality: 'auto',
@@ -5236,6 +5354,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       screenWindows.openScreenInOwnWindow('host-wp', 'Paused Mac', 'p2p')
       expect(openSpy).toHaveBeenCalledWith({
         hostId: 'host-wp',
+        requestId: expect.any(String),
         hostName: 'Paused Mac',
         mode: 'control',
         quality: 'auto',
@@ -5650,6 +5769,54 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   })
 
+  it.each(['opening', 'taken', 'returning'] as const)(
+    'forgets a removed host with a window in the %s state, including late frames and closure',
+    async (phase) => {
+      const w = await windowHandover()
+      const id = 'host-removed'
+      const session = () => useRemoteDesktopSessionsStore.getState().byKey[id]
+      try {
+        w.screens.openScreenInOwnWindow(id, 'Old name')
+        w.live()
+        const [target] = w.open.mock.calls[0]!
+        const frame = { ...target, dataUrl: 'data:image/jpeg;base64,OLD' }
+        if (phase !== 'opening') w.hooks.changed?.([{ ...target, taken: true }])
+        if (phase === 'returning') w.screens.takeScreenBack(target)
+        pruneRemoteDesktopSessions([{ id, connection: { state: 'offline' } }])
+        expect(session()).toBeDefined()
+        if (phase === 'opening') expect(w.state().opening[id]).toBe(true)
+        if (phase === 'returning') expect(w.state().returning[id]).toBeDefined()
+
+        pruneRemoteDesktopSessions([])
+        expect(w.state().opening[id]).toBeUndefined()
+        expect(w.state().returning[id]).toBeUndefined()
+        expect(w.state().windows).toHaveLength(0)
+        w.hooks.frame?.(frame)
+        expect(session()).toBeUndefined()
+
+        pruneRemoteDesktopSessions([{ id, connection: { state: 'online', peer: true } }])
+        w.screens.openScreenInOwnWindow(id, 'New name')
+        w.live()
+        expect(w.open).toHaveBeenCalledTimes(2)
+        w.hooks.frame?.(frame)
+        w.hooks.changed?.([])
+        expect(w.state().opening[id]).toBe(true)
+        expect(session()).toMatchObject({
+          phase: 'live',
+          hostName: 'New name',
+          lastConnection: null,
+          lastFrameDataUrl: null,
+        })
+        const [next] = w.open.mock.calls[1]!
+        w.hooks.changed?.([{ ...next, taken: true }])
+        w.hooks.frame?.({ ...next, dataUrl: 'data:image/jpeg;base64,NEW' })
+        expect(session()?.lastFrameDataUrl).toBe('data:image/jpeg;base64,NEW')
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
   it('maps relay routes to Quality relay only when confirmed to carry video, using generic Relay as fallback', () => {
     // Uncertain / fallback relay (e.g. Web host card before live, or viewer connecting/errored over sponsor relay)
     expect(remoteDesktopRouteCopyKey('relay', false)).toBe('viewer.route.relay')
@@ -5664,4 +5831,48 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     expect(remoteDesktopRouteCopyKey('ssh', false)).toBe('viewer.route.ssh')
     expect(remoteDesktopRouteCopyKey('local', false)).toBe('viewer.route.local')
   })
+
+  it.each(['closed', 'error'] as const)(
+    'opens the page and window once each after renaming a host in the %s state',
+    async (phase) => {
+      const w = await windowHandover()
+      try {
+        for (const intent of ['page', 'window'] as const) {
+          const id = `host-renamed-${intent}`
+          connectRemoteDesktopSession(id, 'Old name', { intent })
+          if (phase === 'closed') disconnectRemoteDesktopSession(id, 'user')
+          else {
+            w.lanes.at(-1)!.emit({
+              type: 'error',
+              error: { code: 'restricted', message: 'P2P failed', officialRelayRestricted: true },
+            })
+          }
+          expect(useRemoteDesktopSessionsStore.getState().byKey[id]?.phase).toBe(phase)
+          if (intent === 'window') {
+            w.screens.openScreenInOwnWindow(id, 'New name')
+            w.live()
+            expect(w.open).toHaveBeenCalledTimes(1)
+            expect(w.open.mock.calls[0]![0]).toMatchObject({ hostId: id, hostName: 'New name' })
+          } else {
+            // The page stops watching on the first live, closed or error snapshot.
+            const pages: string[] = []
+            const stop = useRemoteDesktopSessionsStore.subscribe(({ byKey }) => {
+              const session = byKey[id]!
+              if (session.phase === 'live') pages.push(session.hostName)
+              if (['live', 'closed', 'error'].includes(session.phase)) stop()
+            })
+            try {
+              connectRemoteDesktopSession(id, 'New name', { intent })
+              w.live()
+              expect(pages).toEqual(['New name'])
+            } finally {
+              stop()
+            }
+          }
+        }
+      } finally {
+        w.restore()
+      }
+    },
+  )
 })

@@ -409,7 +409,12 @@ function canCarryApproval(
       return true
     }
   }
+  // A catalog update can arrive in the same pull as a project edit or shutdown.
   const applied = kind === 'mcp_stdio' ? { ...old, projects: next.projects } : old
+  if (kind === 'mcp_stdio' && old.source === 'kettu') {
+    if (typeof next.title === 'string') applied.title = next.title
+    if (typeof next.version === 'string') applied.version = next.version
+  }
   if (
     kind === 'mcp_stdio' &&
     canonicalJson(old.projects) !== canonicalJson(next.projects) &&

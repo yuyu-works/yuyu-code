@@ -1740,6 +1740,55 @@ describe('cross-host computer use (#5903)', () => {
     })
   })
 
+  it.each([false, true])('releases the first local screen read with stop=%s', async (stop) => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<void>()
+    const controls: string[] = []
+    const views: Array<ComputerUseView | null> = []
+    const router = new ComputerToolsRouter({
+      local: null,
+      resolveHost: async () => {
+        throw new Error('Expected a local call')
+      },
+      bridge: async (call) => {
+        if (call.kind === 'remote_desktop_agent_call') {
+          started.resolve()
+          await reply.promise
+          const hold = {
+            app: 'Display',
+            appPath: null,
+            action: 'read',
+            control: 'agent',
+            surface: 'screen',
+            window: null,
+            act: null,
+          }
+          return { ok: true, data: { content: [], hold } }
+        }
+        if (call.kind === 'remote_desktop_agent_control') {
+          controls.push(call.action)
+          return { ok: true, data: { hold: null } }
+        }
+        throw new Error('Unexpected bridge call')
+      },
+      localHostName: () => 'Office Mac',
+      turnRefusal: () => null,
+      sessionTitle: () => 'Local screen',
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      using: (_, view) => views.push(view),
+      stopped: () => {},
+      log: () => {},
+    })
+    const read = router.call('s', 'computer_screen_snapshot', {})
+    await started.promise
+    if (stop) await router.control('s', 'stop')
+    router.turnEnded('s')
+    expect(controls).toEqual(stop ? ['stop', 'release'] : ['release'])
+    reply.resolve()
+    expect(code(await read)).toBe('stopped')
+    expect(views.filter(Boolean)).toEqual([])
+  })
+
   it('routes local & remote computer_screen_* tools, syncs ask/surface, and publishes calling-host targetHostName hold (#5904)', async () => {
     const localH = remoteHarness({ allowRemote: false })
     const bridgeCalls: HostBridgeCall[] = []
@@ -3425,6 +3474,34 @@ describe('remote computer-use takeover and hand-back sync (#12890)', () => {
     await staleCall
     expect(syncedViews.at(-1)?.view?.control).toBe('agent')
     expect(outgoingHolds.at(-1)?.control).toBe('agent')
+
+    // yuyu: An older read can also arrive after the user takes over.
+    const previousReply = resolveInFlightCall
+    const staleRead = router.call('s1', 'computer_list_windows', { host: 'Studio Mac', pid: 10 })
+    await vi.waitFor(() => expect(resolveInFlightCall).not.toBe(previousReply))
+    controlShouldFail = true
+    await expect(router.control('s1', 'take-over')).rejects.toThrow(/offline/i)
+    expect(syncedViews.at(-1)?.view?.control).toBe('agent')
+    controlShouldFail = false
+    await router.control('s1', 'take-over')
+    expect(syncedViews.at(-1)?.view?.control).toBe('you')
+    resolveInFlightCall({
+      ok: true,
+      data: {
+        content: [],
+        hold: {
+          app: 'TextEdit',
+          appPath: null,
+          action: 'read',
+          control: 'agent',
+          window: { id: 1, title: 'Notes.txt' },
+          act: null,
+        },
+      },
+    })
+    await staleRead
+    expect(syncedViews.at(-1)?.view?.control).toBe('you')
+    expect(outgoingHolds.at(-1)?.control).toBe('you')
   })
 
   it('reconciles takeover and hand-back end-to-end across paired hosts when handed back from either host', async () => {
@@ -3785,6 +3862,84 @@ describe('Windows/Linux approval identity binding (#13038)', () => {
 })
 
 describe('remote computer-use stop state reset across turns (#13485)', () => {
+  function delayedRouter() {
+    const replies = new Map<string, () => void>()
+    const controls: string[] = []
+    const views: Array<ComputerUseView | null> = []
+    const router = new ComputerToolsRouter({
+      local: null,
+      resolveHost: async (hostId) => ({
+        hostId,
+        name: hostId,
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [],
+        agents: [],
+        load: null,
+      }),
+      bridge: async (call) => {
+        if (call.kind === 'computer_call') {
+          const reply = Promise.withResolvers<void>()
+          replies.set(call.hostId, reply.resolve)
+          await reply.promise
+          const hold = {
+            app: 'TextEdit',
+            appPath: null,
+            action: 'read',
+            control: 'agent',
+            window: { id: 1, title: 'Notes.txt' },
+            act: null,
+          }
+          return { ok: true, data: { content: [], hold } }
+        }
+        if (call.kind === 'computer_control') {
+          controls.push(`${call.hostId}:${call.action}`)
+          return { ok: true, data: { hold: null } }
+        }
+        throw new Error('Unexpected bridge call')
+      },
+      localHostName: () => 'Office Mac',
+      turnRefusal: () => null,
+      sessionTitle: () => 'Parallel reads',
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      using: (_, view) => views.push(view),
+      stopped: () => {},
+      log: () => {},
+    })
+    return { router, replies, controls, views }
+  }
+
+  it.each([
+    { order: 'ab', stop: true },
+    { order: 'ba', stop: true },
+    { order: 'a', stop: true },
+    { order: '', stop: true },
+    { order: '', stop: false },
+    { order: 'ba', stop: false },
+  ])('cleans up both hosts after replies "$order" with stop=$stop', async ({ order, stop }) => {
+    const { router, replies, controls, views } = delayedRouter()
+    const calls = new Map<string, Promise<CallToolResult>>()
+    for (const host of ['a', 'b']) {
+      calls.set(host, router.call('s', 'computer_get_window_state', { host, ...READ }))
+    }
+    await vi.waitFor(() => expect(replies.size).toBe(2))
+    for (const host of order) {
+      replies.get(host)!()
+      await calls.get(host)
+    }
+    if (stop) {
+      await router.control('s', 'stop')
+      expect([...controls].sort()).toEqual(['a:stop', 'b:stop'])
+    }
+    router.turnEnded('s')
+    const releases = controls.filter((c) => c.endsWith(':release'))
+    expect(releases.sort()).toEqual(['a:release', 'b:release'])
+    for (const reply of replies.values()) reply()
+    await Promise.all(calls.values())
+    expect(views.at(-1) ?? null).toBeNull()
+  })
+
   it('sends release to stopped remote hosts on turnEnded, retries failed releases on next turn, and resets via turnId', async () => {
     const targetHost = harness({ hostName: () => 'Paired Windows' })
     targetHost.settings.allowRemoteAgentAutomation = true

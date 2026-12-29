@@ -2,7 +2,7 @@
 // session next, and what the user's choice on the delivery card sends into it. Kettu adds no rules
 // of its own: the steps are the ones the role file asks for.
 
-import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { cutText } from '@shared/whole-text'
 import { HostError, isHostError } from '../errors'
@@ -14,6 +14,7 @@ import {
   BOT_DELIVERY_SUMMARY_CHARS,
   botDeliveryCanAct,
   botDeliveryHasSteps,
+  botDeliveryInto,
   botDeliveryMerged,
   botDeliveryPr,
   botDeliveryStuck,
@@ -181,7 +182,23 @@ export function deliveryFromReport(
       ? (previous.steps ?? []).filter((step) => step.state === 'done')
       : (previous?.steps ?? [])
   const known = new Map(previousSteps.map((step) => [step.kind, step]))
-  for (const step of report.steps) known.set(step.kind, step)
+  const into = known.get('merge')?.into
+  const nextInto = report.steps.find((step) => step.kind === 'merge')?.into
+  const retargeted =
+    into !== undefined &&
+    nextInto !== undefined &&
+    normalizeWorktreeBaseBranch(into) !== normalizeWorktreeBaseBranch(nextInto)
+  const pr = known.get('pr')?.pr
+  const nextPr = report.steps.find((step) => step.kind === 'pr')?.pr
+  if (retargeted) known.delete('pr')
+  const replaced = pr !== undefined && nextPr !== undefined && pr !== nextPr
+  if ((retargeted || replaced) && known.has('ci')) {
+    known.set('ci', { kind: 'ci', state: 'todo' })
+  }
+  // A status-only report must not turn the old PR into a candidate for another branch.
+  for (const step of report.steps) {
+    known.set(step.kind, step.kind === 'merge' && !step.into && into ? { ...step, into } : step)
+  }
   const progressedReported = [...known.values()].some(
     (step) => step.kind !== 'cleanup' && step.state !== 'todo',
   )
@@ -309,9 +326,27 @@ export function deliveryPassed(
   return next
 }
 
+/** A PR and its checks belong to the target of the previous attempt. */
+export function deliveryChangesTarget(delivery: BotDelivery): boolean {
+  const into = botDeliveryInto(delivery)
+  return into !== undefined && normalizeWorktreeBaseBranch(into) !== delivery.base
+}
+
 /** A session's delivery with the answers its Bot's home has; what the session reported stays. */
 export function deliverySynced(current: BotDelivery | undefined, home: BotDelivery): BotDelivery {
   const next = { ...(current ?? home) }
+  // A retry and its send rollback replace the plan for that report only. Even on the same
+  // branch a worker reporting just the next step must not inherit the previous failed step.
+  if (
+    current?.reportedAt === home.reportedAt &&
+    (home.choice === 'merge' ||
+      home.choice === 'push_pr' ||
+      current.choice === 'merge' ||
+      current.choice === 'push_pr')
+  ) {
+    next.steps = home.steps
+    next.base = home.base
+  }
   if (home.held) next.held = true
   else delete next.held
   if (home.choice) next.choice = home.choice
@@ -344,7 +379,7 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
     }
     case 'push_pr': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
-      const pr = botDeliveryPr(delivery)
+      const pr = deliveryChangesTarget(delivery) ? null : botDeliveryPr(delivery)
       return {
         ...delivery,
         choice: 'push_pr',
@@ -356,14 +391,20 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
     }
     case 'merge': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
-      const existingPr = delivery.steps.find((step) => step.kind === 'pr')
+      if (!delivery.base) {
+        const target = normalizeWorktreeBaseBranch(botDeliveryInto(delivery))
+        if (target && isValidBaseRef(target)) delivery.base = target
+      }
+      const retargeted = deliveryChangesTarget(delivery)
+      const existingPr = retargeted ? undefined : delivery.steps.find((step) => step.kind === 'pr')
       const existingCi = delivery.steps.find((step) => step.kind === 'ci')
-      const existingMerge = delivery.steps.find((step) => step.kind === 'merge')
-      const into = existingMerge?.into ?? delivery.base ?? undefined
+      const into = delivery.base
       const steps: BotDeliveryStep[] = [
         existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
       ]
-      if (existingPr && (existingPr.state === 'done' || existingPr.pr !== undefined)) {
+      if (retargeted && existingCi) {
+        steps.push({ kind: 'ci', state: 'todo' })
+      } else if (existingPr && (existingPr.state === 'done' || existingPr.pr !== undefined)) {
         steps.push(existingPr)
         if (existingCi) {
           steps.push(existingCi.state === 'done' ? existingCi : { kind: 'ci', state: 'todo' })
@@ -429,6 +470,9 @@ export function deliveryNextText(delivery: BotDelivery): string {
   ) {
     return 'Recorded. All reported delivery steps are done; end your turn with a short note.'
   }
+  if (!delivery.held && (delivery.choice === 'merge' || delivery.choice === 'push_pr')) {
+    return `Recorded. ${baseDeliveryActionText(delivery.choice, delivery)}`
+  }
   const hold = delivery.held
     ? ' The user asked you to hold before merging: do not merge; stop once the steps before the merge are done.'
     : ''
@@ -461,7 +505,8 @@ function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery
       const check =
         pr === null
           ? ''
-          : `Check PR #${pr} with gh first. If it was merged, stop and report that. ` +
+          : `Check PR #${pr} with gh first. Only consider it if both branches match. ` +
+            'If a matching PR was merged, stop and report that. ' +
             'If it was closed unmerged, check for a replacement before opening another. '
       return (
         `[${PRODUCT_NAME}] The user chose to push this change and open a pull request into ${base}. ` +
@@ -473,13 +518,16 @@ function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery
     }
     case 'merge': {
       const pr = botDeliveryPr(delivery)
-      return pr !== null
-        ? `[${PRODUCT_NAME}] The user chose to merge pull request #${pr} into ${base}. Merge it the way ` +
-            'this project merges, with git and gh, and report each step with report_delivery ' +
-            `(keeping PR #${pr}, then merge). ${PRODUCT_NAME} removes the worktree afterwards.`
-        : `[${PRODUCT_NAME}] The user chose to merge this change into ${base}. Merge it the way this ` +
-            'project merges, with git and gh, and report each step with report_delivery (push, then ' +
-            `merge). ${PRODUCT_NAME} removes the worktree afterwards.`
+      const change = pr === null ? 'this change' : `pull request #${pr}`
+      const ci = delivery.steps.some((step) => step.kind === 'ci' && step.state === 'todo')
+      return (
+        `[${PRODUCT_NAME}] The user chose to merge ${change} into ${base}. ` +
+        'Only reuse a PR and its checks if gh confirms both source and target branches match. ' +
+        (ci ? 'Recheck CI for this target before merging. ' : '') +
+        'Merge it the way this project merges, with git and gh, and report each step with ' +
+        'report_delivery (push or confirm the matching PR, then merge). ' +
+        `${PRODUCT_NAME} removes the worktree afterwards.`
+      )
     }
     case 'hold':
       return (

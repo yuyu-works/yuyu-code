@@ -4,7 +4,7 @@
 
 import type { Patch, QueuedPrompt, SessionView, ThreadEntry } from '@shared/thread'
 import { isSleepToolEntry } from '../interruptible-wait'
-import type { PromptOptions } from '../connection'
+import type { PromptOptions, SteerOutcome } from '../connection'
 import { callsRunningOn } from './agent-tasks'
 import type { Live, Turn } from './live'
 import type { HeldItem } from './running-file'
@@ -96,6 +96,30 @@ export function backInLine(
   const urgent = others.findIndex((item) => item.now !== true)
   const at = urgent === -1 ? others.length : urgent
   return [...others.slice(0, at), ...back, ...others.slice(at)]
+}
+
+/** Give a late receipt time to arrive without holding the delivery lock indefinitely. */
+export async function steerUntilTurnEnds(
+  turn: Turn,
+  settleMs: number,
+  sent: Promise<SteerOutcome>,
+): Promise<SteerOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onTurnEnded = (): void => {}
+  const abandoned = new Promise<'promptRequired'>((resolve) => {
+    onTurnEnded = () => {
+      timer = setTimeout(() => resolve('promptRequired'), settleMs)
+      timer.unref?.()
+    }
+  })
+  turn.ends.push(onTurnEnded)
+  try {
+    return await Promise.race([sent, abandoned])
+  } finally {
+    clearTimeout(timer)
+    const index = turn.ends.indexOf(onTurnEnded)
+    if (index >= 0) turn.ends.splice(index, 1)
+  }
 }
 
 export class StepMessages {

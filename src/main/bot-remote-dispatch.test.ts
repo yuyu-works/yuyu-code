@@ -34,6 +34,7 @@ import {
   handleBotRemoteCall,
   readRemoteBotSessionReply,
   listRemoteBotTargets,
+  listRemoteHostBots,
   readRemoteBotSessionState,
   remoteBotWorkDelivery,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
@@ -1752,6 +1753,28 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it('distinguishes Bot discovery from handoff support on older hosts', async () => {
+    const hosts = ['0.2.14', '0.2.17', '0.2.18', SINCE_KETTU_0_2_0, '0.0.0'].map((version) => ({
+      ...makeHost(),
+      id: version,
+      version,
+    }))
+    const bots = [{ id: 'helper' }]
+    const listed = await listRemoteHostBots({
+      hosts,
+      openHostIds: new Set(hosts.map((host) => host.id)),
+      callHost: async () => ({ bots }),
+    })
+    for (const host of listed) expect(host).toMatchObject({ online: true, bots })
+    expect(listed.map((item) => item.handoffUnavailable)).toEqual([
+      expect.stringContaining('Upgrade'),
+      expect.stringContaining('Upgrade'),
+      expect.stringContaining('Upgrade'),
+      undefined,
+      undefined,
+    ])
+  })
+
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
@@ -2026,6 +2049,16 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: { found: true, status: 'running', botSessionId: 'remote-ho-sess-1' },
     })
     expect(results.agent_handoff_follow_up).toEqual({ ok: true, data: { delivered: 'sent' } })
+    await run({
+      kind: 'read_remote_handoff',
+      hostId: HOST_ID,
+      handoffId: 'ho-original',
+      requestBotId: 'bot-1',
+    })
+    expect(callHost).toHaveBeenLastCalledWith(HOST_ID, 'bots.agentHandoffResult', {
+      handoffId: 'ho-original',
+      requestBotId: 'bot-1',
+    })
 
     // Outdated remote host rejecting bots.agentHandoff with unknown_method fails closed as outdated.
     const outdated = await handleBotRemoteCall({
@@ -3884,6 +3917,19 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     webhookUnavailable: null,
   })
 
+  it('does not probe ordinary online hosts when retrying a failed SSH wake', async () => {
+    const host = makeHost()
+    const callHost = vi.fn(async () => [])
+    await handleBotRemoteCall({
+      call: { kind: 'list_targets', retryHostId: host.id },
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: accountContext,
+      callHost,
+    })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('waits for a welcomed host port only when listing its Bots explicitly', async () => {
     const remote = makeHost()
     const params = {
@@ -3903,6 +3949,27 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     })
     expect(params.ensureHostOnline).toHaveBeenCalledWith(remote.id)
     expect(params.callHost).toHaveBeenCalledWith(remote.id, 'bots.list', undefined)
+  })
+
+  it('skips old hosts before listing possible conflicts with a local Bot', async () => {
+    const hosts = ['0.2.14', '0.2.15', '0.2.16', '0.2.17', SINCE_KETTU_0_2_0].map((version) => ({
+      ...makeHost(),
+      id: version,
+      version,
+    }))
+    const callHost = vi.fn(async () => ({ bots: [{ id: 'bot' }] }))
+    const params = {
+      hosts,
+      openHostIds: new Set(hosts.map((host) => host.id)),
+      getAccountContext: accountContext,
+      callHost,
+    }
+    await handleBotRemoteCall({ ...params, call: { kind: 'list_remote_bots', handoffOnly: true } })
+    expect(callHost).toHaveBeenCalledTimes(1)
+    expect(callHost).toHaveBeenCalledWith(SINCE_KETTU_0_2_0, 'bots.list', undefined)
+    callHost.mockClear()
+    await handleBotRemoteCall({ ...params, call: { kind: 'list_remote_bots' } })
+    expect(callHost).toHaveBeenCalledTimes(hosts.length)
   })
 
   it('wakes for dispatch but only rechecks worktrees on open connections', async () => {

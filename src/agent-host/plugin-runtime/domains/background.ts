@@ -14,9 +14,8 @@ import type { PluginHostParts } from '../../host/plugin-domains'
 import { options } from '../args'
 import { BackgroundPlugins } from '../background-plugins'
 import type { PluginDomain } from '../call'
-import { PluginStorage } from '../storage'
+import { BACKGROUND_FILE, PluginStorage } from '../storage'
 
-const KEPT_FILE = 'background.json'
 const KEY = 'background'
 /** A moment as text: a date, a time and where it counts from, so no time zone is guessed. */
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
@@ -65,7 +64,7 @@ export function backgroundDomain(parts: () => PluginHostParts): PluginDomain {
   const kept = new PluginStorage(
     (pluginId) => parts().plugins.folderOf(pluginId),
     (level, message) => parts().log(level === 'info' ? 'info' : 'warn', message),
-    KEPT_FILE,
+    BACKGROUND_FILE,
   )
   const plugins = new BackgroundPlugins({
     plugins: () =>

@@ -69,6 +69,7 @@ import {
 import {
   botChatStartOverride,
   botEmptyStartKey,
+  botStartForHost,
   dropBotEmptyStarts,
   isDefaultBotEmptyStart,
   pruneBotEmptyStarts,
@@ -1522,6 +1523,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         prev.agentId === start.agentId &&
         prev.model === start.model &&
         prev.effort === start.effort &&
+        prev.serviceTier === start.serviceTier &&
         prev.mode === start.mode
       ) {
         return state
@@ -1571,6 +1573,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     }
     try {
+      if (options?.start?.serviceTier !== undefined) options = await botStartForHost(home, options)
       const res = await hostAt(home, 'bots.sendChat', {
         botId,
         chatId,
@@ -1711,6 +1714,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     }
     try {
+      if (options?.start?.serviceTier !== undefined) options = await botStartForHost(home, options)
       const res = await hostAt(home, 'bots.sendChat', {
         botId,
         chatId,
@@ -1893,6 +1897,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async bindChannel(botId, channelKey, binding) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (binding.start) binding = await botStartForHost(home, binding)
     const bot = scopeBotView(
       home,
       await hostAt(home, 'bots.channelBind', { botId, channelKey, binding }),
@@ -1973,6 +1978,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async createWebhook(botId, webhook) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (webhook.start) webhook = await botStartForHost(home, webhook)
     const res = await hostAt(home, 'bots.webhookCreate', { botId, webhook })
     get().receiveBot(scopeBotView(home, res.bot), home)
     return { webhookId: res.webhookId, url: res.url, secret: res.secret }
@@ -1980,6 +1986,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async updateWebhook(botId, webhookId, changes) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (changes.start) changes = await botStartForHost(home, changes)
     const bot = scopeBotView(
       home,
       await hostAt(home, 'bots.webhookUpdate', { botId, webhookId, changes }),

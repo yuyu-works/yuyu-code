@@ -90,8 +90,17 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
     let before = keysOf(initial)
     let beforeRevs = revisionsOf(initial)
     let emptySince: number | undefined
-    let clickTurn = 0
-    let keyTurn = 0
+    // A click on a later card and a shortcut on the first can be in flight together.
+    // Each change keeps its own deadline until the host accepts that answer.
+    const pauses = new Set<{ until: number; clicks: boolean; keys: boolean }>()
+    const resume = (kind: 'clicks' | 'keys') => {
+      const pause = kind === 'clicks' ? clicks : keys
+      let until = 0
+      for (const held of pauses) if (held[kind]) until = Math.max(until, held.until)
+      const remaining = until - performance.now()
+      if (remaining <= 0) pause.end()
+      else pause.start(kind === 'clicks' ? root.current : null, remaining)
+    }
     const check = () => {
       const prior = state
       state = stateOf()
@@ -128,25 +137,31 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
       before = after
       beforeRevs = afterRevs
       if (!moved.clicks && !mutatedClicks) return
-      const releaseClicks = !mutatedClicks && !clicks.active
-      const releaseKeys = moved.keys && !mutatedKeys && !keys.active
+      const now = performance.now()
+      for (const held of pauses) if (held.until <= now) pauses.delete(held)
+      const held = { until: now + ANSWER_PAUSE_MS, clicks: true, keys: moved.keys || mutatedKeys }
+      pauses.add(held)
       clicks.start(root.current)
-      const click = ++clickTurn
-      if (moved.keys || mutatedKeys) {
-        keyTurn++
+      if (held.keys) {
         keys.start(null)
         keys.say(titleOf(sessionId, entries[0]!))
       }
-      const key = keyTurn
-      // The patch normally arrives before the receipt. Only the winning request can
-      // shorten this pause, and never a newer pause or one for changed content.
+      const accepted = new Set(previous.filter(acceptedAnswer))
       for (const id of previous) {
         if (after.includes(id)) continue
         pendingAnswer(id)?.then(
           () => {
-            const still = movedElsewhere(previous, after, acceptedAnswer)
-            if (releaseClicks && click === clickTurn && !still.clicks) clicks.end()
-            if (releaseKeys && key === keyTurn && !still.keys) keys.end()
+            if (!pauses.has(held) || held.until <= performance.now() || !acceptedAnswer(id)) return
+            accepted.add(id)
+            const still = movedElsewhere(previous, after, (key) => accepted.has(key))
+            if (held.clicks && !mutatedClicks && !still.clicks) {
+              held.clicks = false
+              resume('clicks')
+            }
+            if (held.keys && !mutatedKeys && !still.keys) {
+              held.keys = false
+              resume('keys')
+            }
           },
           () => {},
         )
@@ -160,8 +175,7 @@ export function useWaitingPause(sessionId: string, root: RefObject<HTMLElement |
       pauseCardKeys(sessionId, keys),
     ]
     return () => {
-      clickTurn++
-      keyTurn++
+      pauses.clear()
       for (const stop of stops) stop()
       clicks.end()
       keys.end()

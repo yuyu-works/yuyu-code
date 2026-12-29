@@ -1232,6 +1232,53 @@ describe('SshTools production servers below Full access (#8807)', () => {
     }
   })
 
+  it.each([true, false])('forgets a closed late forward after retry=%s', async (retry) => {
+    const h = createHarness({ waitMs: 10 })
+    const { tools } = h
+    const sessionId = 's-prod'
+    const acquire = vi.spyOn(tools.pool, 'acquireForForward').mockResolvedValue({
+      sessionId,
+      serverId: PROD_SERVER.id,
+      openForwardStream: vi.fn(),
+      isClosed: () => false,
+      onDisconnect: () => () => {},
+      release: vi.fn(),
+    })
+    const args = { server: PROD_SERVER.alias, remotePort: 6379 }
+    const open = () => tools.call(SSH_FORWARD_PORT, args, caller)
+    try {
+      tools.leases.grant({
+        sessionId,
+        agentName: 'agy',
+        servers: [PROD_SERVER],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Host',
+      })
+      expect((await open()).structuredContent).toMatchObject({ status: 'pending' })
+      h.answerExec({ decision: 'run', canary: false })
+      await vi.waitFor(() => expect(tools.portForwards.list(sessionId)).toHaveLength(1))
+      const first = tools.portForwards.list(sessionId)[0]!
+      if (retry) expect((await open()).structuredContent).toMatchObject({ id: first.id })
+      expect(tools.stopForwardsFromUi({ id: first.id })).toBe(1)
+
+      expect((await open()).structuredContent).toMatchObject({ status: 'pending' })
+      expect(h.execAsks).toHaveLength(2)
+      expect(tools.portForwards.list(sessionId)).toEqual([])
+      h.answerExec({ decision: 'run', canary: false })
+      await vi.waitFor(() => expect(tools.portForwards.list(sessionId)).toHaveLength(1))
+      const next = tools.portForwards.list(sessionId)[0]!
+      expect(next.id).not.toBe(first.id)
+      expect(acquire).toHaveBeenCalledTimes(2)
+      tools.stopForwardsFromUi({ id: next.id })
+      tools.abortTurn(sessionId)
+      expect(h.told).toEqual([])
+      expect(tools.owesOutcome(sessionId)).toBe(false)
+    } finally {
+      tools.disconnectAll()
+    }
+  })
+
   it.each([
     ['ask', STANDARD_SERVER],
     ['auto', PROD_SERVER],
