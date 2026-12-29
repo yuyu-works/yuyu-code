@@ -238,17 +238,13 @@ import { readCodexDefaultMode, readCodexReasoningConfig } from './originator'
 import { isPersistentReasoningEffort } from '../sessions/default-mode-questions'
 import { CodexToolLoopController } from './tool-loop'
 import { codexContextWindows, type CodexContextWindows } from './context-windows'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import {
   ensureResumedKettuMcp,
   logMcpStartupFailure,
   sessionConfig,
   type BuiltSessionConfig,
 } from './resume-mcp'
-import { probeAppServer, withRpcTimeout } from './liveness'
-=======
 import { probeAppServer, readSignIn, statusRead } from './liveness'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { botModeAtStart, holdTurnPolicy, nativeOverrides } from './turn-policy'
 import { isSubagentNotification, unwrapSubagentNotification } from './subagent-notification'
@@ -597,15 +593,11 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_ACCOUNT_READ_TIMEOUT_MS
+    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.kettuMcpStartupWaitMs = timings.kettuMcpStartupWaitMs
     this.kettuMcpCloseWaitMs = timings.kettuMcpCloseWaitMs
     this.toolLoopAbortCap = timings.toolLoopAbortCap ?? (() => null)
     this.loopGuard = new CodexToolLoopController(timings.toolLoopNudgeThreshold)
-=======
-    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_RPC_STALL_PROBE_MS
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close

@@ -56,7 +56,7 @@ export function statusRead<T>(
 }
 
 /** Give up only this request. RpcPeer drops its pending entry and ignores a late reply. */
-async function withRpcTimeout<T>(
+export async function withRpcTimeout<T>(
   timers: Timers | null,
   timeoutMs: number,
   request: (signal: AbortSignal) => Promise<T>,
