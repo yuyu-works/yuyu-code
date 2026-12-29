@@ -218,12 +218,12 @@ function inspectAnswer(
 }
 
 describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
-  it('records failed offline stops, keeps remote events active, retries on host_online, and persists across restart', async () => {
+  async function cancelOffline(firstStop?: Promise<HostBridgeAnswer>) {
     let online = true
     const stops: string[] = []
     let taskOriginId = ''
 
-    const handleCall = (call: HostBridgeCall): HostBridgeAnswer => {
+    const handleCall = (call: HostBridgeCall): HostBridgeAnswer | Promise<HostBridgeAnswer> => {
       if (call.kind === 'list_targets') return targetAnswer(online)
       if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
       if (call.kind === 'create_session') {
@@ -241,6 +241,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
       }
       if (call.kind === 'stop_session') {
         stops.push(call.sessionId)
+        if (!online && firstStop) return firstStop
         if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
         return { ok: true, data: { stopped: true } }
       }
@@ -266,7 +267,71 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     online = false
     await h.engine.cancel(task.id)
     await h.settle()
+    const reconnect = () => {
+      online = true
+    }
+    return { h, task, stops, handleCall, reconnect }
+  }
 
+  it('retries a stop after closing before the first answer arrives', async () => {
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, handleCall, reconnect } = await cancelOffline(reply.promise)
+    expect(stops).toEqual(['remote-s1'])
+    h.engine.close()
+    const saved = taskRecordOf(structuredClone(h.store.get(task.id)))!
+    expect(saved.status).toBe('cancelled')
+    reconnect()
+    const restarted = await createRemoteHarness({ stored: [saved], onRemoteCall: handleCall })
+    await restarted.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect(restarted.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+  })
+
+  it('remembers a reconnect that arrived before the initial stop failed', async () => {
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, reconnect } = await cancelOffline(reply.promise)
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1'])
+    reply.resolve({ ok: false, code: 'offline', message: 'Host offline' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+  })
+
+  it('keeps the first stop while in flight and ignores its late failure after takeover', async () => {
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const { h, task, stops, reconnect } = await cancelOffline(reply.promise)
+    await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: HOST,
+      summary: { id: 'remote-s1', status: 'running', userTurnAt: 1000 } as SessionSummary,
+    })
+    reply.resolve({ ok: false, code: 'offline', message: 'Host offline' })
+    await h.settle()
+    expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1'])
+  })
+
+  it('keeps a cancelled task until its pending stop is resolved', async () => {
+    const { h, task, stops, reconnect } = await cancelOffline()
+    expect(h.store.get(task.id)?.pendingRemoteStops).toHaveLength(1)
+    await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
+    reconnect()
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stops).toEqual(['remote-s1', 'remote-s1'])
+    await h.engine.delete(task.id)
+    expect(h.store.has(task.id)).toBe(false)
+  })
+
+  it('records failed offline stops, keeps remote events active, retries on host_online, and persists across restart', async () => {
+    const { h, task, stops, handleCall, reconnect } = await cancelOffline()
     const cancelled = h.engine.get(task.id)
     expect(cancelled.status).toBe('cancelled')
     expect(stops).toEqual(['remote-s1'])
@@ -296,7 +361,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect(restarted.eventsNeeded.at(-1)).toBe(true)
 
     // Paired computer reconnects -> verifies ownership and retries stop_session.
-    online = true
+    reconnect()
     restarted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
     await restarted.settle()
 

@@ -208,6 +208,7 @@ export function verifyRemoteStopInspect(
 
 export class RemoteStopManager {
   private readonly inFlight = new Set<string>()
+  private readonly retryAfterFlight = new Set<string>()
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly retryAttempts = new Map<string, number>()
 
@@ -248,7 +249,7 @@ export class RemoteStopManager {
         .get(taskId)
         ?.pendingRemoteStops?.find((s) => sameTarget(s, entry.hostId, entry.sessionId))
       if (!current) return
-      void this.retryOne(taskId, { ...current })
+      void this.sendPrepared(taskId, { ...current })
     }, delayMs)
     timer.unref?.()
     this.retryTimers.set(key, timer)
@@ -286,6 +287,16 @@ export class RemoteStopManager {
     }
     if (changed) this.deps.syncRemoteEvents()
     return changed
+  }
+
+  /** A user turn can arrive while the stop or an older inspection is still in flight. */
+  noteUserTurn(task: TaskRecord, hostId: string, summary: RemoteSessionSummary): void {
+    if (typeof summary.userTurnAt !== 'number') return
+    const entry = task.pendingRemoteStops?.find((s) => sameTarget(s, hostId, summary.id))
+    if (!entry || summary.userTurnAt <= (entry.userTurnAt ?? 0)) return
+    this.clear(task, hostId, summary.id)
+    this.deps.save(task)
+    this.deps.syncRemoteEvents()
   }
 
   private upsert(task: TaskRecord, entry: PendingRemoteStop): boolean {
@@ -333,6 +344,37 @@ export class RemoteStopManager {
     })
   }
 
+  /** Called under the engine lock, before writing the cancelled task. */
+  prepare(
+    task: TaskRecord,
+    round: RoundRecord,
+    hostId: string,
+    sessionId: string,
+  ): PendingRemoteStop | null {
+    if (!this.deps.hasRemote() || this.deps.isClosed()) return null
+    const existing = task.pendingRemoteStops?.find((s) => sameTarget(s, hostId, sessionId))
+    if (existing?.roundId === round.id) return null
+    const entry = this.entryOf(round, hostId, sessionId)
+    this.upsert(task, entry)
+    return entry
+  }
+
+  private entryOf(round: RoundRecord, hostId: string, sessionId: string): PendingRemoteStop {
+    const turnStartedAt = round.remoteTurn?.startedAt
+    const userTurnAt = round.remoteTurn?.userTurnAt
+    return {
+      hostId,
+      hostName: round.hostName ?? null,
+      sessionId,
+      roundId: round.id,
+      stepId: round.stepId,
+      since: this.deps.now(),
+      reason: 'failed',
+      ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
+      ...(userTurnAt !== undefined ? { userTurnAt } : {}),
+    }
+  }
+
   /** Sends an immediate stop for a remote step session; records it for retry on failure. */
   async stopNow(
     task: TaskRecord,
@@ -342,10 +384,8 @@ export class RemoteStopManager {
   ): Promise<void> {
     if (!this.deps.hasRemote() || this.deps.isClosed()) return
     const taskId = task.id
-    const hostName = round.hostName ?? null
-    const hostLabel = hostName ?? hostId
-    const turnStartedAt = round.remoteTurn?.startedAt
-    const userTurnAt = round.remoteTurn?.userTurnAt
+    const entry = this.entryOf(round, hostId, sessionId)
+    const hostLabel = entry.hostName ?? hostId
     let answer: HostBridgeAnswer
     try {
       answer = await this.deps.callRemote(
@@ -380,17 +420,7 @@ export class RemoteStopManager {
       const current = this.deps.tasks.get(taskId)
       if (!current) return null
       if (hasActiveLocalOwner(this.deps.tasks, hostId, sessionId)) return null
-      const entry: PendingRemoteStop = {
-        hostId,
-        hostName,
-        sessionId,
-        roundId: round.id,
-        stepId: round.stepId,
-        since: this.deps.now(),
-        reason,
-        ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
-        ...(userTurnAt !== undefined ? { userTurnAt } : {}),
-      }
+      entry.reason = reason
       if (this.upsert(current, entry)) {
         this.deps.save(current)
         this.deps.syncRemoteEvents()
@@ -418,15 +448,25 @@ export class RemoteStopManager {
       }
     }
     for (const item of work) {
-      await this.retryOne(item.taskId, item.entry)
+      await this.sendPrepared(item.taskId, item.entry)
     }
   }
 
-  private async retryOne(taskId: string, entry: PendingRemoteStop): Promise<void> {
+  /** Only the first send, waiting for the cancellation write, can skip remote inspection. */
+  async sendPrepared(
+    taskId: string,
+    entry: PendingRemoteStop,
+    initialSave?: Promise<void>,
+  ): Promise<void> {
     const key = stopKey(taskId, entry.hostId, entry.sessionId)
-    if (this.inFlight.has(key) || this.deps.isClosed()) return
+    if (this.deps.isClosed()) return
+    if (this.inFlight.has(key)) {
+      this.retryAfterFlight.add(key)
+      return
+    }
     this.inFlight.add(key)
     try {
+      if (initialSave) await initialSave
       const stillValid = await this.deps.locked(() => {
         if (this.deps.isClosed()) return false
         if (isPendingRemoteStopStillValid(this.deps.tasks, taskId, entry)) return true
@@ -439,11 +479,13 @@ export class RemoteStopManager {
       })
       if (!stillValid) return
 
-      const inspect = await this.deps.callRemote(
-        { kind: 'inspect_session', hostId: entry.hostId, sessionId: entry.sessionId },
-        this.deps.timeoutMs(),
-      )
-      if (!inspect.ok) {
+      const inspect = initialSave
+        ? null
+        : await this.deps.callRemote(
+            { kind: 'inspect_session', hostId: entry.hostId, sessionId: entry.sessionId },
+            this.deps.timeoutMs(),
+          )
+      if (inspect && !inspect.ok) {
         if (inspect.code === 'not_found') {
           await this.dropPending(taskId, entry)
           return
@@ -463,7 +505,7 @@ export class RemoteStopManager {
           if (updated) this.scheduleRetry(taskId, updated)
           return
         }
-      } else if (inspect.data) {
+      } else if (inspect?.data) {
         const decision = await this.deps.locked((): RemoteStopInspectDecision => {
           const task = this.deps.tasks.get(taskId)
           if (!task || !isPendingRemoteStopStillValid(this.deps.tasks, taskId, entry)) {
@@ -530,6 +572,12 @@ export class RemoteStopManager {
       if (updated) this.scheduleRetry(taskId, updated)
     } finally {
       this.inFlight.delete(key)
+      if (this.retryAfterFlight.delete(key)) {
+        const current = this.deps.tasks
+          .get(taskId)
+          ?.pendingRemoteStops?.find((s) => sameTarget(s, entry.hostId, entry.sessionId))
+        if (current) void this.sendPrepared(taskId, current)
+      }
     }
   }
 

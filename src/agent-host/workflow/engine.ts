@@ -35,6 +35,7 @@ import {
   type CheckNext,
   type CheckNextWait,
   type CircuitBreakerKind,
+  type PendingRemoteStop,
   type PickCheck,
   type PickedBy,
   type ReportCheck,
@@ -97,7 +98,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { cutText } from '@shared/whole-text'
 import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound } from '../errors'
-import { t } from '../i18n'
+import { t, tYuyu } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -4975,6 +4976,7 @@ export class TaskEngine implements TaskSessionHooks {
         const found = this.roundOfRemoteSession(event.hostId, event.summary.id)
         if (!found) return
         const { task, round } = found
+        this.remoteStops.noteUserTurn(task, event.hostId, event.summary)
         if (task.status !== 'running') return
         if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
         const resumingInterrupted =
@@ -7013,7 +7015,7 @@ export class TaskEngine implements TaskSessionHooks {
     else void this.deps.sessions.cancel(round.sessionId).catch(() => {})
   }
 
-  private stopRound(task: TaskRecord, round: RoundRecord): void {
+  private stopRound(task: TaskRecord, round: RoundRecord, stops?: PendingRemoteStop[]): void {
     round.state = 'stopped'
     round.endedAt ??= this.now()
     round.stuck = null
@@ -7021,7 +7023,12 @@ export class TaskEngine implements TaskSessionHooks {
     delete round.pausedByCircuitBreaker
     this.interruptedRemoteOnBoot.delete(round.id)
     this.leaveWorking(round)
-    this.stopRoundSession(task, round)
+    if (stops && round.hostId && round.sessionId) {
+      const entry = this.remoteStops.prepare(task, round, round.hostId, round.sessionId)
+      if (entry) stops.push(entry)
+    } else {
+      this.stopRoundSession(task, round)
+    }
   }
 
   /** Sticks a round whose session is not listed; one that only did not read stays the round's. */
@@ -8051,9 +8058,10 @@ export class TaskEngine implements TaskSessionHooks {
       const task = this.task(taskId)
       if (task.status !== 'running') return this.view(task)
       const now = this.now()
+      const stops: PendingRemoteStop[] = []
       for (const round of task.rounds) {
         delete round.pausedByCircuitBreaker
-        if (LIVE.has(round.state)) this.stopRound(task, round)
+        if (LIVE.has(round.state)) this.stopRound(task, round, stops)
       }
       task.waiting = []
       task.ending = null
@@ -8064,6 +8072,10 @@ export class TaskEngine implements TaskSessionHooks {
       task.status = 'cancelled'
       task.endedAt = now
       this.save(task)
+      // The same write records both cancellation and every stop still owed.
+      for (const stop of stops) {
+        void this.remoteStops.sendPrepared(taskId, stop, this.pendingSaves.get(taskId))
+      }
       void this.branches.clean(task)
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
         label: 'Cancelled',
@@ -8082,6 +8094,9 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(async () => {
       const task = this.task(taskId)
       if (task.status === 'running') throw new HostError('conflict', t('tasks.stillRunning'))
+      if (task.pendingRemoteStops?.length) {
+        throw new HostError('conflict', tYuyu('taskAwaitingRemoteStop'))
+      }
       this.tasks.delete(taskId)
       const localSessions = new Set<string>()
       for (const round of task.rounds) {
