@@ -390,6 +390,7 @@ export class Hosts {
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
   private remoteHostsReady = false
+  private remoteHostsComplete = false
   private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
@@ -834,6 +835,7 @@ export class Hosts {
           }
         }
         this.remoteHostsReady = false
+        this.remoteHostsComplete = false
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -2398,7 +2400,7 @@ export class Hosts {
     return handleBotRemoteCall({
       call,
       hosts: this.remoteHosts,
-      knownHosts: () => this.knownHostsSnapshot(),
+      knownHosts: () => (this.remoteHostsComplete ? this.remoteHosts : null),
       openHostIds: new Set(this.hostPool.openHosts()),
       getAccountContext: async () => {
         const accessToken = this.options.accessToken
@@ -2646,7 +2648,8 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
-        this.remoteHostsReady =
+        this.remoteHostsReady = true
+        this.remoteHostsComplete =
           Array.isArray(message.hosts) && parsed.length === message.hosts.length
         this.setRemoteHosts(parsed)
         break

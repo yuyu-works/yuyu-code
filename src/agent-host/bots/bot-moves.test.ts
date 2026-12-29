@@ -640,6 +640,37 @@ describe('moving a Bot to another computer', () => {
     limits: { ...DEFAULT_BOT_LIMITS },
   }
 
+  it('allows user chats after relocation sync but keeps dispatch paused', async () => {
+    await studio.bots.syncUpsertPersona({
+      ...persona,
+      relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+    })
+    const local = await studio.bots.get(BOT)
+    expect(local).toMatchObject({ paused: true, relocatedTo: { hostId: 'laptop' } })
+    expect(local.relocatedTo?.leaving).toBeUndefined()
+
+    const sends = new BotWorkUserSends(studio.sessions, studio.bots)
+    const started = vi.fn()
+    await sends.run('chat-topic', started)
+    expect(started).toHaveBeenCalledOnce()
+
+    const send = vi.fn<BotSessionBridge['sendMessage']>().mockResolvedValue(undefined)
+    studio.bots['deps'].sessions.sendMessage = send
+    await studio.bots.sendMain({ botId: BOT, text: 'Hello' })
+    await studio.bots.sendChat({ botId: BOT, chatId: 'main', text: 'Another chat' })
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['chat-topic', 'chat-main'])
+    await expect(
+      studio.bots.dispatch({
+        botId: BOT,
+        title: 'New task',
+        prompt: 'Start a task',
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+      }),
+    ).rejects.toThrow(/is paused/)
+  })
+
   it('allows takeover when relocation sync beats the lost reply', async () => {
     deliver = async (bundle) => {
       const { homeClaimedAt } = await laptop.bots.moveIn(bundle, 'studio')
