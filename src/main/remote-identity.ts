@@ -91,7 +91,7 @@ async function keep(
   path: string,
   privateKey: string,
   cipher: IdentityCipher,
-  write = writeFileAtomic,
+  write: (path: string, data: string, mode?: number) => Promise<void> = writeFileAtomic,
 ): Promise<RemoteIdentity> {
   const encrypted = await cipher.available()
   const plainText = !encrypted || cipher.plainText()
