@@ -223,6 +223,7 @@ export struct RequestDock {
     return resolveProtectedPalette(this.isDark);
   }
   @State activeIndex: number = 0;
+  private pageChoice: number = 0;
   // Dock-wide busy flag used solely by extension-approval submissions.
   @State busy: boolean = false;
   @State private pendingTick: number = 0;
@@ -780,6 +781,8 @@ export struct RequestDock {
   private stepPage(delta: number): void {
     // While requests come up by themselves, a tap on the arrows was meant for the message too.
     if (this.requests.length <= 1 || this.pause.comesUp) return;
+    // An automatic advance can already have removed the link whose receipt is pending.
+    this.pageChoice++;
     const permission = this.current()?.entry?.permission;
     if (permission?.elicitation?.url) this.store.cancelLinkOpening(this.sessionId, permission.requestId);
     const len = this.requests.length;
@@ -1313,9 +1316,12 @@ export struct RequestDock {
           if (perm !== undefined) {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
             const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
+            const page = this.pageChoice;
+            const visible = this.linkVisible;
             outcome = url
               ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck(), {
-                context: this.getUIContext().getHostContext() as common.UIAbilityContext, visible: this.linkVisible,
+                context: this.getUIContext().getHostContext() as common.UIAbilityContext,
+                visible: (): boolean => this.pageChoice === page && visible(),
               })
               : await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
