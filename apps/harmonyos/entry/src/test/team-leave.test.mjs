@@ -536,13 +536,21 @@ test('the team record can report a restore during a pending team or project leav
 test('a restore elsewhere neither blocks a project leave nor hides a confirmed absence', async () => {
   const team = await example();
   const { app, world, checkout, store, teamId, prepare, posts } = team;
-  app.others = [{
+  const other = {
     id: '33333333-3333-4333-8333-333333333333', name: 'Other', role: 'member', restoreReplayMode: true,
-  }];
+  };
+  const answer = world.answer;
+  world.answer = (request, who) => {
+    if (request.method !== 'GET' || request.path !== '/api/v1/teams') return answer(request);
+    const { teams } = JSON.parse(world.route(request, who).body);
+    return reply(200, { teams: [...teams, other] });
+  };
   assert.equal(typeof (await prepare(checkout.project)).confirm, 'function');
   await disconnectBeforeLeave(team, null);
+  app.logged.length = 0;
   world.isMember = () => false;
   await app.desk.refresh();
+  assert.deepEqual(app.logged, []);
   assert.equal((await store.teams()).includes(teamId), false);
   assert.equal(posts.length, 0);
 });

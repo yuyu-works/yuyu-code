@@ -206,7 +206,7 @@ function upToDate(view: TeamContent, now: number): TeamContent {
  */
 function hasNews({ listing, work }: Entry): boolean {
   const { farewell, keys, marks, rows } = work.saved;
-  return listing !== null || farewell !== null || rows.scopes.size > 0 || keys.device !== null ||
+  return listing !== null || farewell !== null || rows.scopes.size > 0 || rows.missedAt > 0 || keys.device !== null ||
     keys.request !== null || keys.invite?.isTaken === true || marks.end !== null;
 }
 
@@ -243,6 +243,7 @@ export class TeamSync {
   /** A refresh that has not begun yet. */
   private next: Promise<void> | null = null;
   private isNextQuiet = true;
+  private isNextTimed = true;
   /** How many there were so far. */
   private refreshes = 0;
   private listed: TeamListAnswer = 'waiting';
@@ -302,14 +303,21 @@ export class TeamSync {
     });
   }
 
-  /** Brings every team up to date. Calls that come before it begins share one. `isQuiet` when nobody waits for it. */
-  refresh(isQuiet: boolean = false): Promise<void> {
+  hasPendingRestore(): boolean {
+    return [...this.entries.values()].some((entry: Entry): boolean => entry.work.restoreRetryAt > 0);
+  }
+
+  /** A foreground or on-demand refresh takes precedence over a queued timer tick. */
+  refresh(isQuiet: boolean = false, timed: boolean = false): Promise<void> {
     this.isNextQuiet = this.isNextQuiet && isQuiet;
+    this.isNextTimed = this.isNextTimed && timed;
     this.next = this.next ?? this.inTurn('', (): Promise<void> => {
       const quiet = this.isNextQuiet;
+      const scheduled = this.isNextTimed;
       this.next = null;
       this.isNextQuiet = true;
-      return this.refreshAll(quiet);
+      this.isNextTimed = true;
+      return this.refreshAll(quiet, scheduled);
     });
     return this.next;
   }
@@ -1314,7 +1322,7 @@ export class TeamSync {
     }
   }
 
-  private async refreshAll(isQuiet: boolean): Promise<void> {
+  private async refreshAll(isQuiet: boolean, timed: boolean): Promise<void> {
     // A confirmed leave needs only the local files, including when the network is still down.
     for (const entry of this.entries.values()) {
       if (entry.departure?.confirmed) {
@@ -1340,14 +1348,14 @@ export class TeamSync {
     const ids = new Set([
       ...listings.map(({ id }: TeamListing): string => id), ...this.entries.keys(), ...this.unreadable.keys(),
     ]);
-    await this.bringAll([...ids], api, listings);
+    await this.bringAll([...ids], api, listings, timed);
   }
 
   /**
    * Brings teams up to date, one after the other: the open one, and then those that were looked at the longest ago.
    * When the server was asked enough, the others wait for the next time.
    */
-  private async bringAll(ids: string[], api: TeamApi, listings: TeamListing[]): Promise<void> {
+  private async bringAll(ids: string[], api: TeamApi, listings: TeamListing[], timed: boolean): Promise<void> {
     this.refreshes++;
     const first = this.first();
     const turnOf = (teamId: string): number => teamId === first ? -1 : this.entries.get(teamId)?.askedIn ?? 0;
@@ -1356,7 +1364,12 @@ export class TeamSync {
     const failures: Error[] = [];
     for (const [teamId] of order) {
       try {
-        await this.inTurn(teamId, (): Promise<void> => this.tend(teamId, api, listings));
+        await this.inTurn(teamId, async (): Promise<void> => {
+          if (timed && (this.entries.get(teamId)?.work.restoreRetryAt ?? 0) > this.now()) {
+            return;
+          }
+          await this.tend(teamId, api, listings);
+        });
       } catch (error) {
         failures.push(error as Error);
       }
@@ -1439,10 +1452,9 @@ export class TeamSync {
     }
     entry.askedIn = this.refreshes;
     this.show();
-    const isServerRestoring = listings.some(({ isRestoring }: TeamListing): boolean => isRestoring);
     for (let look = 1; ; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work, {
-        ...aim, listing, isServerRestoring, isLast: look === MOST_LOOKS, now: this.now(),
+        ...aim, listing, isLast: look === MOST_LOOKS, now: this.now(),
         keep: (): Promise<boolean> => this.keep(entry),
       });
       const end = await pass.run();
@@ -1639,13 +1651,13 @@ export class TeamSync {
    * Whether the server has the account in the team and takes changes to that. As long as it does not, this device signs
    * nothing and hands nobody a key.
    */
-  private isHere({ listing }: Entry): boolean {
-    return listing !== null && !listing.isRestoring;
+  private isHere(entry: Entry): boolean {
+    return entry.listing !== null && !this.isRestoring(entry);
   }
 
   /** Whether the server is being restored, or was a short time ago and does not know the team again yet. */
   private isRestoring({ listing, work }: Entry): boolean {
-    return listing?.isRestoring ?? isTeamAwaited(work.saved.rows, this.now());
+    return work.restoreRetryAt > 0 || (listing?.isRestoring ?? isTeamAwaited(work.saved.rows, this.now()));
   }
 
   private nameOf({ listing, work }: Entry): string {

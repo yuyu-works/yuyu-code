@@ -93,6 +93,8 @@ export interface TeamAskingNow {
 
 export interface TeamWork {
   teamId: string;
+  /** Only scheduled refreshes wait for this time. Opening the app always checks again. */
+  restoreRetryAt: number;
   saved: TeamSaved;
   content: TeamSavedContent | null;
   /** The records that are open, by scope. */
@@ -134,7 +136,8 @@ export function emptyTeamAskingNow(): TeamAskingNow {
 
 export function newTeamWork(teamId: string, saved: TeamSaved, content: TeamSavedContent | null): TeamWork {
   return {
-    teamId, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>(), hasNewRows: false,
+    teamId, restoreRetryAt: 0, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>(),
+    hasNewRows: false,
     hasNewKeys: false, hasNewMarks: false, asking: emptyTeamAskingNow(),
     expected: new Map<string, TeamExpectedDigits>(), leftUntil: new Map<string, number>(),
   };

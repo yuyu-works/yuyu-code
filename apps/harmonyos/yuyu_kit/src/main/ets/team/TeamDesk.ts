@@ -183,7 +183,10 @@ export class TeamDesk {
     this.isSettled = this.isSettled && isSame;
     this.tell();
     return this.inOrder('opening', (): Promise<void> => this.settle())
-      .then((): Promise<void> => isSame ? Promise.resolve() : this.update(true));
+      .then((): Promise<void> => {
+        const pending = this.shown(seat.scope)?.sync.hasPendingRestore();
+        return !isSame || pending ? this.update(true) : Promise.resolve();
+      });
   }
 
   setInFront(isInFront: boolean): Promise<void> {
@@ -624,7 +627,7 @@ export class TeamDesk {
   }
 
   /** Brings the teams on the server in use up to date, and again after a while. */
-  private async update(isQuiet: boolean): Promise<void> {
+  private async update(isQuiet: boolean, timed: boolean = false): Promise<void> {
     this.stopTimer?.();
     this.stopTimer = null;
     if (this.seat === null || !this.isInFront) {
@@ -636,13 +639,13 @@ export class TeamDesk {
     }
     const held = this.held.get(this.seat.scope);
     if (held !== undefined) {
-      await this.attempt('a refresh', held.sync.refresh(isQuiet));
+      await this.attempt('a refresh', held.sync.refresh(isQuiet, timed));
     }
     const { answer, servers } = this.state();
     const isWorthAsking = answer === 'failed' || servers.some(({ isInUse }: TeamServerTeams): boolean => isInUse);
     if (isWorthAsking && this.stopTimer === null) {
       this.stopTimer = this.options.after(REFRESH_MS, (): void => {
-        void this.update(true);
+        void this.update(true, true);
       });
     }
   }

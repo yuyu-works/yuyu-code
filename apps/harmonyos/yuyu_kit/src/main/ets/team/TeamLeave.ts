@@ -4,7 +4,7 @@ import { asTeamRequestError, isTeamUuid } from './TeamHttp';
 import type { TeamApi, TeamListing, TeamProjectGrant, TeamProjectRow, TeamRequestError } from './TeamHttp';
 import type { TeamSecret } from './TeamKeys';
 import { TeamObstacle, teamObstacleOf } from './TeamObstacle';
-import { markTeamMissed } from './TeamPass';
+import { markTeamMissed, waitForTeamRestore } from './TeamPass';
 import { isTeamAwaited } from './TeamStore';
 import type { TeamWork } from './TeamWork';
 
@@ -66,7 +66,7 @@ export async function checkProjectLeave(
 ): Promise<void> {
   const teams = await api.teams();
   const team = teams.find((row: TeamListing): boolean => row.id === teamId);
-  if (teams.some((row: TeamListing): boolean => row.isRestoring)) {
+  if (team?.isRestoring) {
     throw new TeamObstacle('restoring');
   }
   if (team === undefined) {
@@ -98,16 +98,16 @@ export async function hasLeft(
   api: TeamApi, work: TeamWork, projectId: string | null, now: number, listings?: TeamListing[]
 ): Promise<boolean | null> {
   const { teamId } = work;
-  const restoring = (row: TeamListing): boolean => row.isRestoring;
-  const teams = listings?.some(restoring) ? listings : await api.teams();
-  const listed = teams.some((row: TeamListing): boolean => row.id === teamId);
-  if (teams.some(restoring)) {
-    if (!listed) {
-      markTeamMissed(work, now);
-    }
+  const matches = (row: TeamListing): boolean => row.id === teamId;
+  if (listings?.find(matches)?.isRestoring) {
+    return null;
+  }
+  const listed = (await api.teams()).find(matches);
+  if (listed?.isRestoring) {
     return null;
   }
   if (listed) {
+    work.restoreRetryAt = 0;
     markTeamMissed(work, 0);
     if (projectId === null) {
       return false;
@@ -118,9 +118,15 @@ export async function hasLeft(
   try {
     await api.chain(teamId, '', 0);
   } catch (error) {
-    if (!asTeamRequestError(error).isDenial) {
+    const failure = asTeamRequestError(error);
+    if (failure.isTeamRestore) {
+      waitForTeamRestore(work, now);
+      return null;
+    }
+    if (!failure.isDenial) {
       throw new TeamObstacle('unreached');
     }
+    work.restoreRetryAt = 0;
     if (await api.isRestoring()) {
       markTeamMissed(work, now);
       return null;
