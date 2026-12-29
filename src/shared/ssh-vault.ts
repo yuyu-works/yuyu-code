@@ -1515,7 +1515,7 @@ export type SshLoginChange =
   | { kind: 'keep' }
   /** Point the server at a login another server uses. */
   | { kind: 'saved'; credentialId: string }
-  /** Change the login in place, for every server that shares it. */
+  /** Ask the host to update this login. Changing its type may return a new ID. */
   | { kind: 'update'; credentialId: string; name: string; input: SshLoginInput }
   /** Give the server a login of its own, leaving any shared one to the others. */
   | { kind: 'own'; input: SshLoginInput; name: string }
@@ -1543,10 +1543,12 @@ export async function applySshLoginChange(
     case 'saved':
       return { credentialId: change.credentialId }
     case 'update': {
-      const existing = await api.upsertCredential(
+      const saved = await api.upsertCredential(
         loginUpsertInput(change.input, change.name, change.credentialId),
       )
-      return { credentialId: existing.id }
+      return saved.id === change.credentialId
+        ? { credentialId: saved.id }
+        : { credentialId: saved.id, created: saved.id }
     }
     case 'own': {
       const created = await api.upsertCredential(loginUpsertInput(change.input, change.name))

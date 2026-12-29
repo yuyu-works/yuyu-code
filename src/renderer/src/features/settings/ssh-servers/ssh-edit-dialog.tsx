@@ -151,8 +151,9 @@ function SshEditDialogBody({
   const scope = useHostScope()
   const fromConfig = isConfigSshServer(server)
   const configSignIn = serverSignInMode(server) === 'ssh_config'
+  const latest = servers.find((s) => s.id === server.id) ?? server
   const currentCred =
-    !configSignIn && server.credentialId
+    !configSignIn && server.credentialId && latest.credentialId === server.credentialId
       ? credentials.find((c) => c.id === server.credentialId)
       : undefined
   const others = currentCred
@@ -231,33 +232,30 @@ function SshEditDialogBody({
       return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
     }
     if (shared) return { kind: 'keep' }
-    // Only a value of the same credential type can replace the current login in place.
-    const methodSame = currentCred && loginMethodOf(currentCred) === login.method && !configSignIn
+    // A refreshed credential list must not turn a rename into a login change.
     const unchanged =
-      methodSame &&
+      login.method === initialDraft.method &&
       login.password === '' &&
       login.passphrase === '' &&
       (login.method !== 'key' ||
         (login.keySource === 'file'
-          ? login.keyPath === (currentCred?.keyFilePath ?? '')
+          ? login.keyPath === initialDraft.keyPath
           : login.keyText.trim() === '')) &&
       (login.method !== 'agent' ||
-        (login.agentProvider === (currentCred?.agentProvider ?? 'system') &&
-          login.agentSocket === (currentCred?.agentSocketPath ?? '')))
+        (login.agentProvider === initialDraft.agentProvider &&
+          login.agentSocket === initialDraft.agentSocket))
     if (unchanged) return { kind: 'keep' }
     const input = loginDraftInput(login)
     if (!input || !loginDraftReady(login)) {
       // Nothing typed for a server without a login leaves it as it is.
-      return !currentCred || methodSame ? { kind: 'keep' } : 'invalid'
+      return !currentCred || loginMethodOf(currentCred) === login.method
+        ? { kind: 'keep' }
+        : 'invalid'
     }
-    if (currentCred && currentCred.authType === input.authType) {
+    if (currentCred) {
       return { kind: 'update', credentialId: currentCred.id, name: currentCred.name, input }
     }
-    return {
-      kind: 'own',
-      input,
-      name: currentCred?.name || defaultLoginName(displayName, login.method, t),
-    }
+    return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
   }
 
   const change = loginChange()
@@ -273,7 +271,11 @@ function SshEditDialogBody({
     try {
       const applied = await applySshLoginChange(api, change)
       created = applied.created
-      const toConfig = fromConfig && login.method === 'ssh_config' && !login.savedId
+      const toConfig =
+        fromConfig &&
+        initialDraft.method !== 'ssh_config' &&
+        login.method === 'ssh_config' &&
+        !login.savedId
       const input: SshServerUpsertInput = {
         id: server.id,
         alias: server.alias,
@@ -318,7 +320,6 @@ function SshEditDialogBody({
     : ['password', 'key', 'agent']
 
   // Keep the draft intact while the requested credential finishes syncing.
-  const latest = servers.find((s) => s.id === server.id) ?? server
   const credentialNotice =
     loginMode === 'current' &&
     !login.savedId &&

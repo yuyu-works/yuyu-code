@@ -974,4 +974,24 @@ describe('adding servers by address and sharing logins', () => {
     await rollbackCreatedSshLogin(api, own.created)
     expect(api.deleteCredential).toHaveBeenCalledWith('c-new')
   })
+
+  it.each(['old', 'new'])('cleans up only a new login on binding failure (%s ID)', async (id) => {
+    const input = { authType: 'ssh_agent', agentProvider: 'system' } as const
+    const login = { id: 'old', name: 'Build', ...input }
+    const api = {
+      upsertCredential: vi.fn(async () => ({ ...login, id, updatedAt: 1 })),
+      deleteCredential: vi.fn(),
+    }
+    const applied = await applySshLoginChange(api, {
+      kind: 'update',
+      credentialId: login.id,
+      name: login.name,
+      input,
+    })
+    expect(api.upsertCredential).toHaveBeenCalledExactlyOnceWith(login)
+    expect(applied.credentialId).toBe(id)
+    expect(applied.created).toBe(id === 'new' ? id : undefined)
+    await rollbackCreatedSshLogin(api, applied.created)
+    expect(api.deleteCredential.mock.calls).toEqual(id === 'new' ? [['new']] : [])
+  })
 })
