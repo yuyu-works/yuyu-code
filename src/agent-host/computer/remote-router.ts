@@ -96,15 +96,17 @@ export function remoteComputerHandlers(
         )
       }
       const windowHold = deps.local?.controlRemote(device.id, sourceSessionId, action) ?? null
-      const screenAnswer = await deps.bridge({
-        kind: 'remote_desktop_agent_control',
-        deviceId: device.id,
-        sourceSessionId,
-        action,
-      }).catch((error: unknown) => {
-        if (!windowHold) throw error
-        return null
-      })
+      const screenAnswer = await deps
+        .bridge({
+          kind: 'remote_desktop_agent_control',
+          deviceId: device.id,
+          sourceSessionId,
+          action,
+        })
+        .catch((error: unknown) => {
+          if (!windowHold) throw error
+          return null
+        })
       if (!windowHold && screenAnswer && !screenAnswer.ok) {
         throw new HostError('internal', screenAnswer.message)
       }
