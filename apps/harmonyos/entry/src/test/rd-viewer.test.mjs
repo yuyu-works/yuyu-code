@@ -3490,102 +3490,188 @@ test('a slow clipboard write from a closed or switched viewer never overwrites t
 });
 
 
-test('a hung clipboard write times out after five seconds so later writes proceed', async t => {
+test('a hung clipboard write times out after five seconds and late arrivals never trigger extra writes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const slowA = Promise.withResolvers();
+  let aStarted = 0;
   const a = await clipboardLane(t);
-  a.write = () => new Promise(() => {});
+  a.write = async () => {
+    aStarted++;
+    await slowA.promise;
+  };
   a.receive(1, 0, 1, 'hung from A');
   await setImmediate();
+  assert.equal(aStarted, 1);
   assert.deepEqual(a.notices, []);
 
-  const written = [];
+  const bWrites = [];
   const b = await clipboardLane(t);
-  b.write = async text => { written.push(text); };
+  b.write = async text => { bWrites.push(text); };
   b.receive(1, 0, 1, 'fresh from B');
   await setImmediate();
 
   t.mock.timers.tick(4999);
   await setImmediate();
-  assert.deepEqual(written, []);
+  assert.deepEqual(bWrites, []);
   assert.deepEqual(a.notices, []);
 
   t.mock.timers.tick(1);
   await setImmediate();
   await setImmediate();
   assert.deepEqual(a.notices, ['writeFailed']);
-  assert.deepEqual(written, ['fresh from B']);
+  assert.deepEqual(bWrites, ['fresh from B']);
 
   b.paste('fresh from B');
   await setImmediate();
   assert.equal(b.actions()[0].event?.code, 'KeyV');
 
-  t.mock.timers.tick(10000);
+  // Late resolution of the timed-out write is ignored and never writes again.
+  t.mock.timers.tick(1000);
+  slowA.resolve();
   await setImmediate();
+  await setImmediate();
+  assert.deepEqual(bWrites, ['fresh from B']);
   assert.deepEqual(a.notices, ['writeFailed']);
   assert.deepEqual(b.notices, []);
 
-  a.viewer.close('paused');
-  b.viewer.close('paused');
-});
-
-test('a timed-out clipboard write that lands at six seconds replays the newer copy', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const board = { text: '', writes: [] };
-  const slowA = Promise.withResolvers();
-  const a = await clipboardLane(t);
-  a.write = async text => {
-    await slowA.promise;
-    board.text = text;
-    board.writes.push(text);
-  };
-  a.receive(1, 0, 1, 'stale from A');
+  // A truly never-returning write also times out without blocking a later viewer.
+  const stuck = await clipboardLane(t);
+  stuck.write = () => new Promise(() => {});
+  stuck.receive(1, 0, 1, 'never returns');
   await setImmediate();
-  a.viewer.close('paused');
 
-  const b = await clipboardLane(t);
-  b.write = async text => {
-    board.text = text;
-    board.writes.push(text);
-  };
-  b.receive(1, 0, 1, 'newer from B');
+  const afterStuck = [];
+  const next = await clipboardLane(t);
+  next.write = async text => { afterStuck.push(text); };
+  next.receive(1, 0, 1, 'after stuck');
   await setImmediate();
 
   t.mock.timers.tick(5000);
   await setImmediate();
   await setImmediate();
-  assert.equal(board.text, 'newer from B');
-  assert.deepEqual(board.writes, ['newer from B']);
-  assert.deepEqual(a.notices, []);
+  assert.deepEqual(stuck.notices, ['writeFailed']);
+  assert.deepEqual(afterStuck, ['after stuck']);
+
+  t.mock.timers.tick(10000);
+  await setImmediate();
+  assert.deepEqual(next.notices, []);
+  assert.deepEqual(afterStuck, ['after stuck']);
+
+  a.viewer.close('paused');
+  b.viewer.close('paused');
+  stuck.viewer.close('paused');
+  next.viewer.close('paused');
+});
+
+test('closing, view-only, lock, or paste drops queued writes and late settlements never overwrite user clipboard', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // Reproduction 1: A times out -> B writes secret-B -> B closes & user copies locally -> A settles late.
+  const board = [];
+  const slowA = Promise.withResolvers();
+  const a = await clipboardLane(t);
+  a.write = async () => { await slowA.promise; };
+  a.receive(1, 0, 1, 'stale-A');
+  await setImmediate();
+
+  const b = await clipboardLane(t);
+  b.write = async text => { board.push('B:' + text); };
+  b.receive(1, 0, 1, 'secret-B');
+  await setImmediate();
+
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  await setImmediate();
+  assert.deepEqual(board, ['B:secret-B']);
+
+  b.viewer.close('paused');
+  board.push('USER_LOCAL_COPY');
 
   t.mock.timers.tick(1000);
   slowA.resolve();
   await setImmediate();
   await setImmediate();
-  await setImmediate();
-  assert.equal(board.text, 'newer from B');
-  assert.deepEqual(board.writes, ['newer from B', 'stale from A', 'newer from B']);
-  b.viewer.close('paused');
+  assert.deepEqual(board, ['B:secret-B', 'USER_LOCAL_COPY']);
+  assert.deepEqual(b.notices, []);
+  a.viewer.close('paused');
 
-  // If nothing newer was written after a timed-out write, its late arrival is ignored.
-  const loneWrites = [];
-  const slowC = Promise.withResolvers();
-  const c = await clipboardLane(t);
-  c.write = async text => {
-    await slowC.promise;
-    loneWrites.push(text);
+  // Queued writes dropped by close, view-only, screen lock, or local paste never execute.
+  for (const invalidate of [
+    v => v.viewer.close('paused'),
+    v => v.viewer.setMode('view'),
+    v => v.control('notice', { code: 'screen_locked' }),
+    v => v.paste('user local paste'),
+  ]) {
+    const hold = Promise.withResolvers();
+    const blocker = await clipboardLane(t);
+    blocker.write = async () => { await hold.promise; };
+    blocker.receive(1, 0, 1, 'block');
+    await setImmediate();
+
+    const targetWrites = [];
+    const target = await clipboardLane(t);
+    target.write = async text => { targetWrites.push(text); };
+    target.receive(1, 0, 1, 'should drop');
+    await setImmediate();
+
+    invalidate(target);
+    await setImmediate();
+    hold.resolve();
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(targetWrites, []);
+    blocker.viewer.close('paused');
+    target.viewer.close('paused');
+  }
+});
+
+test('late arrival during a superseded queued write never replays closed viewer text on a later failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // Reproduction 2: w1 times out -> w2 writes old-W2 while queuing a superseded write & w1 resolves late ->
+  // w2 closes & user copies locally -> w3 write fails -> closed w2 text must never be written back.
+  const board = [];
+  const slowW1 = Promise.withResolvers();
+  const holdW2 = Promise.withResolvers();
+
+  const w1 = await clipboardLane(t);
+  w1.write = async () => { await slowW1.promise; };
+  w1.receive(1, 0, 1, 'stale-1');
+  await setImmediate();
+
+  const w2 = await clipboardLane(t);
+  w2.write = async text => {
+    if (text === 'old-W2') await holdW2.promise;
+    board.push('W2:' + text);
   };
-  c.receive(1, 0, 1, 'only C');
+  w2.receive(1, 0, 1, 'old-W2');
   await setImmediate();
 
   t.mock.timers.tick(5000);
   await setImmediate();
-  assert.deepEqual(c.notices, ['writeFailed']);
 
-  t.mock.timers.tick(1000);
-  slowC.resolve();
+  w2.receive(2, 0, 1, 'superseded-W2');
+  w2.receive(3, 0, 2, 'part0');
+  slowW1.resolve();
+  await setImmediate();
+
+  holdW2.resolve();
   await setImmediate();
   await setImmediate();
-  assert.deepEqual(loneWrites, ['only C']);
-  assert.deepEqual(c.notices, ['writeFailed']);
-  c.viewer.close('paused');
+  assert.deepEqual(board, ['W2:old-W2']);
+
+  w2.viewer.close('paused');
+  w1.viewer.close('paused');
+  board.push('USER_LOCAL_COPY_2');
+
+  const w3 = await clipboardLane(t);
+  w3.write = () => { throw new Error('sync pasteboard error'); };
+  w3.receive(1, 0, 1, 'from-W3');
+  await setImmediate();
+  await setImmediate();
+
+  assert.deepEqual(w3.notices, ['writeFailed']);
+  assert.deepEqual(w2.notices, []);
+  assert.deepEqual(board, ['W2:old-W2', 'USER_LOCAL_COPY_2']);
+  w3.viewer.close('paused');
 });

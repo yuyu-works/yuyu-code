@@ -226,12 +226,6 @@ interface ClipboardWriteJob {
   onStart: () => void;
   onSuccess: () => void;
   onFailure: () => void;
-  restore?: boolean;
-}
-
-interface CompletedClipboardWrite {
-  seq: number;
-  job: ClipboardWriteJob;
 }
 
 type ClipboardWriteOutcome = 'ok' | 'error' | 'timeout';
@@ -240,10 +234,6 @@ type ClipboardWriteOutcome = 'ok' | 'error' | 'timeout';
 class DesktopClipboardQueue {
   private writing = false;
   private waiting?: ClipboardWriteJob;
-  private nextSeq = 0;
-  private pendingTimedOut = 0;
-  private lateOverwroteSeq = 0;
-  private latestWritten?: CompletedClipboardWrite;
 
   enqueue(job: ClipboardWriteJob): void {
     this.waiting = job;
@@ -255,74 +245,20 @@ class DesktopClipboardQueue {
     if (this.waiting === job) this.waiting = undefined;
   }
 
-  private makeRestoreJob(job: ClipboardWriteJob): ClipboardWriteJob {
-    return {
-      isActive: (): boolean => true,
-      write: job.write,
-      onStart: (): void => {},
-      onSuccess: job.onSuccess,
-      onFailure: job.onFailure,
-      restore: true,
-    };
-  }
-
-  private clearIdleRetention(): void {
-    if (this.pendingTimedOut === 0 && this.lateOverwroteSeq === 0) {
-      this.latestWritten = undefined;
-    }
-  }
-
-  private onLateSettlement(staleSeq: number, succeeded: boolean): void {
-    this.pendingTimedOut = Math.max(0, this.pendingTimedOut - 1);
-    if (!succeeded) {
-      this.clearIdleRetention();
-      return;
-    }
-    if (this.writing) {
-      this.lateOverwroteSeq = Math.max(this.lateOverwroteSeq, staleSeq);
-      return;
-    }
-    const latest = this.latestWritten;
-    this.clearIdleRetention();
-    if (latest !== undefined && latest.seq > staleSeq) {
-      this.enqueue(this.makeRestoreJob(latest.job));
-    }
-  }
-
-  private runWithTimeout(job: ClipboardWriteJob, seq: number): Promise<ClipboardWriteOutcome> {
-    let settled = false;
-    let work: Promise<void>;
-    try {
-      work = job.write();
-    } catch {
-      return Promise.resolve('error');
-    }
+  private waitForWrite(work: Promise<void>): Promise<ClipboardWriteOutcome> {
     return new Promise<ClipboardWriteOutcome>((resolve): void => {
-      const timer = setTimeout((): void => {
-        if (settled) return;
-        settled = true;
-        this.pendingTimedOut++;
-        resolve('timeout');
-      }, CLIPBOARD_WRITE_TIMEOUT_MS);
+      let done: ((outcome: ClipboardWriteOutcome) => void) | undefined = resolve;
+      const finish = (outcome: ClipboardWriteOutcome): void => {
+        const cb = done;
+        if (cb === undefined) return;
+        done = undefined;
+        clearTimeout(timer);
+        cb(outcome);
+      };
+      const timer = setTimeout((): void => finish('timeout'), CLIPBOARD_WRITE_TIMEOUT_MS);
       work.then(
-        (): void => {
-          if (settled) {
-            this.onLateSettlement(seq, true);
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          resolve('ok');
-        },
-        (): void => {
-          if (settled) {
-            this.onLateSettlement(seq, false);
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          resolve('error');
-        },
+        (): void => finish('ok'),
+        (): void => finish('error'),
       );
     });
   }
@@ -334,32 +270,18 @@ class DesktopClipboardQueue {
         const next = this.waiting;
         this.waiting = undefined;
         next.onStart();
-        if (!next.restore && !next.isActive()) continue;
-        const seq = ++this.nextSeq;
-        const hadLate = this.lateOverwroteSeq;
-        const outcome = await this.runWithTimeout(next, seq);
-        if (outcome === 'ok') {
-          if (this.lateOverwroteSeq === hadLate) this.lateOverwroteSeq = 0;
-          if (this.pendingTimedOut > 0 || this.lateOverwroteSeq > 0) {
-            this.latestWritten = { seq, job: next };
-          }
-          next.onSuccess();
-        } else {
-          next.onFailure();
+        if (!next.isActive()) continue;
+        let outcome: ClipboardWriteOutcome;
+        try {
+          outcome = await this.waitForWrite(next.write());
+        } catch {
+          outcome = 'error';
         }
-        if (this.waiting === undefined && this.lateOverwroteSeq > 0) {
-          const staleSeq = this.lateOverwroteSeq;
-          this.lateOverwroteSeq = 0;
-          const latest = this.latestWritten;
-          this.clearIdleRetention();
-          if (latest !== undefined && latest.seq > staleSeq) {
-            this.waiting = this.makeRestoreJob(latest.job);
-          }
-        }
+        if (outcome === 'ok') next.onSuccess();
+        else next.onFailure();
       }
     } finally {
       this.writing = false;
-      this.clearIdleRetention();
     }
   }
 }
@@ -816,7 +738,10 @@ export class RemoteDesktopViewer {
         this.output.clipboardNotice('tooLong');
       } else {
         const text = this.clipboard.receive(e);
-        if (e.part === 0) this.clipboardRevision++;
+        if (e.part === 0) {
+          this.clipboardRevision++;
+          this.cancelPendingClipboard();
+        }
         if (text !== undefined) void this.writeClipboard(text);
       }
       return;
@@ -1143,13 +1068,17 @@ export class RemoteDesktopViewer {
     this.pasting = undefined;
   }
 
-  private resetClipboard(): void {
-    this.clipboard.reset();
-    this.clipboardRevision++;
+  private cancelPendingClipboard(): void {
     if (this.pendingClipboard !== undefined) {
       sharedClipboardQueue.cancel(this.pendingClipboard);
       this.pendingClipboard = undefined;
     }
+  }
+
+  private resetClipboard(): void {
+    this.clipboard.reset();
+    this.clipboardRevision++;
+    this.cancelPendingClipboard();
   }
 
   // The system cannot cancel a write. Serialize across viewers and keep only the newest waiting text.
