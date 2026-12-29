@@ -286,6 +286,23 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     },
   )
 
+  it('does not act on an obsolete PR after the merge check returns', async () => {
+    const { h, mgr, work, finish, main, failPush, delivery } = await startPush()
+    await failPush()
+    await finish(main)
+    await mgr.reportDelivery(work.sessionId!, STUCK_CI_REPORT)
+    vi.mocked(h.bridge.removeBotWorktree!).mockImplementationOnce(async () => {
+      await mgr.reportDelivery(work.sessionId!, {
+        ...STUCK_CI_REPORT,
+        steps: [{ kind: 'pr', state: 'done', pr: 20000 }],
+      })
+      return 'kept'
+    })
+    await expect(mgr.deliveryAction(work.id, 'merge')).rejects.toMatchObject({ code: 'conflict' })
+    expect((await delivery()).steps).toContainEqual({ kind: 'pr', state: 'done', pr: 20000 })
+    expect(h.sent.some((item) => item.sessionId === work.sessionId)).toBe(false)
+  })
+
   it('keeps the card and summary in the original open chat when the default changes', async () => {
     const { h, mgr, bot, main, finish, failPush, otherChat, delivery } = await startPush()
     const other = await otherChat()
