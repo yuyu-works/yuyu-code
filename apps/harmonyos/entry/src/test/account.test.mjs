@@ -1718,10 +1718,28 @@ test('a main or node refusal supersedes a pending relay renewal and survives reo
     await renewing;
     assert.equal(saved.value, kept);
     const again = f.reopen();
-    assert.equal(again.nodeToken('east'), null);
+    assert.equal(again.nodeToken('east'), node ? null : response.nodeTokens.east.token);
     assert.equal(again.usableRelayToken?.token, node ? response.token : undefined);
+    if (!node) {
+      assert.ok(!saved.value.includes(response.token));
+      again.dropNodeToken('east', again.nodeCredential('east'));
+      assert.equal(saved.value, null);
+    }
     if (node) assert.equal(again.nodeToken('west'), response.nodeTokens.west.token);
   }
+});
+
+test('a wall clock jump cannot erase a refusal while a replaced credential is in flight', async () => {
+  const { f, response } = await withRelay(true);
+  const elapsed = f.now;
+  f.session.renewal = { uptime: () => elapsed };
+  f.session.refuseRelayCredential(response.token);
+  f.now += 5 * 3600000;
+  f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token'
+    ? tokenBody : { ...response, expiresAt: f.now + 3600000, validUntil: f.now + 7200000 }) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken, null);
+  assert.ok(f.session.isRelayCredentialRefused(response.token));
 });
 
 test('a clock change cannot prolong a saved relay credential or revive one in memory', async () => {

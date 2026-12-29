@@ -298,7 +298,7 @@ function refusalKey(token: string): string {
 }
 
 function mainDeadline(held: AccountRelayToken, margin: number = LEGACY_MARGIN_MS): number {
-  return held.validUntil ?? held.expiresAt - margin;
+  return held.token ? (held.validUntil ?? held.expiresAt - margin) : 0;
 }
 
 function nodeDeadline(node: RelayNodeCredential): number {
@@ -2033,7 +2033,7 @@ export class AccountSession {
       this.relayReceipt = raw.receipt ?? this.receipt();
       const now = this.relayNow();
       const issued = this.relayReceipt.wall;
-      if (nonempty(raw.token) && raw.token.startsWith('kr1.') && raw.token.length <= 4096 &&
+      if ((raw.token === '' || (nonempty(raw.token) && raw.token.startsWith('kr1.') && raw.token.length <= 4096)) &&
         count(raw.expiresAt) && raw.expiresAt <= issued + MAX_RELAY_LIFETIME_MS && groups !== undefined &&
         groups.length === (raw.relayGroups as RelayGroup[]).length) {
         const nodes = readNodeTokens(raw.nodeTokens, now, raw.receipt?.wall);
@@ -2064,7 +2064,7 @@ export class AccountSession {
     this.relayRetryAt = null;
     if (!this.relayVault) return;
     const held = this.availableRelay();
-    if (held !== null && held.token.startsWith('kr1.') && this.saved.reading && !this.isSelfHosted()) {
+    if (held !== null && (held.token === '' || held.token.startsWith('kr1.')) && this.saved.reading && !this.isSelfHosted()) {
       try {
         const nodes: Record<string, NodeTokenResponse> = {};
         const now = this.relayNow();
@@ -2140,34 +2140,45 @@ export class AccountSession {
   }
 
   relayTokenUsable(held: AccountRelayToken): boolean {
-    return mainDeadline(held) > this.relayNow() && !this.refusedCredentials.has(refusalKey(held.token)) &&
+    return mainDeadline(held) > this.relayNow() && !this.isRelayCredentialRefused(held.token) &&
       this.relayTokenAllowed?.() !== false;
   }
 
   isCurrentAccess(token: string): boolean {
     return this.access !== null && this.access.accessToken === token &&
-      this.access.expiresAt > this.now() && !this.refusedCredentials.has(refusalKey(token));
+      this.access.expiresAt > this.now() && !this.isRelayCredentialRefused(token);
   }
 
   isRelayCredentialRefused(token: string): boolean {
-    return this.refusedCredentials.has(refusalKey(token));
+    const key = refusalKey(token);
+    const deadline = this.refusedCredentials.get(key);
+    if (deadline === undefined) return false;
+    if (deadline > this.receipt().uptime) return true;
+    this.refusedCredentials.delete(key);
+    return false;
+  }
+
+  private rememberRefusal(token: string): void {
+    this.refusedCredentials.set(refusalKey(token), this.receipt().uptime + MAX_RELAY_LIFETIME_MS);
   }
 
   /** A refusal applies to every dial, including those sharing an exchange already in flight. */
   refuseRelayCredential(token: string, expiresAt?: number): void {
     if (!token) return;
     if (expiresAt !== undefined || token.startsWith('kr1.')) {
-      this.refusedCredentials.set(refusalKey(token), expiresAt ?? this.now() + MAX_RELAY_LIFETIME_MS);
+      this.rememberRefusal(token);
     }
     if (this.relay !== null && this.relay.token === token) {
-      this.refusedCredentials.set(refusalKey(token), mainDeadline(this.relay, 0));
+      this.rememberRefusal(token);
       // An opaque legacy credential has no local record or node grants. It can share
       // an existing exchange for its one retry, but the refused value still cannot return.
       if (this.relayReceipt !== null) this.exchanging = null;
-      this.forgetRelay();
+      // An empty main value is never sent. Independently signed regional grants may still work.
+      this.relay.token = '';
+      if (this.availableRelay() !== null) this.keepRelay();
       this.onRelayTokenChanged?.();
     } else if (this.access?.accessToken === token) {
-      this.refusedCredentials.set(refusalKey(token), this.access.expiresAt);
+      this.rememberRefusal(token);
       this.access = null;
     }
   }
@@ -2187,7 +2198,7 @@ export class AccountSession {
 
   /** A refusal can arrive after a renewal replaced the token used for this dial. */
   dropNodeToken(id: string, sent: RelayNodeCredential): boolean {
-    this.refusedCredentials.set(refusalKey(sent.token), sent.validUntil ?? sent.expiresAtMs);
+    this.rememberRefusal(sent.token);
     if (this.relay?.nodeTokens?.get(id)?.token !== sent.token) return false;
     this.exchanging = null;
     this.relay.nodeTokens.delete(id);
@@ -2238,7 +2249,7 @@ export class AccountSession {
       // Only the fixed main relay can fall back to the current access credential.
       const current = await this.accessToken(refused);
       if (generation !== this.generation) return null;
-      if (this.refusedCredentials.has(refusalKey(current))) {
+      if (this.isRelayCredentialRefused(current)) {
         this.refuseRelayCredential(current);
         return null;
       }
@@ -2282,12 +2293,12 @@ export class AccountSession {
           this.relayTokenAllowed?.() === false) return null;
         const now = this.now();
         for (const [token, expiry] of this.refusedCredentials) {
-          if (expiry <= now) this.refusedCredentials.delete(token);
+          if (expiry <= this.receipt().uptime) this.refusedCredentials.delete(token);
         }
         const previous = this.relay;
-        if (result !== null && mainDeadline(result) > now && !this.refusedCredentials.has(refusalKey(result.token))) {
+        if (result !== null && mainDeadline(result) > now && !this.isRelayCredentialRefused(result.token)) {
           result.nodeTokens?.forEach((node: RdCredential, id: string): void => {
-            if (this.refusedCredentials.has(refusalKey(node.token))) result.nodeTokens?.delete(id);
+            if (this.isRelayCredentialRefused(node.token)) result.nodeTokens?.delete(id);
           });
           this.relay = result;
           // Preserve the legacy clock when a transport has neither scoped grants nor an uptime source.
