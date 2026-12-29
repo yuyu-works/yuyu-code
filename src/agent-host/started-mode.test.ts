@@ -453,20 +453,16 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    // Kimi Code (#13529): auto is Full access while yolo is Ask When Needed.
-    expect(isUnrankedFullAccessMode('auto', 'kimi')).toBe(true)
-    expect(isUnrankedFullAccessMode('yolo', 'kimi')).toBe(false)
-=======
     // Kimi Code: both auto and yolo require Full access.
+    expect(starterRank('kimi', 'auto', false)).toBe(FULL_ACCESS_RANK)
+    expect(starterRank('kimi', 'yolo', false)).toBe(FULL_ACCESS_RANK)
+    expect(starterRank('kimi', 'default', false)).toBeNull()
     expect(isUnrankedFullAccessMode('auto', 'kimi')).toBe(true)
     expect(isUnrankedFullAccessMode('yolo', 'kimi')).toBe(true)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     expect(isUnrankedFullAccessMode('yolo', 'zcode')).toBe(true)
     expect(unrankedModeAllowed('auto', 3, 'kimi')).toBe(false)
     expect(unrankedModeAllowed('yolo', 3, 'kimi')).toBe(false)
     expect(unrankedModeAllowed('default', 1, 'kimi')).toBe(true)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   })
 
   it('ranks Factory Droid autonomy_level modes without offering spec as startable or Full access (#12895)', () => {
@@ -495,8 +491,6 @@ describe('the mode of a started session', () => {
         'same-scope',
       ),
     ).toBe('auto-high')
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   })
 })
 
@@ -523,13 +517,9 @@ describe("the mode of a session that becomes the user's own", () => {
     expect(narrowedMode('opencode', 'yolo', 4, choices)).toBe('yolo')
     expect(narrowedMode('opencode', 'build', 3, choices)).toBe('build')
     expect(ownRank('kimi', 'auto')).toBe(FULL_ACCESS_RANK)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    expect(narrowedMode('kimi', 'auto', 3, choices)).toBe('ask')
-=======
     expect(ownRank('kimi', 'yolo')).toBe(FULL_ACCESS_RANK)
     expect(narrowedMode('kimi', 'auto', 3, choices)).toBe('ask')
     expect(narrowedMode('kimi', 'yolo', 3, choices)).toBe('ask')
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   })
 })
 

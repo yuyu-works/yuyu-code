@@ -8,19 +8,7 @@
 //   workflows, or unranked harnesses), Full access is never inherited automatically and the child
 //   stays capped to STARTED_MAX (3) and the target agent's configured start mode.
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-import {
-  ANTIGRAVITY_FULL_ACCESS,
-  FULL_ACCESS_MODES,
-  QODER_MODES,
-  harnessOf,
-  isFullAccessMode,
-  type AgentId,
-  type HarnessId,
-} from '@shared/agents'
-=======
 import { ANTIGRAVITY_FULL_ACCESS, QODER_MODES, type HarnessId } from '@shared/agents'
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
@@ -173,51 +161,6 @@ export function unrankedCeiling(
   return Math.min(starter ?? maxRank, maxRank) as ModeRank
 }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-/** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
-export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
-  const trimmed = mode.trim()
-  const lower = trimmed.toLowerCase()
-  if (agent !== undefined && harnessOf(agent) === 'kimi') {
-    if (lower === 'auto') return true
-    if (lower === 'yolo') return false
-  }
-  return isFullAccessMode(trimmed, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
-}
-
-/** Whether an unranked harness mode id is an explicit read-only or asking mode. */
-export function isSafeUnrankedMode(mode: string): boolean {
-  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
-}
-
-/**
- * Whether an unranked harness mode id is allowed under `ceiling`:
- * - At `FULL_ACCESS_RANK` (same-scope Full access or unranked owner starter), every advertised
- *   mode is allowed.
- * - Below `FULL_ACCESS_RANK` (restricted rank 1..3 callers or any `cross-scope` caller), only
- *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
- *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
- */
-export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
-  if (ceiling >= FULL_ACCESS_RANK) return true
-  if (isUnrankedFullAccessMode(mode, agent)) return false
-  return isSafeUnrankedMode(mode)
-}
-
-/**
- * Picks the safest offered mode from an unranked harness's choices when clamping a restricted
- * sub-session (preferring non-plan asking modes such as `default`/`ask`/`read-only` over `plan`).
- */
-export function safeUnrankedModeFrom(choices: readonly string[]): string | null {
-  for (const preferred of SAFE_UNRANKED_MODES) {
-    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
-    if (matched !== undefined) return matched
-  }
-  return null
-}
-
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 /** A mode's rank, or null for one Kettu does not know. */
 export function modeRank(harness: RankedHarness, mode: string): ModeRank | null {
   return permissionModeRank(harness, mode)
