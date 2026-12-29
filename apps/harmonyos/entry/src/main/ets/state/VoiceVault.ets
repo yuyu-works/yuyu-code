@@ -24,7 +24,7 @@ class VoiceVault {
   private pendingRemoval: boolean = false;
   private scope?: string;
   private draftOwner: string = '';
-  private suspended?: (owner: string) => void;
+  private readonly suspended = new Set<(owner: string) => void>();
   private readonly recordings = new Set<(owner: string) => void>();
   private observers: Set<() => void> = new Set();
   revision: number = 0;
@@ -38,20 +38,20 @@ class VoiceVault {
 
   /** Account changes must reach both engines before cloud credential invalidation cancels capture. */
   watchAccount(stop: (owner: string) => void): () => void {
-    this.suspended = undefined;
     this.recordings.add(stop);
     return (): void => { this.recordings.delete(stop); };
   }
 
   /** Keep only the words and their original destination while the foreground profile is pending. */
   suspend(restore: (owner: string) => void): void {
-    if (this.draftOwner) this.suspended = restore;
+    if (this.draftOwner) this.suspended.add(restore);
   }
 
   afterForegroundCheck(): () => void {
-    const pending = this.suspended;
+    // A slow check must not retire another recording interrupted after it began.
+    const pending = Array.from(this.suspended);
     return (): void => {
-      if (this.suspended === pending) this.suspended = undefined;
+      for (const restore of pending) this.suspended.delete(restore);
     };
   }
 
@@ -69,12 +69,14 @@ class VoiceVault {
     const draftScope = scope || 'official';
     const next = newSessionDraftKey(draftScope, account);
     if (next === this.draftOwner) return;
-    const restore = this.suspended;
-    this.suspended = undefined;
+    const pending = Array.from(this.suspended);
+    this.suspended.clear();
     // A switch can publish a loading state before the new sign-in is known. A refresh on the same
     // server, on the other hand, must not interrupt dictation until it actually changes accounts.
     if (this.draftOwner && (switched || scope.startsWith('inst_') || this.draftOwner !== newSessionDraftKey(draftScope))) {
-      try { restore?.(this.draftOwner); } catch { /* The original editor may have closed. */ }
+      for (const restore of pending) {
+        try { restore(this.draftOwner); } catch { /* The original editor may have closed. */ }
+      }
       this.recordings.forEach((stop: (owner: string) => void): void => {
         try { stop(this.draftOwner); } catch { /* A closed editor must not block publication of the new account. */ }
       });

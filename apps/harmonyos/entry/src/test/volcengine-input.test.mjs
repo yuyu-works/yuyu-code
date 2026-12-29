@@ -588,3 +588,30 @@ test('only fresh credentials and consent can replace a pending removal', () => {
   assert.equal(vault.needsRemoval, false);
   assert.equal(vault.load().selected, true);
 });
+
+test('an offline foreground check cannot confirm the old profile or discard its speech', async () => {
+  for (const online of [false, true]) {
+    const { vault } = vaultFixture();
+    const session = { state: account('alice'), setForeground() {} };
+    const saved = [];
+    vault.bind('', session.state);
+    vault.suspend(owner => saved.push(owner));
+    const { ability } = launch({}, {
+      accountSession: session, voiceVault: vault, securityLock: { onForeground() {} },
+      notificationController: { refreshPermission() {} }, instanceStore: { refreshPolicy() {} },
+      inlineMathStore: { retryRetainedFailures() {} },
+      teamDesk: () => null, relayRegions: { setForeground() {} },
+      refreshAccount: async () => {
+        // A failed check republishes the cached reading even when its error is hidden.
+        session.state = online ? account('alice') : { ...session.state, busy: false };
+        vault.bind('', session.state);
+      },
+    });
+    ability.syncNetwork = () => {};
+    ability.syncSystemReduceMotion = () => {};
+    ability.onForeground();
+    await new Promise(resolve => setImmediate(resolve));
+    vault.bind('', account('bob'));
+    assert.deepEqual(saved, online ? [] : [kit.newSessionDraftKey('official', 'alice')]);
+  }
+});
