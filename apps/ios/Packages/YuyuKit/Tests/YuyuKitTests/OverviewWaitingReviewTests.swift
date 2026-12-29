@@ -34,6 +34,21 @@ import YuyuKit
     #expect(!setup.contains("localNetworkNoteShown"))
   }
 
+  @Test func routineGalleryRoutesHaveMatchingMessagesOnTheRightComputer() throws {
+    let source = try read("Home/HomeGallery.swift")
+    let list = try #require(source.range(of: "private static func galleryAgentInbox("))
+    let samples = source[list.upperBound...]
+    let todo = try #require(samples.range(of: #"if page == "inbox-todo" && host == "box""#))
+    let failure = try #require(samples.range(of: #"if page == "inbox-fail" && host == "mac""#))
+    try #require(todo.upperBound < failure.lowerBound)
+    let box = samples[todo.upperBound..<failure.lowerBound]
+    let mac = samples[failure.upperBound...]
+    #expect(box.contains(#""routineId": "r-deps""#))
+    #expect(box.contains(#""kind": "hand_off""#))
+    #expect(mac.contains(#""routineId": "r-sweep""#))
+    #expect(mac.contains(#""kind": "failed""#))
+  }
+
   private func reviewSource() throws -> String {
     let source = try read("Overview/OverviewView.swift")
     let drawer = try #require(source.range(of: "func reviewKey(in store:"))

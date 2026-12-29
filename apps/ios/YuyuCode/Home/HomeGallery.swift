@@ -2072,6 +2072,39 @@
     }
 
     private static func galleryAgentInbox(_ now: Double, host: String) -> JSONValue {
+      // yuyu: Each routine detail needs a message from its own sender. Keep these
+      // single-page fixtures out of the regular overview and inbox counts.
+      if page == "inbox-todo" && host == "box" {
+        return [
+          "muted": [],
+          "items": [
+            [
+              "id": "msg-routine-todo", "sessionId": "g-box-deps", "routineId": "r-deps",
+              "agentId": "codex", "agentName": "Codex", "kind": "hand_off", "renderKind": "question",
+              "title": "Rotate the staging API token", "taskTitle": "Dependency audit",
+              "context": "Update the token in deployment settings so I can retry the staging deployment.",
+              "suggestions": ["Done, try again", "Hold the deployment"],
+              "createdAt": .double(now - 35 * 60_000), "updatedAt": .double(now - 35 * 60_000),
+              "unread": true, "status": "open",
+            ]
+          ],
+        ]
+      }
+      if page == "inbox-fail" && host == "mac" {
+        return [
+          "muted": [],
+          "items": [
+            [
+              "id": "msg-routine-fail", "sessionId": "s-sweep-previous", "routineId": "r-sweep",
+              "agentId": "claude-code", "agentName": "Claude Code", "kind": "failed", "renderKind": "report",
+              "title": "The midnight streak test failed", "taskTitle": "Nightly test sweep",
+              "context": "The streak reset a day early in two time zones. The other 48 tests passed.",
+              "createdAt": .double(now - 52 * 60_000), "updatedAt": .double(now - 52 * 60_000),
+              "unread": true, "status": "open",
+            ]
+          ],
+        ]
+      }
       if host == "box" {
         return [
           "items": [
