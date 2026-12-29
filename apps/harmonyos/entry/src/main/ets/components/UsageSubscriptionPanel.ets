@@ -1,11 +1,13 @@
+import { common } from '@kit.AbilityKit';
 import type { UsageLimitsCard, UsageLimitsPlace } from '../state/UsageLimitsModel';
-import { usageLimitsDate, usageLimitsText } from '../state/UsageLimitsFormat';
+import { usageLimitsText } from '../state/UsageLimitsFormat';
 import { localSubscriptionDay, subscriptionDays, subscriptionRisk } from '../state/UsageSubscriptions';
 import type { SaveSubscription, SubscriptionChange } from '../state/UsageSubscriptions';
-import { limitsErrorText, subscriptionBadge, subscriptionDayLine, subscriptionNote } from '../state/UsageSubscriptionText';
+import { limitsErrorText, subscriptionCopy, subscriptionDateLabel } from '../state/UsageSubscriptionText';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
-import { SubscriptionWebsite } from './UsageSubscriptionRow';
+import { YuyuIcon } from './YuyuIcon';
+import { SubscriptionAction, openSubscriptionWebsite, subscriptionWebsite } from './UsageSubscriptionRow';
 
 @Component
 export struct UsageSubscriptionPanel {
@@ -16,6 +18,10 @@ export struct UsageSubscriptionPanel {
   @Prop now: number;
   @Prop refreshing: boolean = false;
   @Prop loginNote: string = '';
+  @Prop embedded: boolean = false;
+  @Prop deviceLogin: boolean = false;
+  onLogin: () => void = () => {};
+  onSwitch: () => void = () => {};
   onRefresh: () => void = () => {};
   onSave: SaveSubscription = async () => [];
   @State private pendingDay: string = '';
@@ -48,21 +54,33 @@ export struct UsageSubscriptionPanel {
     return (this.card.targets?.length ?? 0) > 0 && !this.saving;
   }
 
-  private source(): string {
+  private stopped(): boolean {
+    return this.card.subscription?.stoppedAt !== undefined;
+  }
+
+  private soon(): boolean {
+    return subscriptionRisk(this.card, this.now) === 'soon';
+  }
+
+  private recheck(): boolean {
     const date = this.card.subscription?.date;
-    if (!date) return '';
-    if (date.source === 'estimated') return this.t('Estimated from the start date. Check the provider’s website.',
-      '按开通日推算，实际以官网为准。');
-    if (date.source === 'user') return this.t('Entered by you', '你填的');
-    return this.t('From the provider’s sign-in information', '来自官网登录信息');
+    return this.stopped() || (!this.card.loginRequired && date?.source === 'exact' && subscriptionDays(date.day, this.now) < 0);
+  }
+
+  private settings(): boolean {
+    return !!this.card.subscription && !this.stopped() &&
+      (!this.card.loginRequired || (this.card.targets?.length ?? 0) > 0);
   }
 
   private countLine(): string {
-    const plan = this.card.subscription;
+    const routines = this.card.subscription?.routines ?? 0;
+    const bots = this.card.subscription?.bots ?? 0;
     const counts: string[] = [];
-    if (plan?.routines !== undefined) counts.push(this.t(`Scheduled tasks: ${plan.routines}`, `${plan.routines} 个定时任务`));
-    if (plan?.bots !== undefined) counts.push(this.t(`Bots affected: ${plan.bots}`, `${plan.bots} 个 Bot`));
-    return counts.join(' · ');
+    if (routines > 0) counts.push(this.t(routines === 1 ? '1 routine' : `${routines} routines`, `${routines} 个定时任务`));
+    if (bots > 0) counts.push(this.t(bots === 1 ? '1 Bot' : `${bots} Bots`, `${bots} 个 Bot`));
+    if (!counts.length) return '';
+    return counts.join(this.t(', ', '、')) + (this.stopped() ?
+      this.t('. Resumes automatically after renewal.', '，续好以后自己接着跑') : '');
   }
 
   private names(places: UsageLimitsPlace[]): string {
@@ -106,14 +124,15 @@ export struct UsageSubscriptionPanel {
     }
   }
 
+  private chosenDay(): string {
+    return subscriptionDateLabel(this.pendingDay, this.language);
+  }
+
   @Builder
-  private DateEditor() {
-    Button(this.card.subscription?.date ? this.t('Change date', '改日期') : this.t('Set date', '填日期'))
-      .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.control).backgroundColor(this.palette.subtle)
-      .constraintSize({ minHeight: 44 }).enabled(this.editable()).onClick((): void => this.pick());
+  private DateConfirmation() {
     if (this.pendingDay) {
-      Text(this.t(`Save ${this.pendingDay} on ${this.names(this.card.targets ?? [])}?`,
-        `选了 ${this.pendingDay}，只记在 ${this.names(this.card.targets ?? [])} 上。`))
+      Text(this.t(`Save ${this.chosenDay()} on ${this.names(this.card.targets ?? [])}?`,
+        `选了 ${this.chosenDay()}，只记在 ${this.names(this.card.targets ?? [])} 上。`))
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink);
       if (subscriptionDays(this.pendingDay, this.now) < 0) {
         Text(this.t('This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'))
@@ -128,9 +147,9 @@ export struct UsageSubscriptionPanel {
           .constraintSize({ minHeight: 44 }).onClick((): void => { this.pendingDay = ''; });
       }
     } else if (this.card.subscription?.date?.source === 'user') {
-      Button(this.t('Clear date', '清除手填日期')).fontSize(scaledFont(14, this.textSizeIndex))
-        .fontColor(this.palette.control).backgroundColor(this.palette.subtle).enabled(this.editable())
-        .constraintSize({ minHeight: 44 }).onClick(() => this.save({ day: null }));
+      Text(this.t('Use original date', '还用原来的日期')).fontSize(scaledFont(13, this.textSizeIndex))
+        .fontColor(this.palette.control).enabled(this.editable()).constraintSize({ minHeight: 44 })
+        .onClick(() => this.save({ day: null }));
     }
   }
 
@@ -138,9 +157,9 @@ export struct UsageSubscriptionPanel {
   private Renewal() {
     Row({ space: 10 }) {
       Column({ space: 4 }) {
-        Text(this.t('Renews automatically', '会自动续费')).fontSize(scaledFont(15.5, this.textSizeIndex))
+        Text(this.t('Renews automatically', '会自动续费')).fontSize(scaledFont(15, this.textSizeIndex))
           .fontColor(this.palette.ink);
-        Text(this.t('Skip advance reminders. You’ll still hear if it stops.', '到期前不提醒，没续上才告诉你。'))
+        Text(this.t('Skip advance reminders. You’ll still hear if it stops.', '到期前不提醒，没续上才告诉你'))
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
       }.layoutWeight(1).alignItems(HorizontalAlign.Start);
       // Rebind to the host's choice after a failed write as well as after a successful one.
@@ -150,60 +169,126 @@ export struct UsageSubscriptionPanel {
           .accessibilityText(this.t('Renews automatically', '会自动续费'))
           .onChange((value: boolean) => this.save({ renews: value }));
       }, (renews: boolean): string => `${this.saving}/${renews}`);
-    }.width('100%');
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 10, bottom: 10 });
     if (this.card.subscription?.renewsSet) {
-      Button(this.t('Use default renewal setting', '恢复默认续费设置')).fontSize(scaledFont(14, this.textSizeIndex))
-        .fontColor(this.palette.control).backgroundColor(this.palette.subtle).enabled(this.editable())
-        .constraintSize({ minHeight: 44 }).onClick(() => this.save({ renews: null }));
+      Text(this.t('Use default renewal setting', '恢复默认续费设置')).fontSize(scaledFont(13, this.textSizeIndex))
+        .fontColor(this.palette.control).enabled(this.editable()).constraintSize({ minHeight: 32 })
+        .responseRegion({ x: 0, y: -6, width: '100%', height: 44 }).onClick(() => this.save({ renews: null }));
+    }
+  }
+
+  @Builder
+  private Header() {
+    Column({ space: 2 }) {
+      Text(subscriptionCopy(this.card, this.now, this.language).heading)
+        .fontSize(scaledFont(20, this.textSizeIndex)).fontWeight(FontWeight.Bold)
+        .constraintSize({ minHeight: 27 }).fontColor(this.stopped() ? this.palette.danger :
+          this.soon() || this.card.loginRequired ? this.palette.att : this.palette.ink);
+      Text(this.card.loginRequired && !this.stopped() && this.loginNote ? this.loginNote :
+        subscriptionCopy(this.card, this.now, this.language).note)
+        .fontSize(scaledFont(13, this.textSizeIndex)).constraintSize({ minHeight: 18 })
+        .fontColor(this.stopped() || this.soon() || this.card.loginRequired ? this.palette.ink2 : this.palette.ink3);
+      if (this.recheck() || this.soon() || this.deviceLogin) {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          if (this.recheck()) {
+            SubscriptionAction({ label: this.t('Check again', '重新检查'), palette: this.palette,
+              textSizeIndex: this.textSizeIndex, available: !this.refreshing && this.card.places.some(place => place.connected),
+              onTap: () => this.onRefresh() }).margin({ right: 8, top: 9 });
+          } else if (this.soon()) {
+            SubscriptionAction({ label: this.t('Change date', '改日期'), palette: this.palette,
+              textSizeIndex: this.textSizeIndex, available: this.editable(), onTap: () => this.pick() })
+              .margin({ right: 8, top: 9 });
+          } else if (this.deviceLogin) {
+            SubscriptionAction({ label: this.t('Sign in with device code', '用设备码登录'), palette: this.palette,
+              textSizeIndex: this.textSizeIndex, onTap: () => this.onLogin() }).margin({ top: 9 });
+          }
+          if ((this.stopped() || this.soon()) && subscriptionWebsite(this.card.agentId)) {
+            SubscriptionAction({ label: this.t('Open website', '打开官网'), websiteFor: this.card.agentId,
+              language: this.language, palette: this.palette, textSizeIndex: this.textSizeIndex }).margin({ top: 9 });
+          }
+        }.width('100%');
+      }
+      if (this.soon() && this.pendingDay) {
+        this.DateConfirmation();
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 14, bottom: 13 })
+      .backgroundColor(this.stopped() ? this.palette.dangerTint :
+        this.soon() || this.card.loginRequired ? this.palette.attTint : this.palette.card);
+  }
+
+  @Builder
+  private SettingRow(manage: boolean) {
+    if (this.settings()) {
+      Divider().color(this.palette.lineSubtle);
+    }
+    Row({ space: 12 }) {
+      Text(manage ? this.t('Manage subscription', '管理订阅') :
+        this.card.subscription?.date ? this.t('Change date', '改日期') : this.t('Set expiry date', '填到期日'))
+        .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+      YuyuIcon({ icon: manage ? 'external' : 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 10, bottom: 10 })
+      .accessibilityGroup(true).enabled(manage || this.editable())
+      .onClick((): void => {
+        if (manage) {
+          openSubscriptionWebsite(this.getUIContext().getHostContext() as common.UIAbilityContext,
+            this.card.agentId, this.language);
+        } else {
+          this.pick();
+        }
+      });
+  }
+
+  @Builder
+  private Impact() {
+    if (this.countLine() || this.embedded) {
+      if (this.settings()) {
+        Divider().color(this.palette.lineSubtle);
+      }
+      Row({ space: 5 }) {
+        if (this.countLine()) {
+          Column({ space: 2 }) {
+            Text(this.stopped() ? this.t('Already stopped', '已经停下来的') : this.t('Will stop at expiry', '到期后会停下来的'))
+              .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink);
+            Text(this.countLine()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ right: 7 });
+        }
+        Text(this.t('Choose another account', '换个账号')).fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontColor(this.palette.ink2).constraintSize({ maxWidth: this.countLine() ? '42%' : '90%' });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ top: 10, bottom: 10 })
+        .justifyContent(this.countLine() ? FlexAlign.End : FlexAlign.SpaceBetween).accessibilityGroup(true)
+        .enabled(this.card.places.some(place => place.connected)).onClick((): void => this.onSwitch());
     }
   }
 
   build() {
-    Column({ space: 10 }) {
-      if (subscriptionRisk(this.card, this.now) !== 'other') {
-        Text(subscriptionBadge(this.card, this.now, this.language)).fontWeight(FontWeight.Medium)
-          .fontColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerStrong : this.palette.att)
-          .backgroundColor(this.card.subscription?.stoppedAt !== undefined ? this.palette.dangerTint : this.palette.attTint)
-          .fontSize(scaledFont(14, this.textSizeIndex)).padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(8);
-        Text(this.loginNote && subscriptionRisk(this.card, this.now) === 'login' ?
-          this.loginNote : subscriptionNote(this.card, this.now, this.language))
-          .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
+    Column() {
+      if (this.card.subscription || this.card.loginRequired) {
+        this.Header();
       }
-      if (this.card.limitsError) {
-        Text(limitsErrorText(this.card, this.language)).fontColor(this.palette.dangerStrong)
-          .fontSize(scaledFont(13, this.textSizeIndex));
-      }
-      if (this.card.subscription) {
-        if (this.card.subscription.stoppedAt !== undefined) {
-          Text(this.t('Detected ', '发现时间 ') + usageLimitsDate(this.card.subscription.stoppedAt, this.language))
-            .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+      Column() {
+        if (this.settings()) {
+          if (this.soon() && !this.pendingDay) {
+            this.DateConfirmation();
+          }
+          this.Renewal();
+          if (!this.soon()) {
+            this.SettingRow(false);
+            this.DateConfirmation();
+          }
         }
-        Text(subscriptionDayLine(this.card, this.now, this.language)).fontSize(scaledFont(19, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-        if (this.source()) {
-          Text(this.source()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+        if (this.stopped() || this.soon()) {
+          this.Impact();
+        } else if (subscriptionWebsite(this.card.agentId) && (this.card.subscription || this.card.loginRequired)) {
+          this.SettingRow(true);
         }
-        if (this.card.subscription.stoppedAt !== undefined ||
-          (this.card.subscription.date && subscriptionDays(this.card.subscription.date.day, this.now) < 0)) {
-          Button(this.t('Check again', '重新检查')).fontSize(scaledFont(14, this.textSizeIndex))
-            .fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
-            .enabled(!this.refreshing && this.card.places.some(place => place.connected))
-            .constraintSize({ minHeight: 44 }).onClick((): void => this.onRefresh());
+        if (this.card.limitsError) {
+          Text(limitsErrorText(this.card, this.language)).fontColor(this.palette.dangerStrong)
+            .fontSize(scaledFont(13, this.textSizeIndex)).padding({ top: 10, bottom: 10 });
         }
-        if (this.countLine() && (this.card.subscription.stoppedAt !== undefined ||
-          subscriptionRisk(this.card, this.now) === 'soon')) {
-          Text((this.card.subscription.stoppedAt !== undefined ? this.t('Already stopped', '已经停下来的') :
-            this.t('Will stop at expiry', '到期后会停下来的')) + ' · ' + this.countLine())
-            .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
-        }
-        Divider().color(this.palette.lineSubtle);
-        this.Renewal();
-        this.DateEditor();
-        SubscriptionWebsite({ agentId: this.card.agentId, language: this.language, palette: this.palette,
-          textSizeIndex: this.textSizeIndex });
         if (this.saving) {
           Text(this.t('Saving…', '正在保存…')).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
-        } else if (this.unavailable || !this.editable()) {
+        } else if (this.unavailable || (this.settings() && !this.editable())) {
           Text(this.t('No matching computer is online', '还没有能修改这个账号的在线电脑'))
             .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
         }
@@ -216,7 +301,9 @@ export struct UsageSubscriptionPanel {
               if (this.retryChange) void this.save(this.retryChange, this.failed);
             });
         }
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(14).backgroundColor(this.palette.card).borderRadius(18);
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14 });
+    }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor(this.palette.card)
+      .border({ width: this.embedded ? 0 : 1, color: this.palette.lineSubtle })
+      .borderRadius(this.embedded ? 0 : 18).clip(true);
   }
 }

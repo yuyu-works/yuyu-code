@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as copy from '../main/ets/state/UsageSubscriptionText.ts';
 import { UsageLimitsFeed } from '../main/ets/state/UsageLimitsFeed.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { parseRichAgentStatus } from '../main/ets/state/HostAgentsProtocol.ts';
@@ -277,4 +278,51 @@ test('a link from the agent joins the list read and discards replies after a dis
   first.resolve([agent()]);
   await assert.rejects(waiting);
   feed.close();
+});
+
+for (const [name, data, zh, en] of [
+  ['estimated', agent({ subscription: plan('2027-01-09', 'estimated') }),
+    ['约1月9日续费', '还有 15 天', '约1月9日续费', '还有 15 天。按开通日每月续一次推算，实际以官网为准。'],
+    ['Renews around Jan 9', '15 days left', 'Renews around Jan 9', /15 days left.*estimated/i]],
+  ['exact', agent({ subscription: plan('2027-01-09') }),
+    ['1月9日到期', '还有 15 天', '1月9日到期', '还有 15 天。来自官网的登录信息。'],
+    ['Expires Jan 9', '15 days left', 'Expires Jan 9', /15 days left.*sign-in/]],
+  ['manual', agent({ subscription: plan('2027-01-09', 'user') }),
+    ['1月9日到期', '你填的 · 还有 15 天', '1月9日到期', '还有 15 天。你填的。'],
+    ['Expires Jan 9', 'Entered by you · 15 days left', 'Expires Jan 9', '15 days left. Entered by you.']],
+  ['soon', agent({ subscription: plan('2026-12-28') }),
+    ['3 天后到期', '12月28日', '12月28日到期', '还有 3 天。到期后开不了新会话。'],
+    ['Expires in 3 days', 'Dec 28', 'Expires Dec 28', /3 days left.*New sessions/]],
+  ['stopped', agent({ subscription: { ...plan('2026-12-20'), stoppedAt: now - 86400000 } }),
+    ['已停', '昨天发现的', '12月24日停了', '没续费，或者扣款没成。昨天 12:00 发现的。'],
+    ['Plan stopped', 'Detected yesterday', 'Stopped Dec 24', /payment failed.*yesterday/]],
+  ['login', { loginRequired: true, loginHosts: ['Laptop'] },
+    ['要重新登录', '', '要重新登录', '登录过期了。到 Laptop 上重新登录。'],
+    ['Sign in again', '', 'Sign in again', 'Sign-in expired. Sign in again on Laptop.']],
+  ['undated', agent({ subscription: { renews: false } }),
+    ['填到期日', '登录信息里没有日期', '还没有到期日', '登录信息里没有日期。'],
+    ['Set expiry date', 'No date in sign-in information', 'No expiry date yet', 'No date in sign-in information.']],
+  ['past', agent({ subscription: plan('2026-12-21') }),
+    ['12月21日过了', '还没核对到新日期', '12月21日过了', '还没核对到新日期。'],
+    ['Dec 21 has passed', 'Awaiting confirmation', 'Dec 21 has passed', 'Awaiting confirmation.']],
+  ['missing', {}, ['', '', '', ''], ['', '', '', '']],
+]) {
+  test('subscription row and detail in both languages: ' + name, () => {
+    for (const [language, expected] of [['zh-CN', zh], ['en', en]]) {
+      const { title, detail, heading, note } = copy.subscriptionCopy(data, now, language);
+      [title, detail, heading, note].forEach((value, i) => {
+        if (expected[i] instanceof RegExp) assert.match(value, expected[i]);
+        else assert.equal(value, expected[i]);
+      });
+    }
+  });
+}
+
+test('source, discovery day and remaining time occupy the right subtitle once', () => {
+  const subtitle = subscription => copy.subscriptionCopy({ subscription }, now, 'zh-CN').detail;
+  assert.equal(subtitle({ ...plan('2026-12-28', 'estimated'), renews: false }), '约12月28日');
+  assert.equal(subtitle({ date: { ...plan('2027-01-09').date, asOf: '2026-12-10' } }), '截至12月10日');
+  assert.equal(subtitle(plan('2026-12-22', 'user')), '你填的');
+  assert.equal(subtitle({ stoppedAt: now }), '今天发现的');
+  assert.equal(subtitle({ stoppedAt: now - 5 * 86400000 }), '12月20日发现的');
 });
