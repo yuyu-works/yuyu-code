@@ -536,6 +536,8 @@ class OkHttpRelaySocket(
     private var closeCode: Int? = null
     private var closeCause: Throwable? = null
     private var closeHttpStatus: Int? = null
+    @Volatile internal var dataPendingAtClose: Boolean = false
+        private set
 
     override suspend fun open() {
         val shouldStart = synchronized(lock) {
@@ -573,13 +575,15 @@ class OkHttpRelaySocket(
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    // Shutdown can discard the queue before the receiver handles the close.
+                    val pending = webSocket.queueSize() > 0
                     // Echo normal close frame safely so reserved server codes never prevent markClosed.
                     runCatching { webSocket.close(1000, null) }
-                    markClosed(code)
+                    markClosed(code, pending = pending)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    markClosed(code)
+                    markClosed(code, pending = webSocket.queueSize() > 0)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -667,9 +671,12 @@ class OkHttpRelaySocket(
         }
     }
 
-    private fun markClosed(code: Int?, cause: Throwable? = null, httpStatus: Int? = null) {
+    private fun markClosed(code: Int?, cause: Throwable? = null, httpStatus: Int? = null, pending: Boolean = false) {
         synchronized(lock) {
-            if (closeCode == null && code != null) closeCode = code
+            if (closeCode == null && code != null) {
+                closeCode = code
+                dataPendingAtClose = pending
+            }
             if (closeCause == null && cause != null) closeCause = cause
             if (closeHttpStatus == null && httpStatus != null) closeHttpStatus = httpStatus
             closed = true

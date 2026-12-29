@@ -55,12 +55,30 @@ class TcpTransportCancellationTest {
 
     @Test
     fun `a socket closing before connect is queued did not reject the offered token`() = runBlocking {
+        checkConnectClosure(beforeSend = true, queued = false)
+    }
+
+    @Test
+    fun `a refusal only counts when connect left the queue before close`() = runBlocking {
+        checkConnectClosure(beforeSend = false, queued = true)
+        checkConnectClosure(beforeSend = false, queued = false)
+    }
+
+    private suspend fun checkConnectClosure(beforeSend: Boolean, queued: Boolean) {
         val client = object : OkHttpClient() {
             override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
                 val socket = object : WebSocket {
+                    var pending = 0L
                     override fun request() = request
-                    override fun queueSize() = 0L
-                    override fun send(text: String): Boolean = false
+                    override fun queueSize() = pending
+                    override fun send(text: String): Boolean {
+                        if (beforeSend) return false
+                        if (queued) pending = text.toByteArray().size.toLong()
+                        listener.onClosing(this, 4401, "")
+                        pending = 0L
+                        listener.onClosed(this, 4401, "")
+                        return true
+                    }
                     override fun send(bytes: ByteString): Boolean = false
                     override fun close(code: Int, reason: String?): Boolean = true
                     override fun cancel() = Unit
@@ -68,7 +86,7 @@ class TcpTransportCancellationTest {
                 val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                     .code(101).message("Switching Protocols").build()
                 listener.onOpen(socket, response)
-                listener.onClosed(socket, 4401, "")
+                if (beforeSend) listener.onClosed(socket, 4401, "")
                 return socket
             }
         }
@@ -80,8 +98,13 @@ class TcpTransportCancellationTest {
             id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
             plan = { listOf(RelayEndpoint(Relay.MAIN)) to RelayRoutingMode.AUTO },
         )
-        assertEquals(RelayDialResult.Unreachable, result.result)
-        assertEquals(listOf<String?>(null), lookups)
+        if (beforeSend || queued) {
+            assertEquals(RelayDialResult.Unreachable, result.result)
+            assertEquals(listOf<String?>(null), lookups)
+        } else {
+            assertEquals(RelayDialResult.Refused(RelayRefusal.UNAUTHORIZED), result.result)
+            assertEquals(listOf(null, "initial"), lookups)
+        }
     }
 
     @Test

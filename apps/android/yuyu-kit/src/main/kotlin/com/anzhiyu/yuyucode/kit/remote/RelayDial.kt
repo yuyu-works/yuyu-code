@@ -575,9 +575,10 @@ object RelayDial {
                     } catch (e: RelaySocketClosedException) {
                         socket.close()
                         val httpRefusal = refusalFromHttpStatus(e.httpStatus, unsentCredential = false)
-                        if (e.code == null && e.cause != null && httpRefusal == null) {
-                            // A transport failure without a WebSocket close code means the network
-                            // dropped, not that the relay reported the computer as offline.
+                        // Until joined, connect is the only data frame this dial can have queued.
+                        val unsent = endpoint.sendsToken && socket is OkHttpRelaySocket && socket.dataPendingAtClose &&
+                            (e.code == RelayRefusal.UNAUTHORIZED.closeCode || e.code == RelayRefusal.FORBIDDEN.closeCode)
+                        if (unsent || (e.code == null && e.cause != null && httpRefusal == null)) {
                             report(RelayAttempt.UNREACHABLE)
                             events.trySend(
                                 DialEvent.Settled(
