@@ -5,12 +5,12 @@ import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { remoteBotPermissionMode as remoteBotWorkMode } from '@shared/bot-grants'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
 import type { SessionRecord } from '../storage'
 import {
   buildBotWorkPermissionSnapshot,
-  remoteBotWorkMode,
   resolveBotWorkspaceAdditionalDirectories,
   resolveNativeCallerLevel,
   trustedBotWorkSource,

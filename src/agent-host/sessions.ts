@@ -278,6 +278,7 @@ import {
   grantLevelRank,
   maxGrantLevel,
   minGrantLevel,
+  remoteBotPermissionMode,
   requestedModeGrantLevel,
   scopeLevelOf,
   scopeOfLevel,
@@ -1426,7 +1427,6 @@ import { computeBackgroundWork, computeRunningWork } from './sessions/running-wo
 import {
   buildBotWorkPermissionSnapshot as buildBotWorkPermissionSnapshotHelper,
   classifyBotWorkPermission as classifyBotWorkPermissionHelper,
-  remoteBotWorkMode,
   resolveBotWorkspaceAdditionalDirectories,
   resolveNativeCallerLevel,
   savedModeRankOfRecord as resolveSavedModeRankOfRecord,
@@ -16466,7 +16466,7 @@ export class SessionManager {
     const botModeLevel =
       params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
     const explicitBotReadOnly = botModeLevel === 'read'
-    const ownerBotTier = remoteBotWorkMode(
+    const ownerBotTier = remoteBotPermissionMode(
       trustedSource,
       params.scope,
       params.permissionMode,

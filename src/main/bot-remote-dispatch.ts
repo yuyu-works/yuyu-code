@@ -41,7 +41,6 @@ import {
 import type { BotRemoteHandoffEvent, RemoteHostBots } from '@shared/bot-remote-handoff'
 import {
   botWorktreeForLevel,
-  capBotRoutinePermissionMode,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   isTrustedBotWorkSource,
@@ -356,17 +355,7 @@ export async function dispatchRemoteBotSession(params: {
           web: explicitReadOnly ? true : call.scope.web,
         }
       : call.scope
-  // Only the shared gate can grant Full access. A limited routine preset must also
-  // fit the scope that the receiving host will enforce.
-  const limitedRoutine =
-    source === 'routine' &&
-    !explicitReadOnly &&
-    (call.permissionMode !== 'full-access' || call.scope.level === 'commands')
-  const ownerTier =
-    remoteBotPermissionMode(source, call.scope, call.permissionMode, modeLevel) ??
-    (limitedRoutine
-      ? capBotRoutinePermissionMode(call.permissionMode, grantLevelOfScope(effectiveScope.level))
-      : null)
+  const ownerTier = remoteBotPermissionMode(source, call.scope, call.permissionMode, modeLevel)
   const needsScopeGuard = ownerTier !== 'full-access' && isRestrictedBotScope(effectiveScope)
   if (needsScopeGuard && !remoteHostSupportsSessionScope(host)) {
     return {

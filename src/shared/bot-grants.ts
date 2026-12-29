@@ -273,11 +273,13 @@ export function remoteBotPermissionMode(
 ): WorkflowPermissionMode | null {
   if (!mode || requested === 'read') return null
   if (source === 'routine') {
-    return scope?.level === 'commands' &&
-      mode === 'full-access' &&
-      (!requested || requested === 'full')
-      ? mode
-      : null
+    if (!scope) return null
+    if (mode === 'full-access') {
+      if (scope.level !== 'commands') return null
+      if (!requested || requested === 'full') return mode
+    }
+    const ceiling = minGrantLevel(grantLevelOfScope(scope.level), requested)
+    return capBotRoutinePermissionMode(mode, ceiling)
   }
   if (source !== 'main' && source !== 'handoff') return null
   return workflowPermissionOfGrantLevel(

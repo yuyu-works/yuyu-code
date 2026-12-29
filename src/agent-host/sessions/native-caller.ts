@@ -4,12 +4,9 @@
 
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
-  capBotRoutinePermissionMode,
-  grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   isTrustedBotWorkSource,
   minGrantLevel,
-  remoteBotPermissionMode,
   requestedModeGrantLevel,
   scopeOfLevel,
 } from '@shared/bot-grants'
@@ -21,7 +18,6 @@ import {
   modeOptionIdFor,
   type ModeRank,
   type TaskPermissionPolicy,
-  type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
@@ -56,19 +52,6 @@ export function trustedBotWorkSource(
     return undefined
   }
   return kind
-}
-
-/** Only the shared gate may grant Full access. A routine can also carry a narrower preset. */
-export function remoteBotWorkMode(
-  source: BotRequestSourceKind | undefined,
-  scope: PermissionScope | undefined,
-  mode: WorkflowPermissionMode | null | undefined,
-  requested: BotGrantLevel | null,
-): WorkflowPermissionMode | null {
-  const tier = remoteBotPermissionMode(source, scope, mode, requested)
-  if (tier || source !== 'routine' || !scope || requested === 'read') return tier
-  if (mode === 'full-access' && scope.level !== 'commands') return null
-  return capBotRoutinePermissionMode(mode, minGrantLevel(grantLevelOfScope(scope.level), requested))
 }
 
 /** Reads the permission mode string persisted in `record.config`, if any. */
