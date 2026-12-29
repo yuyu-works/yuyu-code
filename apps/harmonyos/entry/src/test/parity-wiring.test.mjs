@@ -2023,6 +2023,22 @@ test('leaving a filtered Bot list for a chat keeps its selected tab and query mo
   assert.equal(page.topRoute(), list);
 });
 
+test('cold session and task links leave classic tree choices intact for the Home import', () => {
+  for (const enabled of [true, false]) {
+    const { page, store } = phone(enabled);
+    const expanded = [];
+    store.homeProjectStyle = 'tree';
+    store.findSession = () => ({ hostId: 'b', origin: 'user', projectPath: '/code' });
+    store.projectFor = () => ({ path: '/code' });
+    store.ensureHomeProjectExpanded = (host, path) => expanded.push([host, path]);
+    page.openSessionWithExternalPlan('b/incoming');
+    assert.equal(page.topRoute().sessionId, 'b/incoming');
+    page.openNeedItem({ kind: 'task', hostId: 'b', task: { id: 'job', projectPath: '/work' } });
+    assert.equal(page.topRoute().taskId, 'job');
+    assert.deepEqual(expanded, enabled ? [] : [['b', '/code'], ['b', '/work']]);
+  }
+});
+
 test('a session notice without a source still fills in a known project in drilldown', async () => {
   const { page, store } = phone(true, { noticedRequest });
   store.homeProjectStyle = 'drilldown';
