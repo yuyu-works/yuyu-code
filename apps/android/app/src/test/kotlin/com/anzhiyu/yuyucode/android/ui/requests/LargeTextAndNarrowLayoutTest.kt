@@ -40,6 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.theme.AppearanceMode
@@ -54,6 +57,10 @@ import com.anzhiyu.yuyucode.android.ui.main.RouteHostGate
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewPanoramaView
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilter
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilterCounts
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewItem
+import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewQueuePane
 import com.anzhiyu.yuyucode.android.ui.session.SessionTitleSubtitle
 import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
 import com.anzhiyu.yuyucode.android.ui.settings.AppearancePreviewCard
@@ -65,6 +72,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
+import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -268,6 +276,35 @@ class LargeTextAndNarrowLayoutTest {
             job.cancel()
             RuntimeEnvironment.setFontScale(1f)
             YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    @Test
+    fun runningJobsStayBelowTheScrollableReviewList() = withComputer { _, host ->
+        val state = host.state.value
+        val source = NeedItem(
+            host, state, null, NeedItem.Kind.BotMain(BotView("bot", "Assistant"), "s", null), null, 1.0,
+        )
+        val entries = List(8) { n ->
+            val entry = WaitingRequestEntry("entry$n", source, samplePermissionRequests().first(), askedAt = 1.0)
+            OverviewReviewItem.Blocking("item$n", entry, host, state, 1L, false)
+        }
+        withScene(320, 640, 2f, content = {
+            OverviewReviewQueuePane(
+                filteredTeamItems = emptyList(),
+                filteredGroups = OverviewDecisionGroups(entries, emptyList(), emptyList(), OverviewDecisionCounts(8, 0, 0)),
+                activeFilter = OverviewReviewFilter.All, filterCounts = OverviewReviewFilterCounts(8, 8, 0, 0, 0),
+                onSelectFilter = {}, selectedItemKey = null, highlightSelection = false, selecting = false,
+                selectedBatchEntryIds = emptySet(), visibleSafeEntryIds = emptySet(), batchBusy = false,
+                onToggleSelectEntry = {}, onToggleSelectAllSafe = {}, onRunBatchAllow = {},
+                onOpenItem = {}, onOpenTeamItem = {}, allHostStates = mapOf(host.id to state),
+                answersByHost = emptyMap(), requestSnapshot = RequestStore.Snapshot(),
+                showHostInRows = false, nowMs = 1L, runningJobsCount = 4,
+                showFloatingPanoramaFooter = true, onGoToPanorama = {},
+            )
+        }) {
+            val button = assertButtonOnScreen(YuyuStrings.tf("%lld jobs running", 4L))
+            assertTrue(requireNotNull(scroller()).boundsInRoot.bottom <= button.boundsInRoot.top)
         }
     }
 
