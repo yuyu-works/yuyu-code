@@ -129,6 +129,7 @@ export struct YuyuOverviewShell {
             onLeave: () => this.leave(), onOpenSession: id => this.session(id),
             onOpenTask: this.nav.openTask, onOpenBot: this.nav.openBot, onOpenRoutine: this.nav.openRoutine,
             onOpenWaitingDevice: this.nav.openWaitingDevice, onOpenTeamMembers: this.nav.openTeamMembers,
+            onOpenTaskDocument: this.nav.openTaskDocument,
             onOpenDocument: (host, id, title, version) => this.nav.openTaskDocument(host, '', id, version ?? 1, title, ''),
             onOpenArtifactLink: this.nav.openArtifactLink, onOpenLink: url => this.nav.openLink(url, this.host),
           });

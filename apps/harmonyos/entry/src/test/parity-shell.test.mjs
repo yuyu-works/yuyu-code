@@ -131,7 +131,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
     libraryOwner: () => 's', tabComputers: hosts => hosts, chosenComputer: () => '',
     YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutineCardsPage(props) { shownRoot = props.root; },
     YuyuComputersPage(props) { shownComputer = props.choice; } };
-  Object.assign(scope, { backSteps: new BackSteps(), YuyuOverviewView() {} });
+  Object.assign(scope, { backSteps: new BackSteps(), $detail: '', YuyuOverviewView() {} });
   Object.assign(scope, load(path + 'OverviewShell.ets', scope));
   for (const name of ['Library', 'Routines', 'Computers']) {
     Object.assign(scope, load(path + name + 'Route.ets', scope));
@@ -159,19 +159,19 @@ test('the four icon tabs mount once on demand, preserve their own choices across
   library.note = 'in progress';
   assert.equal(data.subscriptions, 1);
   choose('总览', 1);
-  const routines = mountedComponent(tabs, scope.YuyuOverviewShell);
-  assert.equal(routines.root, true);
-  assert.equal(routines.pageVisible, true);
+  const overview = mountedComponent(tabs, scope.YuyuOverviewShell);
+  assert.equal(overview.root, true);
+  assert.equal(overview.pageVisible, true);
   tabs.hasDetail = true;
   textOn(tabs);
-  assert.equal(routines.pageVisible, false);
+  assert.equal(overview.pageVisible, false);
   tabs.hasDetail = false;
   textOn(tabs);
-  assert.equal(routines.pageVisible, true);
-  routines.selected = 'a';
+  assert.equal(overview.pageVisible, true);
+  overview.detail = 'session:a';
   assert.equal(data.requests, 0);
   choose('电脑', 3);
-  assert.equal(routines.pageVisible, false);
+  assert.equal(overview.pageVisible, false);
   const computers = mountedComponent(tabs, scope.YuyuComputersRoute);
   computers.choice = 'b';
   assert.equal(data.requests, 1);
@@ -191,7 +191,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
   assert.equal(computers.choice, 'b');
   assert.equal(shownComputer, 'b');
   assert.equal(mountedComponent(tabs, scope.YuyuLibraryRoute).note, 'in progress');
-  assert.equal(mountedComponent(tabs, scope.YuyuOverviewShell).selected, 'a');
+  assert.equal(mountedComponent(tabs, scope.YuyuOverviewShell).detail, 'session:a');
   assert.equal(data.subscriptions, 2);
   assert.equal(data.requests, 1);
   tabs.owner = 'second';
@@ -519,12 +519,12 @@ test('the four dock shortcuts are opt-in and never take plain request digits', (
 test('hardware keys still reach the main page actions with the new tabs', () => {
   const f = wideFixture();
   const { Index } = load('pages/Index.ets', {
-    ...parts, IOS_PARITY_UI: true, backSteps: f.backSteps, securityLock: { isLocked: false },
+    ...parts, teamOverviewRows: () => [], IOS_PARITY_UI: true, backSteps: f.backSteps, securityLock: { isLocked: false },
     AppStorage: new Map(), KEYBOARD_UP_KEY: 'keyboard',
   });
   const actions = [];
   const main = Object.assign(Object.create(Index.struct.prototype), {
-    security: {}, store: { activeSessionId: 'a', sessionAction: (id, action) => actions.push(action),
+    security: {}, strings: () => ui.strings, store: { activeSessionId: 'a', sessionAction: (id, action) => actions.push(action),
       globalNeedItems: () => [{}], openRequestSheet: () => actions.push('answer') },
     isSplitLayout: () => true, layoutMetrics: () => kit.resolveAdaptiveLayout(1366),
     wideWindow: () => f.page.wide, shellNav: () => f.page.nav, selectShellTab: f.page.nav.selectTab,
@@ -543,14 +543,14 @@ test('hardware keys still reach the main page actions with the new tabs', () => 
   send('ESCAPE', []);
   send(9, []);
   assert.deepEqual(actions, ['new', 'search', 'you', 'back', 'back', 'findInSession', 'focusComposer', 'sideChat',
-    'addFiles', 'terminal', -1, 1, 'outline', 'commands', 'terminal', 'back', 'cancel', 'answer']);
+    'addFiles', 'terminal', -1, 1, 'outline', 'commands', 'terminal', 'back', 'cancel', 'need']);
   send('B');
   f.set({ sidebarOpenWide: main.sidebarOpenWide });
   assert.equal(f.slot('root').visibility[0], 'Visibility.None');
   send('SLASH');
   f.page.showingShortcuts = main.showingShortcuts;
   const help = textOn(f.page);
-  for (const label of ['Home', 'Library', 'Routines', 'Computers']) assert.ok(help.includes(label), label);
+  for (const label of ['Home', 'Overview', 'Library', 'Computers']) assert.ok(help.includes(label), label);
   assert.ok(help.includes(parts.systemTabletStrings('en').shortcutNewTerminal));
   assert.equal(f.backSteps.back(), true);
   assert.equal(f.page.showingShortcuts, false);
