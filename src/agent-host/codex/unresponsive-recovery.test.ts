@@ -165,6 +165,7 @@ describe('Codex liveness when the host falls behind', () => {
     server.on('config/read', () => reply.promise)
     const probe = connection.probeLiveness()
     await vi.advanceTimersByTimeAsync(0)
+    lag = 20_000
     vi.advanceTimersByTime(10_000)
     await nextTurn()
     reply.resolve({ config: {} })
@@ -176,9 +177,12 @@ describe('Codex liveness when the host falls behind', () => {
     server.on('config/read', () => new Promise(() => {}))
     const probe = connection.probeLiveness()
     await vi.advanceTimersByTimeAsync(0)
+    // The data is queued before the deadline but the timer runs before the next read.
+    const input = nextTurn().then(() =>
+      server.notify('turn/started', { threadId: 'other', turn: turn('other') }),
+    )
     vi.advanceTimersByTime(10_000)
-    await nextTurn()
-    server.notify('turn/started', { threadId: 'other', turn: turn('other') })
+    await input
     expect(await probe).toBe(true)
   })
 
@@ -214,6 +218,24 @@ describe('Codex liveness when the host falls behind', () => {
     await nextTurn()
     expect(server.sent('config/read')).toHaveLength(0)
     expect(h.unresponsive).toEqual([])
+  })
+
+  it('reads a queued sign-in answer before a late warning can report network trouble', async () => {
+    const account = Promise.withResolvers<unknown>()
+    const trouble = vi.fn()
+    h.hooks.networkTrouble = trouble
+    server.on('account/read', () => account.promise)
+    server.on('config/read', () => ({ config: {} }))
+    const opening = connection.newSession('/tmp/work').catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    lag = 20_000
+    vi.advanceTimersByTime(15_000)
+    await nextTurn()
+    account.resolve({ requiresOpenaiAuth: true, account: null })
+    expect(await opening).toMatchObject({ kind: 'auth_required' })
+    await nextTurn()
+    expect(server.sent('config/read')).toHaveLength(0)
+    expect(trouble).not.toHaveBeenCalled()
   })
 
   it('shares one timeout and reports a silent server once at the usual deadline', async () => {
