@@ -3,7 +3,7 @@
 // in applyRewind / handOver when the bound provider no longer exists).
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -23,7 +23,10 @@ import {
 import { Diagnostics } from '../diagnostics'
 import { setLocale } from '../i18n'
 import type { Projects } from '../projects'
+import { ProviderLibrary } from '../providers/library'
 import { AgentProviderManager } from '../providers/manager'
+import { createHostProviderLibraryPort } from '../providers/port'
+import { STORE_VERSION } from '../providers/stored-file'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from './deps'
@@ -187,6 +190,7 @@ async function createMultiHarness(params?: {
     platform: 'darwin',
     home: dir,
     port: {
+      listComplete: true,
       listProviders: async () => liveProviders,
       getProvider: async (id) => liveProviders.find((p) => p.id === id) ?? null,
       getProviderSync: (id) => liveProviders.find((p) => p.id === id) ?? null,
@@ -415,6 +419,8 @@ async function createMultiHarness(params?: {
 
   return {
     sessions,
+    agentProviders,
+    file,
     repoDir,
     prompts,
     rewinds,
@@ -427,6 +433,69 @@ async function createMultiHarness(params?: {
 }
 
 describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
+  it.each(['newer', 'partial', 'lookup failure', 'deleted'])(
+    '[provider guard] clears a saved Codex binding only after a complete lookup (%s)',
+    async (state) => {
+      const id = 'saved-session'
+      const provider = { providerId: 'custom', model: 'custom-gpt', protocol: 'responses' } as const
+      const h = await createMultiHarness({
+        seedSessions: (projectPath) => [
+          {
+            id,
+            agentId: 'codex',
+            acpSessionId: 'saved-thread',
+            projectPath,
+            title: 'Saved session',
+            createdAt: 1,
+            updatedAt: 1,
+            lastViewedAt: 1,
+            parentId: null,
+            origin: 'user',
+            description: null,
+            branch: null,
+            provider,
+          },
+        ],
+        seedThreads: {
+          [id]: {
+            entries: [{ kind: 'user', id: 'e:1', content: [{ type: 'text', text: 'prior' }] }],
+            config: makeConfig('codex', provider.model, [provider.model]),
+          },
+        },
+      })
+      const dir = await makeTempDir('kettu-provider-list-')
+      await mkdir(path.join(dir, 'state'))
+      const version = state === 'newer' ? STORE_VERSION + 1 : STORE_VERSION
+      await writeFile(
+        path.join(dir, 'state', 'providers.json'),
+        JSON.stringify({ version, providers: [], partial: state === 'partial' }),
+      )
+      const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
+      const port = createHostProviderLibraryPort(library)
+      h.agentProviders.setPort(port)
+      await library.load()
+      expect(library.listComplete).toBe(state === 'deleted' || state === 'lookup failure')
+      if (state === 'lookup failure') {
+        port.getProvider = async () => {
+          throw new Error('Lookup unavailable')
+        }
+      }
+      await h.sessions.setConfigOption(id, 'thought_level', 'high')
+      await h.sessions.flush()
+      const saved = (await h.file.load()).sessions.find((record) => record.id === id)!
+      expect(saved.config?.thought_level).toBe('high')
+      if (state === 'deleted') {
+        expect(saved.provider).toBeUndefined()
+        expect(saved.acpSessionId).toBe('')
+        expect(saved.carry?.fromTurn).toBe(1)
+      } else {
+        expect(saved.provider).toMatchObject(provider)
+        expect(saved.acpSessionId).toBe('saved-thread')
+        expect(saved.carry).toBeUndefined()
+      }
+    },
+  )
+
   it('allows setConfigOption and switchAgent (with pending rewind + summarize) on a Codex session after its provider is deleted', async () => {
     const h = await createMultiHarness({
       providers: [],
