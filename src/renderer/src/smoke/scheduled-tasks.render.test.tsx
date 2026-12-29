@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { BotChat, BotView } from '@shared/bots'
+import { sessionKey } from '@shared/session-keys'
 import type { BackgroundTaskView, ThreadState } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { TaskLive } from '@renderer/features/board/live-rows'
@@ -13,6 +14,7 @@ import { SessionCard } from '@renderer/features/sidebar/session-card'
 import { SessionIndicator } from '@renderer/features/sidebar/session-indicator'
 import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -21,6 +23,34 @@ import { mountGuard, seedStores, settle } from './fixtures'
 const BOT_ID = 'release-bot'
 const SESSION_ID = 'bot-main'
 const NEXT_FIRE_AT = Date.now() + 2 * 60 * 60_000
+const GEMINI = 'Gemini 3.8 Flash'
+const CLAUDE = 'Claude Opus 4.6'
+
+function antigravity(limits: PlanLimit[]): AgentStatus {
+  const agent = useAgentsStore.getState().byId.codex
+  if (!agent) throw new Error('Missing agent fixture')
+  return {
+    ...agent,
+    id: 'antigravity',
+    harnessId: 'antigravity',
+    name: 'Antigravity',
+    account: { kind: 'account', label: 'Antigravity', email: null },
+    limits,
+  }
+}
+
+function windowFor(model: string, reached: boolean, resetsAt: number | null): PlanLimit {
+  const gemini = model === GEMINI
+  return {
+    window: gemini ? 'five_hour_gemini_models' : 'five_hour_claude_and_gpt_models',
+    label: gemini ? '5-hour · Gemini Models' : '5-hour · Claude and GPT models',
+    models: [model],
+    state: reached ? 'reached' : 'ok',
+    usedPercent: reached ? 100 : 25,
+    resetsAt,
+    observedAt: Date.now(),
+  }
+}
 
 function makeChat(id: string, sessionId: string | null, kind: BotChat['kind']): BotChat {
   return { id, kind, title: id, sessionId, createdAt: 1, updatedAt: 1, archived: false }
@@ -43,10 +73,14 @@ function makeScheduledTask(overrides: Partial<BackgroundTaskView> = {}): Backgro
   }
 }
 
-function seedThreadBackground(sessionId: string, tasks: BackgroundTaskView[]): void {
+function seedThreadBackground(
+  sessionId: string,
+  tasks: BackgroundTaskView[],
+  overrides: Partial<Pick<ThreadState['session'], 'agentId' | 'config'>> = {},
+): void {
   const existing = useThreadsStore.getState().replicas[sessionId]?.state
   const state: ThreadState = existing
-    ? { ...existing, session: { ...existing.session, background: tasks } }
+    ? { ...existing, session: { ...existing.session, ...overrides, background: tasks } }
     : ({
         order: [],
         byId: {},
@@ -57,6 +91,7 @@ function seedThreadBackground(sessionId: string, tasks: BackgroundTaskView[]): v
           status: 'ready',
           config: [],
           background: tasks,
+          ...overrides,
         },
       } as unknown as ThreadState)
   useThreadsStore.setState((s) => ({
@@ -198,12 +233,14 @@ describe('scheduled tasks distinction and controls (#11660, #11666)', () => {
   it('retries an Antigravity timer only on a click when reset time is unknown', async () => {
     const summary = useSessionsStore.getState().byId[SESSION_ID]
     if (!summary) throw new Error('Missing timer session')
+    useAgentsStore.getState().setOne(antigravity([windowFor(GEMINI, false, null)]))
     useSessionsStore.setState((s) => ({
       byId: {
         ...s.byId,
         [SESSION_ID]: {
           ...summary,
           agentId: 'antigravity',
+          model: GEMINI,
           lastTurn: {
             endedAt: Date.now() - 60_000,
             reason: 'limit',
@@ -242,6 +279,77 @@ describe('scheduled tasks distinction and controls (#11660, #11666)', () => {
       expect(host).toHaveBeenCalledTimes(2)
     } finally {
       host.mockRestore()
+    }
+  })
+
+  it('uses the selected model and quota on the computer running the timer', async () => {
+    const id = sessionKey('studio', SESSION_ID)
+    const summary = useSessionsStore.getState().byId[SESSION_ID]
+    if (!summary) throw new Error('Missing timer session')
+    const resetsAt = Date.now() + 3_600_000
+    const exhausted = windowFor(GEMINI, true, resetsAt)
+    const available = windowFor(CLAUDE, false, resetsAt)
+    const blocked = windowFor(CLAUDE, true, resetsAt)
+    useAgentsStore.getState().setOne(antigravity([blocked]))
+    setHostAgents('studio', [antigravity([exhausted, available])])
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        [id]: {
+          ...summary,
+          id,
+          agentId: 'antigravity',
+          model: GEMINI,
+          lastTurn: {
+            endedAt: Date.now() - 60_000,
+            reason: 'limit',
+            limit: {
+              window: exhausted.window,
+              label: exhausted.label,
+              account: 'Antigravity',
+              resetsAt,
+            },
+          },
+        } satisfies SessionSummary,
+      },
+    }))
+    const task = makeScheduledTask({ schedule: { mode: 'timer', fireAt: NEXT_FIRE_AT } })
+    const host = vi.spyOn(hostApi, 'host').mockImplementation(() => new Promise<never>(() => {}))
+    try {
+      const board = await mount(<TaskLive sessionId={id} task={task} />)
+      const ask = () => within(board).queryByRole('button', { name: /Ask agent to cancel/ })
+      expect(ask()).toBeNull()
+      expect(board.textContent).toContain('Quota reached')
+      // The live model changes before the summary or the previous turn does.
+      act(() => {
+        seedThreadBackground(id, [task], {
+          agentId: 'antigravity',
+          config: [
+            {
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              value: CLAUDE,
+              choices: [],
+            },
+          ],
+        })
+      })
+      const cancel = within(board).getByRole('button', { name: /Ask agent to cancel/ })
+      expect(host).not.toHaveBeenCalled()
+      fireEvent.click(cancel)
+      expect(host).toHaveBeenCalledExactlyOnceWith('sessions.stopTask', {
+        sessionId: id,
+        taskId: task.id,
+      })
+      act(() => setHostAgents('studio', [antigravity([exhausted, blocked])]))
+      expect(ask()).toBeNull()
+      expect(board.textContent).toContain('Quota reached')
+      expect(host).toHaveBeenCalledTimes(1)
+    } finally {
+      host.mockRestore()
+      act(() => setHostAgents('studio', []))
     }
   })
 

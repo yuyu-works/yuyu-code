@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PlanLimit } from '@shared/agent-host'
 import type { AgentId, BackgroundTaskView, ConfigOption } from '@shared/thread'
 import type { StoredThread } from '../threads/model'
 import type { AgentManager } from '../agents'
@@ -38,6 +39,7 @@ async function createScheduledHarness(options?: {
   repoDir?: string
   storedThreads?: Map<string, StoredThread>
   agentId?: AgentId
+  model?: ConfigOption
   now?: () => number
 }) {
   const dir = options?.dir ?? (await mkdtemp(path.join(os.tmpdir(), 'kettu-sched-tasks-')))
@@ -52,6 +54,7 @@ async function createScheduledHarness(options?: {
   const targets = new Map<string, SessionTarget>()
   const sentPrompts: string[] = []
   const nativeStops: { sessionId: string; taskId: string }[] = []
+  const limits: PlanLimit[] = []
 
   const makeConfig = (): ConfigOption[] => [
     {
@@ -62,12 +65,15 @@ async function createScheduledHarness(options?: {
       value: 'default',
       choices: [{ value: 'default', name: 'Default' }],
     },
+    ...(options?.model ? [options.model] : []),
   ]
 
   const connection: Partial<AgentConnection> = {
     isClosed: false,
     newSession: async () => ({ sessionId: `acp-${++seq}`, config: makeConfig() }),
     resumeSession: async () => ({ config: makeConfig() }),
+    setConfigOption: async (_sessionId, optionId, value) =>
+      makeConfig().map((option) => (option.id === optionId ? { ...option, value } : option)),
     closeSession: async () => {},
     prompt: async (_sid, blocks) => {
       sentPrompts.push(blocksText(blocks))
@@ -120,7 +126,13 @@ async function createScheduledHarness(options?: {
     sessionActivityChanged: () => {},
     signedIn: () => {},
     authRequired: () => {},
-    status: () => ({ capabilities: runtime.init.capabilities, limits: [] }),
+    status: () => ({
+      id: agentId,
+      name: agentId === 'antigravity' ? 'Antigravity' : 'Claude Code',
+      account: null,
+      capabilities: runtime.init.capabilities,
+      limits,
+    }),
     statuses: () => [],
   } as unknown as AgentManager
 
@@ -235,6 +247,7 @@ async function createScheduledHarness(options?: {
     targets,
     sentPrompts,
     nativeStops,
+    limits,
     touched,
     emitAgentExit: () => {
       targets.clear()
@@ -483,10 +496,24 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
     expect(h.sentPrompts).toEqual([])
   })
 
-  it('lets a user retry one Antigravity timer cancellation without a known reset time', async () => {
+  async function limitedAntigravityTimer(resetIn: number | null) {
     let now = Date.UTC(2026, 11, 25, 10)
     const agentId = 'antigravity'
-    const h = await createScheduledHarness({ agentId, now: () => now })
+    const h = await createScheduledHarness({
+      agentId,
+      now: () => now,
+      model: {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'gemini-4-neon',
+        choices: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+        ],
+      },
+    })
     const { id } = await h.sessions.create({
       agentId,
       projectPath: h.repoDir,
@@ -517,26 +544,79 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
       ],
     })
     h.sentPrompts.length = 0
+    const exhausted: PlanLimit = {
+      window: 'five_hour_gemini_models',
+      label: '5-hour · Gemini Models',
+      state: 'reached',
+      models: ['Gemini 4 Neon'],
+      observedAt: now,
+      usedPercent: 100,
+      resetsAt: resetIn === null ? null : now + resetIn,
+    }
     const record = h.sessions['recordOf'](id)
     record.lastTurn = {
       endedAt: now,
       reason: 'limit',
       failureReason: 'usage_limit',
       limit: {
-        window: 'five_hour_gemini_models',
+        window: exhausted.window,
         account: 'Antigravity',
-        label: '5h',
-        resetsAt: null,
+        label: exhausted.label,
+        resetsAt: exhausted.resetsAt,
       },
     }
+    const cancelOnce = async () => {
+      expect(h.sessions.summary(id).lastTurn?.reason).toBe('limit')
+      expect(h.sentPrompts).toEqual([])
+      await h.sessions.stopTask(id, task.id)
+      await vi.waitFor(() =>
+        expect(h.sentPrompts).toEqual(['Cancel scheduled job timer-1 using CronDelete.']),
+      )
+      expect(h.nativeStops).toEqual([])
+    }
+    const advance = () => {
+      now += 60_000
+      return now
+    }
+    return { h, id, task, exhausted, advance, cancelOnce }
+  }
+
+  it('lets a user retry one Antigravity timer cancellation without a known reset time', async () => {
+    const { advance, cancelOnce } = await limitedAntigravityTimer(null)
     // The quota recovers without a new turn or an updated reset timestamp.
-    now += 60_000
-    expect(h.sessions.summary(id).lastTurn?.reason).toBe('limit')
+    advance()
+    await cancelOnce()
+  })
+
+  it('uses the newly selected model for timer cancellation before another turn', async () => {
+    const { h, id, task, exhausted, cancelOnce } = await limitedAntigravityTimer(3_600_000)
+    h.limits.push(exhausted, {
+      window: 'seven_day_claude_and_gpt_models',
+      label: 'Weekly · Claude and GPT models',
+      models: ['Claude Opus 4.6'],
+      observedAt: exhausted.observedAt,
+      state: 'ok',
+      usedPercent: 10,
+      resetsAt: null,
+    })
+    expect(h.sessions.summary(id).model).toBe('gemini-4-neon')
+    await expect(h.sessions.stopTask(id, task.id)).rejects.toThrow(/usage limit reached/i)
     expect(h.sentPrompts).toEqual([])
-    await h.sessions.stopTask(id, task.id)
-    await vi.waitFor(() =>
-      expect(h.sentPrompts).toEqual(['Cancel scheduled job timer-1 using CronDelete.']),
-    )
-    expect(h.nativeStops).toEqual([])
+
+    await h.sessions.setConfigOption(id, 'model', 'claude-opus-4-6')
+    expect(h.sessions.summary(id).model).toBe('claude-opus-4-6')
+    expect(h.sessions.summary(id).lastTurn?.limit?.resetsAt).toBe(exhausted.resetsAt)
+    await cancelOnce()
+  })
+
+  it('rechecks a timer cancellation when the model recovers without a reset time', async () => {
+    const { h, id, task, exhausted, advance, cancelOnce } = await limitedAntigravityTimer(null)
+    h.limits.push(exhausted)
+    await expect(h.sessions.stopTask(id, task.id)).rejects.toThrow(/usage limit reached/i)
+    expect(h.sentPrompts).toEqual([])
+
+    h.limits[0] = { ...exhausted, observedAt: advance(), state: 'ok', usedPercent: 15 }
+    expect(h.sessions.summary(id).lastTurn?.limit?.resetsAt).toBeNull()
+    await cancelOnce()
   })
 })
