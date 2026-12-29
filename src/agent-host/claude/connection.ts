@@ -128,8 +128,8 @@ import {
 import { linkedSkillsOff, ownItemsOff } from './own-items'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
-import { clearTurnTimers, resumedBeforeSteer, resumeTurnActivity } from './round-resume'
-import { followSteer, loseSteers, steersRead, turnSettled, withdrawSteers } from './unread-steers'
+import { clearTurnTimers, preSteerResult, resumeTurnActivity } from './round-resume'
+import { loseSteers, turnSettled, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { paced, ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
@@ -167,10 +167,25 @@ import {
   hasDirectRef,
   rewindCut,
   RewindPointMissing,
-  transcriptRecords,
   type TranscriptRecord,
 } from './rewind'
+import { readTranscriptRecords, type ReadTranscriptOptions } from './transcript-stream'
 import { titleGivenByUser } from './title-source'
+import {
+  cancelSteerState,
+  canSteer,
+  collectCapabilities,
+  createForegroundSteerState,
+  dispatchSteer,
+  followForegroundMessage,
+  handleCommandLifecycle,
+  isBackgroundTasksDisabled,
+  markSteersRead,
+  promoteQuickReply,
+  resetSteerState,
+  type ForegroundSteerState,
+  type HeldQuickReply,
+} from './quick-reply'
 import { TerminalCommands } from './terminal-commands'
 import { askedQuestions, toolView } from './tools'
 import { WakeCause } from './wake-cause'
@@ -588,6 +603,12 @@ interface Session {
   suggestionsEnabled: boolean
   /** Last pause state sent via `set_prompt_suggestions_paused` (a new CLI process starts unpaused). */
   suggestionsPaused: boolean
+  /** Runtime capability flags advertised by this CLI process (`initializationResult().capabilities`). */
+  capabilities: Set<string>
+  /** Unread quick-reply steers by message uuid, kept so the user can escalate one to `priority: 'now'`. */
+  quickReplies: Map<string, HeldQuickReply>
+  /** Active top-level foreground tool calls and steers waiting to background them. */
+  foregroundSteer: ForegroundSteerState
 }
 
 interface PendingPrompt {
@@ -1021,6 +1042,8 @@ export interface ClaudeConnectionOptions {
   postResultIdleMs?: number
   /** Override the intermediate-`idle` grace window while awaiting a steered segment (ms), for tests. */
   steerIdleGraceMs?: number
+  /** Override streaming JSONL transcript reader chunk/line limits, for tests. */
+  transcriptOptions?: ReadTranscriptOptions
 }
 
 export class ClaudeConnection implements AgentConnection {
@@ -1057,6 +1080,7 @@ export class ClaudeConnection implements AgentConnection {
   private readonly wakeupHandoffMs: number
   private readonly postResultIdleMs: number
   private readonly steerIdleGraceMs: number
+  private readonly transcriptOptions?: ReadTranscriptOptions
 
   constructor(
     private readonly context: HostedContext,
@@ -1071,6 +1095,7 @@ export class ClaudeConnection implements AgentConnection {
     this.wakeupHandoffMs = options?.wakeupHandoffMs ?? WAKEUP_HANDOFF_MS
     this.postResultIdleMs = options?.postResultIdleMs ?? POST_RESULT_IDLE_MS
     this.steerIdleGraceMs = options?.steerIdleGraceMs ?? STEER_IDLE_GRACE_MS
+    this.transcriptOptions = options?.transcriptOptions
   }
 
   get isClosed(): boolean {
@@ -1154,7 +1179,7 @@ export class ClaudeConnection implements AgentConnection {
     return env[CONFIG_DIR] || path.join(home, '.claude')
   }
 
-  /** A session's transcript as records, read whole; a cut needs the turns a compaction folded. */
+  /** A session's transcript as records, streamed line by line; a cut needs the turns a compaction folded. */
   private async transcript(sessionId: string, cwd: string, missingPoint = false) {
     const root = path.join(this.configFolder(), 'projects')
     const file = await findClaudeTranscript(root, cwd, sessionId)
@@ -1162,7 +1187,7 @@ export class ClaudeConnection implements AgentConnection {
       if (missingPoint) throw new RewindPointMissingError(t('rewind.noPoint'))
       throw new AgentRequestError('agent_error', t('agentRun.noSession', { id: sessionId }))
     }
-    return transcriptRecords(await readFile(file, 'utf8'))
+    return await readTranscriptRecords(file, this.transcriptOptions)
   }
 
   async initialize(_appVersion: string, signal?: AbortSignal): Promise<AgentInit> {
@@ -1213,6 +1238,7 @@ export class ClaudeConnection implements AgentConnection {
         quietSteering: true,
         stepSteering: true,
         behindCallsSteering: true,
+        quickReply: true,
         rewind: true,
         additionalDirectories: true,
         mcpHttp: true,
@@ -1577,7 +1603,7 @@ export class ClaudeConnection implements AgentConnection {
     title: string | null,
   ): Promise<RewoundSession> {
     const sdk = this.requireSdk()
-    let source: ReturnType<typeof transcriptRecords>
+    let source: TranscriptRecord[]
     let upTo: string | null
     try {
       source = await this.transcript(sessionId, cwd, true)
@@ -1778,6 +1804,9 @@ export class ClaudeConnection implements AgentConnection {
       stepApprovedTools: new Set(),
       suggestionsEnabled: false,
       suggestionsPaused: false,
+      capabilities: new Set(),
+      quickReplies: new Map(),
+      foregroundSteer: createForegroundSteerState(),
     }
     // A fork that reads another session's history keeps no log of its own to go on from.
     if (how.resume && !how.from) void this.inheritTotals(session, previous?.totals ?? null)
@@ -1899,6 +1928,11 @@ export class ClaudeConnection implements AgentConnection {
     const startEffort = startingEffort(pinnedEffort, session.customEffortLevels)
     session.provider = providerKey((name) =>
       effectiveClaudeEnv(env as Env, effectiveTitleSettings, name, cliPlatform),
+    )
+    session.foregroundSteer.disabled = isBackgroundTasksDisabled(
+      env as Env,
+      effectiveTitleSettings,
+      cliPlatform,
     )
     session.titleConfig = {
       customGateway:
@@ -2256,6 +2290,7 @@ export class ClaudeConnection implements AgentConnection {
       session.version = init.claude_code_version
       this.cliVersion = init.claude_code_version
     }
+    session.capabilities = collectCapabilities(init.capabilities)
     session.commands = init.commands ?? []
     session.terminal = new Set(this.terminalCommands.namesFor(session.version))
     session.config = buildConfig(
@@ -2318,6 +2353,7 @@ export class ClaudeConnection implements AgentConnection {
     if (session.turn) clearTurnTimers(session.turn)
     session.stoppedTasks.clear()
     session.pluginCheckedTools.clear()
+    resetSteerState(session)
     const { query, input, process: child } = session
     session.query = null
     session.input = null
@@ -2380,6 +2416,7 @@ export class ClaudeConnection implements AgentConnection {
       this.clearWakeupHandoff(session)
       session.stoppedTasks.clear()
       session.pluginCheckedTools.clear()
+      resetSteerState(session)
       session.query = null
       session.input?.close()
       session.input = null
@@ -2394,6 +2431,7 @@ export class ClaudeConnection implements AgentConnection {
     if (current || !session.query) loseSteers(session)
     if (!turn || (!current && session.query)) return
     session.turn = null
+    resetSteerState(session)
     clearTurnTimers(turn)
     if (this.done) turn.reject(this.closedError())
     else if (turn.cancelled) turn.resolve(this.turnResult(turn, 'cancelled'))
@@ -2412,6 +2450,7 @@ export class ClaudeConnection implements AgentConnection {
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
     if (!session.options.hidden) session.wake.observe(message)
+    followForegroundMessage(session, message, this.context.hooks)
     this.limitsSessions.note(session, message)
     let turn = session.turn
     if (message.type === 'system') {
@@ -2425,6 +2464,7 @@ export class ClaudeConnection implements AgentConnection {
             if (typeof name === 'string' && name) session.skills.add(name)
           }
         }
+        collectCapabilities(system.capabilities, session.capabilities)
         const version = session.version ?? system.claude_code_version
         if (typeof version === 'string') {
           this.cliVersion = version
@@ -2504,9 +2544,16 @@ export class ClaudeConnection implements AgentConnection {
       } else if (system.subtype === 'session_title_changed') {
         if (session.options.hidden) return
       }
+    } else if (message.type === 'command_lifecycle') {
+      const lifecycle = message as CommandLifecycleMessage
+      handleCommandLifecycle(session, turn, lifecycle)
+      const { command_uuid: uuid, state } = lifecycle
+      if (state === 'cancelled') this.settleHeld(session, uuid, 'unread')
+      else if (state === 'completed') this.settleHeld(session, uuid, 'read')
+      return
     } else if (message.type === 'user') {
       const user = message as UserMessage
-      if (user.isReplay) steersRead(session, [user.uuid])
+      if (user.isReplay) markSteersRead(session, [user.uuid])
       // 某些 CLI 路径在后台任务完成后可能跳过 init/running 直接回放 <task-notification> 唤醒新一轮。
       if (!turn && !session.options.hidden && isTaskNotificationUser(user)) {
         turn = this.agentTurn(session)
@@ -2622,11 +2669,6 @@ export class ClaudeConnection implements AgentConnection {
       return
     } else if (message.type === 'prompt_suggestion') {
       this.suggested(session, message as PromptSuggestionMessage)
-      return
-    } else if (message.type === 'command_lifecycle') {
-      const { command_uuid: uuid, state } = message as CommandLifecycleMessage
-      if (state === 'cancelled') this.settleHeld(session, uuid, 'unread')
-      else if (state === 'completed') this.settleHeld(session, uuid, 'read')
       return
     } else if (message.type === 'stream_event') {
       const stream = message as StreamEvent
@@ -2947,7 +2989,7 @@ export class ClaudeConnection implements AgentConnection {
     // A steered turn runs on after the part the steering stopped, so its latest result says.
     const aborted =
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
-    steersRead(session, resultUuids)
+    markSteersRead(session, resultUuids)
     if (!aborted && resultUuids.length === 0) {
       // Older CLIs without `user_message_uuid(s)` cannot distinguish pre-steer from post-steer
       // completed results, so a non-aborted result completes any pending steers.
@@ -2983,8 +3025,7 @@ export class ClaudeConnection implements AgentConnection {
       turn.stopReason = 'end_turn'
     }
     if (waitingForSteer) {
-      const resumed = resumedBeforeSteer(aborted)
-      if (resumed) this.tellTurn(session, resumed)
+      this.deliver({ sessionId: session.id, map: (ctx) => preSteerResult(ctx, aborted) })
       // Do not settle on an aborted pre-steer segment or on a completed result whose explicit
       // `user_message_uuid(s)` proves it finished before an injected steer was consumed.
       turn.lastReply = null
@@ -3131,6 +3172,7 @@ export class ClaudeConnection implements AgentConnection {
     if (!turn) return
     session.turn = null
     session.wake.endRequest()
+    resetSteerState(session)
     clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
@@ -3496,12 +3538,18 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  private send(session: Session, blocks: readonly PromptBlock[], at?: 'now' | 'next'): string {
+  private send(
+    session: Session,
+    blocks: readonly PromptBlock[],
+    at?: 'now' | 'next',
+    options?: { quickReply?: true },
+  ): string {
     const content = promptContent(blocks)
     this.context.hooks.traffic('out', {
       method: at ? 'steer' : 'prompt',
       sessionId: session.id,
       blocks: content.map((block) => block.type),
+      ...(options?.quickReply ? { quickReply: true } : {}),
     })
     const text = withoutAhead(
       blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n'),
@@ -3517,6 +3565,7 @@ export class ClaudeConnection implements AgentConnection {
       uuid,
       session_id: session.id,
       ...(at ? { priority: at } : {}),
+      ...(options?.quickReply ? { quick_reply: true } : {}),
     })
     session.turn?.sent.add(uuid)
     return uuid
@@ -3792,34 +3841,31 @@ export class ClaudeConnection implements AgentConnection {
     options?: PromptOptions,
   ): Promise<SteerOutcome> {
     const session = this.sessions.get(sessionId)
-    if (
-      this.done ||
-      !session?.turn ||
-      !session.input ||
-      !session.query ||
-      session.stale ||
-      session.turn.cancelled ||
-      session.turn.texts !== null ||
-      session.turn.resultSettling ||
-      (session.process &&
-        (session.process.exitCode !== null ||
-          session.process.signalCode !== null ||
-          session.process.stdin?.writableEnded === true))
-    ) {
-      return 'promptRequired'
-    }
-    const { turn } = session
+    if (!canSteer(this.done, session)) return 'promptRequired'
+    const turn = session.turn!
     if (options?.quiet) return leaveNote(turn, prompt)
-    // `next` waits for the calls that run, and for an answer to end; `now` stops both.
     if (options?.behindCalls) {
       session.held.set(this.send(session, prompt, 'next'), options.behindCalls)
       return 'held'
     }
-    const at = options?.betweenSteps ? 'next' : 'now'
-    const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
-    const uuid = this.send(session, sent, at)
-    turn.pendingSteers.add(followSteer(session, uuid, options))
+    dispatchSteer(session, prompt, options, (at, opts) => {
+      const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
+      return this.send(session, sent, at, opts)
+    })
     return 'injected'
+  }
+
+  promoteSteer(
+    sessionId: string,
+    messageRef: string,
+  ): Promise<{ interrupted: boolean; ref?: string }> {
+    const session = this.sessions.get(sessionId)
+    return promoteQuickReply(
+      () => this.done,
+      session,
+      messageRef,
+      (prompt, at) => this.send(session!, prompt, at),
+    )
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -3839,6 +3885,7 @@ export class ClaudeConnection implements AgentConnection {
     turn.cancelled = true
     turn.awaitingSteer = false
     turn.pendingSteers.clear()
+    cancelSteerState(session)
     clearTurnTimers(turn)
     // Ahead of the stop, after which Claude Code would go on with them by itself.
     void this.takeBackHeld(session, false)
@@ -4540,6 +4587,8 @@ export class ClaudeConnection implements AgentConnection {
     )
     const entryId = toolEntryId(ctx, permission.toolUseID)
     const mcpOrigin = mcpCallOf(toolName)
+    const waitingToolId = !permission.agentID ? permission.toolUseID : null
+    if (waitingToolId) session.foregroundSteer.awaitingPermission.add(waitingToolId)
     let picked: { optionId: string; note?: string } | null
     try {
       const answer = optionAnswer(
@@ -4569,6 +4618,8 @@ export class ClaudeConnection implements AgentConnection {
     } catch {
       // Withdrawn: Claude Code no longer waits for the answer.
       return permissionResult(null, input, permission)
+    } finally {
+      if (waitingToolId) session.foregroundSteer.awaitingPermission.delete(waitingToolId)
     }
     const optionId = picked?.optionId ?? null
     const result = plan

@@ -6,6 +6,7 @@ import enYuyu from './locales/en/yuyu.json'
 import zhHost from './locales/zh-CN/host.json'
 import zhYuyu from './locales/zh-CN/yuyu.json'
 import { relatedMessageText } from './related-message'
+import { isLatestLimitContinueNotice } from './limit-reached-notice'
 import {
   applyPatchInPlace,
   applyPatches,
@@ -21,7 +22,6 @@ import {
   isAttachment,
   isDiffHunk,
   isYuyuDividerEvent,
-  isLatestLimitContinueNotice,
   isMemoryProposal,
   isMemoryStep,
   isOptimisticSendingId,

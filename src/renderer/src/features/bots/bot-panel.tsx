@@ -45,6 +45,7 @@ import { useTranslation } from 'react-i18next'
 import { i18n } from '@renderer/lib/i18n'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  botDeliveryHasPr,
   botDeliveryMerged,
   botDeliveryPr,
   type BotDelivery,
@@ -1955,25 +1956,31 @@ export function TaskRow({
         {!offline &&
           (choosing ? (
             <>
-              {request.delivery?.base && (
+              {(request.delivery?.base || botDeliveryHasPr(request.delivery)) && (
                 <DeliveryMergeButton
                   type="button"
                   size="xs"
                   disabled={busy}
                   onClick={() => actions.deliver(request, 'merge')}
-                  base={request.delivery.base}
-                  label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
+                  base={request.delivery?.base ?? null}
+                  label={
+                    request.delivery?.base
+                      ? t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })
+                      : t('delivery.mergeAny')
+                  }
                 />
               )}
-              <Button
-                type="button"
-                variant={request.delivery?.base ? 'outline' : 'default'}
-                size="xs"
-                disabled={busy}
-                onClick={() => actions.deliver(request, 'push_pr')}
-              >
-                {t('delivery.pushPr')}
-              </Button>
+              {!botDeliveryHasPr(request.delivery) && (
+                <Button
+                  type="button"
+                  variant={request.delivery?.base ? 'outline' : 'default'}
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => actions.deliver(request, 'push_pr')}
+                >
+                  {t('delivery.pushPr')}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -2461,19 +2468,22 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const triaging = delivery.triaging === true && !discarded && !merged && !passed
   const pr = botDeliveryPr(delivery)
   out.push({
     state: discarded
       ? 'bad'
       : passed
         ? 'done'
-        : steps.some((step) => step.state === 'failed')
-          ? 'bad'
-          : steps.length > 0 && steps.every((step) => step.state === 'done')
-            ? 'done'
-            : steps.some((step) => step.state === 'running')
-              ? 'run'
-              : 'todo',
+        : triaging
+          ? 'run'
+          : steps.some((step) => step.state === 'failed')
+            ? 'bad'
+            : steps.length > 0 && steps.every((step) => step.state === 'done')
+              ? 'done'
+              : steps.some((step) => step.state === 'running')
+                ? 'run'
+                : 'todo',
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')

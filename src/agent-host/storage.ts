@@ -3,6 +3,7 @@
 import { workflowReturnsOf, type WorkflowReturn } from './sessions/workflow-returns'
 import { access, copyFile, link, open, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { parseStoredSessionGoal, type SessionGoal } from '@shared/session-goal'
 import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   sanitizeContinuePaused,
@@ -972,6 +973,8 @@ export interface SessionRecord {
   lastTurn?: LastTurn
   /** Host-only fingerprint of the account, session and turn that produced a quota pause. */
   limitActivityOwner?: string
+  /** True when the user explicitly clicked "continue at the reset" on a stopped session. */
+  manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
   cancelledLimit?: CancelledLimitWindow
   /** An edit from a message set the turns from it aside; its agent's session is cut at the next send. */
@@ -1006,6 +1009,8 @@ export interface SessionRecord {
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
   importInfo?: SessionImportInfo
+  /** Active or paused native harness goal (e.g. Kimi Code); absent when none. */
+  goal?: SessionGoal
   /** Entry ids of non-blocking decision cards still waiting for an answer while not live. */
   waitingDecisions?: string[]
   /** True once the session has recorded at least one conversation message or dispatch card. */
@@ -2472,6 +2477,7 @@ export function parseSessionsFile(
       ...(isString(item.limitActivityOwner) && /^[a-f0-9]{64}$/.test(item.limitActivityOwner)
         ? { limitActivityOwner: item.limitActivityOwner }
         : {}),
+      ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
       ...rewoundOf(item.rewound),
       ...carriedOf(item.carried),
@@ -2490,6 +2496,7 @@ export function parseSessionsFile(
       ...(item.importTitleChecked === true ? { importTitleChecked: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
+      ...parseStoredSessionGoal(item.goal),
       ...waitingDecisionsOf(item.waitingDecisions),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
       ...interruptedOf(item.interrupted),
@@ -2971,6 +2978,7 @@ function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
       ...(waitingBackground ? { waitingBackground } : {}),
       ...(scheduled ? { scheduled } : {}),
       ...(fromVersion ? { fromVersion } : {}),
+      ...(value.hostOnly === true ? { hostOnly: true } : {}),
     },
   }
 }

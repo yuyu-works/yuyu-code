@@ -417,6 +417,19 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', beforeOffset: -1 }))
   })
 
+  it('validates sessionId and action for sessions.goalAction', () => {
+    const goalAction = posix['sessions.goalAction']
+    for (const action of ['pause', 'resume', 'cancel'] as const) {
+      expect(goalAction({ sessionId: 's', action, extra: 1 })).toEqual({
+        sessionId: 's',
+        action,
+      })
+    }
+    rejects(() => goalAction({ sessionId: 's' }))
+    rejects(() => goalAction({ sessionId: 's', action: 'stop' }))
+    rejects(() => goalAction({ action: 'pause' }))
+  })
+
   it('takes a side question, its quote and the agent picked to answer it', () => {
     expect(posix['sessions.sideAsk']({ sessionId: 's', question: 'Why?', other: 1 })).toEqual({
       sessionId: 's',
@@ -5322,6 +5335,15 @@ describe('worktree requests', () => {
       posix['bots.deliveryAction']({ requestId: 'r', action: 'discard', expected: shown }),
     ).toEqual({ requestId: 'r', action: 'discard', expected: shown })
     expect(
+      posix['bots.deliveryAction']({
+        requestId: 'r',
+        action: 'merge',
+        note: 'do not touch config',
+      }),
+    ).toEqual({ requestId: 'r', action: 'merge', note: 'do not touch config' })
+    rejects(() => posix['bots.deliveryAction']({ requestId: 'r', action: 'merge', note: '' }))
+    rejects(() => posix['bots.deliveryAction']({ requestId: 'r', action: 'merge', note: 123 }))
+    expect(
       posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l', expected: shown }),
     ).toEqual({ taskId: 't-0123456789ab', lane: 'l', expected: shown })
     rejects(() => posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l' }))
@@ -7386,6 +7408,92 @@ describe('worktree requests', () => {
     )
   })
 
+  it('validates cross-host agent handoff RPC methods (#12766)', () => {
+    expect(
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        sourceHostName: 'Host A',
+        text: 'Please take over this task',
+        contextSummary: 'Short context',
+        title: 'Take over task',
+        mode: 'read-only',
+        callerLevel: 'commands',
+        origin: 'owner',
+        chain: ['bot-1'],
+        fromBotId: 'bot-1',
+        fromBotName: 'Alpha',
+        fromBotHandle: 'alpha',
+        allowedByOwner: true,
+        requestId: 'rho-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      sourceSessionId: 'sess-a',
+      sourceHostId: 'host-a',
+      sourceHostName: 'Host A',
+      text: 'Please take over this task',
+      contextSummary: 'Short context',
+      title: 'Take over task',
+      mode: 'read-only',
+      callerLevel: 'commands',
+      origin: 'owner',
+      chain: ['bot-1'],
+      fromBotId: 'bot-1',
+      fromBotName: 'Alpha',
+      fromBotHandle: 'alpha',
+      allowedByOwner: true,
+      requestId: 'rho-1',
+    })
+    rejects(() =>
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        text: '   ',
+        callerLevel: 'commands',
+        origin: 'owner',
+        chain: [],
+        fromBotId: null,
+      }),
+    )
+    rejects(() =>
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        text: 'hello',
+        callerLevel: 'commands',
+        origin: 'invalid',
+        chain: [],
+        fromBotId: null,
+      }),
+    )
+    expect(posix['bots.agentHandoffResult']({ handoffId: 'ho-1' })).toEqual({ handoffId: 'ho-1' })
+    rejects(() => posix['bots.agentHandoffResult']({ handoffId: '' }))
+    expect(
+      posix['bots.agentHandoffFollowUp']({
+        handoffId: 'ho-1',
+        sourceSessionId: 'sess-a',
+        text: 'Follow up detail',
+        now: true,
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      sourceSessionId: 'sess-a',
+      text: 'Follow up detail',
+      now: true,
+    })
+    rejects(() =>
+      posix['bots.agentHandoffFollowUp']({
+        handoffId: 'ho-1',
+        sourceSessionId: 'sess-a',
+        text: '  ',
+      }),
+    )
+  })
+
   it('validates bots.show with a bounded botId or null (#3473)', () => {
     expect(posix['bots.show']({ botId: 'bot-aabbcc112233' })).toEqual({
       botId: 'bot-aabbcc112233',
@@ -8412,6 +8520,17 @@ describe('static model provider requests', () => {
 
   it('validates all agentInbox.* RPC params', () => {
     // agentInbox.list
+    const paged = { page: 200, cursor: 'open:5:ibx-1', finished: true }
+    expect(posix['agentInbox.list'](paged)).toEqual(paged)
+    expect(posix['agentInbox.list']({ page: 500, cursor: null })).toEqual({
+      page: 500,
+      cursor: null,
+    })
+    rejects(() => posix['agentInbox.list']({ page: 0 }))
+    rejects(() => posix['agentInbox.list']({ page: 501 }))
+    rejects(() => posix['agentInbox.list']({ page: 1.5 }))
+    rejects(() => posix['agentInbox.list']({ page: '200' }))
+    rejects(() => posix['agentInbox.list']({ page: 200, cursor: 'x'.repeat(201) }))
     expect(posix['agentInbox.list'](undefined)).toEqual({})
     expect(posix['agentInbox.list']({})).toEqual({})
     expect(posix['agentInbox.list']({ status: 'open', limit: 25, extra: 1 })).toEqual({
@@ -8434,6 +8553,12 @@ describe('static model provider requests', () => {
     rejects(() => posix['agentInbox.list']({ cursor: '' }))
     rejects(() => posix['agentInbox.list']({ cursor: 1_000 }))
     rejects(() => posix['agentInbox.list']({ cursor: 'o'.repeat(200) }))
+    expect(posix['agentInbox.list']({ status: 'all', finished: true })).toEqual({
+      status: 'all',
+      finished: true,
+    })
+    rejects(() => posix['agentInbox.list']({ finished: false }))
+    rejects(() => posix['agentInbox.list']({ finished: 'yes' }))
 
     // agentInbox.answer
     expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({
@@ -8451,6 +8576,21 @@ describe('static model provider requests', () => {
       answer: { option: 'opt-b', text: 'use B' },
       label: 'Switched to B',
     })
+    // Replies over the 160-char label cap (up to 4,000 chars) are valid when label is omitted or bounded (#12952).
+    const reply161 = 'a'.repeat(161)
+    const reply4000 = 'b'.repeat(4_000)
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply161 } })).toEqual({
+      id: 'ibx-1',
+      answer: { text: reply161 },
+    })
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply4000 } })).toEqual({
+      id: 'ibx-1',
+      answer: { text: reply4000 },
+    })
+    rejects(() =>
+      posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply161 }, label: reply161 }),
+    )
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: 'c'.repeat(4_001) } }))
     rejects(() => posix['agentInbox.answer']({ id: '', answer: 'approve' }))
     rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: {} }))
     rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: '   ' } }))
@@ -8497,6 +8637,26 @@ describe('static model provider requests', () => {
     })
     rejects(() => posix['agentInbox.archiveReports']('bad'))
     rejects(() => posix['agentInbox.archiveReports']({ autoGeneratedOnly: 'yes' }))
+
+    // agentInbox.mute, agentInbox.removeSender, agentInbox.restoreSender
+    expect(
+      posix['agentInbox.mute']({ sender: { kind: 'session', id: 's1' }, muted: true }),
+    ).toEqual({ sender: { kind: 'session', id: 's1' }, muted: true })
+    expect(
+      posix['agentInbox.mute']({ sender: { kind: 'routine', id: 'r1' }, muted: false }),
+    ).toEqual({ sender: { kind: 'routine', id: 'r1' }, muted: false })
+    rejects(() => posix['agentInbox.mute']({ sender: { kind: 'bad', id: 's1' }, muted: true }))
+    rejects(() => posix['agentInbox.mute']({ sender: { kind: 'session', id: '' }, muted: true }))
+    rejects(() => posix['agentInbox.mute']({ sender: { kind: 'session', id: 's1' }, muted: 'yes' }))
+
+    expect(posix['agentInbox.removeSender']({ sender: { kind: 'bot', id: 'b1' } })).toEqual({
+      sender: { kind: 'bot', id: 'b1' },
+    })
+    expect(posix['agentInbox.restoreSender']({ sender: { kind: 'task', id: 't1' } })).toEqual({
+      sender: { kind: 'task', id: 't1' },
+    })
+    rejects(() => posix['agentInbox.removeSender']({ sender: { kind: 'unknown', id: 'x' } }))
+    rejects(() => posix['agentInbox.restoreSender']({}))
   })
 
   it('validates lazy archived session RPCs and excludeArchived on sessions.list', () => {

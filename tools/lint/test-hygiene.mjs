@@ -83,6 +83,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
   // These rules guard against crashes that only show at runtime.
   'tools/lint/eslint-plugin.test.mjs',
+  // Guards harness lag/drift classification and issue deduplication without touching harness-checks.json.
+  'tools/harness-checks/drift-logic.test.mjs',
 ])
 
 const STATIC_RENDER_REGRESSIONS = new Set([

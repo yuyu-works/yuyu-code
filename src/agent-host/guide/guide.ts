@@ -286,7 +286,7 @@ export function guidePrompt(
   const surfacePairs: [string, GuideTopic][] = [
     ["Kettu's browser", 'browser'],
     ['a phone device', 'devices'],
-    ['a terminal', 'terminals'],
+    ['a visible terminal tab in Kettu', 'terminals'],
     ["the user's desktop apps", 'computer'],
   ]
   const activeSurfaces = surfacePairs.filter(([, topic]) => topicVisible(topic))
@@ -334,6 +334,10 @@ export function guidePrompt(
         'AGENTS.md) and user preferences always take precedence when they specify a different ' +
         'verification workflow.'
       : ''
+  const terminalNote = topicVisible('terminals')
+    ? 'Use your own shell for ordinary one-shot commands (such as git log or rg); they do not ' +
+      `need ${skills ? `the ${skillName('terminals')} skill` : `the terminals topic of ${GUIDE_TOOL}`}.`
+    : ''
   const diagrams =
     'Kettu draws mermaid and svg code blocks in replies as diagrams: draw a flowchart or any other ' +
     'diagram with one of them, never as ASCII art or box-drawing characters.'
@@ -365,7 +369,9 @@ export function guidePrompt(
       : `${intro}.${skillsHint}`
   const updates =
     'Tell the user what you are doing in plain language without naming skills, tools or the MCP server.'
-  const guide = [head, TOOL_PREFERENCE, updates, reach, check, diagrams].filter(Boolean).join(' ')
+  const guide = [head, TOOL_PREFERENCE, updates, terminalNote, reach, check, diagrams]
+    .filter(Boolean)
+    .join(' ')
   return options.replyCards ? `${guide}\n\n${options.replyCards}` : guide
 }
 
@@ -512,9 +518,9 @@ export function serviceInstructions(
     const tabsOn = hasTool('browser_tabs')
     const tail =
       navOn && tabsOn
-        ? ' Reuse your active tab with browser_navigate, keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
+        ? ' Reuse your active tab; external temporary tabs close at turn end unless keep_open is true (or browser_tabs (action: "close")).'
         : navOn
-          ? ' Reuse your active tab with browser_navigate and keep user-facing tabs open.'
+          ? ' Reuse your active tab; external temporary tabs close at turn end unless keep_open is true.'
           : tabsOn
             ? ' Keep user-facing tabs open, and close temporary verification tabs with browser_tabs (action: "close").'
             : ''

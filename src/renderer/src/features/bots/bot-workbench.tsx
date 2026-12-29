@@ -157,6 +157,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
+  botChatStartOverride,
   botEmptyStartKey,
   botsOn,
   isDefaultBotEmptyStart,
@@ -1731,6 +1732,7 @@ export function BotEmptyComposer({
             agentId: start.agentId,
             model: start.model,
             effort: start.effort,
+            serviceTier: start.serviceTier,
             mode: start.mode,
             level: chatLevel,
           }
@@ -1743,6 +1745,7 @@ export function BotEmptyComposer({
       start.agentId,
       start.model,
       start.effort,
+      start.serviceTier,
       start.mode,
       chatLevel,
     ],
@@ -1823,19 +1826,8 @@ export function BotEmptyComposer({
     sendingRef.current = true
     setSending(true)
     setPendingPrompt({ key: chatKey, content, startedAt: Date.now() })
-    // Only send overrides that differ from the Bot's defaults (including explicit native mode).
-    const picked =
-      start.agentId !== bot.agentId ||
-      start.model !== bot.model ||
-      start.effort !== bot.effort ||
-      start.mode !== null
-        ? {
-            agentId: start.agentId,
-            model: start.model,
-            effort: start.effort,
-            ...(start.mode !== null ? { mode: start.mode } : {}),
-          }
-        : undefined
+    // Only send overrides that differ from the Bot's defaults (including explicit native mode or speed tier).
+    const picked = botChatStartOverride(bot, start)
     const made = draftSend(draft, rawBotId(bot.id), taken, [shownChat.id, picked ?? null])
     try {
       const res = await sendChat(bot.id, shownChat.id, text, {
@@ -1975,17 +1967,15 @@ export function BotEmptyComposer({
       <ThemeRegionBackground region="composer" />
       <ChatComposer
         top={
-          stash.items.length > 0 ? (
-            <PromptStashTray
-              scopeKey={draft}
-              items={stash.items}
-              draft={stash.draft}
-              disabled={stash.disabled}
-              onRestore={stash.restoreEntry}
-              onRemove={stash.removeEntry}
-              onClearAll={stash.clearAll}
-            />
-          ) : undefined
+          <PromptStashTray
+            scopeKey={draft}
+            items={stash.items}
+            draft={stash.draft}
+            disabled={stash.disabled}
+            onRestore={stash.restoreEntry}
+            onRemove={stash.removeEntry}
+            onClearAll={stash.clearAll}
+          />
         }
         field={
           <PromptBox
@@ -2027,20 +2017,24 @@ export function BotEmptyComposer({
         extra={
           <PromptStashTrigger
             draft={stash.draft}
+            count={stash.items.length}
             disabled={stash.disabled}
             onStash={stash.stashCurrent}
+            onToggleTray={stash.toggleTray}
           />
         }
         modelSlot={
           <AgentModelPicker
             hostId={hostId}
             owner={bot.name}
-            value={{ agentId: start.agentId, model: start.model, effort: start.effort }}
+            allowServiceTier
+            value={start}
             onChange={(next) =>
-              updateStart((current) => ({
-                ...current,
+              updateStart((cur) => ({
+                ...cur,
                 ...next,
-                mode: next.agentId !== current.agentId ? null : current.mode,
+                serviceTier: next.serviceTier ?? null,
+                mode: next.agentId !== cur.agentId ? null : cur.mode,
               }))
             }
           />

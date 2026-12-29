@@ -5,6 +5,7 @@ import { isQoder, canonicalClaudeModel, type HarnessId } from '@shared/agents'
 import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import {
+  DROID_MODE_OPTION_ID,
   modeOptionIdFor,
   workflowPermissionForRank,
   workflowPermissionRank,
@@ -263,6 +264,8 @@ export function modeOptionId(agentId: AgentId, config?: readonly ConfigOption[])
       return PI_CONFIG.mode
     case 'omp':
       return OMP_MODE_OPTION
+    case 'droid':
+      return DROID_MODE_OPTION_ID
     default:
       return null
   }

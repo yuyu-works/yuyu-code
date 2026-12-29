@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Building03Icon,
   Link01Icon,
@@ -267,9 +267,19 @@ function HostedHostBadge() {
     statusText,
   })
   const note = noteTextOf(ts, badge.indicator.noteKind)
+  const rootRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const ws = rootRef.current?.closest('.ui-as-side__ws')
+    if (!ws) return
+    ws.setAttribute('data-has-host-switcher', '')
+    return () => {
+      ws.removeAttribute('data-has-host-switcher')
+    }
+  }, [])
 
   return (
     <span
+      ref={rootRef}
       className="ui-as-anchor kettu-host-switcher"
       data-readonly=""
       data-away={badge.indicator.away || undefined}

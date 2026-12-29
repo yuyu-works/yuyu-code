@@ -1,15 +1,22 @@
-import { useCallback, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { takeSideChatFocus } from '@renderer/stores/side-chat'
 
 /**
  * Whether a session's composer takes the focus from where it is. It never does from something in
  * use, but a session just switched to also takes it from the sidebar's row it was opened with and
  * from the side chat of the session before, whose column may outlive it for a moment.
+ * Reset on cleanup so a kept session can claim focus again.
  */
 export function useArrivalFocus(sessionId: string): () => boolean {
   const arrived = useRef(false)
   // A side chat asked for before its session was left is not opened now.
   useLayoutEffect(() => void takeSideChatFocus(sessionId), [sessionId])
+  useEffect(
+    () => () => {
+      arrived.current = false
+    },
+    [],
+  )
   return useCallback(() => {
     const first = !arrived.current
     arrived.current = true

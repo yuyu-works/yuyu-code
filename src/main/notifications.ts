@@ -199,6 +199,14 @@ export function notifyAttention(
       presented?.(true)
       return true
     }
+    // Suppress focused toast and sound when the user is actively viewing the originating side chat.
+    if (
+      'sideSessionId' in message &&
+      typeof message.sideSessionId === 'string' &&
+      message.front?.local
+    ) {
+      return false
+    }
     const notice = attentionNotice(message, title, host?.id)
     if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })

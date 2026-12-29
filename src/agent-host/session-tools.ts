@@ -107,7 +107,12 @@ import type {
   ToolStopResult,
   ToolSessionStatus,
 } from './session-tools/types'
-import { botChatRefusal, botWorkStarted, followUpReport } from './session-tools/bot-replies'
+import {
+  botChatRefusal,
+  botWorkStarted,
+  followUpReport,
+  handoffFollowUpPayload,
+} from './session-tools/bot-replies'
 import {
   formatStopToolResult,
   maybeReconcileMissingRemoteToolTarget,
@@ -160,6 +165,7 @@ import {
   titleOf,
   formatStructuredTargetProject,
   formatTargetProjectText,
+  goalHeaderText,
   targetLine,
   result,
   sessionActiveWork,
@@ -181,9 +187,15 @@ import {
   modeText,
   idleChildLine,
   basenameOf,
+  mapListAgentModels,
   range,
 } from './session-tools/text'
 import { agentListText, isSubscriptionNotice, subscriptionNotice } from './session-tools/agent-list'
+import {
+  formatSwitchAgentToolResult,
+  maybeElevateBotWorkPermission,
+  resolveBotSwitchElevation,
+} from './session-tools/bot-elevation'
 import {
   callingPlugin,
   pastCeiling,
@@ -1226,7 +1238,7 @@ export class SessionTools {
           status: state,
           ...subscriptionNotice(status),
           modes: await this.modesOf(status.id, caller, await this.standing(caller, status.id)),
-          models: offer.models,
+          models: mapListAgentModels(offer.models),
           efforts: offer.efforts,
           ...(offer.serviceTiers ? { service_tiers: offer.serviceTiers } : {}),
         }
@@ -1303,7 +1315,7 @@ export class SessionTools {
         status: entry.status,
         ...(isSubscriptionNotice(entry.subscription) ? { subscription: entry.subscription } : {}),
         modes,
-        models: entry.models,
+        models: mapListAgentModels(entry.models),
         efforts: entry.efforts,
         ...(entry.serviceTiers ? { service_tiers: entry.serviceTiers } : {}),
       }
@@ -1687,6 +1699,7 @@ export class SessionTools {
         sessionActiveWork(session, remoteMeta ? undefined : this.localWork(session.id)),
       ]),
     )
+    const now = this.now()
     const sessions = listed.map((session) => ({
       ...infoOf(
         session,
@@ -1695,7 +1708,7 @@ export class SessionTools {
         undefined,
         undefined,
         remoteMeta,
-        undefined,
+        now,
         undefined,
         activeWorkById.get(session.id),
       ),
@@ -1839,7 +1852,7 @@ export class SessionTools {
     const lastActivitySuffix = lastActivityAt !== undefined ? lastActivityText(lastActivityAt) : ''
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
-      `${toolStatus(session.status)}${waitSuffix}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
+      `${toolStatus(session.status)}${waitSuffix}${goalHeaderText(session.goal)}${session.pinned ? ', pinned' : ''}${session.archived ? ', archived' : ''}` +
       `${resolvedMode.text}${choicesText(choices)}${worktreeText(session)}${contextSuffix}, updated ${iso(session.updatedAt)}.` +
       `${planSuffix}${lastActivitySuffix}${activeWorkSuffix}${errorSuffix}${worktreeSuffix}`
     let text = header
@@ -1912,6 +1925,7 @@ export class SessionTools {
           this.deps.dispatcher!.renameRemoteSession(remoteHost.hostId!, sid, value),
         )
         targetId = renamed.id
+        await this.deps.onRemoteRenamed?.(remoteHost.hostId, targetId, value)
         const inspected = await this.deps.dispatcher!.inspectRemoteSession(
           remoteHost.hostId,
           targetId,
@@ -1952,8 +1966,8 @@ export class SessionTools {
     }
     const ownSession = !caller.external && session.id === caller.sessionId
     const normalized = value.trim().replace(/\s+/g, ' ')
-    if (ownSession) this.deps.rename(session.id, normalized, { ownSession: true })
-    else this.deps.rename(session.id, normalized)
+    if (ownSession) await this.deps.rename(session.id, normalized, { ownSession: true })
+    else await this.deps.rename(session.id, normalized)
     const updated = this.deps.info(session.id) ?? session
     const actual = titleOf(updated)
     const updatedWork = sessionActiveWork(updated, this.localWork(updated.id))
@@ -3735,9 +3749,9 @@ export class SessionTools {
     const isWorkspaceRun = dispatchWorkspace || outcome.workspace === true
     const targetPlace = isWorkspaceRun ? `${outcome.projectName} workspace` : outcome.projectName
     const isolatedInWorktree =
-      typeof outcome.branch === 'string' && outcome.branch !== ''
-        ? true
-        : isPending && outcome.worktree === true
+      typeof outcome.worktree === 'boolean'
+        ? outcome.worktree
+        : typeof outcome.branch === 'string' && outcome.branch !== ''
     const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
     const worktreeNote = worktreeForced
       ? (outcome.branch
@@ -4384,6 +4398,19 @@ export class SessionTools {
         id(o, true)!,
         'send messages to',
       )
+      if (this.deps.remoteHandoffFollowUp) {
+        const delivery = await this.deps
+          .remoteHandoffFollowUp(caller.sessionId, remoteHost.hostId, targetId, value, urgent)
+          .catch(mapHostError)
+        if (delivery) {
+          const reply = handoffFollowUpPayload(
+            targetId,
+            `session ${targetId} on "${remoteHost.name}"`,
+            delivery,
+          )
+          return result(reply.text, reply.structured)
+        }
+      }
       let bot: FromBot | undefined
       let ownWorkBot: FromBot | undefined
       let remoteBotSession: ToolSession | null = null
@@ -4545,24 +4572,12 @@ export class SessionTools {
         mapHostError(error)
       }
       if (delivery) {
-        const label = `"${titleOf(session)}" (id: ${session.id})`
-        const suffix =
-          'as a follow-up for the job you handed over; its answer still comes back here as one report.'
-        const message =
-          delivery.delivered === 'sent'
-            ? `Sent to ${label} ${suffix}`
-            : delivery.delivered === 'steered'
-              ? `Sent into the running turn of ${label} ${suffix}`
-              : delivery.delivered === 'interrupted'
-                ? `Stopped the running turn of ${label}; your message goes first in its next one ${suffix}`
-                : delivery.reason
-                  ? `Could not send it now (${delivery.reason}); queued for ${label} ${suffix}`
-                  : `Queued for ${label}; it goes when its turn ends, ${suffix}`
-        return result(message, {
-          id: session.id,
-          delivered: delivery.delivered,
-          ...(delivery.reason ? { reason: delivery.reason } : {}),
-        })
+        const reply = handoffFollowUpPayload(
+          session.id,
+          `"${titleOf(session)}" (id: ${session.id})`,
+          delivery,
+        )
+        return result(reply.text, reply.structured)
       }
     }
     if (botId) {
@@ -4865,14 +4880,12 @@ export class SessionTools {
       this.deps.agentLabel?.(targetAgentId) ??
       targetAgentId
 
-    const { starter: callerStarter, scope } = await this.standing(caller, targetAgentId, {
+    const { starter: callerStarter, scope: rawScope } = await this.standing(caller, targetAgentId, {
       projectPath: session.projectPath,
       sessionId: session.id,
     })
-    const botGrantRank: ModeRank | null =
-      effectiveBotGrant !== null ? ((grantLevelRank(effectiveBotGrant) + 1) as ModeRank) : null
     const baseCeiling: ModeRank = targetRanked
-      ? scope === 'same-scope'
+      ? rawScope === 'same-scope'
         ? startedCeiling(callerStarter, targetHarness, null, 'same-scope')
         : startedCeiling(
             callerStarter,
@@ -4880,9 +4893,26 @@ export class SessionTools {
             (await this.agentModeOf(targetAgentId, caller.sessionId))?.mode ?? null,
             'cross-scope',
           )
-      : unrankedCeiling(callerStarter, scope)
-    const effectiveCeiling: ModeRank =
-      botGrantRank !== null ? (Math.min(baseCeiling, botGrantRank) as ModeRank) : baseCeiling
+      : unrankedCeiling(callerStarter, rawScope)
+    const elevation = resolveBotSwitchElevation({
+      deps: this.deps,
+      callerSessionId: caller.sessionId,
+      isOwnerDirect: this.isOwnerDirectBot(caller),
+      botId,
+      targetHostId: null,
+      session,
+      effectiveBotGrant,
+      baseCeiling,
+      scope: rawScope,
+    })
+    effectiveBotGrant = elevation.effectiveBotGrant
+    const {
+      canElevate: canElevateBotWork,
+      botGrantRank,
+      ceiling: effectiveCeiling,
+      scope,
+      starterOverride,
+    } = elevation
     const allowFullAccess =
       targetRanked &&
       scope === 'same-scope' &&
@@ -4897,11 +4927,12 @@ export class SessionTools {
         rawWantedMode,
         {
           starter:
-            botGrantRank !== null
+            starterOverride ??
+            (botGrantRank !== null
               ? callerStarter !== null
                 ? (Math.min(callerStarter, botGrantRank) as ModeRank)
                 : botGrantRank
-              : callerStarter,
+              : callerStarter),
           scope,
         },
         caller,
@@ -5044,10 +5075,21 @@ export class SessionTools {
       })
     }
 
+    await maybeElevateBotWorkPermission({
+      deps: this.deps,
+      canElevate: canElevateBotWork,
+      rawWantedMode,
+      explicitMode: resolvedRankedMode ?? unrankedModeEntry?.value,
+      callerSessionId: caller.sessionId,
+      targetHostId: null,
+      sessionId: session.id,
+      agentId: targetAgentId,
+    })
+
     const updated =
       this.deps.info(session.id) ??
       summaryToToolSession(outcome.summary, session.startedBy === ownerId, ownerId)
-    return this.formatSwitchAgentResult({
+    return formatSwitchAgentToolResult({
       updated,
       ownerId,
       external,
@@ -5204,21 +5246,39 @@ export class SessionTools {
     if ('error' in picked) throw invalid(picked.error)
     const options: Record<string, string | boolean> = { ...picked.options }
 
-    const { starter: callerStarter, scope } = await this.standing(caller, chosenAgent.id, {
-      projectPath: remoteSession.projectPath,
-      hostId: remoteHost.hostId,
-    })
-    const botGrantRank: ModeRank | null =
-      effectiveBotGrant !== null ? ((grantLevelRank(effectiveBotGrant) + 1) as ModeRank) : null
+    const { starter: callerStarter, scope: rawScope } = await this.standing(
+      caller,
+      chosenAgent.id,
+      {
+        projectPath: remoteSession.projectPath,
+        hostId: remoteHost.hostId,
+      },
+    )
     const baseCeiling: ModeRank = targetRanked
-      ? scope === 'same-scope'
+      ? rawScope === 'same-scope'
         ? (callerStarter ?? FULL_ACCESS_RANK)
         : chosenAgent.startMode !== undefined
           ? startedCeiling(callerStarter, targetHarness, chosenAgent.startMode, 'cross-scope')
           : (Math.min(callerStarter ?? STARTED_MAX, STARTED_MAX) as ModeRank)
-      : unrankedCeiling(callerStarter, scope)
-    const effectiveCeiling: ModeRank =
-      botGrantRank !== null ? (Math.min(baseCeiling, botGrantRank) as ModeRank) : baseCeiling
+      : unrankedCeiling(callerStarter, rawScope)
+    const elevation = resolveBotSwitchElevation({
+      deps: this.deps,
+      callerSessionId: caller.sessionId,
+      isOwnerDirect: this.isOwnerDirectBot(caller),
+      botId,
+      targetHostId: remoteHost.hostId,
+      session: remoteSession,
+      effectiveBotGrant,
+      baseCeiling,
+      scope: rawScope,
+    })
+    effectiveBotGrant = elevation.effectiveBotGrant
+    const {
+      canElevate: canElevateBotWork,
+      botGrantRank,
+      ceiling: effectiveCeiling,
+      scope,
+    } = elevation
     const allowRemoteFull =
       targetRanked &&
       scope === 'same-scope' &&
@@ -5349,12 +5409,23 @@ export class SessionTools {
       })
     }
 
+    await maybeElevateBotWorkPermission({
+      deps: this.deps,
+      canElevate: canElevateBotWork,
+      rawWantedMode: params.rawWantedMode,
+      explicitMode: resolvedMode,
+      callerSessionId: caller.sessionId,
+      targetHostId: remoteHost.hostId,
+      sessionId: targetId,
+      agentId: chosenAgent.id,
+    })
+
     const updated = summaryToToolSession(
       outcome.summary,
       dispatcher.isRemoteStartedBy(ownerId, remoteHost.hostId!, targetId),
       ownerId,
     )
-    return this.formatSwitchAgentResult({
+    return formatSwitchAgentToolResult({
       updated,
       ownerId,
       external,
@@ -5364,69 +5435,6 @@ export class SessionTools {
       remote: { hostId: remoteHost.hostId!, hostName: remoteHost.name },
       followUpSent: params.followUpText !== undefined,
       reported: reportFlag,
-    })
-  }
-
-  private formatSwitchAgentResult(params: {
-    updated: ToolSession
-    ownerId: string
-    external: boolean
-    outcome: ToolSwitchAgentResult
-    modeLowered: boolean
-    bot?: FromBot
-    remote?: { hostId: string | null; hostName: string }
-    followUpSent: boolean
-    reported: boolean
-  }): CallToolResult {
-    const {
-      updated,
-      ownerId,
-      external,
-      outcome,
-      modeLowered,
-      bot,
-      remote,
-      followUpSent,
-      reported,
-    } = params
-    const where = remote ? ` on "${remote.hostName}"` : ''
-    const agentChanged = outcome.previousAgentId !== updated.agentId
-    const lead = agentChanged
-      ? `Switched "${titleOf(updated)}" (id: ${updated.id}${where}) from ${outcome.previousAgentId} to ${updated.agentId}`
-      : outcome.switched
-        ? `Updated "${titleOf(updated)}" (id: ${updated.id}, agent: ${updated.agentId}${where})`
-        : `"${titleOf(updated)}" (id: ${updated.id}, agent: ${updated.agentId}${where}) already matches the requested configuration`
-    const details = `${modeText(outcome.mode)}${choicesText(outcome.choices)}${worktreeText(updated)}.`
-    const loweredNote = modeLowered
-      ? " Permission mode was narrowed to stay within your session's permission ceiling."
-      : ''
-    let followUpNote = ''
-    if (followUpSent && outcome.delivery) {
-      const botNote = bot
-        ? ` Its turn runs at most ${LEVEL_NAMES[bot.level]}, and no wider than the session's own mode.`
-        : ''
-      const reportNote = external
-        ? ' Use get_session or read_session_history to check progress and read the reply.'
-        : reported
-          ? ` ${PRODUCT_NAME} will report back when its turn ends; do not poll in a loop.`
-          : ''
-      followUpNote =
-        outcome.delivery.delivered === 'queued'
-          ? ` Queued the follow-up prompt.${botNote}${reportNote}`
-          : ` Sent the follow-up prompt.${botNote}${reportNote}`
-    }
-    return result(`${lead}${details}${loweredNote}${followUpNote}`, {
-      ...infoOf(updated, ownerId, undefined, outcome.mode, outcome.choices, remote),
-      previous_agent: outcome.previousAgentId,
-      switched: outcome.switched,
-      ...(modeLowered ? { mode_lowered: true } : {}),
-      ...(outcome.delivery
-        ? {
-            delivered: outcome.delivery.delivered,
-            ...(outcome.delivery.reason ? { reason: outcome.delivery.reason } : {}),
-          }
-        : {}),
-      ...(bot ? { level: bot.level } : {}),
     })
   }
 

@@ -484,7 +484,7 @@
       "wrongProgram": "{{path}} is another program, not {{agent}}; choose another path or install {{agent}}"
     },
     "proferNoAcp": "Could not verify ACP support with `profer acp --help`. Choose the standalone Profer CLI instead of the command bundled with older desktop versions.",
-    "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
+    "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64 or ARM64). Run `doubao login` in your terminal to sign in with your Doubao account.",
     "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
     "hint": {
       "profer": "Add the configured standalone Profer CLI to PATH or choose its executable.",

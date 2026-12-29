@@ -1,4 +1,4 @@
-// Verifies upgrading the usage database to version 11 from all four historical schemas
+// Verifies upgrading the usage database to version 12 from all four historical schemas
 // (base v8, multi-currency v9, upstream v9, upstream v10) and re-running upgrades idempotently.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
@@ -453,11 +453,11 @@ function billedTurn(over: Partial<RecordedTurn> = {}): UsageRow[] {
   })
 }
 
-describe('usage database upgrade paths to version 11', () => {
-  it('1. upgrades from base v8 to v11 with identical schema and preserved rows/costs', () => {
+describe('usage database upgrade paths to version 12', () => {
+  it('1. upgrades from base v8 to v12 with identical schema and preserved rows/costs', () => {
     const expected = freshSchemaSnapshot()
     expect(expected.version).toBe(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBe(11)
+    expect(SCHEMA_VERSION).toBe(12)
 
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -573,7 +573,7 @@ describe('usage database upgrade paths to version 11', () => {
     check.close()
   })
 
-  it('2. upgrades from our multi-currency v9 to v11, preserving currencies and separating model_turns by currency', () => {
+  it('2. upgrades from our multi-currency v9 to v12, preserving currencies and separating model_turns by currency', () => {
     const expected = freshSchemaSnapshot()
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -785,7 +785,7 @@ describe('usage database upgrade paths to version 11', () => {
     check.close()
   })
 
-  it('3. upgrades from upstream v9 to v11, adding currency and model_turns while keeping gap tables and cursors', () => {
+  it('3. upgrades from upstream v9 to v12, adding currency and model_turns while keeping gap tables and cursors', () => {
     const expected = freshSchemaSnapshot()
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -909,7 +909,7 @@ describe('usage database upgrade paths to version 11', () => {
     check.close()
   })
 
-  it('4. upgrades from upstream v10 to v11 with exact column order and no double-counting of model_turns', () => {
+  it('4. upgrades from upstream v10 to v12 with exact column order and no double-counting of model_turns', () => {
     const expected = freshSchemaSnapshot()
     const file = tempFile()
     const raw = new DatabaseSync(file)

@@ -38,6 +38,7 @@ import {
   type BotRemoteRequestSessionMatch,
   type BotWorkSessionState,
 } from '@shared/bots'
+import type { BotRemoteHandoffEvent, RemoteHostBots } from '@shared/bot-remote-handoff'
 import {
   botWorktreeForLevel,
   grantLevelOfScope,
@@ -49,9 +50,14 @@ import {
 } from '@shared/bot-grants'
 import { workerOfSummary } from '@shared/bot-worker'
 import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
-import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
+import {
+  resolveRemoteHostTargetProjects,
+  resolveToolAgentStatus,
+  toHostTargetProject,
+} from '@shared/host-dispatch'
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
+import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
@@ -410,7 +416,9 @@ export async function dispatchRemoteBotSession(params: {
     // Hosts before it ignore it, and older hosts that reject `from` are retried without it below.
     ...(call.from ? { from: call.from } : {}),
     // Hosts before it ignore it, and their work just has no delivery card.
-    ...(useWorktree && call.context ? { botContext: call.context } : {}),
+    ...((useWorktree || isBotWorkRulesContext(call.context)) && call.context
+      ? { botContext: call.context }
+      : {}),
     ...(useWorktree && call.currentBranch ? { currentBranch: true } : {}),
     // Hosts before it ignore it, and give the session everything they have for all sessions.
     ...(call.tools ? { botTools: call.tools } : {}),
@@ -1356,6 +1364,34 @@ export async function readRemoteBotArtifact(params: {
   }
 }
 
+export function botRemoteProjectsEvent(
+  hostId: string,
+  projects: Project[],
+  platform: Platform | undefined,
+): BotRemoteEvent {
+  if (!platform) return { kind: 'projects_changed', hostId }
+  return {
+    kind: 'projects_changed',
+    hostId,
+    projects: projects.filter((p) => !p.missing).map((p) => toHostTargetProject(p, platform)),
+  }
+}
+
+export function botRemoteHandoffEvent(hostId: string, event: BotRemoteHandoffEvent): BotRemoteEvent {
+  return {
+    kind: 'handoff_settled',
+    hostId,
+    handoffId: event.handoffId,
+    botId: event.botId,
+    botName: event.botName,
+    botHandle: event.botHandle,
+    status: event.status,
+    summary: event.summary,
+    endedAt: event.endedAt,
+    ...(event.files ? { files: event.files } : {}),
+  }
+}
+
 /** 将远端主机推送的 `session.summary` 统一转换为 Bot 桥的 `session_update` 事件。 */
 export function botRemoteSessionUpdateEvent(
   hostId: string,
@@ -1404,6 +1440,74 @@ export function botRemoteSessionUpdateEvent(
   }
 }
 
+/** Lists Bots hosted on paired online hosts without waking sleeping on-demand hosts unless targeted. */
+export async function listRemoteHostBots(params: {
+  hosts: readonly HostStatus[]
+  openHostIds: ReadonlySet<string>
+  callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
+  hostId?: string
+  perHostTimeoutMs?: number
+  ensureHostOnline?: (hostId: string) => Promise<boolean>
+}): Promise<RemoteHostBots[]> {
+  const {
+    hosts,
+    openHostIds,
+    callHost,
+    hostId,
+    perHostTimeoutMs = REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
+    ensureHostOnline,
+  } = params
+  const known = hosts.filter((h) => !h.removed && (hostId === undefined || h.id === hostId))
+  return Promise.all(
+    known.map(async (h): Promise<RemoteHostBots> => {
+      let online = openHostIds.has(h.id)
+      if (
+        !online &&
+        hostId !== undefined &&
+        ensureHostOnline &&
+        (isHostOnDemandStandby(h) || h.connection.state === 'connecting')
+      ) {
+        online = await ensureHostOnline(h.id)
+      }
+      if (!online) {
+        return {
+          hostId: h.id,
+          hostName: hostDisplayName(h),
+          platform: h.platform,
+          online: false,
+          bots: [],
+        }
+      }
+      const [listRes] = await settleWithinTimeout(
+        [() => callHost(h.id, 'bots.list', undefined) as Promise<BotList>] as const,
+        perHostTimeoutMs,
+      )
+      if (listRes.status !== 'fulfilled' || !listRes.value || !Array.isArray(listRes.value.bots)) {
+        return {
+          hostId: h.id,
+          hostName: hostDisplayName(h),
+          platform: h.platform,
+          online: false,
+          bots: [],
+        }
+      }
+      return {
+        hostId: h.id,
+        hostName: hostDisplayName(h),
+        platform: h.platform,
+        online: true,
+        bots: listRes.value.bots,
+      }
+    }),
+  )
+}
+
+function remoteHandoffNeedsUpdate(hosts: readonly HostStatus[], hostId: string): string {
+  const target = hosts.find((item) => item.id === hostId)
+  const hostLabel = target ? hostDisplayName(target) : hostId
+  return `Remote computer "${hostLabel}" is running an older version of ${PRODUCT_NAME} that does not support cross-host Bot handoffs. Upgrade ${PRODUCT_NAME} on "${hostLabel}" and try again.`
+}
+
 /** 穷尽检查兜底：保证编译期已覆盖全部 BotRemoteCall 分支，运行期遇未知形态安全返回失败。 */
 function unknownBotRemoteCall(call: never): BotRemoteAnswer {
   void call
@@ -1449,9 +1553,23 @@ export async function handleBotRemoteCall(params: {
       const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
       return { ok: true, data: targets }
     }
+    if (call.kind === 'list_remote_bots') {
+      const listed = await listRemoteHostBots({
+        hosts,
+        openHostIds,
+        callHost,
+        hostId: call.hostId,
+        perHostTimeoutMs,
+        ensureHostOnline,
+      })
+      return { ok: true, data: listed }
+    }
     if (!openHostIds.has(call.hostId)) {
       const known = hosts.find((host) => host.id === call.hostId)
-      const mayWake = call.kind !== 'session_state' && call.kind !== 'find_request_session'
+      const mayWake =
+        call.kind !== 'session_state' &&
+        call.kind !== 'find_request_session' &&
+        call.kind !== 'read_remote_handoff'
       let woke = false
       if (
         mayWake &&
@@ -1555,6 +1673,53 @@ export async function handleBotRemoteCall(params: {
         return await readRemoteBotSessionArtifacts({ call, callHost })
       case 'read_artifact':
         return await readRemoteBotArtifact({ call, callHost })
+      case 'agent_handoff':
+        try {
+          return { ok: true, data: await callHost(call.hostId, 'bots.agentHandoff', call.payload) }
+        } catch (error) {
+          if (isUnknownRemoteMethod(error, 'bots.agentHandoff')) {
+            return {
+              ok: false,
+              code: 'outdated',
+              message: remoteHandoffNeedsUpdate(hosts, call.hostId),
+            }
+          }
+          throw error
+        }
+      case 'read_remote_handoff':
+        try {
+          return {
+            ok: true,
+            data: await callHost(call.hostId, 'bots.agentHandoffResult', {
+              handoffId: call.handoffId,
+            }),
+          }
+        } catch (error) {
+          if (isUnknownRemoteMethod(error, 'bots.agentHandoffResult')) {
+            return {
+              ok: false,
+              code: 'outdated',
+              message: remoteHandoffNeedsUpdate(hosts, call.hostId),
+            }
+          }
+          throw error
+        }
+      case 'agent_handoff_follow_up':
+        try {
+          return {
+            ok: true,
+            data: await callHost(call.hostId, 'bots.agentHandoffFollowUp', call.payload),
+          }
+        } catch (error) {
+          if (isUnknownRemoteMethod(error, 'bots.agentHandoffFollowUp')) {
+            return {
+              ok: false,
+              code: 'outdated',
+              message: remoteHandoffNeedsUpdate(hosts, call.hostId),
+            }
+          }
+          throw error
+        }
       default: {
         const _exhaustive: never = call
         return unknownBotRemoteCall(_exhaustive)

@@ -20,6 +20,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
@@ -292,6 +293,65 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(container.querySelector('button')).toBeNull()
     expect(queryInProtected('button').length).toBeGreaterThanOrEqual(4)
     expect(protectedText()).toContain('src/a.ts')
+  })
+
+  it('keeps a cleared retry empty when the protected input is mounted again', async () => {
+    const view = {
+      id: 'retry-card',
+      projectPath: PROJECT,
+      status: 'running',
+      workflow: {
+        steps: [
+          {
+            id: 'brief',
+            name: 'Brief',
+            mode: 'input',
+            by: 'you',
+            prompt: 'Review instructions',
+            input: { required: false, allowAttachments: true },
+            outcomes: [{ name: 'Continue' }],
+          },
+        ],
+      },
+      rounds: [
+        {
+          id: 'retry',
+          stepId: 'brief',
+          n: 2,
+          state: 'person',
+          userInput: {
+            text: 'Review this draft',
+            attachments: [{ kind: 'file', name: 'brief.md', path: '/durable/brief.md' }],
+          },
+        },
+      ],
+      needs: [{ kind: 'person', stepId: 'brief', roundId: 'retry' }],
+    } as unknown as TaskView
+    const mount = () =>
+      render(
+        <TooltipProvider>
+          <NeedCards view={view} />
+        </TooltipProvider>,
+      )
+    try {
+      const first = mount()
+      await settle()
+      expect(first.container.querySelector('textarea')).toBeNull()
+      const field = queryInProtected<HTMLTextAreaElement>('textarea')[0]!
+      expect(field.value).toBe('Review this draft')
+      expect(protectedText()).toContain('brief.md')
+      fireEvent.change(field, { target: { value: '' } })
+      fireEvent.click(queryInProtected('button[aria-label="Remove brief.md"]')[0]!)
+      await settle()
+      first.unmount()
+      mount()
+      await settle()
+      expect(queryInProtected<HTMLTextAreaElement>('textarea')[0]!.value).toBe('')
+      expect(protectedText()).not.toContain('brief.md')
+    } finally {
+      cleanup()
+      useTasksStore.getState().clearNeedDraft(view.id, 'person:retry')
+    }
   })
 
   it('wraps PendingGrantAskRow in BotSettings inside ProtectedSurface', async () => {

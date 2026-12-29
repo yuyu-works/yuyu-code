@@ -207,6 +207,7 @@ import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
+import type { IslandDisplayInfo } from '@shared/island'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
@@ -222,9 +223,8 @@ import {
   mergeSettings,
   validateSettingsPatch,
 } from './settings-schema'
-import { parseScreenHandover, screenHostId } from '@shared/screen-window'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import type { ScreenWindows } from './remote-desktop/screen-windows'
+import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import { listenChoices } from '../remote-host/addresses'
@@ -374,6 +374,7 @@ export interface IpcDeps {
   reports: Reports
   storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
+  islandDisplays?: () => IslandDisplayInfo[]
   nativePlugins: NativePluginIpcHost
   globalShortcuts: Record<
     GlobalShortcutId,
@@ -503,6 +504,8 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:open-accessibility',
   'screen-window:target',
   'screen-window:taken',
+  'screen-window:failed',
+  'screen-window:last-frame',
   'screen-window:give-back',
   'screen-window:close-own',
 ])
@@ -1180,6 +1183,7 @@ export function registerIpcHandlers({
   reports,
   storage,
   island,
+  islandDisplays,
   nativePlugins,
   globalShortcuts,
   areaCapture,
@@ -1715,6 +1719,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  handle('island:displays', 0, () => islandDisplays?.() ?? [])
   const profileOwner = ({ event, window, deferred }: Caller) => {
     const active = () =>
       !deferred &&
@@ -3166,6 +3171,11 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
     return externalBrowser.closeSessionTab(page, externalTargetId(targetId))
   })
+  handle('browser:external-close-all-tabs', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.closeAllSessionTabs(page)
+  })
   handle('browser:external-register-host', 0, () => externalBrowser.registerNativeHost())
   handle('browser:external-set-default-instance', 1, (_, instanceId) =>
     externalBrowser.setDefaultExtensionInstance(externalInstanceId(instanceId)),
@@ -3229,30 +3239,7 @@ export function registerIpcHandlers({
     keys.update(window, id, enabled),
   )
   handle('remote-desktop:open-accessibility', 0, () => openAccessibilitySettings())
-  handle('screen-windows:list', 0, () => screenWindows.list())
-  handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
-  on('screen-window:open', (_, value) => {
-    const handover = parseScreenHandover(value)
-    if (handover) screenWindows.open(handover)
-  })
-  on('screen-window:focus', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.focus(hostId)
-  })
-  on('screen-window:ask-back', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.askBack(hostId)
-  })
-  on('screen-window:close', (_, value) => {
-    const hostId = screenHostId(value)
-    if (hostId) screenWindows.close(hostId)
-  })
-  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
-  on('screen-window:give-back', (event, value) => {
-    const handover = parseScreenHandover(value)
-    if (handover) screenWindows.giveBack(event.sender, handover)
-  })
-  on('screen-window:close-own', (event) => screenWindows.closeOf(event.sender))
+  registerScreenWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
@@ -3270,6 +3257,11 @@ export function registerIpcHandlers({
     const valid = unsavedGuardNames(names)
     if (valid) quit.setUnsavedGuards(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved-guards" with malformed names')
+  })
+
+  on('app:set-pending-flush', (event, pending) => {
+    if (typeof pending === 'boolean') quit.setPendingFlush(event.sender, pending)
+    else log.warn('Rejected "app:set-pending-flush" with invalid pending flag')
   })
 
   on('app:page-visibility', (event, hidden) => {

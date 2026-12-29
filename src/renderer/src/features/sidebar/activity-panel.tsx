@@ -106,8 +106,9 @@ import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { BotList, GlobalBotList } from './bot-group'
-import { useBotsSectionSummary } from './bot-group-hooks'
+import { useBotsSectionSummary, useNewBotTarget } from './bot-group-hooks'
 import { useBotViewHead } from './bot-view-head'
+import { NewBotSlot } from './new-bot-button'
 import { HostEmpty, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
@@ -261,6 +262,7 @@ function ExplorerViewSection({
     <div
       data-kettu-slot="sidebar-group"
       className="kettu-ab-view__head"
+      data-has-filter-chip={chip ? '' : undefined}
       data-menu={isHot ? '' : undefined}
     >
       <button
@@ -503,7 +505,8 @@ export function ActivityPanel() {
   })
   const awaySet = useMemo(() => new Set(away), [away])
   const botsSummary = useBotsSectionSummary(shownHostList, away, byHost)
-  const showBots = botsSummary.loaded && botsSummary.hasAnyBots && !byHost
+  const canCreateBot = useNewBotTarget(shownHostList).kind !== 'none'
+  const showBots = botsSummary.loaded && (botsSummary.hasAnyBots || canCreateBot) && !byHost
   const botsOpen = flat ? globalBotsOpen : singleBotsOpen
   const projectsOpen = byHost || !activityCollapsed.projects
   const pinnedOpen = !activityCollapsed.pinned
@@ -532,6 +535,7 @@ export function ActivityPanel() {
     merged: flat,
     pickHost: flat,
     hostAway: singleHostAway,
+    slotShown: !botsSummary.hasAnyBots && botsOpen,
     onUnfold: toggleBots,
   })
 
@@ -1023,7 +1027,9 @@ export function ActivityPanel() {
                     onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
                   >
                     <div className="ui-as-side__group">
-                      {flatHosts ? (
+                      {!botsSummary.hasAnyBots ? (
+                        <NewBotSlot hosts={shownHostList} />
+                      ) : flatHosts ? (
                         <GlobalBotList hosts={flatHosts} away={away} />
                       ) : (
                         <BotList hostId={singleHostId} away={singleHostAway} />

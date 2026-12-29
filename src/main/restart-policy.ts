@@ -41,6 +41,11 @@ export class RestartPolicy {
     return { kind: 'restart', delayMs }
   }
 
+  /** The starts in a row, without a healthy run between them, that ended in a crash. */
+  get failedStarts(): number {
+    return this.attempt
+  }
+
   /** Forgets every crash, for a restart the user asked for or one that is not the process's fault. */
   reset(): void {
     this.attempt = 0

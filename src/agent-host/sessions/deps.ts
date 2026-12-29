@@ -2,6 +2,7 @@
 
 import type { BotTargets } from '../bots/bot-targets'
 import type { HarnessId } from '@shared/agents'
+import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { AttentionParts } from '@shared/attention-parts'
 import type { MessageTemplate, NotificationTemplates } from '@shared/message-templates'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
@@ -66,6 +67,7 @@ import type { CommandExpansion } from '../commands/service'
 import type { FoundRole } from '../roles/service'
 import type { applyTurnUndo } from '../turn-undo'
 import type { GitServiceApi } from '../git/api'
+import type { Exec } from '../git/exec'
 import type { SessionWatch } from '../plugin-runtime/session-watch'
 import type { ProjectHooksAnswers } from '../project-hooks'
 import type { ProjectMcpAnswers } from '../project-mcp'
@@ -262,6 +264,15 @@ export interface SessionEvents {
       parts?: AttentionParts
     },
   ): void
+  /** Away-only plan-limit notification scoped to one session (wait, stop, or resume). */
+  planLimitNotice?(notice: {
+    sessionId: string
+    agentId: AgentId
+    level: PlanLimitNoticeLevel
+    key: string
+    title: string
+    body: string
+  }): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
   subagentEnded?(sessionId: string): void
   badge(count: number): void
@@ -291,6 +302,7 @@ export interface SessionMcp {
     suggests: ServiceSuggestMode,
     plan?: boolean,
     route?: OwnServerRoute,
+    version?: string | null,
   ): McpServer[]
   /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
   bridged?(): boolean
@@ -313,6 +325,7 @@ export interface SessionMcp {
     /** The servers of the session's folder the user let start, which Kettu runs as well. */
     project: readonly FolderServer[],
     aside: boolean,
+    version?: string | null,
   ): McpServer[] | Promise<McpServer[]>
   /**
    * What the library hands the record's agent now, each server by name with a digest of how it
@@ -356,6 +369,7 @@ export interface SessionMcp {
     plan?: boolean,
     record?: SessionRecord,
     sessionId?: string,
+    version?: string | null,
   ): string
   /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
   builtinsOff?(sessionId: string): boolean
@@ -788,8 +802,10 @@ export interface SessionManagerDeps {
     sessionId: string,
     options?: { chatId?: string },
   ): Promise<string | null>
-  /** The hidden block for a Bot's work session: how its change is checked and delivered. */
+  /** The hidden block for a Bot's worktree work session: how its change is checked and delivered. */
   botWorkContext?(botId: string, sessionId: string): Promise<string | null>
+  /** Explicit `ROLE.md` work/coding rules for a non-worktree Bot work session, if any. */
+  botWorkRulesContext?(botId: string, sessionId: string): Promise<string | null>
   /** 按候选 handle 解析普通会话当前可见的真实 Bot，用于注入隐藏的句中提及交接引导。 */
   botMentionTargets?(sessionId: string, handles: readonly string[]): Promise<BotMentionTarget[]>
   /** Whether `sessionId` is a Bot main session with active in-flight dispatched work. */
@@ -895,13 +911,25 @@ export interface SessionManagerDeps {
   }
   /** Non-blocking Agent inbox store hooks for auto reports, blob retention, and deletion cleanup. */
   agentInbox?: {
+    /** Overview also reports unattended runs that do not post to Inbox on their own. */
+    isUnattendedInboxSession?(record: SessionRecord): boolean
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    resolveOpenFailuresForScope?(
+      scope: { routineId?: string; botId?: string; projectPath?: string },
+      options?: {
+        excludeSessionTurn?: { sessionId: string; turnId: string }
+        label?: string
+        outcome?: string
+      },
+    ): void
     removeForSessions(sessionIds: readonly string[]): void
   }
+  /** Whether the Inbox sender behind `record` is muted (suppresses unread dot). */
+  isSessionMuted?(record: Pick<SessionRecord, 'id' | 'routine' | 'task' | 'bot'>): boolean
   /** Optional turn-undo executor override for deterministic lifecycle concurrency tests. */
   applyTurnUndo?: typeof applyTurnUndo
   /** Optional `realpath` override for tests without a live Windows mapped drive. */
@@ -910,6 +938,8 @@ export interface SessionManagerDeps {
   mappedDriveResolver?: MappedDriveResolver
   /** Optional check for whether a folder contains Claude Code instructions (`CLAUDE.md`). */
   hasClaudeInstructions?: (folder: string) => Promise<boolean>
+  /** Shared hardened git command executor used by turn undo to verify live Git status. */
+  gitExec?: Exec
   timings?: Partial<SessionTimings>
   now?: () => number
 }

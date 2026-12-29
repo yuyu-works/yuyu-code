@@ -1211,6 +1211,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
+      displays: () => Promise.resolve([]),
+      onDisplaysChanged: () => () => {},
     },
     // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
     nativePlugins: {
@@ -1430,6 +1432,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       externalRevokeTab: () => unsupported('revoke a Chrome tab'),
       externalFocusTab: () => unsupported('focus a Chrome tab'),
       externalCloseTab: () => unsupported('close a Chrome tab'),
+      externalCloseAllTabs: () => unsupported('close Chrome tabs'),
       externalRegisterHost: () => unsupported('register the browser extension host'),
       externalSetDefaultInstance: () => unsupported('select the default browser profile'),
       externalPingInstance: async () => ({ ok: false, error: 'Unavailable in web client' }),
@@ -1468,6 +1471,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         link.request(method, params)) as YuyuApi['agents']['request'],
       onEvent: (listener) => link.onHostEvent((event) => listener(event as HostEvent)),
       onConnection: connectionListener,
+      // Only the computer's own windows are told: to a browser a host that hangs is one that is away.
+      onSilent: (listener) => {
+        listener(null)
+        return () => {}
+      },
       // The link connects again by itself; a host that stopped its agent host starts it here.
       restart: async () => {
         link.wake()

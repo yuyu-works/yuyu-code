@@ -93,6 +93,8 @@ export interface BotSessionBridge {
     inheritAgentMode?: boolean
     /** 对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
+    /** Optional speed tier / fast mode override selected before the chat's first turn. */
+    serviceTier?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
     outside?: true
     /** 是否允许该个人对话在首轮结束后按全局设置自动生成/同步短标题。 */
@@ -115,6 +117,7 @@ export interface BotSessionBridge {
       level?: BotGrantLevel
       inheritAgentMode?: boolean
       mode?: string | null
+      serviceTier?: string | null
       outside?: true
       autoTitle?: boolean
       replace?: boolean
@@ -200,6 +203,7 @@ export interface BotSessionBridge {
     sessionId: string
     branch: string | null
     worktree?: boolean
+    currentBranch?: boolean
     baseBranch?: string | null
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
@@ -593,6 +597,7 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  isBotMuted?(botId: string): boolean
   /** Whether no work may start now, as while a project's folder is changed; it then queues. */
   runsHeld?(): boolean
   userDataPath: string
@@ -607,6 +612,8 @@ export interface BotManagerDeps {
   git?: Exec
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
+  /** Optional stable host id for cross-host handoff attribution. */
+  hostId?(): string
   hostName(): string
   locale?(): string
   settings(): HostSettings
@@ -702,6 +709,8 @@ export interface BotManagerDeps {
   releaseTools?(items: readonly BotToolItem[], others: readonly BotToolFields[]): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
+  /** Notifies RoutinesManager when a routine's child work settled without waking a summary turn. */
+  onRoutineChildWorkSettled?(sessionId: string): void
   /** Shows a system notification about a Bot's work, opening its main conversation. */
   notify?(params: {
     botId: string
@@ -816,6 +825,7 @@ export interface BotHandoffStarted {
   /** The session the job runs in, or null while it waits in the Bot's queue. */
   botSessionId: string | null
   entryId: string
+  handoffId?: string
   requestId?: string
   status?: BotRequestStatus
 }

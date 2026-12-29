@@ -66,6 +66,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   marketPluginsChanged,
   registerMarketplaceStoreForHostResolver,
@@ -615,6 +616,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'market.skillProgress':
       skillProgressed(event, other.scope.useMarketplaceStore)
       break
+    case 'market.pluginProgress':
+      pluginProgressed(event, other.scope.useMarketplaceStore)
+      break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)
         void other.scope.useMarketplaceStore.getState().loadSkillTerminal()
@@ -794,6 +798,14 @@ function overlay(value: unknown, patch: unknown, key = ''): unknown {
       value as unknown as SettingsFile['marketplace'],
       patch as NonNullable<SettingsPatch['marketplace']>,
     )
+  }
+  if (key === 'atLimit' && isRecord(value) && isRecord(patch)) {
+    const next: Record<string, unknown> = { ...value }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null) delete next[k]
+      else if (v !== undefined) next[k] = structuredClone(v)
+    }
+    return next
   }
   if (key === 'proxy' || !isRecord(value) || !isRecord(patch)) return structuredClone(patch)
   const next: Record<string, unknown> = { ...value }

@@ -16,7 +16,13 @@ import type { IslandState } from '@shared/island'
 import type { PendingRequest } from '@shared/pending-requests'
 import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
-import type { IslandStyle, ReduceMotion } from '@shared/settings'
+import {
+  DEFAULT_ISLAND_DISPLAY,
+  sameIslandDisplay,
+  type IslandDisplay,
+  type IslandStyle,
+  type ReduceMotion,
+} from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
 import type { PlacedEntry } from '@shared/plugin-placed'
 import type { PluginSlotKey } from '@shared/plugin-slot-key'
@@ -129,6 +135,8 @@ export interface IslandBridgeDeps {
   style?: () => IslandStyle
   /** Whether grant buttons are available on the island. */
   allowApprovals?: () => boolean
+  /** Target display preference (`follow` / `cursor` / `fixed`); defaults to `{ mode: 'follow' }`. */
+  display?: () => IslandDisplay
   version: string
   locale(): string
   strings(): Record<string, string>
@@ -312,8 +320,10 @@ export class IslandBridge {
   private helloAppearance: { colorMode: ColorMode; reduceMotion: ReduceMotion } | null = null
   private style: IslandStyle
   private allowApprovals: boolean
+  private display: IslandDisplay
   private limitView: LimitView
   private quitting = false
+  private snapshotWritten = false
   private readonly snapshot: IslandSnapshotWriter | null
   private readonly localPlatform: string
   /** The other hosts this computer knows, by id, with their names and platforms. */
@@ -325,6 +335,7 @@ export class IslandBridge {
     this.reduceMotion = deps.reduceMotion?.() ?? 'system'
     this.style = deps.style?.() ?? 'auto'
     this.allowApprovals = deps.allowApprovals?.() ?? true
+    this.display = deps.display?.() ?? DEFAULT_ISLAND_DISPLAY
     this.limitView = deps.limitView?.() ?? 'used'
     this.snapshot = deps.snapshot ?? null
     this.localPlatform = deps.localPlatform ?? process.platform
@@ -373,7 +384,7 @@ export class IslandBridge {
   firstWindowShown(): void {
     this.windowShown = true
     this.apply()
-    if (this.snapshot && !this.quitting) {
+    if (this.snapshot && this.deps.enabled() && !this.quitting) {
       this.ensureHostsConnected()
       this.publishSnapshot()
     }
@@ -398,6 +409,11 @@ export class IslandBridge {
       this.style = style
       if (this.phase === 'running') this.send({ type: 'style', style })
     }
+    const display = this.deps.display?.() ?? DEFAULT_ISLAND_DISPLAY
+    if (!sameIslandDisplay(display, this.display)) {
+      this.display = display
+      if (this.phase === 'running') this.send({ type: 'display', display })
+    }
     if (locale !== this.locale) {
       this.locale = locale
       if (this.phase === 'running') {
@@ -410,7 +426,10 @@ export class IslandBridge {
       this.changed()
     }
     this.appearanceChanged()
-    this.publishSnapshot()
+    if (this.snapshot && this.windowShown && this.deps.enabled() && !this.quitting) {
+      this.ensureHostsConnected()
+      this.publishSnapshot()
+    }
   }
 
   appearanceChanged(): void {
@@ -420,6 +439,13 @@ export class IslandBridge {
     this.colorMode = colorMode
     this.reduceMotion = reduceMotion
     if (this.phase === 'running') this.send({ type: 'appearance', colorMode, reduceMotion })
+  }
+
+  /** Notifies the helper when Kettu's focused main window moves onto another display. */
+  windowDisplayChanged(displayId: number): void {
+    if (this.phase !== 'running') return
+    if (!Number.isSafeInteger(displayId) || displayId <= 0) return
+    this.send({ type: 'windowDisplay', displayId })
   }
 
   /** Settings' Try again after the island stopped. */
@@ -434,6 +460,7 @@ export class IslandBridge {
   /** This computer's agent host is ready, at launch or after a restart. */
   localHostReady(): void {
     if (this.quitting || this.local) return
+    if (!this.deps.enabled()) return
     if (!this.snapshot && (this.phase === 'off' || this.phase === 'failed')) return
     this.connectLocal()
   }
@@ -597,7 +624,7 @@ export class IslandBridge {
     this.windowShown = false
     this.quitting = true
     if (this.snapshot) {
-      this.snapshot.dispose(this.buildOfflineSnapshot())
+      this.snapshot.dispose(this.snapshotWritten ? this.buildOfflineSnapshot() : undefined)
     }
     this.stop()
   }
@@ -743,6 +770,7 @@ export class IslandBridge {
       strings: this.deps.strings(),
       colorMode: this.colorMode,
       style: this.style,
+      display: this.display,
       reduceMotion: this.reduceMotion,
       stuckAfterMs: STUCK_AFTER_MS,
     })
@@ -750,8 +778,12 @@ export class IslandBridge {
 
   private stop(): void {
     this.clearTimers()
-    if (!this.trackingHosts()) this.disconnect()
-    else this.resetHelperState()
+    if (!this.trackingHosts()) {
+      this.snapshot?.cancel()
+      this.disconnect()
+    } else {
+      this.resetHelperState()
+    }
     const helper = this.helper
     this.helper = null
     if (this.phase !== 'failed') this.setPhase('off')
@@ -1210,8 +1242,8 @@ export class IslandBridge {
   }
 
   private trackingHosts(): boolean {
-    if (this.quitting) return false
-    return this.phase === 'running' || this.snapshot !== null
+    if (this.quitting || !this.deps.enabled()) return false
+    return this.phase === 'running' || (this.windowShown && this.snapshot !== null)
   }
 
   private syncRemoteHosts(): void {
@@ -1310,7 +1342,8 @@ export class IslandBridge {
   }
 
   private publishSnapshot(): void {
-    if (!this.snapshot || this.quitting) return
+    if (!this.snapshot || this.quitting || !this.deps.enabled()) return
+    this.snapshotWritten = true
     this.snapshot.schedule(this.buildCurrentSnapshot)
   }
 

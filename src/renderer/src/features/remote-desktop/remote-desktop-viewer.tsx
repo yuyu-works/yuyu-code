@@ -120,6 +120,8 @@ export interface RemoteDesktopViewerProps {
   move?: { icon: IconSvgElement; label: string; disabled?: boolean; run: () => void }
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
+  hideDisconnect?: boolean
+  onThumbnail?: (dataUrl: string) => void
 }
 
 const THUMBNAIL_MAX_WIDTH = 480
@@ -236,6 +238,8 @@ export function RemoteDesktopViewer({
   cornered = false,
   move,
   attach,
+  hideDisconnect = false,
+  onThumbnail,
 }: RemoteDesktopViewerProps) {
   const { t } = useTranslation(['remoteDesktop', 'yuyu'])
   const { t: common } = useTranslation('common')
@@ -251,6 +255,10 @@ export function RemoteDesktopViewer({
   const pageRef = useRef<HTMLDivElement | null>(null)
   const fullscreen = useViewerFullscreen(pageRef)
   const attachRef = useRef(attach)
+  const onThumbnailRef = useRef(onThumbnail)
+  useEffect(() => {
+    onThumbnailRef.current = onThumbnail
+  }, [onThumbnail])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
@@ -261,6 +269,7 @@ export function RemoteDesktopViewer({
   const hasDrawnLiveFrameRef = useRef(false)
 
   const phase = session?.phase ?? 'connecting'
+  const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
   const quality = session?.quality ?? 'auto'
   const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
@@ -352,6 +361,10 @@ export function RemoteDesktopViewer({
       }
       if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+      if (!hasDrawnLiveFrameRef.current && onThumbnailRef.current) {
+        const thumbnail = captureCanvasThumbnail(canvas)
+        if (thumbnail) onThumbnailRef.current(thumbnail)
+      }
       hasDrawnLiveFrameRef.current = true
       return true
     },
@@ -400,15 +413,26 @@ export function RemoteDesktopViewer({
   useEffect(() => {
     hasDrawnLiveFrameRef.current = false
     const canvas = canvasRef.current
+    const captureThumbnail = (): string | null =>
+      hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
     const sink = {
+      captureThumbnail,
       canvas,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
     attachRemoteDesktopViewer(hostId, displayName, sink, attachRef.current)
 
+    const onBeforeUnload = (): void => {
+      if (!onThumbnailRef.current) return
+      const thumbnail = captureThumbnail()
+      if (thumbnail) onThumbnailRef.current(thumbnail)
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
-      const thumbnail = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      const thumbnail = captureThumbnail()
+      if (thumbnail) onThumbnailRef.current?.(thumbnail)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
   }, [hostId, displayName, drawFrameToCanvas, resizeCanvas])
@@ -688,9 +712,7 @@ export function RemoteDesktopViewer({
 
   const effectiveRouteKind = session?.routeKind ?? fallbackRouteKind
   const viaNode =
-    (phase === 'live' || phase === 'reconnecting') &&
-    effectiveRouteKind === 'rd-relay' &&
-    session?.nodeName
+    (phase === 'live' || reconnecting) && effectiveRouteKind === 'rd-relay' && session?.nodeName
   const routeLabel = viaNode
     ? t('viewer.relay.via', { node: viaNode })
     : t(`viewer.route.${effectiveRouteKind}`)
@@ -792,20 +814,19 @@ export function RemoteDesktopViewer({
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
-  const connectingMessage =
-    phase === 'reconnecting'
-      ? t('viewer.reconnecting')
-      : phase === 'p2p'
-        ? t('viewer.connectingP2p', { host: displayName })
-        : phase === 'connecting'
-          ? t('viewer.connecting', { host: displayName })
-          : displayWaiting
-            ? t('yuyu:remoteDesktop.displayWaiting')
-            : t('viewer.waitingFrame')
+  const connectingMessage = reconnecting
+    ? t('viewer.reconnecting')
+    : phase === 'p2p'
+      ? t('viewer.connectingP2p', { host: displayName })
+      : phase === 'connecting'
+        ? t('viewer.connecting', { host: displayName })
+        : displayWaiting
+          ? t('yuyu:remoteDesktop.displayWaiting')
+          : t('viewer.waitingFrame')
   // Nothing to look at yet, and nothing on screen that says why.
   const waiting =
     ((phase === 'connecting' || phase === 'p2p') && !consent) ||
-    phase === 'reconnecting' ||
+    reconnecting ||
     (phase === 'live' &&
       !hasFirstFrame &&
       !noActiveDisplay &&
@@ -1000,17 +1021,19 @@ export function RemoteDesktopViewer({
             </button>
           )}
 
-          <button
-            type="button"
-            className="k-rd-disconnect"
-            aria-label={t('viewer.disconnect')}
-            title={folded.includes('words') ? t('viewer.disconnect') : undefined}
-            disabled={phase === 'closed'}
-            onClick={handleDisconnect}
-          >
-            <Icon icon={StopCircleIcon} size={13} />
-            <span>{t('viewer.disconnect')}</span>
-          </button>
+          {!hideDisconnect && (
+            <button
+              type="button"
+              className="k-rd-disconnect"
+              aria-label={t('viewer.disconnect')}
+              title={folded.includes('words') ? t('viewer.disconnect') : undefined}
+              disabled={phase === 'closed'}
+              onClick={handleDisconnect}
+            >
+              <Icon icon={StopCircleIcon} size={13} />
+              <span>{t('viewer.disconnect')}</span>
+            </button>
+          )}
 
           <DropdownMenu open={moreOpen && folded.length > 0} onOpenChange={setMoreOpen}>
             <DropdownMenuTrigger

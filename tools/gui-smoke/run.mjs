@@ -97,6 +97,81 @@ writeFileSync(
     updates: { automatic: 'off' },
   }),
 )
+// Seed a couple of settled Inbox messages so the Inbox sidebar entry is visible (an empty Inbox
+// hides its entry) and `walkPages()` verifies the active Overview or Inbox view in both packaged
+// and unpackaged builds.
+const smokeNow = Date.now()
+mkdirSync(join(data, 'state'), { recursive: true })
+writeFileSync(
+  join(data, 'state', 'agent-inbox.json'),
+  JSON.stringify({
+    version: 1,
+    legacyAutoReportsArchivedAt: smokeNow,
+    inboxOnlySentCleanedAt: smokeNow,
+    items: [
+      {
+        id: 'ibx-smoke-1',
+        sessionId: 'smoke-inbox-session-1',
+        routineId: 'smoke-inbox-routine',
+        sender: { kind: 'routine', id: 'smoke-inbox-routine' },
+        agentId: 'claude-code',
+        kind: 'report',
+        renderKind: 'report',
+        title: 'Weekly dependency audit',
+        intro:
+          'Checked all workspace packages.\n\n| Package | Current | Latest |\n|---|---|---|\n| charts | 3.8.1 | 4.0.2 |',
+        context:
+          'Checked all workspace packages.\n\n| Package | Current | Latest |\n|---|---|---|\n| charts | 3.8.1 | 4.0.2 |',
+        items: [
+          {
+            id: 'upgrade',
+            title: 'Upgrade build tools',
+            choices: [
+              { id: 'now', title: 'Merge now', recommended: true },
+              { id: 'later', title: 'Wait' },
+            ],
+            answered: { choiceId: 'now', label: 'Merge now', at: smokeNow - 60_000 },
+          },
+        ],
+        facts: [{ label: 'Checks', value: 'All passing' }],
+        taskTitle: 'Dependency audit',
+        createdAt: smokeNow - 120_000,
+        updatedAt: smokeNow - 60_000,
+        unread: true,
+        status: 'done',
+        done: {
+          answer: { items: [{ itemId: 'upgrade', choiceId: 'now' }] },
+          at: smokeNow - 60_000,
+          label: 'Merge now',
+          outcome: 'Sent follow-up to session',
+        },
+      },
+      {
+        id: 'ibx-smoke-0',
+        sessionId: 'smoke-inbox-session-0',
+        routineId: 'smoke-inbox-routine',
+        sender: { kind: 'routine', id: 'smoke-inbox-routine' },
+        agentId: 'claude-code',
+        kind: 'failed',
+        renderKind: 'failure',
+        title: 'Earlier upload timed out',
+        context: 'Transient network error on the previous run.',
+        times: 2,
+        taskTitle: 'Dependency audit',
+        createdAt: smokeNow - 3_600_000,
+        updatedAt: smokeNow - 3_500_000,
+        unread: false,
+        status: 'done',
+        done: {
+          answer: 'approve',
+          at: smokeNow - 3_500_000,
+          label: 'Done',
+          outcome: 'Done',
+        },
+      },
+    ],
+  }),
+)
 
 const appLog = createWriteStream(join(out, 'app.log'))
 const child = spawn(
@@ -227,24 +302,54 @@ async function walkOnboarding() {
   })
 }
 
+async function checkOverview() {
+  const region = page.locator('[data-kettu-region="overview"]')
+  await region.waitFor()
+  if (await region.evaluate((node) => node.classList.contains('k-ov'))) {
+    await region.locator('.k-ov-topbar__title').waitFor()
+  } else {
+    await page.locator('.k-ib-row').first().waitFor()
+  }
+}
+
 async function walkPages() {
   if (sidebar === 'activity') {
     await step('page: newSession', () => page.locator('[data-ab-item="newSession"]').click())
+    // Wait for the seeded Inbox messages to hydrate so the Inbox entry is never silently skipped.
+    await page.locator('button[data-page="overview"]').waitFor({ timeout: 10_000 })
     const ids = await page
       .locator('button[data-page]')
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-page') ?? ''))
     if (ids.length === 0) throw new Error('the activity bar shows no pages')
+    if (!ids.includes('overview')) throw new Error('the activity bar skipped the Overview or Inbox page')
     for (const id of ids) {
-      await step(`page: ${id}`, () => page.locator(`button[data-page="${id}"]`).click())
+      await step(`page: ${id}`, async () => {
+        await page.locator(`button[data-page="${id}"]`).click()
+        if (id === 'overview') {
+          await checkOverview()
+        }
+      })
     }
     return
   }
+  const overviewPattern = /overview|总览|inbox|收件箱/i
+  await page.locator(CLASSIC_PAGES).filter({ hasText: overviewPattern }).first().waitFor({
+    timeout: 10_000,
+  })
   const names = await page
     .locator(CLASSIC_PAGES)
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').trim()))
   if (names.length === 0) throw new Error('the sidebar shows no pages')
+  if (!names.some((name) => overviewPattern.test(name))) {
+    throw new Error('the sidebar skipped the Overview or Inbox page')
+  }
   for (const [index, name] of names.entries()) {
-    await step(`page: ${name || index + 1}`, () => page.locator(CLASSIC_PAGES).nth(index).click())
+    await step(`page: ${name || index + 1}`, async () => {
+      await page.locator(CLASSIC_PAGES).nth(index).click()
+      if (overviewPattern.test(name)) {
+        await checkOverview()
+      }
+    })
   }
 }
 

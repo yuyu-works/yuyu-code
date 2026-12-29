@@ -191,8 +191,8 @@ import {
   trackSettingConflicts,
   type PersistedSettingsGroupState,
 } from './settings-groups'
-import { losesContent, mergesSetting, sameValue } from './settings-merge'
-import { splitSetting } from './split-settings'
+import { portableAtLimit } from './split-settings'
+import { losesContent, mergesSetting, sameValue, settingOf } from './settings-merge'
 import {
   openConflicts,
   portableBookmark,
@@ -1008,16 +1008,6 @@ function pluginValues(item: unknown, pluginId: string) {
     throw new Error(t('marketKeys.pluginConflict'))
   }
   return item.values as Record<string, string>
-}
-
-/** The setting a name stands for, and which of its fields if it is a section. */
-function settingOf(name: string): { key: string; field?: string } {
-  // A field that travels under a key of its own is no part of its section here.
-  if (splitSetting(name)) return { key: name }
-  const dot = name.indexOf('.')
-  const section = name.slice(0, dot)
-  if (dot < 0 || !PORTABLE_SETTINGS_SECTIONS.has(section)) return { key: name }
-  return { key: section, field: name.slice(dot + 1) }
 }
 
 /** The value of a setting here, by its name in `unset` or `held`. */
@@ -2307,14 +2297,13 @@ export class ConfigSyncManager {
 
       // The conflict shows what was here when it was found; what is here now may be newer.
       const local = await this.readLocal(this.state)
+      if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
+        // Do not recreate an original that disappeared while its copy waited for approval.
+        throw new Error('This item cannot be kept twice')
+      }
       for (const { domain, itemId, encryptedValues } of conflicts) {
-        if (
-          domain !== 'settings' &&
-          (asked !== 'local' ||
-            pair ||
-            (domain === 'secrets' && itemId.startsWith('plugin-secret:'))) &&
-          local.gaps.has(domain, itemId)
-        ) {
+        // Even the local choice writes the saved value back when the current one is missing.
+        if (domain !== 'settings' && local.gaps.has(domain, itemId)) {
           throw new Error('This item cannot be read on this computer right now')
         }
         if (encryptedValues) throw new Error('The versions of this secret cannot be read right now')
@@ -2323,10 +2312,6 @@ export class ConfigSyncManager {
         throw new Error('This item cannot be read on this computer right now')
       }
       const { domain, itemId, remoteValue, remoteDeviceId } = conflict
-      if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
-        // Do not recreate an original that disappeared while its copy waited for approval.
-        throw new Error('This item cannot be kept twice')
-      }
       const approvalId = approvalIdFor(domain, itemId)
       if (strategy === 'remote' || strategy === 'both') {
         const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
@@ -4489,22 +4474,26 @@ export class ConfigSyncManager {
   }
 
   /**
-   * The settings to write, with `null` for each start mode that was cleared in the cloud. One the
-   * cloud never had is a choice made here and stays. When nothing tells them apart it goes, so
-   * that access taken back on another computer does not return from this one.
+   * Clear absent entries by name. Keep start modes known only to this device. When we cannot
+   * tell which those are, honor the removal so access taken back elsewhere does not return.
    */
   private withClearedModes(
     local: LocalRead,
     { batch, syncedModes }: Pick<IncomingChanges, 'batch' | 'syncedModes'>,
   ): SyncApplyBatch['settings'] {
-    const modes = batch.settings[START_MODES]
-    const here = local.exported.settings[START_MODES]
-    if (!isFields(modes) || !isFields(here)) return batch.settings
-    const cleared = Object.keys(here).filter(
-      (id) => !Object.hasOwn(modes, id) && (syncedModes?.has(id) ?? true),
-    )
-    const value = { ...modes, ...Object.fromEntries(cleared.map((id) => [id, null])) }
-    return { ...batch.settings, [START_MODES]: value }
+    const settings = { ...batch.settings }
+    for (const key of [START_MODES, 'atLimit']) {
+      const modes = settings[key]
+      const here = local.exported.settings[key]
+      if (!isFields(modes) || !isFields(here)) continue
+      const next = { ...modes }
+      for (const id of Object.keys(here)) {
+        if (key === START_MODES && syncedModes && !syncedModes.has(id)) continue
+        if (!Object.hasOwn(modes, id)) next[id] = null
+      }
+      settings[key] = next
+    }
+    return settings
   }
 
   private conflictedPreferences(state: PersistedSyncState): Set<string> | undefined {
@@ -4605,6 +4594,9 @@ export class ConfigSyncManager {
     if (known !== undefined && this.isHeld(state, key, value)) return known
     if (!PORTABLE_SETTINGS_SECTIONS.has(key)) {
       if (this.isSameHere(key, known, value)) return known
+      if (key === 'atLimit' && isFields(value) && !local.unset.has(key)) {
+        return portableAtLimit(value, knownFields)
+      }
       return local.unset.has(key) ? undefined : value
     }
     if (!isFields(value)) return undefined

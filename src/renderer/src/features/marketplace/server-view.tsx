@@ -27,7 +27,7 @@ import {
   type MarketServer,
   type McpSpec,
 } from '@shared/marketplace'
-import { changedCount } from '@shared/mcp-insight'
+import { changedCount, type McpServerInsight } from '@shared/mcp-insight'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
@@ -329,7 +329,10 @@ type Standing =
   | 'ok'
 
 /** What needs the user first, or that nothing does. */
-function useStanding(server: MarketServer): {
+function useStanding(
+  server: MarketServer,
+  insight: McpServerInsight | null,
+): {
   standing: Standing
   problem: string | null
   waiting: ReturnType<typeof useWaitingSecrets>
@@ -345,25 +348,33 @@ function useStanding(server: MarketServer): {
   const unset = useUnsetInput(server)
   const needs =
     held || (check?.state === 'error' && check.held) ? 'held' : lacksSpecKey(server) ? 'key' : unset
+  const checking = check?.state === 'checking'
+  const liveError = !checking && insight?.state.state === 'error' ? insight.state : null
+  const liveSignIn =
+    !checking && connection?.state !== 'connected' && insight?.state.state === 'needs-sign-in'
   const standing: Standing = !server.on
     ? 'off'
     : waiting
       ? 'secrets'
       : connection?.state === 'needs-reconnect'
         ? 'expired'
-        : check?.state === 'needs-sign-in' || (signsIn && connection?.state === 'disconnected')
+        : check?.state === 'needs-sign-in' ||
+            (signsIn && connection?.state === 'disconnected') ||
+            liveSignIn
           ? 'signed-out'
-          : check?.state === 'error'
+          : check?.state === 'error' || liveError !== null
             ? 'error'
             : changes
               ? 'changes'
-              : check?.state === 'checking'
+              : checking
                 ? 'checking'
                 : 'ok'
   const problem =
     check?.state === 'error'
       ? [t(`mcp.fix.${check.reason}`), check.detail].filter(Boolean).join(' ')
-      : null
+      : liveError
+        ? liveError.reason || null
+        : null
   return { standing: server.on && needs ? needs : standing, problem, waiting, held }
 }
 
@@ -386,7 +397,7 @@ function ServerHere({
   const insight = useMcpInsight(server)
   const changes = useMcpToolChanges(server.id)
   const keys = scope.useMarketplaceStore((s) => s.keys?.[server.id])
-  const { standing, problem, waiting, held } = useStanding(server)
+  const { standing, problem, waiting, held } = useStanding(server, insight)
   const signIn = useSignIn(server)
   const account = connection?.state === 'connected' ? connection.account : null
   const signOut = useSignOut(server, account)

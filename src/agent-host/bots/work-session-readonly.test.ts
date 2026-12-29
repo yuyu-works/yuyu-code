@@ -836,7 +836,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
       'acceptEdits',
     )
     expect(h.sessions.summary(sessionId).lastTurn).toBeNull()
-    expect(h.sessions['continues'].has(sessionId)).toBe(false)
+    expect(h.sessions['atLimit']['continues'].has(sessionId)).toBe(false)
     h.finishPrompt()
   })
 

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { ChatComposerProps, ComposerMode } from '@renderer/components/affect/chat-composer'
 import { nameWords } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
+import { ModeMenuTitle } from './mode-menu-title'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
 import { MODE_GLYPH, modeLook, nextMode } from './modes'
@@ -115,7 +116,7 @@ export function useModeControl(
     approvalMinWidth: 240,
     approvalHead: (
       <>
-        <span className="kettu-mode-title">{t('controls.permissionMode')}</span>
+        <ModeMenuTitle>{t('controls.permissionMode')}</ModeMenuTitle>
         {enabledChoices.length > 1 && (
           <span className="kettu-menu-keys">
             {formatShortcut('Shift')} {formatShortcut('Tab')} {t('controls.cyclesModes')}

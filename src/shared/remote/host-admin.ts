@@ -138,6 +138,7 @@ export const HOST_SETTING_KEYS = {
     'archiveInactiveConfirmedDays',
     'agentPasswords',
     'strictPermissions',
+    'toolLoopAbortCap',
     'documentProjectFiles',
     'replyCards',
     'lightModel',
@@ -159,6 +160,7 @@ export const HOST_SETTING_KEYS = {
   mcp: 'all',
   marketplace: 'all',
   startModes: 'all',
+  atLimit: 'all',
   idleSessions: 'all',
   workflow: 'all',
   startedSessions: 'all',
@@ -231,6 +233,8 @@ export interface HostSettingsPart {
     routinePausePercent?: SettingsFile['general']['routinePausePercent']
     /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
     strictPermissions?: SettingsFile['general']['strictPermissions']
+    /** Opt-in hard abort cap for consecutive identical tool-call loops; absent from older hosts (defaults to null). */
+    toolLoopAbortCap?: SettingsFile['general']['toolLoopAbortCap']
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -275,6 +279,8 @@ export interface HostSettingsPart {
   mcp: SettingsFile['mcp']
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
+  /** Per-agent quota-exhausted rules; absent from older hosts. */
+  atLimit?: SettingsFile['atLimit']
   idleSessions: SettingsFile['idleSessions']
   workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
     /** Workflow 功能总开关；旧版宿主缺省时默认开启。 */
@@ -746,6 +752,11 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.remoteDesktop = remoteDesktopOf(value as HostSettingsPart['remoteDesktop'] | undefined)
       continue
     }
+    if (section === 'atLimit') {
+      if (value === undefined) delete next.atLimit
+      else next.atLimit = structuredClone(value)
+      continue
+    }
     if (keys === 'all') {
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
@@ -795,6 +806,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
         archiveInactiveDays: hostGeneral.archiveInactiveDays ?? null,
         archiveInactiveConfirmedDays: hostGeneral.archiveInactiveConfirmedDays ?? null,
+        toolLoopAbortCap: hostGeneral.toolLoopAbortCap ?? null,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:

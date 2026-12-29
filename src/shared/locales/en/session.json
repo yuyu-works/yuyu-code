@@ -71,6 +71,7 @@
     },
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more",
+    "viewError": "View error",
     "own": "built into {{agent}}",
     "size": "{{width}} × {{height}}"
   },
@@ -1094,6 +1095,10 @@
     "inProgressIdle": "Compacting context automatically while idle…",
     "failedIdle": "Couldn't compact the context automatically while idle",
     "cancelledIdle": "Automatic compaction while idle cancelled",
+    "completedThreshold": "Context compacted automatically at threshold",
+    "inProgressThreshold": "Context reached threshold, compacting automatically…",
+    "failedThreshold": "Couldn't compact the context automatically at threshold",
+    "cancelledThreshold": "Automatic compaction at threshold cancelled",
     "completedByUser": "Context compacted at your request",
     "failed": "Couldn't compact the context",
     "cancelled": "Compaction cancelled",
@@ -1131,11 +1136,34 @@
   },
   "planChip": {
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
+    "labelWaiting": "Plan: step {{step}} of {{total}}, {{content}}, needs your answer",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
     "updated": "Updated {{ago}}",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "{{done}} of {{total}} steps done",
+    "waiting": "Needs your answer",
+    "stopped": "Stopped",
+    "stoppedAgo": "Stopped {{ago}}",
+    "soFar": "{{time}} so far",
+    "took": "Took {{time}}",
+    "subsessionsWaiting_one": "{{count}} needs approval",
+    "subsessionsWaiting_other": "{{count}} need approval",
+    "subsessionsFailed_one": "{{count}} failed",
+    "subsessionsFailed_other": "{{count}} failed",
+    "earlySteps": "First {{count}} steps",
+    "moreSubsessions": "{{count}} more",
+    "lessSubsessions": "Show less",
     "openSubagent": "Open sub-session {{title}}",
+    "stepStatusOnly": ", {{status}}",
+    "stepStatusBeforeTime": ", {{status}}, ",
+    "stepStatus": {
+      "done": "Done",
+      "running": "In progress",
+      "waiting": "Needs your answer",
+      "ended": "Stopped",
+      "pending": "Not started"
+    },
     "subagentStatus": {
       "running": "Running",
       "waiting": "Needs approval",
@@ -1157,6 +1185,66 @@
       "count": "{done} of {total} steps done"
     }
   },
+  "goalChip": {
+    "title": "Goal",
+    "chipLabel": "Goal ({{status}}): {{objective}}",
+    "activeTurns": "Active · {{count}}t",
+    "objective": "Objective",
+    "criteria": "Completion criteria",
+    "criteriaProgress": "Criteria progress",
+    "criteriaCount": "{{done}}/{{total}}",
+    "criteriaMeterLabel": "{{done}} of {{total}} completion criteria met",
+    "turnsSummary_one": "{{count}} turn",
+    "turnsSummary_other": "{{count}} turns",
+    "status": {
+      "active": "Active",
+      "paused": "Paused",
+      "blocked": "Blocked",
+      "complete": "Complete"
+    },
+    "fact": {
+      "autoContinuing": "Auto-continuing",
+      "inherited": "Inherited",
+      "completed": "Goal met",
+      "overBudget": "Budget reached"
+    },
+    "actor": {
+      "user": "by user",
+      "model": "by agent",
+      "runtime": "by runtime",
+      "system": "by system"
+    },
+    "budget": {
+      "tokensTitle": "Token budget",
+      "tokensLabel": "Token budget: {{used}} of {{limit}} ({{percent}}%)",
+      "turnsTitle": "Turn budget",
+      "turnsLabel": "Turn budget: {{used}} of {{limit}} ({{percent}}%)",
+      "timeTitle": "Time budget",
+      "timeLabel": "Time budget: {{used}} of {{limit}} ({{percent}}%)",
+      "none": "No budget limit"
+    },
+    "metrics": {
+      "turns": "Turns",
+      "tokens": "Tokens",
+      "elapsed": "Elapsed"
+    },
+    "actions": {
+      "pause": "Pause goal",
+      "resume": "Resume goal",
+      "cancel": "Cancel goal",
+      "clear": "Clear goal"
+    }
+  },
+  "goalBar": {
+    "gapTitle": "Goal active · continuing next turn",
+    "gapMetrics": "{{turns}} turns · {{tokens}} tokens · {{elapsed}}",
+    "pause": "Pause goal",
+    "cancel": "Cancel",
+    "inheritedTitle": "Inherited goal paused",
+    "inheritedHint": "From an earlier session · won't auto-continue until resumed",
+    "resume": "Resume goal",
+    "clear": "Clear goal"
+  },
   "userActions": {
     "steered": "Steered",
     "copyMessage": "Copy message",
@@ -1164,6 +1252,12 @@
     "edit": "Edit from here",
     "editSteered": "Can't edit a steered message. Edit the one that started this turn.",
     "editShort": "Edit"
+  },
+  "quickReply": {
+    "label": "Quick reply",
+    "waitingMain": "Main task handles next",
+    "replying": "Replying…",
+    "interruptNow": "Interrupt now"
   },
   "editFrom": {
     "title": "Edit from here?",
@@ -1231,6 +1325,7 @@
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
+    "undoPartiallyCommitted": "Some files in this turn are already committed or reverted, so the whole turn cannot be undone",
     "review": "View diff",
     "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
@@ -1357,7 +1452,8 @@
       "symlink_not_allowed": "Symbolic links cannot be modified or deleted by turn undo.",
       "directory_in_way": "A directory exists at this path.",
       "too_large": "This file is too large to verify safely.",
-      "unsupported_operation": "This file operation cannot be reversed automatically."
+      "unsupported_operation": "This file operation cannot be reversed automatically.",
+      "already_committed": "This file has already been committed or reverted in Git."
     }
   },
   "queue": {
@@ -1437,6 +1533,11 @@
     "couldntStart": "Couldn't start {{agent}}"
   },
   "newSession": {
+    "glow": {
+      "label": "Background glow",
+      "off": "Turn off background glow",
+      "on": "Turn on background glow"
+    },
     "title": "New session",
     "subSessionTitle": "New sub-session",
     "subSessionProject": "A sub-session works in its parent's project",
@@ -2012,6 +2113,7 @@
     "interrupted": {
       "titleUpdate": "Interrupted by update restart",
       "titleRestart": "Interrupted by restart",
+      "titleHost": "Interrupted by a background restart",
       "titleCrash": "Interrupted when Kettu exited unexpectedly",
       "note": "Review where it left off, then continue",
       "noteWaiting": "It was waiting for your input",
@@ -2080,7 +2182,20 @@
     "offline": "Reconnect to the computer running this session to switch agents.",
     "unavailable": "You can’t switch agents in this session right now.",
     "noOtherAgent": "No other available agents to switch to",
-    "heldOutside": "Release this session from the terminal before switching agents"
+    "heldOutside": "Release this session from the terminal before switching agents",
+    "hold": {
+      "waitingTitle": "Continues at {{time}}",
+      "stoppedTitle": "Quota reached, stopped",
+      "waitingOwn": "{{agent}}’s quota resets then.",
+      "waitingRetry": "Will retry {{agent}} automatically then.",
+      "stoppedWithReset": "{{agent}}’s quota resets at {{time}}. Won’t continue automatically.",
+      "stoppedAfterReset": "{{agent}}’s quota has reset. Won’t continue automatically.",
+      "stoppedUnknown": "{{agent}}’s quota is used up. Won’t continue automatically.",
+      "dontContinue": "Don’t continue",
+      "continueAtReset": "Continue at reset",
+      "continueNow": "Continue now",
+      "switchAgent": "Switch agent"
+    }
   },
   "thread": {
     "label": "Thread",
@@ -3985,9 +4100,14 @@
       "send": "Send",
       "use": "Use this",
       "saySend": "Send it",
+      "saySendNamed": "Send it ({{name}})",
       "sayUse": "Use this draft",
+      "sayUseNamed": "Use this draft ({{name}})",
       "sayEdited": "Use my edited version:",
+      "sayEditedNamed": "Use my edited version ({{name}}):",
       "sayChange": "Change the draft: {{how}}",
+      "sayChangeNamed": "Change the draft: {{how}} ({{name}})",
+      "nth": "draft {{n}}",
       "sent": "Sent",
       "used": "Used"
     },

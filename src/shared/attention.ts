@@ -15,7 +15,13 @@ import { cutText } from './whole-text'
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
   keyof SettingsFile['notifications'],
-  'soundTiming' | 'sounds' | 'toastDuration' | 'islandStyle' | 'islandAllow' | 'pluginKinds'
+  | 'soundTiming'
+  | 'sounds'
+  | 'toastDuration'
+  | 'islandStyle'
+  | 'islandAllow'
+  | 'islandDisplay'
+  | 'pluginKinds'
 >
 
 /** The Settings > Notifications switch for each kind. */
@@ -42,6 +48,8 @@ export type SessionAttentionCommand =
   | {
       kind: 'open-session'
       sessionId: string
+      /** Side chat to open beside `sessionId` when the notification originated from a side chat. */
+      sideSessionId?: string
       entryId?: string
       hostId?: string
       fromDeepLink?: boolean
@@ -101,10 +109,12 @@ function openSessionCommand(
   sessionId: string,
   hostId?: string | null,
   reminderId?: string,
+  sideSessionId?: string,
 ): Extract<AppCommand, { kind: 'open-session' }> {
   return {
     kind: 'open-session',
     sessionId,
+    ...(sideSessionId ? { sideSessionId } : {}),
     ...(hostId ? { hostId } : {}),
     ...(reminderId ? { reminderId } : {}),
   }
@@ -177,10 +187,12 @@ export function attentionTarget(
       command: openSessionCommand(message.sessionId, hostId, reminder.id),
     }
   }
+  const sideSessionId =
+    'sideSessionId' in message && isId(message.sideSessionId) ? message.sideSessionId : undefined
   return 'sessionId' in message && isId(message.sessionId)
     ? {
-        key: scopeAttentionKey(message.sessionId, hostId),
-        command: openSessionCommand(message.sessionId, hostId),
+        key: scopeAttentionKey(sideSessionId ?? message.sessionId, hostId),
+        command: openSessionCommand(message.sessionId, hostId, undefined, sideSessionId),
       }
     : null
 }
@@ -215,6 +227,7 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
 export type AttentionNotice =
   | {
       sessionId: string
+      sideSessionId?: string
       hostId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       reminder?: AttentionReminder
@@ -239,7 +252,9 @@ export function isTaskAttentionNotice(
 
 /** Stable deduplication key for an in-window attention notice, matching `attentionTarget().key`. */
 export function attentionNoticeKey(notice: AttentionNotice): string {
-  const base = isTaskAttentionNotice(notice) ? `task:${notice.taskId}` : notice.sessionId
+  const base = isTaskAttentionNotice(notice)
+    ? `task:${notice.taskId}`
+    : (notice.sideSessionId ?? notice.sessionId)
   return scopeAttentionKey(base, notice.hostId)
 }
 
@@ -249,7 +264,7 @@ export function attentionNoticeCommand(
 ): Extract<AppCommand, { kind: 'open-session' | 'open-task' }> {
   return isTaskAttentionNotice(notice)
     ? { kind: 'open-task', taskId: notice.taskId }
-    : openSessionCommand(notice.sessionId, notice.hostId)
+    : openSessionCommand(notice.sessionId, notice.hostId, undefined, notice.sideSessionId)
 }
 
 /**
@@ -264,6 +279,8 @@ export function attentionNotice(
   if (!attentionTarget(message, hostId)) return null
   const reminder = attentionReminder(message)
   const hostField = hostId ? { hostId } : {}
+  const sideSessionId =
+    'sideSessionId' in message && isId(message.sideSessionId) ? message.sideSessionId : undefined
   switch (message.kind) {
     case 'permission':
     case 'turn-ended':
@@ -272,6 +289,7 @@ export function attentionNotice(
       return isId(message.sessionId)
         ? {
             sessionId: message.sessionId,
+            ...(sideSessionId ? { sideSessionId } : {}),
             ...hostField,
             kind: message.kind,
             ...(reminder ? { reminder } : {}),

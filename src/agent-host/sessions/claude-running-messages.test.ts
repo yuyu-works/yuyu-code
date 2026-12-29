@@ -42,6 +42,8 @@ afterEach(async () => {
 async function setup(graceMs = 5_000) {
   const command = path.join(dir, 'claude-sdk.mjs')
   const sdk = new FakeClaudeSdk()
+  // This CLI fixture models interruption, without task_started or backgroundTasks support.
+  sdk.onBackgroundTasks = null
   const claude = new FakeClaudeCode(sdk)
   const context: HostedContext = {
     def: CLAUDE_CODE,

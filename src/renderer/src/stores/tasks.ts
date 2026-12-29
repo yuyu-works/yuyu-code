@@ -27,6 +27,7 @@ import {
   setTaskStepDraftError,
   setTaskStepDraftText,
   setTaskStepDraftVersion,
+  taskNeedDraftKey,
   taskNeedKey,
   type ClearTaskStepDraftOptions,
   type TaskNeedDraftMap,
@@ -111,6 +112,15 @@ interface TasksStore {
   removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
   setStepDraftError(taskId: string, stepId: string, error: string | null): void
   clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
+  seedNeedDraft(
+    taskId: string,
+    needKey: string,
+    initial: {
+      text: string
+      choice: string | null
+      attachments: readonly TaskStepAttachmentDraft[]
+    },
+  ): void
   setNeedDraftText(taskId: string, needKey: string, text: string): void
   setNeedDraftChoice(taskId: string, needKey: string, choice: string | null): void
   appendNeedDraftAttachments(
@@ -232,6 +242,26 @@ function arrivedSince(
 ): TaskView | undefined {
   const current = hosts[taskId] === pending.hostId ? views[taskId] : undefined
   return current !== pending.before[taskId] ? current : undefined
+}
+
+// Ordinary empty drafts are pruned by the shared helpers. A retry the user
+// explicitly emptied must stay empty until the need is submitted or dismissed.
+function editedNeedDrafts(
+  state: TasksStore,
+  taskId: string,
+  needKey: string,
+  needDrafts: TasksStore['needDrafts'],
+): TasksStore | Pick<TasksStore, 'needDrafts'> {
+  if (needDrafts === state.needDrafts) return state
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key && !needDrafts[key]) {
+    const previous = state.needDrafts[key]
+    if (previous && 'seeded' in previous && previous.seeded === true) {
+      const empty = { text: '', choice: null, attachments: [], error: null, seeded: true }
+      return { needDrafts: { ...needDrafts, [key]: empty } }
+    }
+  }
+  return { needDrafts }
 }
 
 export const useTasksStore = create<TasksStore>()((set, get) => ({
@@ -482,16 +512,29 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       return { stepDrafts, stepDraftVersions }
     })
   },
+  seedNeedDraft(taskId, needKey, initial) {
+    set((state) => {
+      const key = taskNeedDraftKey(taskId, needKey)
+      if (!key || state.needDrafts[key]) return state
+      const draft = {
+        ...initial,
+        attachments: [...initial.attachments],
+        error: null,
+        seeded: true,
+      }
+      return { needDrafts: { ...state.needDrafts, [key]: draft } }
+    })
+  },
   setNeedDraftText(taskId, needKey, text) {
     set((state) => {
       const needDrafts = setTaskNeedDraftText(state.needDrafts, taskId, needKey, text)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   setNeedDraftChoice(taskId, needKey, choice) {
     set((state) => {
       const needDrafts = setTaskNeedDraftChoice(state.needDrafts, taskId, needKey, choice)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   appendNeedDraftAttachments(taskId, needKey, incoming, maxAttachments) {
@@ -512,7 +555,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   mergeNeedDraftAttachments(taskId, needKey, updated) {
     set((state) => {
       const needDrafts = mergeTaskNeedDraftAttachments(state.needDrafts, taskId, needKey, updated)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   removeNeedDraftAttachment(taskId, needKey, attachmentId) {
@@ -523,13 +566,13 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         needKey,
         attachmentId,
       )
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   setNeedDraftError(taskId, needKey, error) {
     set((state) => {
       const needDrafts = setTaskNeedDraftError(state.needDrafts, taskId, needKey, error)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   clearNeedDraft(taskId, needKey) {

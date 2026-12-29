@@ -124,7 +124,14 @@ import {
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
 import { isAsInstalled } from './availability'
-import { isNoPart, keepSplitParts, splitSetting, withoutSplitParts } from './split-settings'
+import {
+  isNoPart,
+  keepSplitParts,
+  portableAtLimit,
+  splitSetting,
+  withoutSplitParts,
+  withPortableAtLimit,
+} from './split-settings'
 import { portableHostKey, type PortableHostKey } from './ssh-bookmarks'
 import type { FolderIssue } from './synced-files'
 
@@ -151,6 +158,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.defaultAgentUnset',
   'general.sendKey',
   'general.runningSend',
+  'general.runningSend.choice',
   'general.restoreLastSession',
   'general.newSessionList',
   'general.confirmQuitWhileRunning',
@@ -190,12 +198,14 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.effortStyle',
   'appearance.effortGlow',
   'appearance.effortTranslated',
+  'appearance.modelLine',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.codeLigatures',
   'appearance.conversationWidth',
   'appearance.codeBlockWrap',
   'appearance.codeBlockExpand',
+  'appearance.newSessionGlow',
   'appearance.reduceMotion',
   'appearance.zoom',
   'appearance.alwaysOnTop',
@@ -260,6 +270,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'git.autoFixMaxFailures',
   'browser.defaultEngine',
   'browser.isolateTabs',
+  'browser.autoCloseTabs',
   'browser.idleDetach',
   'workflow.enabled',
   'workflow.maxWorkingSteps',
@@ -267,8 +278,12 @@ export const PORTABLE_SETTINGS_KEYS = [
   'workflow.customModels',
   'workflow.customModelTiers',
   'startModes',
+  'atLimit',
   'idleSessions',
   'idleSessions.compact',
+  'idleSessions.compactMinPercent',
+  'idleSessions.compactLeadMinutes',
+  'idleSessions.compactShortCache',
   'startedSessions',
   'bots',
   'usage.sidebar',
@@ -1025,6 +1040,7 @@ const AGENT_KEYED_SETTINGS: ReadonlyMap<string, (itemKey: string) => string> = n
   (itemKey: string) => string
 >([
   ['startModes', (itemKey) => itemKey],
+  ['atLimit', (itemKey) => itemKey],
   ['workflow.customModels', (itemKey) => itemKey],
   ['workflow.customModelTiers', agentOfModelKey],
 ])
@@ -1123,7 +1139,9 @@ export function extractPortableSettings(
 
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf) {
-      if (isRecord(raw)) out[key] = cloneJson(agentItems(raw, agentOf, true))
+      if (!isRecord(raw)) continue
+      out[key] =
+        key === 'atLimit' ? portableAtLimit(raw) : cloneJson(agentItems(raw, agentOf, true))
       continue
     }
 
@@ -1185,10 +1203,14 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
     const agentOf = AGENT_KEYED_SETTINGS.get(key)
     if (agentOf && isRecord(value)) {
       const current = getNestedValue(next, key)
-      setNestedValue(next, key, {
-        ...agentItems(value, agentOf, true),
-        ...(isRecord(current) ? agentItems(current, agentOf, false) : {}),
-      })
+      const local = isRecord(current) ? current : {}
+      setNestedValue(
+        next,
+        key,
+        key === 'atLimit'
+          ? withPortableAtLimit(local, value)
+          : { ...agentItems(local, agentOf, false), ...agentItems(value, agentOf, true) },
+      )
       continue
     }
     setNestedValue(next, key, keepSplitParts(key, value, getNestedValue(next, key)))

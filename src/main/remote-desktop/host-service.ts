@@ -16,6 +16,8 @@ import {
   transportHintFromVia,
   viewerNotActive,
 } from './host-requests'
+import { agentSessionKey, EMPTY_U8, SILENT_LOG, sleep } from './host-helpers'
+import type { RemoteDesktopHostServiceDeps } from './host-system'
 import { DesktopPermissions } from './permission-service'
 import { ComputerLiveAccess } from './computer-live-access'
 import { desktopReason } from '@shared/message-templates'
@@ -28,7 +30,6 @@ import {
 } from '@shared/computer-screen'
 import type {
   ComputerAct,
-  ComputerHold,
   ComputerScreenToolName,
   ComputerUseSettings,
   RemoteComputerCallResult,
@@ -86,15 +87,13 @@ import {
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
-  type RemoteDesktopPointerEvent,
-  type RemoteDesktopPermissionKind,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
 import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
-import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { typedText } from '@shared/remote-desktop-clipboard'
 import { systemClock } from '../../remote-host/rd-media/line'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
@@ -146,63 +145,7 @@ export interface RemoteDesktopCaller {
   }
 }
 
-export interface RemoteDesktopHostServiceDeps {
-  /** False on headless Linux daemons; true on macOS/Windows desktop hosts. */
-  supported: boolean
-  platform?: NodeJS.Platform
-  /** Reads the live `settings.remoteDesktop` slice. */
-  getSettings(): RemoteDesktopSettings
-  /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
-  getComputerUseEnabled?: () => boolean
-  hasAccessibility?(): boolean
-  hasScreenRecording?(): boolean | Promise<boolean>
-  guidePermission?(
-    first: RemoteDesktopPermissionKind,
-    request: (kind: RemoteDesktopPermissionKind, active?: () => boolean) => Promise<void>,
-    enabled: () => boolean,
-  ): Promise<void>
-  revokeComputerLive?(reason: ComputerLiveReason): void
-  /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
-  getAllowRemoteAgentAutomation?: () => boolean
-  /** Display name of this host for clear cross-host setup/error guidance. */
-  getHostName?: () => string
-  /** Where the program is that captures the screen and sends input; null in a build without it. */
-  program: string | null
-  /** Current Computer Use hold, if an agent turn is actively holding the desktop. */
-  getComputerHold?: () => ComputerHold | null
-  /** Pauses / takes over an active Computer Use session when a human remote controller acts. */
-  pauseComputerUse?: (sessionId: string) => void | Promise<void>
-  /** The cover can outlast the indicator and still needs the stop shortcut. */
-  onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null, covered: boolean) => void
-  /** Notified right before a remote pointer event is injected into this computer. */
-  onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
-  /** This computer's clipboard, where it can be shared. */
-  clipboard?: RemoteDesktopOwnClipboard
-  /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
-  lockScreen?: ScreenLocker
-  /** Whether the OS session is locked now; null when that cannot be told. */
-  isScreenLocked?: () => Promise<boolean | null>
-  /** Injectable macOS display wake callback used when 0 active displays are reported. */
-  wakeDisplay?: DisplayWaker
-  /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
-  inspectDisplayState?: DisplayStateInspector
-  /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
-  displaySleepBlocker?: DisplaySleepBlocker
-  cleanPrivacyPictures?(): Promise<void>
-  onPrivacyInput?(): void
-  onPrivacyApplied?(): void
-  /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
-  wakeRetryDelaysMs?: readonly number[]
-  /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
-  bridge?: RemoteDesktopPluginBridge
-  /** Optional override for `caller.kind = 'agent'` on-demand frame capture timeout (tests). */
-  agentFrameTimeoutMs?: number
-  /** Optional override for `caller.kind = 'agent'` idle auto-release timeout (tests). */
-  agentIdleReleaseMs?: number
-  socketDir?: string
-  log?: NativePluginLogger
-}
-
+export type { RemoteDesktopHostServiceDeps } from './host-system'
 export type { RemoteDesktopLanePortMessage } from './lane-port'
 
 interface VideoAckMetrics {
@@ -272,36 +215,58 @@ interface MacDisplayWakeResult {
   displayState: MacDisplayPowerState
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
-}
-
-function agentSessionKey(deviceId: string, sourceSessionId: string): string {
-  return `${deviceId}:${sourceSessionId}`
-}
-
 function agentWindowBusy(): RemoteComputerCallResult {
   return agentFailure('busy', 'The user holds a window on this computer. Wait for hand-back.')
 }
 
-const EMPTY_U8 = new Uint8Array(0)
-
 const NO_PROGRAM_MESSAGE = `This build of ${PRODUCT_NAME} cannot share this computer’s screen`
-
-const SILENT_LOG: NativePluginLogger = {
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-}
 
 /** Most viewers the owner's decisions are kept for; the oldest go first. */
 const MAX_OWNER_DECISIONS = 128
 
 /** What the owner did at this computer to a viewer. */
 type OwnerDecision = 'disconnected' | 'read-only'
+
+// Keep the cached status after a probe. A grant can restart the helper as a connection
+// finishes, so count that refresh too and serialize every start with an idle stop.
+class HostPermissions extends DesktopPermissions {
+  private bridgeOps = 0
+  private idleStopInFlight: Promise<void> | null = null
+
+  override async connect<T>(work: () => Promise<T>): Promise<T> {
+    this.bridgeOps++
+    try {
+      return await super.connect(work)
+    } finally {
+      this.bridgeOps--
+    }
+  }
+
+  override async start(program: string, restarting = false): Promise<RemoteDesktopPluginState> {
+    if (this.idleStopInFlight) await this.idleStopInFlight
+    return super.start(program, restarting)
+  }
+
+  override async screenPermissionGranted(): Promise<void> {
+    this.bridgeOps++
+    try {
+      if (this.idleStopInFlight) await this.idleStopInFlight
+      await super.screenPermissionGranted()
+    } finally {
+      this.bridgeOps--
+    }
+  }
+
+  async stopIfIdle(bridge: RemoteDesktopPluginBridge): Promise<void> {
+    if (this.bridgeOps || this.idleStopInFlight || bridge.runState.state === 'off') return
+    this.idleStopInFlight = bridge.stop().catch(() => {})
+    try {
+      await this.idleStopInFlight
+    } finally {
+      this.idleStopInFlight = null
+    }
+  }
+}
 
 export class RemoteDesktopHostService {
   private readonly platform: NodeJS.Platform
@@ -346,7 +311,7 @@ export class RemoteDesktopHostService {
   private noActiveDisplayTimer: ReturnType<typeof setTimeout> | null = null
   private displaySleepBlockerId: number | null = null
   private probeEpoch = 0
-  private readonly permissions: DesktopPermissions
+  private readonly permissions: HostPermissions
   private openingViewers = 0
   private readonly liveAccess = new ComputerLiveAccess()
   private lastIndicatorJson: string | null = null
@@ -408,7 +373,7 @@ export class RemoteDesktopHostService {
       async () => {
         const { program, supported } = this.deps
         if (!privacyEnabled || !supported || !program || !this.isTurnedOn() || this.disposed) return
-        await this.permissions.start(program)
+        await this.permissions.connect(() => this.permissions.start(program))
         if (!this.disposed) return this.bridge.cover
         return undefined
       },
@@ -430,7 +395,7 @@ export class RemoteDesktopHostService {
       },
     )
 
-    this.permissions = new DesktopPermissions(deps, {
+    this.permissions = new HostPermissions(deps, {
       platform: this.platform,
       bridge: this.bridge,
       enabled: () => !this.disposed && this.isTurnedOn(),
@@ -1533,7 +1498,9 @@ export class RemoteDesktopHostService {
       }
 
       case 'remoteDesktop.probePermissions':
-        return this.permissions.connect(() => this.permissions.probe())
+        return this.permissions
+          .connect(() => this.permissions.probe())
+          .finally(() => this.stopBridgeIfIdle())
 
       case 'remoteDesktop.requestPermission': {
         const record = asRecord(params)
@@ -1543,10 +1510,9 @@ export class RemoteDesktopHostService {
             message: '"permission" must be "screenRecording" or "accessibility"',
           })
         }
-        return this.permissions.handleRequestPermission(
-          this.requireProgram('unsupported'),
-          record.permission,
-        )
+        return this.permissions
+          .handleRequestPermission(this.requireProgram('unsupported'), record.permission)
+          .finally(() => this.stopBridgeIfIdle())
       }
 
       case 'remoteDesktop.privacyInfo':
@@ -3406,6 +3372,22 @@ export class RemoteDesktopHostService {
     return viewer
   }
 
+  private async stopBridgeIfIdle(): Promise<void> {
+    if (
+      this.disposed ||
+      !this.isTurnedOn() ||
+      this.viewers.size ||
+      this.openingViewers ||
+      this.windowGates.size ||
+      this.agentSessions.size ||
+      this.agentOpenInFlight.size ||
+      this.displayWakeInFlight ||
+      this.privacy.cover.busy
+    )
+      return
+    await this.permissions.stopIfIdle(this.bridge)
+  }
+
   private async ensureInitialStatusProbed(): Promise<boolean> {
     if (this.disposed || !this.deps.supported || this.hasProbedState) return false
     const { program } = this.deps
@@ -3440,7 +3422,7 @@ export class RemoteDesktopHostService {
           this.initialProbeInFlight = null
         }
       }
-    })
+    }).finally(() => this.stopBridgeIfIdle())
 
     this.initialProbeInFlight = run
     return run

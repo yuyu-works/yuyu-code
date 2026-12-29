@@ -24,6 +24,7 @@ import { eventToast, toast } from '@renderer/components/ui/toast'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
+import { pickSide } from '@renderer/features/side-window/side-actions'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -50,7 +51,7 @@ import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
 import { takeScreenBack } from '@renderer/stores/screen-windows'
 import { revealMessage } from '@renderer/stores/reveal'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
@@ -267,12 +268,20 @@ export function useAppCommands(): void {
       onResolve(resolution) {
         switch (resolution.kind) {
           case 'open-session': {
-            const { summary, entryId } = resolution
+            const { summary, entryId, sideSessionId } = resolution
             if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot?.botId) {
               openBotChat(summary.bot.botId, summary.id, entryId)
               return
             }
             openSession(summary.id, summary.projectPath)
+            if (sideSessionId) {
+              const hostId = hostOfSession(summary)
+              const scopedSide = hostId ? sessionKey(hostId, sideSessionId) : sideSessionId
+              const resolvedSide = useSessionsStore.getState().byId[scopedSide]
+                ? scopedSide
+                : sideSessionId
+              pickSide(summary.id, resolvedSide)
+            }
             if (entryId) {
               revealMessage({ sessionId: summary.id, entryId, pos: null })
               requestAnimationFrame(() =>

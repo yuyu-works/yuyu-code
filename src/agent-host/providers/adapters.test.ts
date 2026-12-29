@@ -2013,7 +2013,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         name: 'Reasoning Default',
         contextWindow: 128_000,
         input: ['text', 'image'],
-        reasoningEfforts: ['low', 'medium', 'high', 'max'],
+        reasoningEfforts: ['off', 'low', 'high', 'max'],
       },
       {
         id: 'reasoning-off-only',
@@ -2038,7 +2038,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       baseUrl: 'https://relay.example.com/v1',
       apiKey: 'sk-ds-relay',
     })
-    expect(defaultSpec.effortLevels).toEqual(['low', 'medium', 'high', 'max'])
+    expect(defaultSpec.effortLevels).toEqual(['off', 'low', 'high', 'max'])
 
     const disabledSpec = buildSessionProviderLaunch({
       harnessId: 'deepseek',

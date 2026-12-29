@@ -168,13 +168,15 @@ export interface TerminalManagerOptions {
   maxSessionAgentTerminals?: number
   /** 全局允许 Agent 打开的终端上限，测试可覆写。 */
   maxTotalAgentTerminals?: number
+  /** Called whenever the count of open terminals changes, for host idle tracking. */
+  onCountChange?: (count: number) => void
   now?: () => number
 }
 
 const TITLE_CHECK_MS = 100
 const READY_QUIET_MS = 150
-const WINDOWS_BUSY_INITIAL_DELAY_MS = 200
-const WINDOWS_BUSY_POLL_MS = 500
+const WINDOWS_BUSY_INITIAL_DELAY_MS = 400
+const WINDOWS_BUSY_POLL_MS = 1500
 const WINDOWS_BUSY_START_TIMEOUT_MS = 10_000
 // Reading the process table in the background may take longer than a quit can wait for it.
 const WINDOWS_COMMAND_LIST_TIMEOUT_MS = 10_000
@@ -562,6 +564,7 @@ export class TerminalManager {
       }
       this.opening.delete(terminal)
       this.terminals.set(terminal.info.id, terminal)
+      this.options.onCountChange?.(this.terminals.size)
       this.watchOrphan(terminal)
       this.options.sink.info(this.view(terminal))
       return this.view(terminal)
@@ -1539,6 +1542,7 @@ export class TerminalManager {
     this.stopPty(terminal)
     terminal.sensitive.reset()
     this.terminals.delete(id)
+    this.options.onCountChange?.(this.terminals.size)
     this.controls.forget(id)
     this.options.sink.removed(id)
   }
@@ -1713,6 +1717,7 @@ export class TerminalManager {
       this.stopPty(terminal)
     }
     this.terminals.clear()
+    this.options.onCountChange?.(0)
     this.disposePromise = Promise.all([
       this.awaitPendingTeardowns(),
       this.blockFiles.removeAll(),

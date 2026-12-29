@@ -48,6 +48,7 @@ import {
   DefaultAgent,
   GeneralSwitch,
   RoutinePausePercent,
+  ToolLoopAbortCapChoice,
 } from './general-controls'
 import { LightModelChoice } from './light-model-controls'
 import { group } from './section-group'
@@ -60,6 +61,7 @@ export function useAgentsSection(): SectionDef {
   const setsRoutinePause = useSettingsStore(
     (s) => s.settings.general.routinePausePercent !== undefined,
   )
+  const hasAtLimit = useSettingsStore((s) => s.settings.atLimit !== undefined)
   const agentMetaKey = useAgentsStore((s) =>
     sortAgentsForSettingsList(usableAgents(s.order, s.byId))
       .map((status) => {
@@ -102,6 +104,12 @@ export function useAgentsSection(): SectionDef {
         setting: 'general.light-model',
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+      },
+      {
+        id: 'tool-loop-abort-cap',
+        setting: 'general.tool-loop-abort-cap',
+        group: sessions,
+        render: () => <ToolLoopAbortCapChoice />,
       },
       {
         id: 'continue-after-limit',
@@ -217,6 +225,22 @@ export function useAgentsSection(): SectionDef {
                 layout: 'custom' as const,
                 render: () => null,
               },
+              ...(hasAtLimit
+                ? agentMeta.map((item): RowDef => ({
+                    id: `at-limit:${item.id}`,
+                    setting: 'agents.at-limit',
+                    item: {
+                      name: `${item.name} · ${t('agents.atLimit.name')}`,
+                      description: t('agents.atLimit.catalogDescription'),
+                      keywords: `${item.name} ${item.keywords}`,
+                    },
+                    group: list,
+                    searchOnly: true,
+                    layout: 'custom',
+                    render: () => null,
+                    open: () => openSettingsRow('agents', item.id, 'at-limit'),
+                  }))
+                : []),
             ] satisfies RowDef[])),
         ...sessionRows,
         ...(setsRoutinePause
@@ -239,6 +263,7 @@ export function useAgentsSection(): SectionDef {
     }
   }, [
     agentMetaKey,
+    hasAtLimit,
     t,
     onHost,
     setsRoutinePause,

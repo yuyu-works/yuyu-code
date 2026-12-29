@@ -65,6 +65,8 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { openActiveRun } from '@renderer/features/routines/actions'
+import { MODE_GLYPH } from '@renderer/features/session/composer/modes'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { DeleteRoutineDialog } from '@renderer/features/routines/delete-routine-dialog'
 import { FailedRunDetails } from '@renderer/features/routines/failed-run'
 import { useHoldText } from '@renderer/features/routines/hold-text'
@@ -132,6 +134,13 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { Fact, PlainRow, Section } from './entry-rows'
 
+const ROUTINE_GLYPH = {
+  read: MODE_GLYPH.asks,
+  edit: MODE_GLYPH.edits,
+  commands: MODE_GLYPH.auto,
+  full: MODE_GLYPH.full,
+}
+
 function RoutineScopeRow({
   botName,
   scope,
@@ -158,6 +167,13 @@ function RoutineScopeRow({
           className="kbm-select"
           options={BOT_ROUTINE_LEVELS.map((level) => ({
             value: level,
+            icon: (
+              <Glyph
+                icon={ROUTINE_GLYPH[level]}
+                size={14}
+                className={level === 'full' ? 'text-danger' : 'text-icon'}
+              />
+            ),
             label: tr(`permission.level.${level}.name`),
           }))}
           onChange={(level) => onChange(routineLevelChange(scope, level))}

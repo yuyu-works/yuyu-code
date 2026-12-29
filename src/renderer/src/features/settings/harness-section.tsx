@@ -113,6 +113,7 @@ import {
   SettingSwitch,
 } from './controls'
 import { BrokenProgramNotice } from './broken-program'
+import { DshHarnessSection } from './dsh-harness-section'
 import { PathActions, PathLine } from './places'
 import {
   FlashMark,
@@ -528,6 +529,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
         <VersionGroup status={status} />
         <ProgramGroup status={status} />
         {status.package && <PackageGroup status={status} />}
+        {status.harnessId === 'deepseek' && <DshHarnessSection status={status} />}
         <AgentsGroup status={status} />
 
         {installed && (

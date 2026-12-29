@@ -2,7 +2,7 @@ import type { AgentInboxItem } from '@shared/agent-inbox'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
-import type { InboxRequestItem } from './inbox-model'
+import type { InboxRequestItem } from '../inbox/requests-model'
 import type { ReviewFilterKind } from './use-overview'
 
 export type ReviewCategory = Exclude<ReviewFilterKind, 'all'>

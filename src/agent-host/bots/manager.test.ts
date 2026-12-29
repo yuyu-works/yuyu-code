@@ -6567,7 +6567,10 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function holdTitleSave(expectedTitle: string) {
+  async function holdTitleSave(manager: BotManager, botId: string, expectedTitle: string) {
+    // Only a personal chat with a placeholder title is named on dispatch.
+    const { chatId } = await manager.newChat(botId)
+    const { sessionId } = await manager.sendChat({ botId, chatId, text: 'Track the next task' })
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -6589,7 +6592,7 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
       }
       return orig.call(this, bot, recentChats)
     })
-    return { reached, release }
+    return { reached, release, sessionId }
   }
 
   async function setupBotWithPlainFolders() {
@@ -6636,12 +6639,12 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     expect(first.status).toBe('running')
     expect(first.inPlace).toBe(true)
 
-    const hold = holdTitleSave('Second write')
+    const hold = await holdTitleSave(manager, bot.id, 'Second write')
     const secondDispatch = manager.dispatch({
       botId: bot.id,
       title: 'Second write',
       prompt: 'edit plain-a next',
-      source: { kind: 'main', sessionId: mainSessionId },
+      source: { kind: 'main', sessionId: hold.sessionId },
       targetHostId: null,
       projectPath: folderA,
     })
@@ -6682,12 +6685,12 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     })
     expect(first.status).toBe('running')
 
-    const hold = holdTitleSave('Follow-up task')
+    const hold = await holdTitleSave(manager, bot.id, 'Follow-up task')
     const secondDispatch = manager.dispatch({
       botId: bot.id,
       title: 'Follow-up task',
       prompt: 'do second after first',
-      source: { kind: 'main', sessionId: mainSessionId },
+      source: { kind: 'main', sessionId: hold.sessionId },
       after: first.id,
       targetHostId: null,
       projectPath: folderB,
@@ -6729,12 +6732,12 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     })
     expect(first.status).toBe('running')
 
-    const hold = holdTitleSave('Dependent task')
+    const hold = await holdTitleSave(manager, bot.id, 'Dependent task')
     const secondDispatch = manager.dispatch({
       botId: bot.id,
       title: 'Dependent task',
       prompt: 'do second after first',
-      source: { kind: 'main', sessionId: mainSessionId },
+      source: { kind: 'main', sessionId: hold.sessionId },
       after: first.id,
       targetHostId: null,
       projectPath: folderB,
@@ -6774,12 +6777,12 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     })
     expect(first.status).toBe('running')
 
-    const holdWriter = holdTitleSave('Queued writer')
+    const holdWriter = await holdTitleSave(manager, bot.id, 'Queued writer')
     const writerDispatch = manager.dispatch({
       botId: bot.id,
       title: 'Queued writer',
       prompt: 'waits on plain-a',
-      source: { kind: 'main', sessionId: mainSessionId },
+      source: { kind: 'main', sessionId: holdWriter.sessionId },
       targetHostId: null,
       projectPath: folderA,
     })
@@ -6790,12 +6793,12 @@ describe('BotManager queueBehind wake-up when predecessor ends during chat title
     }
     const queuedWriter = await writerDispatch
 
-    const holdAfter = holdTitleSave('Queued after')
+    const holdAfter = await holdTitleSave(manager, bot.id, 'Queued after')
     const afterDispatch = manager.dispatch({
       botId: bot.id,
       title: 'Queued after',
       prompt: 'waits after first',
-      source: { kind: 'main', sessionId: mainSessionId },
+      source: { kind: 'main', sessionId: holdAfter.sessionId },
       after: first.id,
       targetHostId: null,
       projectPath: folderB,

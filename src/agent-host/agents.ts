@@ -47,8 +47,9 @@ import {
   readCodexGateway,
   type ConfiguredGateway,
 } from './agent-gateway/config'
+import { carryOf, type McpCarry } from '@shared/mcp-insight'
 import { limitsForModel } from '@shared/plan-limits'
-import type { ToolListing } from './tool-gateway'
+import { agySupportsLazyMcp, type ToolListing } from './tool-gateway'
 import {
   ANTIGRAVITY_PLAN_SIGN_INS,
   antigravityLimitsExpectMultipleModels,
@@ -91,7 +92,9 @@ import {
 import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
+import { effectiveToolLoopAbortCap } from '@shared/tool-loop-guard'
 import type { AgentProcess } from '@shared/host-control'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import { offersTerminalFollow } from '@shared/yuyu-builtin'
 import {
   agentColor,
@@ -104,6 +107,7 @@ import { harnessOf, type AgentId, type ConfigOption, type HarnessId } from '@sha
 import { DELEGATED_SIGN_IN } from './acp/sign-in'
 import { checkedHidden } from './acp/hidden-sessions'
 import {
+  AUTOHAND_NPM,
   installAdapter,
   NPM_INSTALL_ARGS,
   OMIT_CLI_ARG,
@@ -151,6 +155,7 @@ import {
   routeAccount,
   writeApiKey as writeDshKey,
 } from './dsh/credentials'
+import { dshDetailsContext } from './dsh/plugins'
 import {
   GLM_API_KEY_VAR,
   clearGlmKey,
@@ -185,6 +190,13 @@ import {
   type ListedModel,
 } from './claude/user-settings'
 import { defaultMode as harnessDefaultMode, isRanked, localizeModeChoices } from './started-mode'
+import {
+  clearUnverifiableSignInRequired,
+  prepareSlotForRemoval,
+  releaseSlotRemoval,
+  shouldRestartIdleSlotAfterSignIn,
+  trackAccountRefresh,
+} from './agent-manager/prepare-remove'
 import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import { readCodebuddySite, shellOverrides, writeCodebuddySite } from './codebuddy/user-settings'
 import { readAutoCompact, writeAutoCompact, type CompactPlace } from './auto-compact/settings'
@@ -286,7 +298,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks } from './hosted-run'
-import { t, tCatalog, tYuyu } from './i18n'
+import { currentLocale, t, tCatalog, tYuyu } from './i18n'
 import { RefusedLightModels } from './light-refusals'
 import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
@@ -348,6 +360,7 @@ import {
   updateJson,
   type Move,
   rememberedJson,
+  signInCommandsIn,
   runsPerSession,
   rememberedCapabilities,
   unavailable,
@@ -414,6 +427,7 @@ import {
 import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
 import { mergeObserved } from './agent-manager/observed-limits'
+import { agentStatusBroadcastKey } from './agent-manager/status-dedup'
 import {
   accountMoved,
   limitsPending,
@@ -447,6 +461,8 @@ export class AgentManager {
   private readonly givenUp = new Map<AgentRun, Slot>()
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
+  /** The sign-in commands each agent's last status named. */
+  private readonly signInCommandsOf = new Map<AgentId, string[]>()
   private lastAuthCommands = '[]'
   private updateCheck: Promise<UpdateCheck> | null = null
   private updateCheckAll = false
@@ -639,9 +655,31 @@ export class AgentManager {
     return this.slot(agentId)
   }
 
-  /** Whether the user turned the agent off: it keeps everything but never starts. */
+  /** Whether the user turned the agent off or Kettu is removing its folder: it never starts. */
   isDisabled(agentId: AgentId): boolean {
-    return this.deps.settings().disabledAgents.includes(agentId)
+    return (
+      Boolean(this.slots.get(agentId)?.removing) ||
+      this.deps.settings().disabledAgents.includes(agentId)
+    )
+  }
+
+  /** Stops active processes and cancels/settles refreshes before deleting an agent's folder. */
+  async prepareRemove(agentId: AgentId, release = false): Promise<void> {
+    const slot = this.slots.get(agentId)
+    if (!slot) return
+    if (release) releaseSlotRemoval(slot)
+    else await this.stopSlotForRemoval(slot)
+  }
+
+  private stopSlotForRemoval(slot: Slot): Promise<void> {
+    return prepareSlotForRemoval(
+      {
+        cancelAgyLogin: (id) => this.agyLogin.cancel(id),
+        stopProcess: (target) => this.stopProcess(target),
+        cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
+      },
+      slot,
+    )
   }
 
   /** Rejects with `agent_unavailable` while the agent is turned off. */
@@ -760,15 +798,29 @@ export class AgentManager {
     return this.slots.get(agentId)?.def.mcpServersByName ?? false
   }
 
-  toolGateway(agentId: AgentId): boolean {
-    return this.slots.get(agentId)?.def.toolGateway ?? false
+  /** Whether the agent natively defers MCP tool schemas (e.g. Claude Code, Codex, Pi, agy >= 1.5.26). */
+  defersMcpTools(agentId: AgentId, version?: string | null): boolean {
+    const slot = this.slots.get(agentId)
+    if (!slot) return false
+    if (slot.def.defersMcpTools) return true
+    const cached = slot.h.detection?.state === 'available' ? slot.initRecord?.version : null
+    return agySupportsLazyMcp(agentId, version ?? runningVersion(slot) ?? cached)
+  }
+
+  toolGateway(agentId: AgentId, version?: string | null): boolean {
+    return (
+      Boolean(this.slots.get(agentId)?.def.toolGateway) && !this.defersMcpTools(agentId, version)
+    )
+  }
+
+  /** How the agent carries an external MCP server's tools on each turn. */
+  mcpCarry(agentId: AgentId, gated: boolean, version?: string | null): McpCarry {
+    return carryOf(agentId, gated, this.defersMcpTools(agentId, version))
   }
 
   /** How Kettu's server lists its tools to the agent, by how its harness declares MCP tools. */
-  toolListing(agentId: AgentId): ToolListing {
-    const def = this.slots.get(agentId)?.def
-    if (def?.toolGateway) return 'core'
-    return def?.defersMcpTools ? 'all' : 'core'
+  toolListing(agentId: AgentId, version?: string | null): ToolListing {
+    return this.defersMcpTools(agentId, version) ? 'all' : 'core'
   }
 
   /** Whether the agent's model catalog is cached agent-wide or per `(agent, folder)`. */
@@ -1356,6 +1408,7 @@ export class AgentManager {
       // A newly added default instance shows at once; its slot already exists for the harness.
       else if (!before && after) {
         const home = this.home(h)
+        releaseSlotRemoval(home)
         if (h.def.id === 'glm') await this.readGlmSignIn(home)
         if (h.def.id === 'zcode') await this.readZCodeSignIn(home)
         if (h.def.id === 'claude-code') await this.syncClaudeConfiguredAccount(home)
@@ -1363,14 +1416,8 @@ export class AgentManager {
         this.emit(home)
       }
     }
-    await Promise.all(
-      removed.map(async (agentId) => {
-        this.agyLogin.cancel(agentId)
-        const slot = previousSlots.get(agentId)
-        if (slot)
-          await Promise.all([this.stopProcess(slot), this.usageLimits.cancelAntigravityUsage(slot)])
-      }),
-    )
+    const removedSlots = removed.map((id) => previousSlots.get(id)).filter((s): s is Slot => !!s)
+    await Promise.all(removedSlots.map((slot) => this.stopSlotForRemoval(slot)))
     for (const agentId of removed) this.deps.removed?.(agentId)
     // Refresh file-backed token state for newly added or reconfigured accounts.
     for (const added of next.addedAgents) {
@@ -1394,12 +1441,11 @@ export class AgentManager {
     }
     // Turning an agent off stops its process and deletes nothing.
     const turnedOff = next.disabledAgents.filter((id) => !previous.disabledAgents.includes(id))
+    const offSlots = turnedOff.map((id) => this.slots.get(id)).filter((s): s is Slot => !!s)
     await Promise.all(
-      turnedOff.map(async (agentId) => {
-        const slot = this.slots.get(agentId)
-        if (slot)
-          await Promise.all([this.stopProcess(slot), this.usageLimits.cancelAntigravityUsage(slot)])
-      }),
+      offSlots.map((s) =>
+        Promise.all([this.stopProcess(s), this.usageLimits.cancelAntigravityUsage(s)]),
+      ),
     )
     // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
     // picks up the new proxy environment without interrupting running turns.
@@ -1452,17 +1498,15 @@ export class AgentManager {
     if ((previous.checkAgentUpdates !== false) !== (next.checkAgentUpdates !== false)) {
       this.updateChecksSwitched()
     }
-    // A rename or a switch for Kettu's server shows in the status; the switch changes what a
-    // start gets, and waits for the next one. Over the bridge, turning it off counts from the next
-    // session on, so one prepared before is replaced.
+    // A bridged server switch applies to the next session, including a prepared one.
     for (const slot of this.slots.values()) {
       const { off } = next.mcp.kettu
       const switched = previous.mcp.kettu.off.includes(slot.id) !== off.includes(slot.id)
       if (switched && this.status(slot.id).kettuServer.bridged) {
         await this.hooks.dropPrepared?.(slot.id)
       }
-      this.emit(slot)
     }
+    this.emitAll()
     if (this.configWatch.openCodeWatchEnabled && !this.stopped)
       this.configWatch.syncOpenCodeWatchers()
     return removed
@@ -2435,6 +2479,7 @@ export class AgentManager {
       spec,
       env,
       platform: this.deps.platform,
+      toolLoopAbortCap: () => effectiveToolLoopAbortCap(this.deps.settings().toolLoopAbortCap),
       ...(home ? { home } : {}),
     }
     if (driver.kind === 'process') {
@@ -2565,18 +2610,7 @@ export class AgentManager {
       if (!this.stopped && !this.givenUpRuns(slot) && slot.runtime) this.cleanUpVersions(slot)
     }
     if (slot.launched !== launched) return
-    slot.launched = null
-    slot.runtime = null
-    slot.startedAt = 0
-    slot.terminatingLaunched = null
-    slot.livenessCheck = null
-    const unresponsiveReason = slot.unresponsiveReason
-    slot.unresponsiveReason = null
-    this.configWatch.clearOpenCodeRuntimeState(slot)
-    this.configWatch.clearCodexRuntimeState(slot)
-    this.configWatch.clearClaudeRuntimeState(slot)
-    slot.proxyRestartPending = false
-    slot.unhealthyRestartPending = false
+    const unresponsiveReason = this.clearReleasedRuntime(slot)
     if (!slot.starting) {
       slot.optionsRefreshPending = false
       slot.agyOptionsRefreshPending = false
@@ -2807,32 +2841,31 @@ export class AgentManager {
     return this.agentsOf(h).reduce((sum, slot) => sum + liveSessionCount(slot, this.hooks), 0)
   }
 
-  /**
-   * Removes what Kettu installed for the harness, and asks the harness's own installer to remove
-   * the user's program when asked. Agents and their sessions are handled by the settings change
-   * that follows; external configuration and user-installed programs are never deleted here.
-   */
+  /** Remove recorded installs only. The vendor uninstaller runs only on explicit request. */
   async uninstall(
     agentId: AgentId,
     removeProgram = false,
   ): Promise<{ command: string | null; error: string | null }> {
     const { h } = this.slot(agentId)
     await this.detectAll()
+    if (!h.detection) await (h.detecting ?? this.detect(h))
     if (h.task?.state === 'running') {
       throw invalidParams(t('agent.uninstall.busy', { agent: h.def.name }))
+    }
+    if (!isHarnessInstalled(this.status(h.home)) && !(await this.hasInstall(h))) {
+      throw invalidParams(t('agent.notInstalled', { agent: h.def.name }))
     }
     const program = removeProgram ? this.programUninstall(h) : null
     await this.stopAutoUpdate(h)
     for (const slot of this.agentsOf(h)) await this.stopProcess(slot)
     const { id, launch, installs } = h.def
     for (const root of await readableRoots(this.installRoots, this.deps.adaptersDir, id)) {
-      if (launch.kind === 'package') {
-        for (const install of await listInstalled(root, id, launch.package)) {
-          await removeInstall(install, launch.package)
-        }
-      } else if (launch.kind === 'uvx') {
-        await removeUvxVersion(root, id)
-      } else if (installs?.archive) {
+      const pkg = launch.kind === 'package' ? launch.package : id === 'autohand' ? AUTOHAND_NPM : null
+      if (pkg) {
+        for (const install of await listInstalled(root, id, pkg)) await removeInstall(install, pkg)
+      }
+      if (launch.kind === 'uvx') await removeUvxVersion(root, id)
+      else if (installs?.archive) {
         for (const install of await listArchiveRecords(root, id)) await removeArchive(install)
       }
     }
@@ -2842,16 +2875,8 @@ export class AgentManager {
       slot.initRecord = null
     }
     this.deps.diagnostics.event(h.def.id, 'uninstall', 'removed what Kettu installed')
-    h.latest = null
-    h.skipped = null
-    h.cliSkipped = null
-    h.task = null
-    h.detection = null
-    h.installedCli = null
-    h.ran = null
-    h.stay = null
-    h.failed = null
-    h.moved = null
+    h.latest = h.skipped = h.cliSkipped = h.task = h.detection = null
+    h.installedCli = h.ran = h.stay = h.failed = h.moved = null
     if (!program) return { command: null, error: null }
     const { platform } = this.deps
     const env = await this.network.toolEnv(h.def.id)
@@ -3153,10 +3178,7 @@ export class AgentManager {
     return release?.kind === 'archive' ? { version: release.version, entry: release.entry } : null
   }
 
-  /**
-   * The version of Kettu's own install a start runs: a package, a release archive or a uvx
-   * package; null while the user's own program runs or nothing is installed.
-   */
+  /** The managed version a start runs, or null for a user's own program or no install. */
   private ownVersion(h: Harness): string | null {
     const detection = h.detection
     if (detection?.state !== 'available') return null
@@ -3842,7 +3864,7 @@ export class AgentManager {
         void this.autoUpdate(h)
       }),
     )
-    for (const slot of this.slots.values()) this.emit(slot)
+    this.emitAll()
   }
 
   /**
@@ -4036,7 +4058,7 @@ export class AgentManager {
     const { checked, failures } = await this.runUpdateCheck(true)
     if (!this.checkedByHand && !this.updateChecksOn()) {
       this.checkedByHand = true
-      for (const slot of this.slots.values()) this.emit(slot)
+      this.emitAll()
     }
     if (checked === 0) throw new HostError('agent_unavailable', t('agent.update.noNpm'))
     if (failures.length === checked) {
@@ -4100,19 +4122,24 @@ export class AgentManager {
     )
   }
 
-  /** Whether Kettu's own install of `version` is on disk already, such as the one kept before. */
-  private async hasInstall(h: Harness, version: string): Promise<boolean> {
+  /** Uninstall accepts any recorded version, never just a folder with personal files. */
+  private async hasInstall(h: Harness, version?: string): Promise<boolean> {
     const { launch, id } = h.def
-    const matches = (found: string | null) => !!found && compareVersions(found, version) === 0
+    const matches = (found: string | null) =>
+      !!found && (!version || compareVersions(found, version) === 0)
     if (launch.kind === 'uvx' && matches(h.ran)) return true
     for (const root of await readableRoots(this.installRoots, this.deps.adaptersDir, id)) {
       if (launch.kind === 'uvx') {
         if (matches(await readUvxVersion(root, id))) return true
       } else {
+        if (!version && id === 'autohand' && (await listInstalled(root, id, AUTOHAND_NPM)).length)
+          return true
         const installs =
           launch.kind === 'package'
             ? await listInstalled(root, id, launch.package)
-            : await listArchiveInstalls(root, id)
+            : version
+              ? await listArchiveInstalls(root, id)
+              : await listArchiveRecords(root, id)
         if (installs.some((install) => matches(install.version))) return true
       }
     }
@@ -5643,14 +5670,10 @@ export class AgentManager {
    * closed, so its runtime is never handed out again, and the next start runs a new process. It
    * stays listed for main until it exits, and its tree is stopped once more now and at quit.
    */
-  private letGo(slot: Slot, launched: AgentRun, info: ExitInfo): void {
-    if (slot.launched !== launched) return
-    const { diagnostics } = this.deps
-    diagnostics.event(slot.id, 'stop failed', describeExit(info))
-    diagnostics.log('warn', `${slot.name} did not stop: ${describeExit(info)}`)
-    slot.runtime?.connection.close()
+  private clearReleasedRuntime(slot: Slot): string | null {
     slot.launched = null
     slot.runtime = null
+    this.deps.diagnostics.releaseAgent(slot.id)
     slot.startedAt = 0
     slot.terminatingLaunched = null
     slot.livenessCheck = null
@@ -5661,6 +5684,16 @@ export class AgentManager {
     this.configWatch.clearClaudeRuntimeState(slot)
     slot.proxyRestartPending = false
     slot.unhealthyRestartPending = false
+    return unresponsiveReason
+  }
+
+  private letGo(slot: Slot, launched: AgentRun, info: ExitInfo): void {
+    if (slot.launched !== launched) return
+    const { diagnostics } = this.deps
+    diagnostics.event(slot.id, 'stop failed', describeExit(info))
+    diagnostics.log('warn', `${slot.name} did not stop: ${describeExit(info)}`)
+    slot.runtime?.connection.close()
+    const unresponsiveReason = this.clearReleasedRuntime(slot)
     slot.optionsRefreshPending = false
     slot.agyOptionsRefreshPending = false
     this.givenUp.set(launched, slot)
@@ -6448,7 +6481,7 @@ export class AgentManager {
     const targets = agentId !== undefined ? [this.slots.get(agentId)] : [...this.slots.values()]
     for (const slot of targets) {
       if (!slot) continue
-      if (JSON.stringify(this.status(slot.id)) !== slot.lastStatus) {
+      if (agentStatusBroadcastKey(this.status(slot.id)) !== slot.lastStatus) {
         this.emit(slot)
       }
     }
@@ -6491,7 +6524,7 @@ export class AgentManager {
     if (disabled) {
       this.clearOfficialLimits(slot)
       if (
-        JSON.stringify(this.status(slot.id)) !== slot.lastStatus ||
+        agentStatusBroadcastKey(this.status(slot.id)) !== slot.lastStatus ||
         rememberedJson(slot, true) !== slot.remembered
       ) {
         this.emit(slot)
@@ -7408,17 +7441,16 @@ export class AgentManager {
     await this.detectAll()
     const { launch, id: harnessId } = slot.def
     const adapter = slot.h.detection?.state === 'available' ? slot.h.detection.adapter : null
-    // The install in use, as for diagnostics: the one a start picks, or the fallback until then.
+    const chosen = this.chosenFolder(slot)
     const inUse = adapter?.current?.dir ?? adapter?.fallback?.dir
+    const fallbackDir = adapter ? path.join(this.installRoot, harnessId, adapter.version) : null
     return readAgentDetails(harnessId, {
       getEnv: (name) => this.deps.env.get(name, agentId),
-      chosen: this.chosenFolder(slot),
+      chosen,
       home: os.homedir(),
       platform: this.deps.platform,
-      adapterDir:
-        launch.kind === 'package'
-          ? (inUse ?? (adapter ? path.join(this.installRoot, harnessId, adapter.version) : null))
-          : null,
+      adapterDir: launch.kind === 'package' ? (inUse ?? fallbackDir) : null,
+      ...dshDetailsContext(slot, this.deps.env.agentEnv(agentId), chosen, currentLocale()),
       log: (level, message) => this.deps.diagnostics.log(level, message),
     })
   }
@@ -7534,7 +7566,8 @@ export class AgentManager {
     let failed: unknown
     let hasError = false
     try {
-      await this.runRefreshAccount(slot, options?.force === true, afterSignIn)
+      const run = this.runRefreshAccount(slot, options?.force === true, afterSignIn)
+      await trackAccountRefresh(slot, run)
     } catch (error) {
       failed = error
       hasError = true
@@ -7547,31 +7580,6 @@ export class AgentManager {
       await this.hooks.accountChanged(slot.id)
     }
     if (hasError) throw failed
-  }
-
-  /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
-  private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
-    // Only count user sessions: hidden sessions run on pre-sign-in state.
-    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
-    return ![
-      'codex',
-      'claude-code',
-      'opencode',
-      'deepseek',
-      'glm',
-      'zcode',
-      'antigravity',
-      'grok',
-    ].includes(slot.def.id)
-  }
-
-  /** 将无法直接探测的 required 状态在终端登录完成后温和复位为 unknown，避免永久卡在需登录横幅。 */
-  private clearUnverifiableRequiredAfterSignIn(slot: Slot): void {
-    if (slot.signIn !== 'required' || slot.storedSignInMissing) return
-    slot.signIn = 'unknown'
-    slot.accountRefused = false
-    if (slot.account?.kind === 'none') slot.account = null
-    this.emit(slot)
   }
 
   private async runRefreshAccount(slot: Slot, force: boolean, afterSignIn: boolean): Promise<void> {
@@ -7597,7 +7605,7 @@ export class AgentManager {
     }
     const wasRequired = slot.signIn === 'required'
     const hadAuthStatus = slot.runtime?.init.capabilities.authStatus === true
-    if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
+    if (afterSignIn && shouldRestartIdleSlotAfterSignIn(slot, this.hooks.liveSessions(slot.id))) {
       await this.stopProcess(slot)
     } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
       await this.configWatch.replaceCodexProcess(slot)
@@ -7727,7 +7735,7 @@ export class AgentManager {
           })
       }
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
-        this.clearUnverifiableRequiredAfterSignIn(slot)
+        if (clearUnverifiableSignInRequired(slot)) this.emit(slot)
       }
       if (afterSignIn || (slot.def.id === 'devin' && force)) {
         this.configWatch.forgetOptionsFailures(slot)
@@ -7887,7 +7895,7 @@ export class AgentManager {
           slot.limitsReadAt === beforeLimitsReadAt
         ) {
           // An unsupported CLI version can skip the probe. Avoid leaving sign-in pending.
-          this.clearUnverifiableRequiredAfterSignIn(slot)
+          if (clearUnverifiableSignInRequired(slot)) this.emit(slot)
         }
       } else {
         await this.ensureReady(agentId)
@@ -10404,6 +10412,7 @@ export class AgentManager {
         forkAtMessage,
         ...(forkAtMessageFallback ? { forkAtMessageFallback: true } : {}),
         steering: capabilities?.steering ?? false,
+        ...(capabilities?.quickReply ? { quickReply: true } : {}),
         ...(rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),
         ...(capabilities?.branches || slot.def.protocol === 'pi-rpc' ? { branches: true } : {}),
@@ -10659,7 +10668,8 @@ export class AgentManager {
     void this.refreshCliCommand(h)
     for (const agent of this.agentsOf(h)) {
       const status = this.status(agent.id)
-      const json = JSON.stringify(status)
+      this.signInCommandsOf.set(agent.id, signInCommandsIn(status))
+      const json = agentStatusBroadcastKey(status)
       if (json !== agent.lastStatus) {
         agent.lastStatus = json
         this.deps.status(status)
@@ -10675,25 +10685,33 @@ export class AgentManager {
       h.rememberedUpdate = update
       this.rememberUpdates()
     }
-    const commands = [
-      ...new Set(
-        this.statuses().flatMap((s) => [
-          ...s.authMethods.flatMap((method) => (method.command ? [method.command] : [])),
-          ...(s.providers ?? []).flatMap((provider) =>
-            provider.loginCommand ? [provider.loginCommand] : [],
-          ),
-          ...(s.isolation?.terminalCommand ? [s.isolation.terminalCommand] : []),
-          ...(s.isolation
-            ? Object.values(s.isolation.loginCommands).filter((cmd) => cmd.length > 0)
-            : []),
-        ]),
-      ),
-    ]
+    const commands = this.signInCommands()
     const commandsJson = JSON.stringify(commands)
     if (commandsJson !== this.lastAuthCommands) {
       this.lastAuthCommands = commandsJson
       this.deps.authCommands(commands)
     }
+  }
+
+  /** Sends what changed in any agent, once for each harness, as an emit covers all of its agents. */
+  private emitAll(): void {
+    const slots = [...this.slots.values()].filter((slot) => !slot.def.external)
+    for (const slot of slots) {
+      slot.agyAcceptedEmail ??= this.usageLimits.sharedAntigravityEmail(slot)
+    }
+    for (const slot of new Map(slots.map((slot) => [slot.h, slot])).values()) this.emit(slot)
+  }
+
+  /** The sign-in commands of all agents; only what an emit does not cover is worked out here. */
+  private signInCommands(): string[] {
+    const of = (id: AgentId): string[] => {
+      const known = this.slot(id).def.external ? undefined : this.signInCommandsOf.get(id)
+      if (known) return known
+      const commands = signInCommandsIn(this.status(id))
+      this.signInCommandsOf.set(id, commands)
+      return commands
+    }
+    return [...new Set(this.ids(true).flatMap(of))]
   }
 
   /**

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import enOverview from './locales/en/overview.json'
+import zhOverview from './locales/zh-CN/overview.json'
 import type { AgentProviderOverlay, AgentSignInPromptInput } from './agent-availability'
 import type { SessionSummary } from './agent-host'
 import { shouldNotifySessionOnInboxAnswer, type AgentInboxItem } from './agent-inbox'
@@ -42,6 +44,7 @@ import {
   selectOpenAgentInboxItems,
   selectOverviewSignInAgents,
   selectPendingBotWorktreeDeliveries,
+  AgentInboxPageLoad,
   startAgentInboxListRead,
   summarizeOverviewRefresh,
   undoOverviewSessions,
@@ -54,8 +57,6 @@ import {
   discardedDeliverySessions,
   isRecentBotDelivery,
 } from './home-inbox'
-import enOverview from './locales/en/overview.json'
-import zhOverview from './locales/zh-CN/overview.json'
 import type { RoutineView } from './routines'
 import type { TaskSummary } from './workflow'
 
@@ -188,6 +189,46 @@ describe('multi-host agentInbox store reducer', () => {
     ])
     expect(state.byId.answered).toEqual(answered)
     expect(state.hosts.deleted).toBeUndefined()
+  })
+
+  it('in a page load keeps what live events said while the pages come in, and drops what no page has', () => {
+    const item = (id: string, overrides: Partial<AgentInboxItem> = {}) =>
+      makeInboxItem({ id, ...overrides })
+    let state = loadList(createEmptyAgentInboxState(), null, [item('gone'), item('late')])
+    state = loadList(state, 'host-b', [item('elsewhere')])
+    const load = new AgentInboxPageLoad(null)
+    const live = (event: Parameters<AgentInboxPageLoad['event']>[0]) => {
+      load.event(event)
+      state = applyAgentInboxEvent(state, null, event)
+    }
+
+    state = load.page(state, [item('first')], false)
+    // The rest of the last load stays until the last page is in.
+    expect(Object.keys(state.byId).sort()).toEqual(['elsewhere', 'first', 'gone', 'late'])
+
+    live({ item: item('posted', { updatedAt: 3_000 }) })
+    live({ removedId: 'deleted' })
+    const answered = item('answered', {
+      status: 'done',
+      updatedAt: 3_000,
+      done: { answer: 'approve', at: 3_000 },
+    })
+    live({ item: answered })
+
+    // The page was sent before the events, and arrives after them.
+    state = load.page(state, [item('answered'), item('deleted'), item('late')], true)
+    expect(Object.keys(state.byId).sort()).toEqual([
+      'answered',
+      'elsewhere',
+      'first',
+      'late',
+      'posted',
+    ])
+    expect(state.byId.answered).toEqual(answered)
+    expect(state.hosts.deleted).toBeUndefined()
+    expect(load.stale).toBe(false)
+    live({ allRead: true })
+    expect(load.stale).toBe(true)
   })
 
   it('takes what a page sent before everything was marked read still calls unread as read', () => {
@@ -1411,6 +1452,20 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       id: 'req-passed',
       delivery: makeBotDelivery({ passedAt: 15_500 }),
     })
+    const triagingInChat = makeBotRequest({
+      id: 'req-triaging',
+      delivery: makeBotDelivery({
+        rule: 'Open PR and merge when CI is green',
+        steps: [
+          { kind: 'push', state: 'done' },
+          { kind: 'pr', state: 'done', pr: 13067 },
+          { kind: 'ci', state: 'failed' },
+          { kind: 'merge', state: 'todo', into: 'dev' },
+        ],
+        stoppedAt: 15_400,
+        triaging: true,
+      }),
+    })
     const rulelessPrDone = makeBotRequest({
       id: 'req-ruleless-pr',
       delivery: makeBotDelivery({
@@ -1469,6 +1524,7 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
       discarded,
       cleaned,
       passedInChat,
+      triagingInChat,
       rulelessPrDone,
       merged,
       autoRuleDone,

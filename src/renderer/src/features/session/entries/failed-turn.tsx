@@ -9,8 +9,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
-import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
+import { isQuotaLimitLastTurn } from '@shared/at-limit'
+import {
+  isLatestLimitContinueNotice,
+  resolveLimitContinueDisplay,
+} from '@shared/limit-reached-notice'
+import { failedTurnRetryContent } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
@@ -175,7 +179,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
     const replica = s.replicas[sessionId]
     return (
       latest &&
-      lastTurn?.reason === 'limit' &&
+      isQuotaLimitLastTurn(lastTurn) &&
       replica?.state?.session.origin === 'bot_work' &&
       failedTurnRetryContent(replica, entryId, worktree) === null
     )
@@ -183,7 +187,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   const tokenUnit = useTokenUnit()
   const [stopping, setStopping] = useState(false)
   const coldCacheResetsAt =
-    lastTurn?.reason === 'limit' &&
+    isQuotaLimitLastTurn(lastTurn) &&
     lastTurn.continuePaused?.reason === 'cold_cache' &&
     typeof lastTurn.limit?.resetsAt === 'number'
       ? lastTurn.limit.resetsAt
@@ -242,6 +246,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
       </div>
     )
   }
+  // Keep cancellation available on the notice even when the separate quota card is muted.
   const planned = display.kind === 'planned'
   const statusText = planned
     ? limit

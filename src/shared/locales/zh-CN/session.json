@@ -56,6 +56,7 @@
       "refused": "提示词没通过内容检查"
     },
     "showMore_other": "再看 {{count}} 张",
+    "viewError": "查看报错",
     "own": "{{agent}} 自带",
     "size": "{{width}} × {{height}}"
   },
@@ -1049,6 +1050,10 @@
     "inProgressIdle": "正在空闲时自动压缩上下文…",
     "failedIdle": "空闲时自动压缩上下文失败",
     "cancelledIdle": "已取消空闲时的自动压缩",
+    "completedThreshold": "上下文已达阈值，已自动压缩",
+    "inProgressThreshold": "上下文已达阈值，正在自动压缩…",
+    "failedThreshold": "上下文已达阈值，自动压缩失败",
+    "cancelledThreshold": "已取消达阈值自动压缩",
     "completedByUser": "已按你的要求压缩上下文",
     "failed": "无法压缩上下文",
     "cancelled": "已取消压缩",
@@ -1081,16 +1086,37 @@
   },
   "planChip": {
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
+    "labelWaiting": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}，等你回答",
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
     "updated": "{{ago}}更新",
     "count": "{{step}}/{{total}}",
+    "meterLabel": "已完成 {{done}}/{{total}} 步",
+    "waiting": "等你回答",
+    "stopped": "已停下",
+    "stoppedAgo": "{{ago}}停下",
+    "soFar": "已用 {{time}}",
+    "took": "用了 {{time}}",
+    "subsessionsWaiting_other": "{{count}} 个等你确认",
+    "subsessionsFailed_other": "{{count}} 个出错",
+    "earlySteps": "前 {{count}} 步",
+    "moreSubsessions": "还有 {{count}} 个",
+    "lessSubsessions": "收起",
     "openSubagent": "跳转到子会话 {{title}}",
+    "stepStatusOnly": "，{{status}}",
+    "stepStatusBeforeTime": "，{{status}}，",
+    "stepStatus": {
+      "done": "已完成",
+      "running": "进行中",
+      "waiting": "等你回答",
+      "ended": "已停下",
+      "pending": "待开始"
+    },
     "subagentStatus": {
       "running": "运行中",
-      "waiting": "待审批",
+      "waiting": "等你确认",
       "background": "后台运行",
-      "failed": "失败",
+      "failed": "出错",
       "done": "已完成"
     },
     "trail": {
@@ -1107,6 +1133,65 @@
       "count": "已完成 {done}/{total} 步"
     }
   },
+  "goalChip": {
+    "title": "目标",
+    "chipLabel": "目标（{{status}}）：{{objective}}",
+    "activeTurns": "进行中 · {{count}} 轮",
+    "objective": "目标内容",
+    "criteria": "完成条件",
+    "criteriaProgress": "条件进度",
+    "criteriaCount": "{{done}}/{{total}}",
+    "criteriaMeterLabel": "已完成 {{done}}/{{total}} 条目标条件",
+    "turnsSummary_other": "已续跑 {{count}} 轮",
+    "status": {
+      "active": "进行中",
+      "paused": "已暂停",
+      "blocked": "已阻塞",
+      "complete": "已完成"
+    },
+    "fact": {
+      "autoContinuing": "自动续跑中",
+      "inherited": "继承自旧会话",
+      "completed": "目标达成",
+      "overBudget": "已达预算上限"
+    },
+    "actor": {
+      "user": "由用户操作",
+      "model": "由智能体更新",
+      "runtime": "由运行时触发",
+      "system": "由系统触发"
+    },
+    "budget": {
+      "tokensTitle": "Token 预算",
+      "tokensLabel": "Token 预算：已用 {{used}} / {{limit}}（{{percent}}%）",
+      "turnsTitle": "轮次预算",
+      "turnsLabel": "轮次预算：已用 {{used}} / {{limit}}（{{percent}}%）",
+      "timeTitle": "时长预算",
+      "timeLabel": "时长预算：已用 {{used}} / {{limit}}（{{percent}}%）",
+      "none": "未设预算上限"
+    },
+    "metrics": {
+      "turns": "续跑轮次",
+      "tokens": "已用 Token",
+      "elapsed": "已用时长"
+    },
+    "actions": {
+      "pause": "暂停目标",
+      "resume": "恢复目标",
+      "cancel": "取消目标",
+      "clear": "清除目标"
+    }
+  },
+  "goalBar": {
+    "gapTitle": "目标进行中 · 即将自动续跑下一轮",
+    "gapMetrics": "{{turns}} 轮 · {{tokens}} token · {{elapsed}}",
+    "pause": "暂停目标",
+    "cancel": "取消",
+    "inheritedTitle": "继承的目标已暂停",
+    "inheritedHint": "来自旧会话 · 确认恢复前不会自动续跑",
+    "resume": "恢复目标",
+    "clear": "清除目标"
+  },
   "userActions": {
     "steered": "已插入当前对话",
     "copyMessage": "复制消息",
@@ -1114,6 +1199,12 @@
     "edit": "从这里重新编辑",
     "editSteered": "插进去的话不能单独改，请改这一轮开头那条",
     "editShort": "重新编辑"
+  },
+  "quickReply": {
+    "label": "快速回复",
+    "waitingMain": "下一步由主任务处理",
+    "replying": "正在快速回复…",
+    "interruptNow": "现在就打断"
   },
   "editFrom": {
     "title": "从这里重新编辑？",
@@ -1173,6 +1264,7 @@
     "undone": "已撤销",
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
+    "undoPartiallyCommitted": "本轮部分文件已提交或已回滚，无法整轮撤销",
     "review": "查看对比",
     "reviewRepo": "查看 {{repo}} 的对比",
     "commit": "提交并创建 PR",
@@ -1293,7 +1385,8 @@
       "symlink_not_allowed": "不允许通过符号链接撤销或删除文件。",
       "directory_in_way": "目标路径当前是一个目录。",
       "too_large": "文件过大，无法安全核对。",
-      "unsupported_operation": "暂不支持自动撤销此类文件操作。"
+      "unsupported_operation": "暂不支持自动撤销此类文件操作。",
+      "already_committed": "该文件已在 Git 中提交或回滚，当前没有未提交的改动。"
     }
   },
   "queue": {
@@ -1365,6 +1458,11 @@
     "couldntStart": "无法启动 {{agent}}"
   },
   "newSession": {
+    "glow": {
+      "label": "背景动效",
+      "off": "关闭背景动效",
+      "on": "打开背景动效"
+    },
     "title": "新建会话",
     "subSessionTitle": "新建子会话",
     "subSessionProject": "子会话在父会话的项目中工作",
@@ -1929,6 +2027,7 @@
     "interrupted": {
       "titleUpdate": "应用更新重启时已中断",
       "titleRestart": "应用重启时已中断",
+      "titleHost": "后台重启时已中断",
       "titleCrash": "Kettu 异常退出时已中断",
       "note": "确认进度后再继续执行",
       "noteWaiting": "退出前在等你确认或输入",
@@ -1997,7 +2096,20 @@
     "offline": "请重新连接会话所在的电脑，再换智能体。",
     "unavailable": "此会话暂时无法换智能体。",
     "noOtherAgent": "暂无其他可切换的智能体",
-    "heldOutside": "请先在终端结束接管后再切换智能体"
+    "heldOutside": "请先在终端结束接管后再切换智能体",
+    "hold": {
+      "waitingTitle": "{{time}} 自动继续",
+      "stoppedTitle": "额度用完，已停下",
+      "waitingOwn": "{{agent}}的额度到时刷新。",
+      "waitingRetry": "到时会自动重试 {{agent}}。",
+      "stoppedWithReset": "{{agent}}的额度 {{time}} 刷新，不会自动继续。",
+      "stoppedAfterReset": "{{agent}}的额度已刷新，不会自动继续。",
+      "stoppedUnknown": "{{agent}}的额度已用完，不会自动继续。",
+      "dontContinue": "不继续",
+      "continueAtReset": "到点继续",
+      "continueNow": "现在继续",
+      "switchAgent": "换一个智能体"
+    }
   },
   "thread": {
     "label": "对话",
@@ -3785,9 +3897,14 @@
       "send": "发送",
       "use": "就用这份",
       "saySend": "发出去吧",
+      "saySendNamed": "发出去吧（{{name}}）",
       "sayUse": "就用这份",
+      "sayUseNamed": "就用这份（{{name}}）",
       "sayEdited": "用我改过的这份：",
+      "sayEditedNamed": "用我改过的这份（{{name}}）：",
       "sayChange": "草稿{{how}}",
+      "sayChangeNamed": "草稿{{how}}（{{name}}）",
+      "nth": "第 {{n}} 份",
       "sent": "已发送",
       "used": "用这份"
     },

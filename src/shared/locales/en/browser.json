@@ -289,6 +289,7 @@
     "skip": "Skip",
     "revoke": "Revoke",
     "closeTab": "Close",
+    "closeAllTabs": "Close all",
     "running": "Running",
     "takenOver": "You took over",
     "agentOperating": "{{agent}} is operating “{{title}}”",

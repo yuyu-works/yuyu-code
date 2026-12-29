@@ -1021,6 +1021,20 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     deviceId: 'dev_old',
   })
 
+  it('keeps quick reply out of the key read by older clients', async () => {
+    const { device, cloud } = setup()
+    const a = await device('dev_a', { general: { runningSend: 'quickReply' } })
+    await a.sync()
+    const fields = await cloud('general')
+    expect(fields['general.runningSend']).toBeUndefined()
+    expect(fields['general.runningSend.choice']?.value).toBe('quickReply')
+    a.set('general.runningSend', 'queue')
+    await a.sync()
+    const changed = await cloud('general')
+    expect(changed['general.runningSend']?.value).toBe('queue')
+    expect(changed['general.runningSend.choice']?.value).toBe('queue')
+  })
+
   it('uploads what 0.1.96 refuses under keys it skips', async () => {
     const { vault, device, cloud, a } = await shared()
     const idle = await cloud('agent-defaults')
@@ -1034,10 +1048,27 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     await settle(vault, [a, b])
     expect(b.adapter.settings).toEqual(start(true, ['context', 'cacheHit']))
     b.set('idleSessions.compact', false)
+    b.set('idleSessions.compactMinPercent', 70)
+    b.set('idleSessions.compactLeadMinutes', 10)
+    b.set('idleSessions.compactShortCache', true)
     b.set('usage.indicators', ['context'])
     await b.sync()
     await settle(vault, [a, b])
-    expect(a.adapter.settings).toEqual(start(false, ['context']))
+    expect(a.adapter.settings).toEqual({
+      ...start(false, ['context']),
+      idleSessions: {
+        ...IDLE,
+        compact: false,
+        compactMinPercent: 70,
+        compactLeadMinutes: 10,
+        compactShortCache: true,
+      },
+    })
+    const syncedIdle = await cloud('agent-defaults')
+    expect(syncedIdle.idleSessions?.value).toEqual(IDLE)
+    expect(syncedIdle['idleSessions.compactMinPercent']?.value).toBe(70)
+    expect(syncedIdle['idleSessions.compactLeadMinutes']?.value).toBe(10)
+    expect(syncedIdle['idleSessions.compactShortCache']?.value).toBe(true)
   })
 
   it('keeps them when 0.1.96 writes the settings they belong to', async () => {

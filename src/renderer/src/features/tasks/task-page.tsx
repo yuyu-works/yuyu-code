@@ -286,7 +286,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
         {gone ? (
           <LostSource task={task} view={view} source={source} />
         ) : flow ? (
-          <div className="k-wfp__flow">
+          <div className="k-wfp__flow relative z-0 isolate">
             {notices}
             <SourceLine task={task} source={source} />
             {view ? (
@@ -314,7 +314,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
             </div>
           </div>
         )}
-        <div className="k-wfp__foot" hidden={!writes}>
+        <div className="k-wfp__foot relative z-10" hidden={!writes}>
           {task.status === 'running' && (
             <StepActionComposer
               key={task.id}
@@ -1027,7 +1027,6 @@ function StepActionComposer({
         <ChatComposer
           approvalModes={[]}
           addSections={[]}
-          addDisabled={isSelectedRunningLocal ? t('composer.textOnly') : undefined}
           models={[]}
           voice={false}
           tools={toolsTheme && ((controls) => <ThemedTools of={toolsTheme} controls={controls} />)}

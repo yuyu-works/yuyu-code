@@ -62,6 +62,7 @@ import { PlanRing } from '@renderer/features/account/plan-ring'
 import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
+import { HostNoticeBarMark } from '@renderer/features/shell/host-notice-corner'
 import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
@@ -247,7 +248,8 @@ function ActivityPageButton({
 }) {
   const { t } = useTranslation('sidebar')
   const [menuOpen, setMenuOpen] = useState(false)
-  const { key, label } = page
+  const { key } = page
+  const label = page.title ?? page.label
   const detail = usePageSignalDetail(page, nav, usageDetail)
   const ariaLabel = detail ? `${label} \u00b7 ${detail}` : label
   const ranked = resolveActivityPageSignal(key, signalsInput)
@@ -305,7 +307,7 @@ function ActivityPageButton({
                 closeOnClick={false}
                 onClick={() => togglePageVisibility(candidate.key)}
               >
-                <span>{candidate.label}</span>
+                <span>{candidate.title ?? candidate.label}</span>
                 {shown && (
                   <span aria-hidden className="kettu-ab-menu-chk">
                     <Glyph icon={Tick02Icon} size={14} />
@@ -926,6 +928,7 @@ export function ActivityBar() {
       </div>
 
       <div className="kettu-ab-bar__foot">
+        <HostNoticeBarMark tabIndex={tabIndexOf('hostNotice')} />
         <InsecureMark placement="activity-bar" tabIndex={tabIndexOf('insecure')} />
         <LockButton placement="activity-bar" tabIndex={tabIndexOf('lockWeb')} />
         <PlanRing placement="activity-bar" tabIndex={tabIndexOf('planRing')} />

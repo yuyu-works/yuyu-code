@@ -136,7 +136,7 @@ import {
   type PortableThemeItem,
   type PortableWorkflowItem,
 } from './provider'
-import { SPLIT_SETTINGS, splitSetting } from './split-settings'
+import { SPLIT_SETTINGS, portableAtLimit, splitSetting } from './split-settings'
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
 import { withoutLocalChoices } from './local-agents'
 import {
@@ -167,7 +167,13 @@ export interface DesktopLocalSyncLogger {
   error(message: string, error?: unknown): void
 }
 
+export interface SyncDirFsOps {
+  readdir?: (dirPath: string) => Promise<string[]>
+  readFile?: (filePath: string, encoding: 'utf8') => Promise<string>
+}
+
 export interface DesktopLocalSyncAdapterDeps {
+  syncDirFs?: SyncDirFsOps
   userDataPath: string
   settings: SettingsStore
   themes?: ThemeStore
@@ -342,9 +348,12 @@ function mergeSyncedRelayOrder(
 /** What became of reading a folder; a missing one may be a first start or lost content. */
 type FolderState = 'ok' | 'missing' | 'unreadable'
 
-async function listFolder(dir: string): Promise<{ state: FolderState; names: string[] }> {
+async function listFolder(
+  dir: string,
+  fs?: SyncDirFsOps,
+): Promise<{ state: FolderState; names: string[] }> {
   try {
-    return { state: 'ok', names: await readdir(dir) }
+    return { state: 'ok', names: await (fs?.readdir ?? readdir)(dir) }
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
     return { state: missing ? 'missing' : 'unreadable', names: [] }
@@ -352,34 +361,39 @@ async function listFolder(dir: string): Promise<{ state: FolderState; names: str
 }
 
 /** Reads a file; null when it is gone by now, which is a deletion, unlike one that fails. */
-async function readListedFile(file: string): Promise<string | null> {
+async function readListedFile(file: string, fs?: SyncDirFsOps): Promise<string | null> {
   try {
-    return await readFile(file, 'utf8')
+    return await (fs?.readFile ?? readFile)(file, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     // A link whose target is gone still stands in the folder.
-    if (await lstat(file).catch(() => null)) throw error
-    return null
+    try {
+      await lstat(file)
+    } catch (statError) {
+      if ((statError as NodeJS.ErrnoException).code === 'ENOENT') return null
+    }
+    throw error
   }
 }
 
 /** 读取指定目录下的纯文本 Markdown 文件作为命令或角色条目。 */
-async function readMarkdownDir(
+export async function readMarkdownDir(
   dir: string,
   kind: 'command' | 'role',
+  fs?: SyncDirFsOps,
 ): Promise<{
   state: FolderState
   entries: LocalCommandRoleInput[]
   unreadable: SyncUnavailableItem[]
 }> {
-  const { state, names } = await listFolder(dir)
+  const { state, names } = await listFolder(dir, fs)
   const entries: LocalCommandRoleInput[] = []
   const unreadable: SyncUnavailableItem[] = []
   for (const name of names) {
     if (!name.endsWith('.md') || !SAFE_NAME_RE.test(name)) continue
     const stem = name.slice(0, -3)
     try {
-      const content = await readListedFile(join(dir, name))
+      const content = await readListedFile(join(dir, name), fs)
       if (content !== null) entries.push({ id: stem, kind, name: stem, content })
     } catch {
       unreadable.push({
@@ -431,16 +445,17 @@ function workflowExtRank(name: string): number {
 }
 
 /** 读取用户自建 Workflow 定义文件（YAML/Markdown），严格排除插件自带的只读工作流并按后缀优先级去重。 */
-async function readWorkflowsDir(
+export async function readWorkflowsDir(
   dir: string,
   pluginWorkflowIds: ReadonlySet<string>,
+  fs?: SyncDirFsOps,
   wanted?: ReadonlySet<string>,
 ): Promise<{
   state: FolderState
   entries: LocalWorkflowInput[]
   unreadable: SyncUnavailableItem[]
 }> {
-  const { state, names } = await listFolder(dir)
+  const { state, names } = await listFolder(dir, fs)
   const candidates = names
     .filter(
       (name) =>
@@ -456,15 +471,16 @@ async function readWorkflowsDir(
     const lowerStem = stem.toLowerCase()
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
     if (seenStems.has(lowerStem)) continue
-    seenStems.add(lowerStem)
     if (wanted && !wanted.has(stem)) continue
     try {
-      const content = await readListedFile(join(dir, name))
+      const content = await readListedFile(join(dir, name), fs)
       if (content === null) continue
       entries.push({ id: stem, name: stem, content, source: { kind: 'custom' } })
     } catch {
       unreadable.push({ domain: 'workflows', itemId: stem, title: stem, reason: 'read_failed' })
     }
+    // Only a vanished file lets a lower priority extension take its place.
+    seenStems.add(lowerStem)
   }
   return { state, entries, unreadable }
 }
@@ -706,7 +722,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       this.workflowsStateFile,
       host?.pluginWorkflowIds,
     )
-    const workflows = await readWorkflowsDir(this.workflowsDir, plugins, ids)
+    const workflows = await readWorkflowsDir(this.workflowsDir, plugins, this.deps.syncDirFs, ids)
     return {
       workflows: workflows.entries,
       unavailableScopes: host?.unavailableScopes ?? [],
@@ -748,8 +764,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     let hostUnwritten = false
     const [commands, roles, hostSnapshot] = await Promise.all([
-      readMarkdownDir(this.commandsDir, 'command'),
-      readMarkdownDir(this.rolesDir, 'role'),
+      readMarkdownDir(this.commandsDir, 'command', this.deps.syncDirFs),
+      readMarkdownDir(this.rolesDir, 'role', this.deps.syncDirFs),
       this.deps.agentHost
         ? this.deps.agentHost.readSnapshot().catch((error: unknown) => {
             hostUnwritten = syncErrorKind(error) === 'write_failed'
@@ -764,7 +780,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       this.workflowsStateFile,
       hostSnapshot?.pluginWorkflowIds,
     )
-    const workflows = await readWorkflowsDir(this.workflowsDir, pluginWorkflowIds)
+    const workflows = await readWorkflowsDir(
+      this.workflowsDir,
+      pluginWorkflowIds,
+      this.deps.syncDirFs,
+    )
 
     const sshSnapshot = this.deps.sshVault ? this.deps.sshVault.snapshot() : null
     const sshBookmarks = sshSnapshot ? sshSnapshot.servers : []
@@ -986,6 +1006,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   }
 
   settingHere(key: string, value: unknown): unknown {
+    if (key === 'atLimit' && isRecord(value)) return portableAtLimit(value)
     if (key === 'memory.providers') {
       const here = normalizeMemoryProvidersConfig(value)
       // Only what it does not know was left out, so the rest alone would not be the choice made.
@@ -2813,13 +2834,14 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (!isAsNow(currentExported.settings, key, value)) settings[key] = value
       }
     }
-    const { startModes: modes } = settings
-    if (isRecord(modes)) {
-      // Modes are written one by one, so one set since the snapshot is cleared by name.
-      const since = Object.keys(currentExported.settings.startModes ?? {}).filter(
+    // The patch clears an entry added since the snapshot only when named explicitly.
+    for (const key of ['startModes', 'atLimit']) {
+      const modes = settings[key]
+      if (!isRecord(modes)) continue
+      const since = Object.keys(currentExported.settings[key] ?? {}).filter(
         (id) => !Object.hasOwn(modes, id),
       )
-      settings.startModes = { ...modes, ...Object.fromEntries(since.map((id) => [id, null])) }
+      settings[key] = { ...modes, ...Object.fromEntries(since.map((id) => [id, null])) }
     }
     const batch: SyncApplyBatch = { settings, upserts: [], deletes: [] }
     const unread: SyncApplyItemOutcome[] = []

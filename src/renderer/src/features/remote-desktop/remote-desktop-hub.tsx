@@ -514,7 +514,9 @@ function ActiveSessionCard({
                 })
               : session.phase === 'live'
                 ? t('hub.state.live')
-                : t('hub.state.connecting')}
+                : session.phase === 'reconnecting' || session.phase === 'reconnecting-p2p'
+                  ? t('viewer.reconnecting')
+                  : t('hub.state.connecting')}
           </span>
         </span>
       </div>

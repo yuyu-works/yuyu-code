@@ -27,6 +27,7 @@ import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
 import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
+import { pluginInstallHostClosed } from '@renderer/features/marketplace/plugin-hooks'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import { frameTold } from '@renderer/lib/plugin-frame/told'
 import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
@@ -53,6 +54,7 @@ import {
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
+import { installFocusVisibleAncestors } from '@renderer/lib/focus-visible-ancestors'
 import { installScrollbars } from '@renderer/lib/scrollbars'
 import { isHosted, isWeb, multiHost, platform } from '@renderer/lib/platform'
 import {
@@ -150,6 +152,7 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
@@ -694,6 +697,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'market.skillProgress':
       skillProgressed(event)
       break
+    case 'market.pluginProgress':
+      pluginProgressed(event)
+      break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
         void useMarketplaceStore.getState().loadSkillTerminal()
@@ -1172,6 +1178,7 @@ export function bootstrap(): Promise<unknown> {
   document.documentElement.dataset.platform = platform
   syncScrollbarStyles()
   installScrollbars()
+  installFocusVisibleAncestors()
   document.documentElement.dataset.client = window.kettu.client
   watchPresses() // yuyu
   registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
@@ -1206,6 +1213,7 @@ export function bootstrap(): Promise<unknown> {
   followProjectMoves()
   resumeFolderChange()
   window.kettu.sshVault?.onChanged((snapshot) => receiveSshVault(null, snapshot))
+  agents.onSilent((silentSince) => useConnectionStore.setState({ silentSince }))
   agents.onConnection((state) => {
     useConnectionStore.setState({ agentHost: state })
     if (state !== 'connected') {
@@ -1221,6 +1229,7 @@ export function bootstrap(): Promise<unknown> {
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
+      pluginInstallHostClosed(null)
       return
     }
     if (!wasDisconnected) {
@@ -1405,6 +1414,7 @@ export function bootstrap(): Promise<unknown> {
         draftReportHostClosed(hostId)
         clearHostSessionBrowserTabs(hostId)
         clearHostPluginProjectAdds(hostId)
+        pluginInstallHostClosed(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { markHidden } from '@shared/hidden-text'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { dismissStaleRequest } from '@renderer/features/inbox/use-requests'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
@@ -111,6 +112,12 @@ export function useAnswering(sessionId: string, respondSessionId?: string) {
               ? t('permission.answeredOn', { device: markHidden(host) })
               : t('permission.answeredInWindow'),
         )
+      } else if (errorCode(e) === 'not_found') {
+        dismissStaleRequest(sessionId)
+        if (respondSessionId && respondSessionId !== sessionId) {
+          dismissStaleRequest(respondSessionId)
+        }
+        toast(errorMessage(e))
       } else {
         setError(errorMessage(e))
       }

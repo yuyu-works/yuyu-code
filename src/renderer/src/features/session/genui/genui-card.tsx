@@ -30,6 +30,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { pageIsKept } from '@renderer/stores/kept-page'
+import { rememberCard, useReplyCardsStore } from '@renderer/stores/reply-cards'
 import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
 import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -154,6 +155,12 @@ export const GenUiCardView = memo(function GenUiCardView({
   const { t } = useTranslation('session')
   const cardRef = useRef<HTMLDivElement>(null)
   const cardKey = stateKey ?? entry.id
+  const heightMemoryKey = `genui:${cardKey}`
+  const rememberedHeight = useReplyCardsStore.getState().byKey[heightMemoryKey]?.height
+  const handleHtmlHeightChange = useCallback(
+    (height: number) => rememberCard(heightMemoryKey, { height }),
+    [heightMemoryKey],
+  )
   const [sessionState, setSessionState] = useState<{
     key: string
     saver: GenUiStateSession
@@ -431,7 +438,8 @@ export const GenUiCardView = memo(function GenUiCardView({
               <GenUiHtmlFrame
                 title={entry.title}
                 html={entry.html!}
-                initialHeight={entry.height}
+                initialHeight={rememberedHeight ?? entry.height}
+                onHeightChange={handleHtmlHeightChange}
                 state={draftState}
                 readOnly
                 onStateChange={() => {}}
@@ -522,7 +530,8 @@ export const GenUiCardView = memo(function GenUiCardView({
           <GenUiHtmlFrame
             title={entry.title}
             html={entry.html!}
-            initialHeight={entry.height}
+            initialHeight={rememberedHeight ?? entry.height}
+            onHeightChange={handleHtmlHeightChange}
             state={draftState}
             readOnly={readOnly || busy}
             onStateChange={handleHtmlStateChange}

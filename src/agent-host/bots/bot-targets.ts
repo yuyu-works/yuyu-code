@@ -40,14 +40,8 @@ import {
   grantLevelRank,
   normalizeBotGrants,
 } from '@shared/bot-grants'
-import { resolveToolAgentStatus, toHostTargetProject } from '@shared/host-dispatch'
-import {
-  APP_PAUSED,
-  hostReachable,
-  hostsUnansweredText,
-  staleHost,
-  unreachableText,
-} from '@shared/host-reach'
+import { toHostTargetProject, type HostTargetProject } from '@shared/host-dispatch'
+import { hostReachable, hostsUnansweredText, staleHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from '../errors'
 import { tYuyu } from '../i18n'
@@ -61,17 +55,15 @@ import { targetPolicy } from './grants'
 import { projectGrantChange, type ResolvedProjectGrant } from './project-registration'
 import { botChangeError } from './agent-checks'
 import { requireBotPatch, saveBotPatch } from './bot-write'
+import {
+  applyRemoteTargetProjects,
+  buildLocalBotTarget,
+  mergeOfflineRemoteTargets,
+  projectListToTargetProjects,
+  targetProjectsSignature,
+} from './target-cache'
 
-/** Why work waits on: its computer is offline, or gave no answer, which does not say it is. */
-export function stillAway(hostName: string, message: string): HostError {
-  if (message.includes(APP_PAUSED)) {
-    return new HostError('conflict', `${hostName} cannot be asked. ${APP_PAUSED}`)
-  }
-  const reason = /timed out/i.test(message)
-    ? 'did not answer. It may still be online; try again in a moment.'
-    : 'is still offline.'
-  return new HostError('conflict', `${hostName} ${reason}`)
-}
+export { stillAway } from './target-cache'
 
 export interface ProjectGrantPlan {
   snapshot: Pick<
@@ -134,24 +126,44 @@ export class BotTargets {
   private unansweredEpoch: number | null = null
   /** Whether it got none because macOS paused the app. */
   private appPaused = false
+  private localProjectsSignature: string | null = null
 
   constructor(private readonly host: BotTargetsHost) {}
+
+  /** Invalidates cached remote targets and any in-flight probe so the next read fetches fresh data. */
+  invalidateRemoteTargets(): void {
+    this.remoteTargetsEpoch += 1
+    this.remoteTargetsInFlight = null
+    this.remoteTargetsCacheAt = 0
+  }
+
+  /** Dirties Bot contexts and notifies clients when target-relevant local project metadata changes. */
+  onLocalProjectsChanged(projects: readonly Project[]): boolean {
+    const next = targetProjectsSignature(
+      projectListToTargetProjects(projects, this.host.deps.platform),
+    )
+    if (this.localProjectsSignature === next) return false
+    this.localProjectsSignature = next
+    this.host.targetsChanged()
+    return true
+  }
+
+  /** Applies a remote project-list change, invalidating stale cache entries when target metadata changed. */
+  onRemoteProjectsChanged(hostId: string, projects?: readonly HostTargetProject[]): boolean {
+    const update = applyRemoteTargetProjects(this.remoteTargetsCache, hostId, projects)
+    if (!update.changed) return false
+    this.remoteTargetsCache = update.nextCache
+    this.invalidateRemoteTargets()
+    this.host.targetsChanged()
+    return true
+  }
 
   private applyRemoteTargets(
     rawRemotes: BotHostTarget[],
     markFresh = true,
     options?: { skipWaitingTrigger?: boolean },
   ): BotHostTarget[] {
-    const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
-    const remotes = rawRemotes.map((remote) => {
-      if (!remote.online && remote.projects.length === 0) {
-        const cached = prevById.get(remote.hostId)
-        if (cached && cached.projects.length > 0) {
-          return { ...remote, projects: cached.projects }
-        }
-      }
-      return remote
-    })
+    const remotes = mergeOfflineRemoteTargets(rawRemotes, this.remoteTargetsCache)
     this.remoteTargetsCache = remotes
     this.remoteTargetsCacheAt = markFresh ? this.host.now() : 0
     if (this.unansweredEpoch !== null) {
@@ -228,28 +240,15 @@ export class BotTargets {
     const rawLocalProjects = this.host.deps.projectsScanned
       ? await this.host.deps.projectsScanned()
       : this.host.deps.projects()
-    const selfTarget: BotHostTarget = {
-      hostId: null,
-      name: this.host.deps.hostName().trim() || os.hostname(),
+    const localProjects = projectListToTargetProjects(rawLocalProjects, this.host.deps.platform)
+    this.localProjectsSignature = targetProjectsSignature(localProjects)
+    const selfTarget = buildLocalBotTarget({
+      hostName: this.host.deps.hostName(),
       platform: this.host.deps.platform,
-      online: true,
-      self: true,
-      projects: rawLocalProjects
-        .filter((p) => !p.missing)
-        .map((p) => toHostTargetProject(p, this.host.deps.platform)),
-      agents: this.host.deps
-        .agents()
-        .filter((a) => !a.disabled && !a.uninstalled)
-        .map((a) => ({
-          id: a.id,
-          name: a.name,
-          ready:
-            (a.state === 'ready' || a.state === 'available') &&
-            resolveToolAgentStatus(a) === 'ready',
-          mcp: a.kettuServer.runs && a.capabilities.mcpHttp !== false,
-        })),
-      load: { cpuPct: null, memPct: null, workingSessions: selfWorking },
-    }
+      projects: localProjects,
+      agents: this.host.deps.agents(),
+      workingSessions: selfWorking,
+    })
     if (options?.skipRemote) {
       return { targets: [selfTarget], remoteOk: true }
     }

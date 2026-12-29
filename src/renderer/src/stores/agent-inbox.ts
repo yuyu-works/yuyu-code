@@ -5,13 +5,20 @@
 import { create } from 'zustand'
 import type { HostResult } from '@shared/agent-host'
 import {
+  AGENT_INBOX_ARCHIVED_LABEL,
   AGENT_INBOX_DEFAULT_LATER_MS,
+  AGENT_INBOX_LIMITS,
   defaultAgentInboxAnswerLabel,
+  resolveSubItemAnswerLabel,
+  sameAgentInboxSender,
   type AgentInboxAnswer,
   type AgentInboxArchiveReportsParams,
   type AgentInboxItem,
+  type AgentInboxSender,
 } from '@shared/agent-inbox'
+import { cutText } from '@shared/whole-text'
 import {
+  agentInboxHostKey,
   applyAgentInboxArchiveReports,
   applyAgentInboxEvent,
   applyAgentInboxListPage,
@@ -38,7 +45,11 @@ function isUnsupportedRemoteInboxRpc(error: unknown, message: string): boolean {
 }
 
 /** The lists being read now, which what their hosts say meanwhile is newer than. */
-const listReads = new Set<AgentInboxListRead>()
+interface HostLoad {
+  read: AgentInboxListRead
+  done: Promise<OverviewLoadResult>
+}
+const listReads = new Map<string | null, HostLoad>()
 
 interface AgentInboxStore extends AgentInboxStoreState {
   /** Local host answered the first page of its list (even if empty or unsupported). */
@@ -46,6 +57,8 @@ interface AgentInboxStore extends AgentInboxStoreState {
   error: string | null
   /** Last load error per remote host id (cleared on success or host close). */
   remoteErrors: Record<string, string>
+  /** Hosts that returned `muted` in `agentInbox.list` (support finished reports, mute, remove). */
+  supportsV2ByHost: Record<string, boolean>
   load(hostId?: string | null): Promise<OverviewLoadResult>
   receive(event: AgentInboxChangedPayload, hostId: string | null): void
   hostClosed(hostId: string): void
@@ -55,6 +68,13 @@ interface AgentInboxStore extends AgentInboxStoreState {
   later(id: string, until?: number): Promise<AgentInboxItem>
   reopen(id: string): Promise<AgentInboxItem>
   archive(id: string): Promise<AgentInboxItem>
+  muteSender(hostId: string | null, sender: AgentInboxSender, muted: boolean): Promise<void>
+  removeSender(
+    hostId: string | null,
+    sender: AgentInboxSender,
+    fallbackItemIds?: readonly string[],
+  ): Promise<{ undoUntil: number; removedIds: string[]; usedFallback: boolean }>
+  restoreSender(hostId: string | null, sender: AgentInboxSender): Promise<void>
   archiveReports(
     options?: AgentInboxArchiveReportsParams & {
       hostId?: string | null
@@ -68,97 +88,173 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
   loaded: false,
   error: null,
   remoteErrors: {},
+  supportsV2ByHost: {},
 
-  async load(hostId = null) {
+  load(hostId = null) {
     const read = startAgentInboxListRead(get(), hostId)
-    listReads.add(read)
-    try {
-      let cursor: string | null = null
-      do {
-        const page: HostResult<'agentInbox.list'> = await hostAt(hostId, 'agentInbox.list', {
-          status: 'all',
-          cursor,
-        })
-        for (const item of page.items) learnAgentInboxHost(item.id, hostId)
-        set((state) => {
-          const next = applyAgentInboxListPage(state, read, page)
-          if (hostId === null) return { ...next, loaded: true, error: null }
-          if (!(hostId in state.remoteErrors)) return next
-          const remoteErrors = { ...state.remoteErrors }
-          delete remoteErrors[hostId]
-          return { ...next, remoteErrors }
-        })
-        cursor = page.nextCursor ?? null
-      } while (cursor !== null)
-      return { ok: true }
-    } catch (caught) {
-      const message = errorMessage(caught)
-      // Older remote hosts may not expose `agentInbox.list`; ignore unknown-method errors
-      // while propagating real transport or runtime failures.
-      if (hostId !== null && isUnsupportedRemoteInboxRpc(caught, message)) {
-        set((state) => {
-          if (!(hostId in state.remoteErrors)) return state
-          const remoteErrors = { ...state.remoteErrors }
-          delete remoteErrors[hostId]
-          return { ...state, remoteErrors }
-        })
+    const load: HostLoad = { read, done: Promise.resolve({ ok: true }) }
+    listReads.set(hostId, load)
+    const taken = () => listReads.get(hostId) !== load
+    const other = () => listReads.get(hostId)?.done ?? { ok: true as const }
+    const hKey = agentInboxHostKey(hostId)
+    const mutedBefore = get().mutedByHost?.[hKey]
+
+    const fetchPages = async (): Promise<OverviewLoadResult> => {
+      try {
+        let cursor: string | null = null
+        do {
+          const page: HostResult<'agentInbox.list'> = await hostAt(hostId, 'agentInbox.list', {
+            status: 'all',
+            cursor,
+          })
+          if (taken()) return other()
+          for (const item of page.items) learnAgentInboxHost(item.id, hostId)
+          set((state) => {
+            const next = {
+              ...applyAgentInboxListPage(state, read, page),
+              supportsV2ByHost:
+                page.muted !== undefined || !(hKey in state.supportsV2ByHost)
+                  ? { ...state.supportsV2ByHost, [hKey]: page.muted !== undefined }
+                  : state.supportsV2ByHost,
+              mutedByHost:
+                page.muted && state.mutedByHost?.[hKey] === mutedBefore
+                  ? { ...state.mutedByHost, [hKey]: page.muted }
+                  : state.mutedByHost,
+            }
+            if (hostId === null) return { ...next, loaded: true, error: null }
+            if (!(hostId in state.remoteErrors)) return next
+            const remoteErrors = { ...state.remoteErrors }
+            delete remoteErrors[hostId]
+            return { ...next, remoteErrors }
+          })
+          cursor = page.nextCursor ?? null
+        } while (cursor !== null)
         return { ok: true }
+      } catch (caught) {
+        if (taken()) return other()
+        const message = errorMessage(caught)
+        // Older remote hosts may not expose `agentInbox.list`; ignore unknown-method errors
+        // while propagating real transport or runtime failures.
+        if (hostId !== null && isUnsupportedRemoteInboxRpc(caught, message)) {
+          set((state) => {
+            if (!(hostId in state.remoteErrors)) return state
+            const remoteErrors = { ...state.remoteErrors }
+            delete remoteErrors[hostId]
+            return { ...state, remoteErrors }
+          })
+          return { ok: true }
+        }
+        if (hostId === null) {
+          set((state) => ({
+            ...state,
+            loaded: true,
+            error: message,
+          }))
+        } else {
+          set((state) => ({
+            ...state,
+            remoteErrors: { ...state.remoteErrors, [hostId]: message },
+          }))
+        }
+        return { ok: false, error: message }
+      } finally {
+        if (!taken()) listReads.delete(hostId)
       }
-      if (hostId === null) {
-        set((state) => ({
-          ...state,
-          loaded: true,
-          error: message,
-        }))
-      } else {
-        set((state) => ({
-          ...state,
-          remoteErrors: { ...state.remoteErrors, [hostId]: message },
-        }))
-      }
-      return { ok: false, error: message }
-    } finally {
-      listReads.delete(read)
     }
+    load.done = fetchPages()
+    return load.done
   },
 
   receive(event, hostId) {
     if (event.item) {
       learnAgentInboxHost(event.item.id, hostId)
     }
-    for (const read of listReads) {
-      if (read.hostId === hostId) noteAgentInboxListEvent(read, event)
-    }
+    const read = listReads.get(hostId)?.read
+    if (read) noteAgentInboxListEvent(read, event)
     set((state) => applyAgentInboxEvent(state, hostId, event))
   },
 
   hostClosed(hostId) {
+    listReads.delete(hostId)
     set((state) => {
       const next = removeAgentInboxHost(state, hostId)
-      if (!(hostId in state.remoteErrors)) return next
+      const hKey = agentInboxHostKey(hostId)
+      const supportsV2ByHost = { ...state.supportsV2ByHost }
+      delete supportsV2ByHost[hKey]
+      if (!(hostId in state.remoteErrors)) return { ...next, supportsV2ByHost }
       const remoteErrors = { ...state.remoteErrors }
       delete remoteErrors[hostId]
-      return { ...next, remoteErrors }
+      return { ...next, supportsV2ByHost, remoteErrors }
     })
   },
 
   async answer(id, answer, label) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
+    const trimmedLabel = label?.trim()
+    const wireLabel = trimmedLabel
+      ? trimmedLabel.length > AGENT_INBOX_LIMITS.maxLabelChars
+        ? `${cutText(trimmedLabel, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
+        : trimmedLabel
+      : undefined
     if (prev) {
       const at = Date.now()
-      const optimistic: AgentInboxItem = {
-        ...prev,
-        status: 'done',
-        unread: false,
-        laterAt: undefined,
-        updatedAt: at,
-        done: {
-          answer,
-          at,
-          label: label?.trim() || defaultAgentInboxAnswerLabel(prev, answer),
-          ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
-        },
+      let optimistic: AgentInboxItem
+      if (typeof answer === 'object' && answer.items && answer.items.length > 0 && prev.items) {
+        const answersById = new Map(answer.items.map((entry) => [entry.itemId, entry]))
+        const nextItems = prev.items.map((sub) => {
+          const entry = answersById.get(sub.id)
+          if (!entry) return sub
+          const text = entry.text?.trim()
+          return {
+            ...sub,
+            answered: {
+              ...(entry.choiceId !== undefined ? { choiceId: entry.choiceId } : {}),
+              ...(text ? { text } : {}),
+              label: resolveSubItemAnswerLabel(sub, entry),
+              at,
+            },
+          }
+        })
+        const allAnswered = nextItems.every((sub) => sub.answered !== undefined)
+        optimistic = allAnswered
+          ? {
+              ...prev,
+              items: nextItems,
+              status: 'done',
+              unread: false,
+              laterAt: undefined,
+              updatedAt: at,
+              done: {
+                answer,
+                at,
+                label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
+                ...(prev.artifacts && prev.artifacts.length > 0
+                  ? { artifacts: prev.artifacts }
+                  : {}),
+              },
+            }
+          : {
+              ...prev,
+              items: nextItems,
+              unread: false,
+              laterAt: undefined,
+              updatedAt: at,
+            }
+      } else {
+        optimistic = {
+          ...prev,
+          status: 'done',
+          unread: false,
+          laterAt: undefined,
+          updatedAt: at,
+          done: {
+            answer,
+            at,
+            label: wireLabel ?? defaultAgentInboxAnswerLabel(prev, answer),
+            ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
+          },
+        }
       }
       set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }
@@ -166,7 +262,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       const { item } = await hostAt(hostId, 'agentInbox.answer', {
         id,
         answer,
-        ...(label ? { label } : {}),
+        ...(wireLabel ? { label: wireLabel } : {}),
       })
       learnAgentInboxHost(item.id, hostId)
       set((state) => applyAgentInboxEvent(state, hostId, { item }))
@@ -271,6 +367,112 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
     }
   },
 
+  async muteSender(hostId, sender, muted) {
+    const hKey = agentInboxHostKey(hostId)
+    const prevList = get().mutedByHost?.[hKey] ?? []
+    const matches = (entry: AgentInboxSender) => sameAgentInboxSender(entry, sender)
+    const optimistic = muted
+      ? prevList.some(matches)
+        ? prevList
+        : [...prevList, sender]
+      : prevList.filter((entry) => !matches(entry))
+    set((state) => ({
+      ...state,
+      mutedByHost: { ...(state.mutedByHost ?? {}), [hKey]: optimistic },
+    }))
+    try {
+      const result = await hostAt(hostId, 'agentInbox.mute', {
+        sender,
+        muted,
+      })
+      set((state) => ({
+        ...state,
+        supportsV2ByHost: { ...state.supportsV2ByHost, [hKey]: true },
+        mutedByHost: { ...(state.mutedByHost ?? {}), [hKey]: result.muted },
+      }))
+    } catch (caught) {
+      set((state) => ({
+        ...state,
+        mutedByHost: { ...(state.mutedByHost ?? {}), [hKey]: prevList },
+      }))
+      throw caught
+    }
+  },
+
+  async removeSender(hostId, sender, fallbackItemIds = []) {
+    const hKey = agentInboxHostKey(hostId)
+    const supportsV2 = get().supportsV2ByHost[hKey] === true
+    if (supportsV2) {
+      const snapshot = get()
+      const removedItems: AgentInboxItem[] = []
+      const byId = { ...snapshot.byId }
+      const hosts = { ...snapshot.hosts }
+      for (const id of fallbackItemIds) {
+        const existing = byId[id]
+        if (existing) {
+          removedItems.push(existing)
+          delete byId[id]
+          delete hosts[id]
+        }
+      }
+      set({ byId, hosts })
+      try {
+        const result = await hostAt(hostId, 'agentInbox.removeSender', { sender })
+        if (result.removedIds.length > 0) {
+          set((state) => {
+            const nextById = { ...state.byId }
+            const nextHosts = { ...state.hosts }
+            for (const id of result.removedIds) {
+              delete nextById[id]
+              delete nextHosts[id]
+            }
+            return { byId: nextById, hosts: nextHosts }
+          })
+        }
+        return {
+          undoUntil: result.undoUntil,
+          removedIds: result.removedIds,
+          usedFallback: false,
+        }
+      } catch (caught) {
+        if (removedItems.length > 0) {
+          set((state) => {
+            const nextById = { ...state.byId }
+            const nextHosts = { ...state.hosts }
+            for (const item of removedItems) {
+              nextById[item.id] = item
+              nextHosts[item.id] = hostId
+            }
+            return { byId: nextById, hosts: nextHosts }
+          })
+        }
+        const message = errorMessage(caught)
+        if (!isUnsupportedRemoteInboxRpc(caught, message)) throw caught
+      }
+    }
+    // Older host without `agentInbox.removeSender`: archive its open messages locally.
+    const removedIds: string[] = []
+    for (const id of fallbackItemIds) {
+      const item = get().byId[id]
+      if (!item || item.status !== 'open') continue
+      await get().archive(id)
+      removedIds.push(id)
+    }
+    return { undoUntil: Date.now() + 6_000, removedIds, usedFallback: true }
+  },
+
+  async restoreSender(hostId, sender) {
+    const result = await hostAt(hostId, 'agentInbox.restoreSender', { sender })
+    for (const item of result.items) learnAgentInboxHost(item.id, hostId)
+    set((state) => {
+      let next: AgentInboxStoreState = state
+      for (const item of result.items) {
+        next = applyAgentInboxEvent(next, hostId, { item })
+      }
+      return next
+    })
+  },
+
   async archive(id) {
     const prev = get().byId[id]
     const hostId = get().hosts[id] ?? null
@@ -285,8 +487,8 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         done: {
           answer: 'archive',
           at,
-          label: 'Archived',
-          outcome: 'Archived',
+          label: AGENT_INBOX_ARCHIVED_LABEL,
+          outcome: AGENT_INBOX_ARCHIVED_LABEL,
           ...(prev.artifacts && prev.artifacts.length > 0 ? { artifacts: prev.artifacts } : {}),
         },
       }
