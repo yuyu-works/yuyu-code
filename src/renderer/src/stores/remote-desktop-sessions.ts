@@ -1649,13 +1649,10 @@ export function forgetRemoteDesktopHost(hostId: string): void {
   const key = remoteDesktopSessionKey(hostId)
   const entry = managed.get(key)
   if (!entry) return
-  if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) {
-    releaseEntryInputs(entry)
-    entry.connectEpoch += 1
-    teardownTransport(entry, true)
-  } else {
-    teardownTransport(entry, false)
-  }
+  const alive = isRemoteDesktopSessionAlive(entry.snapshot.phase)
+  if (alive) releaseEntryInputs(entry)
+  entry.connectEpoch += 1
+  teardownTransport(entry, alive)
   managed.delete(key)
   useRemoteDesktopSessionsStore.setState((state) => {
     if (!(key in state.byKey) && state.lastActiveKey !== key) return state
@@ -1674,6 +1671,7 @@ export function pruneRemoteDesktopSessions(
   hosts: readonly { id: string; connection: HostConnection }[],
 ): void {
   const kept = new Set(hosts.filter((h) => !isLostRemoteDesktopHost(h.connection)).map((h) => h.id))
+  useScreenWindowsStore.getState().pruneWindows?.(kept)
   const selfKey = remoteDesktopSessionKey(null)
   for (const key of [...managed.keys()]) {
     if (key !== selfKey && !kept.has(key)) forgetRemoteDesktopHost(key)

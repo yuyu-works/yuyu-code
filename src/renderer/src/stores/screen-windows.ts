@@ -79,7 +79,34 @@ function cancelMove(hostId: string): PendingWindowOpen | null {
   return pending
 }
 
+const returns = new Map<string, () => void>()
+let keptHosts: ReadonlySet<string> | undefined
+
+function pruneWindows(kept: ReadonlySet<string>): void {
+  keptHosts = kept
+  const { windows } = useScreenWindowsStore.getState()
+  const ids = new Set([
+    ...pendingOpens.keys(),
+    ...takenMeta.keys(),
+    ...returns.keys(),
+    ...windows.map((w) => w.hostId),
+  ])
+  for (const id of ids) {
+    if (kept.has(id)) continue
+    const pending = clearPendingOpen(id)
+    endReturn(id)
+    takenMeta.delete(id)
+    const win = windows.find((w) => w.hostId === id)
+    if (win || pending?.requestId) {
+      useScreenWindowsStore.setState((s) => ({ windows: s.windows.filter((w) => w.hostId !== id) }))
+      window.kettu.screenWindows?.close(id, win?.requestId ?? pending?.requestId)
+    }
+  }
+}
+
 function endReturn(hostId: string): void {
+  returns.get(hostId)?.()
+  returns.delete(hostId)
   useScreenWindowsStore.setState((s) => {
     const returning = { ...s.returning }
     delete returning[hostId]
@@ -93,7 +120,12 @@ function sessionOf(hostId: string): RemoteDesktopSessionSnapshot | undefined {
 
 function receive(list: readonly ScreenWindowState[]): void {
   const { windows: before, returning } = useScreenWindowsStore.getState()
-  const windows = list.filter(
+  const current = list.filter((w) => {
+    if (!keptHosts || keptHosts.has(w.hostId)) return true
+    window.kettu.screenWindows?.close(w.hostId, w.requestId)
+    return false
+  })
+  const windows = current.filter(
     (w) =>
       !w.requestId?.startsWith(prefix) ||
       pendingOpens.get(w.hostId)?.requestId === w.requestId ||
@@ -169,22 +201,21 @@ function receiveOpenFailed(hostId: string, error: ScreenWindowError): void {
 export function initScreenWindows(): void {
   const api = window.kettu.screenWindows
   if (!api) return
-  useScreenWindowsStore.setState({ cancelMove })
+  useScreenWindowsStore.setState({ cancelMove, pruneWindows })
   let changed = false
   api.onChanged((windows) => {
     changed = true
     receive(windows)
   })
   api.onOpenFailed(({ hostId, requestId, error }) => {
+    if (keptHosts && !keptHosts.has(hostId)) return
     if (requestId && pendingOpens.get(hostId)?.requestId !== requestId) return
     receiveOpenFailed(hostId, error)
   })
   api.onLastFrame(({ hostId, requestId, dataUrl }) => {
     const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-    if (requestId && win?.requestId !== requestId) return
-    const name =
-      win?.hostName ?? takenMeta.get(hostId)?.hostName ?? sessionOf(hostId)?.hostName ?? ''
-    setRemoteDesktopLastFrame(hostId, name, dataUrl)
+    if (!win || (requestId && win.requestId !== requestId)) return
+    setRemoteDesktopLastFrame(hostId, win.hostName, dataUrl)
   })
   api.list().then(
     (windows) => {
@@ -334,7 +365,11 @@ export function bringScreenBack(hostId: string): void {
 
 /** Goes on in the main window with the screen a window of its own hands back. */
 export function takeScreenBack(handover: ScreenHandover): void {
-  const { hostId, hostName, mode, quality } = handover
+  const { hostId, hostName, mode, quality, requestId } = handover
+  if (keptHosts && !keptHosts.has(hostId)) return
+  const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
+  if (requestId && win?.requestId !== requestId) return
+  returns.get(hostId)?.()
   const attach: RemoteDesktopAttachOptions = { initialMode: mode, quality, takeOver: true }
   useScreenWindowsStore.setState((s) => ({ returning: { ...s.returning, [hostId]: attach } }))
   let connecting = false
@@ -343,7 +378,7 @@ export function takeScreenBack(handover: ScreenHandover): void {
     if (!session) return
     if (session.phase === 'live') {
       stop()
-      window.kettu.screenWindows?.close(hostId)
+      window.kettu.screenWindows?.close(hostId, requestId)
     } else if (session.phase === 'error' || session.phase === 'closed') {
       // Closed is also what it was before it connects.
       if (!connecting) return
@@ -356,6 +391,7 @@ export function takeScreenBack(handover: ScreenHandover): void {
       connecting = true
     }
   })
+  returns.set(hostId, stop)
   openRemoteDesktop(hostId, hostName)
 }
 
@@ -364,5 +400,8 @@ export function resetScreenWindowsForTest(): void {
   for (const pending of pendingOpens.values()) pending.stopSub?.()
   pendingOpens.clear()
   takenMeta.clear()
+  for (const stop of returns.values()) stop()
+  returns.clear()
+  keptHosts = undefined
   useScreenWindowsStore.setState({ windows: [], returning: {}, opening: {} })
 }

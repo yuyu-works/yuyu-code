@@ -5769,6 +5769,54 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   })
 
+  it.each(['opening', 'taken', 'returning'] as const)(
+    'forgets a removed host with a window in the %s state, including late frames and closure',
+    async (phase) => {
+      const w = await windowHandover()
+      const id = 'host-removed'
+      const session = () => useRemoteDesktopSessionsStore.getState().byKey[id]
+      try {
+        w.screens.openScreenInOwnWindow(id, 'Old name')
+        w.live()
+        const [target] = w.open.mock.calls[0]!
+        const frame = { ...target, dataUrl: 'data:image/jpeg;base64,OLD' }
+        if (phase !== 'opening') w.hooks.changed?.([{ ...target, taken: true }])
+        if (phase === 'returning') w.screens.takeScreenBack(target)
+        pruneRemoteDesktopSessions([{ id, connection: { state: 'offline' } }])
+        expect(session()).toBeDefined()
+        if (phase === 'opening') expect(w.state().opening[id]).toBe(true)
+        if (phase === 'returning') expect(w.state().returning[id]).toBeDefined()
+
+        pruneRemoteDesktopSessions([])
+        expect(w.state().opening[id]).toBeUndefined()
+        expect(w.state().returning[id]).toBeUndefined()
+        expect(w.state().windows).toHaveLength(0)
+        w.hooks.frame?.(frame)
+        expect(session()).toBeUndefined()
+
+        pruneRemoteDesktopSessions([{ id, connection: { state: 'online', peer: true } }])
+        w.screens.openScreenInOwnWindow(id, 'New name')
+        w.live()
+        expect(w.open).toHaveBeenCalledTimes(2)
+        w.hooks.frame?.(frame)
+        w.hooks.changed?.([])
+        expect(w.state().opening[id]).toBe(true)
+        expect(session()).toMatchObject({
+          phase: 'live',
+          hostName: 'New name',
+          lastConnection: null,
+          lastFrameDataUrl: null,
+        })
+        const [next] = w.open.mock.calls[1]!
+        w.hooks.changed?.([{ ...next, taken: true }])
+        w.hooks.frame?.({ ...next, dataUrl: 'data:image/jpeg;base64,NEW' })
+        expect(session()?.lastFrameDataUrl).toBe('data:image/jpeg;base64,NEW')
+      } finally {
+        w.restore()
+      }
+    },
+  )
+
   it('maps relay routes to Quality relay only when confirmed to carry video, using generic Relay as fallback', () => {
     // Uncertain / fallback relay (e.g. Web host card before live, or viewer connecting/errored over sponsor relay)
     expect(remoteDesktopRouteCopyKey('relay', false)).toBe('viewer.route.relay')
