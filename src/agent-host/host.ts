@@ -4083,6 +4083,9 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
+      canFinishRoutine: (id) =>
+        this.routines.waitingForChildren(id) &&
+        this.folderChange.state().current?.phase === 'waiting',
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,

@@ -557,6 +557,8 @@ export interface SessionManagerDeps {
   platform: Platform
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
+  /** A folder change is still waiting for this existing run to finish its child reports. */
+  canFinishRoutine?(sessionId: string): boolean
   /** Running Kettu version, recorded on resume events so the thread shows what resumed it. */
   appVersion?: string
   /** Server-authoritative identity of this host, used for sub-session permission scope checks. */

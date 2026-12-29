@@ -45296,9 +45296,10 @@ export class SessionManager {
    * independent of `queuePaused` or user-queued prompts. Returns true if a turn was started.
    */
   private drainInterSessionSync(live: Live): boolean {
+    const held = this.runsHeld()
     if (
       this.stopped ||
-      this.runsHeld() ||
+      (held && !this.deps.canFinishRoutine?.(live.id)) ||
       this.restartHoldsTurns(live) ||
       !this.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch !== null ||
@@ -45320,6 +45321,7 @@ export class SessionManager {
     }
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0 || this.outsideTurns.waitsForHelpers(live, batch[0]!)) return false
+    if (held && !batch.every((item) => this.isAutoReportItem(item))) return false
     if (!this.canResumeRoutine(live)) return false
     if (isContextWindowFull(live.thread.session.usage) && this.canAutoCompact(live)) {
       this.startAutoCompact(live, { chosenInterSession: true })
