@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
@@ -49,6 +50,16 @@ class InboxTargetTest {
         assertNull(resolveInboxTarget(targets, "missing", "request:permit", "s1"))
         assertNull(resolveInboxTarget(targets, "home", "request:expired", "s1"))
         assertNull(resolveInboxTarget(targets.drop(1), "home", "request:permit", "s1"))
+    }
+
+    @Test
+    fun aTaskLinkPrefersTheWorkflowReviewOverANewerStepRequest() {
+        val step = one.copy(key = "step", sessionId = "step-session")
+        val review = one.copy(key = "review", sessionId = null)
+        assertEquals("review", resolveInboxTarget(listOf(step, review), "home", "task:work", null))
+        assertEquals("step", resolveInboxTarget(listOf(step), "home", "task:work", null))
+        assertEquals("step", resolveInboxTarget(listOf(step, review), "home", "task:work", "step-session"))
+        assertNull(resolveInboxTarget(listOf(step, review), "home", "task:work", "other-session"))
     }
 
     @Test
@@ -149,6 +160,51 @@ class InboxTargetTest {
         )
         assertFalse(matchesInboxRequest(read, listOf(read.copy(permission = read.permission.copy(mustAsk = true)))))
         assertFalse(matchesInboxRequest(read, listOf(read.copy(tool = read.tool.copy(title = "Read another file")))))
+    }
+
+    @Test
+    fun workNotificationsFindTheExactForwardedPermissionOnTheChatComputer() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 42 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined, nowMs = { 130_000L },
+        )
+        try {
+            val chat = SessionSummary(
+                id = "chat", agentId = "codex", projectPath = "/work", title = "Chat",
+                status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1, attention = SessionAttention.PERMISSION,
+                createdAt = 10.0, updatedAt = 120_000.0, origin = SessionOrigin.BOT_MAIN,
+            )
+            val state = HostUiState(id = host.id, name = "Studio", sessions = listOf(chat), loaded = true)
+            fun target(key: String, workHost: String?, permission: String): InboxTarget {
+                val entry = WaitingRequestEntry(
+                    id = key,
+                    needItem = NeedItem(host, state, null, NeedItem.Kind.Session(chat), null, chat.updatedAt),
+                    request = ThreadRequest.BotWorkRequest(BotWorkRequestEntry(
+                        id = "entry-$key", workHostId = workHost, workSessionId = "work-session",
+                        permission = PendingPermission(requestId = permission),
+                    )),
+                    askedAt = chat.updatedAt,
+                )
+                return OverviewReviewItem.Blocking(key, entry, host, state, 120_000L, false).target()
+            }
+            val source = """["work","work-session","work-ask"]"""
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(source.toByteArray())
+            val forwarded = "remote-" + digest.joinToString("") { "%02x".format(it) }
+            val rows = listOf(target("local", null, "work-ask"), target("remote", "work", forwarded))
+            assertEquals("remote", resolveInboxTarget(rows, "work", "request:work-ask", "work-session"))
+            assertEquals("local", resolveInboxTarget(rows, host.id, "request:work-ask", "work-session"))
+            assertEquals("remote", resolveInboxTarget(rows, host.id, "request:$forwarded", chat.id))
+            assertEquals("remote", resolveInboxTarget(rows, "work", "session:work-session", null))
+            val multiple = rows + target("duplicate", "work", forwarded)
+            assertNull(resolveInboxTarget(multiple, "work", "session:work-session", null))
+            assertNull(resolveInboxTarget(multiple, "work", "request:work-ask", "work-session"))
+            assertNull(resolveInboxTarget(rows, "work", "request:changed", "work-session"))
+            assertNull(resolveInboxTarget(rows, "other", "request:work-ask", "work-session"))
+            assertNull(resolveInboxTarget(rows, "work", "request:work-ask", "other"))
+            assertNull(resolveInboxTarget(rows, "work", "request:work-ask", null))
+        } finally {
+            host.stop()
+        }
     }
 
     @Test

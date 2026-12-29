@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.app.forwardedBotWorkRequestId
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.Palette
@@ -85,6 +86,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
+import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -104,7 +106,25 @@ internal data class InboxTarget(
     val parentId: String? = null,
     val waiting: Boolean = true,
     val placeholderId: String? = null,
+    val forwardedWork: BotWorkRequestEntry? = null,
 )
+
+/** A notice from the work computer can outlive its row when the Bot takes over the request. */
+private fun BotWorkRequestEntry.matchesWorkLink(
+    chatHost: String,
+    hostId: String?,
+    address: String?,
+    sessionId: String?,
+): Boolean {
+    if (!waits || hostId.isNullOrBlank() || hostId != (workHostId ?: chatHost) || workSessionId.isBlank()) return false
+    if (!sessionId.isNullOrBlank() && workSessionId != sessionId) return false
+    if (address == "session:$workSessionId") return true
+    if (sessionId.isNullOrBlank() || address?.startsWith("request:") != true) return false
+    val id = address.substringAfter(':')
+    if (id.isBlank()) return false
+    val forwardedId = permission?.requestId ?: return false
+    return forwardedId == id || (hostId != chatHost && forwardedId == forwardedBotWorkRequestId(hostId, sessionId, id))
+}
 
 internal fun resolveInboxTarget(
     targets: List<InboxTarget>,
@@ -125,13 +145,19 @@ internal fun resolveInboxTarget(
             scoped.filter { id == it.placeholderId }
         }
         "session" -> scoped.filter { it.waiting && id == it.sessionId }
-        "task" -> targets.filter { it.waiting && id == it.taskId && (hostId.isNullOrBlank() || it.hostId == hostId) }
+        "task" -> scoped.filter { it.waiting && id == it.taskId }
+            .sortedBy { it.sessionId != null }
         "bot" -> scoped.filter { it.waiting && id == it.botId }
         else -> scoped.filter {
             it.key == address || it.messageId == address || it.entryId == address || address in it.requestIds
         }.ifEmpty {
             scoped.filter { it.parentId == address || it.sessionId == address || it.taskId == address }
         }
+    }
+    if (matches.isEmpty()) {
+        return targets.singleOrNull {
+            it.forwardedWork?.matchesWorkLink(it.hostId, hostId, address, sessionId) == true
+        }?.key
     }
     // A missing computer or session must not make two unrelated approvals interchangeable.
     if (matches.map { it.hostId }.distinct().size > 1) return null
@@ -147,7 +173,7 @@ internal fun InboxSenderThread.waitingMessage(nowMs: Long): AgentInboxItem? {
     }
 }
 
-private fun OverviewReviewItem.target(): InboxTarget = when (this) {
+internal fun OverviewReviewItem.target(): InboxTarget = when (this) {
     is OverviewReviewItem.Blocking -> InboxTarget(
         key, host.id, entry.sessionId,
         (entry.needItem.kind as? NeedItem.Kind.Task)?.task?.id
@@ -160,6 +186,7 @@ private fun OverviewReviewItem.target(): InboxTarget = when (this) {
         entryId = entry.id,
         parentId = entry.needItem.node?.parentId,
         placeholderId = if (entry.sessionId == null) null else "${entry.needItem.id}::pending",
+        forwardedWork = (entry.request as? ThreadRequest.BotWorkRequest)?.entry,
     )
     is OverviewReviewItem.BotWorktreeDelivery -> InboxTarget(
         key, host.id, request.sessionId, null, request.botId, setOf(request.id),
@@ -195,7 +222,20 @@ internal fun InboxView(
     val inbox by app.agentInbox.state.collectAsState()
     val later by app.agentInbox.deferredBlocking.collectAsState()
     val (waiting, states) = rememberGlobalWaitingEntries(app)
-    val scopedHost = hostId?.takeIf { it.isNotBlank() }
+    // Resolve a forwarded link before scoping the list to its computer. A session-only
+    // notice still belongs to the work session if it has a request of its own.
+    val chatHost = remember(waiting, hostId, parentId, sessionId) {
+        if (hostId.isNullOrBlank() || parentId.isNullOrBlank()) return@remember null
+        if (parentId.startsWith("session:") && waiting.any {
+                it.host.id == hostId && it.sessionId == parentId.substringAfter(':')
+            }
+        ) return@remember null
+        waiting.singleOrNull {
+            val work = (it.request as? ThreadRequest.BotWorkRequest)?.entry
+            work?.matchesWorkLink(it.host.id, hostId, parentId, sessionId) == true
+        }?.host?.id
+    }
+    val scopedHost = chatHost ?: hostId?.takeIf { it.isNotBlank() }
         ?: if (parentId.isNullOrBlank()) resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }.second else null
     val hosts = ui.hosts.filter { scopedHost == null || it.id == scopedHost }
     val hostPairs = hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
