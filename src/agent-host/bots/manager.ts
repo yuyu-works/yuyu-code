@@ -5229,6 +5229,7 @@ export class BotManager {
       const message = tYuyu('botRemoteStopPending')
       return { ...request, summary: message, error: message }
     }
+    if (this.slots.waitingForChildren(request)) return { ...request, waitingForChildren: true }
     return request
   }
 
@@ -14080,6 +14081,12 @@ export class BotManager {
   /** Host-wide concurrency cap was raised or cleared: wake queued work across Bots. */
   concurrencyLimitChanged(): void {
     this.scheduleDrainAllQueued()
+  }
+
+  routineSlotChanged(sessionId: string, released: boolean): void {
+    const request = this.findLatestRequestForSession(null, sessionId)
+    if (request) this.emitRequest(request)
+    if (released) this.scheduleDrainAllQueued()
   }
 
   /** Work may start again: every Bot's line goes on. */
