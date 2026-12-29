@@ -24,7 +24,6 @@ import {
   stepIndex,
   stepName,
   stepModeOf,
-  stepPermissionCapMode,
   stepPrefixOf,
   withStepRoles,
   workflowShortName,
@@ -87,10 +86,6 @@ import {
   CODEX_COLLABORATION_OPTION_ID,
   explicitTaskPermission,
   modeOptionIdFor,
-  needsStepDefaultPermissionFallback,
-  normalizeStepPermissionPolicy,
-  resolveStepEffectivePermission,
-  workflowPermissionRank,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -209,6 +204,7 @@ import {
   resolveStepHostTarget,
   stepTargetSpecs,
 } from './remote'
+import { StepPermissions } from './step-permissions'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
 import type { WorkflowStopsFile } from './remote-stop-store'
 import {
@@ -947,6 +943,7 @@ export class TaskEngine implements TaskSessionHooks {
   /** yuyu: The steps' sessions on their way to the archive with a task, which restoring waits for. */
   private readonly archivingSteps = new Map<string, Promise<void>>()
   private readonly remoteStops: RemoteStopManager
+  private readonly permissions: StepPermissions
   /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
   private readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
@@ -965,6 +962,9 @@ export class TaskEngine implements TaskSessionHooks {
       save: (task) => this.save(task),
       log: (level, message) => deps.log(level, message),
     })
+    this.permissions = new StepPermissions(deps, (call) =>
+      this.callRemote(call, this.remoteCallTimeoutMs()),
+    )
     this.remoteStops = new RemoteStopManager({
       file: deps.remoteStopsFile,
       tasks: this.tasks,
@@ -2828,6 +2828,9 @@ export class TaskEngine implements TaskSessionHooks {
           reasonKind: review?.reasonKind,
           reasonParams: review?.reasonParams,
           sessionId: launch ? launch.sessionId : resumeRemote,
+          ...(previous?.remoteModeBefore && (launch || resumeRemote)
+            ? { remoteModeBefore: previous.remoteModeBefore }
+            : {}),
           ...(launch ? { launch } : {}),
           ...(launch && previous?.pathsRecorded ? { pathsRecorded: true } : {}),
           hostId: targetInfo.hostId,
@@ -3119,7 +3122,7 @@ export class TaskEngine implements TaskSessionHooks {
           round.by!.effort === inherited.effort &&
           !round.by!.serviceTier &&
           (round.by!.fast ?? null) === (inherited.fast ?? null)
-        const stepPermission = await this.stepPermissionOf(task, round.stepId, round.by!.agentId)
+        const stepPermission = await this.permissions.local(task, round.stepId, round.by!.agentId)
         const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
         const params: TaskStepStart = {
           agentId: round.by!.agentId,
@@ -5173,18 +5176,28 @@ export class TaskEngine implements TaskSessionHooks {
           })
           if (!sendPayload) return
           await this.pendingSaves.get(task.id)
-          const sendAns = await this.callRemote(
-            {
-              kind: 'send_session',
-              hostId,
-              sessionId,
-              text: sendPayload.text,
-              from: sendPayload.from,
-              requestId: sendPayload.requestId,
-            },
-            this.remoteLaunchTimeoutMs(),
-          )
-          if (!sendAns.ok) {
+          const ready =
+            !this.permissions.needsCheck(round) ||
+            (await this.permissions.ensure(task, round, data))
+          if (!this.isStartingRound(taskId, roundId, task, round)) {
+            this.pauseStartingRoundOnBreaker(task, round)
+            return
+          }
+          const sendAns =
+            ready && !this.permissions.needsCheck(round)
+              ? await this.callRemote(
+                  {
+                    kind: 'send_session',
+                    hostId,
+                    sessionId,
+                    text: sendPayload.text,
+                    from: sendPayload.from,
+                    requestId: sendPayload.requestId,
+                  },
+                  this.remoteLaunchTimeoutMs(),
+                )
+              : null
+          if (sendAns && !sendAns.ok) {
             if (!launchUnanswered(sendAns, again !== null)) delete round.launch
             if (sendAns.code === 'offline') {
               await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
@@ -5193,11 +5206,13 @@ export class TaskEngine implements TaskSessionHooks {
             if (sendAns.code !== 'not_found') {
               throw new Error(sendAns.message)
             }
-            sessionId = null
-            again = null
-          } else {
+          }
+          if (sendAns?.ok) {
             reused = true
             if (again) resumed = await this.remoteSummary(hostId, sessionId)
+          } else {
+            sessionId = null
+            again = null
           }
         } else if (!inspect.ok && inspect.code === 'offline') {
           await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
@@ -5232,43 +5247,47 @@ export class TaskEngine implements TaskSessionHooks {
         if (catalogAns.ok && catalogAns.data) {
           catalog = catalogAns.data as RemoteAgentCatalog
         }
-        const createParams = await this.locked(async () => {
+        const launch = await this.locked(() => {
           if (!this.isStartingRound(taskId, roundId, task, round)) {
             this.pauseStartingRoundOnBreaker(task, round)
             return null
           }
-          const step = stepOf(task.workflow, round.stepId)!
-          const { asked } = beginLaunch(round, again, null, null)
+          if (!again) {
+            round.sessionId = null
+            delete round.pathsRecorded
+          }
+          const start = beginLaunch(round, again, null, null)
           this.save(task)
-          const permission = await this.stepPermissionOf(
-            task,
-            round.stepId,
-            round.by!.agentId,
-            false,
-          )
-          return buildRemoteCreateParams({
-            step,
-            pick: round.by!,
-            projectPath: round.projectPath ?? null,
-            permission,
-            catalog,
-            promptText: remoteStepPrompt(task, asked, where, remotePromptOptions),
-            title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
-            selfHostId: remote.selfHostId(),
-            coordinatorName,
-            originSessionId: task.from?.sessionId ?? task.id,
-            ...(task.outside ? { from: this.remoteStepFrom(task) } : {}),
-          })
+          return start
         })
-        if (!createParams) return
+        if (!launch) return
         await this.pendingSaves.get(task.id)
-
+        if (!this.isStartingRound(taskId, roundId, task, round)) {
+          this.pauseStartingRoundOnBreaker(task, round)
+          return
+        }
+        // A downgrade can arrive while saving the launch. A repeat may already exist there.
+        if (!again) delete round.remoteModeBefore
+        const step = stepOf(task.workflow, round.stepId)!
+        const createParams = buildRemoteCreateParams({
+          step,
+          pick: round.by!,
+          projectPath: round.projectPath ?? null,
+          permission: this.permissions.remote(task, round.stepId),
+          catalog,
+          promptText: remoteStepPrompt(task, launch.asked, where, remotePromptOptions),
+          title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
+          selfHostId: remote.selfHostId(),
+          coordinatorName,
+          originSessionId: task.from?.sessionId ?? task.id,
+          ...(task.outside ? { from: this.remoteStepFrom(task) } : {}),
+        })
         const createAns = await this.callRemote(
           {
             kind: 'create_session',
             hostId,
             params: createParams,
-            requestId: round.launch!.requestId,
+            requestId: launch.requestId,
           },
           this.remoteLaunchTimeoutMs() +
             (createParams.allowedPaths ? this.remotePathsTimeoutMs() : 0),
@@ -5344,6 +5363,7 @@ export class TaskEngine implements TaskSessionHooks {
           return
         }
         round.sessionId = sessionId
+        if (reused && !this.permissions.needsCheck(round)) delete round.remoteModeBefore
         const missingTools = createdSummary?.missingBotTools ?? reusedMissingTools
         if (missingTools?.length) round.missingTools = [...missingTools]
         else delete round.missingTools
@@ -5367,6 +5387,8 @@ export class TaskEngine implements TaskSessionHooks {
         this.stepEvent(task, round, 'started')
         this.syncRemoteEvents()
 
+        // The task may have changed while the new session id was on its way back.
+        if (round.remoteModeBefore) void this.permissions.ensure(task, round)
         const now = createdSummary ?? resumed
         if (again && round.retryNote && round.retryNote !== again.note) {
           // Written after the prompt that may be there already, which does not have it.
@@ -5593,6 +5615,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
 
     const inspect = answer.data as RemoteSessionInspect
+    if (ref.round.remoteModeBefore) void this.permissions.ensure(ref.task, ref.round, inspect)
     const summary = inspect.summary
     const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
     const active = ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking
@@ -5865,31 +5888,6 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
-  private async sendRemoteMessage(
-    hostId: string,
-    sessionId: string,
-    text: string,
-  ): Promise<HostBridgeAnswer> {
-    if (this.closed) {
-      return {
-        ok: false,
-        code: 'offline',
-        message: 'Task engine is closed.',
-      }
-    }
-    const ref = this.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
-    const task = ref && this.tasks.get(ref.taskId)
-    const from = task?.outside ? { from: this.remoteStepFrom(task) } : {}
-    const answer = await this.callRemote(
-      { kind: 'send_session', hostId, sessionId, text, ...from },
-      this.remoteCallTimeoutMs(),
-    )
-    if (!answer.ok && !this.closed) {
-      this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
-    }
-    return answer
-  }
-
   private async deliverRemoteRoundMessage(
     taskId: string,
     roundId: string,
@@ -5897,10 +5895,52 @@ export class TaskEngine implements TaskSessionHooks {
     sessionId: string,
     text: string,
     options?: { sendToken?: number; onlyOnNotFound?: boolean },
-  ): Promise<HostBridgeAnswer> {
-    const answer = await this.sendRemoteMessage(hostId, sessionId, text)
-    if (this.closed || answer.ok) return answer
-    if (options?.onlyOnNotFound && answer.code !== 'not_found') return answer
+  ): Promise<void> {
+    if (this.closed) return
+    const found = this.roundOf(taskId, roundId)
+    if (!found) return
+    const { task, round } = found
+    if (this.permissions.needsCheck(round)) {
+      const ready = await this.permissions.ensure(task, round)
+      if (
+        this.closed ||
+        task.status !== 'running' ||
+        task.circuitBreaker?.tripped ||
+        round.pausedByCircuitBreaker ||
+        !WORKING.has(round.state) ||
+        round.sessionId !== sessionId ||
+        round.hostId !== hostId ||
+        this.roundOf(taskId, roundId)?.round !== round
+      )
+        return
+      if (!ready || this.permissions.needsCheck(round)) {
+        // A note stays on the task. A continuation needs a fresh session at the new level.
+        if (options?.sendToken !== undefined) {
+          await this.locked(() => {
+            if (
+              this.closed ||
+              task.status !== 'running' ||
+              task.circuitBreaker?.tripped ||
+              round.pausedByCircuitBreaker ||
+              this.remoteRuntime.get(roundId)?.sendToken !== options.sendToken
+            )
+              return
+            this.byRemoteSession.delete(remoteSessionKey(hostId, sessionId))
+            this.stick(round, 'start_failed', null)
+            return this.retryUnlocked(taskId, round.stepId, text)
+          })
+        }
+        return
+      }
+    }
+    const from = task.outside ? { from: this.remoteStepFrom(task) } : {}
+    const answer = await this.callRemote(
+      { kind: 'send_session', hostId, sessionId, text, ...from },
+      this.remoteCallTimeoutMs(),
+    )
+    if (this.closed || answer.ok) return
+    this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
+    if (options?.onlyOnNotFound && answer.code !== 'not_found') return
     await this.locked(() => {
       if (this.closed) return
       const found = this.roundOf(taskId, roundId)
@@ -5943,7 +5983,6 @@ export class TaskEngine implements TaskSessionHooks {
       this.syncRemoteEvents()
       this.pump()
     })
-    return answer
   }
 
   // The step's tools.
@@ -8732,12 +8771,16 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   async update(taskId: string, change: TaskChange): Promise<TaskView> {
-    const { view, lower } = await this.locked(() => this.updateUnlocked(taskId, change))
+    const { view, task, local, remote } = await this.locked(() =>
+      this.updateUnlocked(taskId, change),
+    )
+    const lowering = remote.map((round) => this.permissions.ensure(task, round))
     const level = change.permissionMode
     const apply = this.deps.sessions.lowerStepMode
-    if (level && apply && lower.length) {
-      await this.eachStep(taskId, lower, 'lower the mode of', (id) => apply(id, level))
+    if (level && apply && local.length) {
+      await this.eachStep(taskId, local, 'lower the mode of', (id) => apply(id, level))
     }
+    if (lowering.length) await Promise.all(lowering)
     // yuyu: What went to the archive with it comes back with it.
     if (change.archived === false) await this.restoreSteps(taskId)
     return view
@@ -8760,27 +8803,7 @@ export class TaskEngine implements TaskSessionHooks {
       task.unread = false
       delete task.manualUnread
     }
-    const lower: string[] = []
-    if (change.permissionMode !== undefined) {
-      const before = normalizeStepPermissionPolicy(task.permission ?? null)?.level
-      task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
-      if (
-        before &&
-        workflowPermissionRank(before) > workflowPermissionRank(change.permissionMode)
-      ) {
-        // Only the last local session for each step can be reused on send-back.
-        const pins = this.deps.library.pins(task.workflowId)
-        const seen = new Set<string>()
-        for (const { stepId, sessionId, hostId, state } of task.rounds.toReversed()) {
-          if (hostId || !sessionId || seen.has(stepId)) continue
-          seen.add(stepId)
-          const pin = task.pins[stepId]?.permissionMode
-          if (state === 'stopped' || (pin === undefined ? pins[stepId]?.permissionMode : pin))
-            continue
-          if (this.deps.sessions.has(sessionId)) lower.push(sessionId)
-        }
-      }
-    }
+    const lower = this.permissions.update(task, change.permissionMode)
     // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
     const touchUpdatedAt =
       (change.archived === undefined && change.pinned === undefined) ||
@@ -8793,7 +8816,7 @@ export class TaskEngine implements TaskSessionHooks {
         outcome: 'Task archived',
       })
     }
-    return { view: this.view(task), lower }
+    return { view: this.view(task), task, ...lower }
   }
 
   /** Writing in a task takes back the user's own unread mark, as opening it does. */
@@ -8939,34 +8962,6 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   // Helpers.
-
-  /** Resolves effective step permission: pin override > task/agent-default base narrowed by step ceiling. */
-  private async stepPermissionOf(
-    task: TaskRecord,
-    stepId: string,
-    targetAgentId?: AgentId,
-    useLocalDefault = true,
-  ): Promise<TaskPermissionPolicy | null> {
-    const taskPin = task.pins[stepId]
-    const wfPin = this.deps.library.pins(task.workflowId)[stepId]
-    const override =
-      taskPin?.permissionMode !== undefined
-        ? taskPin.permissionMode
-        : (wfPin?.permissionMode ?? null)
-    const taskPolicy = task.permission ?? null
-    const fallback =
-      override === null &&
-      useLocalDefault &&
-      targetAgentId &&
-      needsStepDefaultPermissionFallback(taskPolicy, targetAgentId)
-        ? ((await this.deps.defaultPermission?.(targetAgentId)) ?? null)
-        : null
-    const cap = stepOf(task.workflow, stepId)?.permission
-    const stepCap = cap
-      ? { level: stepPermissionCapMode(cap), ...(cap === 'read-only' ? { readOnly: true } : {}) }
-      : null
-    return resolveStepEffectivePermission(taskPolicy, override, fallback, stepCap)
-  }
 
   private async factsFor(task: TaskRecord, stepIds: string[]): Promise<PickFacts> {
     const steps = stepIds.map((id) => stepOf(task.workflow, id)!).filter(Boolean)

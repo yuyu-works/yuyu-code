@@ -513,6 +513,22 @@ export async function handleHostBridgeCall(params: {
           return { ok: true, data: inspectFromSnapshot(snap) }
         }
       }
+      case 'lower_step_mode': {
+        const { sessionId, starterId, agentId, level } = call
+        try {
+          const data = await callHost(call.hostId, 'sessions.lowerStepMode', {
+            sessionId,
+            starterId,
+            agentId,
+            level,
+          })
+          return { ok: true, data }
+        } catch (error) {
+          // A plain config write on an older host could raise a mode the user just lowered.
+          if (!isUnsupportedMethodError(error, 'sessions.lowerStepMode')) throw error
+          return { ok: true, data: null }
+        }
+      }
       case 'record_step_paths':
       case 'check_step_paths': {
         try {

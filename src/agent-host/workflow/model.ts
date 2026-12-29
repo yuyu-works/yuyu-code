@@ -4,7 +4,12 @@
 import { isContinuePausedInfo, type SessionPinScope } from '@shared/agent-host'
 import type { ErrorTemplate, ReviewReason } from '@shared/message-templates'
 import { isAgentId } from '@shared/agents'
-import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
+import {
+  isTaskPermissionPolicy,
+  isWorkflowPermissionMode,
+  type TaskPermissionPolicy,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
 import {
   DELIVERABLE_DETAIL_CHARS,
   DELIVERABLE_PATH_CHARS,
@@ -153,6 +158,8 @@ export interface RoundRecord extends ReviewReason {
   pathBase?: PathBase[]
   /** The paired computer recorded the files again for this round, which reuses its session. */
   pathsRecorded?: boolean
+  /** Its previous step level until the paired computer confirms the task downgrade. */
+  remoteModeBefore?: WorkflowPermissionMode
   /** Its start on the paired computer, until that is answered. */
   launch?: RemoteLaunch
   /** It was reminded once to report or pick after a turn ended without it. */
@@ -516,6 +523,7 @@ function isRound(value: unknown): value is RoundRecord {
         isStringList(merge.conflicts) &&
         isNullableString(merge.error))) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
+    (value.remoteModeBefore === undefined || isWorkflowPermissionMode(value.remoteModeBefore)) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&
     (value.launch === undefined || isRemoteLaunch(value.launch)) &&
     typeof value.reminded === 'boolean' &&

@@ -1135,6 +1135,18 @@ export function sessionsValidators(
       }
     },
     'sessions.toolInspect': session,
+    'sessions.lowerStepMode': (params) => {
+      const o = fields(params)
+      if (!isWorkflowPermissionMode(o.level) || o.level === 'full-access') {
+        throw invalidParams('Invalid step permission ceiling')
+      }
+      return {
+        sessionId: sessionId(o),
+        starterId: string(o, 'starterId', ID_CHARS),
+        agentId: agentId(o),
+        level: o.level,
+      }
+    },
     'sessions.recordStepPaths': session,
     'sessions.checkStepPaths': (params) => {
       const o = fields(params)

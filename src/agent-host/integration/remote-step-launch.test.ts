@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, HostMethod, HostParams } from '@shared/agent-host'
 import type { HostBridgeAnswer, HostBridgeCall, RemoteSessionInspect } from '@shared/host-dispatch'
-import type { FromPort } from '@shared/port-rpc'
+import { PortRequestError, type FromPort } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { startTestHost, type TestHost } from '../testing/harness'
@@ -46,8 +46,13 @@ type Launch = Extract<HostBridgeCall, { kind: 'create_session' | 'send_session' 
 /** What happens to a launch: its answer is lost with the link, never comes, or is a refusal. */
 type Fate = 'lost' | 'hangs' | 'refused' | 'unreached'
 
-async function setup() {
-  const there = await startTestHost({ fakeAs: ['claude-code'] })
+async function setup(options?: { oldPeer: boolean }) {
+  const there = await startTestHost({
+    fakeAs: ['claude-code'],
+    ...(options
+      ? { agentEnv: { FAKE_AGENT_EXTRA_MODES: 'default,acceptEdits,bypassPermissions' } }
+      : {}),
+  })
   hosts.push(there)
   const far = there.connect()
   await far.request('projects.add', { path: there.project })
@@ -64,6 +69,9 @@ async function setup() {
   let report: object = { outcome: 'Built', note: 'Did it.' }
 
   const callHost = async (_id: string, method: string, params: unknown): Promise<unknown> => {
+    if (options?.oldPeer && method === 'sessions.lowerStepMode') {
+      throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
+    }
     const result = await far.request(method as HostMethod, params as HostParams<HostMethod>)
     if (method !== 'sessions.toolInspect') return result
     inspected++
@@ -119,6 +127,7 @@ async function setup() {
       text: 'Fix the login bug',
       agentId: 'claude-code',
       options: {},
+      ...(options ? { permissionMode: 'full-access' as const } : {}),
       worktree: false,
     })
     return task.id
@@ -178,6 +187,30 @@ async function setup() {
       }, WAIT),
   }
 }
+
+it.each([false, true])(
+  'lowers a returning step across hosts after restart (old peer: %s)',
+  async (oldPeer) => {
+    const h = await setup({ oldPeer })
+    const taskId = await h.start()
+    const roundId = await h.asks(taskId)
+    const [first] = await h.sessions()
+    const mode = async (sessionId: string) =>
+      (await h.there.request('sessions.toolInspect', { sessionId })).mode?.id
+    expect(await mode(first!.id)).toBe('bypassPermissions')
+    await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+    await h.restart()
+    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+    await h.asks(taskId, 2)
+    const next = (await h.view(taskId)).rounds.findLast((r) => r.stepId === 'build')!
+    expect(h.launches.map((call) => call.kind)).toEqual([
+      'create_session',
+      oldPeer ? 'create_session' : 'send_session',
+    ])
+    expect(next.sessionId === first!.id).toBe(!oldPeer)
+    expect(await mode(next.sessionId!)).toBe('default')
+  },
+)
 
 describe('a step on a paired computer whose start got no answer (#10431)', () => {
   it('goes on with the session made there once the link is back', async () => {

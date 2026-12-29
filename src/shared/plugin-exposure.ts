@@ -648,6 +648,7 @@ export const HOST_METHODS_CLOSED = {
     'sessions.dismissNotice',
     'sessions.recordRemoteDelegation',
     'sessions.toolCatalog',
+    'sessions.lowerStepMode',
     'sessions.recordStepPaths',
     'sessions.checkStepPaths',
     'sessions.toolSend',

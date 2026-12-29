@@ -614,7 +614,7 @@ import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { atLimitSettingsChanged } from './sessions/notices'
 import { SessionManager } from './sessions'
-import { lowerStepMode } from './sessions/lower-step-mode'
+import { lowerRemoteStepMode, lowerStepMode } from './sessions/lower-step-mode'
 import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -13061,6 +13061,7 @@ export class AgentHost {
         }
       },
       'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
+      'sessions.lowerStepMode': (params) => lowerRemoteStepMode(sessions, params),
       'sessions.recordStepPaths': ({ sessionId }) => sessions.recordStepPaths(sessionId),
       'sessions.checkStepPaths': ({ sessionId, allowedPaths }) =>
         sessions.checkStepPaths(sessionId, allowedPaths),

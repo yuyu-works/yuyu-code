@@ -543,11 +543,25 @@ export interface RemoteSessionPermission {
 export type RemoteSessionSummary = Omit<SessionSummary, 'pinnedAt'> &
   Partial<Pick<SessionSummary, 'pinnedAt'>>
 
+export interface RemoteStepModeChange {
+  sessionId: string
+  starterId: string
+  agentId: AgentId
+  level: WorkflowPermissionMode
+}
+
+export interface RemoteStepModeResult {
+  mode: string | null
+  planning?: true
+}
+
 /** One session's details and full latest reply, from `sessions.toolInspect`. */
 export interface RemoteSessionInspect {
   summary: RemoteSessionSummary
   lastReply: string | null
   mode: RemoteToolOption | null
+  /** A scheduled mode switch on a paired step, if the host reports it. */
+  pendingMode?: string
   /** Effective Bot work permission ceiling when enforced by Kettu; omitted/null otherwise. */
   permission?: RemoteSessionPermission | null
   /**
@@ -843,6 +857,7 @@ export type HostBridgeCall =
   | { kind: 'list_roles'; hostId: string }
   | { kind: 'list_sessions'; hostId: string; projectPath?: string }
   | { kind: 'inspect_session'; hostId: string; sessionId: string; silent?: true }
+  | ({ kind: 'lower_step_mode'; hostId: string } & RemoteStepModeChange)
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }

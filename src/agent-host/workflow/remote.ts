@@ -313,21 +313,12 @@ export function resolveStepHostTarget(input: {
   }
 }
 
-/** Builds `sessions.create` params for a remote workflow step, including its named `BotToolSet`. */
-export function buildRemoteCreateParams(input: {
-  step: WorkflowStep
-  pick: StepPick
-  projectPath: string | null
-  permission: TaskPermissionPolicy | null
-  catalog: RemoteAgentCatalog | null
-  promptText: string
-  title: string
-  selfHostId: string
-  coordinatorName: string
-  originSessionId: string
-  from?: FromSession
-}): HostBridgeCreateSessionParams {
-  const { step, pick, projectPath, permission, catalog, promptText, title } = input
+/** The native options and corresponding tier, shared by new and returning sessions. */
+export function remoteStepSettings(
+  pick: StepPick,
+  permission: TaskPermissionPolicy | null,
+  catalog: RemoteAgentCatalog | null,
+) {
   let portable = normalizeStepPermissionPolicy(permission)
   // A ceiling alone must never grant full access on a paired host.
   if (portable?.level === null && (portable.ceiling || portable.readOnly)) {
@@ -343,6 +334,25 @@ export function buildRemoteCreateParams(input: {
   const matched =
     typeof mode === 'string' ? explicitTaskPermission({ agentId: pick.agentId, mode }) : null
   const permissionMode = matched?.level ?? portable?.level
+  return { options, permissionMode }
+}
+
+/** Builds `sessions.create` params for a remote workflow step, including its named `BotToolSet`. */
+export function buildRemoteCreateParams(input: {
+  step: WorkflowStep
+  pick: StepPick
+  projectPath: string | null
+  permission: TaskPermissionPolicy | null
+  catalog: RemoteAgentCatalog | null
+  promptText: string
+  title: string
+  selfHostId: string
+  coordinatorName: string
+  originSessionId: string
+  from?: FromSession
+}): HostBridgeCreateSessionParams {
+  const { step, pick, projectPath, permission, catalog, promptText, title } = input
+  const { options, permissionMode } = remoteStepSettings(pick, permission, catalog)
   const tools = stepToolSet(step.tools)
   return {
     agentId: pick.agentId,

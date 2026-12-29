@@ -343,6 +343,8 @@ import type {
   RemoteDispatchResult,
   RemoteHistoryTurn,
   RemoteSessionInspect,
+  RemoteStepModeChange,
+  RemoteStepModeResult,
   RemoteStepPaths,
   RemoteStarterRef,
   RemoteToolDelivery,
@@ -4291,10 +4293,8 @@ export interface HostContract
     result: RemoteAgentCatalog
   }
   // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。
-  'sessions.toolInspect': {
-    params: { sessionId: string }
-    result: RemoteSessionInspect
-  }
+  'sessions.toolInspect': { params: { sessionId: string }; result: RemoteSessionInspect }
+  'sessions.lowerStepMode': { params: RemoteStepModeChange; result: RemoteStepModeResult }
   // Records the files again before a paired computer's step sends its next round to the session.
   'sessions.recordStepPaths': {
     params: { sessionId: string }
@@ -5930,6 +5930,7 @@ export const HOST_METHODS = [
   'sessions.recordRemoteDelegation',
   'sessions.toolCatalog',
   'sessions.toolInspect',
+  'sessions.lowerStepMode',
   'sessions.recordStepPaths',
   'sessions.checkStepPaths',
   'sessions.toolHistory',

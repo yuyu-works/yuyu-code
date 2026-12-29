@@ -42,6 +42,7 @@ import {
   STEP_PATHS_TIMEOUT_MS,
   summarizeReportPendingWork,
   type RemoteSessionInspect,
+  type RemoteStepModeChange,
   type RemoteStepPaths,
   type RemoteSessionPermission,
   type RemoteStarterRef,
@@ -980,6 +981,7 @@ import {
   type PendingRequest,
   type SteerOutcome as QueueSteerOutcome,
 } from './sessions/live'
+import { applyStepModeOverride, stillLowersStep } from './sessions/lower-step-mode'
 import { SessionEntryMap } from './sessions/entry-map'
 import {
   type SessionTimings,
@@ -41166,7 +41168,7 @@ export class SessionManager {
     sessionId: string,
     optionId: string,
     value: string | boolean,
-    opts?: { remember?: boolean },
+    opts?: { remember?: boolean; lowerStep?: RemoteStepModeChange },
   ): Promise<void> {
     // A level set before it goes first, as the last one set holds.
     const level = this.botLevels.pending(sessionId)
@@ -41183,7 +41185,11 @@ export class SessionManager {
       }
     }
     await this.userActions.during(sessionId, () =>
-      this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
+      this.setConfigOptionInternal(sessionId, optionId, value, {
+        remember,
+        byOwner: true,
+        lowerStep: opts?.lowerStep,
+      }),
     )
     const live = this.live.get(sessionId)
     const mode = live?.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
@@ -41210,6 +41216,7 @@ export class SessionManager {
     value: string | boolean,
     opts: {
       remember: boolean
+      lowerStep?: RemoteStepModeChange
       fromBotLevel?: boolean
       fromPendingSwitch?: boolean
       providerSwitchEffort?: ProviderSwitchEffort
@@ -41252,6 +41259,7 @@ export class SessionManager {
       if (live.opening || this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
         throw busyError(status)
       }
+      if (opts.lowerStep && !stillLowersStep(live, opts.lowerStep, optionId, value)) return
       const pendingOfficial =
         !opts.fromPendingSwitch &&
         this.isTurnBusyForModelSwitch(live) &&
@@ -41434,7 +41442,7 @@ export class SessionManager {
           supportsOmpPlanMode(live.thread.session.config),
         )
         this.update(live, { config: this.withPendingModel(live, next) })
-        if (live.record.origin === 'task') {
+        if (live.record.origin === 'task' || opts.lowerStep) {
           this.syncTaskModeOverride(live, value)
         } else if (!opts.fromBotLevel && live.record.origin === 'routine') {
           live.routineScope = null
@@ -41693,7 +41701,7 @@ export class SessionManager {
           live.record.origin === 'user' &&
           (live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined)
         if (
-          (live.record.origin === 'task' || isEnforcedPiUser) &&
+          (live.record.origin === 'task' || isEnforcedPiUser || opts.lowerStep) &&
           option.category === 'mode' &&
           typeof value === 'string'
         ) {
@@ -41831,19 +41839,7 @@ export class SessionManager {
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
   private syncTaskModeOverride(live: Live, mode: string): void {
-    const updated = explicitTaskPermission({ agentId: live.record.agentId, mode })
-    live.taskPermission = updated ? { ...updated } : null
-    if (updated) live.record.permissionPolicy = { ...updated }
-    else delete live.record.permissionPolicy
-    if (harnessOf(live.record.agentId) === 'pi') {
-      if (isFullAccessMode(mode, live.record.agentId)) {
-        live.sessionAlwaysAllow = true
-        live.record.sessionAlwaysAllow = true
-      } else {
-        live.sessionAlwaysAllow = false
-        delete live.record.sessionAlwaysAllow
-      }
-    }
+    applyStepModeOverride(live, mode)
     if (live.saved) this.save(live)
   }
 
@@ -43162,12 +43158,16 @@ export class SessionManager {
     const summary = this.summary(sessionId)
     const runningWork = this.runningWork([sessionId])
     const currentLive = this.live.get(sessionId)
+    const pendingMode =
+      record.remoteStartedBy &&
+      currentLive?.thread.session.config.find((o) => o.category === 'mode')?.pending?.value
     const lastActivityAt =
       currentLive?.turn && !currentLive.turn.ended ? currentLive.turn.lastActivityAt : undefined
     return {
       summary,
       lastReply,
       mode,
+      ...(pendingMode ? { pendingMode } : {}),
       ...(permission ? { permission } : {}),
       workLevel,
       choices,

@@ -326,6 +326,31 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
     expect(await currentMode(sessions, id)).toBe('default')
   })
 
+  it('keeps a lower choice that reached the config queue before the remote change', async () => {
+    const { sessions } = await setup({ codebuddy: FULL_CODEBUDDY_MODES })
+    const { id } = await sessions.create({
+      projectPath: repo,
+      agentId: 'codebuddy',
+      options: { mode: 'bypassPermissions' },
+      permissionMode: 'full-access',
+      remoteStartedBy: { hostId: 'there', sessionId: 'origin' },
+      prompt: [{ type: 'text', text: 'Check' }],
+    })
+    const apply = sessions.setConfigOption.bind(sessions)
+    vi.spyOn(sessions, 'setConfigOption').mockImplementationOnce(async (...args) => {
+      await apply(id, 'mode', 'default', { remember: false })
+      await apply(...args)
+    })
+    const result = await lowerRemoteStepMode(sessions, {
+      sessionId: id,
+      starterId: 'origin',
+      agentId: 'codebuddy',
+      level: 'auto',
+    })
+    expect(result.mode).toBe('default')
+    expect(await currentMode(sessions, id)).toBe('default')
+  })
+
   it('starts a remote step with the saved asking mode on a legacy CodeBuddy', async () => {
     const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
     const step = parseWorkflow(`format: 2

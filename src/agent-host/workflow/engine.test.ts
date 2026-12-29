@@ -11929,6 +11929,7 @@ steps:
       agentId?: AgentId
       start?: WorkflowPermissionMode
       cap?: string
+      storePut?: NonNullable<Parameters<typeof harness>[0]>['storePut']
     } = {},
   ) {
     const agentId = options.agentId ?? 'codex'
@@ -11965,6 +11966,7 @@ steps:
       running: true,
       online: true,
       mode: native(options.start ?? 'full-access'),
+      pendingMode: undefined as string | undefined,
       lower: async (level: WorkflowPermissionMode): Promise<HostBridgeAnswer> => {
         peer.mode = native(level)
         return { ok: true, data: { mode: peer.mode } }
@@ -11992,6 +11994,7 @@ steps:
           data: {
             summary: summary(call.sessionId),
             lastReply: '```kettu-step-report\n{"note":"Checked"}\n```',
+            pendingMode: peer.pendingMode,
             ...(peer.mode ? { mode: { id: peer.mode, name: peer.mode } } : {}),
             choices: { model: null, effort: null },
             held: false,
@@ -11999,7 +12002,7 @@ steps:
         }
       },
     }
-    const deps = { workflows: { workflow }, remote, lowerStepMode }
+    const deps = { workflows: { workflow }, remote, lowerStepMode, storePut: options.storePut }
     let h = await harness(deps)
     const { id } = await h.engine.start({
       projectPath: '/repo',
@@ -12021,7 +12024,11 @@ steps:
       sessionId,
       finish: async () => {
         peer.running = false
-        h.engine.onRemoteEvent({ kind: 'session_update', hostId: 'host-mini', summary: summary(sessionId) })
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: summary(sessionId),
+        })
         await settle()
         expect(h.engine.get(id).rounds[0]!.state).toBe('reviewing')
         calls.length = 0
@@ -12040,6 +12047,7 @@ steps:
         h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
       },
       note: () => h.engine.note(id, 'Check undo'),
+      reopen: () => h.engine.reopenRound(id, first.id, 'Cover undo'),
       again: async () => {
         await h.engine.review(id, first.id, false, 'Cover undo')
         await settle()
@@ -12050,16 +12058,23 @@ steps:
     }
   }
 
-  it.each(RANKED_HARNESSES)('confirms a lower %s mode before sending another round', async (agentId) => {
-    const h = await remoteReview({ agentId })
-    await h.finish()
-    await h.update('ask')
-    expect(await h.again()).toBe(h.sessionId)
-    expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'lower_step_mode', 'send_session'])
-    expect(h.calls[1]).toMatchObject({ sessionId: h.sessionId, agentId, level: 'ask' })
-    expect(h.sentModes).toEqual([h.peer.mode])
-    h.close()
-  })
+  it.each(RANKED_HARNESSES)(
+    'confirms a lower %s mode before sending another round',
+    async (agentId) => {
+      const h = await remoteReview({ agentId })
+      await h.finish()
+      await h.update('ask')
+      expect(await h.again()).toBe(h.sessionId)
+      expect(h.calls.map((c) => c.kind)).toEqual([
+        'inspect_session',
+        'lower_step_mode',
+        'send_session',
+      ])
+      expect(h.calls[1]).toMatchObject({ sessionId: h.sessionId, agentId, level: 'ask' })
+      expect(h.sentModes).toEqual([h.peer.mode])
+      h.close()
+    },
+  )
 
   it.each(['unsupported', 'lost', 'still wide', 'no confirmation'])(
     'starts at the new level when a remote downgrade is %s',
@@ -12085,26 +12100,29 @@ steps:
   )
 
   it.each([
-    ['kimi', 'full-access', 'ask', 'yolo'],
-    ['opencode', 'full-access', 'ask', undefined],
-    ['codex', 'full-access', 'ask', 'unknown-native-mode'],
-    ['codex', 'full-access', 'auto', 'read-only'],
-    ['codex', 'ask', 'auto', undefined],
-    ['codex', 'ask', 'ask', 'agent-full-access'],
-    ['codex', 'auto', 'auto', undefined],
-    ['deepseek', 'auto', 'accept-edits', undefined],
-    ['droid', 'full-access', 'auto', undefined],
+    ['kimi', 'full-access', 'ask', 'yolo', undefined],
+    ['opencode', 'full-access', 'ask', undefined, undefined],
+    ['codex', 'full-access', 'ask', 'unknown-native-mode', undefined],
+    ['codex', 'full-access', 'auto', 'read-only', undefined],
+    ['codex', 'ask', 'auto', undefined, undefined],
+    ['codex', 'ask', 'ask', 'agent-full-access', undefined],
+    ['codex', 'auto', 'auto', undefined, undefined],
+    ['deepseek', 'auto', 'accept-edits', undefined, undefined],
+    ['droid', 'full-access', 'auto', undefined, undefined],
     ['codex', 'full-access', 'ask', undefined, 'read-only'],
-  ] as const)('keeps %s on %s to %s with mode %s and cap %s', async (agentId, start, level, mode, cap) => {
-    const h = await remoteReview({ agentId, start, cap })
-    h.peer.mode = mode
-    await h.finish()
-    await h.update(level)
-    expect(await h.again()).toBe(h.sessionId)
-    expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
-    expect(h.sentModes).toEqual([mode])
-    h.close()
-  })
+  ] as const)(
+    'keeps %s on %s to %s with mode %s and cap %s',
+    async (agentId, start, level, mode, cap) => {
+      const h = await remoteReview({ agentId, start, cap })
+      h.peer.mode = mode
+      await h.finish()
+      await h.update(level)
+      expect(await h.again()).toBe(h.sessionId)
+      expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
+      expect(h.sentModes).toEqual([mode])
+      h.close()
+    },
+  )
 
   it('remembers a downgrade across restart even when inspection omits the mode', async () => {
     const h = await remoteReview()
@@ -12135,6 +12153,79 @@ steps:
     await updating
     await settle()
     expect(h.sentModes).toEqual(['read-only'])
+    h.close()
+  })
+
+  it('checks again on send-back if a running session returned to its wider mode', async () => {
+    const h = await remoteReview()
+    await h.update('ask')
+    expect(h.peer.mode).toBe('read-only')
+    await h.finish()
+    h.peer.mode = 'agent-full-access'
+    expect(await h.again()).toBe(h.sessionId)
+    expect(h.sentModes).toEqual(['read-only'])
+    h.close()
+  })
+
+  it('checks pending Full access even when the displayed mode looks narrow', async () => {
+    const h = await remoteReview({ agentId: 'antigravity' })
+    await h.finish()
+    h.peer.pendingMode = h.peer.mode
+    h.peer.mode = 'default'
+    await h.update('ask')
+    await h.again()
+    expect(h.calls.map((c) => c.kind)).toEqual([
+      'inspect_session',
+      'lower_step_mode',
+      'send_session',
+    ])
+    h.close()
+  })
+
+  it('compares the latest downgrade after the user raised a previous limit', async () => {
+    const h = await remoteReview({ start: 'auto' })
+    await h.finish()
+    await h.update('ask')
+    await h.update('full-access')
+    h.peer.mode = 'agent-full-access'
+    await h.update('auto')
+    expect(await h.again()).toBe(h.sessionId)
+    expect(h.sentModes).toEqual(['agent'])
+    h.close()
+  })
+
+  it('continues in a fresh session if a remote retry cannot confirm a downgrade', async () => {
+    const h = await remoteReview()
+    h.peer.lower = async () => ({ ok: true, data: null })
+    await h.update('ask')
+    await h.reopen()
+    await settle()
+    expect(h.sentModes).toEqual([])
+    expect(h.calls.findLast((c) => c.kind === 'create_session')?.params.permissionMode).toBe('ask')
+    h.close()
+  })
+
+  it('uses a further downgrade made while saving the replacement launch', async () => {
+    const gate = Promise.withResolvers<void>()
+    let waiting = false
+    const h = await remoteReview({
+      storePut: async (task, put) => {
+        if (task.rounds[1]?.launch?.sessionId === null && !waiting) {
+          waiting = true
+          await gate.promise
+        }
+        put()
+      },
+    })
+    await h.finish()
+    h.peer.lower = async () => ({ ok: true, data: null })
+    await h.update('auto')
+    await h.again()
+    expect(waiting).toBe(true)
+    await h.update('ask')
+    gate.resolve()
+    await settle()
+    expect(h.calls.findLast((c) => c.kind === 'create_session')?.params.permissionMode).toBe('ask')
     h.close()
   })
 
