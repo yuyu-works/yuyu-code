@@ -339,6 +339,42 @@ import Testing
     #expect(try store.storage.read(account: "test") == nil)
   }
 
+  @Test func emptyNodeListPreservesOnlyThePreviousLiveRoutes() async throws {
+    let f = Fixture()
+    let cache = RelayCredentials(uptime: f.readTick)
+    let original = try await f.answer("kr1.original")
+    cache.accept(original, main: f.main, now: f.now, revision: cache.revision)
+    var next = try await f.answer("kr1.empty")
+    next.nodeTokens = [:]
+    next.emptyNodeList = true
+    cache.accept(next, main: f.main, now: f.now, revision: cache.revision)
+    #expect(cache.current(main: f.main, now: f.now)?.nodeTokens == original.nodeTokens)
+    next = try await f.answer("kr1.partial")
+    next.nodeTokens["sh-1"] = nil
+    cache.accept(next, main: f.main, now: f.now, revision: cache.revision)
+    #expect(cache.current(main: f.main, now: f.now)?.nodeTokens == next.nodeTokens)
+  }
+
+  @Test func emptyNodeResponseCannotResetTheOldNodesReceipt() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    cache.accept(try await f.answer("kr1.first"), main: f.main, now: f.now, revision: cache.revision)
+    f.advance(3500)
+    f.clock.withLock { $0 += 7200 }
+    let newer = RelayToken(token: "kr1.new", expiresAt: f.now + 3600, validUntil: f.now + 43200)
+    cache.accept(newer, main: f.main, now: f.now, revision: cache.revision)
+    let reopened = try await f.restored()
+    let saved = reopened.pairingAccount.grants
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens["sh-1"] != nil)
+    f.advance(100)
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens["sh-1"] == nil)
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens["hk-1"] != nil)
+    f.advance(39_600)
+    #expect(saved.current(main: f.main, now: f.now)?.nodeTokens.isEmpty == true)
+    #expect(saved.current(main: f.main, now: f.now)?.token == "kr1.new")
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())

@@ -66,6 +66,8 @@ final class RelayCredentials: Sendable {
     let main: String
     let received: Date
     var receipt: RelayReceipt?
+    /// An empty directory response may retain nodes from a different exchange.
+    var retainedReceipt: RelayReceipt?
     var grant: RelayToken
     var lostMain = false
 
@@ -76,10 +78,11 @@ final class RelayCredentials: Sendable {
         grant.token.isEmpty == lostMain,
         grant.token.utf8.count <= Relay.maxAccessToken, refused[fingerprint(grant.token)] == nil
       else { return false }
+      let nodeStart = retainedReceipt?.server ?? receipt?.server ?? received
       grant.nodeTokens = grant.nodeTokens.filter { id, node in
         RelayRegions.isRegionId(id) && node.token.utf8.count <= Relay.maxAccessToken
-          && node.deadline > date && node.deadline >= node.expiresAt
-          && node.deadline.timeIntervalSince(receipt?.server ?? received) <= RelayToken.maximumLife
+          && node.deadline > nodeStart && node.deadline >= node.expiresAt
+          && node.deadline.timeIntervalSince(nodeStart) <= RelayToken.maximumLife
           && RelayToken.ordinaryNode(node.token, id: id) && refused[fingerprint(node.token)] == nil
       }
       return (!lostMain && grant.deadline > date) || !grant.nodeTokens.isEmpty
@@ -166,15 +169,17 @@ final class RelayCredentials: Sendable {
     mutating func current(main: String, now: Date) -> RelayToken? {
       if pending != nil, loaded, !ended, uptime().seconds >= retryCleanupAt { save() }
       guard var held = record, held.main == main else { return nil }
-      let date = held.receipt?.date(at: now, tick: uptime()) ?? now
+      let tick = uptime()
+      let date = held.receipt?.date(at: now, tick: tick) ?? now
+      let nodeDate = held.retainedReceipt?.date(at: now, tick: tick) ?? date
       let expired = !held.lostMain && date >= held.grant.deadline
-      if expired || held.grant.nodeTokens.values.contains(where: { $0.deadline <= date }) {
+      if expired || held.grant.nodeTokens.values.contains(where: { $0.deadline <= nodeDate }) {
         if expired {
-          if held.receipt == nil { held.grant.nodeTokens.removeAll() }
+          if held.receipt == nil && held.retainedReceipt == nil { held.grant.nodeTokens.removeAll() }
           held.lostMain = true
           held.grant.token = ""
         }
-        held.grant.nodeTokens = held.grant.nodeTokens.filter { $0.value.deadline > date }
+        held.grant.nodeTokens = held.grant.nodeTokens.filter { $0.value.deadline > nodeDate }
         // Expiry alone must not invalidate a renewal already on its way.
         record = held.lostMain && held.grant.nodeTokens.isEmpty ? nil : held
         save()
@@ -265,6 +270,11 @@ final class RelayCredentials: Sendable {
       state.rejected = state.rejected.filter { $0.value > tick || state.pending?.contains($0.key) == true }
       var record = Record(binding: state.binding, main: main, received: now, receipt: receipt, grant: grant)
       guard record.prune(at: issued, refused: state.rejected) else { return }
+      if grant.emptyNodeList ?? grant.nodeTokens.isEmpty,
+        let previous = state.current(main: main, now: now), !previous.nodeTokens.isEmpty {
+        record.grant.nodeTokens = previous.nodeTokens
+        record.retainedReceipt = state.record?.retainedReceipt ?? state.record?.receipt
+      }
       state.revision = UUID()
       state.loaded = true
       state.record = record
