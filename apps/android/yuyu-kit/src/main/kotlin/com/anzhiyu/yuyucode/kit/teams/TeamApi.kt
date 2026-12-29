@@ -747,13 +747,16 @@ internal class TeamApi(
         ProjectAnchor(TeamIds.bytes(row.id("projectId")), ChainHead(row.number("seq"), row.bytes("hash", 32)))
     }
 
-    /** Files a record that takes somebody or some device out, or that only changes the key. */
-    suspend fun append(place: TeamPlace, written: WrittenRecord) {
+    enum class ChainAction { ROTATE, COMPLETE_TASKS, REVOKE_DEVICE }
+
+    /** The service counts standalone rotations per project, independently of tasks and revocations. */
+    suspend fun append(place: TeamPlace, written: WrittenRecord, action: ChainAction) {
         val body = buildJsonObject {
             put("commit", written.record.asJson())
             put("envelopes", written.sealed().asJson())
         }
-        call("${place.path}/chain", "POST", body) { }
+        val scope = if (action == ChainAction.ROTATE) "rotate:${place.project.orEmpty()}" else action.name
+        call("${place.path}/chain", "POST", body, scope = scope) { }
     }
 
     /**

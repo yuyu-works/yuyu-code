@@ -51,7 +51,7 @@ internal class TeamKeyChanges(
         signing {
             readOn(null)
             val next = tasks(null).firstOrNull { it.id !in done } ?: return@signing
-            file(null, recordOf(next))
+            file(null, recordOf(next), TeamApi.ChainAction.COMPLETE_TASKS)
             isFiled = done.add(next.id)
         }
         return isFiled
@@ -82,7 +82,8 @@ internal class TeamKeyChanges(
             val person = task.account?.let(TeamIds::hex)?.takeIf { it in scope.members } ?: return@mapNotNull null
             task.reason?.inProject?.let { person to it }
         }
-        file(project, writer(project).removeFromProject(leaving.toMap(), waiting.map { TeamIds.bytes(it.id) }))
+        val record = writer(project).removeFromProject(leaving.toMap(), waiting.map { TeamIds.bytes(it.id) })
+        file(project, record, TeamApi.ChainAction.COMPLETE_TASKS)
     }
 
     /**
@@ -97,7 +98,7 @@ internal class TeamKeyChanges(
             if (sync.takeKeys(project) != TeamAccess.BROKEN) return@signing
             // What waits brings a new key as well.
             isWaiting = tasks(project).isNotEmpty()
-            if (!isWaiting) file(project, writer(project).changeKey())
+            if (!isWaiting) file(project, writer(project).changeKey(), TeamApi.ChainAction.ROTATE)
         }
         if (!isWaiting) return
         session.leftToOthers.clear()
@@ -111,7 +112,7 @@ internal class TeamKeyChanges(
         if (found.account != me) stuck(TeamTrouble.NOT_ALLOWED)
         if (found.revoked) return@signing
         val anchors = checked(api.anchors(team, device))
-        file(null, writer(null).revokeDevice(TeamIds.bytes(device), anchors = anchors))
+        file(null, writer(null).revokeDevice(TeamIds.bytes(device), anchors = anchors), TeamApi.ChainAction.REVOKE_DEVICE)
     }
 
     /** What waits for the team or for [project]. */
@@ -145,8 +146,8 @@ internal class TeamKeyChanges(
     private fun writer(project: String?) =
         TeamWriter(scopeOf(project), state.takeIf { project != null }, session.device!!, timeS = nowMs() / 1000)
 
-    private suspend fun file(project: String?, written: WrittenRecord) = try {
-        api.append(TeamPlace(team, project), written)
+    private suspend fun file(project: String?, written: WrittenRecord, action: TeamApi.ChainAction) = try {
+        api.append(TeamPlace(team, project), written, action)
     } catch (e: TeamCallException.Refused) {
         if (e.status == 403) stuck(TeamTrouble.NOT_ALLOWED)
         throw e
