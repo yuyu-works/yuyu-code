@@ -3,12 +3,13 @@ import Foundation
 /// A conflict rejects the entire upload without identifying the full slot. Narrow it on
 /// successive verified passes. Only an isolated conflict counts against that device and epoch.
 struct TeamDeliveryRetry: Codable, Equatable, Sendable {
+  private static let maxAttempts = 3
   private(set) var limit = TeamServer.mostKeys
   private var isolated: [String: Int] = [:]
 
   func allows(_ device: String, _ epoch: UInt64, retry: Bool) -> Bool {
     let failures = isolated["\(device)/\(epoch)"] ?? 0
-    return retry ? (1..<3).contains(failures) : failures == 0
+    return retry ? (1..<Self.maxAttempts).contains(failures) : failures == 0
   }
 
   mutating func refused(_ batch: [TeamSealedKey]) {
@@ -26,6 +27,15 @@ struct TeamDeliveryRetry: Codable, Equatable, Sendable {
   }
 
   var hasConflicts: Bool { !isolated.isEmpty || limit < TeamServer.mostKeys }
+
+  var parked: [(device: String, epoch: UInt64)] {
+    isolated.compactMap { key, failures in
+      guard failures >= Self.maxAttempts, let split = key.firstIndex(of: "/"),
+        let epoch = UInt64(key[key.index(after: split)...])
+      else { return nil }
+      return (String(key[..<split]), epoch)
+    }
+  }
 }
 
 /// Progress for one project, saved with its encrypted cache. Only the recipient can read its envelopes.
@@ -35,6 +45,10 @@ struct TeamProjectBackfill: Codable, Equatable, Sendable {
   private var pending: [String: IndexSet] = [:]
 
   var isEmpty: Bool { pending.isEmpty }
+
+  func owes(_ device: String, epoch: UInt64) -> Bool {
+    pending[device]?.contains(Int(epoch)) == true
+  }
 
   /// A project grant always rotates its key. A later change to the project alone cannot introduce an
   /// uncovered device, so scan just the additions since the last pass.
@@ -234,7 +248,7 @@ extension TeamSync {
 extension TeamServer {
   static let deliveryRequests = 4
 
-  fileprivate func matches(_ record: TeamRecord, in team: String, project: String? = nil)
+  func matches(_ record: TeamRecord, in team: String, project: String? = nil)
     async throws(TeamServerError) -> Bool
   {
     guard let last = record.commits.last else { return false }

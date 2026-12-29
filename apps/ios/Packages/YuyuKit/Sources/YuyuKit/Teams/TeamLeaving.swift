@@ -213,6 +213,25 @@ extension TeamSync {
           guard requests.leaveScope.contains(review.id) else { throw .changed }
           guard requests.canLeave(review.team) else { throw .rateLimited }
         }
+        // A preview never uploads keys. Only the user's confirmation retries parked slots.
+        let slots = held.saved.parkedDeliveries(in: review.project)
+        if !slots.isEmpty {
+          var covered = Set<TeamDepartureSlot>()
+          do throws(TeamObstacle) {
+            let (_, record) = try await current(review.team, account.api.forOneSync())
+            try await retryParked(slots, held: held, team: record, excluding: [], covered: &covered, before: review.expires)
+          } catch {
+            switch error {
+            case .tooOften: throw .rateLimited
+            case .paused, .updating: throw .paused
+            case .signInNeeded, .signInAgain: throw .signIn
+            case .restoring: throw .restoring
+            case .cannotKeep: throw .storage
+            default: throw .unavailable
+            }
+          }
+          _ = try canLeave(review.team, review.project)
+        }
         // The deadline applies through quota waits and the final account access check.
         guard let batch = await requests.reserve(review.project == nil ? 1 : 4, before: review.expires) else {
           throw .changed
