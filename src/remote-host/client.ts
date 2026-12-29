@@ -3249,13 +3249,12 @@ class HostLink {
       }
     }
     // A host that says why ends the session; one that just went keeps it for a while.
-    const keepForSshActive = this.sshManualOnly && hadActiveSshWork
     const kept =
       (welcomed || taking) &&
       reason === null &&
       this.resumeToken !== null &&
       this.resumable &&
-      (!this.sshManualOnly || keepForSshActive)
+      (!this.sshManualOnly || hadActiveSshWork)
     if (kept) {
       // Counted from the first drop, which a promotion or a move after it does not put off.
       if (!this.keptTimer) {
@@ -3274,6 +3273,11 @@ class HostLink {
       this.client.options.twoWay?.hostExpired(this.id)
       void this.client.remove(this.id, false)
       return
+    }
+    if (this.sshManualOnly && this.sshActiveReconnect && !welcomed && !taking) {
+      if (reason === null) return this.failed()
+      this.sshActiveReconnect = false
+      if (this.resumeToken !== null && reason !== 'other_account') this.lose()
     }
     if (reason === 'removed') {
       hosts.update(this.id, { removed: true })
@@ -3299,16 +3303,10 @@ class HostLink {
       return this.set({ state: 'offline', wslPaused: this.wslPause })
     }
     if (this.sshManualOnly) {
-      if (keepForSshActive && (welcomed || taking)) {
-        const resumeMs = this.client.options.resumeMs ?? RESUME_MS
-        this.sshActiveReconnect = true
-        this.sshActiveReconnectUntil = (this.client.options.now ?? Date.now)() + resumeMs
-        this.failures = 0
-        this.set({ state: 'connecting' })
-        this.schedule(this.client.retryDelay(1))
-        return
-      }
-      return this.pauseSshIdle()
+      if (!hadActiveSshWork || (!welcomed && !taking)) return this.pauseSshIdle()
+      const resumeMs = this.client.options.resumeMs ?? RESUME_MS
+      this.sshActiveReconnect = true
+      this.sshActiveReconnectUntil = kept ? this.keptUntil : performance.now() + resumeMs
     }
     if (!welcomed && !taking) return this.failed()
     // Reconnecting in place: the host shows as offline only once a try fails.
@@ -3553,6 +3551,7 @@ class HostLink {
   private failed(relay?: RelayProblem): void {
     this.failures++
     this.expireKept()
+    if (this.sshPaused) return
     // A host that needs an update keeps saying so, and waits the longest, between its tries.
     if (this.stoppedFor('update_host')) {
       if (!this.sshManualOnly) this.schedule(MAX_RETRY_MS)
@@ -3567,8 +3566,7 @@ class HostLink {
       return this.set({ state: 'offline', wslPaused: this.wslPause })
     }
     if (this.sshManualOnly) {
-      const now = (this.client.options.now ?? Date.now)()
-      if (this.sshActiveReconnect && now < this.sshActiveReconnectUntil) {
+      if (this.sshActiveReconnect && performance.now() < this.sshActiveReconnectUntil) {
         this.set(relay ? { state: 'offline', relay } : { state: 'offline' })
         this.schedule(this.client.retryDelay(this.failures))
         return
