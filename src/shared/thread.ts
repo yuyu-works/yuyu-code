@@ -3035,8 +3035,7 @@ export interface SshExecEntry {
 /** Whether a managed SSH execution card is waiting for user approval. */
 export function isSshExecWaiting(entry: Pick<SshExecEntry, 'outcome' | 'phase'>): boolean {
   return (
-    entry.outcome === null &&
-    (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')
+    entry.outcome === null && (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')
   )
 }
 

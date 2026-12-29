@@ -59,9 +59,9 @@ export function permissionHandlers(
     const status = desktop()?.getStatus()
     return Boolean(
       status?.enabled &&
-        status.permissionsReady &&
-        status.permissions.screenRecording &&
-        status.permissions.accessibility,
+      status.permissionsReady &&
+      status.permissions.screenRecording &&
+      status.permissions.accessibility,
     )
   }
   configurePermissionPanel(

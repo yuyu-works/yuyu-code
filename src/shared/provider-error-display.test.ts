@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  isStatusOnlyProviderError,
-  resolveGenericProviderError,
-} from './provider-error-display'
+import { isStatusOnlyProviderError, resolveGenericProviderError } from './provider-error-display'
 
 const format = (status: number | '') => `The server returned HTTP ${status}.`
 

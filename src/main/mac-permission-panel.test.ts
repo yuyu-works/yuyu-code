@@ -1,10 +1,7 @@
 import { EventEmitter } from 'node:events'
 import type { Rectangle } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  PERMISSION_CHANNELS as PANEL,
-  type PermissionPanelState,
-} from '@shared/computer-overlay'
+import { PERMISSION_CHANNELS as PANEL, type PermissionPanelState } from '@shared/computer-overlay'
 import type { NativePluginRunState } from '@shared/native-plugins'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { RemoteDesktopHostService } from './remote-desktop/host-service'

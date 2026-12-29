@@ -658,10 +658,7 @@ describe('ChatWaitingRow', () => {
     expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
 
     act(() => {
-      setReplicaEntries([
-        sshExecEntry('ssh-1', 'systemctl restart api', 'rolling'),
-        decision,
-      ])
+      setReplicaEntries([sshExecEntry('ssh-1', 'systemctl restart api', 'rolling'), decision])
     })
     await settle()
 
