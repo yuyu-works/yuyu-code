@@ -8,6 +8,7 @@ import {
   collectSessionCommandRuns,
   type SessionCommandRun,
 } from '@renderer/features/board/command-runs-model'
+import { NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import TaskPage from '@renderer/features/tasks/task-page'
 import { TaskInspector } from '@renderer/features/tasks/task-inspector'
 import { learnTaskHost } from '@renderer/lib/host'
@@ -155,22 +156,30 @@ describe('completing one of two parallel steps (#9813)', () => {
     } as unknown as TaskView
   }
   afterEach(() => {
-    for (const status of ['done', 'cancelled']) {
+    for (const status of ['done', 'cancelled', 'running']) {
       useTasksStore.getState().removed(`rerun-${status}`)
       learnTaskHost(`rerun-${status}`, null)
     }
     useHostsStore.setState({ status: null, kept: [] })
   })
 
-  function openTask(status: 'done' | 'cancelled', hostId: string | null, online = true) {
+  function openTask(
+    status: 'done' | 'cancelled' | 'running',
+    hostId: string | null = null,
+    online = true,
+  ) {
     const view = taskOf(`rerun-${status}`)
     view.status = status
     view.end = status === 'done' ? 'done' : null
     view.agents = []
     view.steps[0]!.state = 'done'
     view.rounds[0]!.state = 'done'
-    view.steps[1]!.state = status === 'done' ? 'done' : 'not_reached'
-    view.rounds[1]!.state = status === 'done' ? 'done' : 'stopped'
+    if (status === 'running') {
+      view.rounds[1]!.sessionId = 'pinned'
+    } else {
+      view.steps[1]!.state = status === 'done' ? 'done' : 'not_reached'
+      view.rounds[1]!.state = status === 'done' ? 'done' : 'stopped'
+    }
     if (hostId) {
       view.projectPath = onHost(hostId, view.projectPath)
       useHostsStore.setState({
@@ -243,6 +252,42 @@ describe('completing one of two parallel steps (#9813)', () => {
     expect(screen.queryByRole('button', { name: /Run this step again/ })).toBeNull()
     expect(screen.queryByRole('textbox', { name: /retrigger/ })).toBeNull()
     expect(requests).toHaveLength(0)
+  })
+
+  it('keeps the selected step reachable above a narrow workflow page during a retry', async () => {
+    const match = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+      const media = match(query)
+      if (query === NARROW_WINDOW) Object.defineProperty(media, 'matches', { value: true })
+      return media
+    })
+    const view = openTask('running')
+    fireEvent.click(screen.getByRole('button', { name: /Frontend/ }))
+    const redo = screen.getByRole('button', { name: /Run this step again/ })
+    const cover = redo.closest('.absolute.inset-0')
+    expect(cover).not.toBeNull()
+    fireEvent.click(redo)
+    expect(cover!.isConnected).toBe(false)
+    expect(screen.queryByLabelText('Task context inspector')).toBeNull()
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /retrigger.*Frontend/ })
+    input.focus()
+    expect(document.activeElement).toBe(input)
+    fireEvent.change(input, { target: { value: 'One more change' } })
+    const send = screen.getByRole('button', { name: 'Retrigger with input' })
+    fireEvent.click(send)
+    expect(requests).toHaveLength(1)
+    await act(async () => requests[0]!.reject(new Error('Try again')))
+    expect(input.value).toBe('One more change')
+    fireEvent.click(send)
+    expect(requests).toHaveLength(2)
+    for (const request of requests) {
+      expect(request).toMatchObject({
+        method: 'tasks.retriggerStep',
+        params: { taskId: view.id, stepId: 'front', text: 'One more change' },
+      })
+    }
+    await act(async () => requests[1]!.resolve(view))
+    guard.expectNoCrash('TaskPage')
   })
 
   const panel = (view: TaskView, stepId: string) => (
