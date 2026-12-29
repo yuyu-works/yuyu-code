@@ -156,6 +156,7 @@ export class RelayToken {
   /** Consecutive 4401 refusals without a clean renewal in between, for escalating cooldowns. */
   private unauthorizedStreak = 0
   private lastReconnectAt = -Infinity
+  private pendingReconnect = false
   /** A clock correction must neither skip nor extend a server-requested wait. */
   private rateLimitedUntil = 0
   /** Consecutive 429 responses from the account service. */
@@ -186,6 +187,7 @@ export class RelayToken {
       this.pendingRefused = null
       this.lastUnauthorizedAt = -Infinity
       this.lastReconnectAt = -Infinity
+      this.pendingReconnect = false
       this.unauthorizedStreak = 0
       this.rateLimitedUntil = 0
       this.rateLimitStreak = 0
@@ -201,27 +203,34 @@ export class RelayToken {
     return this.reading ?? Promise.resolve()
   }
 
-  /** Retry the first change immediately. Coalesce a burst of route changes into the same timer. */
   reconnect(): void {
-    if (this.stopped || this.reading || !this.options.signedIn() || !this.options.needed()) return
-    const refused = this.scheduledRefused
-    const now = performance.now()
-    if (refused === undefined || now < this.rateLimitedUntil) return this.resume()
-    const repeated = now - this.lastReconnectAt < UNAUTHORIZED_COOLDOWN_MS
-    this.lastReconnectAt = now
-    const earliest = this.lastUnauthorizedAt + MIN_WAIT_MS
-    if (repeated && now < earliest) return this.retryRefusalAt(earliest, refused)
-    this.resume(true)
+    this.resumeFrom('reconnect')
+  }
+
+  resume(wokeFromSleep = false): void {
+    this.resumeFrom(wokeFromSleep ? 'wake' : 'clock')
   }
 
   /** A wake or reconnect can shorten a local refusal wait. A clock correction alone cannot. */
-  resume(retryRefusal = false): void {
-    if (this.stopped || this.reading) return
-    if (!this.options.signedIn() || !this.options.needed()) return
+  private resumeFrom(reason: 'wake' | 'reconnect' | 'clock'): void {
+    if (this.stopped || !this.options.signedIn() || !this.options.needed()) return
+    if (this.reading) {
+      // If the old route fails, retry only a refusal still pending once the read settles.
+      if (reason !== 'clock') this.pendingReconnect = true
+      return
+    }
     const now = this.now()
     if (this.relay) relayRemaining(this.relay, now)
     const refused = this.scheduledRefused
-    if (retryRefusal && refused !== undefined && performance.now() >= this.rateLimitedUntil) {
+    const tick = performance.now()
+    if (reason !== 'clock' && refused !== undefined && tick >= this.rateLimitedUntil) {
+      // A wake can also cause several interface changes. Share one retry across that burst.
+      const repeated = tick - this.lastReconnectAt < UNAUTHORIZED_COOLDOWN_MS
+      this.lastReconnectAt = tick
+      const earliest = this.lastUnauthorizedAt + MIN_WAIT_MS
+      if (reason === 'reconnect' && repeated && tick < earliest) {
+        return this.retryRefusalAt(earliest, refused)
+      }
       void this.read(refused)
       return
     }
@@ -340,6 +349,8 @@ export class RelayToken {
       }
       if (epoch !== this.epoch) return
       this.reading = null
+      const reconnect = this.pendingReconnect
+      this.pendingReconnect = false
       if (this.stopped) return
       if (!this.options.signedIn() || !this.options.needed()) {
         this.relay = null
@@ -349,13 +360,16 @@ export class RelayToken {
       }
       const now = this.now()
       if (!access) {
-        if (this.relay && (this.relay.token === refused || relayRemaining(this.relay, now) <= 0)) {
+        const rejected = refused ?? this.pendingRefused ?? undefined
+        if (this.relay && (this.relay.token === rejected || relayRemaining(this.relay, now) <= 0)) {
           this.relay = null
         }
         this.pendingRefused = null
         // Service could not be reached: keep `sentCredential` and any non-expired relay token
         // so a later retry or 4401 once the network returns still recovers cleanly.
-        return this.schedule(RETRY_MS, refused)
+        this.schedule(RETRY_MS, rejected)
+        if (reconnect && rejected !== undefined) this.reconnect()
+        return
       }
       // Without a new relay token, keep the one sent before until it actually expires unless it
       // was just refused; else fall back to the access token, which the main relay alone takes.
@@ -381,6 +395,7 @@ export class RelayToken {
       this.pendingRefused = null
       if (pending !== null && pending === this.sentCredential?.token) {
         this.unauthorized(pending)
+        if (reconnect && this.scheduledRefused !== undefined) this.reconnect()
       }
     })()
     return this.reading
