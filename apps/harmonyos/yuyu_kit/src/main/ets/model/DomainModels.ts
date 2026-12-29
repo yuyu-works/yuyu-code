@@ -1188,6 +1188,12 @@ export interface BotSummary {
   updatedAt: number;
 }
 
+export interface ArtifactProjectFilePending {
+  path: string;
+  reason: 'changed' | 'unverified';
+  currentHash?: string;
+}
+
 export interface ArtifactSummary {
   id: string;
   title: string;
@@ -1205,6 +1211,8 @@ export interface ArtifactSummary {
   deletedAt?: number;
   canvas?: boolean;
   typeName?: string;
+  projectFile?: string;
+  projectFilePending?: ArtifactProjectFilePending;
   updatedAt: number;
   /**
    * Present only for Bot deliverable artifacts read via the Bot's home host proxy (#607):
