@@ -27,7 +27,9 @@ import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview } from '@renderer/stores/view'
@@ -116,6 +118,31 @@ afterEach(() => {
   resetInboxRequestsStore()
   useOverviewUiStore.setState(useOverviewUiStore.getInitialState())
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
+})
+
+it('renders empty quiet state cleanly in English and Simplified Chinese', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
+  useSessionsStore.setState({ byId: {} })
+  useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
+  useBotsStore.setState({ requestsById: {} })
+  useRoutinesStore.setState({ byId: {}, order: [] })
+  useOverviewUiStore.getState().setTab('review', true)
+  for (const locale of ['en', 'zh-CN'] as const) {
+    await applyLanguage(locale)
+    const { container, unmount } = render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('.k-ov-queue-empty')?.textContent).toBe(
+      locale === 'en' ? 'Nothing waiting for review' : '现在没有待评审的条目',
+    )
+    expect(container.querySelector('.k-ov-empty-center__title')?.textContent).toBe(
+      locale === 'en' ? 'All caught up' : '待评审已清空',
+    )
+    unmount()
+  }
 })
 
 describe('Overview hand_off decision options (#13471)', () => {
