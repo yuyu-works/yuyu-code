@@ -2365,7 +2365,7 @@ export class AccountSession {
           if (error instanceof AccountError) serverDelay = error.retryAfterMs ?? 0;
           throw error;
         }
-      });
+      }, true);
       this.exchanging = exchanging;
       try {
         const result = await exchanging;
@@ -2520,7 +2520,7 @@ export class AccountSession {
   }
 
   /** Runs an access-token request, refreshing and retrying once when the token is refused. */
-  private async authorized<T>(run: (token: string) => Promise<T>): Promise<T | null> {
+  private async authorized<T>(run: (token: string) => Promise<T>, renewingRelay: boolean = false): Promise<T | null> {
     if (!this.initialize() || this.saved.reading === null) {
       return null;
     }
@@ -2548,6 +2548,8 @@ export class AccountSession {
       }
       return generation === this.generation ? result : null;
     } catch (error) {
+      if (renewingRelay && generation === this.generation && this.hasRelayToken &&
+        !(error instanceof AccountError && SIGN_IN_ENDS.includes(error.code))) return null;
       this.handleError(error as Error, generation);
       return null;
     }

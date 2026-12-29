@@ -206,6 +206,20 @@ test('no usable grant bypasses renewal pacing but overlapping calls share the sa
   assert.equal(f.exchanges, 3);
 });
 
+test('a background renewal keeps settings quiet but account revocation still ends the login', async () => {
+  for (const revoke of [false, true]) {
+    const f = await signedIn(batch(start));
+    f.now += 50 * 60_000;
+    f.renew = () => revoke ? { status: 403, body: JSON.stringify({ error: 'account_disabled' }) }
+      : { status: 503, body: '{}' };
+    await f.session.relayToken();
+    await turn();
+    assert.equal(f.session.state.status, revoke ? 'signedOut' : 'signedIn');
+    assert.equal(f.session.state.error, revoke ? 'account_disabled' : '');
+    assert.equal(f.session.hasRelayToken, !revoke);
+  }
+});
+
 test('the separate desktop exchange still grants only one hour', async () => {
   const first = batch(start);
   const f = await signedIn(first);
