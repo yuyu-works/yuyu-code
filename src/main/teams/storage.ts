@@ -146,6 +146,15 @@ export interface StoredOfflineTeamCache {
   activations: Record<string, StoredList<ActivationTableEntry>>
 }
 
+/** Only device and team keys survive dispatch. Neither recovery seed is needed to resume. */
+export interface StoredPendingRecovery {
+  seq: number
+  hashB64: string
+  device: StoredTeamDeviceKey
+  teamKeys: Record<string, string>
+  recoveryRekeys: WireRekeyTask[]
+}
+
 export interface StoredTeamSecrets {
   version: 1
   device: StoredTeamDeviceKey | null
@@ -153,6 +162,8 @@ export interface StoredTeamSecrets {
   approverChallenges: Record<string, StoredApproverChallenge>
   inviteSecrets: Record<string, StoredInviteSecret>
   pendingTransferAccept: StoredPendingTransferAccept | null
+  /** Keep the current device intact until a receipt or the verified chain confirms the replacement. */
+  pendingRecovery?: StoredPendingRecovery
   /** Saved with the recovered device. Even an empty reply needs a fresh task check. */
   recoveryRekeys?: WireRekeyTask[]
   /** Map of TK epoch (stringified positive integer) -> base64 32-byte TK_e. */

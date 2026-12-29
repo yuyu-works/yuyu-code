@@ -3928,7 +3928,171 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await secretsOf(memberDir, memberId, teamId))!.device).toEqual(device)
   })
 
-  it.each(['task refresh', 'stale refresh', 'team rekey', 'project rekey', 'late refresh'])(
+  it.each(['lost response', 'failed save'])(
+    'resumes owner recovery on restart after a %s without sending twice',
+    async (failure) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+      const project = await owner.createProject({
+        teamId,
+        name: 'Pay',
+        enableProjectRecovery: false,
+      })
+      if (!project.ok) throw new Error('create failed')
+      const before = (await secretsOf(ownerDir, ownerId, teamId))!
+      const {
+        recoveryDraftToken: newRecoveryDraftToken,
+        confirmedGroups,
+        code,
+      } = await newCode(owner)
+      const input = { teamId, recoveryCode, newRecoveryDraftToken, confirmedGroups }
+      const team = server.teams.get(teamId)!
+      const path = `/api/v1/teams/${teamId}/chain`
+      let staged: Awaited<ReturnType<typeof secretsOf>> | undefined
+      const write = vi.spyOn(jsonFile, 'writeFileAtomic')
+      between = async (url, forward) => {
+        if (url !== path) return forward()
+        staged = await secretsOf(ownerDir, ownerId, teamId)
+        const response = await forward()
+        drop = { path: /.*/, how: 'network' }
+        if (failure === 'lost response') throw new TypeError('fetch failed')
+        write.mockRejectedValueOnce(new Error('disk full'))
+        return response
+      }
+      try {
+        const submit = () => owner.act(teamId, () => owner.recoverTeamWithCode(input))
+        const [first] = await Promise.all([submit(), submit()])
+        expect(first.ok).toBe(false)
+      } finally {
+        write.mockRestore()
+        between = null
+        owner.stop()
+      }
+      expect(team.commits).toHaveLength(2)
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      expect(saved).toMatchObject(before)
+      expect(staged).toEqual(saved)
+      const pending = saved.pendingRecovery!
+      expect(pending).toBeDefined()
+      expect(pending.seq).toBe(1)
+      expect(pending.hashB64).toBe(team.commits[1]!.hash)
+      for (const secret of [code, recoveryCode]) {
+        expect(JSON.stringify(saved).includes(secret)).toBe(false)
+        expect(said.some((line) => line.includes(secret))).toBe(false)
+      }
+      const offline = makeManager(ownerDir, ownerId)
+      await offline.syncAllTeams()
+      offline.stop()
+      expect((await secretsOf(ownerDir, ownerId, teamId))?.device).toEqual(before.device)
+      drop = null
+      const restarted = makeManager(ownerDir, ownerId)
+      await restarted.syncAllTeams()
+      const after = (await secretsOf(ownerDir, ownerId, teamId))!
+      expect(after.device).toEqual(pending.device)
+      expect(after.device?.deviceId).not.toBe(before.device!.deviceId)
+      expect(after.projectKeys).toEqual(before.projectKeys)
+      expect(after.pendingRecovery).toBeUndefined()
+      expect(summaryOf(restarted, teamId)?.myDeviceStatus).toBe('approved')
+      expect(sent.filter((request) => request === `POST ${path}`)).toHaveLength(1)
+    },
+  )
+
+  it('does not dispatch owner recovery if staging fails', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    const before = await secretsOf(ownerDir, ownerId, teamId)
+    const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(owner)
+    const write = vi
+      .spyOn(jsonFile, 'writeFileAtomic')
+      .mockRejectedValueOnce(new Error('disk full'))
+    try {
+      const result = await owner.recoverTeamWithCode({
+        teamId,
+        recoveryCode,
+        newRecoveryDraftToken,
+        confirmedGroups,
+      })
+      expect(result.ok).toBe(false)
+    } finally {
+      write.mockRestore()
+    }
+    expect(sent).not.toContain(`POST /api/v1/teams/${teamId}/chain`)
+    expect(await secretsOf(ownerDir, ownerId, teamId)).toEqual(before)
+  })
+
+  it('holds an uncertain recovery across a short read until another commit takes its place', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    const computer = earlierCopy()
+    await computer.syncAllTeams()
+    const before = await secretsOf(secondDevDir, ownerId, teamId)
+    const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(computer)
+    const input = { teamId, recoveryCode, newRecoveryDraftToken, confirmedGroups }
+    drop = { path: /\/chain$/, how: { status: 200, body: '{}' } }
+    expect((await computer.recoverTeamWithCode(input)).ok).toBe(false)
+    const waiting = (await secretsOf(secondDevDir, ownerId, teamId))!
+    expect(waiting).toMatchObject(before!)
+    expect(waiting.pendingRecovery).toBeDefined()
+    drop = null
+    expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+    await computer.syncAllTeams()
+    const current = (await secretsOf(secondDevDir, ownerId, teamId))!
+    expect(current.pendingRecovery).toBeUndefined()
+    expect(current.device).toEqual(before!.device)
+    expect(current.teamKeys).toMatchObject(before!.teamKeys)
+    expect(summaryOf(computer, teamId)?.myDeviceStatus).toBe('approved')
+  })
+
+  it.each(['empty', 'seq', 'hash', 'epoch', 'receipt'])(
+    'keeps the old device until a verified commit resolves an invalid recovery reply (%s)',
+    async (fault) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+      const before = (await secretsOf(ownerDir, ownerId, teamId))!
+      const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(owner)
+      const team = server.teams.get(teamId)!
+      between = async (path, forward) => {
+        if (!path.endsWith('/chain')) return forward()
+        const result = await forward()
+        drop = { path: /\/chain\/from\//, how: 'network' }
+        const body = (await result.json()) as Record<string, unknown>
+        const wrong =
+          fault === 'receipt'
+            ? team.commits[0]!.receipt
+            : fault === 'hash'
+              ? team.commits[0]!.hash
+              : 0
+        return Response.json(fault === 'empty' ? {} : { ...body, [fault]: wrong })
+      }
+      const recovered = await owner.recoverTeamWithCode({
+        teamId,
+        recoveryCode,
+        newRecoveryDraftToken,
+        confirmedGroups,
+      })
+      expect(recovered.ok).toBe(false)
+      const waiting = (await secretsOf(ownerDir, ownerId, teamId))!
+      expect(waiting.device).toEqual(before.device)
+      expect(waiting.pendingRecovery).toBeDefined()
+      drop = null
+      between = null
+      await owner.syncAllTeams()
+      const after = (await secretsOf(ownerDir, ownerId, teamId))!
+      expect(after.device).toEqual(waiting.pendingRecovery!.device)
+      expect(after.pendingRecovery).toBeUndefined()
+    },
+  )
+
+  const recoveryInterruptions = [
+    'task refresh',
+    'stale refresh',
+    'team rekey',
+    'project rekey',
+    'late refresh',
+    'lost receipt',
+    'lost receipt and stale refresh',
+  ]
+  it.each(recoveryInterruptions)(
     'recovers the last owner device and resumes after a failed %s',
     async (interruption) => {
       const owner = makeManager(ownerDir, ownerId)
@@ -4001,10 +4165,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       access = 'open'
       await computer.syncAllTeams()
 
-      // Only interrupt requests made after the recovery was durably recorded.
+      // Interrupt only after the server has committed the recovery.
       const blocked = interruption.endsWith('refresh')
         ? `${teamPath}/rekey`
-        : `${interruption === 'team rekey' ? teamPath : projectPath}/chain`
+        : `${interruption === 'project rekey' ? projectPath : teamPath}/chain`
       between = async (path, forward) => {
         const response = await forward()
         if (path === `${teamPath}/chain` && response.ok) {
@@ -4019,12 +4183,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
             between = null
             return response
           }
-          const how =
-            interruption === 'stale refresh'
-              ? { status: 200, body: JSON.stringify({ tasks: [] }) }
-              : 'network'
+          const how = interruption.endsWith('stale refresh')
+            ? { status: 200, body: JSON.stringify({ tasks: [] }) }
+            : 'network'
           drop = { path: new RegExp(`${blocked}$`), how }
           between = null
+        }
+        if (interruption.startsWith('lost receipt') && path === `${teamPath}/chain`) {
+          throw new TypeError('fetch failed')
         }
         return response
       }
