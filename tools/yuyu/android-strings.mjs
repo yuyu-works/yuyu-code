@@ -1912,7 +1912,7 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
-  text = text.replace(/^    "([^"]+)" to "[^\n]+\n/gm, (line, key) => {
+  text = text.replace(/^ {4}"([^"]+)" to "[^\n]+\n/gm, (line, key) => {
     if (!STALE_OVERVIEW_COUNTS.includes(key)) return line
     changed++
     return ''
