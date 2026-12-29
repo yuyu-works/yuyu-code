@@ -1,5 +1,5 @@
 import {
-  AccountViewState, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
+  AccountViewState, DeferredWorkflowAnswerCoordinator, taskNeedKey, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
   isUnsupportedAgentInboxRpcError, parseAgentInboxListResponse, SECOND_TAP_MS, TEAM_INSTANCES, InboxDetailReadTracker,
 } from '@yuyu/kit';
 import type { AgentInboxStoreState, InboxSenderThread, TaskViewSummary, TeamDeskState } from '@yuyu/kit';
@@ -532,7 +532,27 @@ struct NeedTask {
   @State private busy: boolean = false;
   private closed: boolean = false;
 
-  aboutToDisappear(): void { this.closed = true; }
+  private held: DeferredWorkflowAnswerCoordinator = new DeferredWorkflowAnswerCoordinator();
+  private holding: string = '';
+  private sequence: number = 0;
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    if (this.holding) this.held.undo(this.holding);
+  }
+
+  private noteKey(need: string): string {
+    const host = this.item.hostId;
+    return host + '/task/' + JSON.stringify([this.store.overviewResolutionScope(host),
+      this.store.hostConnectionGeneration(host), this.item.task?.id, need]);
+  }
+
+  private saveNote(need: string, text: string): void {
+    if (!this.current() || !need || !this.view.needs[0] || taskNeedKey(this.view.needs[0]) !== need) return;
+    const key = this.noteKey(need);
+    if (text) this.store.inboxNotes.set(key, { text });
+    else this.store.inboxNotes.delete(key);
+  }
 
   private canAnswer(): boolean {
     const first = this.view.needs[0];
@@ -548,23 +568,51 @@ struct NeedTask {
     if (round !== first.roundId || first.kind !== (approve === undefined ? 'person' : 'review')) return false;
     const options = this.view.fullWorkflow?.steps.find(step => step.id === first.stepId)?.outcomes;
     if (approve === undefined && !options?.some(option => option.name === outcome)) return false;
-    const key = JSON.stringify([first, options]);
+    const key = JSON.stringify([first, options, this.view.fullRounds?.find(row => row.id === round)]);
     const valid = (): boolean => {
       if (this.closed || !this.current()) return false;
       const live = this.store.taskViewFor(host, task.id);
       return !!live && key === JSON.stringify([live.needs[0],
-        live.fullWorkflow?.steps.find(step => step.id === first.stepId)?.outcomes]);
+        live.fullWorkflow?.steps.find(step => step.id === first.stepId)?.outcomes,
+        live.fullRounds?.find(row => row.id === round)]);
     };
     if (!valid()) return false;
+    const draftKey = this.noteKey(taskNeedKey(first));
+    const submitted = this.store.inboxNotes.get(draftKey);
+    if (this.store.inboxTaskWrites.has(draftKey)) return false;
+    this.store.inboxTaskWrites.add(draftKey);
     this.busy = true;
+    const words = needWords(this.language);
+    const label = overviewStrings(this.language).detailUndo;
+    const ticket = draftKey + '/' + (++this.sequence);
+    this.holding = ticket;
     try {
-      if (approve === undefined) await this.store.answerTaskStep(host, task.id, round, outcome, note, valid);
-      else await this.store.reviewTaskRound(host, task.id, round, approve, note, valid);
-      return true;
-    } catch {
-      if (valid()) this.store.showToast(needWords(this.language).writeFailed, '', undefined, 'alert');
-      return false;
+      return await new Promise<boolean>((resolve): void => {
+        this.held.schedule({
+          key: ticket, hostId: host, taskId: task.id, roundId: round, title: this.item.title,
+          actionLabel: outcome || words.reply, holdMs: 5000,
+          send: async (): Promise<void> => {
+            if (!valid()) throw new Error(words.taskChanged);
+            if (approve === undefined) await this.store.answerTaskStep(host, task.id, round, outcome, note, valid);
+            else await this.store.reviewTaskRound(host, task.id, round, approve, note, valid);
+          },
+          onUndo: (): void => resolve(false),
+          onFailure: (): void => {
+            this.held.consumeDeferredFailures();
+            if (valid()) this.store.showToast(words.writeFailed, '', undefined, 'alert');
+          },
+          onSuccess: (): void => {
+            if (submitted && submitted === this.store.inboxNotes.get(draftKey)) this.store.inboxNotes.delete(draftKey);
+            resolve(true);
+          },
+        });
+        this.store.showToast(words.holding, label, (): void => {
+          if (this.held.undo(ticket)) this.store.showToast(overviewStrings(this.language).toastUndone);
+        }, '', 5);
+      });
     } finally {
+      this.store.inboxTaskWrites.delete(draftKey);
+      this.holding = '';
       this.busy = false;
     }
   }
@@ -574,6 +622,8 @@ struct NeedTask {
       TaskDock({
         taskView: this.view, shownNeed: this.shown, hostId: this.item.hostId, hostOnline: this.item.hostOnline,
         busy: this.busy, palette: this.palette, lang: this.language, isDark: this.isDark,
+        readDraft: (need: string): string => this.store.inboxNotes.get(this.noteKey(need))?.text ?? '',
+        onDraftChange: (need: string, text: string): void => this.saveNote(need, text),
         onReview: (round, approve, note) => this.answer(round, approve, '', note),
         onAnswer: (round, outcome, note) => this.answer(round, undefined, outcome, note),
         onOpenDocument: (id, version, title, round) => {

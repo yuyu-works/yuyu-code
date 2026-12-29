@@ -12,6 +12,8 @@ export interface NeedWords {
   removed: string;
   earlier: string;
   reply: string;
+  done: string;
+  holding: string;
   openRoutine: string;
   clipped: string;
   reviewFirst: string;
@@ -37,7 +39,7 @@ export interface NeedWords {
 const zh: NeedWords = {
   waiting: '等你', reminders: '提醒', inbox: '收件箱', pick: '选择一项查看详情',
   muted: '已静音', mute: '静音', unmute: '取消静音', markRead: '标为已读', markUnread: '标为未读',
-  remove: '移出收件箱', removed: '已移出收件箱', earlier: '同一来源的其他提醒', reply: '回复', openRoutine: '打开定时任务',
+  remove: '移出收件箱', removed: '已移出收件箱', earlier: '同一来源的其他提醒', reply: '回复', done: '已处理', holding: '5 秒后发送这条答复。', openRoutine: '打开定时任务',
   clipped: '部分内容被截断，无法在这里批准。请在电脑上查看完整请求。',
   reviewFirst: '请先展开查看完整请求，再决定是否允许这一次。', notDone: '未完成',
   archived: '会话已归档', restored: '回复时会恢复此会话。', steps: '{n} 步', sent: '已发送',
@@ -55,7 +57,7 @@ const en: NeedWords = {
   waiting: 'Needs you', reminders: 'Notifications', inbox: 'Inbox', pick: 'Select an item to see details',
   muted: 'Muted', mute: 'Mute', unmute: 'Unmute', markRead: 'Mark as read', markUnread: 'Mark as unread',
   remove: 'Remove from Inbox', removed: 'Removed from Inbox', earlier: 'Other messages from this sender',
-  reply: 'Reply', openRoutine: 'Open routine', clipped: 'Some details were cut off. Review the full request on your computer before approving.',
+  reply: 'Reply', done: 'Done', holding: 'Sending this answer in 5 seconds.', openRoutine: 'Open routine', clipped: 'Some details were cut off. Review the full request on your computer before approving.',
   reviewFirst: 'Expand the full request before deciding whether to allow it once.', notDone: 'Not done',
   archived: 'Archived session', restored: 'Replying will restore this session.', steps: '{n} steps', sent: 'Sent',
   empty: 'All caught up', explanation: 'Decisions and notifications from your agents will appear here.',

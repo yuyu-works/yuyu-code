@@ -18,6 +18,8 @@ import {
   AgentInboxStoreState,
   InboxSenderThread,
   inboxSenderThreads,
+  taskStepSessions,
+  resolvedInboxSender,
   shouldFallbackLegacyUnarchive,
   buildAgentInboxMuteParams,
   buildAgentInboxRemoveSenderParams,
@@ -2003,6 +2005,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private agentInboxUnsupportedHosts: Set<string> = new Set();
   private inboxWrites: Set<string> = new Set();
+  readonly inboxTaskWrites: Set<string> = new Set<string>();
+  readonly inboxReplies: Map<string, string[]> = new Map<string, string[]>();
   private sessionBlobInFlight: Map<string, Promise<string>> = new Map();
   private hydratingEntries: Set<string> = new Set();
   private hostLoadWatchCounts: Map<string, number> = new Map();
@@ -2991,9 +2995,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   inboxThreads(): InboxSenderThread[] {
     const state = this.agentInboxState;
+    const archivedTasks = new Set<string>();
+    const bySession = new Map<string, string>();
+    for (const task of this.tasks) {
+      if (task.archivedAt !== undefined) archivedTasks.add(task.hostId + '/' + task.id);
+      for (const step of task.steps ?? []) {
+        for (const sid of taskStepSessions(step)) bySession.set(task.hostId + '/' + sid, task.id);
+      }
+    }
     return inboxSenderThreads(Object.values(state.byKey), state.mutedByHost,
       (hostId, sessionId) => this.isSessionArchived(hostId + '/' + sessionId),
-      (hostId, taskId) => this.tasks.some(t => t.hostId === hostId && t.id === taskId && t.archivedAt !== undefined));
+      (hostId, taskId) => archivedTasks.has(hostId + '/' + taskId),
+      (hostId, sessionId) => this.findSession(hostId + '/' + sessionId)?.task?.taskId ??
+        bySession.get(hostId + '/' + sessionId));
   }
 
   async markInboxThread(thread: InboxSenderThread, unread: boolean): Promise<boolean> {
@@ -3007,7 +3021,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const id = thread.hostId;
     if (!thread.supportsSenderActions || !this.clients.has(id) || !this.hostOnline(id)) return () => false;
     const active = this.hostWriteGuard(id);
-    const current = (): boolean => active() && this.inboxThreads().some(row =>
+    const scope = this.overviewResolutionScope(id);
+    const current = (): boolean => active() && this.overviewResolutionScope(id) === scope && this.inboxThreads().some(row =>
       row.id === thread.id && row.supportsSenderActions && row.latest.id === thread.latest.id &&
       row.isMuted === thread.isMuted);
     return current;
@@ -3035,7 +3050,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const current = this.inboxSenderGuard(thread);
     if (!current()) return undefined;
     const id = thread.hostId;
-    const active = this.hostWriteGuard(id);
+    const owner = this.hostWriteGuard(id);
+    const scope = this.overviewResolutionScope(id);
+    const active = (): boolean => owner() && this.overviewResolutionScope(id) === scope;
     const snapshot = this.inboxThreads().find(row => row.id === thread.id);
     if (!snapshot) return undefined;
     try {
@@ -3060,7 +3077,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             buildAgentInboxRestoreSenderParams(thread.sender), undefined, valid, 'noReplay');
           if (!active()) return false;
           const items = parseAgentInboxListResponse(restored).items;
-          if (items.length === 0) return false;
+          if (items.length === 0 || items.some(item => {
+            const sender = resolvedInboxSender(item);
+            return !removed.has(item.id) || sender.kind !== thread.sender.kind || sender.id !== thread.sender.id;
+          })) return false;
           for (const item of items) {
             if (!this.agentInboxState.byKey[id + '/' + item.id]) {
               this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { item });
@@ -3189,6 +3209,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             await send(false);
           }
         });
+      if (owner() && this.agentInboxState.byKey[key]?.item.createdAt === item.createdAt) {
+        const replyKey = key + '/' + item.createdAt;
+        const replies = this.inboxReplies.get(replyKey) ?? [];
+        this.inboxReplies.set(replyKey, replies.concat([text]));
+        this.agentInboxRevision++;
+      }
     } finally {
       this.inboxWrites.delete(writeKey);
     }
@@ -3336,6 +3362,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const key of this.linkAnswers.keys()) {
       const link = this.linkAnswers.get(key);
       if (key.startsWith(prefix) || link?.recipient.startsWith(prefix)) this.linkAnswers.delete(key);
+    }
+    for (const key of this.inboxReplies.keys()) {
+      if (key.startsWith(prefix)) this.inboxReplies.delete(key);
     }
     for (const key of this.inboxNotes.keys()) {
       if (key.startsWith(prefix)) this.inboxNotes.delete(key);

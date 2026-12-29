@@ -51,6 +51,7 @@ import {
   planFeedbackOption,
   preferredPlanOptionId,
   resolveInboxAttachments,
+  resolveInboxHandOff,
   isInboxSessionArchived,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
@@ -505,7 +506,14 @@ export struct YuyuInboxDetailPage {
 
   private advanceAfterResolve(resolvedKey: string): void {
     const moved = this.desk.key === resolvedKey;
-    const more = this.desk.moveOn(resolvedKey, this.queueItems());
+    const live = this.queueItems();
+    if (moved && this.view.item?.kind === 'message' && live.some(row =>
+      row.key === resolvedKey && row.inboxItem?.status === 'done')) {
+      this.desk.refresh(live);
+      this.showDesk(false);
+      return;
+    }
+    const more = this.desk.moveOn(resolvedKey, live);
     this.showDesk(moved);
     if (!more && shouldLeaveOverviewDetail(0, this.pendingNote !== null, this.embedded)) {
       this.onBack();
@@ -2189,6 +2197,21 @@ export struct YuyuInboxDetailPage {
   // Non-Blocking `agentInbox` Body (`hand_off` / `default_chosen` / `report` / `failed`)
   // -------------------------------------------------------------------------
 
+  private replies(item: UnifiedReviewItem, msg: AgentInboxItem): string[] {
+    const answer = msg.done?.answer;
+    const replies: string[] = [];
+    if (answer && typeof answer !== 'string') {
+      const selected = msg.options?.find(option => option.id === answer.option);
+      const text = answer.text?.trim() || selected?.title || answer.option;
+      if (text) replies.push(text);
+    }
+    const key = item.hostId + '/' + msg.id + '/' + msg.createdAt;
+    for (const text of this.store.inboxReplies.get(key) ?? []) {
+      if (replies[replies.length - 1] !== text) replies.push(text);
+    }
+    return replies;
+  }
+
   private archived(item: UnifiedReviewItem, msg: AgentInboxItem): boolean {
     const id = reviewItemFullSessionId(item);
     return !!id && isInboxSessionArchived(this.store.findSession(id), msg);
@@ -2200,7 +2223,7 @@ export struct YuyuInboxDetailPage {
   }
 
   private openAttachment(item: UnifiedReviewItem, attachment: ResolvedInboxAttachment): void {
-    if (!this.linkPage()() || !this.store.isCurrentOverviewResolution(item)) return;
+    if (this.closed || !this.pageVisible || !this.visitCurrent() || !this.store.isCurrentOverviewResolution(item)) return;
     if (attachment.url) this.handleItemUrl(attachment.url, item.hostId);
     else if (attachment.artifact) {
       const art = attachment.artifact;
@@ -2224,8 +2247,8 @@ export struct YuyuInboxDetailPage {
         Text(needWords(this.lang).archived + ' · ' + needWords(this.lang).restored)
           .fontColor(this.approvalPalette().ink).fontSize(scaledFont(13, this.textStep()));
       }
-      if (msg.done?.label || msg.done?.outcome) {
-        this.FactRow(needWords(this.lang).sent, msg.done?.label ?? msg.done?.outcome ?? '', false);
+      if (msg.done?.label && typeof msg.done.answer === 'string') {
+        this.FactRow(needWords(this.lang).sent, msg.done.label, false);
       }
       if (msg.status === 'open' && msg.kind === 'default_chosen') {
         Row({ space: 8 }) {
@@ -2282,6 +2305,12 @@ export struct YuyuInboxDetailPage {
           .backgroundColor(this.approvalPalette().subtle)
           .onClick(() => this.openAttachment(item, entry));
       }, (entry: ResolvedInboxAttachment): string => JSON.stringify(entry));
+
+      ForEach(this.replies(item, msg), (text: string) => {
+        Text(text).fontColor(this.approvalPalette().ink).fontSize(scaledFont(15, this.textStep()))
+          .padding(12).borderRadius(14).backgroundColor(this.approvalPalette().controlTint)
+          .alignSelf(ItemAlign.End);
+      }, (text: string, index: number): string => index + '/' + text);
 
       if (this.view.count > 1) {
         Text(needWords(this.lang).earlier).fontWeight(FontWeight.Medium)
@@ -2711,11 +2740,21 @@ export struct YuyuInboxDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => { void this.deferActiveItem(item); });
 
+      if (msg.kind === 'hand_off' && homeMessageViewModeOf(msg) !== 'approval' &&
+        !this.noteText.trim() && !this.selectedOptionId) {
+        Text(needWords(this.lang).done).fontSize(scaledFont(13.5, this.textStep()))
+          .fontColor(this.approvalPalette().ink).padding(10).borderRadius(11)
+          .backgroundColor(this.approvalPalette().subtle)
+          .onClick((): void => {
+            const result = resolveInboxHandOff(msg, msg.options?.find(option => option.id === this.selectedOptionId));
+            void this.submitAgentInbox(item, msg, result.answer, result.label);
+          });
+      }
       if (this.inboxSecondaryAction(msg) !== undefined) {
         Text(this.inboxSecondaryAction(msg) === 'archive' ? overviewStrings(this.lang).detailArchive : overviewStrings(this.lang).detailDecline)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.inboxSecondaryAction(msg) === 'archive' ? this.approvalPalette().ink : this.approvalPalette().dangerStrong)
+          .fontColor(this.approvalPalette().ink)
           .padding({ left: 13, right: 13, top: 10, bottom: 10 })
           .borderRadius(11)
           .backgroundColor(this.inboxSecondaryAction(msg) === 'archive' ? this.approvalPalette().subtle : this.approvalPalette().dangerTint)

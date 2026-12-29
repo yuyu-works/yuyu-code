@@ -86,7 +86,7 @@ function mount(t, data = {}, props = {}) {
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
     hostPairingKey: id => 'pair-' + id, threads: {}, sessionOutputsFor() {}, refreshSessionOutputs() {},
     onPhoneClock: (_hostId, at) => at,
-    showToast() {}, requestsCameUp() {}, hasPairedHost: () => true, inboxNotes: new Map(),
+    showToast() {}, requestsCameUp() {}, hasPairedHost: () => true, inboxNotes: new Map(), inboxTaskWrites: new Set(), inboxReplies: new Map(),
     findSession() {}, hostOnline: id => store.isHostConnected(id), textSizeIndex: 2,
     inboxThreads: () => kit.inboxSenderThreads(Object.values(store.agentInboxState.byKey ?? {}),
       store.agentInboxState.mutedByHost),
@@ -444,7 +444,7 @@ function permissionPair() {
   return [request('h1'), second];
 }
 
-function needPager(t, rows, { verify, send, wide = false, enabled = true } = {}) {
+function needPager(t, rows, { verify, send, enabled = true } = {}) {
   const f = inlineAnswers(t, verify, send, enabled);
   const { store } = f;
   const { RequestSheet } = load('components/RequestSheet.ets', {
@@ -667,9 +667,35 @@ function taskButton(f, action) {
   return button;
 }
 
+test('a held workflow answer can be undone without losing its note when leaving and returning', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const writes = [];
+  let undo;
+  const f = taskCard(t, 'review', {
+    showToast: (_text, _label, action) => { if (action) undo = action; },
+    reviewTaskRound: (...args) => writes.push(args),
+  });
+  f.type('needs work');
+  taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(4999);
+  assert.deepEqual(writes, []);
+  undo();
+  await tick();
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  assert.equal(f.dock().noteText, 'needs work');
+  taskButton(f, 'reply Send back').press();
+  f.view.needs[0].roundId = 'replacement';
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.deepEqual(writes, []);
+});
+
 for (const [kind, label, choice] of [['review', 'reply Send back', false], ['review', 'check Approve', true],
   ['person', 'go', 'go']]) {
   test('inline ' + label + ' keeps the note through failure and clears it only on success', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
     const sent = [];
     const gate = Promise.withResolvers();
     const answer = async (...args) => {
@@ -680,10 +706,12 @@ for (const [kind, label, choice] of [['review', 'reply Send back', false], ['rev
     const f = taskCard(t, kind, { reviewTaskRound: answer, answerTaskStep: answer });
     f.type('  check the result  ');
     taskButton(f, label).press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.deepEqual(sent, [['round', choice, 'check the result']]);
     assert.equal(f.dock().noteText, '  check the result  ');
     taskButton(f, label).press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.deepEqual(sent[1], sent[0]);
     assert.equal(f.dock().noteText, '  check the result  ');
@@ -694,6 +722,7 @@ for (const [kind, label, choice] of [['review', 'reply Send back', false], ['rev
 }
 
 test('a task note survives an unsent answer and a late success leaves newer typing alone', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const gate = Promise.withResolvers();
   const notes = [];
   const f = taskCard(t, 'review', { reviewTaskRound: (...args) => { notes.push(args[4]); return gate.promise; } });
@@ -705,6 +734,8 @@ test('a task note survives an unsent answer and a late success leaves newer typi
   assert.equal(f.dock().noteText, 'review comment');
   f.store.inForeground = true;
   taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(5000);
+  await tick();
   assert.deepEqual(notes, ['review comment']);
   f.type('a newer draft');
   gate.resolve(f.view);
@@ -713,6 +744,7 @@ test('a task note survives an unsent answer and a late success leaves newer typi
 });
 
 test('a wide task shows the first review or person step and rechecks that round before writing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const kind of ['review', 'person']) {
     const summary = { id: 'task', updatedAt: 123, needsYou: true, steps: [] };
     const first = { kind, stepId: 'start', roundId: 'first' };
@@ -733,6 +765,7 @@ test('a wide task shows the first review or person step and rechecks that round 
     dock.noteText = 'fix';
     const button = taskButton({ page, child, dock: () => dock }, kind === 'review' ? 'reply Send back' : 'go');
     button.press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].slice(0, -1), ['a', 'task', 'first', kind === 'review' ? false : 'go', 'fix']);
@@ -741,6 +774,7 @@ test('a wide task shows the first review or person step and rechecks that round 
     view = { ...view, needs: view.needs.slice(1) };
     assert.equal(current(), false);
     button.press();
+    t.mock.timers.tick(5000);
     await tick();
     assert.equal(writes.length, 1);
   }
