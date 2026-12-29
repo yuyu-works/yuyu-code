@@ -65,6 +65,19 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(!full.continuesAfterReset("opencode"))
   }
 
+  @Test func malformedAgentRulesDoNotDiscardHostSettings() throws {
+    var object = baseSettingsObject
+    object["atLimit"] = [
+      "codex": ["mode": "wait"], "bad": nil, "empty": [:], "wrong": ["mode": 3],
+      "future": ["mode": "later", "delay": 1],
+    ]
+    let settings = try JSONValue.object(object).decode(as: HostSettings.self)
+    #expect(settings.supportsAtLimit)
+    #expect(settings.atLimit?.count == 2)
+    #expect(settings.atLimit?["codex"]?.mode == .wait)
+    #expect(settings.atLimit?["future"] == AtLimitRule(mode: .other("later"), extras: ["delay": 1]))
+  }
+
   @Test func preservesUnknownModeAndUnknownFieldsOnRoundTrip() throws {
     let futureRuleJSON: JSONValue = [
       "mode": "queue_for_later",
