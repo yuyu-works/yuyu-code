@@ -49,10 +49,8 @@ export function noteDuringLaunch(launch: RemoteLaunch | undefined, text: string)
 
 export function isRemoteLaunch(value: unknown): value is RemoteLaunch {
   if (typeof value !== 'object' || value === null) return false
-  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent, pendingNotes } = value as Record<
-    string,
-    unknown
-  >
+  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent, pendingNotes } =
+    value as Record<string, unknown>
   return (
     (pendingNotes === undefined ||
       (Array.isArray(pendingNotes) && pendingNotes.every((text) => typeof text === 'string'))) &&

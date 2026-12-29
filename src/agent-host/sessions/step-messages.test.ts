@@ -369,10 +369,11 @@ describe('a paired step with a narrower ceiling', () => {
       const dsh = new DshConnection({ cliVersion } as HostedContext)
       // Stand in for an already started process. Only the transport is fake.
       const remote = dsh['open']('remote', dir, { fullAccess: true }, true)
-      const request = vi.fn(async (_method: string) => ({
+      const denied = {
         kind: 'command',
         execution: { commandId: '1', result: { kind: 'error', text: 'denied' } },
-      }))
+      }
+      const request = vi.fn<(method: string) => Promise<typeof denied>>().mockResolvedValue(denied)
       remote.proc = {
         ready: Promise.resolve(),
         rpc: { request },
