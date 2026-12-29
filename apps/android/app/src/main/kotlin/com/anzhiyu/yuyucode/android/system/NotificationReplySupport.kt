@@ -425,8 +425,14 @@ object PendingWidgetApprovalCache {
     fun get(hostId: String, sessionId: String): CachedPendingApproval? =
         entries[key(hostId, sessionId)]
 
-    fun remove(hostId: String, sessionId: String) {
-        entries.remove(key(hostId, sessionId))
+    fun remove(hostId: String, sessionId: String, requestId: String? = null) {
+        val key = key(hostId, sessionId)
+        if (requestId == null) {
+            entries.remove(key)
+        } else {
+            val cached = entries[key] ?: return
+            if (cached.requestId == requestId) entries.remove(key, cached)
+        }
     }
 
     fun clear() {

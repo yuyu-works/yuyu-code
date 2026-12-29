@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
@@ -14,6 +15,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
@@ -144,11 +147,54 @@ private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSet
     return ModelJson.decodeFromJsonElement(el)
 }
 
-suspend fun HostClient.setMarketServers(servers: List<MarketServer>): MarketSettings =
-    updateMarketplace(buildJsonObject { put("mcp", ModelJson.encodeToJsonElement(servers)) })
+suspend fun HostClient.editMarketServers(
+    put: List<MarketServer> = emptyList(),
+    remove: List<String> = emptyList(),
+    isCurrent: () -> Boolean = { true },
+): MarketSettings = editMarketplace("mcp", ModelJson.encodeToJsonElement(put).jsonArray, remove, isCurrent)
 
-suspend fun HostClient.setMarketSkills(skills: List<MarketSkill>): MarketSettings =
-    updateMarketplace(buildJsonObject { put("skills", ModelJson.encodeToJsonElement(skills)) })
+suspend fun HostClient.editMarketSkills(
+    put: List<MarketSkill> = emptyList(),
+    remove: List<String> = emptyList(),
+): MarketSettings = editMarketplace("skills", ModelJson.encodeToJsonElement(put).jsonArray, remove) { true }
+
+private suspend fun HostClient.editMarketplace(
+    section: String,
+    additions: JsonArray,
+    remove: List<String>,
+    isCurrent: () -> Boolean,
+): MarketSettings {
+    suspend fun write(patch: JsonObject): MarketSettings {
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) throw CancellationException()
+        return updateMarketplace(patch)
+    }
+    val field = "${section}Edit"
+    val edit = buildJsonObject {
+        if (additions.isNotEmpty()) put("put", additions)
+        if (remove.isNotEmpty()) put("remove", ModelJson.encodeToJsonElement(remove))
+    }
+    try {
+        return write(buildJsonObject { put(field, edit) })
+    } catch (error: HostRpcException) {
+        val unsupported = error.hostMessage == """Unknown setting "marketplace.$field"""" ||
+            error.hostMessage == "Unknown key marketplace.$field"
+        if (error.code != "invalid_params" || !unsupported) throw error
+
+        // Read the legacy list at write time and retain unknown fields on every untouched entry.
+        val settings = channel.request("settings.get") as? JsonObject
+        val market = settings?.get("marketplace") as? JsonObject ?: throw error
+        val current = market[section] as? JsonArray ?: throw error
+        ModelJson.decodeFromJsonElement<MarketSettings>(market)
+        val next = current.filterNot { it.jsonObject.str("id") in remove }.toMutableList()
+        for (item in additions) {
+            val id = item.jsonObject.str("id")
+            val index = next.indexOfFirst { it.jsonObject.str("id") == id }
+            if (index < 0) next.add(item) else next[index] = item
+        }
+        return write(buildJsonObject { put(section, JsonArray(next)) })
+    }
+}
 
 /** 更新被关闭的 Kettu 内置 `kettu-*` Skills 名称列表。 */
 suspend fun HostClient.setBuiltInSkillsOff(names: List<String>): MarketSettings =

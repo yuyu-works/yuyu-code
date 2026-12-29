@@ -1,6 +1,177 @@
 import { describe, expect, it } from 'vitest'
-import type { HostBridgeTarget } from '@shared/host-dispatch'
-import { resolveRemoteProject } from './remote'
+import type { HostBridgeTarget, RemoteAgentCatalog } from '@shared/host-dispatch'
+import {
+  effectiveTaskPermissionLevel,
+  needsStepDefaultPermissionFallback,
+  resolveStepEffectivePermission,
+  resolveWorkflowStepPermission,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
+import type { AgentId } from '@shared/thread'
+import { parseWorkflow } from './format'
+import { buildRemoteCreateParams, resolveRemoteProject } from './remote'
+
+describe('remote workflow step permissions', () => {
+  const step = parseWorkflow(`format: 2
+name: Audit
+steps:
+  - id: check
+    name: Check
+    prompt: Check the file
+    next: done
+`).workflow!.steps[0]!
+
+  function create(
+    agentId: AgentId,
+    permission: TaskPermissionPolicy | null,
+    catalog: RemoteAgentCatalog | null = null,
+  ) {
+    return buildRemoteCreateParams({
+      step,
+      pick: { agentId, model: null, effort: null },
+      projectPath: '/repo',
+      permission,
+      catalog,
+      promptText: step.prompt,
+      title: step.name,
+      selfHostId: 'local',
+      coordinatorName: 'Local',
+      originSessionId: 'origin',
+    })
+  }
+
+  // v0.2.17 mapped known tiers, kept native choices on their own harness and used a
+  // configured default only on the local machine. Goose has no mode option in this fixture.
+  const ranked = {
+    'claude-code': {
+      'accept-edits': 'acceptEdits',
+      auto: 'auto',
+      'full-access': 'bypassPermissions',
+    },
+    codex: { 'accept-edits': 'workspace-write', auto: 'agent', 'full-access': 'agent-full-access' },
+  }
+  const targets = ['claude-code', 'codex', 'opencode', 'kimi', 'goose'] as const
+  it.each([
+    ['claude-code', 'auto', 'auto'],
+    ['claude-code', 'acceptEdits', 'accept-edits'],
+    ['claude-code', 'bypassPermissions', 'full-access'],
+    ['codex', 'workspace-write', 'accept-edits'],
+    ['opencode', 'build', null],
+    ['kimi', 'default', null],
+    ['kimi', 'auto', null],
+    ['kimi', 'yolo', null],
+    ['cline', 'act', null],
+    ['goose', null, null],
+  ] as const)('matches v0.2.17 local and remote steps from %s %s', (agentId, mode, level) => {
+    const saved = mode ? ({ source: 'inherited', agentId, mode, level } as const) : null
+    for (const target of targets) {
+      const modes = target === 'claude-code' || target === 'codex' ? ranked[target] : null
+      const fallback: TaskPermissionPolicy | null =
+        modes && needsStepDefaultPermissionFallback(saved, target)
+          ? { source: 'inherited', agentId: target, mode: modes.auto, level: 'auto' }
+          : null
+      for (const ceiling of [null, 'accept-edits'] as const) {
+        // All ranked rows are at or above this ceiling. The old engine applied it
+        // before local default selection and did not send a local default to a peer.
+        const expected = ceiling ?? level
+        const native = agentId === target ? mode : null
+        const cap = ceiling && { level: ceiling }
+        const label = `${target} with ${ceiling ?? 'no ceiling'}`
+        const policy = resolveStepEffectivePermission(saved, null, fallback, cap)
+        const local = resolveWorkflowStepPermission({
+          policy,
+          targetAgentId: target,
+          ...(target === 'goose' ? { targetConfig: [] } : {}),
+        })
+        expect(effectiveTaskPermissionLevel({ agentId: target, policy }), label).toBe(
+          expected ?? (modes ? 'auto' : null),
+        )
+        // For capped same-agent steps the fixture starts in the source's native mode.
+        const initial = ceiling ? native : null
+        expect(local.mode?.value ?? initial, label).toBe(modes ? modes[expected ?? 'auto'] : native)
+
+        const remote = create(target, resolveStepEffectivePermission(saved, null, null, cap))
+        expect(remote.permissionMode ?? null, label).toBe(expected)
+        const sent = modes && expected ? modes[expected] : ceiling ? null : native
+        expect(remote.options?.mode ?? null, label).toBe(sent)
+      }
+    }
+  })
+
+  it.each([
+    ['codebuddy', 'acceptEdits', null, 'accept-edits', 'acceptEdits'],
+    ['codebuddy', 'default', 'accept-edits', 'ask', 'default'],
+    ['codebuddy', 'acceptEdits', 'auto', 'accept-edits', 'acceptEdits'],
+    ['codebuddy', 'acceptEdits', 'ask', 'ask', 'default'],
+    ['qoder', 'default', null, 'ask', 'default'],
+    ['qoder', 'default', 'auto', 'ask', 'default'],
+    ['qoder-cn', 'acceptEdits', 'auto', 'accept-edits', 'acceptEdits'],
+  ] as const)('restores %s %s within %s', (agentId, mode, ceiling, permissionMode, value) => {
+    const saved = { source: 'explicit', level: null, agentId, mode } as const
+    const policy = resolveStepEffectivePermission(saved, null, null, ceiling && { level: ceiling })
+    expect(needsStepDefaultPermissionFallback(saved, 'codex')).toBe(false)
+    expect(policy?.level).toBe(permissionMode)
+    const optionId = agentId === 'codebuddy' ? 'mode' : '__mode'
+    expect(resolveWorkflowStepPermission({ policy, targetAgentId: agentId }).mode).toEqual({
+      optionId,
+      value,
+    })
+    const remote = create(agentId, ceiling ? { ...saved, ceiling } : saved)
+    expect(remote.permissionMode).toBe(permissionMode)
+    expect(remote.options).toEqual({ [optionId]: value })
+  })
+
+  it.each(['auto', 'yolo'])('keeps Kimi %s when the remote menu offers it', (mode) => {
+    const policy = { source: 'explicit', agentId: 'kimi', level: null, mode } as const
+    const params = create('kimi', policy, {
+      agents: [
+        {
+          id: 'kimi',
+          name: 'Kimi',
+          harnessId: 'kimi',
+          harnessName: 'Kimi',
+          status: 'ready',
+          offersFullAccess: false,
+          modes: [{ id: mode, name: mode, description: '' }],
+          models: null,
+          efforts: null,
+        },
+      ],
+      roles: [],
+    })
+    expect(params.options).toEqual({ mode })
+    expect(params.permissionMode).toBeUndefined()
+  })
+
+  it('maps a saved native choice before sending a step to a different agent', () => {
+    const saved = { source: 'explicit', level: null, agentId: 'codebuddy' } as const
+    expect(create('codex', { ...saved, mode: 'acceptEdits' })).toMatchObject({
+      permissionMode: 'accept-edits',
+      options: { mode: 'workspace-write' },
+    })
+    expect(create('codex', { ...saved, mode: 'default', ceiling: 'auto' })).toMatchObject({
+      permissionMode: 'ask',
+      options: { mode: 'read-only' },
+    })
+    expect(create('codex', { ...saved, mode: 'unknown', ceiling: 'auto' })).toMatchObject({
+      permissionMode: 'auto',
+      options: { mode: 'agent' },
+    })
+    expect(create('codex', { ...saved, mode: 'bypassPermissions', readOnly: true })).toMatchObject({
+      permissionMode: 'ask',
+      options: { mode: 'read-only' },
+    })
+    expect(create('deepseek', { ...saved, mode: 'auto' })).toMatchObject({
+      permissionMode: 'accept-edits',
+      options: { mode: 'workspace-write' },
+    })
+    const plan = { ...saved, agentId: 'opencode', mode: 'plan', ceiling: 'auto' } as const
+    expect(create('codex', plan)).toMatchObject({
+      permissionMode: 'auto',
+      options: { mode: 'agent' },
+    })
+  })
+})
 
 function makeTarget(
   projects: HostBridgeTarget['projects'],

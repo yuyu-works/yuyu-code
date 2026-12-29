@@ -1,5 +1,12 @@
 {
   "files": {
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/BotWorkReplyRoute.kt": {
+      "reads": {
+        ".toolTitle": 1,
+        "tool.title": 1
+      },
+      "reason": "Comparison only. Match the forwarded Bot approval card to the original tool request before answering a link prompt."
+    },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/artifacts/ArtifactViewerScreen.kt": {
       "reads": {
         "ask.title": 2

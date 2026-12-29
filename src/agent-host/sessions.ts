@@ -2536,6 +2536,7 @@ export class SessionManager {
           remember: false,
           ...(beforePrompt ? { beforePrompt: true as const } : {}),
         }),
+      cancel: (id) => this.cancel(id),
       update: (live, changes) => this.update(live, changes),
       emit: (live, patches) => this.emit(live, patches),
       applyOutput: (live, output) => this.applyOutput(live, output),
@@ -4907,6 +4908,7 @@ export class SessionManager {
       if (live.permissions.size) patch = previewForTitle(live, patch)
       const applied = this.applyWithPlanLinks(live, patch)
       if (!applied.applied) continue
+      if (patch.op === 'session.update' && patch.changes.config) this.sides.tighten(live)
       // A batch can change a command and change it back before the final reconciliation.
       if (
         live.permissions.size &&
@@ -30278,8 +30280,8 @@ export class SessionManager {
       if (this.waitsForUser(live, item)) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (!this.sides.atLevel(live)) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
-      // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
       }
@@ -33161,7 +33163,7 @@ export class SessionManager {
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
         const lacks =
           slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
-        const beside = slash ? null : await this.sides.ahead(live, turn.entryId)
+        const beside = await this.sides.ahead(live, slash ? null : turn.entryId)
         if (cancelledBeforePrompt()) return
         const notes = [beside, lacks, plan].filter((note) => note !== null)
         let wire = [
@@ -33309,6 +33311,7 @@ export class SessionManager {
           }
           return
         }
+        this.sides.assertLevel(live)
         turn.promptDispatched = true
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
@@ -33816,7 +33819,7 @@ export class SessionManager {
   private blocksSteer(live: Live, item: QueuedPrompt, byUser = false): boolean {
     if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
     if (isAutomatic(item) && !byUser && this.stepMessages.allowedCallRuns(live)) return true
-    return this.hasUnsteerableBlockingWait(live)
+    return this.hasUnsteerableBlockingWait(live) || !this.sides.atLevel(live)
   }
 
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
@@ -41302,13 +41305,9 @@ export class SessionManager {
       this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
     )
     const live = this.live.get(sessionId)
-    if (
-      live &&
-      managedRun(live.record) &&
-      live.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
-    ) {
-      this.takeOverRoutine(live)
-    }
+    const mode = live?.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
+    if (live && mode && managedRun(live.record)) this.takeOverRoutine(live)
+    if (mode) await this.sides.whenSettled(sessionId)
     this.noteModeChosen(sessionId, optionId)
     if (live && resetBotModeRetry(live, optionId)) this.maybeResumeInterSessionDelivery(live)
   }
@@ -43912,7 +43911,7 @@ export class SessionManager {
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
-  private async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
+  async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
     const live = this.live.get(record.id)
     if (live) this.refreshLocalizedOmpConfig(live)
     const storedConfig = live ? [] : ((await this.readHead(record))?.session.config ?? [])
@@ -45557,8 +45556,7 @@ export class SessionManager {
     if (confirmed && !(await confirmed)) return 'promptRequired'
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (batch.some((item) => this.waitsForUser(live, item))) return 'promptRequired'
-    // A question asked while this was prepared would take the report for its answer.
-    if (this.blockingWaitingCount(live) > 0) return 'promptRequired'
+    if (this.blockingWaitingCount(live) > 0 || !this.sides.atLevel(live)) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }

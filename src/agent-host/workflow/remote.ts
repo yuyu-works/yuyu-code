@@ -10,7 +10,13 @@ import type {
   RemoteAgentCatalog,
 } from '@shared/host-dispatch'
 import type { FromSession } from '@shared/thread'
-import { resolveWorkflowStepPermission, type TaskPermissionPolicy } from '@shared/permission-modes'
+import {
+  explicitTaskPermission,
+  modeOptionIdFor,
+  normalizeStepPermissionPolicy,
+  resolveWorkflowStepPermission,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import {
   isLocalHostAlias,
   type BlockedReason,
@@ -207,10 +213,13 @@ export function remoteSessionOptions(
     options[fallback.fast] = pick.fast
   }
 
+  // Kimi advertises its native choices separately from the ranked Full access flag.
+  const nativeKimi =
+    catalogEntry?.harnessId === 'kimi' && catalogEntry.modes?.some((m) => m.id === policy?.mode)
   const resolvedPermission = resolveWorkflowStepPermission({
     policy,
     targetAgentId: pick.agentId,
-    allowFullAccess: catalogEntry?.offersFullAccess ?? true,
+    allowFullAccess: nativeKimi || (catalogEntry?.offersFullAccess ?? true),
   })
   if (resolvedPermission.mode) {
     options[resolvedPermission.mode.optionId] = resolvedPermission.mode.value
@@ -316,22 +325,27 @@ export function buildRemoteCreateParams(input: {
   from?: FromSession
 }): HostBridgeCreateSessionParams {
   const { step, pick, projectPath, permission, catalog, promptText, title } = input
+  let portable = normalizeStepPermissionPolicy(permission)
   // A ceiling alone must never grant full access on a paired host.
-  let portable = permission
-  if (permission?.level === null && (permission.ceiling || permission.readOnly)) {
-    const level = permission.readOnly ? 'ask' : permission.ceiling
+  if (portable?.level === null && (portable.ceiling || portable.readOnly)) {
+    const level = portable.readOnly ? 'ask' : portable.ceiling
     portable =
       level && level !== 'full-access'
-        ? { source: permission.source, level, ...(permission.readOnly ? { readOnly: true } : {}) }
+        ? { source: portable.source, level, ...(portable.readOnly ? { readOnly: true } : {}) }
         : null
   }
   const options = remoteSessionOptions(pick, portable, catalog)
+  // The target may offer a lower tier (e.g. workspace-write instead of Auto).
+  const mode = options[modeOptionIdFor(pick.agentId) ?? 'mode']
+  const matched =
+    typeof mode === 'string' ? explicitTaskPermission({ agentId: pick.agentId, mode }) : null
+  const permissionMode = matched?.level ?? portable?.level
   const tools = stepToolSet(step.tools)
   return {
     agentId: pick.agentId,
     projectPath,
     options,
-    ...(portable?.level ? { permissionMode: portable.level } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     ...(step.allowedPaths && step.allowedPaths.length > 0
       ? { allowedPaths: [...step.allowedPaths] }
       : {}),

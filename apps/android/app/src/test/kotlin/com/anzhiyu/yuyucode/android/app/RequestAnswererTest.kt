@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -48,6 +51,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -92,6 +96,244 @@ class RequestAnswererTest {
     fun restore() {
         YuyuStrings.currentLocale = locale
         scope.cancel()
+    }
+
+    private fun linkCard(url: String): ThreadRequest.Elicitation {
+        val link = PendingElicitation.Url("Demo", "Sign in", url)
+        val pending = permission.copy(elicitation = link)
+        return ThreadRequest.Elicitation(request.tool.copy(permission = pending), pending, link)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a link reply and its fallback share one deadline and a late success never opens`() = runTest {
+        val url = "https://example.org/start"
+        val card = linkCard(url)
+        for (fallback in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("permissions.respond") {
+                if (fallback) {
+                    kotlinx.coroutines.delay(10_000)
+                    throw HostRpcException("restricted", "Restricted")
+                }
+                gate.await()
+                JsonNull
+            }
+            val home = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+            val opened = mutableListOf<String>()
+            val approvals = mutableListOf<String>()
+            var settled = 0
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = backgroundScope,
+                mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                openLink = { opened += it },
+                answered = { _, id -> approvals += id },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "s",
+                request = card,
+                decision = "allow_once",
+                payload = mapOf("optionId" to "allow-once", "openUrl" to url),
+                fallbackClient = HostClient(home),
+                fallbackSessionId = "home",
+                onSettled = { settled++ },
+            ))
+            advanceTimeBy(14_999)
+            assertTrue(answers.isSending("s", card.answerKey))
+            advanceTimeBy(2)
+            runCurrent()
+            assertFalse(answers.isSending("s", card.answerKey))
+            assertFalse(answers.of("s").hides(card))
+            assertTrue(!answers.of("s").failure(card).isNullOrBlank())
+            assertEquals(1, settled)
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(opened.isEmpty())
+            assertEquals(listOf(card.answerKey), approvals)
+            assertEquals(1, settled)
+        }
+    }
+
+    @Test
+    fun `leaving and returning to the original page does not reopen a link`() {
+        val card = linkCard("https://example.org/start")
+        val gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+        var page = 1
+        val opened = mutableListOf<String>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
+            currentRequest = { _, _ -> card },
+            linkOrigin = { _ ->
+                val origin = page
+                val active = { page == origin }
+                active
+            },
+            openLink = { opened += it },
+        )
+        val payload = mapOf("optionId" to "allow-once", "openUrl" to "https://example.org/start")
+        assertTrue(answers.answer("s", card, "allow_once", payload))
+        assertFalse(answers.answer("s", card, "allow_once", payload))
+        page++
+        gate.complete(Unit)
+        assertTrue(answers.of("s").hides(card))
+        assertTrue(opened.isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a timeout only rechecks and another tap requires the identical waiting link`() = runTest {
+        for (stillWaiting in listOf(true, false)) {
+            val url = "https://example.org/start"
+            val card = linkCard(url)
+            val gate = CompletableDeferred<Unit>()
+            val other = if (stillWaiting) url else "$url-changed"
+            val entries = """{"entries":[{"kind":"tool","id":"tool-1","title":"Run tests",
+                "permission":{"requestId":"p1-7","options":[{"id":"allow-once","name":"Allow","kind":"allow_once"},
+                {"id":"reject-once","name":"Deny","kind":"reject_once"}],
+                "elicitation":{"kind":"url","server":"Demo","message":"Sign in","url":"$other"}}}]}"""
+            val channel = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+                .respondJson("sessions.requests", entries)
+            val opened = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> card }, openLink = { opened += it },
+            )
+            fun tap() = answers.answer("s", card, "allow_once", mapOf("optionId" to "allow-once", "openUrl" to url))
+            assertTrue(tap())
+            advanceTimeBy(15_001)
+            runCurrent()
+            assertEquals(listOf("permissions.respond", "sessions.requests"), channel.recorded.map { it.method })
+            channel.respondOk("permissions.respond")
+            assertTrue(tap())
+            runCurrent()
+            assertEquals(if (stillWaiting) 2 else 1, channel.recorded.count { it.method == "permissions.respond" })
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(if (stillWaiting) listOf(url) else emptyList<String>(), opened)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `confirmation during a retry check wins over a stale pending card`() = runTest {
+        for (checkTimesOut in listOf(false, true)) {
+            val url = "https://example.org/start"
+            val card = linkCard(url)
+            val receipt = CompletableDeferred<Unit>()
+            val lookup = CompletableDeferred<Unit>()
+            val events = mutableListOf<String>()
+            val channel = FixtureChannel().handle("permissions.respond") { receipt.await(); JsonNull }
+                .handle("sessions.requests") { lookup.await(); Json.parseToJsonElement("""{"entries":[]}""") }
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> card },
+                openLink = { events += "opened" }, answered = { _, _ -> events += "confirmed" },
+            )
+            fun tap() = answers.answer("s", card, "allow_once", mapOf("optionId" to "allow-once", "openUrl" to url))
+            assertTrue(tap())
+            advanceTimeBy(15_001)
+            assertTrue(tap())
+            runCurrent()
+            if (checkTimesOut) advanceTimeBy(15_001)
+            receipt.complete(Unit)
+            runCurrent()
+            lookup.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("confirmed"), events)
+            assertTrue(answers.of("s").hides(card))
+            assertNull(answers.of("s").failure(card))
+            assertFalse(tap())
+            assertEquals(1, channel.recorded.count { it.method == "permissions.respond" })
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `late restricted replies cannot start a fallback`() = runTest {
+        val card = linkCard("https://example.org/start")
+        val gate = CompletableDeferred<Unit>()
+        val work = FixtureChannel().handle("permissions.respond") {
+            gate.await()
+            throw HostRpcException("restricted", "Restricted")
+        }
+        val home = FixtureChannel().respondOk("permissions.respond")
+        val answers = RequestAnswerer(
+            client = HostClient(work), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" }, currentRequest = { _, _ -> card },
+        )
+        assertTrue(answers.answerWithFallback(
+            trackingSessionId = "s", targetSessionId = "s", request = card, decision = "allow_once",
+            fallbackClient = HostClient(home), fallbackSessionId = "chat",
+        ))
+        advanceTimeBy(15_001)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(home.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(card))
+        assertFalse(answers.isSending("s", card.answerKey))
+    }
+
+    @Test
+    fun `link approval verifies the reviewed address even with instant authorization`() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val card = linkCard("https://example.org/start")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> linkCard("https://example.org/other") },
+        )
+        assertTrue(answers.answer("s", card, "allow_once"))
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(card))
+    }
+
+    @Test
+    fun `links open once on the acknowledging route after the response`() {
+        val url = "https://example.org/start"
+        val card = linkCard(url)
+        for (scenario in listOf("denied", "gone", "fallback", "direct")) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("permissions.respond") {
+                gate.await()
+                when (scenario) {
+                    "gone" -> throw HostRpcException("not_found", "Gone")
+                    "fallback" -> throw HostRpcException("restricted", "Restricted")
+                    else -> JsonNull
+                }
+            }
+            val opened = mutableListOf<String>()
+            val accepted = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> scenario != "denied" },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                openLink = { opened += it },
+                answered = { sid, rid -> accepted += "$sid/$rid" },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "s",
+                request = card,
+                decision = "allow_once",
+                payload = mapOf("optionId" to "allow-once", "openUrl" to url),
+                fallbackClient = HostClient(FixtureChannel().respondOk("permissions.respond")),
+                fallbackSessionId = "home",
+            ))
+            assertTrue(opened.isEmpty())
+            gate.complete(Unit)
+            val success = scenario == "direct" || scenario == "fallback"
+            assertEquals(if (success) listOf(url) else emptyList<String>(), opened)
+            assertEquals(if (success) listOf("s/p1-7") else emptyList<String>(), accepted)
+        }
     }
 
     @Test

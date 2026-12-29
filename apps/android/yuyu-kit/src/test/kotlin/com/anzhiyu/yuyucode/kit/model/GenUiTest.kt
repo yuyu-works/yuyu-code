@@ -75,6 +75,20 @@ class GenUiTest {
     }
 
     @Test
+    fun `slider nodes require a representable range on Android`() {
+        fun slider(min: Double, max: Double) = GenUiNode.fromJson(buildJsonObject {
+            put("type", "slider")
+            put("bind", "amount")
+            put("min", min)
+            put("max", max)
+        })
+        assertTrue(slider(0.0, Double.MAX_VALUE) is GenUiNode.Unknown)
+        assertTrue(slider(-3e38, 3e38) is GenUiNode.Unknown)
+        assertTrue(slider(1e12, 1e12 + 1) is GenUiNode.Unknown)
+        assertTrue(slider(-1.0, 1.0) is GenUiNode.Slider)
+    }
+
+    @Test
     fun `rejects prototype pollution, unknown functions, and malformed expressions safely`() {
         val empty: GenUiState = emptyMap()
         assertNull(evalGenUiExpr("__proto__", empty))

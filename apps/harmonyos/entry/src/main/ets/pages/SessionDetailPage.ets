@@ -2498,9 +2498,9 @@ export struct SessionDetailPage {
       const jobs = this.store.requestsForBot(homeHostId, bot.id);
       const req = this.store.isBotWorkDirectRestricted(this.sessionId)
         ? findBotWorkRequest(jobs, rawSessionIdOf(this.sessionId), botRef.requestId, this.resolvedHostId())
-        : jobs.find(job => job.id === botRef.requestId);
+        : jobs.find(job => job.id === botRef.requestId && job.id.length > 0);
       const matched = botChatForSessionId(bot, req?.escalatedSessionId ?? req?.source.sessionId);
-      chatId = matched && !matched.archived ? matched.id : defaultBotChat(bot)?.id ?? 'main';
+      chatId = matched !== undefined && !matched.archived ? matched.id : defaultBotChat(bot)?.id;
     }
     this.onOpenBotChat(homeHostId, botRef.botId, chatId ?? 'main');
   }

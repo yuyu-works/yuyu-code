@@ -204,13 +204,11 @@ import com.anzhiyu.yuyucode.kit.client.closeFrame
 import com.anzhiyu.yuyucode.kit.client.comment
 import com.anzhiyu.yuyucode.kit.client.deleteArtifact
 import com.anzhiyu.yuyucode.kit.client.frameRuntime
-import com.anzhiyu.yuyucode.kit.client.markSent
 import com.anzhiyu.yuyucode.kit.client.openFrame
 import com.anzhiyu.yuyucode.kit.client.openSharedLink
 import com.anzhiyu.yuyucode.kit.client.publishes
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.renameArtifact
-import com.anzhiyu.yuyucode.kit.client.reply
 import com.anzhiyu.yuyucode.kit.client.resolve
 import com.anzhiyu.yuyucode.kit.client.restoreArtifactVersion
 import com.anzhiyu.yuyucode.kit.client.ShareSession
@@ -250,7 +248,6 @@ import com.anzhiyu.yuyucode.kit.model.Slide
 import com.anzhiyu.yuyucode.kit.model.SlideBox
 import com.anzhiyu.yuyucode.kit.model.SlideDeck
 import com.anzhiyu.yuyucode.kit.model.SlideElement
-import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.VersionSummary
 import com.anzhiyu.yuyucode.kit.model.Workbook
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
@@ -5918,6 +5915,8 @@ private fun CommentsBottomSheet(
     var replyingThreadId by remember { mutableStateOf<String?>(null) }
     var replyDraft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var posting by remember { mutableStateOf(false) }
+    var replying by remember { mutableStateOf(false) }
     var sessionPickerExpanded by remember { mutableStateOf(false) }
     var chosenSessionId by remember { mutableStateOf<String?>(null) }
 
@@ -6013,13 +6012,19 @@ private fun CommentsBottomSheet(
                         },
                         onSendReply = {
                             val body = replyDraft.trim()
-                            if (body.isNotEmpty()) {
-                                replyDraft = ""
-                                replyingThreadId = null
+                            if (body.isNotEmpty() && !replying) {
+                                replying = true
                                 scope.launch {
-                                    runCatching { host.client.reply(artifactId, thread.id, body) }
-                                        .onSuccess { onRefreshComments() }
+                                    runCatching { host.sendOnce.comments.reply(artifactId, thread.id, body) }
+                                        .onSuccess {
+                                            if (replyingThreadId == thread.id && replyDraft.trim() == body) {
+                                                replyDraft = ""
+                                                replyingThreadId = null
+                                            }
+                                            onRefreshComments()
+                                        }
                                         .onFailure { app.showToast(it.message ?: YuyuStrings.t("Failed")) }
+                                    replying = false
                                 }
                             }
                         },
@@ -6085,7 +6090,7 @@ private fun CommentsBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                val canPost = newCommentText.trim().isNotEmpty()
+                val canPost = !posting && newCommentText.trim().isNotEmpty()
                 Box(
                     modifier = Modifier
                         .size(32.dp)
@@ -6093,7 +6098,8 @@ private fun CommentsBottomSheet(
                         .background(if (canPost) colors.primaryBg else Color.Transparent)
                         .clickable(enabled = canPost) {
                             val body = newCommentText.trim()
-                            newCommentText = ""
+                            if (posting || body.isEmpty()) return@clickable
+                            posting = true
                             scope.launch {
                                 runCatching {
                                     host.client.comment(
@@ -6101,8 +6107,11 @@ private fun CommentsBottomSheet(
                                         CommentAnchor.page(headVersion, defaultPage, defaultPath),
                                         body,
                                     )
-                                }.onSuccess { onRefreshComments() }
-                                    .onFailure { app.showToast(it.message ?: YuyuStrings.t("Failed")) }
+                                }.onSuccess {
+                                    if (newCommentText.trim() == body) newCommentText = ""
+                                    onRefreshComments()
+                                }.onFailure { app.showToast(it.message ?: YuyuStrings.t("Failed")) }
+                                posting = false
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -6188,36 +6197,18 @@ private fun CommentsBottomSheet(
                         icon = YuyuIcon.Send,
                         enabled = !sending && host.isOnline,
                         onClick = {
+                            if (sending) return@YuyuButton
                             sending = true
                             scope.launch {
-                                val promptText = ArtifactComments.prompt(
-                                    artifactId = artifactId,
-                                    title = title,
-                                    version = headVersion,
-                                    threads = pendingThreads,
-                                )
-                                val sentThreadIds = pendingThreads.map { it.id }
-                                suspend fun arrived() {
-                                    host.client.markSent(artifactId, sentThreadIds, selectedSession.id)
-                                    onRefreshComments()
-                                }
                                 runCatching {
-                                    host.sendOnce.send(
-                                        place = "comments",
-                                        to = selectedSession.id,
-                                        sent = listOf(
-                                            ArtifactComments.sent(artifactId, title, headVersion, pendingThreads),
-                                        ),
-                                        arrived = { runCatching { arrived() } },
-                                    ) { requestId ->
-                                        host.client.queue(
-                                            selectedSession.id,
-                                            listOf(UserContent.Text(promptText)),
-                                            requestId = requestId,
-                                        )
-                                    }
-                                    arrived()
-                                }.onSuccess {
+                                    val delivered = host.sendOnce.comments.send(
+                                        artifactId, title, headVersion, pendingThreads, selectedSession.id,
+                                        onConfirmed = onRefreshComments,
+                                    )
+                                    onRefreshComments()
+                                    delivered
+                                }.onSuccess { delivered ->
+                                    if (!delivered) return@onSuccess
                                     app.showToast(
                                         message = YuyuStrings.t("Sent to session"),
                                         actionLabel = YuyuStrings.t("Open"),
