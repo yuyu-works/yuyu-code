@@ -69,6 +69,7 @@ import {
   clearArtifactScrollForPanelArtifact,
   migrateArtifactScrollPanel,
   setViewerState,
+  type OpenArtifactOptions,
 } from '@renderer/stores/artifact-viewer'
 import {
   allPanes,
@@ -3829,35 +3830,17 @@ export const MAIN_ARTIFACT_PANEL = 'main'
  * Shows an artifact in the viewer, in place of what the main area shows; `page`, a canvas page's
  * id, or `slide`, a deck's slide from 1, is where it opens.
  */
-export function openArtifact(
-  id: string,
-  {
-    history = false,
-    page,
-    slide,
-    version,
-  }: {
-    history?: boolean
-    page?: string
-    slide?: number
-    version?: number | null
-  } = {},
-): void {
+export function openArtifact(id: string, options: OpenArtifactOptions = {}): void {
+  const { history = false, page, slide, version } = options
   guardViewChange(() => {
     if (version !== undefined) setViewerState(id, { version })
     useViewStore.setState((s) => {
       const sideArtifactPage = { ...s.sideArtifactPage }
-      if (page)
+      if (page || slide)
         sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
           artifactId: id,
-          pageId: page,
-          seq: ++pageRequests,
-        }
-      else if (slide)
-        sideArtifactPage[MAIN_ARTIFACT_PANEL] = {
-          artifactId: id,
-          pageId: '',
-          slide,
+          pageId: page || '',
+          ...(!page && { slide }),
           seq: ++pageRequests,
         }
       else delete sideArtifactPage[MAIN_ARTIFACT_PANEL]

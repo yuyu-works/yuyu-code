@@ -11,6 +11,14 @@ import {
 /** What the viewer lets the user do with the content: look, pin comments, or change it. */
 export type ViewerMode = 'view' | 'comment' | 'edit'
 
+export interface OpenArtifactOptions {
+  history?: boolean
+  page?: string
+  slide?: number
+  /** Omit to keep the current selection, or use null for the latest version. */
+  version?: number | null
+}
+
 /** What the right card holds, one at a time; an element picked in Edit shows its look over these. */
 export type RightCard = 'comments' | 'history' | 'tweaks' | 'mermaid' | 'props'
 
