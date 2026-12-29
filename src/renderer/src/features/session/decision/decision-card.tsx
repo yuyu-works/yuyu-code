@@ -677,6 +677,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     return raw?.kind === 'decision' ? raw : undefined
   })
   const { answering, error, away, send, revision } = useDecisionAnswer(sessionId, entry)
+  const canPick = useCallback(() => performance.now() >= revision.current.until, [revision])
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
@@ -701,7 +702,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     if (
       pageIsKept(sessionId) ||
       pendingAnswer(entryKey(sessionId, entry.id), entry.version) ||
-      performance.now() < revision.current.until ||
+      !canPick() ||
       !selectedOption ||
       away ||
       answering !== null ||
