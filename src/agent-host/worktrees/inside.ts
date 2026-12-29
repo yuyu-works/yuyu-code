@@ -224,12 +224,21 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (tags?.length === 0 && packedAt <= moves[0].at) known.push('--tags')
     if (ownGitDirs.some((dir) => isInside(gitDir, dir, platform))) {
       const { to } = moves.at(-1)!
-      const url = (await askGitDir(gitDir, 'remote', 'get-url', 'origin').catch(() => '')).trim()
-      if (!url) return known
-      // As git writes it down: without a user, a password, and slashes or `.git` at the end.
-      const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
       const fetched = await readFile(p.join(gitDir, 'FETCH_HEAD'), 'utf8').catch(() => '')
-      if (fetched.split('\n').includes(`${to}\t\t'${to}' of ${from}`)) known.push(to)
+      const prefix = `${to}\t\t'${to}' of `
+      const pins = fetched.split('\n').filter((line) => line.startsWith(prefix))
+      if (pins.length === 0) return known
+      const remotes = (await askGitDir(gitDir, 'remote')).split(/\r?\n/)
+      for (const name of remotes) {
+        if (!name) continue
+        const url = (await askGitDir(gitDir, 'remote', 'get-url', '--', name)).trim()
+        // Git omits credentials, trailing slashes and the .git suffix in FETCH_HEAD.
+        const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
+        if (from && pins.includes(prefix + from)) {
+          known.push(to)
+          break
+        }
+      }
     }
     return known
   }

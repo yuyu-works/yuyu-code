@@ -606,6 +606,35 @@ it('checks a submodule without origin against its remote branches', async () => 
   expect(await isThere(work.at)).toBe(false)
 })
 
+it.each([false, true])('checks a pin fetched from upstream (later fetch: %s)', async (later) => {
+  const work = await makeWork(['app'])
+  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+  const part = goOffBranch(path.join(work.at, 'part'), work.origin)
+  git(part, 'remote', 'rename', 'origin', 'upstream')
+  expect(git(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
+  if (later) {
+    git(part, 'fetch', '-q', '--prune', 'upstream')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({
+      found: { path: part, reason: 'unpushed' },
+    })
+    expect(await isThere(part)).toBe(true)
+    return
+  }
+  await cleanUpHidden(work)
+  expect(await isThere(work.at)).toBe(false)
+})
+
+it('checks an upstream pin when only the worktree registration remains', async () => {
+  const work = await makeWork(['app'])
+  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+  const part = goOffBranch(path.join(work.at, 'part'), work.origin)
+  git(part, 'remote', 'rename', 'origin', 'upstream')
+  const gitDir = partGitDir(work.at)
+  await rm(work.at, { recursive: true })
+  await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+  expect(await isThere(gitDir)).toBe(false)
+})
+
 describe('a missing worktree with a submodule', () => {
   async function missing(names: readonly string[] = ['app'], pushed = false) {
     const work = await makeWork(names)
