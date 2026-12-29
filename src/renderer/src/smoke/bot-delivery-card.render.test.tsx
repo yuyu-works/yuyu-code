@@ -138,6 +138,16 @@ function waitingActions(request: BotRequest) {
   return within(card!)
 }
 
+// Both the actionable follow-up and the read-only rework live in protected shadow roots.
+function quietCard(request: BotRequest) {
+  const view = mountDeliveryCard(request)
+  expect(view.container.querySelector('[data-attn]')).toBeNull()
+  const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard')
+  if (!card) throw new Error(`Missing protected delivery card for ${request.id}`)
+  expect(card.hasAttribute('data-attn')).toBe(false)
+  return within(card)
+}
+
 const STUCK_WITH_PR: BotDelivery = {
   summary: 'Fix sync dotfile export (#12422)',
   checks: [{ name: 'Tests', ok: true, count: 82 }],
@@ -266,23 +276,24 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       passedInChat: true,
       reportedAt: 1_500,
     }
-    const followUpView = mountDeliveryCard(makeRequest('r-followup', 'delivered', afterFollowUp))
     // Attention ring clears when chat continues, yet the unsettled worktree stays actionable.
-    expect(followUpView.container.querySelector('[data-attn]')).toBeNull()
-    expect(screen.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    const followUp = quietCard(makeRequest('r-followup', 'delivered', afterFollowUp))
+    expect(followUp.getByRole('button', { name: /Merge into main/i })).toBeTruthy()
+    expect(followUp.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+    expect(followUp.getByRole('button', { name: /Discard/i })).toBeTruthy()
     cleanup()
 
     const reworked: BotDelivery = {
       ...afterFollowUp,
     }
     delete reworked.passedInChat
-    const reworkedView = mountDeliveryCard(makeRequest('r-reworked', 'delivered', reworked))
-    expect(reworkedView.container.querySelector('[data-attn]')).toBeNull()
+    const reworkedCard = quietCard(makeRequest('r-reworked', 'delivered', reworked))
     expect(screen.queryByRole('button', { name: /Merge into main/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
-    expect(screen.getByText(/Continued in chat/i)).toBeTruthy()
+    expect(reworkedCard.queryByRole('button', { name: /Merge into main/i })).toBeNull()
+    expect(reworkedCard.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(reworkedCard.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(reworkedCard.getByText(/Continued in chat/i)).toBeTruthy()
   })
 })
