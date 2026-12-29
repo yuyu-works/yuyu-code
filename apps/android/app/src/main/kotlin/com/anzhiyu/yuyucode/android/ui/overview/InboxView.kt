@@ -80,6 +80,7 @@ import com.anzhiyu.yuyucode.android.ui.teams.DeviceToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.WaitingDeviceMark
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.title
+import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
@@ -131,6 +132,14 @@ internal fun resolveInboxTarget(
     if (matches.map { it.hostId }.distinct().size > 1) return null
     if (address.startsWith("request:") && matches.size != 1) return null
     return matches.firstOrNull()?.key
+}
+
+/** Keep a waiting hand-off reachable when the same sender posts a later status report. */
+internal fun InboxSenderThread.waitingMessage(nowMs: Long): AgentInboxItem? {
+    if (isMuted) return null
+    return allItems.firstOrNull {
+        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN && (it.laterAtMs ?: 0) <= nowMs
+    }
 }
 
 private fun OverviewReviewItem.target(): InboxTarget = when (this) {
@@ -227,13 +236,25 @@ internal fun InboxView(
         }
     }
     val selected = (requests + allMessages).firstOrNull { it.key == selectedKey }
+    // Once an answer hides its request, return to the list without opening an unrelated
+    // action. A stale external link stays on its missing-item page until dismissed.
+    var opened by remember(selectedKey) { mutableStateOf<AnswerableItem?>(null) }
+    LaunchedEffect(selectedKey, selected != null) {
+        if (selected != null) opened = selected.answerable(snapshot)
+        else if (opened != null && (parentId.isNullOrBlank() || opened?.answeredHere?.invoke() == true)) {
+            selectedKey = null
+        }
+    }
     val selectedThread = (selected as? OverviewReviewItem.InboxMessage)?.let { chosen ->
         threads.firstOrNull { it.hostId == chosen.host.id && it.sender == chosen.item.effectiveSender }
     }
 
-    val rows = remember(requests, allMessages, threads) {
-        val latest = allMessages.associateBy { it.host.id to it.item.id }
-        requests + threads.mapNotNull { latest[it.hostId to it.latest.id] }.sortedBy { it.deferred }
+    val rows = remember(requests, allMessages, threads, now) {
+        val messages = allMessages.associateBy { it.host.id to it.item.id }
+        requests + threads.mapNotNull { thread ->
+            val front = thread.waitingMessage(now) ?: thread.latest
+            messages[thread.hostId to front.id]
+        }.sortedBy { it.deferred }
     }
     val projects = rows.mapNotNull { it.projectPath() }.distinct().sorted()
     var project by rememberSaveable(scopedHost) { mutableStateOf<String?>(null) }
@@ -244,21 +265,22 @@ internal fun InboxView(
         visibleThreads[it.host.id to it.item.effectiveSender]
     }
     val (needsYou, notices) = filtered.partition {
-        it !is OverviewReviewItem.InboxMessage || (it.item.kind == AgentInboxKind.HAND_OFF &&
-            it.item.status == AgentInboxStatus.OPEN && !it.deferred)
+        it !is OverviewReviewItem.InboxMessage || threadFor(it)?.waitingMessage(now) != null
     }
-    val (unread, read) = notices.partition { threadFor(it)?.hasUnread == true }
+    fun isUnread(row: OverviewReviewItem): Boolean = threadFor(row)?.allItems?.any { it.unread } == true
+    val (unread, read) = notices.partition(::isUnread)
     val visible = needsYou + unread + read
     val tracker = remember { InboxDetailReadTracker() }
     LaunchedEffect(foreground, selectedThread, selectedKey) {
-        if (selectedThread == null) tracker.reset()
-        val current = selectedThread
-        if (tracker.shouldAutoMarkSenderRead(current, selected != null, foreground) && current != null && selected != null) {
-            if (selected is OverviewReviewItem.InboxMessage && current.latest.id == selected.item.id) {
-                app.agentInbox.markSenderRead(selected.host, current)
-            } else if (selected is OverviewReviewItem.InboxMessage) {
-                app.agentInbox.markRead(selected.host, selected.item.id)
-            }
+        if (selectedThread == null || selected !is OverviewReviewItem.InboxMessage) {
+            tracker.reset()
+            return@LaunchedEffect
+        }
+        // Reading an earlier notification does not expose the latest message's contents.
+        val current = if (selectedThread.latest.id == selected.item.id) selectedThread
+            else selectedThread.copy(latest = selected.item, earlier = emptyList())
+        if (tracker.shouldAutoMarkSenderRead(current, true, foreground)) {
+            app.agentInbox.markSenderRead(selected.host, current)
         }
     }
 
@@ -288,6 +310,7 @@ internal fun InboxView(
             onNavigate(AppRoute.BotPage(row.host.id, thread.sender.id))
         } else {
             tracker.reset()
+            if (thread != null && selectedKey == row.key) app.agentInbox.markSenderRead(row.host, thread)
             initial = false
             selectedKey = row.key
         }
@@ -314,11 +337,11 @@ internal fun InboxView(
                     item(key = "inbox-toolbar") {
                         InboxToolbar(
                             projects, activeProject, onBack, onProject = { project = it },
-                            hasUnread = filtered.any { threadFor(it)?.hasUnread == true },
+                            hasUnread = filtered.any(::isUnread),
                             onRead = {
                                 filtered.forEach { row ->
                                     threadFor(row)?.let { thread ->
-                                        if (thread.hasUnread) app.agentInbox.markSenderRead(row.host, thread)
+                                        app.agentInbox.markSenderRead(row.host, thread)
                                     }
                                 }
                             },
@@ -371,7 +394,8 @@ internal fun InboxView(
                             InboxRow(
                                 title = title, subtitle = subtitle, preview = row.title,
                                 time = formatCompactRelativeMs(row.timestampMs, now),
-                                selected = wide && selectedKey == item.key,
+                                selected = wide && (selectedKey == item.key ||
+                                    (thread != null && selectedThread?.scopedSender == thread.scopedSender)),
                                 onClick = { open(item) },
                                 mark = { ReviewItemLeadMark(item, states) },
                                 menu = if (thread == null) null else {
@@ -418,7 +442,7 @@ internal fun InboxView(
                         key(selected.key) {
                             AnswerPauseScope(pause) {
                                 OverviewDecisionStage(
-                                    app, selected, selectionIndex.coerceAtLeast(0),
+                                    app, selected, if (parentId.isNullOrBlank()) selectionIndex.coerceAtLeast(0) else 0,
                                     if (selectionIndex < 0 || !parentId.isNullOrBlank()) 1 else visible.size,
                                     embeddedInSplit = wide,
                                     allHostStates = states, outputsByHost = outputs, answersByHost = answers,

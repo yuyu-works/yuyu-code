@@ -13,13 +13,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.kit.client.agentInboxAnswer
 import com.anzhiyu.yuyucode.kit.client.agentInboxArchive
-import com.anzhiyu.yuyucode.kit.client.agentInboxArchiveReports
 import com.anzhiyu.yuyucode.kit.client.agentInboxLater
 import com.anzhiyu.yuyucode.kit.client.agentInboxListResponse
 import com.anzhiyu.yuyucode.kit.client.agentInboxMute
 import com.anzhiyu.yuyucode.kit.client.agentInboxRemoveSender
 import com.anzhiyu.yuyucode.kit.client.agentInboxRestoreSender
-import com.anzhiyu.yuyucode.kit.client.agentInboxMarkAllRead
 import com.anzhiyu.yuyucode.kit.client.agentInboxMarkRead
 import com.anzhiyu.yuyucode.kit.client.agentInboxReopen
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -34,29 +32,10 @@ import com.anzhiyu.yuyucode.kit.model.LegacyUnarchiveFallback
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
-import com.anzhiyu.yuyucode.kit.model.applyAgentInboxArchiveReports
 import com.anzhiyu.yuyucode.kit.model.applyAgentInboxEvent
 import com.anzhiyu.yuyucode.kit.model.applyAgentInboxList
-import com.anzhiyu.yuyucode.kit.model.applyAgentInboxMarkAllRead
 import com.anzhiyu.yuyucode.kit.model.defaultAgentInboxAnswerLabel
 import com.anzhiyu.yuyucode.kit.model.removeAgentInboxHost
-
-/** Locally captured record of a blocking decision or Bot worktree delivery resolved in this app session. */
-data class DoneBlockingRecord(
-    val key: String,
-    val hostId: String,
-    val sessionId: String?,
-    val taskId: String?,
-    val botId: String?,
-    val agentId: String?,
-    val projectPath: String?,
-    val title: String,
-    val answerLabel: String,
-    val declined: Boolean,
-    val note: String? = null,
-    val answeredAtMs: Long,
-    val draftKey: String? = null,
-)
 
 /** Suggestions preview a reply separately from a handwritten note. */
 data class InboxReplyDraft(
@@ -104,10 +83,7 @@ private suspend fun <T> HostModel.withInboxRestore(item: AgentInboxItem, action:
     }
 }
 
-/**
- * Multi-host reactive store for non-blocking `agentInbox.*` messages plus ephemeral Overview
- * workbench state (deferred blocking items, locally resolved blocking history, dismissed alerts).
- */
+/** Inbox messages, per-request drafts and deferred approvals across computers. */
 class AgentInboxStore(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -117,12 +93,6 @@ class AgentInboxStore(
 
     private val _deferredBlocking = MutableStateFlow<Map<String, Long>>(emptyMap())
     val deferredBlocking: StateFlow<Map<String, Long>> = _deferredBlocking.asStateFlow()
-
-    private val _recentDoneBlocking = MutableStateFlow<List<DoneBlockingRecord>>(emptyList())
-    val recentDoneBlocking: StateFlow<List<DoneBlockingRecord>> = _recentDoneBlocking.asStateFlow()
-
-    private val _dismissedAlerts = MutableStateFlow<Set<String>>(emptySet())
-    val dismissedAlerts: StateFlow<Set<String>> = _dismissedAlerts.asStateFlow()
 
     // An optimistic answer can close the detail page before the host confirms it.
     private data class DraftKey(val hostId: String, val itemId: String, val blocking: Boolean = false)
@@ -189,7 +159,6 @@ class AgentInboxStore(
         replies.keys.filter { it.hostId == hostId }.forEach { replies.remove(it) }
         replying.keys.filter { it.hostId == hostId }.forEach { replying.remove(it) }
         _state.update { cur -> removeAgentInboxHost(cur, hostId) }
-        _recentDoneBlocking.update { list -> list.filterNot { it.hostId == hostId } }
     }
 
     /** Settle only the optimistic change owned by this call. A live event can arrive first. */
@@ -211,8 +180,11 @@ class AgentInboxStore(
         snapshot: InboxReplyDraft = draft(host.id, itemId),
     ): Result<AgentInboxItem> {
         fun changed() = IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again."))
+        val key = DraftKey(host.id, itemId)
         val prev = _state.value.itemFor(host.id, itemId)
-        if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
+        if (prev?.status != AgentInboxStatus.OPEN || isReplying(host.id, itemId) ||
+            (reviewed != null && !prev.matchesInboxReview(reviewed))
+        ) {
             return Result.failure(changed())
         }
         val at = nowMs().toDouble()
@@ -231,13 +203,17 @@ class AgentInboxStore(
         )
         replaceIfCurrent(host.id, prev, optimistic)
         if (_state.value.itemFor(host.id, itemId) !== optimistic) return Result.failure(changed())
+        // The optimistic done page must not offer the submitted note as a new follow-up.
+        replying[key] = true
         return try {
             val updated = host.withInboxRestore(prev) {
                 host.client.agentInboxAnswer(itemId, answer, label)
             }
             if (updated.id != itemId || updated.status != AgentInboxStatus.DONE) throw changed()
             replaceIfCurrent(host.id, optimistic, updated)
-            if (_state.value.itemFor(host.id, itemId) != updated) return Result.failure(changed())
+            if (_state.value.itemFor(host.id, itemId)?.matchesInboxReview(updated) != true ||
+                (updated.done?.answer != null && updated.done?.answer != answer)
+            ) return Result.failure(changed())
             // Reference identity distinguishes identical text entered again after submission.
             if (updated.done?.answer == answer && drafts[DraftKey(host.id, itemId)] === snapshot) {
                 val sent = (answer as? AgentInboxAnswer.Response)?.text
@@ -249,6 +225,8 @@ class AgentInboxStore(
             replaceIfCurrent(host.id, optimistic, prev)
             if (t is CancellationException) throw t
             Result.failure(t)
+        } finally {
+            replying.remove(key)
         }
     }
 
@@ -300,7 +278,8 @@ class AgentInboxStore(
 
     internal fun markSenderRead(host: HostModel, thread: InboxSenderThread, unread: Boolean = false) {
         if (host.id != thread.hostId) return
-        for (item in thread.allItems) if (item.unread != unread) markRead(host, item.id, unread)
+        if (unread) markRead(host, thread.latest.id, unread = true)
+        else for (item in thread.allItems) if (item.unread) markRead(host, item.id)
     }
 
     internal suspend fun setMuted(host: HostModel, thread: InboxSenderThread): Result<Unit> =
@@ -354,31 +333,6 @@ class AgentInboxStore(
         }
     }
 
-    /** Marks all unread inbox items across [hosts] (or scoped to [hostFilter]) as read. */
-    suspend fun markAllRead(hosts: List<HostModel>, hostFilter: String? = null) {
-        val result = applyAgentInboxMarkAllRead(_state.value, hostFilter = hostFilter)
-        if (result.affectedHosts.isEmpty()) return
-        _state.value = result.state
-        val hostsById = hosts.associateBy { it.id }
-        val failedHosts = mutableListOf<HostModel>()
-        coroutineScope {
-            result.affectedHosts.mapNotNull { hid -> hostsById[hid] }.map { host ->
-                async {
-                    try {
-                        host.client.agentInboxMarkAllRead()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        synchronized(failedHosts) { failedHosts.add(host) }
-                    }
-                }
-            }.awaitAll()
-        }
-        if (failedHosts.isNotEmpty()) {
-            loadAll(failedHosts)
-        }
-    }
-
     /** Defers an open inbox item (`agentInbox.later`) with optimistic state update. */
     suspend fun later(
         host: HostModel,
@@ -387,10 +341,12 @@ class AgentInboxStore(
         reviewed: AgentInboxItem? = null,
     ): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
-        if (reviewed != null && prev?.matchesInboxReview(reviewed) != true) return changedReview()
+        if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
+            return changedReview()
+        }
         val now = nowMs()
         val targetUntil = (untilMs ?: (now + AgentInboxConstants.DEFAULT_LATER_MS)).toDouble()
-        val optimistic = prev?.copy(
+        val optimistic = prev.copy(
             unread = false,
             laterAt = targetUntil,
             updatedAt = now.toDouble(),
@@ -408,9 +364,12 @@ class AgentInboxStore(
     }
 
     /** Reopens a resolved inbox item back to open status (`agentInbox.reopen`). */
-    suspend fun reopen(host: HostModel, itemId: String): Result<AgentInboxItem> {
+    suspend fun reopen(host: HostModel, itemId: String, reviewed: AgentInboxItem? = null): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
-        val optimistic = prev?.copy(
+        if (prev?.status != AgentInboxStatus.DONE || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
+            return changedReview()
+        }
+        val optimistic = prev.copy(
             status = AgentInboxStatus.OPEN,
             done = null,
             laterAt = null,
@@ -434,9 +393,11 @@ class AgentInboxStore(
     /** Silently archives a single open inbox item (`agentInbox.archive`). */
     suspend fun archive(host: HostModel, itemId: String, reviewed: AgentInboxItem? = null): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
-        if (reviewed != null && prev?.matchesInboxReview(reviewed) != true) return changedReview()
+        if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
+            return changedReview()
+        }
         val at = nowMs().toDouble()
-        val optimistic = prev?.copy(
+        val optimistic = prev.copy(
             status = AgentInboxStatus.DONE,
             unread = false,
             laterAt = null,
@@ -461,63 +422,8 @@ class AgentInboxStore(
         }
     }
 
-    /** Bulk-archives open report notices across [hosts] (or scoped to [hostFilter]). */
-    suspend fun archiveReports(
-        hosts: List<HostModel>,
-        hostFilter: String? = null,
-        autoGeneratedOnly: Boolean = false,
-    ): Int {
-        val optimistic = applyAgentInboxArchiveReports(
-            state = _state.value,
-            autoGeneratedOnly = autoGeneratedOnly,
-            hostFilter = hostFilter,
-            atMs = nowMs(),
-        )
-        if (optimistic.affectedHosts.isEmpty()) return 0
-        _state.value = optimistic.state
-        val hostsById = hosts.associateBy { it.id }
-        var total = 0
-        val failedHosts = mutableListOf<HostModel>()
-        coroutineScope {
-            optimistic.affectedHosts.mapNotNull { hid -> hostsById[hid] }.map { host ->
-                async {
-                    try {
-                        val archived = host.client.agentInboxArchiveReports(autoGeneratedOnly)
-                        synchronized(failedHosts) { total += archived }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        synchronized(failedHosts) { failedHosts.add(host) }
-                    }
-                }
-            }.awaitAll()
-        }
-        if (failedHosts.isNotEmpty()) {
-            loadAll(failedHosts)
-        }
-        return if (total > 0) total else optimistic.count
-    }
-
     /** Moves a blocking request key to the bottom of the blocking tier for this session. */
     fun deferBlocking(key: String) {
         _deferredBlocking.update { cur -> cur + (key to nowMs()) }
-    }
-
-    /** Records a resolved blocking request or Bot worktree delivery for View 3 (`Resolved`). */
-    fun recordDoneBlocking(record: DoneBlockingRecord) {
-        _recentDoneBlocking.update { cur ->
-            (listOf(record) + cur.filterNot { it.key == record.key }).take(MAX_DONE_BLOCKING_RECORDS)
-        }
-    }
-
-    /** Dismisses an alert strip entry for the current session. */
-    fun dismissAlert(alertId: String) {
-        _dismissedAlerts.update { cur ->
-            if (alertId in cur) cur else (cur + alertId).toList().takeLast(30).toSet()
-        }
-    }
-
-    private companion object {
-        const val MAX_DONE_BLOCKING_RECORDS = 50
     }
 }

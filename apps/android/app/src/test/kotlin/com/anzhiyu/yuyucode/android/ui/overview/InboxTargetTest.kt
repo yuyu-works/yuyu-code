@@ -1,5 +1,31 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.RequestStore
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.DecisionEntry
+import com.anzhiyu.yuyucode.kit.model.DecisionOption
+import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.model.SessionAttention
+import com.anzhiyu.yuyucode.kit.model.SessionOrigin
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.Dispatchers
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -34,5 +60,74 @@ class InboxTargetTest {
         assertEquals("first", resolveInboxTarget(targets, "home", "blocking:wait", "s1"))
         assertNull(resolveInboxTarget(targets, "home", "inbox:expired", null))
         assertNull(resolveInboxTarget(targets, "home", "", null))
+    }
+
+    @Test
+    fun aWaitingHandOffSurvivesANewerReportFromItsSender() {
+        val question = AgentInboxItem(
+            id = "q", sessionId = "s", kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION, title = "Choose the plan",
+        )
+        val report = question.copy(id = "r", kind = AgentInboxKind.REPORT, renderKind = AgentInboxRenderKind.REPORT)
+        val thread = InboxSenderThread("home", report.effectiveSender, report, listOf(question), false, false)
+        assertEquals(question, thread.waitingMessage(10L))
+        assertNull(thread.copy(isMuted = true).waitingMessage(10L))
+        val deferred = thread.copy(earlier = listOf(question.copy(laterAt = 100.0)))
+        assertNull(deferred.waitingMessage(90L))
+        assertEquals(question.id, deferred.waitingMessage(100L)?.id)
+    }
+
+    @Test
+    fun inboxRequestRowsIncludeVisualDecisionsAsNonBatchable() {
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 42 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined, nowMs = { 130_000L },
+        )
+        try {
+            val session = SessionSummary(
+                id = "s", agentId = "codex", projectPath = "/work", title = "Layout",
+                status = SessionStatus.AWAITING_PERMISSION, permissionCount = 1, attention = SessionAttention.PERMISSION,
+                createdAt = 10.0, updatedAt = 120_000.0, origin = SessionOrigin.USER,
+            )
+            val state = HostUiState(
+                id = host.id, name = host.knownHost.name, linkVisual = HostLinkVisual.Online,
+                sessions = listOf(session), loaded = true,
+            )
+            fun row(request: ThreadRequest): OverviewReviewRowPresentation {
+                val entry = WaitingRequestEntry(
+                    id = request.id,
+                    needItem = NeedItem(
+                        host = host, hostState = state, node = null, kind = NeedItem.Kind.Session(session),
+                        parentTitle = null, askedAt = session.updatedAt,
+                    ),
+                    request = request,
+                    askedAt = session.updatedAt,
+                )
+                val item = OverviewReviewItem.Blocking(request.id, entry, host, state, 120_000L, deferred = false)
+                return buildReviewRowPresentation(item, emptyMap(), RequestStore.Snapshot(), emptyMap(), showHost = false)
+            }
+            val decision = row(ThreadRequest.Decision(DecisionEntry(
+                id = "dec-1", at = 120_000.0, title = "Pick header layout",
+                options = listOf(DecisionOption(id = "a", label = "A", summary = "Compact")),
+            )))
+            assertEquals("Pick header layout", decision.title)
+            assertFalse(decision.batchEligible)
+            fun permission(command: String, risk: PermissionRisk) = row(ThreadRequest.Permission(
+                tool = ToolEntry(
+                    id = "tool", title = "Run command", toolKind = ToolEntry.Kind.EXECUTE,
+                    rawInput = command, status = ToolEntry.Status.PENDING,
+                ),
+                permission = PendingPermission(
+                    requestId = "approval", risk = risk,
+                    options = listOf(PendingPermission.Option("once", "Allow once", PermissionKind.ALLOW_ONCE)),
+                ),
+            ))
+            assertTrue(permission("swift test", PermissionRisk.SAFE).batchEligible)
+            val destructive = permission("git worktree remove --force ../old", PermissionRisk.DESTRUCTIVE)
+            assertFalse(destructive.batchEligible)
+            assertEquals(InboxKindTone.Destructive, destructive.kindTone)
+        } finally {
+            host.stop()
+        }
     }
 }

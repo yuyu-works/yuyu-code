@@ -138,6 +138,45 @@ class OverviewDecisionUndoTest {
     }
 
     @Test
+    fun `a pending answer is not a new follow up and undo cannot reopen a different answer`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("agentInbox.list") {
+                buildJsonObject { put("items", buildJsonArray { add(inboxItemJson("msg", "open")) }) }
+            }
+            .handle("agentInbox.answer") {
+                gate.await()
+                buildJsonObject { put("item", inboxItemJson("msg", "done")) }
+            }
+        val host = testHost(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.load(host)
+            val original = requireNotNull(store.state.value.itemFor(host.id, "msg"))
+            store.editDraft(host.id, "msg") { it.copy(text = "Go ahead") }
+            val draft = store.draft(host.id, "msg")
+            launch { store.answer(host, "msg", AgentInboxAnswer.Response(text = draft.text), reviewed = original) }
+            testScheduler.runCurrent()
+            val optimistic = requireNotNull(store.state.value.itemFor(host.id, "msg"))
+            assertTrue(store.isReplying(host.id, "msg"))
+            assertTrue(store.sendFollowUp(host, optimistic, draft).isFailure)
+            store.receive(host.id, AgentInboxChangedPayload(item = original))
+            assertTrue(store.answer(host, "msg", AgentInboxAnswer.Decline, reviewed = original).isFailure)
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertFalse(store.isReplying(host.id, "msg"))
+            assertEquals(1, channel.recorded.count { it.method == "agentInbox.answer" })
+            assertFalse(channel.recorded.any { it.method == "sessions.queue" })
+            store.receive(host.id, AgentInboxChangedPayload(item = optimistic.copy(title = "New decision")))
+            assertTrue(store.reopen(host, "msg", reviewed = optimistic).isFailure)
+            assertFalse(channel.recorded.any { it.method == "agentInbox.reopen" })
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
     fun `only the acknowledged draft is consumed across a decline and later edits`() = runTest {
         val gate = CompletableDeferred<Unit>()
         val channel = FixtureChannel()
@@ -250,7 +289,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.archive(host, "inb-1") },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Archived"),
                 shouldAutoBack = true,
                 isStageStillActive = { stageActive.get() },
@@ -335,7 +374,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.archive(host, "inb-1") },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Archived"),
                 shouldAutoBack = true,
                 isStageStillActive = { stageActive.get() },
@@ -412,7 +451,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.answer(host, "inb-1", AgentInboxAnswer.Decline) },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Declined"),
                 shouldAutoBack = true,
                 isStageStillActive = { stageActive.get() },
@@ -831,7 +870,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.answer(host, "inb-1", AgentInboxAnswer.Response(text = "Ship it")) },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Sent — it'll take it from here"),
                 shouldAutoBack = false,
                 isStageStillActive = { stageActive.get() },
@@ -856,7 +895,7 @@ class OverviewDecisionUndoTest {
             launchOverviewInboxDecision(
                 launchAction = { block -> appActionScope.launch { block() } },
                 perform = { store.answer(host, "inb-1", AgentInboxAnswer.Response(text = "Ship it")) },
-                reopen = { store.reopen(host, "inb-1") },
+                reopen = { store.reopen(host, "inb-1", it) },
                 successMessage = YuyuStrings.t("Sent — it'll take it from here"),
                 shouldAutoBack = false,
                 isStageStillActive = { stageActive.get() },

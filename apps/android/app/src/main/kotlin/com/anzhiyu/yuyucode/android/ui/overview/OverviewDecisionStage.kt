@@ -52,9 +52,9 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
-import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NeedItem
@@ -126,6 +126,8 @@ import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskView
+import com.anzhiyu.yuyucode.kit.model.DecisionOption
+import com.anzhiyu.yuyucode.kit.model.DecisionOptionPreview
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
@@ -136,6 +138,7 @@ import com.anzhiyu.yuyucode.kit.model.resolveAgentInboxSentFeedback
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import com.anzhiyu.yuyucode.android.ui.requests.DecisionPreviewView
 import com.anzhiyu.yuyucode.android.ui.requests.AllowStep
 import com.anzhiyu.yuyucode.android.ui.requests.allowStep
 
@@ -377,41 +380,6 @@ internal fun OverviewDecisionStage(
         }
     }
 
-    fun recordBlockingResolved(
-        title: String,
-        answerLabel: String,
-        declined: Boolean,
-        note: String? = null,
-    ) {
-        val botId = when (item) {
-            is OverviewReviewItem.Blocking -> item.entry.needItem.bot(allHostStates)?.botId
-            is OverviewReviewItem.BotWorktreeDelivery -> item.request.botId
-            is OverviewReviewItem.InboxMessage -> item.item.botId
-        }
-        val agentId = when (item) {
-            is OverviewReviewItem.Blocking -> item.entry.needItem.agentIds.firstOrNull()
-            is OverviewReviewItem.BotWorktreeDelivery -> item.request.agentId
-            is OverviewReviewItem.InboxMessage -> item.item.agentId
-        }
-        app.agentInbox.recordDoneBlocking(
-            DoneBlockingRecord(
-                key = "${item.key}@${System.currentTimeMillis()}",
-                draftKey = item.key,
-                hostId = item.host.id,
-                sessionId = sessionId,
-                taskId = taskId,
-                botId = botId,
-                agentId = agentId,
-                projectPath = projectPath.takeIf { it.isNotBlank() },
-                title = title,
-                answerLabel = answerLabel,
-                declined = declined,
-                note = note?.trim()?.takeIf { it.isNotEmpty() },
-                answeredAtMs = System.currentTimeMillis(),
-            ),
-        )
-    }
-
     fun showFailedDecisionNote(
         client: HostClient,
         sid: String,
@@ -509,11 +477,10 @@ internal fun OverviewDecisionStage(
                     onOpenSource = openSourceLabelAndAction.second,
                     onOpenLink = ::openLink,
                     onNavigate = onNavigate,
-                    onResolved = { label, declined, undoSid ->
+                    onResolved = { label, undoSid ->
                         val targetHost = item.host
                         val targetActive = itemActive
                         val shouldAutoBack = !embeddedInSplit && totalCount <= 1
-                        recordBlockingResolved(row.title, label, declined)
                         if (shouldAutoBack && targetActive.get()) onBack()
                         val onUndo: (suspend () -> Unit)? = undoSid?.let { sid ->
                             {
@@ -535,10 +502,10 @@ internal fun OverviewDecisionStage(
                     item = item,
                 )
                 is OverviewReviewItem.InboxMessage -> AgentInboxStageBody(
+                    host = item.host,
                     item = item.item.copy(
                         facts = null,
                         link = item.item.link?.takeUnless { isSafeAgentInboxUrl(it.url) },
-                        options = item.item.options.takeIf { item.item.status == AgentInboxStatus.OPEN },
                         suggestions = item.item.suggestions.takeIf { item.item.status == AgentInboxStatus.OPEN },
                     ),
                     selectedOptionId = selectedOptionId,
@@ -604,7 +571,6 @@ internal fun OverviewDecisionStage(
                             if (folds.interceptAllow(!declined)) return@PermissionStickyDock
                             val sid = item.entry.sessionId ?: return@PermissionStickyDock
                             val targetHost = item.host
-                            val targetTitle = row.title
                             val targetActive = itemActive
                             val noteText = draft.text.trim().takeIf { it.isNotEmpty() }
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
@@ -646,7 +612,6 @@ internal fun OverviewDecisionStage(
                                             if (declined) "Denied, but the note wasn't sent"
                                             else "Allowed, but the note wasn't sent",
                                         )
-                                        recordBlockingResolved(targetTitle, answerLabel, declined, note = null)
                                         if (targetActive.get() && shouldAutoBack) onBack()
                                         showFailedDecisionNote(
                                             client = targetHost.client,
@@ -660,7 +625,6 @@ internal fun OverviewDecisionStage(
                                             onUndo = onUndo,
                                         )
                                     } else {
-                                        recordBlockingResolved(targetTitle, answerLabel, declined, noteText)
                                         consumeBlockingNote()
                                         if (targetActive.get() && shouldAutoBack) onBack()
                                         onShowToast(
@@ -689,7 +653,6 @@ internal fun OverviewDecisionStage(
                         onApprove = {
                             val sid = item.entry.sessionId ?: return@PlanApprovalStickyDock
                             val targetHost = item.host
-                            val targetTitle = row.title
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draft.text.trim().takeIf { it.isNotEmpty() }
@@ -724,7 +687,6 @@ internal fun OverviewDecisionStage(
                                         null
                                     }
                                     if (noteResult != null && !noteResult.delivered) {
-                                        recordBlockingResolved(targetTitle, label, declined = false, note = null)
                                         if (targetActive.get() && shouldAutoBack) onBack()
                                         showFailedDecisionNote(
                                             client = targetHost.client,
@@ -738,7 +700,6 @@ internal fun OverviewDecisionStage(
                                             onUndo = onUndo,
                                         )
                                     } else {
-                                        recordBlockingResolved(targetTitle, label, declined = false, note = noteText)
                                         consumeBlockingNote()
                                         if (targetActive.get() && shouldAutoBack) onBack()
                                         onShowToast(label, YuyuStrings.t("Undo"), onUndo)
@@ -749,7 +710,6 @@ internal fun OverviewDecisionStage(
                         onRequestChanges = {
                             val sid = item.entry.sessionId ?: return@PlanApprovalStickyDock
                             val targetHost = item.host
-                            val targetTitle = row.title
                             val targetActive = itemActive
                             val shouldAutoBack = !embeddedInSplit && totalCount <= 1
                             val noteText = draft.text.trim().takeIf { it.isNotEmpty() }
@@ -777,7 +737,6 @@ internal fun OverviewDecisionStage(
                                         null
                                     }
                                     if (noteResult != null && !noteResult.delivered) {
-                                        recordBlockingResolved(targetTitle, label, declined = true, note = null)
                                         if (targetActive.get() && shouldAutoBack) onBack()
                                         showFailedDecisionNote(
                                             client = targetHost.client,
@@ -791,7 +750,6 @@ internal fun OverviewDecisionStage(
                                             onUndo = null,
                                         )
                                     } else {
-                                        recordBlockingResolved(targetTitle, label, declined = true, note = noteText)
                                         consumeBlockingNote()
                                         if (targetActive.get() && shouldAutoBack) onBack()
                                         onShowToast(label, null, null)
@@ -842,18 +800,13 @@ internal fun OverviewDecisionStage(
                 item = item,
                 connected = connected,
                 busy = busy,
-                onAction = { action, label ->
+                onAction = { action, _ ->
                     if (busy || !connected) return@BotWorktreeDeliveryStickyDock
                     busy = true
                     inlineError = null
                     scope.launch {
                         val targetActive = itemActive
                         val answered = {
-                            recordBlockingResolved(
-                                title = row.title,
-                                answerLabel = label,
-                                declined = action == BotDeliveryAction.DISCARD,
-                            )
                             onShowToast(YuyuStrings.t("Delivery action submitted"), null, null)
                             if (targetActive.get() && !embeddedInSplit && totalCount <= 1) onBack()
                         }
@@ -903,7 +856,7 @@ internal fun OverviewDecisionStage(
                     launchOverviewInboxDecision(
                         launchAction = app::launchPersistentAction,
                         perform = { targetHost.answers.givenHere(targetKey) { app.agentInbox.archive(targetHost, targetItemId, item.item) } },
-                        reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
+                        reopen = { app.agentInbox.reopen(targetHost, targetItemId, it) },
                         successMessage = YuyuStrings.t("Archived"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
                         isStageStillActive = { targetActive.get() },
@@ -931,7 +884,7 @@ internal fun OverviewDecisionStage(
                                 )
                             }
                         },
-                        reopen = { app.agentInbox.reopen(targetHost, targetItemId) },
+                        reopen = { app.agentInbox.reopen(targetHost, targetItemId, it) },
                         successMessage = YuyuStrings.t("Declined"),
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
                         isStageStillActive = { targetActive.get() },
@@ -986,7 +939,7 @@ internal fun OverviewDecisionStage(
                                 }
                             }
                         },
-                        reopen = { app.agentInbox.reopen(targetHost, targetItem.id) },
+                        reopen = { app.agentInbox.reopen(targetHost, targetItem.id, it) },
                         successMessage = toastText,
                         shouldAutoBack = !embeddedInSplit && totalCount <= 1,
                         isStageStillActive = { targetActive.get() },
@@ -1252,7 +1205,7 @@ private fun BlockingStageBody(
     onOpenSource: () -> Unit,
     onOpenLink: (String) -> Unit,
     onNavigate: (AppRoute) -> Unit,
-    onResolved: (label: String, declined: Boolean, undoSessionId: String?) -> Unit,
+    onResolved: (label: String, undoSessionId: String?) -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
@@ -1395,7 +1348,9 @@ private fun BlockingStageBody(
                         botMainSessionId = botMainTarget?.second ?: bot?.bot?.mainSessionId,
                         directRestrictedByHost = directRestricted,
                     )
-                    if (route is BotWorkApprovalRoute.FallbackBanner) {
+                    val requiresBotReview = req is ThreadRequest.BotWorkRequest &&
+                        req.entry.permission?.let { requiresSessionReview(it, req.entry.toolKind) } == true
+                    if (route is BotWorkApprovalRoute.FallbackBanner || requiresBotReview) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = YuyuStrings.t("Respond to this request in the Bot's chat."),
@@ -1454,7 +1409,6 @@ private fun BlockingStageBody(
                                             decision == "discard"
                                         onResolved(
                                             if (isDeclined) YuyuStrings.t("Declined") else YuyuStrings.t("Answered"),
-                                            isDeclined,
                                             if (!isDeclined) sid else null,
                                         )
                                     },
@@ -1556,7 +1510,7 @@ private fun BlockingStageBody(
                                                     }
                                                 }?.onSuccess {
                                                     item.host.scheduleRefresh()
-                                                    onResolved(YuyuStrings.t("Retry step"), false, null)
+                                                    onResolved(YuyuStrings.t("Retry step"), null)
                                                 }?.onFailure {
                                                     onError(it.message)
                                                 }
@@ -1676,6 +1630,7 @@ private fun BotWorktreeDeliveryStageBody(
 
 @Composable
 private fun AgentInboxStageBody(
+    host: HostModel,
     item: AgentInboxItem,
     selectedOptionId: String?,
     onPickOption: (String) -> Unit,
@@ -1689,7 +1644,7 @@ private fun AgentInboxStageBody(
         YuyuMarkdown(markdown = itemContext, onLinkClick = onOpenLink)
     }
 
-    if (item.kind == AgentInboxKind.DEFAULT_CHOSEN) {
+    if (item.kind == AgentInboxKind.DEFAULT_CHOSEN && item.status == AgentInboxStatus.OPEN) {
         Text(
             text = YuyuStrings.t("The agent already continued with the recommended default. Leave it as is, or pick another option to redirect it."),
             style = YuyuType.facts,
@@ -1741,12 +1696,17 @@ private fun AgentInboxStageBody(
 
     val itemOptions = item.options
     if (!itemOptions.isNullOrEmpty()) {
+        val enabled = item.status == AgentInboxStatus.OPEN
+        val selectedId = if (enabled) selectedOptionId else (item.done?.answer as? AgentInboxAnswer.Response)?.option
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemOptions.forEachIndexed { idx, opt ->
                 InboxOptionCard(
+                    host = host,
+                    sessionId = item.sessionId,
                     index = idx,
                     option = opt,
-                    selected = selectedOptionId == opt.id,
+                    enabled = enabled,
+                    selected = selectedId == opt.id,
                     onClick = { onPickOption(opt.id) },
                 )
             }
@@ -1795,8 +1755,11 @@ private fun AgentInboxStageBody(
 
 @Composable
 private fun InboxOptionCard(
+    host: HostModel,
+    sessionId: String,
     index: Int,
     option: AgentInboxOption,
+    enabled: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -1808,7 +1771,7 @@ private fun InboxOptionCard(
             .clip(shape)
             .background(if (selected) colors.selected else colors.card)
             .border(if (selected) 1.dp else 0.5.dp, if (selected) colors.ink else colors.line, shape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1853,6 +1816,22 @@ private fun InboxOptionCard(
                             color = colors.primaryInk,
                         )
                     }
+                }
+            }
+            option.preview?.let { preview ->
+                val rendered = preview.preferredImageBlob?.takeIf { it.isNotBlank() }
+                    ?.let { DecisionOptionPreview.Image(it) }
+                    ?: preview.artifactId?.takeIf { it.isNotBlank() }
+                        ?.let { DecisionOptionPreview.Artifact(it, preview.artifactVersion, preview.frame) }
+                    ?: preview.htmlBlob?.takeIf { it.isNotBlank() }?.let { DecisionOptionPreview.Html(htmlBlob = it) }
+                if (rendered != null) {
+                    DecisionPreviewView(
+                        option = DecisionOption(id = option.id, label = option.title, preview = rendered),
+                        letter = null,
+                        sessionId = sessionId,
+                        host = host,
+                        modifier = Modifier.fillMaxWidth().height(160.dp).clip(shape),
+                    )
                 }
             }
             val optSummary = option.summary
