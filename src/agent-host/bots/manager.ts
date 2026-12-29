@@ -637,6 +637,7 @@ import { RequestLedger } from './request-ledger'
 import {
   awaitingRemoteTurn,
   completedAfterWait,
+  isNewRunnerResume,
   noteInterruptedWait,
   noteRunnerResume,
   noteTurnEnd,
@@ -18574,23 +18575,16 @@ export class BotManager {
   private async noteRemoteResume(request: BotRequest, event: WorkSessionUpdate): Promise<void> {
     const { resumedAt } = event
     const { sessionId } = request
-    if (!sessionId || resumedAt === undefined || !(resumedAt > (request.remoteResumedAt ?? 0))) {
-      return
-    }
+    if (!sessionId || !isNewRunnerResume(request, resumedAt)) return
     // The remote turn owns the request before the first await, even on a clock rollback.
     const publishStart = this.reworkRearmTokens.get(request)?.pushed === false
     this.reworkRearmTokens.delete(request)
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-    request.remoteResumedAt = resumedAt
+    noteRunnerResume(request, resumedAt, request.status === 'waiting_user' && isLeftToUser(request))
     if (
       request.status !== 'paused' &&
       !BOT_TERMINAL_STATUSES.has(request.status) &&
       request.archivedAt === null
     ) {
-=======
-    noteRunnerResume(request, resumedAt, request.status === 'waiting_user' && isLeftToUser(request))
-    if (!BOT_TERMINAL_STATUSES.has(request.status) && request.archivedAt === null) {
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       const pending = this.pendingRework.get(request.id)
       if (pending) pending.resumedAt = resumedAt
       if (publishStart) this.touchRequest(request)
@@ -19081,16 +19075,10 @@ export class BotManager {
   private async settleIdleHandoffs(botId?: string, requestId?: string): Promise<void> {
     if (this.disposed) return
     const ready = (h: BotHandoffRecord) =>
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      (!options.botId || h.botId === options.botId) &&
-      !this.startingHandoffs.has(h.id) &&
-      h.phase === 'waiting_requests' &&
-=======
       (!botId || h.botId === botId) &&
       !this.startingHandoffs.has(h.id) &&
       h.phase === 'waiting_requests' &&
       (!requestId || handoffRequestIds(h).includes(requestId)) &&
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       !this.hasActiveHandoffRequests(h) &&
       !this.hasPendingMainReportForHandoff(h.botId, h) &&
       !this.hasActiveChildHandoffs(h)
@@ -19099,11 +19087,7 @@ export class BotManager {
       .sort((a, b) => a.createdAt - b.createdAt)
     for (const handoff of staleHandoffs) {
       if (this.disposed) return
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      if (!this.handoffs.has(handoff.id) || !ready(handoff)) continue
-=======
       if (this.handoffs.get(handoff.id) !== handoff || !ready(handoff)) continue
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       await this.settleHandoffFromRequests(handoff)
     }
   }
@@ -20198,23 +20182,17 @@ export class BotManager {
     if (this.remoteRetries.priorFailure(request, update) || awaitingRemoteTurn(request, update)) {
       return
     }
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     // A probe can be the first news of a whole turn after a pause, with no running event.
     const { resumedAt } = update
-    const priorResume = request.remoteResumedAt ?? 0
-    if (request.targetHostId !== null && resumedAt !== undefined && resumedAt > priorResume) {
-      if (request.status === 'paused') {
-        const rearming = this.noteRemoteResume(request, update)
-        const current = this.workTurnGuard(request)
-        await rearming
-        if (!current()) return
-      } else if (request.status === 'running') request.remoteResumedAt = resumedAt
-=======
     const waiting = request.status === 'waiting_user' && isLeftToUser(request)
     const priorResume = request.remoteResumedAt
-    if (request.status === 'running' || waiting) {
-      noteRunnerResume(request, update.resumedAt, waiting)
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+    if (request.status === 'paused' && isNewRunnerResume(request, resumedAt)) {
+      const rearming = this.noteRemoteResume(request, update)
+      const current = this.workTurnGuard(request)
+      await rearming
+      if (!current()) return
+    } else if (request.status === 'running' || waiting) {
+      noteRunnerResume(request, resumedAt, waiting)
     }
     const retryResult = request.remoteRetry && hasRetryResult(update)
     const cutBefore = request.cutAt

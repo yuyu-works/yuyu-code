@@ -198,7 +198,6 @@ async function createBotWithRunningRemoteWork(manager: BotManager, maxConcurrent
 }
 
 describe('remote work turns', () => {
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   it.each([
     { via: 'push', archived: false },
     { via: 'probe', archived: false },
@@ -277,7 +276,7 @@ describe('remote work turns', () => {
       ])
     },
   )
-=======
+
   it('remembers the worker when a remote read completes the work', async () => {
     const { manager, remoteCalls } = setupRemoteBot(async (call) => {
       if (call.kind !== 'session_state') return { ok: true, data: null }
@@ -325,7 +324,6 @@ describe('remote work turns', () => {
       vi.useRealTimers()
     }
   })
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 
   it.each(['during', 'before'])('ignores stale results on resume %s a probe', async (when) => {
     const started = Promise.withResolvers<void>()
