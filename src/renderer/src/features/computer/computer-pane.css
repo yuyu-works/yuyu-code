@@ -32,7 +32,6 @@
 .kp-cph__live {
   display: inline-flex;
   align-items: center;
-  gap: calc(5px * var(--spacing-scale));
   height: calc(20px * var(--ui-scale));
   padding: 0 7px;
   border-radius: var(--radius);
@@ -43,25 +42,9 @@
   color: var(--attention);
   text-transform: uppercase;
 }
-.kp-cph__live i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--pane-fox);
-  animation: kp-live calc(1400ms * var(--motion-scale)) ease-in-out infinite;
-}
 .kp-cph__live[data-paused] {
   background: var(--bg-subtle);
   color: var(--text-tertiary);
-}
-.kp-cph__live[data-paused] i {
-  background: var(--text-disabled);
-  animation: none;
-}
-@keyframes kp-live {
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* The window on its stage, with room around it for its light and under it for the pill. */
@@ -183,13 +166,4 @@
   padding: 0 4px;
   font-size: var(--text-small);
   color: var(--text-tertiary);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kp-cph__live i {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='always'] .kp-cph__live i {
-  animation: none;
 }
