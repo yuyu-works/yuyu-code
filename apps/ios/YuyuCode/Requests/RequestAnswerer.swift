@@ -84,7 +84,13 @@ struct RequestAnswerer {
         if case .botTargetAccess(let target) = entry { return !target.unregisterProjectOnly }
       }
       return true
-    case .permission(let tool): return currentKey(for: .permission(tool)) == tool.permissionReviewKey
+    case .permission(let tool):
+      // yuyu: URL requests are stored as MCP asks. Review the same permission, including its URL.
+      if case .url = tool.permission?.elicitation {
+        guard case .mcpAsk(let current) = currentRequest?(tool.id) else { return false }
+        return current.permissionReviewKey == tool.permissionReviewKey
+      }
+      return currentKey(for: .permission(tool)) == tool.permissionReviewKey
     case nil: return true
     }
   }
@@ -94,62 +100,83 @@ struct RequestAnswerer {
     _ call: @escaping (HostClient, String) async throws -> Void
   ) {
     Task { @MainActor in
-      @MainActor func requestChanged() {
-        failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
-      }
-      if allows || choosesFullAccess {
-        if !isStillOpen(check) { return requestChanged() }
-        guard host.app?.lock.locked != true else { return }
-        guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess) else { return }
-        guard isStillOpen(check) else { return requestChanged() }
-        guard host.app?.lock.locked != true, host.state.isConnected, !host.wasRemoved else { return }
-      }
-      sent()
-      do {
-        try await call(host.client, sessionId)
-      } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
-        host.requestsMayDiffer(sessionId)
-        gone()
-      } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
-        if let fallbackHost, let fallbackSessionId {
-          if case .permission = check, !isStillOpen(check) { return requestChanged() }
-          if allows || choosesFullAccess {
-            guard isStillOpen(check), host.app?.lock.locked != true, !fallbackHost.wasRemoved,
-              fallbackHost.state.isConnected, host.app?.pairedBotHomeHost(fallbackHost.id) === fallbackHost
-            else { return }
-          }
-          do {
-            try await call(fallbackHost.client, fallbackSessionId)
-            return
-          } catch let fbError as HostRequestError where fbError.answeredAlready || fbError.code == "not_found" {
-            fallbackHost.requestsMayDiffer(fallbackSessionId)
-            gone()
-            return
-          } catch {
-            if let onRestricted {
-              onRestricted()
-            } else {
-              failed(fallbackHost.words(for: error))
-            }
-            return
-          }
+      _ = await perform(allows: allows, choosesFullAccess: choosesFullAccess, check: check, call)
+    }
+  }
+
+  private func perform(
+    allows: Bool, choosesFullAccess: Bool, check: OpenCheck?,
+    _ call: @escaping (HostClient, String) async throws -> Void
+  ) async -> Bool {
+    @MainActor func requestChanged() -> Bool {
+      failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
+      return false
+    }
+    if allows || choosesFullAccess {
+      if !isStillOpen(check) { return requestChanged() }
+      guard host.app?.lock.locked != true else { return false }
+      guard await AppLock.mayAuthorize(allows: allows, choosesFullAccess: choosesFullAccess) else { return false }
+      guard isStillOpen(check) else { return requestChanged() }
+      guard host.app?.lock.locked != true, host.state.isConnected, !host.wasRemoved else { return false }
+    }
+    sent()
+    do {
+      try await call(host.client, sessionId)
+      return true
+    } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
+      host.requestsMayDiffer(sessionId)
+      gone()
+      return false
+    } catch let error as HostRequestError where BotWorkApprovalRouting.shouldFallback(from: error) {
+      if let fallbackHost, let fallbackSessionId {
+        if case .permission = check, !isStillOpen(check) { return requestChanged() }
+        if allows || choosesFullAccess {
+          guard isStillOpen(check), host.app?.lock.locked != true, !fallbackHost.wasRemoved,
+            fallbackHost.state.isConnected, host.app?.pairedBotHomeHost(fallbackHost.id) === fallbackHost
+          else { return false }
         }
-        if let onRestricted {
-          onRestricted()
-        } else {
-          failed(host.words(for: error))
+        do {
+          try await call(fallbackHost.client, fallbackSessionId)
+          return true
+        } catch let fbError as HostRequestError where fbError.answeredAlready || fbError.code == "not_found" {
+          fallbackHost.requestsMayDiffer(fallbackSessionId)
+          gone()
+          return false
+        } catch {
+          if let onRestricted {
+            onRestricted()
+          } else {
+            failed(fallbackHost.words(for: error))
+          }
+          return false
         }
-      } catch {
+      }
+      if let onRestricted {
+        onRestricted()
+      } else {
         failed(host.words(for: error))
       }
+      return false
+    } catch {
+      failed(host.words(for: error))
+      return false
     }
   }
 
   func permission(
     _ requestId: String, _ option: PendingPermission.Option, note: String? = nil, reviewed: ToolEntry? = nil
   ) {
+    Task { @MainActor in
+      _ = await permissionAndAwait(requestId, option, note: note, reviewed: reviewed)
+    }
+  }
+
+  /// Returns true only after any required authentication and the host's acknowledgment.
+  func permissionAndAwait(
+    _ requestId: String, _ option: PendingPermission.Option, note: String? = nil, reviewed: ToolEntry? = nil
+  ) async -> Bool {
     let check = reviewed.map(OpenCheck.permission) ?? .request(requestId)
-    send(allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess, check: check) {
+    return await perform(allows: option.kind.allows, choosesFullAccess: option.choosesFullAccess, check: check) {
       try await $0.respondToPermission($1, requestId: requestId, optionId: option.id, note: note)
     }
   }

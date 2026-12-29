@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// An MCP server's form, through the agent: the server, its message, then the fields as a grouped
 /// list in the phone's own controls, the label on the left and the value on the right, and Decline
@@ -411,6 +411,7 @@ struct ElicitationLinkCard: View {
   @Environment(\.answersInDock) private var inDock
   @Environment(\.requestAnswerer) private var envAnswerer
   @Environment(\.openURL) private var openURL
+  @State private var answering = false
 
   private var shownServer: String { YuyuBrand.serverName(server) }
 
@@ -440,22 +441,26 @@ struct ElicitationLinkCard: View {
           .tint(Palette.ink)
       }
     }
-    .disabled(!model.host.state.isConnected)
+    .disabled(!model.host.state.isConnected || answering)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("MCP server request")
   }
 
   private func answer(open: Bool) {
-    guard let permission = tool.permission else { return }
+    guard !answering, let permission = tool.permission else { return }
     if open {
       guard let page = ElicitationSite.web(url), let accept = permission.options.first(where: { $0.kind.allows })
       else { return }
-      if let envAnswerer {
-        envAnswerer.permission(permission.requestId, accept)
-      } else {
-        model.answer(requestId: permission.requestId, optionId: accept.id, allows: true)
+      answering = true
+      // yuyu: Both the session and Bot routes check the reviewed request again after authentication.
+      let answerer = envAnswerer ?? model.answerer
+      let openPage = openURL
+      Task { @MainActor in
+        defer { answering = false }
+        guard await answerer.permissionAndAwait(permission.requestId, accept, reviewed: tool) else { return }
+        guard !Task.isCancelled, !answerer.host.wasRemoved, answerer.host.app?.lock.locked != true else { return }
+        openPage(page)
       }
-      openURL(page)
     } else if let decline = permission.options.first(where: { !$0.kind.allows }) {
       if let envAnswerer {
         envAnswerer.permission(permission.requestId, decline)
@@ -501,7 +506,7 @@ struct ElicitationLinkCard: View {
         ) { item in
           answer(open: item.id == "open")
         }
-        .disabled(!model.host.state.isConnected)
+        .disabled(!model.host.state.isConnected || answering)
         .padding(10)
       }
     }
@@ -526,8 +531,8 @@ struct ElicitationLine: View {
     VStack(alignment: .leading, spacing: 6) {
       AnsweredRequestLine(
         mark: mark, answer: state, subject: YuyuBrand.serverName(asked.server),
-        device: model.otherDevice(details?.device))
-      {
+        device: model.otherDevice(details?.device)
+      ) {
         if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
           LineButton(title: Text("Open again"), icon: .external) { openURL(page) }
         } else if !fields.isEmpty {
