@@ -84,7 +84,13 @@ export function workWaitingTitle(
         toolTitleTemplate && template('joined.dot', { first: server, rest: toolTitleTemplate }),
     }
   }
-  const title = cut(toolTitle)
+  const rawTitle = permission.elicitation
+    ? toolTitle
+    : normalizeBuiltInToolTitle(toolTitle, {
+        toolKind: snapshot.toolKind,
+        rawInput: snapshot.rawInput,
+      })
+  const title = cut(rawTitle)
   return title ? { title, titleTemplate: toolTitleTemplate } : { title: cut(fallbackTitle) }
 }
 
