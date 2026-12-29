@@ -362,6 +362,15 @@ describe('side chats', () => {
     return { h, side, target, current, setMain, follow }
   }
 
+  it.each(['auto', 'yolo'])('follows Kimi %s in an existing Claude chat', async (mode) => {
+    const { current, follow } = await followingChat('claude-code', 'default', [
+      'default',
+      'bypassPermissions',
+    ])
+    await follow('kimi', mode)
+    expect(current()).toBe('bypassPermissions')
+  })
+
   it('holds a following Claude chat to read-only after a Codex handoff', async () => {
     const { h, side, target, current, follow } = await followingChat('claude-code', 'acceptEdits', [
       'default',

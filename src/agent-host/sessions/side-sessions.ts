@@ -11,6 +11,7 @@ import {
   isRankedHarness,
   isReadOnlyModeValue,
   resolveInheritedParentMode,
+  resolveWorkflowStepPermission,
 } from '@shared/permission-modes'
 import {
   SIDE_PASSAGES,
@@ -369,7 +370,7 @@ export class SideSessions {
 
   private fullAccess(main: Live): boolean {
     const mode = effectiveModeOf(main.record.agentId, main.thread.session.config)
-    return !!mode && !mode.planning && isFullAccessMode(mode.value)
+    return !!mode && !mode.planning && isFullAccessMode(mode.value, main.record.agentId)
   }
 
   /** A started side chat keeps its agent even if the main conversation changes agents. */
@@ -379,15 +380,27 @@ export class SideSessions {
     if (this.accessOf(side) === 'read' && !stopsTools(agentId)) return lookingMode(agentId)
     const main = this.host.live.get(side.of)
     if (!main) return null
+    const allowFullAccess = this.host.deps.agents.offersFullAccess?.(agentId) ?? true
     const inherited = resolveInheritedParentMode({
       parentAgentId: main.record.agentId,
       parentConfig: main.thread.session.config,
       targetAgentId: agentId,
       targetConfig: config,
-      allowFullAccess: this.host.deps.agents.offersFullAccess?.(agentId) ?? true,
+      allowFullAccess,
     })
     if (inherited) return inherited.value
-    if (isRankedHarness(harnessOf(agentId)) || this.fullAccess(main)) return null
+    if (isRankedHarness(harnessOf(agentId))) {
+      if (isRankedHarness(harnessOf(main.record.agentId))) return null
+      const level = this.fullAccess(main) ? 'full-access' : 'ask'
+      const mapped = resolveWorkflowStepPermission({
+        policy: { source: 'inherited', level },
+        targetAgentId: agentId,
+        targetConfig: config,
+        allowFullAccess,
+      })
+      return mapped.mode?.value ?? null
+    }
+    if (this.fullAccess(main)) return null
     const option = config.find((item) => item.category === 'mode')
     return safeUnrankedModeFrom(option?.choices?.map((choice) => choice.value) ?? [])
   }

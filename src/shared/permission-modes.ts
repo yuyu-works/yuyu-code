@@ -322,7 +322,7 @@ export function effectiveModeOf(
   const effectiveValue =
     option.pending &&
     typeof option.pending.value === 'string' &&
-    isFullAccessMode(option.pending.value)
+    isFullAccessMode(option.pending.value, agentId)
       ? option.pending.value
       : option.value
   const planning =
