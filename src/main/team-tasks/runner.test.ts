@@ -731,6 +731,24 @@ describe('a run that goes on', () => {
     account = world.account('ann')
   })
 
+  it('keeps a local stop pending when the server notices expiry first', async () => {
+    const task = await given()
+    let login = world.scope('ann', '').ctx
+    const ann = desk('ann', undefined, { resolveTransport: async () => login })
+    const { attemptId } = await begun(ann, task)
+    // The server has moved on while the desktop still returns the expired sign-in.
+    world.renewSignIn('ann')
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    await world.clock.until(() => asks('stop') === 1)
+    await world.clock.pass(10 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 0])
+    expect(last(ann).stopConfirmed).toBe(false)
+    login = world.scope('ann', ann.dir).ctx
+    await world.clock.pass(20 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([2, 1])
+    expect(last(ann).stopConfirmed).toBe(true)
+  })
+
   it('waits for sign-in again if it expires between stop and acknowledgement', async () => {
     const task = await given()
     const account = world.account('ann')
