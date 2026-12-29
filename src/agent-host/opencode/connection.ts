@@ -3004,7 +3004,10 @@ export class OpenCodeConnection implements AgentConnection {
     const abort = new AbortController()
     session.requests.set(request.id, abort)
     let answer: PermissionAnswer
-    const mcpTool = builtinDisplayMcpTool(request.action, session.mcpServerNames)
+    const mcpTool =
+      request.source?.type === 'tool' && session.mapper.isExecuteCall(callId)
+        ? undefined
+        : builtinDisplayMcpTool(request.action, session.mcpServerNames)
     try {
       answer = await target.requestPermission(
         {

@@ -1847,6 +1847,7 @@ describe('permission requests', () => {
       action: string,
       save: string[] = ['*'],
       answerId: 'allow-always' | 'reject' = 'allow-always',
+      call?: { id: string; name: string; input: Record<string, unknown> },
     ) => {
       const setup = await connect()
       const { id, thread } = await session(
@@ -1854,9 +1855,26 @@ describe('permission requests', () => {
         servers === undefined ? {} : { mcpServers: servers },
       )
       thread.answer = () => ({ optionId: answerId })
+      if (call) {
+        setup.server.push({
+          type: 'session.tool.input.started',
+          data: { sessionID: id, messageID: 'msg_1', id: call.id, name: call.name },
+        })
+        setup.server.push({
+          type: 'session.tool.called',
+          data: { sessionID: id, messageID: 'msg_1', id: call.id, input: call.input },
+        })
+      }
       setup.server.push({
         type: 'permission.asked',
-        data: { id: 'per_mcp', sessionID: id, action, resources: ['*'], save },
+        data: {
+          id: 'per_mcp',
+          sessionID: id,
+          action,
+          resources: ['*'],
+          save,
+          ...(call ? { source: { type: 'tool', messageID: 'msg_1', id: call.id } } : {}),
+        },
       })
       await settle()
       return {
@@ -1917,6 +1935,42 @@ describe('permission requests', () => {
     expect(thirdParty.asked.mcpTool).toBeUndefined()
     expect(thirdParty.asked.options).toEqual(own.asked.options)
     expect(thirdParty.posts[0]?.body).toEqual({ decision: 'always' })
+
+    // 7. Same built-in request attached to an `execute` script call -> must NOT attach mcpTool
+    // (otherwise Dynamic Island treats the script body as a single MCP command and relaxes buttons);
+    // attached to its own direct call -> attaches mcpTool. Options and reply stay unchanged.
+    const inExecute = await askWith(
+      [httpServer('kettu'), httpServer('github')],
+      'kettu_list_sessions',
+      ['*'],
+      'allow-always',
+      {
+        id: 'call_exec',
+        name: 'execute',
+        input: { code: 'tools.kettu.list_sessions(); tools.github.search()' },
+      },
+    )
+    expect(own.asked.toolCallId).toBe('per_mcp')
+    expect(inExecute.asked.toolCallId).toBe('call_exec')
+    expect(inExecute.asked.mcpTool).toBeUndefined()
+    expect(inExecute.asked.options).toEqual(own.asked.options)
+    expect(inExecute.posts[0]?.body).toEqual({ decision: 'always' })
+
+    const directCall = await askWith(
+      [httpServer('kettu'), httpServer('github')],
+      'kettu_list_sessions',
+      ['*'],
+      'allow-always',
+      {
+        id: 'call_direct',
+        name: 'kettu_list_sessions',
+        input: {},
+      },
+    )
+    expect(directCall.asked.toolCallId).toBe('call_direct')
+    expect(directCall.asked.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+    expect(directCall.asked.options).toEqual(own.asked.options)
+    expect(directCall.posts[0]?.body).toEqual({ decision: 'always' })
   })
 
   it('answers once, and denies with what the user wrote', async () => {

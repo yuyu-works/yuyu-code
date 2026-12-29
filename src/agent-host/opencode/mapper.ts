@@ -483,6 +483,11 @@ export class SessionMapper {
     return this.calls.get(callId)?.name === SUBAGENT
   }
 
+  /** Whether the call `callId` names runs a script (`execute`). */
+  isExecuteCall(callId: string): boolean {
+    return this.calls.get(callId)?.name === EXECUTE
+  }
+
   /** The agent the subagent call `callId` names started, as OpenCode's `subagent` tool names it. */
   subagentAgent(callId: string): string | null {
     const call = this.calls.get(callId)
