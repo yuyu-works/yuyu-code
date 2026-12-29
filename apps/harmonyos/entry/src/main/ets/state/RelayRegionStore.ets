@@ -941,6 +941,7 @@ class RelayRegionStore {
     return {
       id: region.id, pin: region.pin, token: node.token, expiresAtMs: node.validUntil ?? node.expiresAtMs,
       independent: accountSession.usableRelayToken === null, sessionGeneration: accountSession.sessionGeneration,
+      refused: (): boolean => accountSession.isRelayCredentialRefused(node.token),
     };
   }
 
@@ -1616,19 +1617,30 @@ class RelayRegionStore {
     const held = accountSession.usableRelayToken;
     const scoped = held?.token === token ? held : null;
     const groups = accountSession.relayGroups;
+    const deadlines = new Map<string, number>();
+    if (scoped) deadlines.set(token, scoped.validUntil ?? scoped.expiresAt);
+    const authorized = (origin: string): boolean => {
+      if (generation !== accountSession.sessionGeneration || !this.officialActive()) return false;
+      if (scoped === null) return origin === RELAY_URL && accountSession.isCurrentAccess(token);
+      if (this.relayTokensFeature === false || accountSession.isRelayCredentialRefused(token)) return false;
+      if (origin === RELAY_URL) return true;
+      const group = this.cloudRelayGroup(origin);
+      return (trustedRelay(origin, RELAY_URL) || this.officialPinOf(origin) !== null) &&
+        group !== 'main' && isCloudRelayGroupAllowed(group) && groups.includes(group) &&
+        accountSession.relayGroups.includes(group);
+    };
     return {
-      canSend: (origin: string): boolean => {
-        if (generation !== accountSession.sessionGeneration || !this.officialActive()) return false;
-        if (scoped === null) return origin === RELAY_URL && accountSession.isCurrentAccess(token);
-        if (this.relayTokensFeature === false || !accountSession.relayTokenUsable(scoped)) return false;
-        if (origin === RELAY_URL) return true;
-        const group = this.cloudRelayGroup(origin);
-        return (trustedRelay(origin, RELAY_URL) || this.officialPinOf(origin) !== null) &&
-          group !== 'main' && isCloudRelayGroupAllowed(group) && groups.includes(group) &&
-          accountSession.relayGroups.includes(group);
+      canSend: (origin: string): boolean => authorized(origin) && (!scoped || accountSession.relayTokenUsable(scoped)),
+      credential: (origin: string): string | null => {
+        if (!authorized(origin)) return null;
+        if (!scoped) return token;
+        const live = accountSession.usableRelayToken;
+        if (!live) return null;
+        deadlines.set(live.token, live.validUntil ?? live.expiresAt);
+        return live.token;
       },
-      refused: (): void => {
-        if (generation === accountSession.sessionGeneration) accountSession.refuseRelayCredential(token, scoped?.validUntil ?? scoped?.expiresAt);
+      refused: (sent: string = token): void => {
+        if (generation === accountSession.sessionGeneration) accountSession.refuseRelayCredential(sent, deadlines.get(sent));
       },
     };
   }

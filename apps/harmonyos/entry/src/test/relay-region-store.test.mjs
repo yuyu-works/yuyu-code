@@ -3474,6 +3474,35 @@ function relayTransports(extra) {
     '\nreturn { HarmonyTransportDialer, PinnedSocket, PinnedRelayTransport };')(...Object.values(deps));
 }
 
+test('a main relay opening during renewal writes the replacement and retires only that value', async () => {
+  const f = await coldStore();
+  const hooks = {};
+  const writes = [];
+  const ws = { on(name, hook) { hooks[name] = hook; }, off() {}, async connect() { return true; },
+    async send(value) { writes.push(JSON.parse(value).token); return true; }, close() {} };
+  const wire = relayTransports({ webSocket: { createWebSocket: () => ws } });
+  const asked = [];
+  const link = new kit.HostConnection(new wire.HarmonyTransportDialer(), {
+    prepareRelayToken: async refused => { asked.push(refused); return refused ? null : f.store.token(); },
+    relayCredentialCheck: value => f.store.relayCredentialCheck(value),
+    resolveRelayTargets: (_, opts) => opts.includeOfficial ? [{ origin: main, sendsToken: true, pin: null }] : [],
+  }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+  const key = await kit.currentCryptoPrimitives().generateX25519KeyPair();
+  const id = kit.encodeBase64Url(key.publicKey);
+  const pending = link.prepareRelay({ id, hostKey: id, addresses: [], relay: { id: 'a'.repeat(26), urls: [main] } },
+    key, { timeoutMs: 2000 }).catch(error => error);
+  await turn();
+  f.renewal.resolve({ status: 200, body: JSON.stringify({ token: 'new', expiresAt: f.wall + 3600000 }) });
+  await turn();
+  hooks.open(null);
+  await turn();
+  hooks.close(null, { code: 4403 });
+  await pending;
+  assert.deepEqual(writes, ['new']);
+  assert.deepEqual(asked, [undefined, 'new']);
+  assert.equal(f.account.usableRelayToken, null);
+});
+
 test('a denied pinned upgrade never refuses an unsent relay credential', async () => {
   let writes = 0;
   const wire = relayTransports({

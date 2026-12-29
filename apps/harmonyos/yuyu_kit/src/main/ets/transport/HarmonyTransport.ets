@@ -273,14 +273,15 @@ export class PinnedSocket {
     });
   }
 
-  write(bytes: Uint8Array, beforeWrite?: () => void): Promise<void> {
+  write(payload: Uint8Array | (() => Uint8Array), beforeWrite?: () => void): Promise<void> {
     const next = this.writeChain.then(async (): Promise<void> => {
       if (this.closed) {
         throw this.failure ?? new Error('pinned TLS closed');
       }
-      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      // A desktop grant can be withdrawn while earlier TLS writes drain.
+      // Resolve authorization and any rotated credential after earlier TLS writes drain.
       beforeWrite?.();
+      const bytes = payload instanceof Uint8Array ? payload : payload();
+      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
       await this.tls.send(buffer);
     });
     this.writeChain = next.catch((): void => {});
@@ -568,7 +569,11 @@ export async function pinnedHttpGet(
   try {
     return await stream.withDeadline(timeoutMs, async (): Promise<PinnedHttpResponse | null> => {
       await stream.connect(target, pin, timeoutMs);
-      await stream.write(requestBytes, beforeWrite);
+      if (beforeWrite) {
+        await stream.write((): Uint8Array => buildPinnedGetRequest(target, path, headers), beforeWrite);
+      } else {
+        await stream.write(requestBytes);
+      }
       let buffer = new Uint8Array(0);
       for (;;) {
         const head = parsePinnedHttpResponseHead(buffer);
@@ -719,6 +724,10 @@ export function readFrame(bytes: Uint8Array, limit: number = MAX_RELAY_MESSAGE):
 
 export async function writeFrame(stream: PinnedSocket, opcode: number, payload: Uint8Array,
   beforeWrite?: () => void): Promise<void> {
+  await stream.write(maskedFrame(opcode, payload), beforeWrite);
+}
+
+function maskedFrame(opcode: number, payload: Uint8Array): Uint8Array {
   // Clients must mask every frame.
   const mask = currentCryptoPrimitives().randomBytes(4);
   const header: number[] = [0x80 | opcode];
@@ -741,7 +750,17 @@ export async function writeFrame(stream: PinnedSocket, opcode: number, payload: 
   for (let i = 0; i < payload.length; i++) {
     body[i] = payload[i] ^ mask[i % 4];
   }
-  await stream.write(concatBytes([head, body]), beforeWrite);
+  return concatBytes([head, body]);
+}
+
+function joinCredential(token: string | null, options?: RelayDialOptions): string | null {
+  if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
+  if (token === null || !options?.credential) return token;
+  const live = options.credential();
+  if (live === null || (options.sponsor ? relayTokenNode(live) !== options.sponsor.id : live.startsWith('kr2.'))) {
+    throw new Error('Relay credential no longer valid');
+  }
+  return live;
 }
 
 class RdRelayClosed extends Error {
@@ -834,7 +853,7 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
         await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
         transport.upgraded = true;
         if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
-        await transport.awaitJoin(token, options?.canSend);
+        await transport.awaitJoin(token, options);
         if (desktop) {
           checkRdAccess(desktop, desktop.grant);
           transport.watchExpiry(desktop.grant);
@@ -936,13 +955,12 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
     }
   }
 
-  private async awaitJoin(token: string | null, canSend?: () => boolean): Promise<void> {
+  private async awaitJoin(token: string | null, options?: RelayDialOptions): Promise<void> {
     if (this.desktop) {
       await this.writeGrant(this.desktop, 'connect', this.desktop.grant);
     } else {
-      await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))), (): void => {
-        if (canSend?.() === false) throw new Error('Relay credential no longer valid');
-      });
+      await this.stream.write((): Uint8Array =>
+        maskedFrame(WS_TEXT, utf8Encode(JSON.stringify(connectMessage(joinCredential(token, options))))));
     }
     for (;;) {
       const message = await this.nextMessage();
@@ -1124,11 +1142,13 @@ class HarmonyRelayTransport extends BufferedTransport {
         }
         opened = true;
         this.opened = true;
-        if (options?.canSend?.() === false) {
+        let safeToken: string | null;
+        try {
+          safeToken = joinCredential(trustedRelay(relayOrigin, RELAY_URL) ? token : null, options);
+        } catch {
           fail('Relay credential no longer valid');
           return;
         }
-        const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
         try {
           connecting = ws.send(JSON.stringify(connectMessage(safeToken)));
           connecting.then((sent: boolean): void => {

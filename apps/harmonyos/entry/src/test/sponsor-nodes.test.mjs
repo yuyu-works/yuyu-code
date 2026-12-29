@@ -233,6 +233,31 @@ test('an independently valid sponsor can still dial while the expired main crede
   assert.equal(f.account.nodeToken(nodeA.id), node.token);
 });
 
+test('renewal while a sponsor socket opens uses the new grant and refuses exactly what was sent', async () => {
+  const f = await setup();
+  const original = f.account.nodeToken(nodeA.id);
+  let sent;
+  let rejected;
+  const record = f.options.onRelayAttempted;
+  f.options.onRelayAttempted = (origin, attempt, node) => {
+    if (origin === nodeA.origin && attempt === 'refusedNodeToken') rejected = node?.token;
+    record(origin, attempt, node);
+  };
+  f.dialer.dialRelay = async (origin, id, token, drain, pin, options) => {
+    if (origin !== nodeA.origin) throw new kit.HostClosedError('offline');
+    f.wall += 61_000;
+    f.uptime += 61_000;
+    await f.account.renewRelayToken();
+    if (options.canSend()) sent = options.credential ? options.credential() : token;
+    f.exchangeFails = true;
+    throw new kit.HostClosedError('forbidden');
+  };
+  await f.dial();
+  assert.ok(sent && sent !== original && nodeOf(sent) === nodeA.id);
+  assert.equal(rejected, sent);
+  assert.equal(f.account.nodeToken(nodeA.id), null);
+});
+
 test('a node that refuses its token loses that one alone, and the account token is not renewed for it', async () => {
   const f = await setup();
   const refusedTokens = [];

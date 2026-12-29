@@ -76,7 +76,33 @@ export type RelayDialResult =
 
 export interface RelayCredentialCheck {
   canSend: (origin: string) => boolean;
-  refused: () => void;
+  credential?: (origin: string) => string | null;
+  refused: (sent?: string) => void;
+}
+
+/** Two sockets in a single race can write different credentials across a renewal. */
+export class RelayDialCredentials {
+  private readonly sent = new Map<RelayEndpoint, string>();
+  private readonly initial: string;
+  private readonly check?: RelayCredentialCheck;
+  rejected?: string;
+
+  constructor(token: string, check?: RelayCredentialCheck) {
+    this.initial = token;
+    this.check = check;
+  }
+
+  value(target: RelayEndpoint): string | null {
+    const token = this.check?.credential ? this.check.credential(target.origin)
+      : this.check?.canSend(target.origin) === false ? null : this.initial;
+    if (token !== null) this.sent.set(target, token);
+    return token;
+  }
+
+  refuse(target: RelayEndpoint): void {
+    this.rejected = this.sent.get(target) ?? this.initial;
+    this.check?.refused(this.rejected);
+  }
 }
 
 export interface DialRelaysOptions {
@@ -92,7 +118,7 @@ export interface DialRelaysOptions {
   signal?: CancelSignal;
   open: (endpoint: RelayEndpoint, signal: CancelSignal) => Promise<FrameTransport>;
   attempted?: (origin: string, attempt: RelayAttempt, endpoint: RelayEndpoint) => void;
-  credentialRefused?: () => void;
+  credentialRefused?: (target: RelayEndpoint) => void;
   /** A cancelled race can be the enclosing connection's deadline, including concurrent owner and cloud dials. */
   timedOut?: () => boolean;
 }
@@ -291,7 +317,7 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
           const nodeRefused = endpoint.node !== undefined &&
             (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden');
           if (endpoint.sendsToken && !nodeRefused && (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden')) {
-            options.credentialRefused?.();
+            options.credentialRefused?.(endpoint);
           }
           if (!cancelled) {
             options.attempted?.(endpoint.origin, nodeRefused ? 'refusedNodeToken' : 'answered', endpoint);

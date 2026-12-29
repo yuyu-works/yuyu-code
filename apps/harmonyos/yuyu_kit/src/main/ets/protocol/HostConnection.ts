@@ -27,7 +27,7 @@ import {
   hostOwnRelays, isOwnRelay, parseHostRelay, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, RELAY_URL,
   relayOriginsForHost, relayTokenNode, trustedRelay,
 } from './Relay';
-import { dialRelays, HostClosedError, RelayDialCancelledError, waitForRelayToken } from './RelayDial';
+import { dialRelays, HostClosedError, RelayDialCancelledError, RelayDialCredentials, waitForRelayToken } from './RelayDial';
 import type { RelayAttempt, RelayCredentialCheck, RelayDialResult, RelayEndpoint } from './RelayDial';
 import type { EffectiveRelayPolicy } from './RelayRegions';
 import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
@@ -101,6 +101,7 @@ export interface SponsorNode extends SponsorTarget, RdCredential {
   /** This node's grant is still good after the main credential ran out. */
   independent?: boolean;
   sessionGeneration?: number;
+  refused?: () => boolean;
 }
 
 // The owner can finish while the account is still silent. A failure on either side
@@ -1453,9 +1454,11 @@ export class HostConnection {
       };
 
       const dialMode: RelayRoutingMode = options.preferredOnly === true ? 'auto' : effective.mode;
+      let rejectedToken: string | undefined;
       const runDial = (list: RelayEndpoint[], currentToken: string | null): Promise<RelayDialResult> => {
         const sent = new Map<RelayEndpoint, SponsorNode>();
-        const check = currentToken === null ? undefined : this.options.relayCredentialCheck?.(currentToken);
+        const grants = currentToken === null ? undefined :
+          new RelayDialCredentials(currentToken, this.options.relayCredentialCheck?.(currentToken));
         return dialRelays({
           endpoints: list,
           timeoutMs: timeout(),
@@ -1467,7 +1470,10 @@ export class HostConnection {
             : undefined,
           signal: race.signal,
           timedOut: (): boolean => this.attemptTimedOut,
-          credentialRefused: check?.refused,
+          credentialRefused: (target: RelayEndpoint): void => {
+            grants?.refuse(target);
+            rejectedToken = grants?.rejected;
+          },
           open: (target: RelayEndpoint, attemptSignal: CancelSignal): Promise<FrameTransport> => {
             // Strict zero-token-leakage invariant: own relays NEVER receive Kettu tokens.
             const sendsTok = target.own !== true && target.sendsToken;
@@ -1476,7 +1482,7 @@ export class HostConnection {
             const canSend = (): boolean => !sendsTok || (allowed() && currentToken !== null &&
               (target.origin === RELAY_URL || fetchToken !== this.options.getMainRelayToken) &&
               (!target.pin || this.options.getRelayPin?.(target.origin) === target.pin) &&
-              !ownByUrl.has(target.origin) && check?.canSend(target.origin) !== false);
+              !ownByUrl.has(target.origin) && grants !== undefined && grants.value(target) !== null);
             if (!canSend()) throw new RelayDialCancelledError();
             return this.dialer.dialRelay(
               target.origin,
@@ -1488,6 +1494,7 @@ export class HostConnection {
                 timeoutMs: timeout(),
                 signal: attemptSignal,
                 canSend,
+                credential: sendsTok && grants ? (): string | null => grants.value(target) : undefined,
                 officialPin: sendsTok ? (target.pin ?? undefined) : undefined,
               },
             );
@@ -1534,9 +1541,9 @@ export class HostConnection {
         }
         let result = await runDial(targets(), token);
         if ((result.kind === 'forbidden' || result.kind === 'unauthorized') && token && fetchToken && allowed()) {
-          const fresh = await prepare(fetchToken(token));
+          const fresh = await prepare(fetchToken(rejectedToken ?? token));
           if (fresh === null) return missingCredential();
-          if (fresh !== token) {
+          if (fresh !== (rejectedToken ?? token)) {
             token = fresh;
             result = await runDial(targets(), token);
           }
@@ -1621,16 +1628,28 @@ export class HostConnection {
       throw new RelayDialCancelledError();
     }
     sent.set(target, node);
+    const liveNode = (): SponsorNode | null => {
+      const live = this.options.getSponsorNode?.(target.origin);
+      if (this.options.isOfficialRelayAllowed?.() === false || node.refused?.() === true ||
+        !live || live.id !== node.id || live.pin !== node.pin || live.sessionGeneration !== node.sessionGeneration ||
+        relayTokenNode(live.token) !== live.id) return null;
+      return live;
+    };
     const transport = await this.dialer.dialRelay(target.origin, relayId, node.token,
       (origin: string): void => this.relayDrained(origin, true), undefined,
       { timeoutMs, signal, sponsor: { id: node.id, pin: node.pin },
-        canSend: (): boolean => {
-          const live = this.options.getSponsorNode?.(target.origin);
-          return this.options.isOfficialRelayAllowed?.() !== false && live != null && live.token === node.token &&
-            live.id === node.id && live.pin === node.pin && live.sessionGeneration === node.sessionGeneration;
+        canSend: (): boolean => liveNode() !== null,
+        credential: (): string | null => {
+          const live = liveNode();
+          if (live) sent.set(target, live);
+          return live?.token ?? null;
         } });
     // A node can join before the main lookup returns, including while the user disables it.
-    if (this.options.isRelayBarred?.(target.origin) === true || this.options.isOfficialRelayAllowed?.() === false) {
+    const used = sent.get(target) ?? node;
+    const route = this.options.getSponsorNode?.(target.origin);
+    if (this.options.isRelayBarred?.(target.origin) === true || this.options.isOfficialRelayAllowed?.() === false ||
+      used.refused?.() === true || !route || route.id !== used.id || route.pin !== used.pin ||
+      route.sessionGeneration !== used.sessionGeneration) {
       transport.close();
       throw new RelayDialCancelledError();
     }
