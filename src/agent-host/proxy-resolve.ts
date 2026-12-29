@@ -466,10 +466,7 @@ let cachedOsProxy: {
 
 /** Clears the cached OS proxy snapshot so the next lookup re-reads live OS proxy settings. */
 export function clearOsProxyCache(): void {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   proxyGeneration++
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   cachedOsProxy = null
 }
 

@@ -28,13 +28,8 @@ const EXTRA_HOSTS = [
 const PROXY = 'http://system.test:7890'
 const system: SystemProxyResolver = async () => 'PROXY system.test:7890; DIRECT'
 
-function environment(
-  platform: Platform,
-  baseEnv: Env = {},
-  resolveSystemProxy: SystemProxyResolver = system,
-  more: Partial<HostNetworkDeps> = {},
-): EnvironmentService {
-  const env = new EnvironmentService({
+function shell(platform: Platform, baseEnv: Env = {}): EnvironmentService {
+  return new EnvironmentService({
     platform,
     nodeRuntime: { command: process.execPath, env: {} },
     baseEnv,
@@ -47,6 +42,15 @@ function environment(
     }),
     probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
   })
+}
+
+function environment(
+  platform: Platform,
+  baseEnv: Env = {},
+  resolveSystemProxy: SystemProxyResolver = system,
+  more: Partial<HostNetworkDeps> = {},
+): EnvironmentService {
+  const env = shell(platform, baseEnv)
   new HostNetwork({ env, platform, resolveSystemProxy, ...more })
   return env
 }
@@ -333,7 +337,6 @@ it.each([
   expect(noProxyEntry(entry)).toBe(written)
 })
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 describe('macOS system PAC proxy handling (#11272)', () => {
   it('distinguishes macOS PAC/WPAD system proxies from static manual proxies in scutil output', () => {
     const pacOnly = `<dictionary> {
@@ -374,22 +377,10 @@ describe('macOS system PAC proxy handling (#11272)', () => {
     expect(isMacScutilPacProxy(null)).toBe(false)
   })
 
-  it('does not flatten macOS system PAC into static agent proxy env vars while preserving explicit manual proxies and per-URL host routing', async () => {
+  it('passes macOS PAC routes to CLIs and preserves manual settings and per-URL host routing', async () => {
     const pacResolver: SystemProxyResolver = async (url) =>
       url.includes('googleapis.com') ? 'DIRECT' : 'PROXY corp-pac.test:8080; DIRECT'
-    const env = new EnvironmentService({
-      platform: 'darwin',
-      nodeRuntime: { command: process.execPath, env: {} },
-      baseEnv: {},
-      resolve: async () => ({
-        env: {},
-        source: 'inherited',
-        shell: null,
-        durationMs: 0,
-        warning: null,
-      }),
-      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
-    })
+    const env = shell('darwin')
     const net = new HostNetwork({
       env,
       platform: 'darwin',
@@ -398,10 +389,19 @@ describe('macOS system PAC proxy handling (#11272)', () => {
     })
     await env.ready()
 
-    // Agent CLIs (such as Antigravity) receive no flattened global proxy env vars under macOS PAC.
-    expect(proxies(env.agentEnv())).toEqual({})
-    expect(proxies(env.agentEnv('antigravity'))).toEqual({})
-    expect(proxies(env.toolEnv('antigravity'))).toEqual({})
+    // yuyu: CLIs cannot read PAC scripts. Keep the proxy and direct destinations as in 0.2.17.
+    const proxy = 'http://corp-pac.test:8080'
+    for (const given of [
+      env.agentEnv(),
+      env.agentEnv('antigravity'),
+      env.toolEnv('antigravity'),
+      env.agentEnv('codex'),
+      env.agentEnv('claude-code'),
+    ]) {
+      expect(given).toMatchObject({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy })
+      expect(given.NO_PROXY!.split(',')).toContain('cloudcode-pa.googleapis.com')
+      expect(given.NO_PROXY!.split(',')).not.toContain('api.anthropic.com')
+    }
 
     // HostNetwork's own per-URL proxy resolution still obeys PAC per domain.
     expect(await net.proxyFor(new URL('https://api.anthropic.com/'))).toEqual({
@@ -428,10 +428,10 @@ describe('macOS system PAC proxy handling (#11272)', () => {
       HTTP_PROXY: 'http://agy-own.test:7891',
       HTTPS_PROXY: 'http://agy-own.test:7891',
     })
-    expect(proxies(env.agentEnv('codex'))).toEqual({})
+    expect(env.agentEnv('codex')).toMatchObject({ HTTP_PROXY: proxy, HTTPS_PROXY: proxy })
   })
 
-  it('refuses to flatten split-horizon macOS PAC probes even without scutil metadata, while keeping static manual macOS proxies with exceptions', async () => {
+  it('uses per-host answers without scutil metadata and keeps manual proxy exceptions', async () => {
     const splitDirect = new SystemProxyEnv({
       platform: 'darwin',
       resolve: async (url) => (url.includes('github.com') ? 'DIRECT' : 'PROXY corp-pac.test:8080'),
@@ -439,7 +439,9 @@ describe('macOS system PAC proxy handling (#11272)', () => {
       now: () => 0,
     })
     await splitDirect.refresh()
-    expect(proxies(splitDirect.apply({}, { socks: true }))).toEqual({})
+    const split = splitDirect.apply({}, { socks: true })
+    expect(split.HTTPS_PROXY).toBe('http://corp-pac.test:8080')
+    expect(split.NO_PROXY!.split(',')).toContain('github.com')
 
     const multiProxy = new SystemProxyEnv({
       platform: 'darwin',
@@ -449,7 +451,10 @@ describe('macOS system PAC proxy handling (#11272)', () => {
       now: () => 0,
     })
     await multiProxy.refresh()
-    expect(proxies(multiProxy.apply({}, { socks: true }))).toEqual({})
+    // yuyu: A different GitHub proxy must not displace the agent proxy.
+    const multiple = multiProxy.apply({}, { socks: true })
+    expect(multiple.HTTPS_PROXY).toBe('http://corp-pac.test:8080')
+    expect(multiple.NO_PROXY!.split(',')).not.toContain('github.com')
 
     // Static manual macOS system proxy where github.com is listed in ExceptionsList still applies.
     const manualWithException = new SystemProxyEnv({
@@ -493,33 +498,7 @@ describe('Windows system PAC/WPAD proxy handling and forced refresh (#13473)', (
     expect(isWindowsPacProxy(null)).toBe(false)
   })
 
-  it('refuses to flatten Windows OpenVPN PAC or split-horizon proxies into child CLI env vars while keeping manual proxies and forced refresh', async () => {
-    let pacActive = true
-    let resolvedProxy = 'PROXY vpn-pac.corp:8080; DIRECT'
-    const env = new EnvironmentService({
-      platform: 'win32',
-      nodeRuntime: { command: process.execPath, env: {} },
-      baseEnv: {},
-      resolve: async () => ({
-        env: {},
-        source: 'inherited',
-        shell: null,
-        durationMs: 0,
-        warning: null,
-      }),
-      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
-    })
-    new HostNetwork({
-      env,
-      platform: 'win32',
-      resolveSystemProxy: async () => resolvedProxy,
-      systemIsPac: async () => pacActive,
-    })
-    await env.ready()
-    // Under Windows OpenVPN PAC, Codex must not receive flattened static HTTP_PROXY/HTTPS_PROXY.
-    expect(proxies(env.agentEnv('codex'))).toEqual({})
-
-    // Split-horizon probes on Windows are also refused even without registry PAC metadata.
+  it('keeps direct destinations in NO_PROXY without Windows registry metadata', async () => {
     const splitWin = new SystemProxyEnv({
       platform: 'win32',
       resolve: async (url) => (url.includes('chatgpt.com') ? 'DIRECT' : 'PROXY vpn.corp:8080'),
@@ -527,18 +506,22 @@ describe('Windows system PAC/WPAD proxy handling and forced refresh (#13473)', (
       now: () => 0,
     })
     await splitWin.refresh()
-    expect(proxies(splitWin.apply({}, { socks: true }))).toEqual({})
+    const given = splitWin.apply({}, { socks: true })
+    expect(given.HTTPS_PROXY).toBe('http://vpn.corp:8080')
+    expect(given.NO_PROXY!.split(',')).toContain('chatgpt.com')
+  })
 
-    // Switching from PAC to a static manual proxy (or disconnecting) is picked up immediately by force refresh.
-    pacActive = false
-=======
-describe('Windows system PAC proxy handling and forced refresh', () => {
   it('passes PAC routes to agents and picks up manual proxy changes on refresh', async () => {
+    let pacActive = true
     let resolvedProxy = 'PROXY vpn-pac.test:8080; DIRECT'
-    const env = environment('win32', {}, async (url) =>
-      url.includes('chatgpt.com') ? 'DIRECT' : resolvedProxy,
+    const env = environment(
+      'win32',
+      {},
+      async (url) => (pacActive && url.includes('chatgpt.com') ? 'DIRECT' : resolvedProxy),
+      { systemIsPac: async () => pacActive },
     )
     await env.ready()
+    // yuyu: Keep CLI proxy variables as in 0.2.17 even when Windows reports an OpenVPN PAC.
     for (const id of ['codex', 'claude-code'] as const) {
       const given = env.agentEnv(id)
       expect(given).toMatchObject({
@@ -548,26 +531,20 @@ describe('Windows system PAC proxy handling and forced refresh', () => {
       expect(given.NO_PROXY!.split(',')).toContain('chatgpt.com')
     }
 
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
+    pacActive = false
     resolvedProxy = 'PROXY 127.0.0.1:7890'
     expect(await env.refreshSystemProxy({ force: true })).toBe(true)
     expect(env.agentEnv('codex')).toMatchObject({
       HTTP_PROXY: 'http://127.0.0.1:7890',
       HTTPS_PROXY: 'http://127.0.0.1:7890',
     })
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-
-    // Disconnecting proxy clears env vars on next force refresh.
-=======
+    expect(env.agentEnv('codex').NO_PROXY!.split(',')).not.toContain('chatgpt.com')
     expect(await env.refreshSystemProxy({ force: true })).toBe(false)
 
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     resolvedProxy = 'DIRECT'
     expect(await env.refreshSystemProxy({ force: true })).toBe(true)
     expect(proxies(env.agentEnv('codex'))).toEqual({})
   })
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
 
   it('keeps a static proxy when the system explicitly exempts a site', async () => {
     const env = environment(
@@ -612,5 +589,4 @@ describe('Windows system PAC proxy handling and forced refresh', () => {
     env.setAgentProxies({ codex: { mode: 'direct' } })
     expect(proxies(env.agentEnv('codex'))).toEqual({})
   })
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 })
