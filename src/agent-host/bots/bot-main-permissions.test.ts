@@ -149,6 +149,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       ? structuredClone(options.initialConfig)
       : []
     const setConfigCalls: { optionId: string; value: string | boolean }[] = []
+    const promptModes: (string | boolean | undefined)[] = []
     const newSessionCalls: {
       cwd: string
       fullAccess?: boolean
@@ -222,6 +223,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         }
       },
       prompt: async (acpSessionId: string) => {
+        promptModes.push(currentConfig.find((option) => option.category === 'mode')?.value)
         await options?.onPrompt?.(acpSessionId)
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },
@@ -304,6 +306,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       sessions,
       getTarget: () => target,
       setConfigCalls,
+      promptModes,
       newSessionCalls,
       loadSessionCalls,
     }
@@ -2214,6 +2217,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       level: BotGrantLevel = 'full',
       options?: {
         agentId?: 'kimi' | 'opencode' | 'cline'
+        routine?: FromSession
         refuse?: boolean
         synthetic?: boolean
         missing?: boolean
@@ -2259,10 +2263,11 @@ describe("A Bot main chat's permissions in its workspace", () => {
         agentId,
         projectPath: projectDir,
         title: 'Inspect project',
+        ...(options?.routine ? { from: options.routine } : {}),
         bot: {
           botId: 'bot-aabbcc112233',
           role: 'work' as const,
-          sourceKind: 'main' as const,
+          sourceKind: options?.routine ? ('routine' as const) : ('main' as const),
           requestId: 'req-inspect',
           botName: 'Dev Lead',
           botHandle: 'dev',
@@ -2292,6 +2297,31 @@ describe("A Bot main chat's permissions in its workspace", () => {
       }
       return { ...h, start, onPrompt }
     }
+
+    it.each([
+      ['full', 'default', 'auto', 'auto'],
+      ['full', 'default', 'yolo', 'yolo'],
+      ['commands', 'auto', 'yolo', 'default'],
+    ] as const)(
+      'starts a trusted Kimi routine at %s with initial %s and requested %s in %s on the first prompt',
+      async (level, initial, mode, expected) => {
+        const h = dispatch(initial, mode, level, {
+          routine: { sessionId: 'routine-parent', title: 'Scheduled inspection' },
+        })
+        await h.start()
+        await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+        expect(h.promptModes).toEqual([expected])
+      },
+    )
+
+    it('does not apply a Kimi routine pick from an outside sender', async () => {
+      const h = dispatch('default', 'auto', 'full', {
+        routine: { sessionId: 'routine-parent', title: 'Scheduled inspection', outside: true },
+      })
+      const id = await h.start()
+      expect(h.setConfigCalls).not.toContainEqual({ optionId: 'native_permission', value: 'auto' })
+      expect(h.sessions.messageMode(id).now).toBe('default')
+    })
 
     it.each([
       ['auto', 'default'],

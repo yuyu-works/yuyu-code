@@ -67,14 +67,12 @@ export function prepareWorkLaunch(
   // project's setting was turned off since, so what it answers is what gets recorded.
   const currentBranch = useWorktree && request.currentBranch === true
   request.worktree = useWorktree && !currentBranch
-  // Only a trusted routine may carry its mode, and never above the current grant.
-  const requestedLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
-  const launchRequestedMode =
-    botRef.sourceKind === 'routine'
-      ? requestedLevel === null || grantLevelRank(requestedLevel) <= grantLevelRank(level)
-        ? request.requestedMode
-        : null
-      : grantedWorkMode(request.agentId, botRef.sourceKind, level, request.requestedMode)
+  const launchRequestedMode = grantedWorkMode(
+    request.agentId,
+    botRef.sourceKind,
+    level,
+    request.requestedMode,
+  )
 
   // Remote dispatch can await a role refresh. Read the request fields at the time of the send.
   const sessionParams = () => ({
