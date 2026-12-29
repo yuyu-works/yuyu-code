@@ -259,7 +259,7 @@ export class BotLevels {
     if (typeof option?.value !== 'string' || own === null) return false
     // Explicit full-access elevation after `switch_session_agent` already switched the live mode
     // to full access: clear the stale read-only scope gate and persisted `requestedMode`.
-    if (level === 'full' && isFullAccessMode(option.value)) {
+    if (level === 'full' && isFullAccessMode(option.value, record.agentId)) {
       if (live.outsideTurn) live.outsideTurn.before = null
       else live.routineScope = null
       live.routineMode = null

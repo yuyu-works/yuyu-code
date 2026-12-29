@@ -206,7 +206,7 @@ describe('resolveNativeCallerLevel (#13319)', () => {
       ),
     ).toBe('read')
 
-    // Kimi Code (#13547): auto is Full access, yolo is routine auto ('commands').
+    // Both native Kimi modes require Full access.
     expect(
       resolveNativeCallerLevel(
         makeNativeInput({ agentId: 'kimi' }, { liveConfig: [modeOpt('auto')] }),
@@ -216,7 +216,7 @@ describe('resolveNativeCallerLevel (#13319)', () => {
       resolveNativeCallerLevel(
         makeNativeInput({ agentId: 'kimi' }, { liveConfig: [modeOpt('yolo')] }),
       ),
-    ).toBe('commands')
+    ).toBe('full')
 
     // Unranked explicit ask/read-only/accept-edits modes stay capped.
     expect(
