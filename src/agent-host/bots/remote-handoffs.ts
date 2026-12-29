@@ -681,12 +681,13 @@ export class RemoteBotHandoffs {
     host?: string
     hostId?: string
     allowCached?: boolean
+    background?: boolean
   }): Promise<RemoteHostBots[]> {
     if (!this.host.deps.remote) return []
     const now = this.host.now()
     const explicitHost = options?.hostId ?? options?.host
     if (
-      options?.allowCached &&
+      (options?.allowCached || options?.background) &&
       explicitHost === undefined &&
       this.remoteBotsCache !== null &&
       now - this.remoteBotsCache.at < REMOTE_BOTS_CACHE_TTL_MS
@@ -718,6 +719,11 @@ export class RemoteBotHandoffs {
             if (this.listRemoteInFlight === pending) this.listRemoteInFlight = null
           })
         this.listRemoteInFlight = pending
+      }
+      // A local lookup must not wait for discovery. A later lookup can use this same read.
+      if (options?.background && explicitHost === undefined) {
+        void pending.catch(() => {})
+        return []
       }
       const items = await pending
       if (options?.host !== undefined) {
@@ -763,7 +769,9 @@ export class RemoteBotHandoffs {
     if (handles.length === 0 || !this.host.deps.remote) return []
     let timer: ReturnType<typeof setTimeout> | undefined
     const remoteHosts = await Promise.race([
-      this.listRemoteBots({ allowCached: true }).catch(() => [] as RemoteHostBots[]),
+      this.listRemoteBots({ allowCached: true, background: seenLocalKeys.size > 0 }).catch(
+        () => [] as RemoteHostBots[],
+      ),
       new Promise<RemoteHostBots[]>((resolve) => {
         timer = setTimeout(() => resolve([]), MENTION_REMOTE_TIMEOUT_MS)
         timer.unref?.()

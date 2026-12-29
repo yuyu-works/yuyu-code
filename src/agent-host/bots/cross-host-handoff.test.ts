@@ -476,6 +476,40 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
 })
 
 describe('End-to-end two-host BotManager cross-host handoff and explicit work rules (#12766, #11661)', () => {
+  it.each([true, false])('keeps local mentions immediate (handoff=%s)', async (enabled) => {
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    const callRemote = vi.fn(() => reply.promise)
+    const remote = new RemoteBotHandoffs({
+      deps: {
+        userDataPath: '',
+        remote: callRemote,
+        settings: () =>
+          makeHostSettings({ bots: { maxConcurrent: 6, allowAgentHandoff: enabled } }),
+      },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    vi.useFakeTimers()
+    try {
+      const local = new Set(['bot-local'])
+      const lookup = remote.mentionTargetsForSession('caller', ['helper-bot'], local)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await Promise.race([lookup, Promise.resolve('waiting')])).toEqual([])
+      reply.resolve({
+        ok: true,
+        data: [{ hostId: 'b', hostName: 'B', online: true, bots: [makeBotView({ id: 'other' })] }],
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await remote.mentionTargetsForSession('caller', ['helper-bot'], local)).toMatchObject([
+        { id: 'other', hostId: 'b' },
+      ])
+      expect(callRemote).toHaveBeenCalledTimes(1)
+    } finally {
+      reply.resolve({ ok: true, data: [] })
+      vi.useRealTimers()
+    }
+  })
+
   it('leaves unreadable handoffs intact and retries after recovery', async () => {
     const userDataPath = await mkdtemp(path.join(os.tmpdir(), 'remote-handoff-'))
     const file = path.join(userDataPath, 'state', 'bots-remote-handoffs.json')
