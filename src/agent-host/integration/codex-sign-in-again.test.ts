@@ -268,6 +268,8 @@ it('retries a refused message through a proxy set since', async () => {
   await window.untilStatus(id, 'auth_required')
 
   const url = await setProxy()
+  // A title still running in the old process can defer the proxy change.
+  await vi.waitFor(() => expect(cli.processes[0]!.server.closed).toBe(true), { timeout: 10_000 })
   cli.ended = null
   await window.request('sessions.retry', { sessionId: id })
   await answered(window, id, 'first')
