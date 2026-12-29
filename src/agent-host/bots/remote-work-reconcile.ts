@@ -106,6 +106,7 @@ export interface RemoteWorkReconcilerHost {
   disposed(): boolean
   now(): number
   hasRemote(): boolean
+  workTurnGuard(request: BotRequest): () => boolean
   localWorkState(sessionId: string): BotWorkSessionState | null | undefined
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
   isProtectedFromMissing(request: BotRequest): boolean
@@ -207,6 +208,7 @@ export class RemoteWorkReconciler {
       }
     }
 
+    const current = this.host.workTurnGuard(request)
     const expectedSessionId = request.sessionId
     const expectedHostId = request.targetHostId
     this.lastProbedAt.set(request.id, now)
@@ -214,11 +216,10 @@ export class RemoteWorkReconciler {
     try {
       const probe = await this.readWorkStateProbe(request)
       if (
-        this.host.disposed() ||
-        this.host.requests.get(request.id) !== request ||
+        !current() ||
         request.targetHostId !== expectedHostId ||
-        request.sessionId !== expectedSessionId ||
         request.archivedAt !== null ||
+        request.supersededBy ||
         BOT_TERMINAL_STATUSES.has(request.status) ||
         this.host.isProtectedFromMissing(request) ||
         this.host.isStoppingSession(expectedHostId, expectedSessionId) ||
@@ -232,6 +233,10 @@ export class RemoteWorkReconciler {
         return { kind: 'failed_missing' }
       }
       if (probe.kind === 'found') {
+        const { resumedAt } = probe.state
+        if (resumedAt !== undefined && resumedAt < (request.remoteResumedAt ?? 0)) {
+          return { kind: 'skipped' }
+        }
         this.host.noteWorkerSeen(expectedHostId, expectedSessionId, probe.state)
         if (options.allowApplyFound !== false) {
           await this.host.applySessionState(request, probe.state)

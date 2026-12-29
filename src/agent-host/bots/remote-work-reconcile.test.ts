@@ -187,6 +187,50 @@ async function createBotWithRunningRemoteWork(
   return { botId: bot.id, request }
 }
 
+describe('remote work turns', () => {
+  it.each(['during', 'before'])('ignores stale results on resume %s a probe', async (when) => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (call.kind === 'session_state') {
+        started.resolve()
+        return reply.promise
+      }
+      return { ok: true, data: call.kind === 'read_session_reply' ? 'Previous result' : null }
+    })
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    clock += 30_000
+    const resume = () =>
+      manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-1',
+        sessionId: request.sessionId!,
+        status: 'running',
+        permissionCount: 0,
+        lastTurnEndedAt: null,
+        resumedAt: clock,
+      })
+    if (when === 'before') await resume()
+    const reading = manager.workOf(botId)
+    await started.promise
+    if (when === 'during') await resume()
+    reply.resolve({
+      ok: true,
+      data: {
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock - 10,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+        ...(when === 'before' ? { resumedAt: clock - 100 } : {}),
+      },
+    })
+    expect(await reading).toMatchObject([{ status: 'running', remoteResumedAt: clock }])
+    expect(remoteCalls.some((call) => call.kind === 'read_session_reply')).toBe(false)
+  })
+})
+
 describe('remote missing work session reconciliation', () => {
   it('marks a running remote work request failed when the online host confirms not_found, frees its slot, and fails after-dependents', async () => {
     const { manager } = setupRemoteBot(async (call) => {
@@ -487,6 +531,7 @@ describe('remote missing work session reconciliation', () => {
       disposed: () => false,
       now: () => clock,
       hasRemote: () => false,
+      workTurnGuard: () => () => true,
       localWorkState: () => undefined,
       callRemote: async () => ({ ok: false, code: 'offline', message: 'offline' }),
       isProtectedFromMissing: () => false,

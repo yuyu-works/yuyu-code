@@ -1193,6 +1193,7 @@ export class BotManager {
       disposed: () => this.disposed,
       now: () => this.now(),
       hasRemote: () => Boolean(this.deps.remote),
+      workTurnGuard: (request) => this.workTurnGuard(request),
       localWorkState: (sessionId) =>
         typeof this.deps.sessions.workState === 'function'
           ? this.deps.sessions.workState(sessionId)
