@@ -16,7 +16,7 @@ const START_WINDOW_MAX_WIDTH: number = 320;
 
 export interface SplashPalette {
   ground: string;
-  warmStops: string[];
+  brandStops: string[];
   cradleStops: string[];
   coolSkyStops: string[];
   ribbonPrimaryStops: string[];
@@ -34,13 +34,13 @@ export interface SplashPalette {
   ensoTailColor: string;
   ensoHeadCore: string;
   ensoHeadGlow: string;
-  moteWarmCore: string;
-  moteWarmHalo: string;
-  moteWarmZero: string;
+  moteBrandCore: string;
+  moteBrandHalo: string;
+  moteBrandZero: string;
   moteCoolCore: string;
   moteCoolHalo: string;
   moteCoolZero: string;
-  starFillWarm: string;
+  starFillBrand: string;
   starFillCool: string;
   starCenter: string;
   wordInk: string;
@@ -52,26 +52,26 @@ export interface SplashPalette {
 export const LIGHT_SPLASH_PALETTE: SplashPalette = {
   ground: '#FFFFFF',
   // 10-stop constant-RGB Gaussian falloff prevents concentric 8-bit banding.
-  warmStops: [
-    'rgba(255, 146, 74, 0.20)',
-    'rgba(255, 146, 74, 0.17)',
-    'rgba(255, 146, 74, 0.13)',
-    'rgba(255, 146, 74, 0.092)',
-    'rgba(255, 146, 74, 0.060)',
-    'rgba(255, 146, 74, 0.036)',
-    'rgba(255, 146, 74, 0.019)',
-    'rgba(255, 146, 74, 0.008)',
-    'rgba(255, 146, 74, 0.002)',
-    'rgba(255, 146, 74, 0.0)',
+  brandStops: [
+    'rgba(86, 161, 254, 0.20)',
+    'rgba(86, 161, 254, 0.17)',
+    'rgba(86, 161, 254, 0.13)',
+    'rgba(86, 161, 254, 0.092)',
+    'rgba(86, 161, 254, 0.060)',
+    'rgba(86, 161, 254, 0.036)',
+    'rgba(86, 161, 254, 0.019)',
+    'rgba(86, 161, 254, 0.008)',
+    'rgba(86, 161, 254, 0.002)',
+    'rgba(86, 161, 254, 0.0)',
   ],
-  // Tight warm apricot-sand cradle behind the fox so cream cheeks pop cleanly off #FFFFFF.
+  // Tight blue cradle behind the fish so its pale belly stands off #FFFFFF.
   cradleStops: [
-    'rgba(244, 134, 68, 0.22)',
-    'rgba(244, 134, 68, 0.16)',
-    'rgba(244, 134, 68, 0.095)',
-    'rgba(244, 134, 68, 0.042)',
-    'rgba(244, 134, 68, 0.012)',
-    'rgba(244, 134, 68, 0.0)',
+    'rgba(71, 149, 252, 0.22)',
+    'rgba(71, 149, 252, 0.16)',
+    'rgba(71, 149, 252, 0.095)',
+    'rgba(71, 149, 252, 0.042)',
+    'rgba(71, 149, 252, 0.012)',
+    'rgba(71, 149, 252, 0.0)',
   ],
   coolSkyStops: [
     'rgba(124, 178, 246, 0.13)',
@@ -86,22 +86,22 @@ export const LIGHT_SPLASH_PALETTE: SplashPalette = {
     'rgba(124, 178, 246, 0.0)',
   ],
   ribbonPrimaryStops: [
-    'rgba(250, 86, 21, 0.0)',
-    'rgba(250, 86, 21, 0.38)',
-    'rgba(255, 144, 54, 0.44)',
-    'rgba(255, 198, 118, 0.30)',
-    'rgba(255, 222, 168, 0.0)',
+    'rgba(59, 120, 254, 0.0)',
+    'rgba(59, 120, 254, 0.38)',
+    'rgba(76, 161, 254, 0.44)',
+    'rgba(133, 203, 254, 0.30)',
+    'rgba(178, 224, 255, 0.0)',
   ],
-  ribbonPrimaryRim: 'rgba(255, 244, 210, 0.85)',
-  ribbonPrimaryRimFade: 'rgba(255, 244, 210, 0.0)',
+  ribbonPrimaryRim: 'rgba(219, 242, 255, 0.85)',
+  ribbonPrimaryRimFade: 'rgba(219, 242, 255, 0.0)',
   ribbonSecondaryStops: [
-    'rgba(255, 118, 66, 0.0)',
-    'rgba(255, 132, 78, 0.24)',
-    'rgba(255, 186, 130, 0.28)',
-    'rgba(255, 224, 188, 0.0)',
+    'rgba(81, 141, 255, 0.0)',
+    'rgba(88, 151, 255, 0.24)',
+    'rgba(137, 194, 254, 0.28)',
+    'rgba(193, 227, 255, 0.0)',
   ],
-  ribbonSecondaryRim: 'rgba(255, 246, 224, 0.62)',
-  ribbonSecondaryRimFade: 'rgba(255, 246, 224, 0.0)',
+  ribbonSecondaryRim: 'rgba(229, 245, 255, 0.62)',
+  ribbonSecondaryRimFade: 'rgba(229, 245, 255, 0.0)',
   ribbonWhisperStops: [
     'rgba(106, 168, 246, 0.0)',
     'rgba(120, 180, 248, 0.22)',
@@ -109,55 +109,55 @@ export const LIGHT_SPLASH_PALETTE: SplashPalette = {
     'rgba(210, 230, 255, 0.0)',
   ],
   ribbonFrontStops: [
-    'rgba(250, 128, 56, 0.0)',
-    'rgba(252, 148, 68, 0.24)',
-    'rgba(255, 200, 128, 0.30)',
-    'rgba(255, 224, 172, 0.0)',
+    'rgba(69, 147, 255, 0.0)',
+    'rgba(78, 162, 255, 0.24)',
+    'rgba(140, 205, 254, 0.30)',
+    'rgba(182, 225, 255, 0.0)',
   ],
-  ribbonFrontRim: 'rgba(255, 232, 186, 0.72)',
-  ribbonFrontRimFade: 'rgba(255, 232, 186, 0.0)',
-  ensoHeadColor: 'rgba(228, 98, 32, 0.62)',
-  ensoMidColor: 'rgba(240, 124, 52, 0.44)',
-  ensoTailColor: 'rgba(240, 124, 52, 0.0)',
-  ensoHeadCore: 'rgba(255, 246, 224, 0.98)',
-  ensoHeadGlow: 'rgba(250, 108, 36, 0.68)',
-  moteWarmCore: 'rgba(242, 108, 34, 0.95)',
-  moteWarmHalo: 'rgba(252, 152, 68, 0.42)',
-  moteWarmZero: 'rgba(252, 152, 68, 0.0)',
+  ribbonFrontRim: 'rgba(196, 232, 255, 0.72)',
+  ribbonFrontRimFade: 'rgba(196, 232, 255, 0.0)',
+  ensoHeadColor: 'rgba(46, 119, 239, 0.62)',
+  ensoMidColor: 'rgba(58, 141, 250, 0.44)',
+  ensoTailColor: 'rgba(58, 141, 250, 0.0)',
+  ensoHeadCore: 'rgba(229, 245, 255, 0.98)',
+  ensoHeadGlow: 'rgba(62, 134, 254, 0.68)',
+  moteBrandCore: 'rgba(49, 130, 254, 0.95)',
+  moteBrandHalo: 'rgba(79, 165, 254, 0.42)',
+  moteBrandZero: 'rgba(79, 165, 254, 0.0)',
   moteCoolCore: 'rgba(92, 154, 242, 0.92)',
   moteCoolHalo: 'rgba(136, 188, 250, 0.38)',
   moteCoolZero: 'rgba(136, 188, 250, 0.0)',
-  starFillWarm: '#EA7A2E',
+  starFillBrand: '#348AF4',
   starFillCool: '#6BA6F2',
-  starCenter: '#FFF9EC',
-  wordInk: '#1C1917',
-  ruleTint: '#F2581B',
-  ruleEdge: '#00F2581B',
-  taglineInk: '#746B64',
+  starCenter: '#F0F9FE',
+  wordInk: '#1F1F1F',
+  ruleTint: '#3374FE',
+  ruleEdge: '#003374FE',
+  taglineInk: '#5C5C5C',
 };
 
 export const DARK_SPLASH_PALETTE: SplashPalette = {
-  ground: '#161210',
-  // 10-stop constant-RGB Gaussian falloff eliminates concentric rings on deep #161210.
-  warmStops: [
-    'rgba(252, 108, 38, 0.24)',
-    'rgba(252, 108, 38, 0.20)',
-    'rgba(252, 108, 38, 0.155)',
-    'rgba(252, 108, 38, 0.112)',
-    'rgba(252, 108, 38, 0.075)',
-    'rgba(252, 108, 38, 0.046)',
-    'rgba(252, 108, 38, 0.025)',
-    'rgba(252, 108, 38, 0.011)',
-    'rgba(252, 108, 38, 0.003)',
-    'rgba(252, 108, 38, 0.0)',
+  ground: '#141416',
+  // 10-stop constant-RGB Gaussian falloff eliminates concentric rings on deep #141416.
+  brandStops: [
+    'rgba(31, 110, 241, 0.24)',
+    'rgba(31, 110, 241, 0.20)',
+    'rgba(31, 110, 241, 0.155)',
+    'rgba(31, 110, 241, 0.112)',
+    'rgba(31, 110, 241, 0.075)',
+    'rgba(31, 110, 241, 0.046)',
+    'rgba(31, 110, 241, 0.025)',
+    'rgba(31, 110, 241, 0.011)',
+    'rgba(31, 110, 241, 0.003)',
+    'rgba(31, 110, 241, 0.0)',
   ],
   cradleStops: [
-    'rgba(255, 134, 52, 0.22)',
-    'rgba(255, 134, 52, 0.15)',
-    'rgba(255, 134, 52, 0.088)',
-    'rgba(255, 134, 52, 0.040)',
-    'rgba(255, 134, 52, 0.012)',
-    'rgba(255, 134, 52, 0.0)',
+    'rgba(32, 130, 242, 0.22)',
+    'rgba(32, 130, 242, 0.15)',
+    'rgba(32, 130, 242, 0.088)',
+    'rgba(32, 130, 242, 0.040)',
+    'rgba(32, 130, 242, 0.012)',
+    'rgba(32, 130, 242, 0.0)',
   ],
   coolSkyStops: [
     'rgba(86, 132, 242, 0.13)',
@@ -169,22 +169,22 @@ export const DARK_SPLASH_PALETTE: SplashPalette = {
     'rgba(86, 132, 242, 0.0)',
   ],
   ribbonPrimaryStops: [
-    'rgba(220, 46, 12, 0.0)',
-    'rgba(250, 88, 22, 0.52)',
-    'rgba(255, 158, 56, 0.60)',
-    'rgba(255, 220, 146, 0.42)',
-    'rgba(255, 238, 198, 0.0)',
+    'rgba(30, 58, 212, 0.0)',
+    'rgba(28, 95, 241, 0.52)',
+    'rgba(14, 148, 244, 0.60)',
+    'rgba(125, 207, 254, 0.42)',
+    'rgba(189, 231, 255, 0.0)',
   ],
-  ribbonPrimaryRim: 'rgba(255, 244, 210, 0.86)',
-  ribbonPrimaryRimFade: 'rgba(255, 244, 210, 0.0)',
+  ribbonPrimaryRim: 'rgba(204, 237, 255, 0.86)',
+  ribbonPrimaryRimFade: 'rgba(204, 237, 255, 0.0)',
   ribbonSecondaryStops: [
-    'rgba(228, 78, 36, 0.0)',
-    'rgba(248, 118, 62, 0.34)',
-    'rgba(255, 182, 122, 0.34)',
-    'rgba(255, 220, 186, 0.0)',
+    'rgba(34, 81, 216, 0.0)',
+    'rgba(48, 115, 233, 0.34)',
+    'rgba(104, 174, 245, 0.34)',
+    'rgba(176, 215, 251, 0.0)',
   ],
-  ribbonSecondaryRim: 'rgba(255, 238, 212, 0.62)',
-  ribbonSecondaryRimFade: 'rgba(255, 238, 212, 0.0)',
+  ribbonSecondaryRim: 'rgba(205, 234, 254, 0.62)',
+  ribbonSecondaryRimFade: 'rgba(205, 234, 254, 0.0)',
   ribbonWhisperStops: [
     'rgba(78, 128, 248, 0.0)',
     'rgba(98, 146, 252, 0.28)',
@@ -192,31 +192,31 @@ export const DARK_SPLASH_PALETTE: SplashPalette = {
     'rgba(170, 150, 248, 0.0)',
   ],
   ribbonFrontStops: [
-    'rgba(255, 178, 94, 0.0)',
-    'rgba(255, 142, 54, 0.32)',
-    'rgba(255, 224, 158, 0.40)',
-    'rgba(255, 248, 226, 0.0)',
+    'rgba(67, 167, 246, 0.0)',
+    'rgba(29, 136, 242, 0.32)',
+    'rgba(140, 213, 254, 0.40)',
+    'rgba(222, 243, 254, 0.0)',
   ],
-  ribbonFrontRim: 'rgba(255, 248, 224, 0.78)',
-  ribbonFrontRimFade: 'rgba(255, 248, 224, 0.0)',
-  ensoHeadColor: 'rgba(255, 204, 138, 0.72)',
-  ensoMidColor: 'rgba(255, 176, 108, 0.48)',
-  ensoTailColor: 'rgba(255, 176, 108, 0.0)',
-  ensoHeadCore: 'rgba(255, 250, 234, 1.0)',
-  ensoHeadGlow: 'rgba(255, 138, 56, 0.80)',
-  moteWarmCore: 'rgba(255, 232, 184, 0.98)',
-  moteWarmHalo: 'rgba(255, 156, 68, 0.48)',
-  moteWarmZero: 'rgba(255, 156, 68, 0.0)',
+  ribbonFrontRim: 'rgba(220, 243, 255, 0.78)',
+  ribbonFrontRimFade: 'rgba(220, 243, 255, 0.0)',
+  ensoHeadColor: 'rgba(118, 194, 251, 0.72)',
+  ensoMidColor: 'rgba(87, 167, 244, 0.48)',
+  ensoTailColor: 'rgba(87, 167, 244, 0.0)',
+  ensoHeadCore: 'rgba(231, 247, 255, 1.0)',
+  ensoHeadGlow: 'rgba(35, 133, 242, 0.80)',
+  moteBrandCore: 'rgba(173, 224, 254, 0.98)',
+  moteBrandHalo: 'rgba(40, 146, 242, 0.48)',
+  moteBrandZero: 'rgba(40, 146, 242, 0.0)',
   moteCoolCore: 'rgba(220, 236, 255, 0.96)',
   moteCoolHalo: 'rgba(128, 176, 255, 0.42)',
   moteCoolZero: 'rgba(128, 176, 255, 0.0)',
-  starFillWarm: '#FFD89E',
+  starFillBrand: '#8CCFFE',
   starFillCool: '#C2DCFF',
   starCenter: '#FFFFFF',
-  wordInk: '#F7F1EA',
-  ruleTint: '#FF9A5C',
-  ruleEdge: '#00FF9A5C',
-  taglineInk: '#C2B6AA',
+  wordInk: '#E9E9EA',
+  ruleTint: '#4791EF',
+  ruleEdge: '#004791EF',
+  taglineInk: '#ABABAD',
 };
 
 export function resolveSplashPalette(dark: boolean): SplashPalette {
@@ -255,7 +255,7 @@ export interface MoteFrame {
   y: number;
   radius: number;
   opacity: number;
-  warm: boolean;
+  brand: boolean;
   starFlare: number;
 }
 
@@ -308,30 +308,30 @@ interface MoteSeed {
   radius: number;
   delaySec: number;
   durationSec: number;
-  warm: boolean;
+  brand: boolean;
   foreground: boolean;
 }
 
 // Deterministic, balanced particle constellation (10 back pearls + 6 foreground diamond stars).
 const MOTE_SEEDS: MoteSeed[] = [
   // Background luminous pearls (10)
-  { originX: -0.34, originY: 0.16, driftX: 0.08, driftY: -0.20, swayAmp: 9, swayFreq: 2.3, phase: 0.2, radius: 2.3, delaySec: 0.10, durationSec: 1.66, warm: true, foreground: false },
-  { originX: -0.24, originY: -0.08, driftX: 0.05, driftY: -0.17, swayAmp: 7, swayFreq: 2.8, phase: 1.4, radius: 1.8, delaySec: 0.16, durationSec: 1.60, warm: false, foreground: false },
-  { originX: -0.16, originY: 0.22, driftX: 0.10, driftY: -0.24, swayAmp: 10, swayFreq: 2.1, phase: 2.2, radius: 2.6, delaySec: 0.14, durationSec: 1.64, warm: true, foreground: false },
-  { originX: 0.24, originY: -0.12, driftX: 0.09, driftY: -0.18, swayAmp: 8, swayFreq: 2.6, phase: 0.9, radius: 2.2, delaySec: 0.20, durationSec: 1.58, warm: true, foreground: false },
-  { originX: 0.35, originY: 0.10, driftX: 0.06, driftY: -0.22, swayAmp: 10, swayFreq: 2.0, phase: 3.1, radius: 2.5, delaySec: 0.18, durationSec: 1.60, warm: true, foreground: false },
-  { originX: -0.38, originY: -0.16, driftX: 0.07, driftY: -0.16, swayAmp: 6, swayFreq: 2.9, phase: 5.1, radius: 1.9, delaySec: 0.22, durationSec: 1.54, warm: false, foreground: false },
-  { originX: 0.32, originY: -0.22, driftX: 0.06, driftY: -0.15, swayAmp: 8, swayFreq: 2.4, phase: 1.9, radius: 2.0, delaySec: 0.24, durationSec: 1.52, warm: false, foreground: false },
-  { originX: -0.06, originY: -0.22, driftX: 0.04, driftY: -0.14, swayAmp: 6, swayFreq: 3.1, phase: 2.7, radius: 1.7, delaySec: 0.26, durationSec: 1.50, warm: true, foreground: false },
-  { originX: -0.28, originY: 0.04, driftX: 0.09, driftY: -0.20, swayAmp: 8, swayFreq: 2.2, phase: 3.6, radius: 2.2, delaySec: 0.18, durationSec: 1.56, warm: true, foreground: false },
-  { originX: 0.40, originY: -0.04, driftX: 0.05, driftY: -0.17, swayAmp: 7, swayFreq: 2.5, phase: 4.7, radius: 1.9, delaySec: 0.22, durationSec: 1.54, warm: true, foreground: false },
+  { originX: -0.34, originY: 0.16, driftX: 0.08, driftY: -0.20, swayAmp: 9, swayFreq: 2.3, phase: 0.2, radius: 2.3, delaySec: 0.10, durationSec: 1.66, brand: true, foreground: false },
+  { originX: -0.24, originY: -0.08, driftX: 0.05, driftY: -0.17, swayAmp: 7, swayFreq: 2.8, phase: 1.4, radius: 1.8, delaySec: 0.16, durationSec: 1.60, brand: false, foreground: false },
+  { originX: -0.16, originY: 0.22, driftX: 0.10, driftY: -0.24, swayAmp: 10, swayFreq: 2.1, phase: 2.2, radius: 2.6, delaySec: 0.14, durationSec: 1.64, brand: true, foreground: false },
+  { originX: 0.24, originY: -0.12, driftX: 0.09, driftY: -0.18, swayAmp: 8, swayFreq: 2.6, phase: 0.9, radius: 2.2, delaySec: 0.20, durationSec: 1.58, brand: true, foreground: false },
+  { originX: 0.35, originY: 0.10, driftX: 0.06, driftY: -0.22, swayAmp: 10, swayFreq: 2.0, phase: 3.1, radius: 2.5, delaySec: 0.18, durationSec: 1.60, brand: true, foreground: false },
+  { originX: -0.38, originY: -0.16, driftX: 0.07, driftY: -0.16, swayAmp: 6, swayFreq: 2.9, phase: 5.1, radius: 1.9, delaySec: 0.22, durationSec: 1.54, brand: false, foreground: false },
+  { originX: 0.32, originY: -0.22, driftX: 0.06, driftY: -0.15, swayAmp: 8, swayFreq: 2.4, phase: 1.9, radius: 2.0, delaySec: 0.24, durationSec: 1.52, brand: false, foreground: false },
+  { originX: -0.06, originY: -0.22, driftX: 0.04, driftY: -0.14, swayAmp: 6, swayFreq: 3.1, phase: 2.7, radius: 1.7, delaySec: 0.26, durationSec: 1.50, brand: true, foreground: false },
+  { originX: -0.28, originY: 0.04, driftX: 0.09, driftY: -0.20, swayAmp: 8, swayFreq: 2.2, phase: 3.6, radius: 2.2, delaySec: 0.18, durationSec: 1.56, brand: true, foreground: false },
+  { originX: 0.40, originY: -0.04, driftX: 0.05, driftY: -0.17, swayAmp: 7, swayFreq: 2.5, phase: 4.7, radius: 1.9, delaySec: 0.22, durationSec: 1.54, brand: true, foreground: false },
   // Foreground jewel diamond-star motes (6) — positioned around the perimeter so none cross the fox face.
-  { originX: -0.28, originY: 0.15, driftX: 0.08, driftY: -0.19, swayAmp: 10, swayFreq: 2.4, phase: 0.4, radius: 2.4, delaySec: 0.18, durationSec: 1.54, warm: true, foreground: true },
-  { originX: 0.25, originY: 0.09, driftX: 0.10, driftY: -0.20, swayAmp: 9, swayFreq: 2.6, phase: 1.5, radius: 2.2, delaySec: 0.22, durationSec: 1.50, warm: true, foreground: true },
-  { originX: -0.35, originY: 0.20, driftX: 0.06, driftY: -0.18, swayAmp: 8, swayFreq: 2.8, phase: 2.8, radius: 2.0, delaySec: 0.24, durationSec: 1.48, warm: false, foreground: true },
-  { originX: 0.31, originY: -0.09, driftX: 0.09, driftY: -0.17, swayAmp: 10, swayFreq: 2.2, phase: 0.9, radius: 2.5, delaySec: 0.24, durationSec: 1.48, warm: true, foreground: true },
-  { originX: -0.31, originY: -0.11, driftX: 0.07, driftY: -0.16, swayAmp: 8, swayFreq: 2.5, phase: 3.9, radius: 2.0, delaySec: 0.26, durationSec: 1.44, warm: false, foreground: true },
-  { originX: 0.09, originY: -0.20, driftX: 0.08, driftY: -0.14, swayAmp: 7, swayFreq: 2.9, phase: 5.0, radius: 1.9, delaySec: 0.28, durationSec: 1.42, warm: true, foreground: true },
+  { originX: -0.28, originY: 0.15, driftX: 0.08, driftY: -0.19, swayAmp: 10, swayFreq: 2.4, phase: 0.4, radius: 2.4, delaySec: 0.18, durationSec: 1.54, brand: true, foreground: true },
+  { originX: 0.25, originY: 0.09, driftX: 0.10, driftY: -0.20, swayAmp: 9, swayFreq: 2.6, phase: 1.5, radius: 2.2, delaySec: 0.22, durationSec: 1.50, brand: true, foreground: true },
+  { originX: -0.35, originY: 0.20, driftX: 0.06, driftY: -0.18, swayAmp: 8, swayFreq: 2.8, phase: 2.8, radius: 2.0, delaySec: 0.24, durationSec: 1.48, brand: false, foreground: true },
+  { originX: 0.31, originY: -0.09, driftX: 0.09, driftY: -0.17, swayAmp: 10, swayFreq: 2.2, phase: 0.9, radius: 2.5, delaySec: 0.24, durationSec: 1.48, brand: true, foreground: true },
+  { originX: -0.31, originY: -0.11, driftX: 0.07, driftY: -0.16, swayAmp: 8, swayFreq: 2.5, phase: 3.9, radius: 2.0, delaySec: 0.26, durationSec: 1.44, brand: false, foreground: true },
+  { originX: 0.09, originY: -0.20, driftX: 0.08, driftY: -0.14, swayAmp: 7, swayFreq: 2.9, phase: 5.0, radius: 1.9, delaySec: 0.28, durationSec: 1.42, brand: true, foreground: true },
 ];
 
 export function clamp(v: number, lo: number, hi: number): number {
@@ -537,7 +537,7 @@ function evaluateMotes(
       y,
       radius: seed.radius * (0.88 + 0.22 * envelope),
       opacity,
-      warm: seed.warm,
+      brand: seed.brand,
       starFlare,
     });
   }
@@ -730,7 +730,7 @@ export function evaluateSplashFrame(
     13 * ribbonScale, 2.0, 0.3
   );
 
-  // Ribbon 1: Wide counter-harmonic coral-apricot veil sweeping cleanly below-right (zero cheek jam)
+  // Ribbon 1: Wide counter-harmonic sky-blue veil sweeping cleanly below-right (zero cheek jam)
   const ribbonSecondary = buildRibbon(
     cx, cy, spanW, spanH,
     -0.72, -0.18,
@@ -758,7 +758,7 @@ export function evaluateSplashFrame(
     9 * ribbonScale, 1.6, 3.4
   );
 
-  // Ribbon 3: Soft foreground champagne silk scarf wrapping gently below the chin/collar
+  // Ribbon 3: Soft foreground ice-blue silk scarf wrapping gently below the chin/collar
   // (never bisecting the nose bridge!) for organic 3D spatial depth.
   const ribbonFront = buildRibbon(
     cx, cy, spanW, spanH,

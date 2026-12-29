@@ -24,19 +24,24 @@ import type {
   BotWebhookSecretResult,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botActionFailedLead } from '../state/BotActionFeedback';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import {
   botV2Strings,
-  grantLevelShort,
   relativeTimeText,
   webhookAuthModeBadge,
   webhookAuthModeLabel,
   webhookCauseText,
 } from '../theme/BotV2Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { BotGrantLevelPicker } from '../components/BotGrantLevelPicker';
 import { copyPlainText } from '../components/BotV2Parts';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { SettingSwitch } from '../components/SettingSwitch';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
@@ -217,7 +222,7 @@ export struct BotNewWebhookSheet {
       this.onDismiss();
       this.onCreated(res);
     } catch (error) {
-      this.errorMsg = (error as Error).message;
+      this.errorMsg = friendlyErrorWords(error, this.lang);
     } finally {
       this.saving = false;
     }
@@ -282,21 +287,16 @@ export struct BotNewWebhookSheet {
               Text(botV2Strings(this.lang).permissionLevelLabel)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3);
-              Row({ space: 6 }) {
-                ForEach(BOT_EXTERNAL_GRANT_LEVELS, (lvl: BotGrantLevel) => {
-                  Text(grantLevelShort(lvl, this.lang))
-                    .layoutWeight(1)
-                    .textAlign(TextAlign.Center)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontWeight(this.maxLevel === lvl ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.maxLevel === lvl ? this.palette.primaryInk : this.palette.ink2)
-                    .padding({ top: 7, bottom: 7 })
-                    .backgroundColor(this.maxLevel === lvl ? this.palette.primaryBg : this.palette.subtle)
-                    .borderRadius(9)
-                    .onClick((): void => { this.maxLevel = lvl; });
-                }, (lvl: BotGrantLevel): string => `nw-${lvl}`);
-              }
-              .width('100%');
+              BotGrantLevelPicker({
+                levels: BOT_EXTERNAL_GRANT_LEVELS,
+                selected: this.maxLevel,
+                palette: this.palette,
+                lang: this.lang,
+                textSizeIndex: this.store.textSizeIndex,
+                dangerFull: false,
+                radius: 9,
+                onSelect: (lvl: BotGrantLevel): void => { if (lvl !== 'full') this.maxLevel = lvl; },
+              });
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start);
@@ -314,7 +314,7 @@ export struct BotNewWebhookSheet {
                           .width(8)
                           .height(8)
                           .borderRadius(4)
-                          .backgroundColor(mode === 'none' ? this.palette.warning : this.palette.primaryBg);
+                          .backgroundColor(this.palette.control);
                       }
                     }
                     .width(16)
@@ -323,7 +323,7 @@ export struct BotNewWebhookSheet {
                     .border({
                       width: 1.2,
                       color: this.authMode === mode
-                        ? (mode === 'none' ? this.palette.warning : this.palette.primaryBg)
+                        ? this.palette.control
                         : this.palette.faint,
                     });
 
@@ -336,13 +336,13 @@ export struct BotNewWebhookSheet {
                   .width('100%')
                   .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                   .backgroundColor(this.authMode === mode
-                    ? (mode === 'none' ? this.palette.warningTint : this.palette.subtle)
+                    ? this.palette.subtle
                     : Color.Transparent)
                   .borderRadius(10)
                   .border({
                     width: 0.5,
                     color: this.authMode === mode
-                      ? (mode === 'none' ? this.palette.warning : this.palette.line)
+                      ? this.palette.line
                       : this.palette.lineSubtle,
                   })
                   .onClick((): void => { this.authMode = mode; });
@@ -435,7 +435,7 @@ export struct BotNewWebhookSheet {
             .height(44)
             .backgroundColor(this.palette.primaryBg)
             .borderRadius(13)
-            .enabled(this.name.trim().length > 0 && this.authHeaderValid() && !this.saving)
+            .enabled(this.store.isHostConnected(this.hostId) && this.name.trim().length > 0 && this.authHeaderValid() && !this.saving)
             .onClick((): void => { void this.submit(); });
           }
           .width('100%')
@@ -546,6 +546,10 @@ export struct BotWebhookDetailPage {
     return out;
   }
 
+  private actionKey(suffix: string): string {
+    return `bot:webhook:${this.hostId}/${this.botId}/${this.webhookId}:${suffix}`;
+  }
+
   private async saveConfig(): Promise<void> {
     if (!this.online() || this.saving || !this.authHeaderValid()) return;
     this.saving = true;
@@ -564,10 +568,17 @@ export struct BotWebhookDetailPage {
         hasCallbackUrl: true,
         callbackUrl: cb.length > 0 ? cb : null,
       };
-      await this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, input);
-      this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      await this.store.runBotAction(
+        this.actionKey('save'),
+        botActionFailedLead('webhook_save', this.lang()),
+        this.lang(),
+        async (): Promise<void> => {
+          await this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, input);
+        },
+        (): void => {
+          this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+        },
+      );
     } finally {
       this.saving = false;
     }
@@ -577,15 +588,21 @@ export struct BotWebhookDetailPage {
     if (!this.online() || this.rotating) return;
     this.rotating = true;
     try {
-      this.rotatedSecret = await this.store.rotateBotWebhook(this.hostId, this.botId, this.webhookId);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      await this.store.runBotAction(
+        this.actionKey('rotate'),
+        botActionFailedLead('webhook_rotate', this.lang()),
+        this.lang(),
+        async (): Promise<void> => {
+          this.rotatedSecret = await this.store.rotateBotWebhook(this.hostId, this.botId, this.webhookId);
+        },
+      );
     } finally {
       this.rotating = false;
     }
   }
 
   private confirmDelete(): void {
+    if (!this.online() || this.store.isBotActionBusy(this.actionKey('delete'))) return;
     const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
@@ -598,9 +615,18 @@ export struct BotWebhookDetailPage {
         value: s.deletePermanently,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.removeBotWebhook(hostId, botId, webhookId).then((): void => {
-            this.onBack();
-          }).catch(() => {});
+          if (this.hostId !== hostId || this.botId !== botId || this.webhookId !== webhookId || !this.online()) return;
+          void this.store.runBotAction(
+            this.actionKey('delete'),
+            botActionFailedLead('webhook_delete', this.lang()),
+            this.lang(),
+            async (): Promise<void> => {
+              await this.store.removeBotWebhook(hostId, botId, webhookId);
+            },
+            (): void => {
+              if (this.hostId === hostId && this.botId === botId && this.webhookId === webhookId) this.onBack();
+            },
+          );
         },
       },
     }, (): boolean => !this.closed && this.hostId === hostId && this.botId === botId &&
@@ -608,20 +634,49 @@ export struct BotWebhookDetailPage {
       (): void => this.confirmDelete());
   }
 
+  private setDefaultProject(project: BotChannelProject | null): void {
+    if (!this.online()) return;
+    void this.store.runBotAction(
+      this.actionKey('project'),
+      botActionFailedLead('webhook_project', this.lang()),
+      this.lang(),
+      async (): Promise<void> => {
+        await this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project });
+      },
+    );
+  }
+
+  private projectMenuItems(): ChoiceMenuItem[] {
+    const activeProject = this.webhook()?.project;
+    const canEdit = this.online() && !this.store.isBotActionBusy(this.actionKey('project'));
+    const items: ChoiceMenuItem[] = [{
+      key: 'wp-none',
+      label: botV2Strings(this.lang()).noDefaultProject,
+      selected: activeProject === undefined,
+      enabled: canEdit,
+      action: (): void => {
+        this.setDefaultProject(null);
+      },
+    }];
+    const choices = this.allProjectChoices();
+    for (let i = 0; i < choices.length; i++) {
+      const p = choices[i];
+      items.push({
+        key: `wp-${p.hostId ?? 'self'}-${p.path}`,
+        label: p.name,
+        selected: sameBotChannelProject(activeProject, p),
+        enabled: canEdit,
+        action: (): void => {
+          this.setDefaultProject(p);
+        },
+      });
+    }
+    return items;
+  }
+
   @Builder
   private ProjectMenu() {
-    Menu() {
-      MenuItem({ content: (this.webhook()?.project === undefined ? '✓ ' : '') + botV2Strings(this.lang()).noDefaultProject })
-        .onClick((): void => {
-          void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project: null }).catch(() => {});
-        });
-      ForEach(this.allProjectChoices(), (p: BotChannelProject) => {
-        MenuItem({ content: (sameBotChannelProject(this.webhook()?.project, p) ? '✓ ' : '') + p.name })
-          .onClick((): void => {
-            void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { hasProject: true, project: p }).catch(() => {});
-          });
-      }, (p: BotChannelProject): string => `wp-${p.hostId ?? 'self'}-${p.path}`);
-    }
+    ChoiceMenu({ items: this.projectMenuItems(), lang: this.lang() });
   }
 
   build() {
@@ -644,7 +699,8 @@ export struct BotWebhookDetailPage {
               .fontSize(scaledFont(16, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
-              .maxLines(1);
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
             if (this.bot() !== undefined) {
               Text(this.bot()!.name)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -667,40 +723,54 @@ export struct BotWebhookDetailPage {
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
-                    .layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.webhook()!.enabled })
-                    .selectedColor(this.palette.switchOn)
-                    .enabled(this.online())
-                    .onChange((val: boolean): void => {
-                      void this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { enabled: val }).catch(() => {});
-                    });
+                    .layoutWeight(1)
+                    .opacity(this.online() ? 1 : 0.45);
+                  SettingSwitch({
+                    on: this.webhook()!.enabled,
+                    usable: this.online() && !this.store.isBotActionBusy(this.actionKey('enabled')),
+                    onColor: this.palette.switchOn,
+                    track: this.palette.track,
+                    onSet: (val: boolean): Promise<boolean> => this.store.runBotAction(
+                      this.actionKey('enabled'),
+                      botActionFailedLead(val ? 'webhook_enable' : 'webhook_disable', this.lang()),
+                      this.lang(),
+                      async (): Promise<void> => {
+                        await this.store.updateBotWebhook(this.hostId, this.botId, this.webhookId, { enabled: val });
+                      },
+                    ),
+                  });
                 }
                 .width('100%');
 
                 Row({ space: 8 }) {
                   Text(botV2Strings(this.lang()).webhookAuthLabel)
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .layoutWeight(1);
-                  if (this.webhook()!.authMode === 'token' && (this.webhook()!.authHeader ?? '').length > 0) {
-                    Text(this.webhook()!.authHeader!)
-                      .fontSize(scaledFont(11, this.store.textSizeIndex))
-                      .fontFamily(MONO_FONT_FAMILY)
-                      .fontColor(this.palette.ink2)
-                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                      .backgroundColor(this.palette.subtle)
-                      .borderRadius(999);
+                    .fontColor(this.palette.ink3);
+                  Row() {
+                    if (this.webhook()!.authMode === 'token' && (this.webhook()!.authHeader ?? '').length > 0) {
+                      Text(this.webhook()!.authHeader!)
+                        .fontSize(scaledFont(11, this.store.textSizeIndex))
+                        .fontFamily(MONO_FONT_FAMILY)
+                        .fontColor(this.palette.ink2)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                        .backgroundColor(this.palette.subtle)
+                        .borderRadius(999);
+                    }
                   }
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.End);
                   Text(webhookAuthModeBadge(this.webhook()!.authMode, this.lang()))
                     .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.webhook()!.authMode === 'none'
                       ? this.palette.warning
-                      : (this.webhook()!.authMode === 'token' ? this.palette.control : this.palette.ink2))
+                      : this.palette.ink2)
                     .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
                     .backgroundColor(this.webhook()!.authMode === 'none'
                       ? this.palette.warningTint
-                      : (this.webhook()!.authMode === 'token' ? this.palette.controlTint : this.palette.subtle))
+                      : this.palette.subtle)
                     .borderRadius(999);
                 }
                 .width('100%')
@@ -762,21 +832,16 @@ export struct BotWebhookDetailPage {
                   .fontColor(this.palette.ink3)
                   .width('100%');
 
-                Row({ space: 6 }) {
-                  ForEach(botExternalGrantLevels(this.maxLevelDraft), (lvl: BotGrantLevel) => {
-                    Text(grantLevelShort(lvl, this.lang()))
-                      .layoutWeight(1)
-                      .textAlign(TextAlign.Center)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontWeight(this.maxLevelDraft === lvl ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.maxLevelDraft === lvl ? this.palette.primaryInk : this.palette.ink2)
-                      .padding({ top: 7, bottom: 7 })
-                      .backgroundColor(this.maxLevelDraft === lvl ? this.palette.primaryBg : this.palette.subtle)
-                      .borderRadius(9)
-                      .onClick((): void => { if (lvl !== 'full') { this.maxLevelDraft = lvl; } });
-                  }, (lvl: BotGrantLevel): string => `wl-${lvl}`);
-                }
-                .width('100%');
+                BotGrantLevelPicker({
+                  levels: botExternalGrantLevels(this.maxLevelDraft),
+                  selected: this.maxLevelDraft,
+                  palette: this.palette,
+                  lang: this.lang(),
+                  textSizeIndex: this.store.textSizeIndex,
+                  dangerFull: false,
+                  radius: 9,
+                  onSelect: (lvl: BotGrantLevel): void => { if (lvl !== 'full') this.maxLevelDraft = lvl; },
+                });
 
                 Column({ space: 6 }) {
                   Text(botV2Strings(this.lang()).webhookAuthLabel)
@@ -791,7 +856,7 @@ export struct BotWebhookDetailPage {
                               .width(8)
                               .height(8)
                               .borderRadius(4)
-                              .backgroundColor(mode === 'none' ? this.palette.warning : this.palette.primaryBg);
+                              .backgroundColor(this.palette.control);
                           }
                         }
                         .width(16)
@@ -800,7 +865,7 @@ export struct BotWebhookDetailPage {
                         .border({
                           width: 1.2,
                           color: this.authModeDraft === mode
-                            ? (mode === 'none' ? this.palette.warning : this.palette.primaryBg)
+                            ? this.palette.control
                             : this.palette.faint,
                         });
 
@@ -813,13 +878,13 @@ export struct BotWebhookDetailPage {
                       .width('100%')
                       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                       .backgroundColor(this.authModeDraft === mode
-                        ? (mode === 'none' ? this.palette.warningTint : this.palette.subtle)
+                        ? this.palette.subtle
                         : Color.Transparent)
                       .borderRadius(10)
                       .border({
                         width: 0.5,
                         color: this.authModeDraft === mode
-                          ? (mode === 'none' ? this.palette.warning : this.palette.line)
+                          ? this.palette.line
                           : this.palette.lineSubtle,
                       })
                       .onClick((): void => { this.authModeDraft = mode; });
@@ -893,15 +958,20 @@ export struct BotWebhookDetailPage {
                 Row({ space: 8 }) {
                   Text(botV2Strings(this.lang()).defaultProjectLabel)
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .layoutWeight(1);
+                    .fontColor(this.palette.ink);
                   Text(this.webhook()!.project?.name ?? botV2Strings(this.lang()).noDefaultProject)
                     .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
+                    .fontColor(this.palette.ink3)
+                    .textAlign(TextAlign.End)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1);
                   YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
                 }
                 .width('100%')
                 .padding({ top: 4, bottom: 4 })
+                .enabled(this.online() && !this.store.isBotActionBusy(this.actionKey('project')))
+                .opacity(this.online() && !this.store.isBotActionBusy(this.actionKey('project')) ? 1 : 0.45)
                 .bindMenu(this.ProjectMenu);
 
                 Button(botV2Strings(this.lang()).save, { type: ButtonType.Normal })
@@ -1015,7 +1085,7 @@ export struct BotWebhookDetailPage {
                 .fontColor(this.palette.dangerStrong)
                 .backgroundColor(this.palette.dangerTint)
                 .borderRadius(13)
-                .enabled(this.online())
+                .enabled(this.online() && !this.store.isBotActionBusy(this.actionKey('delete')))
                 .onClick((): void => this.confirmDelete());
             }
           }

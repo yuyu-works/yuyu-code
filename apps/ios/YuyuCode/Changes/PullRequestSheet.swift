@@ -514,7 +514,7 @@ private struct CheckRow: View {
     case .pending:
       Circle()
         .trim(from: 0, to: 0.75)
-        .stroke(Palette.limitWarn, lineWidth: 2)
+        .stroke(Palette.ink3, lineWidth: 2)
         .padding(1)
     }
   }

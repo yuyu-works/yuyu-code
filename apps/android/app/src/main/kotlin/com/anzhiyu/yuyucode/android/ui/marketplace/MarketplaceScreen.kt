@@ -51,10 +51,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -71,6 +69,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -714,6 +713,14 @@ fun MarketplaceScreen(
         )
     }
 
+    // A section's own list starts at its top, not as far down as Discover was.
+    var shownSection by remember(activeHost.id) { mutableStateOf(expandedDiscoverSection) }
+    LaunchedEffect(activeHost.id, expandedDiscoverSection) {
+        if (shownSection == expandedDiscoverSection) return@LaunchedEffect
+        shownSection = expandedDiscoverSection
+        if (expandedDiscoverSection != null) listState.scrollToItem(0)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -817,14 +824,25 @@ fun MarketplaceScreen(
                         }
                     },
             ) {
+                // Discover's blocks bring their own space, so the rows of one card can touch.
+                val inDiscover = selectedTab == MarketTabKind.Discover
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 14.dp,
+                        bottom = if (inDiscover) 84.dp - DiscoverBlockGap else 84.dp,
+                    ),
+                    verticalArrangement = if (inDiscover) Arrangement.Top else Arrangement.spacedBy(18.dp),
                 ) {
                     if (!error.isNullOrBlank()) {
-                        item(key = "market_error_banner") { MarketBanner(text = error!!, tone = "danger") }
+                        item(key = "market_error_banner") {
+                            Box(Modifier.padding(bottom = if (inDiscover) DiscoverBlockGap else 0.dp)) {
+                                MarketBanner(text = error!!, tone = "danger")
+                            }
+                        }
                     }
 
                     when (selectedTab) {
@@ -1582,7 +1600,7 @@ internal fun InstalledDeviceCode(
     onOpen: () -> Unit,
 ) {
     val colors = Palette.colors
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1606,7 +1624,7 @@ internal fun InstalledDeviceCode(
                 .background(colors.subtle)
                 .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
                 .clickable {
-                    clipboard.setText(AnnotatedString(auth.device.userCode))
+                    copySensitiveText(context, "device-code", auth.device.userCode)
                     app.showToast(YuyuStrings.t("Device code copied"))
                 }
                 .padding(vertical = 18.dp),
@@ -1628,7 +1646,7 @@ internal fun InstalledDeviceCode(
                 style = YuyuButtonStyle.Subtle,
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    clipboard.setText(AnnotatedString(auth.device.userCode))
+                    copySensitiveText(context, "device-code", auth.device.userCode)
                     app.showToast(YuyuStrings.t("Device code copied"))
                 },
             )
@@ -1637,7 +1655,7 @@ internal fun InstalledDeviceCode(
                 icon = YuyuIcon.External,
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    clipboard.setText(AnnotatedString(auth.device.userCode))
+                    copySensitiveText(context, "device-code", auth.device.userCode)
                     onOpen()
                 },
             )

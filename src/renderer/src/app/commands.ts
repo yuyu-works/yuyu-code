@@ -1,14 +1,26 @@
 import { snoozeFromNotification } from '@renderer/features/reminders/notices'
 import { completeReminder } from '@renderer/stores/reminders'
 import { useEffect } from 'react'
+import type { ArtifactSummary } from '@shared/artifacts'
 import {
   createDeepLinkNavigationCoordinator,
   type DeepLinkFailureReason,
 } from '@shared/deep-link-navigation'
+import type { AppCommand } from '@shared/ipc'
+import { matchesExpiryAgent } from '@shared/subscription-expiry'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { emitAppEvent } from '@renderer/app/events'
-import { toast } from '@renderer/components/ui/toast'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { landingPlace } from '@renderer/features/artifacts/change-walk'
+import { readPlaceOutline } from '@renderer/features/artifacts/place-outline'
+import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
+import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
+import { runGitMenuAction } from '@renderer/features/git/git-menu'
+import {
+  openComputerSettings,
+  openHostSettingsItem,
+} from '@renderer/features/settings/host-sections'
+import { setUsageHostFilter, setUsageView } from '@renderer/stores/usage'
+import { eventToast, toast } from '@renderer/components/ui/toast'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
@@ -16,8 +28,9 @@ import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
-import { sessionHost } from '@renderer/lib/host'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
+import { botHost, hostAt, sessionHost } from '@renderer/lib/host'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { multiHost } from '@renderer/lib/platform'
 import {
@@ -25,10 +38,13 @@ import {
   hydrateSessionSummaryResult,
 } from '@renderer/stores/archived-sessions'
 import { landArtifact } from '@renderer/stores/artifact-walk'
+import { refreshAllArtifacts, useArtifactsStore } from '@renderer/stores/artifacts'
+import { openBotTask } from '@renderer/stores/bot-panel'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openPlacedLine } from '@renderer/features/slots/placed-line'
 import { confirmDebugRestart } from '@renderer/stores/debug'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
@@ -40,8 +56,10 @@ import { checkForUpdates } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
   MAIN_ARTIFACT_PANEL,
+  THIS_COMPUTER,
   openArtifact,
   openArtifacts,
+  openBot,
   openMarketplace,
   openNewSession,
   openRoutines,
@@ -66,10 +84,46 @@ import { hostListed, hostListsFailed, subscribeHostLists } from './host-sessions
 import { isAutomaticNavigation } from './navigation-context'
 import { layerOpen, popupOpen } from './shortcuts'
 
+async function openSubscription(
+  command: Extract<AppCommand, { kind: 'open-subscription' }>,
+  current: () => boolean,
+): Promise<void> {
+  const { hostId, agentId, group } = command
+  const host = hostId ?? null
+  if (agentId && group) {
+    // Settings falls back to this computer if a remote host disconnects. Never pass it a
+    // stale agent id: another computer can have an unrelated profile with the same id.
+    const online = () =>
+      host === null ||
+      isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === host)?.connection)
+    if (!online()) return openComputerSettings(host)
+    try {
+      const agents = await hostAt(host, 'agents.list', undefined)
+      if (!current()) return
+      if (!online()) return openComputerSettings(host)
+      if (matchesExpiryAgent(agents, agentId, group)) {
+        return openHostSettingsItem(host, 'agents', agentId, { fromSubscription: true })
+      }
+    } catch {
+      if (!current()) return
+      if (host !== null && !online()) return openComputerSettings(host)
+    }
+  }
+  setUsageHostFilter(hostId === undefined ? null : (hostId ?? THIS_COMPUTER))
+  setUsageView('quota')
+  openUsage()
+}
+
 function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
   switch (reason) {
     case 'session_not_found':
       return 'common:deepLink.sessionNotFound' as const
+    case 'session_ambiguous':
+      return 'common:deepLink.sessionAmbiguous' as const
+    case 'artifact_not_found':
+      return 'common:deepLink.artifactNotFound' as const
+    case 'request_not_found':
+      return 'common:deepLink.requestNotFound' as const
     case 'project_not_found':
       return 'common:deepLink.projectNotFound' as const
     case 'project_archived':
@@ -115,6 +169,8 @@ export function useAppCommands(): void {
       const unsubscribers = [
         useSessionsStore.subscribe(onHydrationUpdate),
         useProjectsStore.subscribe(onHydrationUpdate),
+        useArtifactsStore.subscribe(onHydrationUpdate),
+        useBotsStore.subscribe(onHydrationUpdate),
         useHostsStore.subscribe(onHydrationUpdate),
         useTasksStore.subscribe(onHydrationUpdate),
         useConnectionStore.subscribe(onHydrationUpdate),
@@ -136,9 +192,16 @@ export function useAppCommands(): void {
       getSnapshot() {
         const sessions = useSessionsStore.getState()
         const projects = useProjectsStore.getState()
+        const artifacts = useArtifactsStore.getState()
+        const bots = useBotsStore.getState()
         const tasks = useTasksStore.getState()
         const hosts = useHostsStore.getState()
         const connection = useConnectionStore.getState().agentHost
+        const artifactsById: Record<string, ArtifactSummary> = {}
+        for (const item of artifacts.list ?? []) artifactsById[item.id] = item
+        for (const item of artifacts.deleted ?? []) {
+          if (!(item.id in artifactsById)) artifactsById[item.id] = item
+        }
         return {
           sessionsById: sessions.byId,
           sessionsLoaded: sessions.loaded,
@@ -146,6 +209,13 @@ export function useAppCommands(): void {
           projects: projects.projects,
           projectsLoaded: projects.loaded,
           projectsError: projects.error,
+          artifactsById,
+          hiddenArtifactIds: artifacts.hidden,
+          artifactsLoaded: artifacts.list !== null && artifacts.deleted !== null,
+          artifactsError: artifacts.error,
+          requestsById: bots.requestsById,
+          botsLoaded: bots.loaded,
+          botsError: bots.error,
           taskIds: tasks.summaries,
           tasksLoaded: tasks.loaded,
           tasksError: tasks.error,
@@ -156,6 +226,10 @@ export function useAppCommands(): void {
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
           isRemoteHostListed: hostListed,
           isRemoteHostListsFailed: hostListsFailed,
+          isRemoteHostArtifactsRead: (hostId) => artifacts.hostsRead.includes(hostId),
+          isRemoteHostArtifactsFailed: (hostId) => artifacts.hostsFailed.includes(hostId),
+          isRemoteHostBotsLoaded: (hostId) => hostId in bots.loadedHosts,
+          isRemoteHostBotsFailed: (hostId) => hostId in bots.remoteErrors,
           isRemoteHostTasksSettled: (hostId) => Boolean(tasks.remoteSettled[hostId]),
           isRemoteHostTasksFailed: (hostId) => hostId in tasks.remoteErrors,
           canHydrateSession: hostSupportsArchivedLazy,
@@ -164,13 +238,27 @@ export function useAppCommands(): void {
       projectPathHelpers: { hostOfPath, rawPath: hostPath },
       sessionHostOf: (item) => sessionHost(item.id) ?? hostOfPath(item.projectPath),
       knownSessionHost: sessionHost,
+      requestHostsOf: (request) => [botHost(request.botId), request.targetHostId],
       hydrateSession: async (sessionId, hostId) => {
         const result = await hydrateSessionSummaryResult(sessionId, hostId, {
           includeFamily: true,
+          force: true,
         })
         if (result.status === 'found') return { status: 'found', summary: result.summary }
         if (result.status === 'not_found') return { status: 'not_found' }
         return { status: 'error' }
+      },
+      hydrateArtifact: async (artifactId) => {
+        await refreshAllArtifacts()
+        const artifacts = useArtifactsStore.getState()
+        if (artifacts.hidden.has(artifactId)) return { status: 'not_found' }
+        const found =
+          artifacts.list?.find((a) => a.id === artifactId) ??
+          artifacts.deleted?.find((a) => a.id === artifactId) ??
+          null
+        if (found) return { status: 'found', artifact: found }
+        if (artifacts.error !== null || artifacts.hostsFailed.length > 0) return { status: 'error' }
+        return { status: 'not_found' }
       },
       onPendingChange(pending) {
         if (pending) attachWatchers()
@@ -205,6 +293,37 @@ export function useAppCommands(): void {
               )
             }
             return
+          case 'open-artifact': {
+            const { artifact, place } = resolution
+            openArtifact(artifact.id)
+            if (place) {
+              if (place.kind === 'slide' && place.slug !== null) {
+                void readPlaceOutline(artifact.id, artifact.version, 'slides').then((read) =>
+                  landArtifact(MAIN_ARTIFACT_PANEL, artifact.id, 'link', {
+                    place: landingPlace(place, read),
+                  }),
+                )
+              } else {
+                landArtifact(MAIN_ARTIFACT_PANEL, artifact.id, 'link', { place })
+              }
+            }
+            return
+          }
+          case 'open-request': {
+            const { request, session } = resolution
+            if (session) {
+              openSessionHome(session)
+            } else if (request.sessionId && hasUsableBotSession(request)) {
+              openSession(
+                request.sessionId,
+                onHost(request.targetHostId, hostPath(request.projectPath)),
+              )
+            } else {
+              openBot(request.botId)
+              openBotTask(request.botId, 'request', request.id, { highlight: true })
+            }
+            return
+          }
           case 'open-task':
             openTask(resolution.taskId)
             return
@@ -219,7 +338,18 @@ export function useAppCommands(): void {
       },
     })
 
+    const commandSessionId = (sessionId: string, hostId?: string): string => {
+      if (!hostId || hostId === 'self' || hostId === 'local') return rawSessionId(sessionId)
+      const selfId = useHostsStore.getState().status?.self.hostId ?? null
+      const effectiveHost = selfId !== null && hostId === selfId ? null : hostId
+      const scoped = sessionKey(effectiveHost, sessionId)
+      return useSessionsStore.getState().byId[scoped] ? scoped : sessionId
+    }
+
+    let subscriptionClick = 0
     const stopCommands = window.kettu.app.onCommand((command) => {
+      if (command.kind.startsWith('open-') && command.kind !== 'open-subscription')
+        subscriptionClick++
       recordAction(`command.${command.kind}`)
       switch (command.kind) {
         case 'open-project':
@@ -252,28 +382,61 @@ export function useAppCommands(): void {
         case 'toggle-side-panel':
           toggleActiveSidePanel()
           break
+        case 'git':
+          runGitMenuAction(command.action)
+          break
         case 'open-session':
           coordinator.submit(command)
           if (command.reminderId) {
-            const { sessionId, reminderId: id } = command
+            const { reminderId: id } = command
+            const sessionId = commandSessionId(command.sessionId, command.hostId)
             void completeReminder({ sessionId, id }, 'opened').catch(() => {})
           }
           break
         case 'snooze-reminder':
           coordinator.cancel()
-          snoozeFromNotification(command.sessionId, command.title)
+          snoozeFromNotification(commandSessionId(command.sessionId, command.hostId), command.title)
           break
         case 'open-project-target':
           coordinator.submit(command)
           break
+        case 'open-artifact':
+          coordinator.submit(command)
+          break
+        case 'open-request':
+          coordinator.submit(command)
+          break
         case 'open-overview-request':
           coordinator.cancel()
-          openOverviewDecision(command.sessionId, command.entryId, Boolean(command.enlarge))
+          openOverviewDecision(
+            commandSessionId(command.sessionId, command.hostId),
+            command.entryId,
+            Boolean(command.enlarge),
+          )
           break
         case 'open-routines':
           coordinator.cancel()
           openRoutines()
           break
+        case 'open-subscription': {
+          const open = () => {
+            coordinator.cancel()
+            const click = ++subscriptionClick
+            const place = viewNavigationKey(useViewStore.getState())
+            void openSubscription(
+              command,
+              () =>
+                click === subscriptionClick && place === viewNavigationKey(useViewStore.getState()),
+            )
+          }
+          if (command.notice) {
+            eventToast(
+              { title: command.notice.title, description: command.notice.body },
+              { label: i18n.t('shell:turnNotice.open'), onClick: open },
+            )
+          } else open()
+          break
+        }
         case 'open-usage':
           coordinator.cancel()
           openUsage()
@@ -281,11 +444,6 @@ export function useAppCommands(): void {
         case 'open-artifacts':
           coordinator.cancel()
           openArtifacts()
-          break
-        case 'open-artifact':
-          coordinator.cancel()
-          openArtifact(command.artifactId)
-          landArtifact(MAIN_ARTIFACT_PANEL, command.artifactId, 'link', { place: command.place })
           break
         case 'open-team-server-add':
           coordinator.cancel()
@@ -387,6 +545,7 @@ export function useAppCommands(): void {
     })
 
     return () => {
+      subscriptionClick++
       stopCommands()
       coordinator.dispose()
       detachWatchers()

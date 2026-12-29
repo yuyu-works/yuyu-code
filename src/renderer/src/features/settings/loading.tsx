@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 
 const SKEL_SHAPES = {
@@ -52,7 +52,7 @@ export function LoadingDots({
   className?: string
 }) {
   const { t } = useTranslation('common')
-  const dots = <TurnDots phase="working" className={className} />
+  const dots = <WaitDots className={className} />
   if (decorative) return dots
   return (
     <span

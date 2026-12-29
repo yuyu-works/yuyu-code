@@ -5,6 +5,7 @@
 import { isAgentId, type AgentId } from './agents'
 import type { MarketServer } from './marketplace'
 import { servedInProject, type McpProjects } from './mcp-insight'
+import { projectsSwitched } from './project-scope'
 
 /** What a switch is for: the whole server, one agent, one project (a canonical path) or one tool. */
 export type McpSwitchTarget =
@@ -27,6 +28,8 @@ export interface McpSwitches {
  */
 export interface McpRestore {
   serverId: string
+  /** Check the current project scope on both writes without claiming it for Undo. */
+  guardProjects?: true
   before: Partial<McpSwitches>
   after: Partial<McpSwitches>
 }
@@ -57,7 +60,7 @@ export function isSwitchOn(server: MarketServer, target: McpSwitchTarget): boole
 }
 
 /** The server with its parts set to `parts`, an empty project choice or tool list dropped. */
-function withParts(server: MarketServer, parts: Partial<McpSwitches>): MarketServer {
+export function withParts(server: MarketServer, parts: Partial<McpSwitches>): MarketServer {
   const next: MarketServer = { ...server }
   if (parts.on !== undefined) next.on = parts.on
   if (parts.agents !== undefined) next.agents = parts.agents
@@ -92,20 +95,8 @@ export function switched(
       const all = hostAgents.length > 0 && hostAgents.every((id) => next.includes(id))
       return withParts(server, { agents: all ? 'all' : next })
     }
-    case 'project': {
-      const projects = server.projects
-      if (!projects) {
-        return withParts(server, { projects: { mode: 'except', paths: [target.path] } })
-      }
-      const adds = (projects.mode === 'only') === on
-      const paths = adds
-        ? [...projects.paths, target.path]
-        : projects.paths.filter((path) => path !== target.path)
-      if (projects.mode === 'except' && paths.length === 0) {
-        return withParts(server, { projects: null })
-      }
-      return withParts(server, { projects: { mode: projects.mode, paths } })
-    }
+    case 'project':
+      return withParts(server, { projects: projectsSwitched(server.projects, target.path, on) })
     case 'tool': {
       const off = server.toolsOff ?? []
       const next = on ? off.filter((tool) => tool !== target.tool) : [...off, target.tool]
@@ -183,6 +174,7 @@ export function isMcpRestore(value: unknown): value is McpRestore {
   return (
     isRecord(value) &&
     typeof value.serverId === 'string' &&
+    (value.guardProjects === undefined || value.guardProjects === true) &&
     isParts(value.before) &&
     isParts(value.after)
   )

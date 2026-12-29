@@ -19,6 +19,7 @@ import type {
   LightAgentChoice,
   RichAgentStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 
 type WireObject = Record<string, unknown>;
@@ -133,7 +134,8 @@ function parseProvider(v: unknown): AgentProviderInfo | undefined {
   return {
     id,
     name: str(o.name) || id,
-    connected: accounts.length > 0,
+    connected: bool(o.connected, accounts.length > 0),
+    takesKey: methods?.some((method: AgentProviderMethod): boolean => method.type === 'key') === true,
     enabled: bool(o.enabled, true),
     apiKey: parseApiKey(o.apiKey),
     account: parseAccount(o.account),
@@ -151,7 +153,6 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   if (id === undefined) return undefined;
   const cliObj = obj(o.cli);
   const program = obj(cliObj?.installed);
-  const update = obj(o.update);
   const pkgObj = obj(o.package) ?? obj(o.pkg);
   const taskObj = obj(o.task);
   const stateStr = str(o.state);
@@ -159,8 +160,9 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   const cli: AgentCliInfo | undefined = cliObj !== undefined ? {
     found: program !== undefined,
     path: optStr(program?.path),
-    version: optStr(program?.version),
+    version: optStr(cliObj.version) ?? optStr(program?.version) ?? optStr(cliObj.installed),
     latest: optStr(obj(cliObj.update)?.version),
+    updateCommand: optStr(obj(cliObj.update)?.command),
   } : undefined;
 
   // Until a package is installed, the host sends the version it would install.
@@ -230,7 +232,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     message: optStr(taskObj.message) ?? optStr(taskObj.error),
     startedAt: optNum(taskObj.startedAt),
     method: optStr(taskObj.method),
-    lines: strArray(taskObj.progress),
+    lines: strArray(taskObj.lines ?? taskObj.log ?? taskObj.progress),
   } : stateStr === 'installing' || (stateStr === 'failed' && pkg?.installed === false) ? {
     // The host installs its own package without a task and says so in the agent's state.
     id,
@@ -251,27 +253,52 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   const available = typeof o.available === 'boolean'
     ? o.available
     : (installed && !outdated && o.registered !== false);
+  const uninstalled = o.uninstalled === true;
+  const binaryOverride = optStr(o.binaryOverride);
+  const problem = obj(program?.problem);
+  const cliFound = bool(cliObj?.found, program !== undefined || optStr(cliObj?.installed) !== undefined) &&
+    !(problem?.kind === 'failed' && problem.wrongProgram === true);
+  const installedOnDisk = isHarnessInstalledFromWire(o, stateStr, missing, uninstalled, binaryOverride, pkgObj, pkg, cliFound);
+
+  // The user's own program comes first: updating it brings the package along.
+  const cliUpdate = optStr(obj(cliObj?.update)?.version);
+  const pkgUpdate = obj(o.release) !== undefined || pkgObj !== undefined ? obj(o.update) : undefined;
+  const runs = cliObj !== undefined ? cli?.version : optStr(o.version);
+  const carried = optStr(pkgUpdate?.cliVersion);
+  // An update that brings no newer agent is named by the version of its package.
+  const bringsProgram = obj(o.release) === undefined && carried !== undefined && carried !== runs;
+  const latestVersion = cliUpdate ?? (bringsProgram ? carried : optStr(pkgUpdate?.adapterVersion));
+  const offered = latestVersion !== undefined;
+  // With its checks off the computer marks every update as skipped, so that says nothing about this one.
+  const checksOff = o.updateChecksOff === true;
+  const updateAvailable = offered && !checksOff && o.updateSkipped !== true;
 
   // The host adds agents beside a harness's default one, as `<harness>~<name>`.
   const custom = o.isDefault === false;
   const harnessId = optStr(o.harnessId) ?? id.split('~')[0];
+  const detail = optStr(o.detail);
 
   return {
     id,
+    state: stateStr,
+    configDir: optStr(obj(o.configDir)?.runs) ?? optStr(o.configDir),
     name: str(o.name) || id,
     harnessId,
     harnessName: optStr(o.harnessName),
     kind: str(o.kind) || (custom ? 'custom' : 'builtin'),
     available,
     registered: o.registered !== false,
-    uninstalled: o.uninstalled === true,
+    uninstalled,
     hidden: o.hidden === true,
     installed,
     outdated,
     enabled: o.disabled !== true && o.enabled !== false,
     custom,
+    added: custom && obj(o.plugin) === undefined,
+    program: optStr(obj(o.program)?.command),
+    takesProgram: o.program !== null,
     color: AGENT_DOT_COLORS.find((dot) => dot.id === o.color)?.hex,
-    binary: optStr(o.binaryOverride),
+    binary: binaryOverride,
     takesBinary: o.program !== null,
     cli,
     pkg,
@@ -286,11 +313,21 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     authMethods,
     providers,
     installMethods,
+    manualSetup: !installed && harnessId === 'profer' && installMethods.length === 0 ? {
+      detail: detail ?? '',
+      message: parseHostMessage(o.detailTemplate) ?? (detail === undefined ? hostMessage('detect.hint.profer') : undefined),
+    } : undefined,
     task,
-    updateAvailable: update !== undefined,
-    latestVersion: optStr(update?.adapterVersion),
+    updateAvailable,
+    updateOnOwnPage: updateAvailable || (offered && checksOff),
+    updateRoute: cliUpdate !== undefined ? 'cli' : (offered ? 'package' : undefined),
+    programVersion: runs,
+    updateFromVersion: cliUpdate !== undefined || bringsProgram ? runs : releaseVersion ?? pkg?.version,
+    latestVersion,
     updateSkipped: o.updateSkipped === true,
-    supportsUninstall: bool(o.supportsUninstall, pkg?.installed === true),
+    supportsUninstall: typeof o.supportsUninstall === 'boolean'
+      ? o.supportsUninstall
+      : (!uninstalled && (o.custom === true || installedOnDisk)),
     supportsApiKey: obj(o.apiKey) !== undefined,
     supportsLogout: bool(o.supportsLogout, typeof o.canLogout === 'boolean' ? o.canLogout : o.account !== undefined),
     supportsClaudeSettings: harnessId === 'claude-code',
@@ -306,6 +343,86 @@ export function parseRichAgentList(raw: unknown): RichAgentStatus[] {
     if (parsed !== undefined) out.push(parsed);
   }
   return out;
+}
+
+/** Matches desktop's `isHarnessInstalled` / `programHere` predicate on raw `agents.list` entries. */
+function isHarnessInstalledFromWire(
+  o: WireObject,
+  stateStr: string,
+  missing: boolean,
+  uninstalled: boolean,
+  binaryOverride: string | undefined,
+  pkgObj: WireObject | undefined,
+  pkg: AgentPackageInfo | undefined,
+  cliFound: boolean,
+): boolean {
+  if (uninstalled) return false;
+  if (binaryOverride !== undefined && binaryOverride.trim().length > 0) return true;
+  const awaitsPkg = pkgObj !== undefined && pkg?.installed !== true && stateStr === 'available' &&
+    !(pkgObj.isSdk === true && cliFound);
+  if (awaitsPkg) return false;
+  if (cliFound) return true;
+
+  const reasonObj = obj(o.reason);
+  let reasonKind = optStr(reasonObj?.kind);
+  if (reasonKind === undefined && missing) {
+    reasonKind = stateStr === 'not-installed' ? 'not-installed' : 'needs-node';
+  }
+  const hasRelease = obj(o.release) !== undefined;
+
+  if (pkgObj !== undefined) {
+    if (pkg?.installed !== true) {
+      return hasRelease && reasonKind !== 'not-installed' && reasonKind !== 'no-version';
+    }
+    if (!missing) return true;
+    return reasonKind !== undefined && reasonKind !== 'not-installed' && reasonKind !== 'no-version';
+  }
+
+  if (!missing) {
+    if (optStr(o.binaryCommand) !== undefined && o.binaryPath === null && !hasRelease) return false;
+    return stateStr.length > 0 || hasRelease || optStr(o.binaryPath) !== undefined;
+  }
+  return hasRelease && reasonKind !== undefined && reasonKind !== 'not-installed' && reasonKind !== 'no-version';
+}
+
+export interface HostUninstallAgentEntry {
+  id: string;
+  harnessId?: string;
+  registered?: boolean;
+}
+
+export interface HostHarnessUninstallOps {
+  uninstall: (harnessId: string, removeProgram: boolean) => Promise<string | undefined>;
+  removeAgent: (agentId: string) => Promise<void>;
+  markUninstalled: (harnessId: string) => Promise<void>;
+}
+
+/**
+ * Uninstalls a harness on the host in the same 3-step sequence as desktop and iOS:
+ * 1. `agents.uninstall` to remove app-managed files (and optionally run the CLI uninstaller).
+ * 2. `settings.removeAgent(..., trash: false)` for every registered agent on this harness.
+ * 3. `settings.update` with `agents.<harnessId> = { uninstalled: true, enabled: false }`.
+ */
+export async function runHostHarnessUninstall(
+  harnessId: string,
+  allAgents: ReadonlyArray<HostUninstallAgentEntry>,
+  ops: HostHarnessUninstallOps,
+  removeProgram: boolean = false,
+): Promise<string | undefined> {
+  const uninstallError = await ops.uninstall(harnessId, removeProgram);
+  const registeredIds: string[] = [];
+  for (let i = 0; i < allAgents.length; i++) {
+    const candidate = allAgents[i];
+    const candidateHarness = candidate.harnessId ?? candidate.id.split('~')[0];
+    if (candidateHarness === harnessId && candidate.registered !== false && !registeredIds.includes(candidate.id)) {
+      registeredIds.push(candidate.id);
+    }
+  }
+  for (let i = 0; i < registeredIds.length; i++) {
+    await ops.removeAgent(registeredIds[i]);
+  }
+  await ops.markUninstalled(harnessId);
+  return uninstallError;
 }
 
 export function parseHostEnvironment(raw: unknown): HostEnvironmentInfo {
@@ -347,4 +464,27 @@ export function parseLightAgents(raw: unknown): LightAgentChoice[] {
 
 export function parseClaudeSettings(raw: unknown): ClaudeSettings {
   return { promptCacheTtl: optStr(obj(raw)?.promptCacheTtl) };
+}
+
+const HARNESSES_WITH_ADDED_AGENTS: string[] = [
+  'claude-code', 'codex', 'deepseek', 'codebuddy', 'antigravity', 'zcode', 'kiro', 'trae',
+];
+
+/** The harnesses on the computer an agent can be added to, by their own agents. */
+export function harnessesToAddTo(agents: RichAgentStatus[]): RichAgentStatus[] {
+  return agents.filter((agent: RichAgentStatus): boolean =>
+    !agent.added && agent.available && HARNESSES_WITH_ADDED_AGENTS.includes(agent.harnessId ?? ''));
+}
+
+/** The harnesses whose agents have a mode for new sessions on the computer; it refuses one for any other. */
+const START_MODE_HARNESSES: string[] = ['claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp'];
+
+export function takesStartMode(harnessId: string): boolean {
+  return START_MODE_HARNESSES.includes(harnessId);
+}
+
+/** The computer keeps one list of the agents turned off, and takes it whole. */
+export function agentsTurnedOff(current: string[], agentId: string, enabled: boolean): string[] {
+  const others = current.filter((id: string): boolean => id !== agentId);
+  return enabled ? others : [...others, agentId];
 }

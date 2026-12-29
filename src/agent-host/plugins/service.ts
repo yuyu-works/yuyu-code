@@ -6,14 +6,14 @@
 // and read from there. A script, its permissions and the views are kept and never run here: the
 // plugin host runs a script, from what `scripts` lists.
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import compare from 'semver/functions/compare'
 import type { AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
-import { compareVersions, VERSION, type MarketListing } from '@shared/market-publish'
+import { compareVersions, VERSION } from '@shared/market-publish'
 import { PluginCallError } from '@shared/plugin-host'
 import { withConfirmedKeys } from '@shared/yuyu/mcp-key-targets'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
@@ -22,7 +22,6 @@ import {
   describePermission,
   effectiveSetting,
   hasPermission,
-  permissionRisk,
   PLUGIN_API_VERSIONS,
   pluginItemId,
   pluginStatusText,
@@ -75,7 +74,6 @@ import {
 import { pageTrigger } from '@shared/plugin-pages'
 import type { ProfileOwner } from '@shared/plugin-profiles'
 import { profileBindings } from './profile-policy'
-import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
 import { getPlatformIssues, hostTooNew } from './platform'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
@@ -98,12 +96,16 @@ import {
   addedAccess,
   computePackageAccessDigests,
   installedAccess,
-  serverApproved,
+  localReviewDigest,
+  packageDigest,
+  reviewPackageChange,
   serverInputReview,
+  sha256Hex,
+  stableJson,
+  type Fetched,
 } from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
-import { addedAllowances } from './allowances'
 import { changedItems, type ChangedItem } from './changes'
 import {
   changeChannelKinds,
@@ -113,6 +115,13 @@ import {
   PluginChoices,
   recheckApproval,
 } from './controls'
+import {
+  applyLocalManifestRefresh,
+  hasAddedAccess,
+  isUnapprovedAccess,
+  manifestVersion,
+  refreshStaleManifests,
+} from './manifest-refresh'
 import { declaresLocalServer } from './local-servers'
 import { MARKET_PUBLIC_KEY } from './market-key'
 import {
@@ -163,7 +172,7 @@ import { updateSends, updateSendsOf } from './update-channels'
 import { PluginSync, type PluginSyncResult } from './sync'
 import { forgetReinstalled, noteUninstalled } from './uninstalled'
 
-export { addedAccess, pluginId }
+export { addedAccess, pluginId, reviewPackageChange }
 
 export const PLATFORM_CLIENT_REVIEW_ISSUE = 'Update this client to review platform 2 permissions.'
 export const PLATFORM_CLIENT_CHANGE_ISSUE =
@@ -308,18 +317,6 @@ export interface InstalledTool extends PluginTool {
   agents: 'all' | AgentId[]
 }
 
-/** A source's package as fetched: nothing of it is written or has run. */
-interface Fetched {
-  release?: ReviewedRelease
-  pkg: PluginPackage
-  revision: string | null
-  origin: string | null
-  /** Where it came from, when that is not what was asked for: the archive a copy was made of. */
-  source?: PluginSource
-  /** Its programs as the listing gives them, with the build each came from. */
-  listed?: MarketListing['native']
-}
-
 interface Plan extends Fetched {
   digest: string
   replacesDir?: string
@@ -344,28 +341,6 @@ function taken(
     )
     return other ? [{ name: skill.name, from: other.origin }] : []
   })
-}
-
-function sha256Hex(value: string | Buffer): string {
-  return createHash('sha256').update(value).digest('hex')
-}
-
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, item]) => item !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b))
-  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`).join(',')}}`
-}
-
-/** One approval covers a source, its revision and all files, including scripts and modes. */
-function packageDigest(source: PluginSource, fetched: Fetched): string {
-  const files = fetched.pkg.files.map(
-    ({ path, data, mode }) => [path, mode, sha256Hex(data)] as const,
-  )
-  files.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  return sha256Hex(stableJson([source, fetched.revision, fetched.origin, files]))
 }
 
 // Refusals that say this host cannot run a package, not that the package is broken.
@@ -395,31 +370,6 @@ function requireLegacyPackage(contents: PluginContents, before?: PluginRecord): 
   if (contents.platform !== undefined || before?.contents.platform !== undefined) {
     throw refusal('Platform 2 requires a signed Marketplace release.')
   }
-}
-
-function highRisk(contents: PluginContents): boolean {
-  const risks: Readonly<Record<string, string>> = PLATFORM_PERMISSION_RISK
-  return [
-    ...contents.permissions,
-    ...(contents.platform?.permissions ?? []),
-    ...(contents.platform?.optionalPermissions ?? []),
-  ].some(
-    (name) =>
-      name === 'yuyu.agents.delegate' || permissionRisk(name) === 'high' || risks[name] === 'high',
-  )
-}
-
-/** Check both sides: dropping a declaration or reverting to v1 needs consent too. */
-export function reviewPackageChange(
-  source: PluginSource,
-  before: PluginContents,
-  after: PluginContents,
-): boolean {
-  if (source.kind === 'github' || highRisk(before) || highRisk(after)) return true
-  if (!before.platform && !after.platform) return false
-  const declarations = ({ platform, permissions, tools, settings, script }: PluginContents) =>
-    stableJson({ platform, permissions, tools, settings, script })
-  return declarations(before) !== declarations(after)
 }
 
 function apiRuns(script: { api: number }): boolean {
@@ -1992,6 +1942,8 @@ export class PluginsService {
    */
   holdRecalled(): Promise<void> {
     return this.queued(async () => {
+      // An unread list registers nothing. read() applies holds before a later recovery is announced.
+      if (this.unread && !this.data) return
       const records = Object.values((await this.load()).plugins)
       if (!(await this.recalls.holdBack(records, (record) => this.touch(record)))) return
       this.deps.workflows.changed()
@@ -2120,7 +2072,11 @@ export class PluginsService {
       const record = await this.record(id)
       if (!record.held && !record.availableUpdate)
         throw new HostError('conflict', t('plugins.noUpdate'))
-      if (record.held && heldNeedsFullConsent(record.held) && !hasShownPart(shown, 'access')) {
+      if (
+        record.held &&
+        (record.held.local || heldNeedsFullConsent(record.held)) &&
+        !hasShownPart(shown, 'access')
+      ) {
         throw new HostError('restricted', t('plugins.consentNeedsUpdate'))
       }
       if (record.held?.updateToken !== updateToken) {
@@ -2129,7 +2085,33 @@ export class PluginsService {
         }
         throw new HostError('conflict', t('plugins.updateChanged'))
       }
-      await this.update(record, true, !!record.held && hasShownPart(shown, 'serverInputs'))
+      if (record.held?.local) {
+        const { log, editSettings } = this.deps
+        const held = record.held
+        const had = [record.program, record.previous?.program]
+        await applyLocalManifestRefresh(record, {
+          ...this.manifestChecks(),
+          packageDir: this.packageDir(record),
+          touch: (item) => this.touch(item),
+          log,
+          recalls: this.recalls,
+          takeProgram: (contents) => this.takeProgram({ ...record, contents }, had),
+          dropPrograms: (left) => this.dropPrograms(record, left),
+          snapshot: () => this.snapshot(record),
+          apply: (pkg) =>
+            this.apply(
+              record,
+              pkg,
+              record.dir,
+              hasShownPart(shown, 'serverInputs') && held.contents
+                ? serverInputReview(pkg.contents, held.contents, held.servers).reviewed
+                : false,
+            ),
+          editSettings,
+        })
+      } else {
+        await this.update(record, true, !!record.held && hasShownPart(shown, 'serverInputs'))
+      }
       record.updateError = null
       this.save()
       return this.installed(record)
@@ -2231,7 +2213,7 @@ export class PluginsService {
     if (!agreed && !(await this.moved(record))) return
     const fetched = await this.fetch(record.source)
     if (fetched.revision === record.revision) {
-      record.held = null
+      if (!record.held?.local) record.held = null
       record.availableUpdate = null
       return
     }
@@ -2245,14 +2227,7 @@ export class PluginsService {
     })
     const shown = record.held
     const needsReview = reviewPackageChange(record.source, record.contents, fetched.pkg.contents)
-    const waits =
-      needsReview ||
-      (agreed && !!shown?.updateToken) ||
-      added.script ||
-      added.permissions.length > 0 ||
-      added.servers.length > 0 ||
-      added.native ||
-      added.allows !== undefined
+    const waits = needsReview || (agreed && !!shown?.updateToken) || hasAddedAccess(added)
     let updateToken = waits ? packageDigest(record.source, fetched) : undefined
     const candidate = fetched.pkg.contents
     const servers = [...added.servers]
@@ -2264,19 +2239,7 @@ export class PluginsService {
         updateToken = sha256Hex(stableJson([updateToken, missing]))
       }
     }
-    const nativeApproved =
-      !added.native ||
-      (shown?.native === true &&
-        shown.nativeDigest !== undefined &&
-        shown.nativeDigest === added.nativeDigest)
-    const unapproved =
-      shown === null ||
-      updateToken !== shown.updateToken ||
-      (added.script && !shown.script) ||
-      added.permissions.some((item) => !shown.permissions.includes(item)) ||
-      added.servers.some((srv) => !serverApproved(srv, shown.servers)) ||
-      !nativeApproved ||
-      addedAllowances(shown.allows ?? [], added.allows ?? []).length > 0
+    const unapproved = updateToken !== shown?.updateToken || isUnapprovedAccess(added, shown)
     if (waits && (!agreed || unapproved)) {
       record.held = {
         updateToken,
@@ -2603,6 +2566,7 @@ export class PluginsService {
         version: contents.version,
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
+        ...(kept?.projects ? { projects: kept.projects } : {}),
       })
     }
     const servers: MarketServer[] = []
@@ -2622,6 +2586,7 @@ export class PluginsService {
         ...(kept?.keyTargets ? { keyTargets: kept.keyTargets } : {}),
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
+        ...(kept?.projects ? { projects: kept.projects } : {}),
       }
       const reviewed = sawInputs === true || (sawInputs && sawInputs.has(portable.name))
       servers.push(reviewed && pkg.servers.includes(portable) ? withConfirmedKeys(server) : server)
@@ -2671,6 +2636,7 @@ export class PluginsService {
     record.allowanceVersion = 2
     record.accessDigests = computePackageAccessDigests(pkg)
     record.fingerprint = fingerprintOf(pkg.files)
+    record.parsedAppVersion = manifestVersion(this.deps.appVersion)
     if (restore) {
       record.channelKinds = Object.fromEntries(
         Object.entries(restore.channelKinds).map(([channel, kinds]) => [channel, [...kinds]]),
@@ -2959,10 +2925,49 @@ export class PluginsService {
     return this.loading
   }
 
+  private manifestChecks() {
+    return {
+      appVersion: this.deps.appVersion,
+      validate: (record: PluginRecord, pkg: PluginPackage) => {
+        const { contents } = pkg
+        const issues = this.platformIssues(contents)
+        if (issues.length) throw refusal(issues.join(' '), 'api_unsupported')
+        // New program sources and retargeted scripts require a fresh installation review.
+        const before = record.contents
+        if (
+          stableJson(contents.programs ?? null) !== stableJson(before.programs ?? null) ||
+          (before.script &&
+            contents.script &&
+            stableJson(before.script) !== stableJson(contents.script))
+        ) {
+          throw new HostError('conflict', t('plugins.updateChanged'))
+        }
+        // A local parse cannot substitute for a signed release or change its platform.
+        if (contents.platform || record.contents.platform) {
+          if (
+            !requiresReview(record.source) ||
+            !record.contents.platform ||
+            !contents.platform ||
+            stableJson(contents.platform) !== stableJson(record.contents.platform)
+          ) {
+            throw new HostError('conflict', t('plugins.updateChanged'))
+          }
+        }
+      },
+      digest: localReviewDigest,
+    }
+  }
+
   private async read(): Promise<PluginsFile> {
     const file = await this.deps.file.load()
     const records = Object.values(file.plugins)
-    let changed = false
+    let changed = await refreshStaleManifests(records, {
+      ...this.manifestChecks(),
+      packageDir: (record) => this.packageDir(record),
+      now: this.now,
+      touch: (record) => this.touch(record),
+      log: this.deps.log,
+    })
     for (const record of records) {
       const platform = record.contents.platform
       if (

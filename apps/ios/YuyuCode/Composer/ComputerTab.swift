@@ -11,6 +11,8 @@ struct ComputerTab: View {
   @State private var busy = false
 
   private static let foxTop = Color(hex: 0xFF7A3D)
+  /// The light theme's ink: the button on the orange is white in both themes.
+  private static let inkOnWhite = Color(hex: 0x1F1F1F)
 
   var body: some View {
     let held = computer.heldByYou
@@ -46,8 +48,8 @@ struct ComputerTab: View {
           }
           Text(held ? "Hand back" : "Stop").font(.system(size: 14, weight: .semibold)).fixedSize()
         }
-        .foregroundStyle(held ? Palette.ink : Palette.fox)
-        .loadingInk(held ? Palette.ink : Palette.fox)
+        .foregroundStyle(held ? Palette.ink : Self.inkOnWhite)
+        .loadingInk(held ? Palette.ink : Self.inkOnWhite)
         .padding(.horizontal, 12)
         .frame(height: 30)
         .background(held ? Palette.onFill : .white, in: Capsule())

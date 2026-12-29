@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDispatchTargetOption
@@ -158,13 +159,13 @@ fun BotQuickDispatchSheet(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        color = colors.attTint,
-                        border = BorderStroke(0.5.dp, colors.attRing),
+                        color = colors.warningTint,
+                        border = BorderStroke(0.5.dp, colors.warning.copy(alpha = 0.3f)),
                     ) {
                         Text(
                             text = YuyuStrings.t("This Bot is paused. Resume it before dispatching new work."),
                             style = YuyuType.facts,
-                            color = colors.att,
+                            color = colors.warning,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
@@ -196,7 +197,7 @@ fun BotQuickDispatchSheet(
                             .padding(16.dp),
                         horizontalArrangement = Arrangement.Center,
                     ) {
-                        DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                     }
                 } else if (options.isEmpty()) {
                     Text(
@@ -236,8 +237,8 @@ fun BotQuickDispatchSheet(
                             if (!opt.online) {
                                 BotMiniTag(
                                     text = YuyuStrings.t("Offline · queues"),
-                                    fg = colors.att,
-                                    bg = colors.attTint,
+                                    fg = colors.warning,
+                                    bg = colors.warningTint,
                                 )
                             }
                             YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
@@ -340,7 +341,10 @@ fun BotQuickDispatchSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { useWorktree = !useWorktree }
+                        .kettuSwitchRow(
+                            checked = useWorktree,
+                            onCheckedChange = { useWorktree = it },
+                        )
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -357,7 +361,7 @@ fun BotQuickDispatchSheet(
                             color = colors.ink3,
                         )
                     }
-                    YuyuSwitch(checked = useWorktree, onCheckedChange = { useWorktree = it })
+                    YuyuSwitch(checked = useWorktree, onCheckedChange = { useWorktree = it }, decorative = true)
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                 Row(

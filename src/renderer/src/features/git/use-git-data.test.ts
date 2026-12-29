@@ -263,6 +263,29 @@ vi.mock('zustand', async () => {
   }
 })
 
+const targetHost = vi.hoisted(() => ({
+  id: '0123456789abcdef0123456789abcdef',
+  version: undefined as string | undefined,
+}))
+vi.mock('@renderer/lib/platform', () => ({
+  get isWeb() {
+    return window.kettu.client === 'web'
+  },
+}))
+vi.mock('@renderer/stores/hosts', () => ({
+  useHostsStore: { getState: () => ({ status: { hosts: [targetHost] } }) },
+}))
+vi.mock('@renderer/stores/web-host', () => ({
+  useWebHostStore: { getState: () => ({ host: targetHost }) },
+}))
+vi.mock('@renderer/features/session/open-link', () => ({}))
+vi.mock('@renderer/features/split/layout', () => ({}))
+vi.mock('@renderer/lib/session-folder', () => ({}))
+vi.mock('@renderer/stores/sessions', () => ({}))
+vi.mock('@renderer/stores/view', () => ({}))
+vi.mock('./pane/open-pane', () => ({}))
+vi.mock('@renderer/components/ui/toast', () => ({ toast: vi.fn() }))
+
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
   hostAt: vi.fn(() => new Promise(() => {})),
@@ -279,9 +302,22 @@ vi.mock('@renderer/lib/i18n', () => ({
 vi.mock('@renderer/stores/files', () => ({
   diffId: ({ path }: { path: string }) => path,
   diffKey: (projectPath: string, id: string) => `${projectPath}\0${id}`,
+  refreshFiles: vi.fn(),
   useFilesStore: (selector: (s: { diffs: Record<string, never> }) => unknown) =>
     selector({ diffs: {} }),
 }))
+
+import {
+  clearAllPartialForProject,
+  collectPartialFileCommits,
+  prunePartialSelections,
+  restoreFileSelection,
+  snapshotFileSelection,
+  syncDiffSnapshot,
+  toggleDiffChange,
+  useGitPartialSelectionStore,
+  type DiffChangeSnapshot,
+} from '@renderer/stores/git-partial-selection'
 
 import { onHost } from '@renderer/lib/host-paths'
 import {
@@ -317,6 +353,9 @@ import {
   usePullRequestDraft,
   type PullRequestGuideLock,
 } from './pane/pr-draft'
+import { pushNow } from './steps'
+import { performBranchSwitch } from './switcher/switcher-actions'
+import { canScopeGitWrite } from './sync'
 import { guideCommits, NO_PROGRESS, runPrGuide, type PrGuideProgress } from './pane/pr-guide'
 import {
   changesRepoKey,
@@ -1607,6 +1646,271 @@ describe('the steps from the default branch to a pull request (#10169)', () => {
     expect(await run()).toMatchObject({ kind: 'done' })
     expect(writes).toEqual(['switch', 'push'])
   })
+
+  it('forwards partial file selections and clears them after commit', async () => {
+    const sentPartial: unknown[] = []
+    const prevImpl = hostMock.getMockImplementation()!
+    hostMock.mockImplementation(async (method, params) => {
+      if (method === 'git.commitChanges') {
+        sentPartial.push((params as { partialFiles?: unknown }).partialFiles)
+      }
+      return prevImpl(method, params)
+    })
+
+    const snapshot: DiffChangeSnapshot = {
+      path: 'app.txt',
+      oldPath: null,
+      oldVersion: 'a'.repeat(64),
+      newVersion: 'b'.repeat(64),
+      changes: [
+        { oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, contentHash: '1'.repeat(64) },
+        { oldStart: 5, oldCount: 1, newStart: 5, newCount: 1, contentHash: '3'.repeat(64) },
+      ],
+    }
+    useGitPartialSelectionStore.setState({ byProject: {} })
+    toggleDiffChange(repo, snapshot, 1)
+
+    try {
+      vi.stubGlobal('window', { kettu: { client: 'web' } })
+      expect(await run(['secret.txt'])).toMatchObject({ kind: 'failed', step: 'commit' })
+      expect(writes).toEqual([])
+      targetHost.version = '0.2.18'
+      expect(await run(['secret.txt'])).toMatchObject({ kind: 'done' })
+    } finally {
+      targetHost.version = undefined
+      vi.unstubAllGlobals()
+    }
+    expect(sentPartial).toEqual([
+      [
+        {
+          path: 'app.txt',
+          oldPath: null,
+          oldVersion: 'a'.repeat(64),
+          newVersion: 'b'.repeat(64),
+          changes: [snapshot.changes[0]],
+        },
+      ],
+    ])
+    expect(collectPartialFileCommits(repo, ['app.txt'])).toEqual([])
+  })
+})
+
+describe('branch switch host compatibility', () => {
+  const paired = onHost(targetHost.id, '/repo')
+  const branch = 'topic'
+
+  afterEach(() => {
+    targetHost.version = undefined
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['local', '/repo', 'desktop', undefined, true],
+    ['paired', paired, 'desktop', '0.2.18', true],
+    ['older', paired, 'desktop', '0.2.17', false],
+    ['unknown', paired, 'desktop', undefined, false],
+    ['web', '/repo', 'web', '0.2.18', true],
+    ['older web', '/repo', 'web', '0.2.17', false],
+    ['unknown web', '/repo', 'web', undefined, false],
+  ] as const)(
+    'stashes and reports a failed switch on %s',
+    async (_, projectPath, client, version, scoped) => {
+      vi.stubGlobal('window', { kettu: { client } })
+      targetHost.version = version
+      expect(canScopeGitWrite(projectPath)).toBe(scoped)
+      const status = makeStatus(projectPath)
+      const stashRef = scoped ? 'stash@{2}' : 'stash@{0}'
+      for (const create of [false, true]) {
+        const target = { branch, create, ...(create ? { bringChanges: false } : {}) }
+        const options = { stashFirst: !create, includeUntracked: true }
+        for (const fail of [false, true]) {
+          hostMock.mockReset().mockImplementation(async (method) => {
+            if (method === 'git.switchBranch' && fail) {
+              const detail = 'Switch failed'
+              if (!scoped) throw new Error(detail)
+              throw {
+                data: { reason: 'stashedThenFailed', branch, stashRef, stashOid: null, detail },
+              }
+            }
+            return { status, log: '' }
+          })
+          const outcome = await performBranchSwitch(status, target, options)
+          const fields = create ? { bringChanges: false } : { stash: true }
+          const basic = { projectPath, branch, create }
+          expect(hostMock.mock.calls).toEqual(
+            scoped
+              ? [['git.switchBranch', { ...basic, ...fields, includeUntracked: true }]]
+              : [
+                  ['git.stashPush', { projectPath, includeUntracked: true }],
+                  ['git.switchBranch', basic],
+                ],
+          )
+          expect(outcome).toEqual(
+            fail
+              ? { kind: 'stashedThenFailed', branch, stashRef, detail: 'Switch failed' }
+              : { kind: 'switched', branch, created: create, stashed: true },
+          )
+        }
+      }
+    },
+  )
+
+  it('switches a remote branch with a single stash request on 0.2.18', async () => {
+    targetHost.version = '0.2.18'
+    const status = makeStatus(paired)
+    hostMock.mockReset().mockResolvedValue({ status, log: '' })
+    const target = { branch, create: false, remote: 'origin', remoteBranch: branch }
+    expect(await performBranchSwitch(status, target, { stashFirst: true })).toMatchObject({
+      kind: 'switched',
+    })
+    expect(hostMock.mock.calls).toEqual([
+      ['git.switchBranch', { projectPath: paired, ...target, stash: true }],
+    ])
+  })
+
+  it('stashes separately for local branches and declines tracking on 0.2.17', async () => {
+    targetHost.version = '0.2.17'
+    const status = makeStatus(paired)
+    hostMock.mockReset().mockResolvedValue({ status, log: '' })
+    const target = { branch, create: false }
+    const options = { stashFirst: true }
+    expect(await performBranchSwitch(status, target, options)).toMatchObject({ kind: 'switched' })
+    expect(hostMock.mock.calls).toEqual([
+      ['git.stashPush', { projectPath: paired }],
+      ['git.switchBranch', { projectPath: paired, ...target }],
+    ])
+    hostMock.mockClear()
+    for (const tracking of [{ remote: 'origin' }, { remoteBranch: branch }]) {
+      expect(await performBranchSwitch(status, { ...target, ...tracking }, options)).toEqual({
+        kind: 'failed',
+        detail: 'tasks:hostTooOld',
+      })
+    }
+    expect(hostMock).not.toHaveBeenCalled()
+  })
+
+  it('forwards tracking details to a supported host', async () => {
+    targetHost.version = '0.2.18'
+    const status = makeStatus(paired)
+    hostMock.mockReset().mockResolvedValue({ status, log: '' })
+    const target = { branch, create: true, remote: 'origin', remoteBranch: 'feature' }
+    expect(await performBranchSwitch(status, target)).toMatchObject({ kind: 'switched' })
+    expect(hostMock.mock.calls).toEqual([['git.switchBranch', { projectPath: paired, ...target }]])
+  })
+
+  it('leaves changes untouched when an older host cannot branch from history', async () => {
+    targetHost.version = '0.2.17'
+    hostMock.mockReset()
+    const target = { branch, create: true, from: 'a'.repeat(40), bringChanges: false }
+    expect(await performBranchSwitch(makeStatus(paired), target)).toEqual({
+      kind: 'failed',
+      detail: 'tasks:hostTooOld',
+    })
+    expect(hostMock).not.toHaveBeenCalled()
+  })
+
+  it('stops before switching if the stash fails or tracking needs a newer host', async () => {
+    const status = makeStatus(paired)
+    const target = { branch, create: false }
+    hostMock.mockReset().mockRejectedValue(new Error('Cannot stash'))
+    expect(await performBranchSwitch(status, target, { stashFirst: true })).toEqual({
+      kind: 'failed',
+      detail: 'Cannot stash',
+    })
+    expect(hostMock.mock.calls).toEqual([['git.stashPush', { projectPath: paired }]])
+    hostMock.mockClear()
+    expect(await performBranchSwitch(status, { ...target, remote: 'origin' })).toEqual({
+      kind: 'failed',
+      detail: 'tasks:hostTooOld',
+    })
+    expect(hostMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('git partial selection store (#11097)', () => {
+  const repo = '/workspace/partial-repo'
+  const c1 = {
+    oldStart: 1,
+    oldCount: 1,
+    newStart: 1,
+    newCount: 1,
+    contentHash: '1'.repeat(64),
+  }
+  const c2 = {
+    oldStart: 6,
+    oldCount: 1,
+    newStart: 6,
+    newCount: 1,
+    contentHash: '3'.repeat(64),
+  }
+  const c3 = {
+    oldStart: 12,
+    oldCount: 1,
+    newStart: 12,
+    newCount: 1,
+    contentHash: '5'.repeat(64),
+  }
+  const baseSnap: DiffChangeSnapshot = {
+    path: 'src/app.ts',
+    oldPath: null,
+    oldVersion: 'a'.repeat(64),
+    newVersion: 'b'.repeat(64),
+    changes: [c1, c2, c3],
+  }
+
+  beforeEach(() => {
+    useGitStore.setState({ status: {}, leftOut: {}, running: {}, failed: {} })
+    useGitPartialSelectionStore.setState({ byProject: {} })
+  })
+
+  it('moves file to leftOut when unticking its last change and re-enables single change on tick', () => {
+    toggleDiffChange(repo, baseSnap, 0)
+    toggleDiffChange(repo, baseSnap, 2)
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])[0]?.changes).toEqual([c2])
+
+    // Unticking the last remaining ticked change unticks the whole file in leftOut.
+    toggleDiffChange(repo, baseSnap, 1)
+    expect(useGitStore.getState().leftOut[repo]).toContain('src/app.ts')
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
+
+    // Ticking one change inside an unticked file enables only that change.
+    toggleDiffChange(repo, baseSnap, 1)
+    expect(useGitStore.getState().leftOut[repo] ?? []).not.toContain('src/app.ts')
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])[0]?.changes).toEqual([c2])
+  })
+
+  it('keeps excluded changes across file edits and starts new changes ticked', () => {
+    toggleDiffChange(repo, baseSnap, 1) // exclude c2
+    const c4 = {
+      oldStart: 20,
+      oldCount: 0,
+      newStart: 20,
+      newCount: 2,
+      contentHash: '7'.repeat(64),
+    }
+    syncDiffSnapshot(repo, {
+      ...baseSnap,
+      newVersion: 'c'.repeat(64),
+      changes: [c1, c2, c3, c4],
+    })
+    const collected = collectPartialFileCommits(repo, ['src/app.ts'])
+    expect(collected).toHaveLength(1)
+    expect(collected[0]!.newVersion).toBe('c'.repeat(64))
+    expect(collected[0]!.changes).toEqual([c1, c3, c4])
+  })
+
+  it('saves and restores partial selection across single-change revert and undo', () => {
+    toggleDiffChange(repo, baseSnap, 2)
+    const saved = snapshotFileSelection(repo, 'src/app.ts', null)
+    clearAllPartialForProject(repo)
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
+
+    restoreFileSelection(repo, 'src/app.ts', null, saved)
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])[0]?.changes).toEqual([c1, c2])
+
+    prunePartialSelections(repo, [changedFile('other.ts')], [])
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
+  })
 })
 
 describe('useBranches cross-repository isolation (#10131)', () => {
@@ -1670,4 +1974,40 @@ describe('useBranches cross-repository isolation (#10131)', () => {
     receiveGitStatus(makeStatus(repoA, { repoRoot: `${repoA}/nested` }))
     expect(currentRepoKey(repoA)).not.toBe(before)
   })
+})
+
+it.each([
+  ['stale', true],
+  ['new commit', true],
+  ['missing status', true],
+  ['different branch', false],
+  ['different target', false],
+] as const)('after checking tags handles %s', async (change, expected) => {
+  const path = '/push'
+  const status = makeStatus(path)
+  status.head.branch = 'feature'
+  status.stale = change === 'stale'
+  status.push = {
+    kind: 'remote',
+    remote: 'origin',
+    branch: 'feature',
+    setUpstream: false,
+    github: null,
+  }
+  const latest = structuredClone(status)
+  if (change === 'different branch') latest.head.branch = 'other'
+  if (change === 'new commit') latest.head.oid = 'b'.repeat(40)
+  if (change === 'different target' && latest.push?.kind === 'remote') latest.push.remote = 'other'
+  useGitStore.setState({ status: { [path]: status } })
+  hostMock.mockReset().mockImplementation(async (method) => {
+    if (method === 'git.pushTags') {
+      useGitStore.setState({ status: change === 'missing status' ? {} : { [path]: latest } })
+      return []
+    }
+    return { status: latest, log: '' }
+  })
+  expect(await pushNow(path)).toBe(expected)
+  expect(hostMock.mock.calls.filter(([method]) => method === 'git.push')).toHaveLength(
+    expected ? 1 : 0,
+  )
 })

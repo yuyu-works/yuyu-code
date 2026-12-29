@@ -188,10 +188,17 @@ enum ArtifactWeb {
   /// A configuration for one artifact's web views; nil when the rule list cannot compile, since
   /// a page must never show without it.
   static func configuration(_ handler: ArtifactSchemeHandler) async -> WKWebViewConfiguration? {
+    guard let configuration = await walledConfiguration() else { return nil }
+    configuration.setURLSchemeHandler(handler, forURLScheme: scheme)
+    return configuration
+  }
+
+  /// What any page that is not the app's own runs in, an artifact's or a delivered file's; nil
+  /// when the rule list cannot compile.
+  static func walledConfiguration() async -> WKWebViewConfiguration? {
     guard let rules = await ruleList() else { return nil }
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
-    configuration.setURLSchemeHandler(handler, forURLScheme: scheme)
     configuration.userContentController.add(rules)
     configuration.userContentController.addUserScript(
       WKUserScript(source: noPeerConnections, injectionTime: .atDocumentStart, forMainFrameOnly: false))
@@ -241,6 +248,10 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   private let views = NSHashTable<WKWebView>.weakObjects()
   /// Lays its pages out this wide instead of at the screen's width, for Desktop view.
   var desktopWidth: Int?
+  /// A print job may read relative resources, but only from the requested version.
+  var exportVersion: Int?
+  /// A late fetch or detached Image may finish before it has changed any visible DOM.
+  private(set) var exportResponses = 0
   /// The mark each HTML file was last served with, which its elements carry with their offsets.
   private(set) var marks: [String: String] = [:]
   /// Answers a page's `kettu.use` through the computer that keeps the artifact; off for thumbnails
@@ -342,6 +353,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
       guard load.active else { return }
       let result = (try? await answer(components)) ?? .missing
       guard load.active else { return }
+      if exportVersion != nil { exportResponses += 1 }
       respond(load, result)
     }
   }
@@ -560,7 +572,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
 
   private func answer(_ components: URLComponents) async throws -> Answer {
     let query = components.queryItems ?? []
-    if components.percentEncodedPath == Self.thumbnailPath {
+    if exportVersion == nil, components.percentEncodedPath == Self.thumbnailPath {
       guard let raw = query.first(where: { $0.name == "v" })?.value, let version = Int(raw), version > 0 else {
         return .missing
       }
@@ -569,6 +581,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     guard let served = ArtifactPaths.served(percentEncodedPath: components.percentEncodedPath, query: query) else {
       return .missing
     }
+    guard exportVersion == nil || exportVersion == served.version else { return .missing }
     let content = try await content(served.version)
     // A typed version's page is its viewer, which this app draws itself.
     guard content.version == served.version, content.type == nil, content.has(served.path) else { return .missing }
@@ -583,13 +596,20 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     // Each start tag is marked with its offset, as every client serves a page, before anything is added.
     let mark = ArtifactSource.newMark()
     marks[served.path] = mark
+    let marked: String
+    if exportVersion != nil {
+      marked = await Task.detached(priority: .userInitiated) { ArtifactSource.markSources(text, mark: mark) }.value
+      try Task.checkCancellation()
+    } else {
+      marked = ArtifactSource.markSources(text, mark: mark)
+    }
     var page = ArtifactWeb.withRuntime(
-      Artifacts.withHeadStart(ArtifactSource.markSources(text, mark: mark), Self.headStart), path: served.path,
-      mark: mark)
-    if let desktopWidth, served.page == nil {
+      Artifacts.withHeadStart(marked, Self.headStart), path: served.path, mark: mark)
+    if let desktopWidth, served.page == nil || exportVersion != nil {
       // The last viewport a page declares wins, so this one after its own decides the width.
       page = Artifacts.withHeadEnd(page, "<meta name=\"viewport\" content=\"width=\(desktopWidth)\">")
     }
+    page = Artifacts.withoutViewportFit(page)
     return .html(
       served.page.map { Artifacts.withStyle(page, css: Artifacts.pageStyle(group: $0.group, index: $0.index)) } ?? page)
   }
@@ -631,8 +651,9 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
   ]
 
-  /// The policy again in the page itself, and no DNS prefetching to carry data out in names.
-  private static var headStart: String {
+  /// The policy again in the page itself, and no DNS prefetching to carry data out in names. A
+  /// delivered file's page, which has no response headers, takes its policy from this alone.
+  static var headStart: String {
     "<meta http-equiv=\"Content-Security-Policy\" content=\"\(Artifacts.contentSecurityPolicy)\">"
       + "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">"
   }
@@ -666,8 +687,13 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   let requests = ArtifactPageRequests()
   /// The address the view was told to load.
   var home: URL?
+  var printing = false
   var onBlocked: ((URL) -> Void)?
   var onLoaded: (() -> Void)?
+  /// Only the interactive viewer tracks completed top-level HTML navigations for export.
+  var onMainPage: ((WKWebView, URL?) -> Void)?
+  private var pendingPage: WKNavigation?
+  private var receivedHTML = false
   var onStopped: (() -> Void)?
   /// The page itself could not be loaded: its file did not come, or the load was cut off.
   var onFailed: (() -> Void)?
@@ -679,6 +705,9 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
   /// The viewer's page reports how far it scrolled, so the share capsule can step aside.
   var onScroll: ((CGFloat) -> Void)?
   var scrolling: NSKeyValueObservation?
+  /// The viewer's page reports its own color, for the title over it.
+  var onColor: ((UIColor) -> Void)?
+  var coloring: NSKeyValueObservation?
 
   init(origin: String) {
     self.origin = origin
@@ -692,7 +721,7 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     let allowed: Bool
     if let frame = action.targetFrame, frame.isMainFrame {
       // Another file of the artifact, as a link between its pages opens, stays on its origin.
-      allowed = url.scheme == ArtifactWeb.scheme && url.host == origin
+      allowed = url.scheme == ArtifactWeb.scheme && url.host == origin && (!printing || url == home)
     } else if action.targetFrame != nil {
       allowed =
         ["about", "data", "blob"].contains(url.scheme ?? "") || (url.scheme == ArtifactWeb.scheme && url.host == origin)
@@ -707,11 +736,43 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
     decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
   ) {
+    if response.isForMainFrame {
+      // A custom scheme may reach the delegate as a plain URLResponse. Missing files are text/plain.
+      let status = (response.response as? HTTPURLResponse)?.statusCode
+      receivedHTML = response.response.mimeType == "text/html" && (status == nil || status == 200)
+      if printing && (!receivedHTML || response.response.url != home) {
+        onFailed?()
+        return decisionHandler(.cancel)
+      }
+    }
     // Nothing downloads to the device.
     decisionHandler(response.canShowMIMEType ? .allow : .cancel)
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onLoaded?() }
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    guard let onMainPage else { return }
+    pendingPage = navigation
+    receivedHTML = false
+    onMainPage(webView, nil)
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if let pendingPage, pendingPage === navigation {
+      self.pendingPage = nil
+      onMainPage?(webView, receivedHTML ? webView.url : nil)
+    }
+    onLoaded?()
+  }
+
+  private func failed(_ webView: WKWebView, navigation: WKNavigation?) {
+    if pendingPage === navigation {
+      pendingPage = nil
+      receivedHTML = false
+      onMainPage?(webView, nil)
+    }
+    onFailed?()
+  }
+
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     let stopped = onStopped
     if retire(webView) { stopped?() }
@@ -726,6 +787,11 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     scrolling?.invalidate()
     scrolling = nil
     onLoaded = nil
+    coloring = nil
+    onColor = nil
+    onMainPage = nil
+    pendingPage = nil
+    receivedHTML = false
     onFailed = nil
     onStopped = nil
     onBlocked = nil
@@ -754,10 +820,12 @@ final class ArtifactWebGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     color.getRed(&r, green: &g, blue: &b, alpha: &a)
     return "rgb(\(Int(r * 255)) \(Int(g * 255)) \(Int(b * 255)))"
   }
-  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { onFailed?() }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+    failed(webView, navigation: navigation)
+  }
   func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error
-  ) { onFailed?() }
+  ) { failed(webView, navigation: navigation) }
 
   func webView(
     _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,

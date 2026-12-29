@@ -108,7 +108,7 @@ struct ComputerSlot: View {
           .overlay(alignment: .topTrailing) {
             if count > 0 {
               Text(count, format: .number)
-                .font(.system(size: 10, weight: .semibold)).monospacedDigit().foregroundStyle(.white)
+                .font(.system(size: 10, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.onFill)
                 .padding(.horizontal, 4)
                 .frame(minWidth: 16, minHeight: 16)
                 .background(Palette.control, in: Capsule())

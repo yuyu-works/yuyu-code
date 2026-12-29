@@ -16,13 +16,22 @@
 // sync and runs it again, so a change belongs in these rules, not in the files.
 //
 //   node tools/yuyu/android-strings.mjs           # write them
-//   node tools/yuyu/android-strings.mjs --check   # exit 1 while one still says Kettu
+//   node tools/yuyu/android-strings.mjs --check   # also reject retired routine keys in Kotlin
 
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
   MAC_CONTROL,
@@ -30,6 +39,7 @@ import {
   MAC_SCREEN,
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
+  OLD_ROUTINE_LIMIT_KEYS,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -40,6 +50,10 @@ const STALE_DEVICE_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
   'Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.',
   'Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.',
+]
+const STALE_ROUTINE_KEYS = [
+  ...OLD_ROUTINE_LIMIT_KEYS,
+  'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
 ]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
@@ -166,6 +180,11 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    [
+      'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
+      '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
+    ],
+    ['The logs changed. Review them before re-importing.', '日志记录已变化，请核对后再重新导入。'],
     ['Set as main chat', '设为主对话'],
     ['Dispatched by %@', '%@ 派出去的'],
     ['Start a new chat with %@', '跟 %@ 开新对话'],
@@ -180,6 +199,25 @@ function brandTable(source) {
       '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
     ],
     ['Account limits', '账号额度'],
+    ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    ['Viewing %@', '正在查看 %@'],
+    ['New session default', '新会话默认'],
+    ['Set as default for new sessions', '设为新会话默认'],
+    ['Remove from this computer…', '从这台电脑移除…'],
+    ['Remove %@ from %@?', '从 %2$@ 移除 %1$@？'],
+    [
+      'The account list changed. Check the account and confirm again.',
+      '账号列表已变化，请核对账号后重新确认。',
+    ],
+    ['Disable %@ on %@?', '在 %2$@ 上停用 %1$@？'],
+    [
+      'Running sessions will stop. Sign-in and settings stay.',
+      '运行中的会话将停止。保留登录状态和设置。',
+    ],
+    [
+      'Running sessions will stop. History, files and the program stay. This does not sign you out.',
+      '运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。',
+    ],
     [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
     ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],
@@ -229,6 +267,11 @@ function brandTable(source) {
     ['Routines paused', '定时任务先停着'],
     ['Routines paused near a plan limit', '套餐额度快用完了，定时任务先停着'],
     ['Off (routine)', '关着'],
+    [
+      'A run stops at its time limit, including time spent waiting for approval.',
+      '每次运行到时限就会停止，等你批准的时间也算在内。',
+    ],
+    ['Waiting for you · Timer still running', '正在等你确认，等待时间计入时限'],
     ['Started "%@"', '「%@」开始跑了'],
     [
       'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
@@ -781,6 +824,7 @@ function brandTable(source) {
     ['Who can use it', '谁可以用'],
     ['You decide', '由你决定'],
     // Localized messages for structured client-side errors in yuyu-kit and RequestAnswers.
+    ['This request changed. Review it and confirm again.', '请求已变更，请重新核对并确认。'],
     ['%@ took too long to answer. Try again.', '%@ 响应超时，请重试。'],
     ['Request is too large to send.', '请求体过大，无法发送。'],
     ["Device name can't be empty.", '设备名称不能为空。'],
@@ -1026,6 +1070,12 @@ function brandTable(source) {
     ['Pointer (remote desktop)', '鼠标指针'],
     ['Hide keyboard (remote desktop)', '收起'],
     ['View only', '仅观看'],
+    ['Privacy screen', '隐私屏'],
+    ['Only the device in control can uncover the screen', '正在控制的那台设备才能撤掉隐私屏'],
+    [
+      'Couldn’t cover %@’s screen. People nearby can still see it.',
+      '没能盖住 %@ 的屏幕，旁边的人还看得到。',
+    ],
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
     ['Switch node', '切换节点'],
@@ -1138,6 +1188,60 @@ function brandTable(source) {
     ['A subscription needs your attention.', '有个订阅要你处理'],
     ['When a plan stops or expires in 7 days or 1 day', '订阅停了，或者还有 7 天、1 天就到期'],
     ['Plan stopped', '已停'],
+    ['Plan: Resets %@', '%@ 后重置'],
+    ['Plan: Ended', '已停'],
+    ['Renews today', '今天续费'],
+    [
+      'Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit.',
+      '写「约」的日期是按开通日推算的，实际以官网为准。点开账号可以改。',
+    ],
+    ['Ended %@', '%@停了'],
+    ['Detected %@', '%@发现的'],
+    ['Not renewed or payment failed. Detected %@.', '没续费，或者扣款没成。%@ 发现的。'],
+    [
+      'Not renewed or payment failed. New sessions can’t start.',
+      '没续费，或者扣款没成。现在开不了新会话。',
+    ],
+    ['Sign-in expired. Sign in again on %@.', '登录过期了。到 %@ 上重新登录。'],
+    ['New sessions can’t start after that.', '到期后开不了新会话。'],
+    ['Ends today', '今天到期'],
+    ['Ends tomorrow', '明天到期'],
+    ['Ends in %lld days', '%lld 天后到期'],
+    ['Ends %@', '%@到期'],
+    ['Plan: %lld days left', '还有 %lld 天'],
+    ['No new date has been confirmed', '还没核对到新日期'],
+    ['Set by you', '你填的'],
+    ['From the vendor’s sign-in', '来自官网的登录信息'],
+    [
+      'Estimated from the subscription start date. Check the provider’s website',
+      '按开通日每月续一次推算，实际以官网为准',
+    ],
+    ['No date in the sign-in', '登录信息里没有日期'],
+    ['Set end date', '填到期日'],
+    ['Plan: %@.', '%@。'],
+    ['Plan: %@. %@', '%1$@。%2$@'],
+    ['Plan: Ended %lld', '已停 %lld'],
+    ['Plan: Sign in %lld', '要登录 %lld'],
+    ['Plan: Ending soon %lld', '快到期 %lld'],
+    ['Recheck', '重新检查'],
+    ['Manage subscription', '管理订阅'],
+    ['Choose another account', '换个账号'],
+    ['%lld routines', '%lld 个定时任务'],
+    ['%lld Bots', '%lld 个 Bot'],
+    ['%@, %@ (plan impact)', '%1$@、%2$@'],
+    ['%@. Resumes after renewal.', '%@，续好以后自己接着跑'],
+    ['Skip advance reminders. You’ll still hear if it stops.', '到期前不提醒，没续上才告诉你'],
+    ['No computer that can edit this account is online', '没有能改这个账号的电脑在线'],
+    [
+      'Choose the date shown on the website. It stays on %@ and isn’t sent elsewhere.',
+      '照官网上写的那天选。只记在 %@ 上，不会传到别处。',
+    ],
+    ['The date and email stay on %@ only.', '日期和邮箱只存在 %@ 上。'],
+    ['Usage windows', '限额窗口'],
+    ['Limits are unavailable after the plan ends', '停了以后读不到'],
+    ['Last read %@: %@.', '最后一次是%1$@ 读的：%2$@。'],
+    ['%@: %@ used', '%1$@用了 %2$@'],
+    ['Plan: Try again', '再试'],
     ['Plan stopped · %@', '%@ 发现订阅已停'],
     ['The plan ended or a payment failed.', '没续费，或者扣款没成。'],
     ['Plan: Sign in again', '要重新登录'],
@@ -1249,8 +1353,8 @@ function brandTable(source) {
     ['What it can do', '允许做的事'],
     ['What %@ can do', '%@ 能做的事'],
     [
-      'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
-      '除此之外的事，运行时都会先问你。到时限就停止，等你的时间不算在内。',
+      'Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval.',
+      '除此之外的事，运行时都会先问你。到时限就停止，等你批准的时间也算在内。',
     ],
     ['Routine no longer exists', '该定时任务已不存在'],
     ['Routine deleted', '已删除定时任务'],
@@ -1333,13 +1437,15 @@ function brandTable(source) {
     ...MOBILE_ACCOUNT_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop old pairing prompts and dormant Pro relay entitlement copy.
+  // Drop superseded prompts and dormant Pro relay entitlement copy.
   for (const key of [
     ...STALE_DEVICE_KEYS,
+    ...STALE_ROUTINE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++
@@ -1350,6 +1456,16 @@ function brandTable(source) {
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
     [ACCOUNT_SEARCH, 'You › Sign in, profile and account limits'],
+    ['Plan: Resets %@', 'Resets %@'],
+    ['Plan: Ended', 'Ended'],
+    ['Plan: %lld days left', '%lld days left'],
+    ['Plan: %@.', '%@.'],
+    ['Plan: %@. %@', '%@. %@'],
+    ['Plan: Ended %lld', 'Ended %lld'],
+    ['Plan: Sign in %lld', 'Sign in %lld'],
+    ['Plan: Ending soon %lld', 'Ending soon %lld'],
+    ['%@, %@ (plan impact)', '%@, %@'],
+    ['Plan: Try again', 'Try again'],
     ['Plan: Open website', 'Open website'],
     ['Plan: Needs your attention', 'Needs your attention'],
     ['Plan: Other accounts', 'Other accounts'],
@@ -1505,7 +1621,7 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
-  const branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
+  let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
         ? 'Skipped %lld {time|times} · On hold near the plan limit'
@@ -1514,6 +1630,19 @@ function brandCountForms(text) {
     changed++
     return `${prefix}"${ours}"${suffix}`
   })
+  // Keep Android-only count forms when a sync replaces the upstream table.
+  for (const [key, form] of [
+    ['%lld Bots', '%lld {Bot|Bots}'],
+    ['%lld routines', '%lld {routine|routines}'],
+    ['Ends in %lld days', 'Ends in %lld {day|days}'],
+    ['Plan: %lld days left', '%lld {day|days} left'],
+  ]) {
+    if (branded.includes(`    "${key}" to "`)) continue
+    const end = branded.lastIndexOf('\n)')
+    if (end < 0) throw new Error('Could not locate the end of COUNT_FORMS')
+    branded = branded.slice(0, end) + `\n    "${key}" to "${form}",` + branded.slice(end)
+    changed++
+  }
   return { text: branded, changed }
 }
 
@@ -1534,15 +1663,29 @@ export function brandStrings({ check = false } = {}) {
   return changed
 }
 
+// A removed key still renders its English text when a screen keeps using it.
+function routineKeyErrors() {
+  const dir = join(ANDROID, 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/routines')
+  return readdirSync(dir, { recursive: true }).flatMap((path) => {
+    if (!path.endsWith('.kt')) return []
+    const source = readFileSync(join(dir, path), 'utf8')
+    return STALE_ROUTINE_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+      (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+    )
+  })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandStrings({ check })
+  const errors = check ? routineKeyErrors() : []
   if (check && changed) {
     console.error(
-      `${changed} strings in the Android app still say Kettu: run node tools/yuyu/android-strings.mjs`,
+      `${changed} strings in the Android app are out of date: run node tools/yuyu/android-strings.mjs`,
     )
-    process.exit(1)
   }
+  if (errors.length) console.error(errors.join('\n'))
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The Android app says Yuyu Code.' : `Branded ${changed} strings in the Android app.`,
   )

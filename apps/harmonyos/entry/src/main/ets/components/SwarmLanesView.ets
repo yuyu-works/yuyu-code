@@ -6,19 +6,26 @@
 
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import type {
+  AskedRequest,
+  RanModel,
   SwarmLaneAgent,
   SwarmLaneTask,
   SwarmLaneTaskStatus,
   SwarmLanesResult,
 } from '@yuyu/kit';
-import { SecondTap, textShownWhole, visibleText } from '@yuyu/kit';
+import { AnswerPause, modelLine, SecondTap, textShownWhole, visibleText } from '@yuyu/kit';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
 import { formatSwarmDuration } from '../state/SwarmProtocol';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage } from '../theme/Strings';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { requestStrings } from '../theme/RequestStrings';
+import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
+import { ModelNameLine } from './ComposerParts';
 import { ExpandableCode } from './PermissionTargetBox';
 import { SwarmMemberMark } from './SwarmMarks';
 
@@ -62,12 +69,19 @@ function fmtTemplate(template: string, key: string, value: string): string {
 export struct SwarmLanesView {
   @Prop title: string = '';
   @Prop @Watch('onLanesChanged') lanes: SwarmLanesResult;
+  /** The members' models by their IDs. */
+  @Prop models: Record<string, RanModel> = {};
   @Prop @Watch('scheduleCanvasRedraw') spanMs: number = 12 * 60_000;
   @Prop @Watch('scheduleCanvasRedraw') focusAgent: string | null = null;
   @Prop @Watch('syncShownApproval') openedTaskId: string | null = null;
   @Prop @Watch('syncShownApproval') tapSyncRev: number = 0;
   @Prop decidingTaskId: string = '';
   @State openedAsk: string = '';
+  @State answersWait: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop @Watch('scheduleCanvasRedraw') isDark: boolean = false;
@@ -92,6 +106,16 @@ export struct SwarmLanesView {
 
   private copy(): WorkbenchSwarmCopy {
     return workbenchSwarmCopy(this.language);
+  }
+
+  private modelOf(agent: SwarmLaneAgent): RanModel | undefined {
+    return agent.model !== undefined ? this.models[agent.model] : undefined;
+  }
+
+  private laneKey(agent: SwarmLaneAgent): string {
+    const model = this.modelOf(agent);
+    return [agent.id, agent.colorKey, model !== undefined ? modelLine(model.words) : '', model?.effort ?? '',
+      this.agentStateKind(agent.id), this.focusAgent === agent.id ? '1' : '0'].join(':');
   }
 
   private isNarrow(): boolean {
@@ -218,9 +242,9 @@ export struct SwarmLanesView {
     if (this.isDark) {
       switch (status) {
         case 'running':
-          return { bg: '#300077FF', fg: '#4FB0FE', edge: '#994FB0FE' };
+          return { bg: withAlpha(this.palette.attDot, 0.12), fg: this.palette.att, edge: this.palette.attRing };
         case 'waiting':
-          return { bg: '#2DFB6A00', fg: '#FFB35C', edge: '#66FFB35C' };
+          return { bg: withAlpha(this.palette.attDot, 0.24), fg: this.palette.att, edge: this.palette.attRing };
         case 'failed':
           return { bg: '#33FF3523', fg: '#FF8A7A', edge: '#66FF8A7A' };
         case 'done':
@@ -230,9 +254,9 @@ export struct SwarmLanesView {
     }
     switch (status) {
       case 'running':
-        return { bg: '#E6F2FF', fg: '#0060E2', edge: '#800060E2' };
+        return { bg: withAlpha(this.palette.attDot, 0.09), fg: this.palette.att, edge: this.palette.attRing };
       case 'waiting':
-        return { bg: '#FEF1DC', fg: '#B45309', edge: '#66D97706' };
+        return { bg: withAlpha(this.palette.attDot, 0.18), fg: this.palette.att, edge: this.palette.attRing };
       case 'failed':
         return { bg: '#FDE8E6', fg: '#C83226', edge: '#66DC3F3A' };
       case 'done':
@@ -271,6 +295,8 @@ export struct SwarmLanesView {
   }
 
   aboutToAppear(): void {
+    this.pause.setActive(this.hostForeground);
+    this.syncPause();
     const id = this.approvalTapId(this.openedTask());
     if (id.length > 0) {
       this.secondTap.show(id, Date.now());
@@ -280,6 +306,7 @@ export struct SwarmLanesView {
 
   aboutToDisappear(): void {
     this.clearCooldownTimer();
+    this.pause.dispose();
   }
 
   private clearCooldownTimer(): void {
@@ -320,6 +347,7 @@ export struct SwarmLanesView {
   }
 
   private syncShownApproval(): void {
+    this.syncPause();
     const id = this.approvalTapId(this.openedTask());
     if (id.length > 0) {
       this.secondTap.show(id, Date.now());
@@ -328,6 +356,23 @@ export struct SwarmLanesView {
       else this.clearCooldownTimer();
       this.tapCooldownTick++;
     }
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  private askedOfTask(task: SwarmLaneTask | null): AskedRequest | undefined {
+    if (task === null || task.status !== 'waiting') return undefined;
+    const reqId = task.approval?.requestId ?? '';
+    return {
+      key: `${this.askKey(task)}\n${reqId}`,
+      answers: reqId.length > 0 ? [reqId] : [],
+    };
+  }
+
+  private syncPause(): void {
+    this.pause.show(this.askedOfTask(this.openedTask()));
   }
 
   scheduleCanvasRedraw(): void {
@@ -422,10 +467,10 @@ export struct SwarmLanesView {
         Text(fmtTemplate(this.copy().swarmLanesRunning, 'count', String(this.lanes.workingCount)))
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control)
+          .fontColor(this.palette.att)
           .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
           .borderRadius(999)
-          .backgroundColor(this.palette.controlTint)
+          .backgroundColor(this.palette.attTint)
           .maxLines(1);
       }
 
@@ -455,7 +500,7 @@ export struct SwarmLanesView {
   }
 
   private askKey(task: SwarmLaneTask): string {
-    return `${task.id}\n${task.ask ?? ''}`;
+    return JSON.stringify([task.id, this.approvalTapId(task), task.ask ?? '']);
   }
 
   /** The session has to be opened to answer, because the request cannot be allowed from here. */
@@ -473,6 +518,7 @@ export struct SwarmLanesView {
     const wasOpen = this.openedAsk === key;
     this.openedAsk = open ? key : '';
     if (open && !wasOpen) {
+      this.pause.reveal();
       const tapId = this.approvalTapId(task);
       if (tapId.length > 0) { this.secondTap.appear(tapId, Date.now()); this.scheduleCooldownRefresh(tapId); this.tapCooldownTick++; }
     }
@@ -535,7 +581,7 @@ export struct SwarmLanesView {
               open: this.openedAsk === this.askKey(task),
               palette: this.approvalPalette(),
               lang: this.language,
-              onOpenChange: (open: boolean): void => { this.setAskOpen(task, open); },
+              onOpenChange: (open: boolean): void => this.setAskOpen(task, open),
             });
           }
           .width('100%')
@@ -557,9 +603,12 @@ export struct SwarmLanesView {
             .borderRadius(7)
             .backgroundColor(this.approvalPalette().card)
             .border({ width: 0.75, color: this.approvalPalette().line })
-            .opacity(this.decidingTaskId === task.id ? 0.5 : 1)
-            .enabled(this.decidingTaskId !== task.id)
-            .onClick((): void => this.onReject(task));
+            .opacity(this.decidingTaskId === task.id || this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+            .enabled(this.decidingTaskId !== task.id && !this.answersWait)
+            .onClick((): void => {
+              if (this.answersWait) return;
+              this.onReject(task);
+            });
 
           Text(this.approveLabel(task))
             .fontSize(13)
@@ -570,9 +619,10 @@ export struct SwarmLanesView {
             .textAlign(TextAlign.Center)
             .borderRadius(7)
             .backgroundColor(this.approvalPalette().inkFill)
-            .opacity(this.decidingTaskId === task.id || this.isApproveCooling(task) ? 0.45 : 1)
-            .enabled(this.decidingTaskId !== task.id && !this.isApproveCooling(task))
+            .opacity(this.decidingTaskId === task.id || this.isApproveCooling(task) || this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+            .enabled(this.decidingTaskId !== task.id && !this.isApproveCooling(task) && !this.answersWait)
             .onClick((): void => {
+              if (this.answersWait) return;
               if (this.opensSession(task)) {
                 this.onApprove(task);
               } else if (this.askShownWhole(task)) {
@@ -800,13 +850,14 @@ export struct SwarmLanesView {
                   .width('100%')
                   .alignItems(VerticalAlign.Center);
 
-                  if (agent.model !== undefined && agent.model.length > 0) {
-                    Text(agent.model)
-                      .fontSize(11)
-                      .fontColor(this.palette.ink3)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%');
+                  if (this.modelOf(agent) !== undefined) {
+                    ModelNameLine({
+                      words: this.modelOf(agent)!.words,
+                      note: this.modelOf(agent)!.effort,
+                      textSize: 11,
+                      nameColor: this.palette.ink2,
+                      originColor: this.palette.ink3,
+                    });
                   }
                 }
                 .layoutWeight(1)
@@ -823,7 +874,7 @@ export struct SwarmLanesView {
               this.onSelectTask(null);
               this.onFocusAgent(this.focusAgent === agent.id ? null : agent.id);
             });
-          }, (a: SwarmLaneAgent): string => `${a.id}:${a.colorKey}:${a.model ?? ''}:${this.agentStateKind(a.id)}:${this.focusAgent === a.id ? 1 : 0}`);
+          }, (agent: SwarmLaneAgent): string => this.laneKey(agent));
         }
         .width(this.nameColWidth());
 

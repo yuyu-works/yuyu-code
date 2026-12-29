@@ -261,7 +261,8 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       shown.notice
         == PushNotice(
           host: file.keys.hostId, hostName: "Studio", tag: "37pgYdiTlBTQktcCV9qP7g", kind: .permission,
-          sessionId: "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11", requestId: "req-7", allow: "allow", deny: "reject"))
+          sessionId: "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11", requestId: "req-7", allow: "allow", deny: "reject",
+          requestText: "Wants to run pnpm test"))
     // The app reads back what the extension leaves in the notification.
     #expect(PushNotice(userInfo: shown.notice.userInfo) == shown.notice)
     #expect(PushNotice(userInfo: ["sealed": permission.envelope]) == nil)
@@ -380,6 +381,15 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(freeShown.notice.allowsTextReply == true)
     #expect(PushNotice(userInfo: freeShown.notice.userInfo) == freeShown.notice)
 
+    // An answer that wasn't used keeps what was typed, apart from the request's own notification.
+    let kept = freeShown.notice.unanswered(typed: "Monday")
+    #expect(kept.typed == "Monday")
+    #expect(kept.category == nil)
+    #expect(kept.sessionId == "s-q1")
+    #expect(kept.unansweredId != kept.tag)
+    #expect(PushNotice(userInfo: kept.userInfo) == kept)
+    #expect(freeShown.notice.unanswered().unansweredId == freeShown.notice.tag)
+
     // Redacted questions never expose inline reply or quick choices.
     var redactedQuestion = freeText
     redactedQuestion.title = nil
@@ -388,6 +398,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(redactedShown.category == "")
     #expect(redactedShown.notice.allowsTextReply == nil)
     #expect(redactedShown.notice.quickOptionIds == nil)
+    #expect(redactedShown.notice.requestText == nil)
 
     // Multi-question or multi-select asks route into the app instead of inline text reply.
     var multiQuestion = freeText

@@ -41,7 +41,27 @@ export type AdaptiveWorkbenchPanelId =
   | 'artifacts';
 export type AdaptiveBotColumnTab = 'tasks' | 'memory' | 'files';
 
+export interface AdaptiveColumns {
+  dockedSidebar: boolean;
+  drawerSidebar: boolean;
+  dockedWorkbench: boolean;
+  floatingWorkbench: boolean;
+}
+
+// Both tab layouts use the same docking rules. In the two-column tier the tools take the list's place.
+export function adaptiveColumns(m: AdaptiveLayoutMetrics, wide: boolean, drawer: boolean,
+  tools: boolean, fullScreen: boolean): AdaptiveColumns {
+  const dockedWorkbench = m.canDockSidebar && tools && !fullScreen;
+  return {
+    dockedSidebar: m.canDockSidebar && wide && !fullScreen && (m.canDockThreeColumns || !dockedWorkbench),
+    drawerSidebar: m.isSplit && !m.canDockSidebar && drawer && !fullScreen,
+    dockedWorkbench,
+    floatingWorkbench: m.isSplit && !m.canDockSidebar && tools && !fullScreen,
+  };
+}
+
 export interface HardwareShortcutHandlers {
+  onSelectTab?: (index: number) => void;
   onNewSession?: () => void;
   onSearch?: () => void;
   onOpenYou?: () => void;
@@ -106,6 +126,10 @@ export function dispatchHardwareKeyShortcut(event: KeyEvent, handlers: HardwareS
   const code = event.keyCode;
 
   if (ctrl && !shift && !alt) {
+    if (code >= KeyCode.KEYCODE_1 && code <= KeyCode.KEYCODE_4 && handlers.onSelectTab !== undefined) {
+      handlers.onSelectTab(code - KeyCode.KEYCODE_1);
+      return true;
+    }
     if (code === KeyCode.KEYCODE_N && handlers.onNewSession !== undefined) {
       handlers.onNewSession();
       return true;
@@ -756,6 +780,7 @@ export struct TabletWorkbenchColumn {
  */
 @Component
 export struct KeyboardShortcutsSheet {
+  @Prop tabLabels: string[] = [];
   @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 1024;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -778,7 +803,7 @@ export struct KeyboardShortcutsSheet {
 
   private generalEntries(): ShortcutRowSpec[] {
     const s = this.st();
-    return [
+    const rows: ShortcutRowSpec[] = [
       { id: 'gen-new', label: s.shortcutNewSession, keys: ['Ctrl', 'N'] },
       { id: 'gen-search', label: s.shortcutSearch, keys: ['Ctrl', 'K'] },
       { id: 'gen-you', label: s.shortcutYou, keys: ['Ctrl', ','] },
@@ -787,6 +812,10 @@ export struct KeyboardShortcutsSheet {
       { id: 'gen-help', label: s.shortcutThisList, keys: ['Ctrl', '/'] },
       { id: 'gen-close', label: s.shortcutCloseOrLeave, keys: ['Ctrl', 'W'] },
     ];
+    this.tabLabels.forEach((label: string, index: number): void => {
+      rows.push({ id: 'gen-tab-' + index, label, keys: ['Ctrl', String(index + 1)] });
+    });
+    return rows;
   }
 
   private terminalEntries(): ShortcutRowSpec[] {
@@ -842,7 +871,7 @@ export struct KeyboardShortcutsSheet {
               .fontSize(this.ts(14))
               .fontColor(this.palette.ink)
               .layoutWeight(1)
-              .maxLines(1)
+              .maxLines(this.tabLabels.length > 0 ? undefined : 1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
 
             Row({ space: 4 }) {
@@ -1025,31 +1054,9 @@ export struct AdaptiveShellLayout {
     return this.showingYou ? m.youSidebarWidthVp : m.sidebarWidthVp;
   }
 
-  private showsDockedColumn3(): boolean {
-    const m = this.metrics();
-    return m.canDockSidebar && this.canOpenWorkbench && this.workbenchOpen && !this.artifactFullScreen;
-  }
-
-  private showsDockedSidebar(): boolean {
-    const m = this.metrics();
-    if (!m.canDockSidebar || !this.sidebarOpenWide || this.artifactFullScreen) {
-      return false;
-    }
-    // Medium 2-col tier (Mate X8 landscape / MatePad portrait): yield sidebar while Workbench docks.
-    if (!m.canDockThreeColumns && this.showsDockedColumn3()) {
-      return false;
-    }
-    return true;
-  }
-
-  private showsDrawerSidebar(): boolean {
-    const m = this.metrics();
-    return m.isSplit && !m.canDockSidebar && this.sidebarOpenCompact && !this.artifactFullScreen;
-  }
-
-  private showsFloatingColumn3(): boolean {
-    const m = this.metrics();
-    return m.isSplit && !m.canDockSidebar && this.canOpenWorkbench && this.workbenchOpen && !this.artifactFullScreen;
+  private columns(): AdaptiveColumns {
+    return adaptiveColumns(this.metrics(), this.sidebarOpenWide, this.sidebarOpenCompact,
+      this.canOpenWorkbench && this.workbenchOpen, this.artifactFullScreen);
   }
 
   build() {
@@ -1076,7 +1083,7 @@ export struct AdaptiveShellLayout {
             });
           }
 
-          if (this.showsDockedSidebar()) {
+          if (this.columns().dockedSidebar) {
             Stack({ alignContent: Alignment.TopStart }) {
               ThemeBackgroundLayer({
                 region: 'sidebar',
@@ -1111,7 +1118,7 @@ export struct AdaptiveShellLayout {
                   palette: this.palette,
                   isDark: this.isDark,
                   lang: this.strings.language,
-                  active: this.showsDockedSidebar() || this.showsDrawerSidebar(),
+                  active: this.columns().dockedSidebar || this.columns().drawerSidebar,
                   onToggle: (): void => this.onToggleSidebar(),
                 });
               }
@@ -1120,7 +1127,7 @@ export struct AdaptiveShellLayout {
             }
 
             if (!this.artifactFullScreen && this.canOpenWorkbench &&
-              !this.showsDockedColumn3() && !this.showsFloatingColumn3()) {
+              !this.columns().dockedWorkbench && !this.columns().floatingWorkbench) {
               Row() {
                 Blank();
                 TabletWorkbenchToggleButton({
@@ -1140,7 +1147,7 @@ export struct AdaptiveShellLayout {
           .layoutWeight(1)
           .height('100%');
 
-          if (this.showsDockedColumn3()) {
+          if (this.columns().dockedWorkbench) {
             Column() {
               this.workbenchContent();
             }
@@ -1155,7 +1162,7 @@ export struct AdaptiveShellLayout {
         .animation({ duration: this.reduceMotion ? 0 : 220, curve: Curve.EaseOut });
 
         // Compact-split (unfolded portrait / half split) slide-over Sidebar Drawer
-        if (this.showsDrawerSidebar()) {
+        if (this.columns().drawerSidebar) {
           Stack({ alignContent: Alignment.TopStart }) {
             Scrim({ tint: this.palette.scrim, onBack: (): void => this.onDismissDrawerSidebar() });
 
@@ -1185,7 +1192,7 @@ export struct AdaptiveShellLayout {
         }
 
         // Compact-split floating trailing Workbench card above the composer (g14-tablet/portrait.html)
-        if (this.showsFloatingColumn3()) {
+        if (this.columns().floatingWorkbench) {
           Stack({ alignContent: Alignment.TopEnd }) {
             Column()
               .width('100%')

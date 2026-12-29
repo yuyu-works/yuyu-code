@@ -51,6 +51,7 @@ import type {
   FromDevice,
   FromSession,
   SlashCommand,
+  ThreadState,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
@@ -58,6 +59,7 @@ import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import type { RenderedTurn } from '../carried-context'
 import type { DamagedRecords } from '../damaged-records'
 import type { Exec } from '../git/exec'
+import type { BeforeProjectAdd } from '../projects'
 import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { LeavingBotChats, MovedBotChats } from '../sessions/moved-bot-chats'
@@ -164,6 +166,10 @@ export interface BotSessionBridge {
   sessionTitle?(sessionId: string): string | null
   /** 同步重命名本地会话标题。 */
   renameSession?(sessionId: string, title: string | null): void
+  /** Gives an open session its agent, so that it takes in what its conversation gained. */
+  attach?(sessionId: string): Promise<void>
+  /** The session the agent knows by `id`; null when there is none. */
+  sessionOfAgent?(agentId: AgentId, id: string): string | null
   /** Creates a local Bot work session (optionally in a git worktree). */
   createWorkSession(params: {
     projectPath: string
@@ -227,6 +233,11 @@ export interface BotSessionBridge {
   readLatestReply(sessionId: string): Promise<string | null>
   /** What started a chat session's latest turn and its reply, read before the next turn starts. */
   chatTurn?(sessionId: string): ChatTurn | null
+  /** The thread of an open session as it stands; null for one that is closed. */
+  openThread?(sessionId: string): ThreadState | null
+  /** The agent of a session and its name, for what the session hands to a Bot. */
+  sessionAgent?(sessionId: string): AgentId | null
+  sessionAgentName?(sessionId: string): string | null
   /** Whether the agent gave nothing in a local session's latest ended turn. */
   endedEmpty?(sessionId: string): Promise<boolean>
   /**
@@ -500,6 +511,11 @@ export interface BotSessionBridge {
   workLevel?(sessionId: string): Promise<BotGrantLevel>
   /** Read-only check for whether a local work session's worktree is cleanly merged. */
   isBotWorktreeMerged?(sessionId: string, deliveredInto?: string): Promise<boolean>
+  /** Non-destructively marks a local worktree gone when already deleted externally and settled. */
+  recheckExternallyRemovedBotWorktree?(
+    sessionId: string,
+    options?: { workEndedAt?: number; beforeInspect?: () => Promise<void> },
+  ): Promise<'gone' | 'kept'>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
   removeBotWorktree?(
     sessionId: string,
@@ -598,10 +614,7 @@ export interface BotManagerDeps {
   /** Optional scanned project list (ensures local multi-repo discovery before list_targets/dispatch). */
   projectsScanned?(): Promise<readonly Project[]>
   /** Registers an existing local directory as a sidebar project after explicit user confirmation. */
-  addProject?(
-    folderPath: string,
-    beforeAdd: (project: Pick<Project, 'path' | 'name'>) => Promise<void>,
-  ): Promise<Project>
+  addProject?(folderPath: string, beforeAdd: BeforeProjectAdd): Promise<Project>
   /** Unregisters a local sidebar project by primary path without deleting files or session history. */
   removeProject?(projectPath: string): Promise<boolean>
   agents(): readonly AgentStatus[]
@@ -775,7 +788,7 @@ export interface BotHandoffParams {
   routingReason?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
-  /** The owner said yes to the card of an agent's hand-off of work that may only read. */
+  /** The owner said yes to the card of an agent's hand-off. */
   allowedByOwner?: true
   /** Who set off the turn that hands the job over, and its ceiling, as for `DispatchParams`. */
   turnOrigin?: TurnOrigin

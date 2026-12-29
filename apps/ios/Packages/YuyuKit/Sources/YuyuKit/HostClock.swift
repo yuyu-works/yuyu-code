@@ -35,6 +35,14 @@ public final class HostClock {
   /// This device's time on the host's clock, to compare with the times the host sent.
   public func hostTime(_ date: Date) -> Date { date.addingTimeInterval(-offset / 1000) }
 
+  /// Now on the host's clock, in milliseconds, to compare with a time the host sent.
+  public func hostMs(_ date: Date = .now) -> Double { date.timeIntervalSince1970 * 1000 - offset }
+
+  /// The seconds from `date` until a host's time, and none once it is over.
+  public func secondsLeft(until hostTime: Double, at date: Date = .now) -> Double {
+    max(0, (hostTime - hostMs(date)) / 1000)
+  }
+
   /// The clocks' difference. One this small is the way here, not the clocks, so it counts as none,
   /// as on the desktop; and one this close to the last keeps the last, so that each snapshot does
   /// not move every time shown.

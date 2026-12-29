@@ -64,15 +64,15 @@ li[data-state='running'] i {
   background: var(--attention);
 }
 li[data-state='needs_you'] i {
-  border-color: var(--warning);
-  background: var(--warning);
+  border-color: var(--attention-dot);
+  background: var(--attention-dot);
 }
 li[data-state='error'] i {
   border-color: var(--danger);
   background: var(--danger);
 }
 li[data-state='needs_you'] .word {
-  color: var(--warning);
+  color: var(--attention);
 }
 li[data-state='error'] .word {
   color: var(--danger);

@@ -1,6 +1,5 @@
 // Advanced & Diagnostics page for a paired computer (mirrors HostSettingsPage Advanced + HostDiagnosticsSection.swift):
 // - Network Proxy mode & custom URL
-// - Kettu MCP server toggle
 // - HostDiagnosticsSection (Record steps, 24h verbose toggle, Logs path, Debug Mode, Restart normally, Report)
 // - Danger Zone: Remove all sessions
 
@@ -11,8 +10,8 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsSection } from '../components/HostDiagnosticsSection';
-import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
+import { SettingChoices } from '../components/SettingChoices';
 import { showAppToast } from '../components/ToastOverlay';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -30,6 +29,7 @@ export struct HostDiagnosticsPage {
   onOpenReport: (span?: RecordedSpan) => void = () => {};
 
   @State proxyUrlDraft: string = '';
+  @State enteringProxy: boolean = false;
   @State saving: boolean = false;
   @State confirmRemoveSessions: boolean = false;
 
@@ -48,11 +48,18 @@ export struct HostDiagnosticsPage {
     return this.store.hostSettingsByHost[this.hostId];
   }
 
+  /** The one marked: picking a proxy of one's own shows its address first, and saves with it. */
+  private proxyMode(): string {
+    return this.enteringProxy ? 'custom' : this.settings()?.proxy.mode ?? 'environment';
+  }
+
   private async setProxyMode(mode: string): Promise<void> {
     if (this.saving) return;
     this.saving = true;
     try {
-      await this.store.updateHostSettingsPatch(this.hostId, { proxy: { mode, url: this.proxyUrlDraft.trim() } });
+      this.enteringProxy = mode === 'custom' && this.settings()?.proxy.mode !== 'custom';
+      if (this.enteringProxy || mode === this.settings()?.proxy.mode) return;
+      await this.store.updateHostSettingsPatch(this.hostId, { proxy: { mode } });
     } catch (err) {
       showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
     } finally {
@@ -64,9 +71,13 @@ export struct HostDiagnosticsPage {
     if (this.saving) return;
     this.saving = true;
     try {
+      const kept = this.settings()?.proxy;
       await this.store.updateHostSettingsPatch(this.hostId, {
-        proxy: { mode: 'custom', url: this.proxyUrlDraft.trim() },
+        proxy: {
+          mode: 'custom', url: this.proxyUrlDraft.trim(), noProxy: kept?.noProxy, applyToBrowser: kept?.applyToBrowser,
+        },
       });
+      this.enteringProxy = false;
       showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
     } catch (err) {
       showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
@@ -87,19 +98,6 @@ export struct HostDiagnosticsPage {
     } finally {
       this.saving = false;
     }
-  }
-
-  @Builder
-  private ProxyModePill(mode: string, label: string) {
-    Button(label)
-      .height(30)
-      .padding({ left: 12, right: 12 })
-      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-      .fontWeight((this.settings()?.proxy.mode ?? 'system') === mode ? 600 : FontWeight.Normal)
-      .fontColor((this.settings()?.proxy.mode ?? 'system') === mode ? '#FFFFFF' : this.palette.ink2)
-      .backgroundColor((this.settings()?.proxy.mode ?? 'system') === mode ? this.palette.control : this.palette.subtle)
-      .borderRadius(15)
-      .onClick((): void => { void this.setProxyMode(mode); });
   }
 
   build() {
@@ -135,14 +133,18 @@ export struct HostDiagnosticsPage {
                 .padding({ left: 4 });
 
               Column({ space: 10 }) {
-                Row({ space: 8 }) {
-                  this.ProxyModePill('system', hostAdminStrings(this.strings.language).proxySystem);
-                  this.ProxyModePill('direct', hostAdminStrings(this.strings.language).proxyDirect);
-                  this.ProxyModePill('custom', hostAdminStrings(this.strings.language).proxyCustom);
-                }
-                .width('100%');
+                SettingChoices({
+                  choices: [
+                    { value: 'environment', label: hostAdminStrings(this.strings.language).proxySystem },
+                    { value: 'off', label: hostAdminStrings(this.strings.language).proxyDirect },
+                    { value: 'custom', label: hostAdminStrings(this.strings.language).proxyCustom },
+                  ],
+                  value: this.proxyMode(),
+                  palette: this.palette, textStep: this.store.textSizeIndex,
+                  onPick: (mode: string): Promise<void> => this.setProxyMode(mode),
+                });
 
-                if (this.settings()?.proxy.mode === 'custom') {
+                if (this.proxyMode() === 'custom') {
                   Row({ space: 8 }) {
                     TextInput({
                       text: this.proxyUrlDraft,
@@ -157,45 +159,14 @@ export struct HostDiagnosticsPage {
                     Button(hostAdminStrings(this.strings.language).save)
                       .height(40).padding({ left: 14, right: 14 }).borderRadius(10)
                       .fontSize(scaledFont(13, this.store.textSizeIndex)).fontWeight(600)
-                      .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                      .enabled(!this.saving && this.proxyUrlDraft.trim().length > 0)
                       .onClick((): void => { void this.saveProxyUrl(); });
                   }
                   .width('100%');
                 }
               }
               .padding(14)
-              .borderRadius(14)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
-              .width('100%');
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%');
-
-            // Kettu MCP server
-            Column({ space: 8 }) {
-              Text(hostAdminStrings(this.strings.language).mcpSectionTitle)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(600)
-                .fontColor(this.palette.ink3)
-                .padding({ left: 4 });
-
-              Row({ space: 10 }) {
-                Text(hostAdminStrings(this.strings.language).mcpEnabledLabel)
-                  .fontSize(scaledFont(15, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink)
-                  .layoutWeight(1);
-                HostSwitch({
-                  on: this.settings()!.mcp.enabled,
-                  palette: this.palette,
-                  language: this.strings.language,
-                  current: (): boolean => this.settings()!.mcp.enabled,
-                  change: async (isOn: boolean): Promise<void> => {
-                    await this.store.updateHostSettingsPatch(this.hostId, { mcp: { enabled: isOn } });
-                  },
-                });
-              }
-              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .borderRadius(14)
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })

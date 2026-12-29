@@ -42,11 +42,14 @@ import type {
   ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botActionFailedLead, formatBotActionFailure } from '../state/BotActionFeedback';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
 import { requestStrings } from '../theme/RequestStrings';
-import { botV2Strings, grantLevelTone, sshLevelTone } from '../theme/BotV2Strings';
+import { botV2Strings } from '../theme/BotV2Strings';
+import { botGrantTone, botSshTone } from '../yuyu/YuyuBotStatus';
 import type { ProposalPrefill } from '../yuyu/YuyuNewBotProposal';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
@@ -60,7 +63,6 @@ import { TurnDots } from './TurnDots';
 import { ExpandableCode } from './PermissionTargetBox';
 import { RequestWaitingFooter } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 @Component
@@ -284,7 +286,7 @@ export struct BotDispatchCard {
       {
         groupKey: 'dispatch',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -299,13 +301,13 @@ export struct BotDispatchCard {
       async (): Promise<void> => {
         const updated = await this.store.retryBotRequest(this.hostId, this.entry.requestId);
         if (updated.status === 'failed' && updated.error !== undefined && updated.error.length > 0) {
-          this.actionError = wordedText(updated.errorMessage, updated.error, this.lang);
+          this.actionError = wordedText(updated.errorMessage, friendlyErrorWords(updated.error, this.lang), this.lang);
         }
       },
       {
         groupKey: 'dispatch',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -323,7 +325,7 @@ export struct BotDispatchCard {
       {
         groupKey: 'dispatch',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -843,19 +845,26 @@ export struct BotChangeCard {
     await this.pendingActions.run(
       `bc:${decision}`,
       async (): Promise<void> => {
-        await this.store.answerBotChange(
-          this.fullSessionId,
-          this.entry.id,
-          decision,
-          this.entry.bot.keepSessions,
-          undefined,
-          decision === 'confirm' ? ['tools'] : undefined,
+        await this.store.runBotAction(
+          `bot:changeCard:${this.fullSessionId}/${this.entry.id}`,
+          botActionFailedLead('bot_answer_request', this.lang),
+          this.lang,
+          async (): Promise<void> => {
+            await this.store.answerBotChange(
+              this.fullSessionId,
+              this.entry.id,
+              decision,
+              this.entry.bot.keepSessions,
+              undefined,
+              decision === 'confirm' ? ['tools'] : undefined,
+            );
+          },
         );
       },
       {
         groupKey: 'bot_change',
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          showAppToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
     );
@@ -1008,24 +1017,24 @@ export struct BotChangeCard {
                       .fontSize(scaledFont(11, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(gl.grant.kind === 'mcp_tool'
-                        ? this.palette.control
+                        ? this.palette.ink2
                         : (gl.grant.kind === 'ssh'
-                          ? sshLevelTone(gl.grant.level, this.palette).ink
-                          : grantLevelTone(gl.grant.level, this.palette).ink))
+                          ? botSshTone(gl.grant.level, this.palette).ink
+                          : botGrantTone(gl.grant.level, this.palette).ink))
                       .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                       .backgroundColor(gl.grant.kind === 'mcp_tool'
-                        ? this.palette.controlTint
+                        ? this.palette.subtle
                         : (gl.grant.kind === 'ssh'
-                          ? sshLevelTone(gl.grant.level, this.palette).tint
-                          : grantLevelTone(gl.grant.level, this.palette).tint))
+                          ? botSshTone(gl.grant.level, this.palette).tint
+                          : botGrantTone(gl.grant.level, this.palette).tint))
                       .borderRadius(999);
                   } else if (gl.grant.kind === 'mcp_tool') {
                     Text(botV2Strings(this.lang).alwaysAllowedBadge)
                       .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.control)
+                      .fontColor(this.palette.ink2)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                      .backgroundColor(this.palette.controlTint)
+                      .backgroundColor(this.palette.subtle)
                       .borderRadius(999);
                   } else if (gl.grant.kind === 'ssh') {
                     BotSshLevelPill({
@@ -1253,6 +1262,7 @@ export struct BotChangeCard {
           }
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt,
+            clockOffset: this.store.onPhoneClock(this.hostId, 0),
             closes: true,
             palette: this.palette,
             lang: this.lang,

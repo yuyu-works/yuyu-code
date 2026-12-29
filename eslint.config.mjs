@@ -229,6 +229,7 @@ export default defineConfig([
       'src/agent-host/session-router/router.ts',
       'src/agent-host/ssh/system-transport.ts',
       'src/agent-host/vendor-usage/cursor.ts',
+      'src/agent-host/vendor-usage/cursor-windows.ts',
     ],
     plugins: { yuyu },
     rules: { 'yuyu/child-env': 'error' },

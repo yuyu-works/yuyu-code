@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario, attentionText } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
@@ -13,7 +14,9 @@ import {
   allowOnceOption,
   hasEditChanges,
   liveQuickOptions,
+  permissionNotice,
   replySummary,
+  requestMessage,
   requestParts,
   requestText,
   shouldSuppressBotWorkAttention,
@@ -186,6 +189,17 @@ describe('a request in a notification', () => {
     ...changes,
   })
   const run = (rawInput: string) => tool({ rawInput })
+  it('excludes read-only step approvals from quick replies', () => {
+    expect(
+      liveQuickOptions(
+        run('git status'),
+        options.map((o) => (o.id === 'always' ? { ...o, id: '__kettu_allow_read_only__' } : o)),
+        undefined,
+        false,
+        FOLDER,
+      ),
+    ).toEqual({ actionKind: 'execute' })
+  })
   const files = (toolKind: ToolEntry['toolKind'], ...paths: string[]) =>
     tool({ toolKind, locations: paths.map((path) => ({ path })) })
   /** Its text, and whether the notification and the quick options offer to allow it. */
@@ -195,6 +209,117 @@ describe('a request in a notification', () => {
     expect(quick !== undefined).toBe(allow !== null)
     return { text: requestText(entry, FOLDER), allow }
   }
+
+  it.each([
+    'API_TOKEN=hidden pwd',
+    "env PKG_AUTH='hidden 中文' pwd",
+    'export SIGNING_KEY="hidden\\" hidden二"',
+    'env "RARE_NAME=hidden 中文" pwd',
+    "ODD='hidden\nhidden二' pwd",
+    "PATH='Bearer hidden' pwd",
+    'curl --token "hidden value"',
+    'curl --password=hidden',
+    'curl --api-key "hidden 中文"',
+    'cmd --secret=hidden',
+    'cmd --client-secret hidden',
+    'cmd --access-key=hidden',
+    'cmd --private-key "hidden\nhidden二"',
+    'cmd --passwd hidden',
+    'cmd --auth-token=hidden',
+    'curl -H "X-Api-Key: hidden 中文"',
+    "curl -H 'Cookie: hidden 中文'",
+    "curl -H 'Cookie: hidden 中文; id=hidden'",
+    'curl -u demo:hidden',
+    'curl --user "demo:hidden 中文"',
+    'curl --user=demo:hidden',
+    'cmd --other sk-hidden12345678',
+    'cmd ghp_hidden12345678',
+    'cmd github_pat_hidden12345678',
+    'cmd eyJhidden.eyJhidden.test',
+    'curl --token \\\nhidden',
+    'curl -H Authorization : hidden',
+    'env X=hidden --token "hidden 二" curl https://u:hidden@demo.test',
+    'sh -c "env RARE=hidden pwd"',
+    'curl --token=hidden --password "hidden 中文"',
+    'curl https://demo:hidden@site.test \n --password=hidden',
+    "curl -H 'Authorization: Bearer hidden'",
+    'curl https://demo:hidden@site.test',
+    'echo ok && env UNUSUAL=hidden pwd',
+    'export ZZ=' + 'hidden'.repeat(90) + '\npwd',
+  ])('redacts the command before composing notices and push parts for %s', (command) => {
+    const entry = run(command)
+    const permission = { requestId: 'r', options }
+    const bot = workRequestNotice(
+      {
+        kind: 'bot_work_request',
+        workSessionId: 'w',
+        workSessionTitle: 'Check',
+        workAgentId: 'codex',
+        workHostId: null,
+        workHostName: null,
+        toolTitle: 'Check',
+        toolKind: 'execute',
+        locations: [],
+        rawInput: command,
+        permission,
+        permissionResult: null,
+      },
+      permission,
+      FOLDER,
+    )
+    for (const output of [
+      requestText(entry, FOLDER),
+      requestParts(entry, FOLDER),
+      requestMessage(entry, FOLDER),
+      permissionNotice(entry, permission, FOLDER),
+      bot,
+    ]) {
+      expect.soft(JSON.stringify(output)).not.toContain('hidden')
+    }
+    expect(requestText(entry, FOLDER)).toContain('<redacted>')
+    expect(allowOnceOption(entry, options, FOLDER)).toBeNull()
+    expect(liveQuickOptions(entry, options, undefined, false, FOLDER).quickOptions).toBeUndefined()
+    expect(bot.request.allow).toBeUndefined()
+    expect(entry.rawInput).toBe(command)
+  })
+
+  it('never splits a sensitive argv value at an embedded space', () => {
+    const command = ['curl', '--token', 'hidden hidden中文']
+    const entry = { ...run(command.join(' ')), commandInput: JSON.stringify({ command }) }
+    expect(requestText(entry, FOLDER)).not.toContain('hidden')
+    expect(JSON.stringify(requestParts(entry, FOLDER))).not.toContain('hidden')
+  })
+
+  it('uses the same environment policy as all three mobile reviews', () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        'apps/ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/command-privacy.json',
+        'utf8',
+      ),
+    ) as {
+      visible: Record<string, string>
+      hidden: Record<string, string>
+      command: string
+      preview: string
+    }
+    const preview = (command: string) => {
+      const parts = requestParts(run(command), FOLDER)
+      return parts?.kind === 'run' ? parts.command : undefined
+    }
+    for (const [key, value] of Object.entries(fixture.visible)) {
+      const command = 'env ' + key + '=' + value + ' pwd'
+      expect(preview(command)).toBe(command)
+    }
+    for (const [key, value] of Object.entries(fixture.hidden)) {
+      expect(preview('export ' + key + '="' + value + '"')).toBe('export ' + key + '=<redacted>')
+    }
+    expect(preview(fixture.command)).toBe(fixture.preview)
+  })
+
+  it('leaves ordinary execution settings visible', () => {
+    const command = 'env PATH=/bin NODE_ENV=test LC_ALL=C pwd'
+    expect(said(run(command))).toEqual({ text: 'Wants to run ' + command, allow: 'once' })
+  })
 
   it('offers Allow once for a command it shows whole', () => {
     expect(said(run('pnpm test'))).toEqual({ text: 'Wants to run pnpm test', allow: 'once' })
@@ -288,6 +413,37 @@ describe('a request in a notification', () => {
     expect(said(files('move')).allow).toBeNull()
     expect(said(files('delete', `/${'x'.repeat(60)}`)).allow).toBeNull()
     expect(said(files('delete', '/work/app/a\u202e.ts')).allow).toBeNull()
+  })
+
+  it('keeps command context out of notices and requires opening the request', () => {
+    const permission = { requestId: 'r', options }
+    const commandInput = JSON.stringify({ command: 'pwd', cwd: '/demo/sub' })
+    const tool = { ...run('pwd'), commandInput, permission }
+    expect(allowOnceOption(tool, options, FOLDER)).toBeNull()
+    expect(liveQuickOptions(tool, options, undefined, false, FOLDER)).toEqual({
+      actionKind: 'execute',
+    })
+    const notice = workRequestNotice(
+      {
+        kind: 'bot_work_request',
+        workSessionId: 'w',
+        workSessionTitle: 'Check',
+        workAgentId: 'codex',
+        workHostId: null,
+        workHostName: null,
+        toolTitle: 'Check',
+        toolKind: 'execute',
+        locations: [],
+        rawInput: 'pwd',
+        commandInput,
+        permission,
+        permissionResult: null,
+      },
+      permission,
+      FOLDER,
+    )
+    expect(notice.request).toEqual({ id: 'r' })
+    expect(notice.body).not.toContain('/demo/sub')
   })
 
   it('blocks Allow once and quickOptions on destructive or full-access prompts', () => {

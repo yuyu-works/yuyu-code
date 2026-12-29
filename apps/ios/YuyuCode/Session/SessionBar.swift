@@ -31,6 +31,8 @@ struct SessionTitleLabel: View {
   var opens = true
   /// At the start of the page instead of centered in the bar.
   var leading = false
+  /// The plan is drawn over the line under the title, which only holds its room.
+  var planBelow = false
 
   private var inlineOpenOn: Int { hideViewersInSubtitle ? 0 : openOn }
 
@@ -63,7 +65,9 @@ struct SessionTitleLabel: View {
             .background(Palette.selected, in: Circle())
         }
       }
-      if let connection {
+      if planBelow {
+        PlanTitleLine.room
+      } else if let connection {
         Pill(Text(verbatim: connection.words), tone: connection.signal.tone, fixed: false)
       } else if let subagentOf {
         Text("Sub-agent of \(subagentOf)")
@@ -348,7 +352,6 @@ struct SessionBackButton: View {
           .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2, largest: count > 99 ? 1 : 1.2))
           .monospacedDigit()
           .lineLimit(1).fixedSize()
-          .dynamicTypeSize(...DynamicTypeSize.xxLarge)
           .foregroundStyle(.white)
           .padding(.horizontal, count > 99 ? 3.5 : 5.5)
           .frame(minWidth: 19, minHeight: 19)

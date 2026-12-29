@@ -59,7 +59,7 @@ export type MarketConnection =
   | { state: 'connected'; account: string | null }
   | { state: 'disconnected' } // never connected, or disconnected by the user
   | { state: 'needs-reconnect'; reason: string } // the token expired and could not be renewed
-  | { state: 'error'; message: string }
+  | { state: 'error'; message: string; superseded?: true }
 export type MarketConnections = Record<string, MarketConnection>
 
 /** What Connect starts: a page to open in the browser, or a code to enter at the service. */
@@ -290,9 +290,21 @@ export interface MarketSkill {
   version: string | null // the commit or the listing's version it was copied at; null for a folder
   agents: 'all' | AgentId[]
   on: boolean
+  projects?: McpProjects // the projects whose sessions get it; absent means every project
   // The copy a sync with its local source wrote, set by the host alone: what its folder on the
   // host is named after. Absent until the first sync.
   copy?: string
+}
+
+/** A skill read again from its source, going to the agents and projects the kept one goes to. */
+export function servedAs(
+  fresh: MarketSkill,
+  kept: Pick<MarketSkill, 'agents' | 'on' | 'projects'>,
+): MarketSkill {
+  const next = { ...fresh, agents: kept.agents, on: kept.on }
+  if (kept.projects) next.projects = kept.projects
+  else delete next.projects
+  return next
 }
 
 /** What `MarketSkill.copy` is: the start of the source's digest and a random end. */

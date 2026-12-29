@@ -16,6 +16,10 @@ data class NewSessionDraftFile(
     val path: String,
 )
 
+/** An artifact of the host that goes with a session that has not started. */
+@Serializable
+data class NewSessionDraftDocument(val id: String, val title: String)
+
 /** Where a new session will start. */
 @Serializable
 data class NewSessionPlace(
@@ -23,6 +27,9 @@ data class NewSessionPlace(
     /** Null when it starts without a project, or when none is chosen yet. */
     val projectPath: String? = null,
     val noProject: Boolean = false,
+    val agentId: String? = null,
+    /** Opaque workspace hash supplied by the host, never the account profile. */
+    val accountId: String? = null,
 )
 
 /** What New session holds and has not sent. */
@@ -34,9 +41,10 @@ data class NewSessionDraft(
     val text: String = "",
     val files: List<NewSessionDraftFile> = emptyList(),
     val pluginMentions: List<PluginMentionRef> = emptyList(),
+    val documents: List<NewSessionDraftDocument> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = text.isEmpty() && files.isEmpty()
+        get() = text.isEmpty() && files.isEmpty() && documents.isEmpty()
 }
 
 /**
@@ -57,7 +65,7 @@ class NewSessionDraftStore(
     private val lock = Any()
 
     /** The draft changed last comes last. An emptied one stays while the app runs, so its page can tell. */
-    private val drafts: MutableList<NewSessionDraft> by lazy { readFromDisk() }
+    private val drafts: MutableList<NewSessionDraft> by lazy { readFromDisk()?.toMutableList() ?: mutableListOf() }
     private var changed = false
     private var scheduled = false
     private var isStopped = false
@@ -69,10 +77,9 @@ class NewSessionDraftStore(
     /** Reads the drafts ahead of the first page, and removes copies no draft has. */
     fun warmUpAsync(now: Long = System.currentTimeMillis()) {
         executor.execute {
-            val used = synchronized(lock) {
-                if (isStopped) return@execute
-                drafts.flatMap { it.files }
-            }.mapNotNullTo(HashSet()) { File(it.path).parentFile }
+            synchronized(lock) { if (isStopped) return@execute }
+            val paths = referencedFilePaths() ?: return@execute
+            val used = paths.mapNotNullTo(HashSet()) { File(it).parentFile }
             // One just copied may not be in its draft yet.
             filesFolder.listFiles().orEmpty()
                 .filter { it !in used && now - it.lastModified() > UNUSED_FILE_MILLIS }
@@ -81,6 +88,18 @@ class NewSessionDraftStore(
     }
 
     fun read(id: String): NewSessionDraft? = synchronized(lock) { drafts.firstOrNull { it.id == id } }
+
+    /** Protect both saved and pending copies. An unreadable index cannot authorize cleanup. */
+    fun referencedFilePaths(): Set<String>? {
+        val savedDrafts = readFromDisk() ?: return null
+        val current = synchronized(lock) { drafts.toList() }
+        return (savedDrafts.asSequence() + current.asSequence())
+            .filterNot { it.isEmpty }
+            .flatMap { it.files.asSequence() }
+            .map { it.path }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
 
     /**
      * The draft changed last that belongs where a page opens: on any computer when [hostId] is null,
@@ -114,7 +133,10 @@ class NewSessionDraftStore(
     /** Keeps what was written for a computer removed from this device, for whichever is picked next. */
     fun removeHost(hostId: String) {
         synchronized(lock) {
-            drafts.replaceAll { if (it.place?.hostId == hostId) it.copy(place = null, pluginMentions = emptyList()) else it }
+            drafts.replaceAll {
+                if (it.place?.hostId == hostId) it.copy(place = null, pluginMentions = emptyList(), documents = emptyList())
+                else it
+            }
             schedule()
         }
     }
@@ -147,9 +169,10 @@ class NewSessionDraftStore(
         executor.schedule({ write() }, delayMillis, TimeUnit.MILLISECONDS)
     }
 
-    private fun readFromDisk(): MutableList<NewSessionDraft> {
+    private fun readFromDisk(): List<NewSessionDraft>? {
+        if (Files.notExists(saved.toPath())) return emptyList()
         val envelope = runCatching { ModelJson.decodeFromString<Envelope>(saved.readText()) }.getOrNull()
-        return envelope?.takeIf { it.version == VERSION }?.drafts.orEmpty().toMutableList()
+        return envelope?.takeIf { it.version == VERSION }?.drafts
     }
 
     private fun write() {

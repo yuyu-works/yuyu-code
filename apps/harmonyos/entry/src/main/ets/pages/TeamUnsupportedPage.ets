@@ -39,13 +39,13 @@ export struct TeamUnsupportedPage {
             YuyuIcon({
               icon: this.target === 'project' ? 'folder' : 'shield',
               iconSize: 28,
-              tint: this.palette.control,
+              tint: this.palette.ink2,
             });
           }
           .width(64)
           .height(64)
           .borderRadius(18)
-          .backgroundColor(this.palette.controlTint);
+          .backgroundColor(this.palette.subtle);
 
           Text(yuyuTeamUnsupportedCopy(this.language).title)
             .fontSize(scaledFont(20, this.textScaleIndex))

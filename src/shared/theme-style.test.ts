@@ -379,8 +379,8 @@ describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
     )
     expect(leafOverride['control-on']).toBe('#008800')
     expect(leafOverride['switch-on']).toBe('#008800')
-    expect(leafOverride['status-dot-running']).toBe('#008800')
     expect(leafOverride.send).toBe('#cc5500')
+    expect(leafOverride['status-dot-running']).toBe('#cc5500')
     expect(leafOverride['status-dot-active']).toBe('#cc5500')
   })
 
@@ -432,7 +432,7 @@ describe('resolvePreviewColors and resolveThemeColors (#8070)', () => {
     expect(resolved['kind-web']).toBe('#456f6f')
     expect(resolved['kind-document']).toBe('#42638c')
     expect(resolved['bot-avatar-fox-paper']).toBe('#d08770')
-    expect(resolved['pane-asks']).toBe('#6f4d69')
+    expect(resolved['pane-asks']).toBe('#d08770')
     expect(resolved['composer-ultra-text']).toBe('#6f4d69')
   })
 

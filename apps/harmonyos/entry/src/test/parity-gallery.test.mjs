@@ -18,7 +18,7 @@ function home(enabled, backSteps = new BackSteps()) {
 }
 
 test('only an enabled build has a demo route for the parts gallery', () => {
-  const normal = home(kit.IOS_PARITY_UI);
+  const normal = home(false);
   normal.navigateToDemoRoute('parity-parts');
   assert.ok(!normal.demoParts);
   const preview = home(true);
@@ -33,11 +33,13 @@ function fixtures() {
   const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
   const scope = {
     ...metrics, ...motion, ...place, backSteps, scaledFont: n => n,
+    withAlpha: color => color, glassOptions: () => ({}),
     curves: { springMotion() {} }, setTimeout: callback => callback(),
   };
   const { Drawer } = load('components/Drawer.ets', scope);
   const { PopMenu, PopEntry } = load('components/PopMenu.ets', scope);
   const ui = {
+    getFocusController: () => ({ requestFocus() {} }),
     animateTo(options, fn) { fn(); options.onFinish?.(); },
     getMeasureUtils: () => ({ measureTextSize: () => ({ width: 64 }) }), px2vp: n => n,
     createAnimator: () => ({ cancel() {}, play() { this.onFinish(); } }),
@@ -64,6 +66,80 @@ test('both side drawers bounce back through halfway and close beyond it, indepen
     drawer.settle(sign * (width / 2 + 1), -4000 * sign);
     assert.equal(closes, 1);
     drawer.aboutToDisappear();
+  }
+});
+
+test('wrapped menu labels grow their viewport within the available space and shrink again', () => {
+  const { PopMenu, PopEntry, getUIContext } = fixtures();
+  const anchor = { x: 20, y: 24, width: 44, height: 44, hostWidth: 320, hostHeight: 360 };
+  const menu = open(PopMenu, {
+    open: true, anchor, getUIContext, textSizeIndex: 6, palette: { ink: '#111111' },
+    entries: () => [PopEntry.row('Computer with a very long English name', '', () => {})],
+  });
+  menu.onWanted();
+  const height = () => all(menu, 'Scroll')[0].height[0];
+  const resize = height => all(menu, 'Column').find(node => node.onSizeChange)?.onSizeChange[0]({}, { height });
+  const initial = height();
+  resize(initial + 52);
+  assert.equal(height(), initial + 52);
+  resize(840);
+  assert.deepEqual(menu.layout, place.popLayout(anchor, menu.pageWidth, 840));
+  resize(initial);
+  assert.equal(height(), initial);
+  menu.aboutToDisappear();
+});
+
+test('app and system reduced motion skip drawer movement and fade menus in place across reversals', () => {
+  for (const setting of ['reduceMotion', 'systemReduceMotion']) {
+    const { Drawer, PopMenu, PopEntry, getUIContext, backSteps } = fixtures();
+    const ui = getUIContext();
+    let animated = 0;
+    ui.animateTo = () => { animated++; };
+    const props = { open: true, getUIContext, [setting]: true };
+    const drawer = open(Drawer, { ...props, side: 'right' });
+    assert.equal(drawer.mounted, true);
+    drawer.open = false;
+    drawer.onWanted();
+    assert.equal(drawer.mounted, false);
+    drawer.aboutToDisappear();
+    assert.equal(animated, 0);
+
+    const fades = [];
+    ui.createAnimator = () => {
+      const fade = { cancel() {}, play() {} };
+      fades.push(fade);
+      return fade;
+    };
+    const menu = open(PopMenu, {
+      ...props, anchor: { x: 24, y: 30, width: 44, height: 44, hostWidth: 390, hostHeight: 600 },
+      entries: () => [PopEntry.row('Open', '', () => {})],
+    });
+    const card = menu.glass();
+    assert.equal(menu.frame.opacity, 0);
+    fades[0].onFinish();
+    assert.equal(menu.frame.opacity, 1);
+    menu.open = false;
+    menu.onWanted();
+    fades[1].onFrame(0.5);
+    const opacity = menu.frame.opacity;
+    assert.ok(opacity > 0 && opacity < 1);
+    assert.deepEqual(menu.glass(), card);
+    assert.equal(menu.row(0).opacity, 1);
+    assert.equal(Math.abs(menu.row(0).dy), 0);
+    menu.open = true;
+    menu.onWanted();
+    fades[1].onFinish();
+    assert.equal(menu.mounted, true);
+    assert.equal(menu.frame.opacity, opacity);
+    fades[2].onFrame(0.5);
+    assert.ok(menu.frame.opacity > opacity && menu.frame.opacity < 1);
+    assert.deepEqual(menu.glass(), card);
+    menu.open = false;
+    menu.onWanted();
+    fades[3].onFinish();
+    assert.equal(menu.mounted, false);
+    assert.equal(backSteps.steps.length, 0);
+    menu.aboutToDisappear();
   }
 });
 

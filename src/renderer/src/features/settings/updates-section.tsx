@@ -5,7 +5,12 @@
 
 import { Badge } from '@renderer/components/ui/badge'
 import { useContext, useEffect, useState } from 'react'
-import { ArrowRight01Icon, ComputerTerminal01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import {
+  ArrowRight01Icon,
+  ComputerTerminal01Icon,
+  InformationCircleIcon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
@@ -40,7 +45,7 @@ import { CommandLine } from '@renderer/components/command-line'
 import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon as RefreshMark } from '@renderer/components/refresh-icon'
 import { Bar } from '@renderer/components/ui/bar'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   deriveFleetViewModel,
@@ -141,7 +146,8 @@ function nodeTone(node: FleetNodeSnapshot): 'bad' | 'warn' | 'new' | null {
     node.phase === 'awaiting_confirmation' ||
     node.phase === 'awaiting_host' ||
     (node.phase === 'restarting' && node.restartTimedOut) ||
-    isActionableManualSkipReason(node.skipReason)
+    isActionableManualSkipReason(node.skipReason) ||
+    (node.phase === 'uptodate' && Boolean(node.status?.discardedInstallsOnQuit))
   ) {
     return 'warn'
   }
@@ -230,6 +236,9 @@ function nodeSubtext(
       if (node.skipReason === 'offline') return t('fleet.nodeOffline')
       return t('fleet.nodeUpToDate')
     default:
+      if (node.status?.discardedInstallsOnQuit) {
+        return t('version.discardedInstalls', { version: node.status.discardedInstallsOnQuit })
+      }
       return shownSkippedVersion(node.status)
         ? t('version.skippedVersion', { version: node.status?.skipped ?? '' })
         : t('fleet.nodeUpToDate')
@@ -941,7 +950,7 @@ export function UpdatesOverview() {
                   )}
                   {item.phase === 'installing' && (
                     <>
-                      <TurnDots phase="working" className="size-3" />
+                      <WaitDots className="size-3" />
                       <SetButton
                         variant="ghost"
                         size="sm"
@@ -1404,7 +1413,7 @@ export function UpdatesOverview() {
                           {t('common:actions.cancel')}
                         </SetButton>
                       )}
-                      {node.phase === 'checking' && <TurnDots phase="working" className="size-3" />}
+                      {node.phase === 'checking' && <WaitDots className="size-3" />}
                       {node.phase === 'waiting_idle' && (
                         <>
                           <SetButton
@@ -1438,7 +1447,7 @@ export function UpdatesOverview() {
                             {t('updates:fleet.reconnect')}
                           </SetButton>
                         ) : (
-                          <TurnDots phase="working" className="size-3" />
+                          <WaitDots className="size-3" />
                         ))}
                       {node.phase === 'awaiting_confirmation' &&
                         (confirmTask ? (
@@ -1547,7 +1556,7 @@ export function UpdatesOverview() {
                           {t('updates:fleet.checkOne')}
                         </SetButton>
                       )}
-                      {node.phase === 'uptodate' && (
+                      {node.phase === 'uptodate' && !node.status?.discardedInstallsOnQuit && (
                         <span className="k-fleet-done-tag">
                           <Icon icon={Tick02Icon} size={13} />
                           {t('updates:fleet.nodeUpToDate')}
@@ -1567,6 +1576,16 @@ export function UpdatesOverview() {
                   {commandOpen && inlineCommand && (
                     <div className="k-fleet-inline-cmd">
                       <CommandLine command={inlineCommand} wrap />
+                    </div>
+                  )}
+                  {node.status?.discardedInstallsOnQuit && node.phase !== 'uptodate' && (
+                    <div className="k-beta-inline-note" role="status">
+                      <Icon icon={InformationCircleIcon} size={13} />
+                      <span>
+                        {t('updates:version.discardedInstalls', {
+                          version: node.status.discardedInstallsOnQuit,
+                        })}
+                      </span>
                     </div>
                   )}
                   {node.isSelf && !updatesDisabledByBuild && <BetaVerificationWell />}

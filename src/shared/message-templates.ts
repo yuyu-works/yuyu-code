@@ -19,6 +19,7 @@ export const templateRoots = {
     'planWindowInText',
     'claude.option',
     'claude.mode',
+    'codebuddy.mode',
     'codex.mode',
     'codex.option.mode',
     'codex.option.modeDescription',

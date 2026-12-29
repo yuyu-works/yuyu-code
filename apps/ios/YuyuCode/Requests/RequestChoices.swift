@@ -43,7 +43,8 @@ extension OpenRequest {
 
   /// The answers given in place; none for the requests answered in a form of their own (questions,
   /// plans, MCP forms, publishes and reports).
-  func answers(_ answerer: RequestAnswerer, drafts: RequestDrafts? = nil) -> [RequestAnswer] {
+  func answers(_ source: RequestAnswerer, drafts: RequestDrafts? = nil) -> [RequestAnswer] {
+    let answerer = source.reviewing(self)
     func main(
       _ id: String, _ title: Text, icon: ImageResource = .check, outlined: Bool = false,
       missing: AskedSubject? = nil, _ action: @escaping () -> Void
@@ -109,7 +110,7 @@ extension OpenRequest {
             role: wide ? .more : .extra, allows: option.kind.allows, missing: option.kind.allows ? missing : nil
           ) { answerer.permission(requestId, option, reviewed: tool) })
       }
-      return out
+      return subject.unreadableContext ? out.filter { !$0.allows } : out
     case .botWorkUnshownEdit(let e):
       let options = e.permission?.options ?? []
       let requestId = e.permission?.requestId ?? ""
@@ -145,7 +146,9 @@ extension OpenRequest {
       return [
         main("session", Text(DeviceAccessEntry.Choice.session.title)) { answerer.device(e.id, .session) },
         decline("deny", Text("Don't allow")) { answerer.device(e.id, .deny) },
-        alwaysAnswer("always", Text("Always allow \(e.deviceName)")) { answerer.device(e.id, .always) },
+        alwaysAnswer("always", Text("Always allow \(VisibleText.marked(e.deviceName))")) {
+          answerer.device(e.id, .always)
+        },
       ]
     case .projectMcp(let e):
       if e.isFolderTrust {
@@ -348,13 +351,15 @@ extension OpenRequest {
         return [
           main("session", Text("Allow for this session")) { answerer.site(e.id, .session) },
           decline("deny", Text("Don't allow")) { answerer.site(e.id, .deny) },
-          alwaysAnswer("project", Text("Always allow \(origin) in this project")) { answerer.site(e.id, .project) },
+          alwaysAnswer("project", Text("Always allow \(VisibleText.marked(origin)) in this project")) {
+            answerer.site(e.id, .project)
+          },
         ]
       case .app(let name):
         return [
           main("session", Text("Allow for this session")) { answerer.app(e.id, .session) },
           decline("deny", Text("Don't allow")) { answerer.app(e.id, .deny) },
-          alwaysAnswer("always", Text("Always allow \(name)")) { answerer.app(e.id, .always) },
+          alwaysAnswer("always", Text("Always allow \(VisibleText.marked(name))")) { answerer.app(e.id, .always) },
         ]
       case .computerSetup:
         // The setup is done only at that computer, so a device can only put it off.

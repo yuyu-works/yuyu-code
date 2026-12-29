@@ -93,6 +93,7 @@ const MAX_ITEMS = 500
 
 /** Canonical SHA-256 digests of an installed package's MCP servers and native declaration/files. */
 export interface PluginAccessDigests {
+  version?: 2
   servers: Record<string, string>
   native: string | null
 }
@@ -127,6 +128,8 @@ export interface PluginRecord {
   contents: PluginContents
   /** Which allowance reader produced the installed baseline. */
   allowanceVersion?: 2
+  /** The host version that last parsed `contents` from the unpacked package; absent in older files. */
+  parsedAppVersion?: string
   /** The program of the version in place that runs on this computer; absent when it has none. */
   program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
@@ -798,7 +801,7 @@ function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
   }
   const native =
     typeof value.native === 'string' && SHA256_HEX.test(value.native) ? value.native : null
-  return { servers, native }
+  return { ...(value.version === 2 ? { version: 2 as const } : {}), servers, native }
 }
 
 function heldOf(value: unknown): PluginHeldUpdate | null {
@@ -811,6 +814,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
       ? value.updateToken
       : undefined
   if (
+    (value.local === true && (!contents || !updateToken)) ||
     (value.contents !== undefined && (!contents || !updateToken)) ||
     (value.updateToken !== undefined && !updateToken)
   )
@@ -827,6 +831,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
     revision: value.revision,
     ...(updateToken ? { updateToken } : {}),
     ...(contents ? { contents } : {}),
+    ...(value.local === true ? { local: true as const } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
       ? value.permissions.filter(
@@ -974,6 +979,9 @@ export function parsePluginsFile(
       dir: raw.dir,
       contents,
       ...(raw.allowanceVersion === 2 ? { allowanceVersion: 2 as const } : {}),
+      ...(text(raw.parsedAppVersion, 100) && raw.parsedAppVersion !== ''
+        ? { parsedAppVersion: raw.parsedAppVersion }
+        : {}),
       ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }

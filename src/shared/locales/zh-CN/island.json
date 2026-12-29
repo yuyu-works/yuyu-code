@@ -151,6 +151,7 @@
       "allowAlways": "始终允许"
     },
     "agentSays": "智能体的说明：{{words}}",
+    "pathsOnly": "{{title}} · 仅显示文件路径",
     "notWhole": {
       "missing": "{{title}} · 智能体没有给出具体内容",
       "hidden": "{{title}} · 其中有看不见的字符",

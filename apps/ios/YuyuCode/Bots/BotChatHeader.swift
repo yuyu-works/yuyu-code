@@ -1,6 +1,24 @@
 import SwiftUI
 import YuyuKit
 
+/// What a Bot's chat hands to the session screen and its composer.
+struct BotChatHeaderContext {
+  let bot: BotView
+  let host: HostModel
+  let head: BotHeaderState
+  var chatCeiling: BotGrantLevel = .full
+  var isOutsideGroup = false
+  var hasNewElsewhere = false
+  let creatingChat: Bool
+  let newChat: () -> Void
+  /// The chats button's menu.
+  let chats: (BotChatList) -> [PopItem]
+  let onOpenAbout: () -> Void
+  let onQuickDispatch: () -> Void
+  let onOpenProjects: () -> Void
+  let onOpenEntries: () -> Void
+}
+
 /// Whether the header over a Bot's chat is drawn in: once a finger moves the thread up, until one
 /// moves it down again, and while the user types. A class of its own, so a flip redraws the header
 /// and not the thread under it.
@@ -349,7 +367,7 @@ struct BotNavTrailingActions: View {
         GlassGroupIcon(.newSession)
       }
       .accessibilityLabel("New chat")
-      .disabled(context.creatingChat || !context.host.state.isConnected)
+      .disabled(context.creatingChat || !context.host.botsLoadedLive)
       chatsButton
     }
     .buttonStyle(.plain)
@@ -362,7 +380,8 @@ struct BotNavTrailingActions: View {
   private var chatsButton: some View {
     PopButton(itemsOnOpen: {
       let list = BotChatList(context.bot, on: context.host)
-      return { context.chats(list) }
+      let items = context.chats(list)
+      return { items }
     }) {
       Image(icon: .chat)
         .font(Typography.icon(19))

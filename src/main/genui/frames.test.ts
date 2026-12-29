@@ -106,8 +106,9 @@ describe('a plugin’s own page', () => {
     expect(headers.get('Connection-Allowlist')).toBe('()')
     const card = respondGenUi(new Request(frames.open(win, '<p>')), frames)
     expect(card.headers.get('Content-Security-Policy')).toBe(GENUI_FRAME_CSP)
-    expect(() => frames.open(win, 'x'.repeat(600 * 1024))).toThrow('exceeds')
-    expect(() => frames.open(win, 'x'.repeat(600 * 1024), 'plugin')).not.toThrow()
+    const large = 'x'.repeat(GENUI_FRAME_MAX_HTML_BYTES + 1)
+    expect(() => frames.open(win, large)).toThrow('exceeds')
+    expect(() => frames.open(win, large, 'plugin')).not.toThrow()
   })
 })
 
@@ -481,6 +482,10 @@ describe('GenUI navigation, network, window-open, and permission guards', () => 
     expect(check({ url: 'data:text/plain,ok', frame: asFrame(freshChild) })).toBe(false)
     expect(check({ url: 'blob:null/1234', frame: asFrame(freshChild) })).toBe(false)
 
+    // A frame the card makes is held to the same.
+    const inner = winA.addChildFrame(freshChild)
+    inner.url = 'about:srcdoc'
+
     for (const blocked of [
       'https://example.com/leak',
       'https://cdn.jsdelivr.net/npm/chart.js',
@@ -492,6 +497,7 @@ describe('GenUI navigation, network, window-open, and permission guards', () => 
       urlA,
     ]) {
       expect(check({ url: blocked, frame: asFrame(freshChild) })).toBe(true)
+      expect(check({ url: blocked, frame: asFrame(inner) })).toBe(true)
     }
 
     // Already-committed GenUI frame cannot load another GenUI URL either.

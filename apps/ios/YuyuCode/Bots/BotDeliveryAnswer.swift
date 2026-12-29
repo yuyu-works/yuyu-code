@@ -110,11 +110,11 @@ final class BotDeliveryAnswer {
 }
 
 extension View {
-  /// Shows what a delivery's answer asks and why it failed. Any open confirmation goes away when
-  /// the delivery was settled elsewhere.
+  /// Shows what a delivery's answer asks and why it failed. The question goes away when the
+  /// delivery was settled elsewhere, or the user went on in the chat.
   func deliveryAnswer(_ answer: BotDeliveryAnswer, delivery: BotDelivery?) -> some View {
     @Bindable var answer = answer
-    let settled = delivery.map { $0.isMerged || $0.cleanedAt != nil || $0.choice == .discard } ?? false
+    let settled = delivery.map { $0.isMerged || $0.cleanedAt != nil || $0.choice == .discard || $0.isPassed } ?? false
     return
       self
       .drawer(item: $answer.question) { WorktreeRemovalSheet(question: $0) }

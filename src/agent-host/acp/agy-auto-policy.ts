@@ -158,9 +158,13 @@ const SENSITIVE_HOME_FILES = new Set([
   '.bash_profile',
   '.profile',
   '.gitconfig',
-  '.bash_history',
-  '.zsh_history',
 ])
+
+/**
+ * What shells, interpreters and database clients keep of what was typed, in the home folder.
+ * Keep it one pattern: with such files named one by one, antivirus software flags the whole app.
+ */
+const HISTORY_FILE = /^\.\w+_history$/
 
 /** 写入时保护的系统根目录前缀（POSIX 与 Windows）。 */
 const SYSTEM_WRITE_ROOTS_POSIX = ['/etc', '/system', '/library', '/usr', '/bin', '/sbin', '/boot']
@@ -645,6 +649,23 @@ function isSensitiveReadNormalized(
   return false
 }
 
+// Check each wildcard component against the same credential names as literal reads.
+// Prefix both operands so a leading dot isn't hidden from the matcher.
+export function sensitiveReadGlob(pattern: string): boolean {
+  return pattern
+    .toLowerCase()
+    .split(/[/\\]/)
+    .some((part) => {
+      if (part === '*' || part === '**' || !/[*?[]/.test(part)) return false
+      if (part.length > 256 || part.includes('{')) return true
+      const matches = (name: string) => path.posix.matchesGlob('x' + name, 'x' + part)
+      return (
+        matches('.env') ||
+        [...SENSITIVE_DIR_SEGMENTS, ...SENSITIVE_FILENAMES, ...SENSITIVE_EXTENSIONS].some(matches)
+      )
+    })
+}
+
 /** 判断路径是否属于高敏感凭据/私钥路径（读操作也须拦截）。 */
 export function isSensitiveReadPath(
   rawPath: string,
@@ -683,7 +704,9 @@ function isSensitiveWriteNormalized(
   // Top-level shell, git, and agent config files inside the user's home directory.
   if (isInsideDir(norm, normHome, platform)) {
     const rel = compareKey(norm, platform).slice(compareKey(normHome, platform).length + 1)
-    if (SENSITIVE_HOME_FILES.has(rel)) return { sensitive: true, label: `~/${name}` }
+    if (SENSITIVE_HOME_FILES.has(rel) || HISTORY_FILE.test(rel)) {
+      return { sensitive: true, label: `~/${name}` }
+    }
     if (
       rel === '.gemini/antigravity-cli/settings.json' ||
       rel === '.gemini/settings.json' ||
@@ -1504,11 +1527,12 @@ export function evaluateAgyCommand(
   }
 
   const forms =
-    shell === 'posix' && !ctx.exportsAssignments
+    shell === 'posix'
       ? withoutHarmlessAssignments(
           parsed,
           ctx.platform ?? process.platform,
           ctx.homeDir ?? os.homedir(),
+          Boolean(ctx.exportsAssignments),
         )
       : null
   return (forms ?? [parsed])

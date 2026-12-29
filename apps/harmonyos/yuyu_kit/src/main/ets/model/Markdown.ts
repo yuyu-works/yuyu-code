@@ -1193,7 +1193,7 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
         language: fenceInfo.language ?? '',
       };
       if (!fenceClosed) codeBlock.unclosed = true;
-      if (langLower === 'math') {
+      if (langLower === 'math' && (codeBlock.code ?? '').trim().length > 0) {
         formulaCounter++;
         codeBlock.equationNumber = formulaCounter;
       }

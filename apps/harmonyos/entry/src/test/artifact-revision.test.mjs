@@ -15,7 +15,7 @@ const assistant = { id: 'assistant', hostId: 'h1', mainSessionId: 'home',
 const art = { hostId: 'h1', id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3', title: 'Plan', sessionId: 'side', version: 2, kind: 'document' };
 const session = (id, origin = 'user', bot, hostId = 'h1') => ({ id: hostId + '/' + id, hostId, origin, bot });
 const botSession = (id, botId = 'writer') => session(id, 'bot_main', { role: 'main', botId });
-const parts = { ...kit, PersistentStorage: { persistProp() {} }, resolveRevisionTarget, personalAgentCopy, revisionPrompt, webview: { WebviewController: class {} },
+const parts = { ...kit, IOS_PARITY_UI: false, PersistentStorage: { persistProp() {} }, resolveRevisionTarget, personalAgentCopy, revisionPrompt, webview: { WebviewController: class {} },
   util: { generateRandomUUID: () => 'abcdefgh' } };
 const { ArtifactViewerPage } = load('pages/ArtifactViewerPage.ets', parts);
 

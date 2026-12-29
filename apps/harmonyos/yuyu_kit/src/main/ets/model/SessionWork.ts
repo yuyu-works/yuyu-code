@@ -2,6 +2,7 @@
 // the app's own notification says when that changes.
 
 import type { SessionPhase, SessionStatus, SessionSummary } from './DomainModels';
+import type { NotificationSoundScenario } from './ThemePackage';
 
 /** What a session left running, as its summary counts it. */
 export interface StillRunning {
@@ -94,7 +95,10 @@ export function turnNotice(prev: SessionSummary, next: SessionSummary): TurnNoti
     // A turn held open for its tasks has not replied for good yet.
     if (hasOpenTurn(next) || next.phase === 'needs_you') return null;
     if (next.lastTurnReason === 'cancelled' || next.lastTurnReason === 'stopped') return null;
-    if (next.phase === 'error' || next.lastTurnReason === 'error') return 'failed';
+    if (next.phase === 'error') return 'failed';
+    // Starting is no turn: one ended only when the last turn is another than before.
+    if (prev.status === 'starting' && next.lastTurn?.endedAt === prev.lastTurn?.endedAt) return null;
+    if (next.lastTurnReason === 'error') return 'failed';
     return next.phase === 'background' ? 'replied' : 'finished';
   }
   if (prev.phase !== 'background') return null;
@@ -116,4 +120,75 @@ export function repliedText(tasks: number | undefined, language: 'en' | 'zh-CN')
 
 export function waitingOnBackgroundText(language: 'en' | 'zh-CN'): string {
   return language === 'zh-CN' ? '等待后台任务' : 'Waiting on background tasks';
+}
+
+// MARK: - Host Attention Events
+
+export type HostAttentionKind = 'turn-ended' | 'error' | 'permission' | 'routine-ended';
+
+export interface HostAttentionNotice {
+  kind: HostAttentionKind;
+  sessionId: string;
+  title: string;
+  body: string;
+  soundScenario?: NotificationSoundScenario;
+}
+
+// Yuyu Code release carrying the Kettu 0.1.109 host changes.
+export const SINCE_KETTU_0_1_109: string = '0.2.18';
+
+function isNotificationSoundScenario(value: unknown): value is NotificationSoundScenario {
+  return value === 'approval' || value === 'turnEnded' || value === 'bot' ||
+    value === 'subtask' || value === 'error';
+}
+
+/**
+ * Parses a live computer `attention` wire event (`{ type: 'attention', attention: { ... } }`)
+ * for session-scoped notices (`turn-ended`, `error`, `permission`, `routine-ended`).
+ * Returns null for non-session or unrecognized kinds.
+ */
+export function parseHostAttentionEvent(raw: unknown): HostAttentionNotice | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const event = raw as Record<string, unknown>;
+  if (event.type !== 'attention') return null;
+  const rawAtt = event.attention;
+  if (typeof rawAtt !== 'object' || rawAtt === null || Array.isArray(rawAtt)) return null;
+  const att = rawAtt as Record<string, unknown>;
+  const kind = att.kind;
+  if (kind !== 'turn-ended' && kind !== 'error' && kind !== 'permission' && kind !== 'routine-ended') {
+    return null;
+  }
+  const sessionId = typeof att.sessionId === 'string' ? att.sessionId.trim() : '';
+  if (sessionId.length === 0) return null;
+  const notice: HostAttentionNotice = {
+    kind,
+    sessionId,
+    title: typeof att.title === 'string' ? att.title : '',
+    body: typeof att.body === 'string' ? att.body : '',
+  };
+  if (isNotificationSoundScenario(att.soundScenario)) {
+    notice.soundScenario = att.soundScenario;
+  }
+  return notice;
+}
+
+/**
+ * An observed event confirms support even on older computers. Other older hosts (or those
+ * whose version is not yet known and have never sent an `attention` event) fall back to
+ * deriving turn completion alerts from session list transitions.
+ */
+export function hostSupportsAttentionEvents(
+  hostVersion?: string,
+  sawAttentionEvent: boolean = false,
+): boolean {
+  if (sawAttentionEvent) return true;
+  if (hostVersion === undefined) return false;
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z.-]+)?$/i.exec(hostVersion.trim());
+  if (!match) return false;
+  const minimum = SINCE_KETTU_0_1_109.split('.');
+  for (let i = 0; i < minimum.length; i++) {
+    const part = Number(match[i + 1]);
+    if (part !== Number(minimum[i])) return part > Number(minimum[i]);
+  }
+  return true;
 }

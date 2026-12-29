@@ -9,12 +9,13 @@ import { isNotificationSoundScenario, type NotificationSoundScenario } from './n
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { HostAttention } from './remote/host-admin'
 import type { SettingsFile } from './settings'
+import { isExpiryKey, validExpiryEvent } from './subscription-expiry'
 import { cutText } from './whole-text'
 
 /** Boolean notification toggle keys on `SettingsFile['notifications']`. */
 export type NotificationToggleKey = Exclude<
   keyof SettingsFile['notifications'],
-  'soundTiming' | 'sounds' | 'islandStyle' | 'pluginKinds'
+  'soundTiming' | 'sounds' | 'toastDuration' | 'islandStyle' | 'islandAllow' | 'pluginKinds'
 >
 
 /** The Settings > Notifications switch for each kind. */
@@ -25,6 +26,7 @@ export const ATTENTION_SETTING = {
   'routine-ended': 'routines',
   'routine-paused': 'routines',
   'plan-limit': 'planLimits',
+  'subscription-expiry': 'subscriptionExpiry',
   'task-needs-you': 'permission',
   'task-ended': 'turnEnded',
 } as const satisfies Record<HostAttention['kind'], NotificationToggleKey>
@@ -34,6 +36,32 @@ export interface AttentionReminder {
   id: string
   note?: string
 }
+
+/** Session-targeted navigation and reminder commands emitted by notifications, tray, and island. */
+export type SessionAttentionCommand =
+  | {
+      kind: 'open-session'
+      sessionId: string
+      entryId?: string
+      hostId?: string
+      fromDeepLink?: boolean
+      /** The reminder this handles, whose notice was opened. */
+      reminderId?: string
+    }
+  | {
+      kind: 'snooze-reminder'
+      sessionId: string
+      hostId?: string
+      reminder: AttentionReminder
+      title: string
+    }
+  | {
+      kind: 'open-overview-request'
+      sessionId: string
+      hostId?: string
+      entryId: string
+      enlarge?: boolean
+    }
 
 /** The well-formed reminder of an attention message, or null. */
 export function attentionReminder(message: HostAttention): AttentionReminder | null {
@@ -65,50 +93,95 @@ function isId(value: unknown): value is string {
 
 const PLAN_LIMIT_LEVELS: readonly PlanLimitNoticeLevel[] = ['near', 'reached', 'reset']
 
+function scopeAttentionKey(key: string, hostId?: string | null): string {
+  return hostId ? `${hostId}:${key}` : key
+}
+
+function openSessionCommand(
+  sessionId: string,
+  hostId?: string | null,
+  reminderId?: string,
+): Extract<AppCommand, { kind: 'open-session' }> {
+  return {
+    kind: 'open-session',
+    sessionId,
+    ...(hostId ? { hostId } : {}),
+    ...(reminderId ? { reminderId } : {}),
+  }
+}
+
 /**
  * What a well-formed attention message stands for, which a newer one of the same replaces, and
  * what a click opens: its session, the Routines page for a pause, a workflow task, or the Usage
  * page for a plan limit that names no session. Null for a malformed one.
+ * Pass `hostId` for paired remote hosts so duplicate session IDs stay scoped to their host.
  */
 export function attentionTarget(
   message: HostAttention,
+  hostId?: string | null,
 ): { key: string; command: AppCommand } | null {
   if (typeof message.kind !== 'string' || !Object.hasOwn(ATTENTION_SETTING, message.kind)) {
     return null
   }
   if (typeof message.title !== 'string' || typeof message.body !== 'string') return null
+  if (message.kind === 'subscription-expiry') {
+    if (!validExpiryEvent(message)) return null
+    const single = message.agentId && message.items?.length === 1 ? message.items[0] : undefined
+    return {
+      key: 'subscription:' + message.key,
+      command: {
+        kind: 'open-subscription',
+        ...(single && isExpiryKey(single.group)
+          ? { group: single.anonymous ? null : single.group }
+          : {}),
+        ...(message.agentId ? { agentId: message.agentId } : {}),
+      },
+    }
+  }
   if (message.kind === 'plan-limit') {
     if (!isId(message.agentId) || !isId(message.key)) return null
     if (!PLAN_LIMIT_LEVELS.includes(message.level)) return null
     if (message.sessionId !== undefined) {
       return isId(message.sessionId)
         ? {
-            key: message.sessionId,
-            command: { kind: 'open-session', sessionId: message.sessionId },
+            key: scopeAttentionKey(message.sessionId, hostId),
+            command: openSessionCommand(message.sessionId, hostId),
           }
         : null
     }
-    return { key: `limit:${message.key}`, command: { kind: 'open-usage' } }
+    return {
+      key: scopeAttentionKey(`limit:${message.key}`, hostId),
+      command: { kind: 'open-usage' },
+    }
   }
   if (message.kind === 'routine-paused') {
     return isId(message.agentId)
-      ? { key: `routines:${message.agentId}`, command: { kind: 'open-routines' } }
+      ? {
+          key: scopeAttentionKey(`routines:${message.agentId}`, hostId),
+          command: { kind: 'open-routines' },
+        }
       : null
   }
   if (message.kind === 'task-needs-you' || message.kind === 'task-ended') {
     return isId(message.taskId)
-      ? { key: `task:${message.taskId}`, command: { kind: 'open-task', taskId: message.taskId } }
+      ? {
+          key: scopeAttentionKey(`task:${message.taskId}`, hostId),
+          command: { kind: 'open-task', taskId: message.taskId },
+        }
       : null
   }
   const reminder = attentionReminder(message)
   if (reminder && 'sessionId' in message && isId(message.sessionId)) {
     return {
-      key: `reminder:${message.sessionId}`,
-      command: { kind: 'open-session', sessionId: message.sessionId, reminderId: reminder.id },
+      key: scopeAttentionKey(`reminder:${message.sessionId}`, hostId),
+      command: openSessionCommand(message.sessionId, hostId, reminder.id),
     }
   }
   return 'sessionId' in message && isId(message.sessionId)
-    ? { key: message.sessionId, command: { kind: 'open-session', sessionId: message.sessionId } }
+    ? {
+        key: scopeAttentionKey(message.sessionId, hostId),
+        command: openSessionCommand(message.sessionId, hostId),
+      }
     : null
 }
 
@@ -142,6 +215,7 @@ export function pushedAttention(message: AttentionMessage): AttentionMessage | n
 export type AttentionNotice =
   | {
       sessionId: string
+      hostId?: string
       kind: 'permission' | 'turn-ended' | 'error' | 'routine-ended'
       reminder?: AttentionReminder
       title: string
@@ -150,6 +224,7 @@ export type AttentionNotice =
   | {
       taskId: string
       sessionId?: string
+      hostId?: string
       kind: 'task-needs-you' | 'task-ended'
       title: string
       body: string
@@ -164,7 +239,8 @@ export function isTaskAttentionNotice(
 
 /** Stable deduplication key for an in-window attention notice, matching `attentionTarget().key`. */
 export function attentionNoticeKey(notice: AttentionNotice): string {
-  return isTaskAttentionNotice(notice) ? `task:${notice.taskId}` : notice.sessionId
+  const base = isTaskAttentionNotice(notice) ? `task:${notice.taskId}` : notice.sessionId
+  return scopeAttentionKey(base, notice.hostId)
 }
 
 /** Navigation command triggered when clicking an in-window attention toast action. */
@@ -173,7 +249,7 @@ export function attentionNoticeCommand(
 ): Extract<AppCommand, { kind: 'open-session' | 'open-task' }> {
   return isTaskAttentionNotice(notice)
     ? { kind: 'open-task', taskId: notice.taskId }
-    : { kind: 'open-session', sessionId: notice.sessionId }
+    : openSessionCommand(notice.sessionId, notice.hostId)
 }
 
 /**
@@ -183,9 +259,11 @@ export function attentionNoticeCommand(
 export function attentionNotice(
   message: HostAttention,
   title: string = message.title,
+  hostId?: string | null,
 ): AttentionNotice | null {
-  if (!attentionTarget(message)) return null
+  if (!attentionTarget(message, hostId)) return null
   const reminder = attentionReminder(message)
+  const hostField = hostId ? { hostId } : {}
   switch (message.kind) {
     case 'permission':
     case 'turn-ended':
@@ -194,6 +272,7 @@ export function attentionNotice(
       return isId(message.sessionId)
         ? {
             sessionId: message.sessionId,
+            ...hostField,
             kind: message.kind,
             ...(reminder ? { reminder } : {}),
             ...attentionText({ ...message, title }),
@@ -205,6 +284,7 @@ export function attentionNotice(
         ? {
             taskId: message.taskId,
             ...(isId(message.sessionId) ? { sessionId: message.sessionId } : {}),
+            ...hostField,
             kind: message.kind,
             ...attentionText({ ...message, title }),
           }
@@ -246,6 +326,8 @@ export function attentionSoundScenario(message: HostAttention): NotificationSoun
       return 'error'
     case 'routine-ended':
       return 'subtask'
+    case 'subscription-expiry':
+      return message.level === 'stopped' ? 'error' : 'turnEnded'
     case 'plan-limit':
       return message.level === 'reached' ? 'error' : 'turnEnded'
     case 'turn-ended':

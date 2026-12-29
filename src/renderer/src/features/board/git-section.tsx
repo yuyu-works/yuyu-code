@@ -27,14 +27,9 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
-import { BranchSwitcher } from '@renderer/features/git/branch-switcher'
+import { BranchSwitcherPopover } from '@renderer/features/git/switcher'
 import { openGitPane, type OpenGitPane } from '@renderer/features/git/pane/open-pane'
-import {
-  branchName,
-  followPointer,
-  isLinkedWorktree,
-  popoverKeys,
-} from '@renderer/features/git/popover-keys'
+import { branchName, isLinkedWorktree, popoverKeys } from '@renderer/features/git/popover-keys'
 import { pushNow, runStep } from '@renderer/features/git/steps'
 import { planSync, type SyncReason } from '@renderer/features/git/sync'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
@@ -110,11 +105,9 @@ export function BoardGitSectionContent({
   const markTone =
     conflicted > 0 || status.operation || failed
       ? 'warn'
-      : sync.push.next || sync.pull.next
-        ? 'info'
-        : ahead === 0 && behind === 0 && dirtyCount === 0
-          ? 'success'
-          : 'info'
+      : !sync.push.next && !sync.pull.next && ahead === 0 && behind === 0 && dirtyCount === 0
+        ? 'success'
+        : 'draft'
 
   const statusParts: string[] = []
   if (status.operation) {
@@ -293,8 +286,7 @@ export function BoardGitSectionContent({
             align="start"
             sideOffset={10}
             onKeyDown={(event) => popoverKeys(event, currentBranch)}
-            onPointerMove={followPointer}
-            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 flex-col overflow-hidden"
+            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem*var(--ui-scale),var(--available-height))] flex-col overflow-hidden"
           >
             <LinkSessionContext value={sessionId}>
               <BranchPopover
@@ -313,10 +305,12 @@ export function BoardGitSectionContent({
         </HoverCard>
       </div>
 
-      <BranchSwitcher
+      <BranchSwitcherPopover
         status={status}
         open={switchOpen}
         anchor={branchTriggerRef}
+        side="left"
+        sideOffset={10}
         onOpenChange={setSwitchOpen}
       />
 
@@ -450,11 +444,11 @@ export function BoardGitMultiRepoList({
         const runningKind = repo.running?.kind ?? null
         const isWarn =
           repo.conflicted > 0 || repo.operation !== null || repo.failed || !!repo.failedOperation
-        const markTone = isWarn ? 'warn' : variant === 'clean' && !runningKind ? 'success' : 'info'
+        const markTone = isWarn ? 'warn' : variant === 'clean' && !runningKind ? 'success' : 'draft'
         const branchText = repo.branch
           ? repo.branch
           : repo.detached
-            ? tg('popover.detached')
+            ? 'HEAD'
             : repo.unborn
               ? tg('popover.unborn')
               : '…'
@@ -603,7 +597,7 @@ export function BoardGitAllCleanRow({ count, loading }: { count: number; loading
       <span
         className={cn(
           'kb-mark kb-git-repo-row__mark',
-          loading ? 'kb-mark--info' : 'kb-mark--success',
+          loading ? 'kb-mark--draft' : 'kb-mark--success',
         )}
       >
         <PaneIcon

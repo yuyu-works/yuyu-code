@@ -1,3 +1,5 @@
+import Foundation
+
 /// A command as a card draws it: characters that draw nothing or turn the direction of what follows
 /// stand as marks, such as `⟨U+202E⟩`. For display only; what is copied or sent is the text itself.
 public enum VisibleText {
@@ -51,6 +53,18 @@ public enum VisibleText {
       }
     }
     return String(out)
+  }
+
+  /// An answer's name as the host words it, with its commands in backticks as code, marked like a
+  /// card's command. Marked once it is read as Markdown, which can spell such a character out.
+  public static func markedName(_ name: String) -> AttributedString {
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    guard name.contains("`"), let words = try? AttributedString(markdown: name, options: options) else {
+      return AttributedString(marked(name))
+    }
+    return words.runs.reduce(into: AttributedString()) { out, run in
+      out += AttributedString(marked(String(words[run.range].characters)), attributes: run.attributes)
+    }
   }
 
   /// Line breaks and tabs show as what they are.

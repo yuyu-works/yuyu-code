@@ -102,7 +102,7 @@ internal fun resolveFluidCloudPreviewSpec(
             body = if (isChinese) "敏感内容已隐藏 · 点击打开鱼鱼 Code 处理" else "Details hidden · Tap to answer in Yuyu Code",
             showAgentIcon = false,
             showSegmentedBar = false,
-            showIndeterminateBar = true,
+            showIndeterminateBar = false,
             showFullSuccessBar = false,
             showFullLimitBar = false,
             showApprovalActions = false,
@@ -140,7 +140,7 @@ internal fun resolveFluidCloudPreviewSpec(
             body = if (isChinese) "会话运行中 · 点击打开鱼鱼 Code 查看" else "Session running · Tap to open Yuyu Code",
             showAgentIcon = false,
             showSegmentedBar = false,
-            showIndeterminateBar = true,
+            showIndeterminateBar = false,
             showFullSuccessBar = false,
             showFullLimitBar = false,
             showApprovalActions = false,
@@ -183,7 +183,7 @@ internal fun resolveFluidCloudPreviewSpec(
             showAgentIcon = false,
             showSegmentedBar = false,
             showIndeterminateBar = false,
-            showFullSuccessBar = true,
+            showFullSuccessBar = false,
             showFullLimitBar = false,
             showApprovalActions = false,
             showAllowOnceAction = false,
@@ -220,7 +220,7 @@ internal fun resolveFluidCloudPreviewSpec(
             showSegmentedBar = false,
             showIndeterminateBar = false,
             showFullSuccessBar = false,
-            showFullLimitBar = true,
+            showFullLimitBar = false,
             showApprovalActions = false,
             showAllowOnceAction = false,
             showDismissAction = true,
@@ -237,7 +237,7 @@ internal fun resolveFluidCloudPreviewSpec(
             showSegmentedBar = false,
             showIndeterminateBar = false,
             showFullSuccessBar = false,
-            showFullLimitBar = true,
+            showFullLimitBar = false,
             showApprovalActions = false,
             showAllowOnceAction = false,
             showDismissAction = true,
@@ -258,8 +258,8 @@ internal fun ColorOsFluidCloudSetupBanner(
     val isZh = YuyuStrings.isChinese()
     YuyuCard(
         modifier = Modifier.fillMaxWidth(),
-        backgroundColor = colors.attTint,
-        borderColor = colors.attRing,
+        backgroundColor = colors.warningTint,
+        borderColor = colors.warning.copy(alpha = 0.25f),
         cornerRadius = 15.dp,
         padding = PaddingValues(14.dp),
     ) {
@@ -271,10 +271,10 @@ internal fun ColorOsFluidCloudSetupBanner(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(colors.fox.copy(alpha = 0.14f)),
+                    .background(colors.limitWarn.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(icon = YuyuIcon.Cloud, size = 18.dp, tint = colors.fox)
+                YuyuIconView(icon = YuyuIcon.Cloud, size = 18.dp, tint = colors.warning)
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -341,7 +341,7 @@ internal fun ColorOsReadinessChecklistSection(
             title = if (isZh) "1. 应用通知权限" else "1. App notifications",
             subtitle = if (isZh) "已开启横幅与锁屏提醒" else "Banners and Lock Screen alerts",
             icon = if (systemGranted) YuyuIcon.CheckCircle else YuyuIcon.AlertCircle,
-            iconTint = if (systemGranted) colors.online else colors.attDot,
+            iconTint = if (systemGranted) colors.online else colors.limitWarn,
             trailing = {
                 ReadinessTrail(ok = systemGranted, okLabel = if (isZh) "已允许" else "Allowed", badLabel = if (isZh) "未开启" else "Off")
             },
@@ -353,7 +353,7 @@ internal fun ColorOsReadinessChecklistSection(
             title = if (isZh) "2. 系统流体云 / 实时更新权限" else "2. Fluid Cloud / Live Updates",
             subtitle = if (isZh) "路径：设置 › 通知与状态栏 › 流体云 › 鱼鱼 Code" else "Settings › Notifications & status bar › Live Alerts",
             icon = if (promotedGranted) YuyuIcon.CheckCircle else YuyuIcon.AlertCircle,
-            iconTint = if (promotedGranted) colors.online else colors.attDot,
+            iconTint = if (promotedGranted) colors.online else colors.limitWarn,
             trailing = {
                 ReadinessTrail(ok = promotedGranted, okLabel = if (isZh) "已允许" else "Allowed", badLabel = if (isZh) "未开启" else "Off")
             },
@@ -365,7 +365,7 @@ internal fun ColorOsReadinessChecklistSection(
             title = if (isZh) "3. 后台按需保活与电池策略" else "3. Background link & battery",
             subtitle = if (isZh) "退入后台时保持连接，空闲后自动退出不耗电" else "Keeps links alive while active and stops when idle",
             icon = if (keepAliveEnabled) YuyuIcon.CheckCircle else YuyuIcon.AlertCircle,
-            iconTint = if (keepAliveEnabled) colors.online else colors.attDot,
+            iconTint = if (keepAliveEnabled) colors.online else colors.limitWarn,
             trailing = {
                 ReadinessTrail(ok = keepAliveEnabled, okLabel = if (isZh) "已开启" else "On", badLabel = if (isZh) "已关闭" else "Off")
             },
@@ -396,10 +396,10 @@ internal fun ColorOsLegacyCompatibilityCard() {
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(colors.controlTint),
+                    .background(colors.subtle),
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(icon = YuyuIcon.Info, size = 18.dp, tint = colors.control)
+                YuyuIconView(icon = YuyuIcon.Info, size = 18.dp, tint = colors.ink2)
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -431,13 +431,13 @@ internal fun OemStatusBadge(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (warning) colors.attTint else colors.controlTint)
+            .background(if (warning) colors.warningTint else colors.controlTint)
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
             style = YuyuType.tag.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-            color = if (warning) colors.att else colors.primaryInk,
+            color = if (warning) colors.warning else colors.primaryInk,
             maxLines = 1,
         )
     }
@@ -468,13 +468,13 @@ internal fun FluidCloudInteractivePreviewCard(
 
     val accentColor = when (selectedTab) {
         FluidCloudPreviewTab.WAITING -> colors.attDot
-        FluidCloudPreviewTab.RUNNING -> colors.control
+        FluidCloudPreviewTab.RUNNING -> colors.fox
         FluidCloudPreviewTab.DONE -> colors.ok
         FluidCloudPreviewTab.LIMIT -> colors.dangerStrong
     }
     val capsuleInk = when (selectedTab) {
         FluidCloudPreviewTab.WAITING -> Color(0xFFFF8B54)
-        FluidCloudPreviewTab.RUNNING -> Color(0xFF84B8FF)
+        FluidCloudPreviewTab.RUNNING -> Color(0xFFFF8B54)
         FluidCloudPreviewTab.DONE -> Color(0xFF56DF9F)
         FluidCloudPreviewTab.LIMIT -> Color(0xFFFF7A75)
     }
@@ -686,55 +686,57 @@ internal fun FluidCloudInteractivePreviewCard(
                 }
             }
 
-            Spacer(Modifier.height(11.dp))
+            if (spec.showSegmentedBar || spec.showIndeterminateBar || spec.showFullSuccessBar || spec.showFullLimitBar) {
+                Spacer(Modifier.height(11.dp))
 
-            // ProgressStyle 进度条预览
-            when {
-                spec.showSegmentedBar -> {
-                    PreviewSegmentedProgressBar(
-                        doneCount = PREVIEW_RUNNING_PLAN.done,
-                        total = PREVIEW_RUNNING_PLAN.total,
-                        activeColor = accentColor,
-                        completedColor = colors.ok,
-                        trackColor = colors.track,
-                        cardBg = if (colors.isDark) Color(0xFF1A1B20) else colors.app,
-                    )
-                }
-                spec.showIndeterminateBar -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.5.dp)
-                            .clip(CircleShape)
-                            .background(colors.track),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.42f)
-                                .fillMaxHeight()
-                                .padding(start = 36.dp)
-                                .clip(CircleShape)
-                                .background(accentColor),
+                // ProgressStyle preview bar shown only when step progress exists.
+                when {
+                    spec.showSegmentedBar -> {
+                        PreviewSegmentedProgressBar(
+                            doneCount = PREVIEW_RUNNING_PLAN.done,
+                            total = PREVIEW_RUNNING_PLAN.total,
+                            activeColor = accentColor,
+                            completedColor = colors.ok,
+                            trackColor = colors.track,
+                            cardBg = if (colors.isDark) Color(0xFF1A1B20) else colors.app,
                         )
                     }
-                }
-                spec.showFullSuccessBar -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.5.dp)
-                            .clip(CircleShape)
-                            .background(colors.ok),
-                    )
-                }
-                spec.showFullLimitBar -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.5.dp)
-                            .clip(CircleShape)
-                            .background(colors.dangerStrong),
-                    )
+                    spec.showIndeterminateBar -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.5.dp)
+                                .clip(CircleShape)
+                                .background(colors.track),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.42f)
+                                    .fillMaxHeight()
+                                    .padding(start = 36.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor),
+                            )
+                        }
+                    }
+                    spec.showFullSuccessBar -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.5.dp)
+                                .clip(CircleShape)
+                                .background(colors.ok),
+                        )
+                    }
+                    spec.showFullLimitBar -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.5.dp)
+                                .clip(CircleShape)
+                                .background(colors.dangerStrong),
+                        )
+                    }
                 }
             }
 

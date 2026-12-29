@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
+import { ownRelayProblemText, yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
 import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
@@ -135,6 +137,7 @@ function makeParts(extra = {}) {
 test('ContextSheet MCP server status renders tinted label without leading colored dot', () => {
   const { ContextSheet } = load('components/ContextSheet.ets', makeParts());
   const store = {
+    onPhoneClock: (_, at) => at,
     textSizeIndex: 2,
     reduceMotion: true,
     activeSummary: { hostId: 'mac', agentId: 'claude', agentName: 'Claude', model: 'Opus', modelName: 'Opus' },
@@ -306,6 +309,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
 
   // 2. HostViewPage header online status
   const { HostViewPage } = load('pages/HostViewPage.ets', makeParts({
+    SettingsScroll,
     buildHostRelayChain: () => [],
     computeHostActiveRoute: () => ({ isFailover: false, activeRank: 1, primarySlot: null }),
     emptyRelaySnapshot: () => ({ rows: [], regions: [], activeRegionId: null }),
@@ -416,6 +420,7 @@ test('BotChannelEntryPage connection card, BotWebhookDetailPage deliveries, and 
   // 1. BotChannelEntryPage
   const { BotChannelEntryPage } = load('pages/BotChannelEntryPage.ets', makeParts());
   const chStore = {
+    isBotActionBusy: () => false,
     textSizeIndex: 2,
     reduceMotion: true,
     isHostConnected: () => true,
@@ -443,6 +448,7 @@ test('BotChannelEntryPage connection card, BotWebhookDetailPage deliveries, and 
     webhookCauseText: (_c, r) => r || 'rejected',
   }));
   const whStore = {
+    isBotActionBusy: () => false,
     textSizeIndex: 2,
     reduceMotion: true,
     isHostConnected: () => true,
@@ -485,7 +491,7 @@ function openRemoteAccessPage({ multiRelay, relayMode = 'auto', officialState = 
     parseUserForwardsStatus: () => null,
     showAppToast: () => {},
     isPolicyReadOnlyError: () => false,
-    ownRelayProblemText: (s) => s ?? '',
+    ownRelayProblemText, yuyuAppText,
     stringsFor,
   });
   const { RemoteAccessPage } = load('pages/RemoteAccessPage.ets', parts);
@@ -628,13 +634,13 @@ test('RemoteAccessPage dual-relay layout labels relay pills with connection stat
     ownState: 'connected',
     language: 'en',
   });
-  const warnPills = textNodes(mixedPage)
-    .filter((t) => t.set.backgroundColor?.[0] === palette.warningTint)
+  const waitPills = textNodes(mixedPage)
+    .filter((t) => t.set.backgroundColor?.[0] === palette.subtle)
     .map((t) => t.text);
   const okPills = textNodes(mixedPage)
     .filter((t) => t.set.backgroundColor?.[0] === palette.successTint)
     .map((t) => t.text);
-  assert.ok(warnPills.includes('Connecting…'), `expected Connecting… warning pill, got: ${JSON.stringify(warnPills)}`);
+  assert.ok(waitPills.includes('Connecting…'), `expected gray Connecting… pill, got: ${JSON.stringify(waitPills)}`);
   assert.ok(okPills.includes('Connected'), `expected Connected success pill, got: ${JSON.stringify(okPills)}`);
   mixedPage.aboutToDisappear?.();
 });
@@ -642,6 +648,7 @@ test('BotChannelEntryPage follows connection state when account label is absent 
   const { BotChannelEntryPage } = load('pages/BotChannelEntryPage.ets', makeParts());
   const openChannel = (connection, language = 'zh-CN') => {
     const chStore = {
+      isBotActionBusy: () => false,
       textSizeIndex: 2,
       reduceMotion: true,
       isHostConnected: () => true,

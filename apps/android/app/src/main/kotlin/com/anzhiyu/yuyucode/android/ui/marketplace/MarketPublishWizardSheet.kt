@@ -667,7 +667,7 @@ private fun PublishCheckRow(
         YuyuIconView(
             icon = if (ok) YuyuIcon.Check else YuyuIcon.Alert,
             size = 16.dp,
-            tint = if (ok) colors.success else colors.att,
+            tint = if (ok) colors.success else colors.warning,
             modifier = Modifier.padding(top = 2.dp),
         )
         Text(

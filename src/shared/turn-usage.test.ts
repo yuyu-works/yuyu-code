@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionUsage, TokenTotals } from './thread'
 import {
   estimateSessionCostFromTurns,
+  formatTurnUsageTrigger,
   hasReportedSessionCost,
   isPlaceholderSessionCost,
   mergeMemberUsageSource,
@@ -9,6 +10,8 @@ import {
   rollupSessionCosts,
   stripPlaceholderSessionCost,
   type MemberUsageState,
+  type Money,
+  type TurnUsage,
 } from './turn-usage'
 
 function makeTokens(total: number, input = Math.floor(total * 0.75)): TokenTotals {
@@ -484,5 +487,188 @@ describe('session totals with provider prices', () => {
       { currency: 'USD', amount: 1.5, estimated: true },
       { currency: 'CNY', amount: 5, estimated: true },
     ])
+  })
+})
+
+describe('formatTurnUsageTrigger', () => {
+  const pricedUsage: TurnUsage = {
+    models: [
+      {
+        model: 'deepseek-chat',
+        input: 8000,
+        output: 2000,
+        cacheRead: 2000,
+        cacheWrite: 0,
+        costUsd: 0.04238,
+      },
+    ],
+    costUsd: 0.04238,
+  }
+
+  const unpricedUsage: TurnUsage = {
+    models: [
+      {
+        model: 'local-llama',
+        input: 8000,
+        output: 4000,
+        cacheRead: 0,
+        cacheWrite: 0,
+        costUsd: null,
+      },
+    ],
+    costUsd: null,
+  }
+
+  const formatters = {
+    formatTokens: (n: number) => `${(n / 1000).toFixed(0)}K tokens`,
+    formatExactTokens: (n: number) => n.toLocaleString('en-US'),
+    formatCost: (costs: Money[], estimated: boolean, exact?: boolean) =>
+      (estimated ? '~' : '') +
+      costs
+        .map(({ currency, amount }) =>
+          currency === 'USD' ? `$${amount.toFixed(exact ? 5 : 3)}` : `${currency} ${amount}`,
+        )
+        .join(' + '),
+    noPriceLabel: 'No price',
+    subscriptionNote: 'Estimate at API prices',
+  }
+
+  it('retains provider currencies alone and alongside dollars without conversion', () => {
+    const otherCosts = [{ currency: 'CNY', amount: 1 }]
+    const format = (costUsd: number | null) =>
+      formatTurnUsageTrigger({
+        ...formatters,
+        display: 'cost',
+        subscription: false,
+        usage: { ...pricedUsage, costUsd, otherCosts },
+      })
+    expect(format(null)).toEqual({ text: 'CNY 1', title: 'CNY 1' })
+    expect(format(2)).toEqual({ text: '$2.000 + CNY 1', title: '$2.00000 + CNY 1' })
+  })
+
+  it('shows cost, tokens, or both for priced models according to display mode', () => {
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'cost',
+        subscription: false,
+        ...formatters,
+      }),
+    ).toEqual({
+      text: '$0.042',
+      title: '$0.04238',
+    })
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'cost',
+        subscription: true,
+        ...formatters,
+      }),
+    ).toEqual({
+      text: '~$0.042',
+      title: '~$0.04238 · Estimate at API prices',
+    })
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'tokens',
+        subscription: false,
+        ...formatters,
+      }),
+    ).toEqual({
+      text: '12K tokens',
+      title: '12,000 · $0.04238',
+    })
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'tokens',
+        subscription: true,
+        ...formatters,
+      }),
+    ).toEqual({
+      text: '12K tokens',
+      title: '12,000 · ~$0.04238 · Estimate at API prices',
+    })
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'both',
+        subscription: false,
+        ...formatters,
+      }),
+    ).toEqual({
+      text: '12K tokens · $0.042',
+      title: '12,000 · $0.04238',
+    })
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'both',
+        subscription: true,
+        ...formatters,
+      }),
+    ).toEqual({
+      text: '12K tokens · ~$0.042',
+      title: '12,000 · ~$0.04238 · Estimate at API prices',
+    })
+  })
+
+  it('shows tokens in every display mode when the model has no known price', () => {
+    for (const display of ['cost', 'tokens', 'both'] as const) {
+      expect(
+        formatTurnUsageTrigger({
+          usage: unpricedUsage,
+          display,
+          subscription: false,
+          ...formatters,
+        }),
+      ).toEqual({
+        text: '12K tokens',
+        title: '12,000 · No price',
+      })
+    }
+  })
+
+  it('follows the caller token unit formatter and returns null for empty or zero-token turns', () => {
+    expect(
+      formatTurnUsageTrigger({
+        usage: pricedUsage,
+        display: 'tokens',
+        subscription: false,
+        ...formatters,
+        formatTokens: () => '1.2万 token',
+      }),
+    ).toEqual({
+      text: '1.2万 token',
+      title: '12,000 · $0.04238',
+    })
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: { models: [], costUsd: null },
+        display: 'both',
+        subscription: false,
+        ...formatters,
+      }),
+    ).toBeNull()
+
+    expect(
+      formatTurnUsageTrigger({
+        usage: {
+          models: [{ model: 'm', input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 }],
+          costUsd: 0,
+        },
+        display: 'cost',
+        subscription: false,
+        ...formatters,
+      }),
+    ).toBeNull()
   })
 })

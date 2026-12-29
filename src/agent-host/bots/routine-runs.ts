@@ -529,7 +529,7 @@ export class BotRoutineRuns {
       if (prior.botId !== bot.id || prior.archivedAt !== null) continue
       if (interruptedRoutineId(prior) !== params.routine.id) continue
       prior.archivedAt = now
-      prior.updatedAt = now
+      prior.updatedAt = Math.max(prior.updatedAt, now)
       if (prior.failureSeen === false) prior.failureSeen = true
       archived.push(prior)
     }
@@ -582,7 +582,7 @@ export class BotRoutineRuns {
         req.summary = run.output ?? null
       }
       req.endedAt = run.endedAt ?? this.host.now()
-      req.updatedAt = this.host.now()
+      req.updatedAt = Math.max(req.updatedAt, this.host.now())
       await this.host.persistRequests()
       this.host.syncMainDispatchCard(bot, req)
       this.host.emitRequest(req)
@@ -597,7 +597,11 @@ export class BotRoutineRuns {
       }
       await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
       if (holdsBotSlot({ status: prevStatus }) && !holdsBotSlot(req)) {
-        this.host.scheduleDrainForBots([bot.id])
+        const drainIds = new Set([bot.id])
+        for (const other of this.host.requests.values()) {
+          if (other.status === 'queued') drainIds.add(other.botId)
+        }
+        this.host.scheduleDrainForBots(drainIds)
       }
     }
 

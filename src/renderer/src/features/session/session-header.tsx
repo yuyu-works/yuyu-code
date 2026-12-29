@@ -1,15 +1,16 @@
 import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import { countSwarmActivity } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
+import type { TaskSummary } from '@shared/workflow'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
-import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -20,8 +21,10 @@ import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-to
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
-import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
+import { StepRoundBadge, TaskCrumb } from '@renderer/features/tasks/step-crumb'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
+import type { SourceState } from '@renderer/features/tasks/use-workflow-source'
+import { WorkflowTabs } from '@renderer/features/tasks/workflow-tabs'
 import { HeaderChips } from './header-chip'
 import { BranchNavigator } from './branch-navigator'
 import { PlanChip } from './plan-chip'
@@ -41,11 +44,9 @@ import {
 } from './session-header-layout'
 import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip, SessionWorkspacePopover } from './session-workspace-chip'
-import { SUBAGENT_ICON } from './subagent/icon'
-import { normalizeSubagentModel, subagentModelName } from './subagent/model'
+import { subagentRan, useSubagentNames } from './subagent/model'
 import { useSubagentDigest } from './subagent/progress'
-import { TurnDots } from './turn-dots'
-import { useSessionView } from './use-thread'
+import { WaitDots } from './turn-dots'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
@@ -57,7 +58,13 @@ import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
-import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
+import {
+  isAway,
+  otherHosts,
+  useHostsStore,
+  useLocalHostLabel,
+  useOtherHost,
+} from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
@@ -73,6 +80,7 @@ import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { backToSession } from '@renderer/features/bots/open-bot-chat'
+import { botRequestHost } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
@@ -84,8 +92,6 @@ const BAR_GLIDE = 'rounded-[7px] bg-hover'
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
 export function ParentLink({ parent }: { parent: SessionSummary }) {
   const { t } = useTranslation('session')
-  const parentHostId = hostOfSession(parent)
-  const parentDot = useAgentDot(parent.origin === 'subagent' ? parent.agentId : null, parentHostId)
   const title = sessionTitle(parent)
   const label = t('subSession.back', { title })
   return (
@@ -103,18 +109,12 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
           }
         >
           <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
-          {parent.origin === 'subagent' ? (
-            <AgentDotWrap color={parentDot} size={14}>
-              <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark
-              agent={parent.agentId}
-              size={14}
-              hostId={parentHostId}
-              className="shrink-0"
-            />
-          )}
+          <AgentMark
+            agent={parent.agentId}
+            size={14}
+            hostId={hostOfSession(parent)}
+            className="shrink-0"
+          />
           <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
@@ -130,7 +130,20 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
 function BotCrumb({ summary }: { summary: SessionSummary }) {
   const { t } = useTranslation('bots')
   const ref = summary.bot!
-  const bot = useBotsStore((s) => s.byId[ref.botId])
+  const sessionHostId = hostOfSession(summary)
+  const requestBotId = useBotsStore((s) =>
+    ref.requestId ? s.requestsById[ref.requestId]?.botId : undefined,
+  )
+  const hosts = useHostsStore((s) => s.status?.hosts)
+  const targetBotId = resolveBotSessionTargetId({
+    bot: ref,
+    sessionHostId,
+    requestBotId,
+    requestHostId: ref.requestId ? botRequestHost(ref.requestId) : null,
+    isKnownRemoteHost: (id) =>
+      hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
+  })
+  const bot = useBotsStore((s) => s.byId[targetBotId])
   const name = bot?.name ?? ref.botName ?? ''
   return (
     <>
@@ -140,7 +153,7 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
         className="ks-crumb min-w-16 shrink-1000 justify-start gap-1.5 px-1.5"
         aria-label={t('page.back', { name })}
         title={t('page.back', { name })}
-        onClick={() => openBot(ref.botId)}
+        onClick={() => openBot(targetBotId)}
       >
         {bot && (
           <BotAvatar
@@ -174,7 +187,6 @@ export const SessionHeader = memo(function SessionHeader({
   session: SessionView | undefined
 }) {
   const { t: ts } = useTranslation('session')
-  const { t: tt } = useTranslation('tasks')
   const keptPage = useKeptPage(summary.id)
   const sessionHostId = hostOfSession(summary)
   const activeWorkspace = useActiveHostWorkspace()
@@ -193,23 +205,14 @@ export const SessionHeader = memo(function SessionHeader({
       away: isAway(sessionRemoteHost.connection),
     }
   }, [activeWorkspace, windowHostList, sessionHostId, localHostName, sessionRemoteHost])
-  const subagentDot = useAgentDot(
-    summary.origin === 'subagent' ? summary.agentId : null,
-    sessionHostId,
+  const isSubagent = summary.origin === 'subagent'
+  const ownRan = isSubagent ? subagentRan(session?.subagent) : null
+  const subagentDigest = useSubagentDigest(isSubagent && !ownRan?.model ? summary.id : undefined)
+  const ranOn = useSubagentNames(
+    isSubagent ? summary.parentId : null,
+    ownRan?.model ? ownRan : subagentDigest?.ran,
   )
-  const parentConfig = useSessionView(
-    summary.origin === 'subagent' ? (summary.parentId ?? '') : '',
-  )?.config
-  const ownSubagentModel =
-    summary.origin === 'subagent' ? normalizeSubagentModel(session?.subagent?.model) : null
-  const subagentDigest = useSubagentDigest(
-    summary.origin === 'subagent' && !ownSubagentModel ? summary.id : undefined,
-  )
-  const subagentModel =
-    summary.origin === 'subagent'
-      ? subagentModelName(parentConfig, ownSubagentModel ?? subagentDigest?.model)
-      : null
-  const titleDescription = [agentName(summary.agentId, sessionHostId), subagentModel]
+  const titleDescription = [agentName(summary.agentId, sessionHostId), ranOn.label]
     .filter(Boolean)
     .join(' · ')
   const family = useSessionFamily(summary.id)
@@ -227,9 +230,8 @@ export const SessionHeader = memo(function SessionHeader({
     density: 'tree',
     summary: summary.task ? summary : null,
   })
-  // The conversation a task started from, which the task's row holds as Started here.
   const originTask = useTasksStore((s) =>
-    summary.task ? undefined : taskFrom(s.summaries, summary.id),
+    summary.task ? undefined : taskFrom(s.summaries, summary.id, summary.archivedAt),
   )
   const hasRoundBadge = useTasksStore((s) => {
     if (!summary.task) return false
@@ -238,16 +240,18 @@ export const SessionHeader = memo(function SessionHeader({
     )
     return Boolean(round && round.n >= 2)
   })
-  const title = originTask
-    ? tt('row.startedHere')
-    : summary.task
-      ? stepTitleParts.suffix || stepTitleParts.prefix
-      : sessionTitle(summary)
+  const title = summary.task
+    ? stepTitleParts.suffix || stepTitleParts.prefix
+    : sessionTitle(summary)
   const pane = usePane()
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
   const projectIsArchived = useProjectsStore((s) => isSessionInArchivedProject(summary, s.projects))
   const archived = sessionIsArchived || projectIsArchived
+  const originState: SourceState =
+    sessionRemoteHost && isAway(sessionRemoteHost.connection)
+      ? { kind: 'away', host: sessionRemoteHost, session: summary }
+      : { kind: archived ? 'archived' : 'here', session: summary }
   const botWork = useBotWorkReadOnly(summary)
 
   const folder = sessionFolder(summary)
@@ -289,13 +293,10 @@ export const SessionHeader = memo(function SessionHeader({
     ],
   )
 
-  const hasCrumb = Boolean(
-    (routine && summary.routine) ||
-    summary.bot?.role === 'work' ||
-    family?.parent ||
-    summary.task ||
-    originTask,
+  const crumbs = Boolean(
+    (routine && summary.routine) || summary.bot?.role === 'work' || family?.parent || summary.task,
   )
+  const hasCrumb = crumbs || Boolean(originTask)
 
   const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
     const list: HeaderChipDescriptor[] = []
@@ -338,8 +339,14 @@ export const SessionHeader = memo(function SessionHeader({
       list.push({
         id: 'family',
         priority,
-        fullWidth: alert ? (trig.showSubduedTotal ? 124 : 96) : 44,
-        compactWidth: alert ? 96 : 44,
+        fullWidth: alert
+          ? trig.running > trig.primaryCount
+            ? 148
+            : 96
+          : trig.running > 0
+            ? 44
+            : 30,
+        compactWidth: alert ? 96 : trig.running > 0 ? 44 : 30,
       })
     }
     if (pr) {
@@ -426,7 +433,8 @@ export const SessionHeader = memo(function SessionHeader({
         className={cn(
           'ks-header-group ks-glide-zone overflow-x-clip',
           BAR_TITLE,
-          compactBar ? 'gap-1' : 'gap-1.5',
+          compactBar || originTask ? 'gap-1' : 'gap-1.5',
+          originTask && !crumbs && 'k-tabbed',
         )}
       >
         <GlideHighlight className={BAR_GLIDE} />
@@ -449,54 +457,61 @@ export const SessionHeader = memo(function SessionHeader({
         {summary.bot?.role === 'work' && <BotCrumb summary={summary} />}
         {family?.parent && <SessionFamilyMenu family={family} variant="crumb" />}
         {summary.task && <TaskCrumb summary={summary} />}
-        {originTask && <TaskCrumbLink task={originTask} />}
-        <span className="grid w-4 shrink-0 place-items-center">
-          {originTask ? (
-            <Icon icon={BubbleChatIcon} size={16} />
-          ) : summary.origin === 'subagent' ? (
-            <AgentDotWrap color={subagentDot} size={16}>
-              <Icon icon={SUBAGENT_ICON} size={16} />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
-          )}
-        </span>
-        {summary.task && stepTitleParts.prefix && (
-          <span
-            data-step-prefix=""
-            title={stepTitleParts.full}
-            className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
-          >
-            {stepTitleParts.prefix}
-          </span>
-        )}
-        {rename.renaming && !botWork && !keptPage ? (
-          <SessionTitleField
-            summary={summary}
-            caretAt={rename.caretAt}
-            onDone={rename.finish}
-            style={{ minWidth: titleWidth }}
-            className={TITLE_FIELD}
-          />
-        ) : (
-          <TitleButton
-            buttonRef={titleButtonRef}
+        {originTask && !rename.renaming ? (
+          <TitleTabs
             paneId={pane?.paneId ?? null}
             sessionId={summary.id}
-            title={title}
-            regenerating={regeneratingTitle}
-            description={titleDescription}
-            focused={pane?.focused ?? true}
-            onRename={
-              botWork
-                ? undefined
-                : (press) => {
-                    if (pageIsKept(summary.id)) return
-                    measureTitle()
-                    rename.start(press)
-                  }
-            }
+            task={originTask}
+            source={originState}
           />
+        ) : (
+          <>
+            <span
+              className={cn(
+                'grid w-4 shrink-0 place-items-center',
+                originTask && !crumbs && 'ml-2.25',
+              )}
+            >
+              <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
+            </span>
+            {summary.task && stepTitleParts.prefix && (
+              <span
+                data-step-prefix=""
+                title={stepTitleParts.full}
+                className="inline-flex h-5 shrink-0 items-center rounded bg-(--shell-chip) px-1.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--shell-muted) tabular-nums"
+              >
+                {stepTitleParts.prefix}
+              </span>
+            )}
+            {rename.renaming && !botWork && !keptPage ? (
+              <SessionTitleField
+                summary={summary}
+                caretAt={rename.caretAt}
+                onDone={rename.finish}
+                style={{ minWidth: titleWidth }}
+                className={TITLE_FIELD}
+              />
+            ) : (
+              <TitleButton
+                buttonRef={titleButtonRef}
+                paneId={pane?.paneId ?? null}
+                sessionId={summary.id}
+                title={title}
+                regenerating={regeneratingTitle}
+                description={titleDescription}
+                focused={pane?.focused ?? true}
+                onRename={
+                  botWork
+                    ? undefined
+                    : (press) => {
+                        if (pageIsKept(summary.id)) return
+                        measureTitle()
+                        rename.start(press)
+                      }
+                }
+              />
+            )}
+          </>
         )}
         {summary.task && <StepRoundBadge summary={summary} />}
         <SessionMoreMenu
@@ -607,6 +622,31 @@ export const SessionHeader = memo(function SessionHeader({
   )
 })
 
+/** In the title's place while a workflow goes with the session; it drags its pane as the title does. */
+function TitleTabs({
+  paneId,
+  sessionId,
+  task,
+  source,
+}: {
+  paneId: string | null
+  sessionId: string
+  task: TaskSummary
+  source: SourceState
+}) {
+  const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)
+  return (
+    <span
+      ref={(element) => {
+        drag.ref(element)
+      }}
+      className={cn('flex min-w-0 shrink-10', paneId && 'app-region-no-drag')}
+    >
+      <WorkflowTabs task={task} source={source} selected="source" />
+    </span>
+  )
+}
+
 /**
  * The title: a click renames it, and a press drags its pane to another place. Out of focus its text
  * is quieter, full ink under the pointer.
@@ -665,7 +705,7 @@ function TitleButton({
       className={cn(TITLE_NAME, regenerating && 'gap-1.5 text-tertiary')}
       onClick={regenerating ? undefined : onRename}
     >
-      {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
+      {regenerating && <WaitDots className="size-3 shrink-0 text-current" />}
       <span className="truncate">{label}</span>
     </Button>
   )

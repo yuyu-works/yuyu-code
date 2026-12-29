@@ -63,3 +63,35 @@ export function soundChoiceText(choice: NotificationSoundChoice, themeHasSound: 
     default: return themeHasSound ? (zh ? '跟随主题' : 'Theme') : (zh ? '系统默认' : 'System default');
   }
 }
+
+export interface NotificationAccessWords {
+  off: string;
+  enable: string;
+  settings: string;
+  failed: string;
+  retry: string;
+  unavailable: string;
+  manual: string;
+  reset: string;
+  resetQuestion: string;
+  confirm: string;
+  cancel: string;
+  resetFailed: string;
+}
+
+export function notificationAccessWords(language: string): NotificationAccessWords {
+  if (isZh(language)) return {
+    off: '系统通知已关闭', enable: '开启通知', settings: '打开系统设置',
+    failed: '无法读取通知权限', retry: '重试', unavailable: '当前服务器不使用推送通知。',
+    manual: '请在系统设置的「通知和状态栏」里开启鱼鱼 Code 的通知。',
+    reset: '全部声音恢复默认', resetQuestion: '要将全部通知声音恢复为默认设置吗？',
+    confirm: '重置全部声音', cancel: '取消', resetFailed: '未能恢复默认声音，请重试。',
+  };
+  return {
+    off: 'System notifications are off', enable: 'Turn on', settings: 'Open system settings',
+    failed: 'Could not check notification access', retry: 'Try again', unavailable: 'This server does not use push notifications.',
+    manual: 'Turn on notifications for Yuyu Code under Notifications & status bar in system settings.',
+    reset: 'Reset to defaults', resetQuestion: 'Reset all notification sounds to their defaults?',
+    confirm: 'Reset all sounds', cancel: 'Cancel', resetFailed: 'Could not reset sounds. Try again.',
+  };
+}

@@ -13,7 +13,7 @@ struct ScannerView: View {
   @State private var manualInput = ""
 
   var body: some View {
-    ScannerPage(scans: model.scans, found: { model.read($0) }, close: close) { camera in
+    ScannerPage(scans: model.scans, paused: showsManualEntry || !model.takesCodes, found: { model.read($0) }, close: close) { camera in
       guide(camera)
     } bottom: { _ in
       bottomBar
@@ -104,6 +104,7 @@ struct ScannerView: View {
 struct ScannerPage<Guide: View, Bottom: View>: View {
   /// Goes up whenever scanning starts over, so a code still in view is read again.
   let scans: Int
+  var paused = false
   let found: (String) -> Void
   let close: () -> Void
   @ViewBuilder let guide: (CameraAccess) -> Guide
@@ -116,7 +117,7 @@ struct ScannerPage<Guide: View, Bottom: View>: View {
       ViewerPalette.background.ignoresSafeArea()
       switch camera {
       case .ready:
-        QRScanner(scans: scans, found: found)
+        QRScanner(scans: scans, paused: paused, found: found)
           .ignoresSafeArea()
           .accessibilityLabel("Camera")
         ScanFrame()
@@ -131,6 +132,7 @@ struct ScannerPage<Guide: View, Bottom: View>: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .environment(\.colorScheme, .dark)
     .yuyuVerticalBarDisabled()
     .task { camera = await CameraAccess.request() }
@@ -164,6 +166,7 @@ struct ScannerPage<Guide: View, Bottom: View>: View {
     .foregroundStyle(ViewerPalette.text)
     .padding(.horizontal, 20)
     .padding(.top, 4)
+    .kettuClearsWindowControls()
   }
 
   /// Under the frame, or in its place without a camera.

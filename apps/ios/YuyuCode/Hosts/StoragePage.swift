@@ -220,7 +220,7 @@ private struct StorageCard: View {
       if safe > 0 {
         Button(action: clear) {
           HStack(spacing: 8) {
-            if clearing { DotMatrix(phase: .think, size: 13, tint: .white) }
+            if clearing { DotMatrix(phase: .think, size: 13, tint: Palette.primaryInk) }
             Text(clearing ? "Clearing…" : "Clear \(LoadText.diskBytes(safe)) safely")
           }
         }

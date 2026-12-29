@@ -37,7 +37,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import {
   openBrowserExtensionUpdateDialog,
@@ -474,7 +474,7 @@ export function BrowserExternalConnectionRow() {
             <Thing
               mark={
                 registering ? (
-                  <TurnDots phase="working" />
+                  <WaitDots />
                 ) : status?.nativeHostRegistered ? (
                   <Icon icon={CheckmarkCircle02Icon} size={18} />
                 ) : (
@@ -550,7 +550,7 @@ export function BrowserExternalConnectionRow() {
               <span className="k-ext-banner__text">
                 <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
                   {testing ? (
-                    <TurnDots phase="working" />
+                    <WaitDots />
                   ) : connected ? (
                     <Icon icon={CheckmarkCircle02Icon} size={15} />
                   ) : (

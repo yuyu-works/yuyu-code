@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -335,7 +336,8 @@ fun SecondaryRouteHost(
 
         is AppRoute.Task -> {
             val host = resolveHost(route.ref.hostId)
-            if (host != null) {
+            // A request under way, a question and a place in the page stay with the workflow they are about.
+            if (host != null) key(route.ref) {
                 TaskScreen(
                     app = app,
                     host = host,
@@ -494,12 +496,12 @@ fun SecondaryRouteHost(
         }
 
         is AppRoute.HostSettings -> {
-            val host = resolveHost(route.hostId)
-            if (host != null) {
-                HostSettingsScreen(app = app, host = host, onBack = onBack, onNavigate = onNavigate)
-            } else {
-                HostMissingFallback(onBack = onBack)
-            }
+            HostSettingsScreen(
+                app = app,
+                initialHostId = route.hostId,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
         }
 
         is AppRoute.ArchivedSessions -> {
@@ -717,14 +719,23 @@ fun SecondaryRouteHost(
             onNavigate = onNavigate,
         )
 
-        is AppRoute.Usage -> UsageTabScreen(
-            app = app,
-            accountAgentId = route.agentId,
-            accountPlanKey = route.planKey,
-            hostIdFilter = route.hostId,
-            onBack = onBack,
-            onNavigate = onNavigate,
-        )
+        is AppRoute.Usage -> {
+            if (!app.canOpenUsage(route)) {
+                HostMissingFallback(onBack = onBack)
+            } else {
+                androidx.compose.runtime.key(route.subscriptionTag) {
+                    UsageTabScreen(
+                        app = app,
+                        accountAgentId = route.agentId,
+                        accountPlanKey = route.planKey,
+                        hostIdFilter = route.hostId,
+                        fromSubscription = route.subscriptionTag != null,
+                        onBack = onBack,
+                        onNavigate = onNavigate,
+                    )
+                }
+            }
+        }
 
         is AppRoute.PlanLimits -> {
             val host = resolveHost(route.hostId)

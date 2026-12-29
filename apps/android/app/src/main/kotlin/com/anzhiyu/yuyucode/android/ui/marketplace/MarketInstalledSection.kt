@@ -603,7 +603,7 @@ private fun AttentionCardRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            MarketWarningInline(text = row.warning)
+            MarketWarningInline(text = row.warning, waits = row.waits)
             Text(
                 text = row.explanation,
                 style = YuyuType.facts.copy(fontSize = 13.sp, lineHeight = 18.sp),
@@ -691,10 +691,10 @@ private fun ExternalDiscoverySummaryRow(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Search, size = 17.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Search, size = 17.dp, tint = colors.iconInk)
         }
         Column(
             modifier = Modifier.weight(1f),
@@ -731,9 +731,8 @@ private fun InstalledPluginCardRow(
 ) {
     val colors = Palette.colors
     val title = plugin.contents.shownTitle(locale)
-    val needsWarning = plugin.state == InstalledYuyuPlugin.State.NEEDS_SETUP ||
-        plugin.state == InstalledYuyuPlugin.State.ERROR ||
-        plugin.held != null
+    val broken = plugin.state == InstalledYuyuPlugin.State.NEEDS_SETUP || plugin.state == InstalledYuyuPlugin.State.ERROR
+    val needsWarning = broken || plugin.held != null
     val warningText = when {
         plugin.state == InstalledYuyuPlugin.State.NEEDS_SETUP -> YuyuStrings.t("Needs setup")
         plugin.state == InstalledYuyuPlugin.State.ERROR -> plugin.status?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Error")
@@ -786,7 +785,7 @@ private fun InstalledPluginCardRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (needsWarning && warningText != null) {
-                MarketWarningInline(text = warningText)
+                MarketWarningInline(text = warningText, waits = !broken)
             } else {
                 Text(
                     text = subText,
@@ -800,6 +799,7 @@ private fun InstalledPluginCardRow(
         YuyuSwitch(
             checked = plugin.enabled,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -861,6 +861,7 @@ private fun InstalledSkillCardRow(
         YuyuSwitch(
             checked = skill.on,
             onCheckedChange = onToggle,
+            label = skill.name,
         )
     }
 }
@@ -925,7 +926,7 @@ private fun InstalledMcpCardRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (warningText != null) {
-                MarketWarningInline(text = warningText)
+                MarketWarningInline(text = warningText, waits = !needsSignIn && shownCheck !is McpCheck.KeysHeld)
             } else {
                 Text(
                     text = subText,
@@ -939,6 +940,7 @@ private fun InstalledMcpCardRow(
         YuyuSwitch(
             checked = server.on,
             onCheckedChange = onToggle,
+            label = title,
         )
     }
 }
@@ -983,6 +985,7 @@ private fun InstalledWorkflowCardRow(
                     } else {
                         YuyuStrings.t("Needs approval")
                     },
+                    waits = true,
                 )
             } else {
                 Text(
@@ -1001,6 +1004,7 @@ private fun InstalledWorkflowCardRow(
         YuyuSwitch(
             checked = workflow.enabled,
             onCheckedChange = onToggle,
+            label = workflow.name,
         )
     }
 }

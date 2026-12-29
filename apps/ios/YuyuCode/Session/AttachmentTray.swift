@@ -16,7 +16,7 @@ struct AttachmentTray: View {
   /// The tiles: the files a mention added stay out, since the mention in the text stands for them,
   /// unless one failed.
   static func shows(_ attachments: DraftAttachments) -> Bool {
-    attachments.items.contains { $0.mention == nil || $0.failure != nil }
+    attachments.items.contains { $0.mention == nil || $0.failure != nil } || !attachments.overflows.isEmpty
   }
 
   var body: some View {
@@ -40,24 +40,72 @@ struct AttachmentTray: View {
           AttachmentPicture(attachment: attachment)
         }
       }
-      ForEach(attachments.items.filter { $0.failure != nil }) { attachment in
+      if attachments.hasWaiting, let host = attachments.host, !host.state.isConnected {
+        Text("Waiting for \(host.displayName) to connect")
+          .font(.footnote)
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      ForEach(attachments.items.filter { $0.shared != nil && $0.failure != nil }) { item in
         HStack {
-          Text("“\(attachment.name)” wasn't added. \(attachment.failure ?? "")")
+          Text("“\(item.name)” wasn't added. \(item.failure ?? "")")
             .font(.footnote)
             .foregroundStyle(Palette.danger)
             .fixedSize(horizontal: false, vertical: true)
-          if attachment.sharedFile != nil {
-            Button("Retry") { attachments.retryShared(attachment.id) }
-              .buttonStyle(.borderless)
-              .fixedSize()
-          }
+          Button("Retry") { attachments.retryShared(item.id) }
+            .buttonStyle(.borderless)
+            .fixedSize()
+            .accessibilityValue(Text(verbatim: item.name))
         }
+      }
+      ForEach(failureNotes, id: \.id) { note in
+        Text(note.text)
+          .font(.footnote)
+          .foregroundStyle(Palette.danger)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if attachments.overflows.count == 1, let name = attachments.overflows.first {
+        Text(
+          "“\(name)” wasn't added. \(String(localized: "You can attach up to \(AttachmentLimits.count) attachments per message."))"
+        )
+        .font(.footnote)
+        .foregroundStyle(Palette.danger)
+        .fixedSize(horizontal: false, vertical: true)
+      } else if attachments.overflows.count > 1 {
+        Text(
+          "\(attachments.overflows.count) attachments weren't added. \(String(localized: "You can attach up to \(AttachmentLimits.count) attachments per message."))"
+        )
+        .font(.footnote)
+        .foregroundStyle(Palette.danger)
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
     .environment(\.mediaZoom, mediaZoom)
     .fullScreenCover(item: $viewingImages) { presentation in
       MediaViewer(host: presentation.host, items: presentation.target.items, start: presentation.target.index)
         .mediaZoomTransition(presentation.target, in: mediaZoom)
+    }
+  }
+
+  /// Summarizes failed attachments that share the same reason into a single line.
+  private var failureNotes: [(id: String, text: String)] {
+    var groups: [(message: String, names: [String])] = []
+    for item in attachments.items {
+      guard item.shared == nil, let message = item.failure else { continue }
+      if let index = groups.firstIndex(where: { $0.message == message }) {
+        groups[index].names.append(item.name)
+      } else {
+        groups.append((message, [item.name]))
+      }
+    }
+    return groups.map { group in
+      let text: String
+      if group.names.count == 1, let name = group.names.first {
+        text = String(localized: "“\(name)” wasn't added. \(group.message)")
+      } else {
+        text = String(localized: "\(group.names.count) attachments weren't added. \(group.message)")
+      }
+      return (group.message, text)
     }
   }
 
@@ -190,6 +238,13 @@ private struct AttachmentTile: View {
       }
       .overlay {
         switch attachment.status {
+        case .waiting:
+          RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.14))
+            .overlay(alignment: .topLeading) {
+              Image(icon: .clock).font(Typography.icon(11, .medium)).accessibilityHidden(true)
+                .foregroundStyle(Palette.ink).padding(3).background(Palette.card, in: Circle())
+                .overlay(Circle().strokeBorder(Palette.line, lineWidth: 0.5)).padding(4)
+            }
         case .adding:
           RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.25))
             .overlay { ProgressView().loadingInk(.white) }
@@ -260,6 +315,7 @@ private struct AttachmentTile: View {
 
   private var label: Text {
     switch attachment.status {
+    case .waiting: Text("\(attachment.name), waiting for connection")
     case .adding: Text("\(attachment.name), adding")
     case .failed: Text("\(attachment.name), not added")
     case .ready: Text(attachment.name)
@@ -299,8 +355,19 @@ private struct AttachmentPickers: ViewModifier {
           switch PhotoLibraryAttachment.mediaKind(for: item.supportedContentTypes) {
           case .image:
             attachments.attachImage {
-              guard let data = try await item.loadTransferable(type: Data.self) else { throw MediaFailure.unreadable }
-              return data
+              guard let transferred = try await item.loadTransferable(type: PickedImageTransfer.self) else {
+                throw AttachmentImage.Failure.unreadable
+              }
+              switch transferred.outcome {
+              case .data(let data):
+                return data
+              case .tooLarge:
+                throw AttachmentFile.ReadFailure.tooLarge
+              case .unreadable:
+                throw AttachmentImage.Failure.unreadable
+              case .failed(let message):
+                throw PickedImageError(errorDescription: message)
+              }
             }
           case .video:
             let contentTypes = item.supportedContentTypes
@@ -326,6 +393,10 @@ private struct AttachmentPickers: ViewModifier {
         CameraPicker { data in attachments?.attachImage { data } }.ignoresSafeArea()
       }
   }
+}
+
+private struct PickedImageError: LocalizedError {
+  let errorDescription: String?
 }
 
 /// The system camera, for a photo to attach; it hands back the photo as JPEG.

@@ -1,7 +1,10 @@
-import { randomInt } from 'node:crypto'
+import { createHash, randomInt } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { stamped, stampOf } from '@shared/file-stamp'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { noteStamp, stamped, stampOf } from '@shared/file-stamp'
+import { sameComputerAppId } from '@shared/computer-use'
 import {
   FIGMA_LOCAL_MCP_URL,
   FIGMA_MCP_ID,
@@ -24,13 +27,16 @@ import type { Platform } from '@shared/platform'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { marketplaceAfter } from '../agent-host/project-move/settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
+import { withFileLock } from './atomic-write'
 import {
   JsonFileWriter,
   quarantineFile,
   readJsonFile,
+  writeFileAtomic,
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
+import { t } from './i18n'
 import { noteUnread } from './unread-files'
 import {
   directListenFile,
@@ -85,6 +91,220 @@ function randomDirectPort(): number {
   return randomInt(49152, 65536)
 }
 
+interface SettingsDiskFingerprint {
+  exists: boolean
+  mtimeMs: number
+  size: number
+  hash: string
+  identity?: string
+}
+
+const MISSING_DISK_FINGERPRINT: SettingsDiskFingerprint = {
+  exists: false,
+  mtimeMs: 0,
+  size: 0,
+  hash: '',
+}
+
+type SettingsDiskRead =
+  | { kind: 'missing'; fingerprint: SettingsDiskFingerprint }
+  | { kind: 'ok'; value: unknown; fingerprint: SettingsDiskFingerprint }
+  | { kind: 'unreadable'; reason: string; fingerprint: SettingsDiskFingerprint }
+  | { kind: 'failed'; reason: string }
+
+const DISK_READ_RETRY_MS = [50, 100, 150, 300, 400]
+
+function hashSettingsText(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+function nonRetryableSettingsError(message: string): SettingsError {
+  return Object.assign(new SettingsError(message), { retryable: false })
+}
+
+async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead> {
+  let text: string
+  let identity: string
+  let mtimeMs: number
+  let size: number
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const [info, content] = await Promise.all([stat(filePath), readFile(filePath, 'utf8')])
+      identity = fileIdentity(info)
+      text = content
+      mtimeMs = info.mtimeMs
+      size = info.size
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { kind: 'missing', fingerprint: MISSING_DISK_FINGERPRINT }
+      }
+      const wait = DISK_READ_RETRY_MS[attempt]
+      if (wait === undefined) return { kind: 'failed', reason: (error as Error).message }
+      await new Promise((resolve) => setTimeout(resolve, wait))
+    }
+  }
+  const fingerprint: SettingsDiskFingerprint = {
+    exists: true,
+    mtimeMs,
+    size,
+    hash: hashSettingsText(text),
+    identity,
+  }
+  try {
+    const value = JSON.parse(text) as unknown
+    noteStamp(filePath, value)
+    return { kind: 'ok', value, fingerprint }
+  } catch {
+    return {
+      kind: 'unreadable',
+      reason: 'Invalid JSON',
+      fingerprint,
+    }
+  }
+}
+
+function fileIdentity(info: { dev: number; ino: number; birthtimeMs: number }): string {
+  return [info.dev, info.ino, info.birthtimeMs].join('/')
+}
+
+// Only the user's portable preferences, never credentials, permissions, commands or relay keys.
+// Filter again on read so a recovery file cannot supply arbitrary sections or executable paths.
+function preferenceCopy(raw: unknown): Record<string, unknown> {
+  const copy: Record<string, unknown> = { version: SETTINGS_VERSION }
+  if (!isRecord(raw)) return copy
+  for (const key of CHOICES) {
+    const [section, field, extra] = key.split('.')
+    if (!section || !field || extra) continue
+    if (
+      !['general', 'appearance', 'thread', 'terminal', 'notifications', 'usage'].includes(section)
+    )
+      continue
+    const source = raw[section]
+    if (!isRecord(source) || !Object.hasOwn(source, field)) continue
+    const target = (copy[section] ??= {}) as Record<string, unknown>
+    target[field] = source[field]
+  }
+  return copy
+}
+
+async function readPreferenceCopy(path: string, identity?: string): Promise<unknown> {
+  if (!identity) return null
+  const backup = await readJsonFile(join(dirname(path), 'settings.preferences.json'))
+  if (backup.kind !== 'ok' || !isRecord(backup.value) || backup.value.identity !== identity)
+    return null
+  const copy = preferenceCopy(backup.value.preferences)
+  return parseSettingsFile(copy).problems.length === 0 ? copy : null
+}
+
+async function recordSettingsWrite(
+  filePath: string,
+  payload: string,
+): Promise<SettingsDiskFingerprint> {
+  const hash = hashSettingsText(payload)
+  try {
+    const info = await stat(filePath)
+    const identity = fileIdentity(info)
+    const preferences = preferenceCopy(JSON.parse(payload))
+    await writeFileAtomic(
+      join(dirname(filePath), 'settings.preferences.json'),
+      JSON.stringify({ identity, preferences }) + '\n',
+      0o600,
+    ).catch((error) => log.warn('Could not save the local preference copy', error))
+    return { exists: true, mtimeMs: info.mtimeMs, size: info.size, hash, identity }
+  } catch {
+    return { exists: true, mtimeMs: 0, size: Buffer.byteLength(payload, 'utf8'), hash }
+  }
+}
+
+function isDiskUnchanged(read: SettingsDiskRead, expected: SettingsDiskFingerprint): boolean {
+  if (read.kind === 'missing') return !expected.exists
+  if (read.kind !== 'ok') return false
+  return expected.exists && read.fingerprint.hash === expected.hash
+}
+
+/**
+ * Three-way field-level merge of settings objects: fields unchanged from `base` in `local` keep
+ * `disk` (preserving external edits), while fields modified in `local` overwrite only those keys.
+ */
+function mergeThreeWayValue(base: unknown, local: unknown, disk: unknown): unknown {
+  if (isDeepStrictEqual(base, local)) return structuredClone(disk)
+  if (isDeepStrictEqual(base, disk)) return structuredClone(local)
+  if (isRecord(local) && isRecord(disk)) {
+    const baseObj = isRecord(base) ? base : {}
+    const out: Record<string, unknown> = Object.create(null)
+    const keys = new Set([...Object.keys(baseObj), ...Object.keys(disk), ...Object.keys(local)])
+    for (const key of keys) {
+      const inBase = Object.prototype.hasOwnProperty.call(baseObj, key)
+      const inLocal = Object.prototype.hasOwnProperty.call(local, key)
+      const inDisk = Object.prototype.hasOwnProperty.call(disk, key)
+      const bVal = inBase ? baseObj[key] : undefined
+      const lVal = inLocal ? local[key] : undefined
+      const dVal = inDisk ? disk[key] : undefined
+      if (inBase === inLocal && isDeepStrictEqual(bVal, lVal)) {
+        if (inDisk) out[key] = structuredClone(dVal)
+        continue
+      }
+      if (inBase === inDisk && isDeepStrictEqual(bVal, dVal)) {
+        if (inLocal) out[key] = structuredClone(lVal)
+        continue
+      }
+      if (inLocal) {
+        out[key] =
+          inDisk && isRecord(lVal) && isRecord(dVal)
+            ? mergeThreeWayValue(bVal, lVal, dVal)
+            : structuredClone(lVal)
+      }
+    }
+    return out
+  }
+  return structuredClone(local)
+}
+
+function mergeExternalSettings(
+  base: SettingsFile,
+  local: SettingsFile,
+  disk: SettingsFile,
+): SettingsFile {
+  const raw = mergeThreeWayValue(base, local, disk)
+  const parsed = parseSettingsFile(raw)
+  if (parsed.readOnly || parsed.problems.length > 0) {
+    throw nonRetryableSettingsError('The combined settings are invalid')
+  }
+  const merged = withDirectPort(parsed.settings, randomDirectPort)
+  if (merged.computerUse.blockedApps.length > 0 && merged.computerUse.allowedApps.length > 0) {
+    merged.computerUse.allowedApps = merged.computerUse.allowedApps.filter(
+      (app) =>
+        !merged.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
+    )
+  }
+  return merged
+}
+
+function parseValidatedExternalDisk(
+  read: SettingsDiskRead,
+  base: SettingsFile,
+  onNewer: () => void,
+): SettingsFile | null {
+  if (read.kind === 'failed') throw new SettingsError(read.reason)
+  if (read.kind !== 'ok') return null
+  const parsed = parseSettingsFile(read.value)
+  if (parsed.readOnly) {
+    onNewer()
+    throw nonRetryableSettingsError('settings.json comes from a newer version of the app')
+  }
+  if (parsed.problems.length > 0) return null
+  // Keep an existing direct port when a hand-edited file omitted it instead of re-rolling it.
+  if (
+    parsed.settings.remote.direct.enabled &&
+    parsed.settings.remote.direct.port === null &&
+    base.remote.direct.port !== null
+  ) {
+    parsed.settings.remote.direct.port = base.remote.direct.port
+  }
+  return withDirectPort(parsed.settings, randomDirectPort)
+}
+
 export type SettingsListener = (settings: SettingsFile, changed: Set<SettingsSection>) => void
 
 export interface SettingsLoadOptions {
@@ -93,6 +313,44 @@ export interface SettingsLoadOptions {
    * Remote Desktop, which leaves its switch to be settled by one that has it.
    */
   remoteDesktopWasOn?: () => Promise<boolean | null>
+  locked?: boolean
+}
+
+export type SettingsFileInspection =
+  | { kind: 'missing'; settings: SettingsFile }
+  | { kind: 'ok'; settings: SettingsFile }
+  | { kind: 'newer-version'; settings: SettingsFile; problems: string[] }
+  | { kind: 'invalid'; settings: SettingsFile; problems: string[] }
+  | { kind: 'corrupt'; settings: SettingsFile; reason: string }
+  | { kind: 'failed'; settings: SettingsFile; reason: string }
+
+/**
+ * Reads and validates `settings.json` without modifying, clearing, or quarantining the file.
+ * Shared by read-only CLI inspection and locked on-disk updates.
+ */
+export async function inspectSettingsFile(userDataPath: string): Promise<SettingsFileInspection> {
+  const filePath = join(userDataPath, 'settings.json')
+  const read = await readJsonFile(filePath)
+  if (read.kind === 'missing') {
+    return {
+      kind: 'missing',
+      settings: parseSettingsFile({ version: SETTINGS_VERSION }).settings,
+    }
+  }
+  if (read.kind === 'failed') {
+    return { kind: 'failed', settings: parseSettingsFile(null).settings, reason: read.reason }
+  }
+  if (read.kind === 'unreadable') {
+    return { kind: 'corrupt', settings: parseSettingsFile(null).settings, reason: read.reason }
+  }
+  const parsed = parseSettingsFile(read.value)
+  if (parsed.readOnly) {
+    return { kind: 'newer-version', settings: parsed.settings, problems: parsed.problems }
+  }
+  if (parsed.problems.length > 0) {
+    return { kind: 'invalid', settings: parsed.settings, problems: parsed.problems }
+  }
+  return { kind: 'ok', settings: parsed.settings }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -244,8 +502,14 @@ function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<stri
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
+  private writer: JsonFileWriter | null
   private listenWriter: JsonFileWriter | null
   private retrying: Promise<boolean> | null = null
+  private projectWrites = Promise.resolve()
+  private saveRevision = 0
+  private diskFingerprint: SettingsDiskFingerprint
+  private diskSnapshot: SettingsFile
+  private mergedWrite?: { savedAt: number; choices: Record<string, unknown> }
 
   /**
    * `unset` has the synced settings whose value here is a default nobody chose. The file leaves
@@ -254,8 +518,7 @@ export class SettingsStore {
   private constructor(
     private readonly path: string,
     private current: SettingsFile,
-    /** Null while nothing is saved: a newer version wrote the file, or it could not be read. */
-    private writer: JsonFileWriter | null,
+    writable: boolean,
     private unset: Set<string>,
     readonly dataPath: string,
     /** What direct-listen.json holds; undefined while there is no such file. */
@@ -263,9 +526,25 @@ export class SettingsStore {
     private recovery?: Record<string, unknown>,
     /** What loading asked, for a file that could not be read and is read again. */
     private readonly loadOptions?: SettingsLoadOptions,
+    private readOnlyFile = false,
+    private readonly locked = false,
+    diskFingerprint: SettingsDiskFingerprint = MISSING_DISK_FINGERPRINT,
+    diskSnapshot: SettingsFile = structuredClone(current),
   ) {
-    this.listenWriter = writer && new JsonFileWriter(directListenPath(dataPath), log)
+    this.diskFingerprint = diskFingerprint
+    this.diskSnapshot = diskSnapshot
+    this.writer = writable ? this.createWriter(locked) : null
+    this.listenWriter = writable ? new JsonFileWriter(directListenPath(dataPath), log) : null
     this.saveListen()
+  }
+
+  private createWriter(locked: boolean): JsonFileWriter {
+    const filePath = join(this.dataPath, 'settings.json')
+    const write = (targetPath: string, data: string) =>
+      locked
+        ? this.writeSettingsFile(targetPath, data)
+        : withFileLock(targetPath, () => this.writeSettingsFile(targetPath, data))
+    return new JsonFileWriter(filePath, log, 500, 5_000, write)
   }
 
   static async load(
@@ -275,7 +554,8 @@ export class SettingsStore {
     // Every process that writes synced files loads the settings first.
     await noteLostFiles(userDataPath)
     const path = join(userDataPath, 'settings.json')
-    const read = await readJsonFile(path)
+    const locked = options?.locked === true
+    const read = await readSettingsDiskState(path)
     const savedListen = await readDirectListen(userDataPath)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
@@ -285,17 +565,24 @@ export class SettingsStore {
       return new SettingsStore(
         path,
         settings,
-        writer(),
+        true,
         unsetIn({}, settings),
         userDataPath,
         savedListen,
         await savedChoices(userDataPath),
+        options,
+        false,
+        locked,
       )
     }
-    const loaded =
-      read.kind === 'ok'
-        ? parseSettingsFile(read.value)
-        : { ...parseSettingsFile(null), problems: [read.reason], readOnly: false }
+    const backup =
+      read.kind === 'unreadable' || (read.kind === 'ok' && !isRecord(read.value))
+        ? await readPreferenceCopy(path, read.fingerprint.identity)
+        : null
+    const loaded = parseSettingsFile(backup ?? (read.kind === 'ok' ? read.value : null))
+    if (read.kind !== 'ok') loaded.problems = [read.reason]
+    else if (backup) loaded.problems = ['Invalid settings object']
+    const preMigrationSnapshot = structuredClone(loaded.settings)
     if (read.kind === 'failed') loaded.settings.unread = true
     if (savedListen !== undefined && !(read.kind === 'ok' && saysWhereToListen(read.value))) {
       loaded.settings.remote.direct.listen = savedListen
@@ -309,6 +596,15 @@ export class SettingsStore {
     // Likewise a file from before the onboarding belongs to someone who already uses Kettu.
     if (!(read.kind === 'ok' && isRecord(read.value) && 'onboarding' in read.value)) {
       loaded.settings.onboarding = { done: true, step: 'welcome' }
+    }
+    // Quitting before finishing onboarding leaves no mode chosen on the next launch, so any
+    // step past the mode choice resets back to `choose`.
+    const resetUnfinishedOnboarding =
+      !loaded.settings.onboarding.done &&
+      (loaded.settings.onboarding.step === 'sign-in' ||
+        loaded.settings.onboarding.step === 'agents')
+    if (resetUnfinishedOnboarding) {
+      loaded.settings.onboarding = { done: false, step: 'choose' }
     }
     // Direct connections now come on with remote access, so the same network is not routed through
     // the relay. Off was the old default, so a file from before turns them on once, whether remote
@@ -365,7 +661,17 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(path, settings, null, new Set(), userDataPath, savedListen)
+      return new SettingsStore(
+        path,
+        settings,
+        false,
+        new Set(),
+        userDataPath,
+        savedListen,
+        undefined,
+        options,
+        true,
+      )
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -431,7 +737,8 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-    const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
+    const raw =
+      read.kind === 'ok' && isRecord(read.value) ? read.value : isRecord(backup) ? backup : {}
     const unset = unsetIn(raw, settings, loaded.problems.length > 0)
     // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
     const rawAppearance =
@@ -452,7 +759,7 @@ export class SettingsStore {
       const store = new SettingsStore(
         path,
         settings,
-        null,
+        false,
         unset,
         userDataPath,
         savedListen,
@@ -464,12 +771,24 @@ export class SettingsStore {
     }
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
-      await noteSetAside(userDataPath, 'settings.json')
-      try {
+      const setAside = async (): Promise<void> => {
+        const latest = await readSettingsDiskState(path)
+        if (
+          latest.kind === 'failed' ||
+          latest.fingerprint.hash !== read.fingerprint.hash ||
+          latest.fingerprint.identity !== read.fingerprint.identity
+        ) {
+          throw new Error('Settings changed while loading')
+        }
+        await noteSetAside(userDataPath, 'settings.json')
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
+      }
+      try {
+        if (locked) await setAside()
+        else await withFileLock(path, setAside)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(path, settings, null, unset, userDataPath, savedListen)
+        return new SettingsStore(path, settings, false, unset, userDataPath, savedListen)
       }
     }
     // Quarantine also marks the file as lost. Read the recovery copy only once that is
@@ -477,11 +796,16 @@ export class SettingsStore {
     const store = new SettingsStore(
       path,
       settings,
-      writer(),
+      true,
       unset,
       userDataPath,
       savedListen,
       await savedChoices(userDataPath),
+      options,
+      false,
+      locked,
+      loaded.problems.length > 0 ? MISSING_DISK_FINGERPRINT : read.fingerprint,
+      preMigrationSnapshot,
     )
     store.remoteDesktopNotice = remoteDesktopNotice
     if (
@@ -497,7 +821,8 @@ export class SettingsStore {
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
       clearedRetiredDefault ||
-      migratedSizes
+      migratedSizes ||
+      resetUnfinishedOnboarding
     ) {
       store.save()
     }
@@ -509,10 +834,46 @@ export class SettingsStore {
       }
     }
     return store
+  }
 
-    function writer(): JsonFileWriter {
-      return new JsonFileWriter(path, log)
-    }
+  /**
+   * Applies a validated settings patch directly to `settings.json` on disk under a cross-process
+   * file lock so concurrent CLI or host processes never lose each other's changes.
+   *
+   * Refuses without modifying, clearing, or quarantining `settings.json` when the file is
+   * unreadable, corrupt, invalid, or written by a newer version of the app.
+   */
+  static async updateOnDisk(userDataPath: string, patch: unknown): Promise<SettingsFile> {
+    validateSettingsPatch(patch)
+    const filePath = join(userDataPath, 'settings.json')
+    return withFileLock(filePath, async () => {
+      const inspected = await inspectSettingsFile(userDataPath)
+      if (inspected.kind === 'failed') {
+        throw new SettingsError(
+          `Could not read settings.json (${inspected.reason}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'corrupt') {
+        throw new SettingsError(
+          `settings.json is corrupt (${inspected.reason}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'newer-version') {
+        throw new SettingsError(
+          `settings.json is read-only (newer version of ${PRODUCT_NAME}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'invalid') {
+        throw new SettingsError(
+          `settings.json is invalid (${inspected.problems.join('; ')}); changes were not saved.`,
+        )
+      }
+      const store = await SettingsStore.load(userDataPath, { locked: true })
+      if (store.cannotSaveReason) throw new SettingsError(store.cannotSaveReason)
+      store.update(patch)
+      await store.flush()
+      return store.get()
+    })
   }
 
   get(): SettingsFile {
@@ -529,13 +890,13 @@ export class SettingsStore {
   }
 
   /** The last saved choices, including edits made after the loss and before rejoining. */
-  syncChoices(): Record<string, unknown> {
+  syncChoices(settings = this.current, unset = this.unset): Record<string, unknown> {
     const choices: Record<string, unknown> = {}
     for (const key of RECOVERABLE) {
       if (this.recovery && Object.hasOwn(this.recovery, key)) {
         choices[key] = this.recovery[key]
-      } else if (!this.unset.has(key)) {
-        const value = valueAt(this.current, key)
+      } else if (!unset.has(key)) {
+        const value = valueAt(settings, key)
         if (value !== undefined) choices[key] = value
         else if (key === 'terminal.fontFamily') choices[key] = null
         else if (
@@ -623,6 +984,18 @@ export class SettingsStore {
     return this.writer === null
   }
 
+  get newerVersion(): boolean {
+    return this.readOnlyFile
+  }
+
+  private readonly markNewer = (): void => {
+    if (this.readOnlyFile) return
+    this.readOnlyFile = true
+    this.writer = null
+    this.listenWriter = null
+    this.tell(this.current, new Set())
+  }
+
   /** The synced settings whose value is a default that was never chosen or synced here. */
   unsetKeys(): string[] {
     return [...this.unset]
@@ -631,6 +1004,16 @@ export class SettingsStore {
   /** Whether these are stand-ins, as settings.json is there but could not be read. */
   get unread(): boolean {
     return this.current.unread === true
+  }
+
+  /** Why changes in this store cannot be saved to settings.json, or null when writes are active. */
+  get cannotSaveReason(): string | null {
+    if (this.unread) return 'Could not read settings.json; changes were not saved.'
+    if (this.readOnlyFile) {
+      return `settings.json is read-only (newer version of ${PRODUCT_NAME}); changes were not saved.`
+    }
+    if (!this.writer) return 'settings.json cannot be written; changes were not saved.'
+    return null
   }
 
   /**
@@ -653,11 +1036,15 @@ export class SettingsStore {
         const before = this.current
         this.current = read.current
         this.remoteDesktopNotice = read.remoteDesktopNotice
-        this.writer = read.writer
         this.unset = read.unset
+        this.diskFingerprint = read.diskFingerprint
+        this.diskSnapshot = read.diskSnapshot
+        this.writer = read.writer ? this.createWriter(this.locked) : null
         this.listenWriter = read.listenWriter
         this.savedListen = read.savedListen
         this.recovery = read.recovery
+        this.readOnlyFile = read.readOnlyFile
+        if (read.hasPendingWrite && this.writer) this.save()
         log.info('Read settings.json again; its settings are used from now on')
         // The host is told even when they equal the stand-ins, as it holds back clean-ups for them,
         // and so is Remote Desktop, which counts as off until now.
@@ -684,6 +1071,9 @@ export class SettingsStore {
    */
   update(patch: unknown, options: MergeOptions = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
+    if (checked.marketplace?.mcpProjects) {
+      throw new SettingsError('Project scope edits need write confirmation')
+    }
     const merged = mergeSettings(this.current, checked, options)
     let edited = false
     if (this.recovery) {
@@ -716,6 +1106,45 @@ export class SettingsStore {
     const next = this.replace(withDirectPort(merged, randomDirectPort))
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
+  }
+
+  /** Serialize scope edits only. Other settings still take effect immediately. */
+  saveMcpProjects(
+    patch: unknown,
+    publish: (apply: () => void) => void,
+    beforeWrite?: () => void,
+  ): Promise<SettingsFile> {
+    const checked = validateSettingsPatch(patch)
+    if (!checked.marketplace?.mcpProjects) throw new SettingsError('Expected a project scope')
+    const result = this.projectWrites.then(async () => {
+      if (this.readOnly) throw new SettingsError(t('settings.mcpProjectsReadOnly'))
+      for (;;) {
+        beforeWrite?.()
+        const next = mergeSettings(this.current, checked)
+        const changed = changedSections(this.current, next)
+        this.save(next)
+        const revision = this.saveRevision
+        if (!(await this.flushWritten())) {
+          // The writer retries failures. Replace the rejected snapshot before a retry can land.
+          this.save()
+          throw new Error(t('settings.mcpProjectsSaveFailed'))
+        }
+        // A regular edit superseded this snapshot. Recheck the server against the latest file.
+        if (revision !== this.saveRevision) continue
+        if (changed.size > 0) {
+          publish(() => {
+            this.current = next
+            this.tell(next, changed)
+          })
+        }
+        return this.current
+      }
+    })
+    this.projectWrites = result.then(
+      () => {},
+      () => {},
+    )
+    return result
   }
 
   /** The user of this computer lets the keys in a server's settings go to what it is now. */
@@ -873,6 +1302,110 @@ export class SettingsStore {
     return this.writer?.flushWritten() ?? Promise.resolve(true)
   }
 
+  /** Keep live settings across removal or damage. Strict callers also need to know about I/O errors. */
+  async syncFromDisk(options: { strict?: boolean } = {}): Promise<boolean> {
+    if (!this.writer) return false
+    if (this.writer.hasPending) {
+      await this.flush()
+      return false
+    }
+    const filePath = join(this.dataPath, 'settings.json')
+    const run = async (): Promise<boolean> => {
+      if (this.writer?.hasPending) return false
+      const read = await readSettingsDiskState(filePath)
+      if (this.writer?.hasPending || isDiskUnchanged(read, this.diskFingerprint)) return false
+      if (read.kind === 'missing') return false
+      let external: SettingsFile | null
+      try {
+        external = parseValidatedExternalDisk(read, this.diskSnapshot, this.markNewer)
+      } catch (error) {
+        log.warn(
+          `External edit to settings.json cannot be applied: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        if (options.strict) throw error
+        return false
+      }
+      if (!external) {
+        // Let the writer recheck the disk under lock before moving anything aside.
+        this.save()
+        return false
+      }
+      log.info('Reloaded external edits from settings.json')
+      const previous = this.current
+      this.diskFingerprint = read.kind === 'ok' ? read.fingerprint : MISSING_DISK_FINGERPRINT
+      this.diskSnapshot = structuredClone(external)
+      this.unset = unsetIn(read.kind === 'ok' && isRecord(read.value) ? read.value : {}, external)
+      this.current = external
+      this.saveListen()
+      const changed = changedSections(previous, external)
+      if (changed.size > 0) this.tell(external, changed)
+      return true
+    }
+    return this.locked ? run() : withFileLock(filePath, run)
+  }
+
+  private async writeSettingsFile(filePath: string, serializedLocal: string): Promise<void> {
+    const rawLocal = JSON.parse(serializedLocal) as Record<string, unknown>
+    const local = parseSettingsFile(rawLocal).settings
+    const read = await readSettingsDiskState(filePath)
+    const writeLocal = async (): Promise<void> => {
+      await writeFileAtomic(filePath, serializedLocal, 0o600)
+      this.diskFingerprint = await recordSettingsWrite(filePath, serializedLocal)
+      this.diskSnapshot = local
+    }
+    if (this.readOnlyFile) throw nonRetryableSettingsError(this.cannotSaveReason!)
+    if (read.kind === 'missing' || isDiskUnchanged(read, this.diskFingerprint)) return writeLocal()
+    const external = parseValidatedExternalDisk(read, this.diskSnapshot, this.markNewer)
+    let merged: SettingsFile | undefined
+    if (external) {
+      try {
+        merged = mergeExternalSettings(this.diskSnapshot, local, external)
+      } catch (error) {
+        if (!(error instanceof SettingsError)) throw error
+      }
+    }
+    if (!external || !merged) {
+      const latest = await readSettingsDiskState(filePath)
+      if (
+        read.kind === 'failed' ||
+        latest.kind === 'failed' ||
+        latest.fingerprint.hash !== read.fingerprint.hash ||
+        latest.fingerprint.identity !== read.fingerprint.identity
+      ) {
+        throw new SettingsError('Settings changed during recovery')
+      }
+      log.warn('Kept the previous settings file at ' + (await quarantineFile(filePath)))
+      return writeLocal()
+    }
+    const rawDisk = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
+    const unset = unsetIn(rawDisk, external)
+    const localUnset = unsetIn(rawLocal, local)
+    for (const key of CHOICES) {
+      if (!isDeepStrictEqual(valueAt(this.diskSnapshot, key), valueAt(local, key))) {
+        if (localUnset.has(key)) unset.add(key)
+        else unset.delete(key)
+      }
+    }
+    const file = stamped(filePath, without(merged, unset))
+    const payload = JSON.stringify(file, null, 2) + '\n'
+    await writeFileAtomic(filePath, payload, 0o600)
+    this.diskFingerprint = await recordSettingsWrite(filePath, payload)
+    this.diskSnapshot = merged
+    this.mergedWrite = { savedAt: stampOf(file), choices: this.syncChoices(merged, unset) }
+
+    const previous = this.current
+    const combined = mergeExternalSettings(local, previous, merged)
+    for (const key of unset) {
+      if (!isDeepStrictEqual(valueAt(merged, key), valueAt(combined, key))) unset.delete(key)
+    }
+    this.unset = unset
+    this.current = combined
+    this.saveListen()
+    if (!isDeepStrictEqual(combined, merged)) this.save()
+    const changed = changedSections(previous, combined)
+    if (changed.size > 0) this.tell(combined, changed)
+  }
+
   private replace(next: SettingsFile): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
@@ -906,13 +1439,16 @@ export class SettingsStore {
     }
   }
 
-  private save(): void {
-    const file = stamped(this.path, without(this.current, this.unset))
+  private save(snapshot = this.current): void {
+    this.saveRevision++
+    const file = stamped(this.path, without(snapshot, this.unset))
     const choices = this.syncChoices()
     const recovering = this.recovery !== undefined
-    this.writer?.schedule(file, () =>
-      rememberSettings(dirname(this.path), { savedAt: stampOf(file), choices }, recovering),
-    )
+    this.writer?.schedule(file, () => {
+      const written = this.mergedWrite ?? { savedAt: stampOf(file), choices }
+      this.mergedWrite = undefined
+      return rememberSettings(dirname(this.path), written, recovering)
+    })
     this.saveListen()
   }
 

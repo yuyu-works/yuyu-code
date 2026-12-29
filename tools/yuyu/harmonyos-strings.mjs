@@ -55,6 +55,7 @@ const TABLES = [
   'entry/src/main/ets/theme/MarketplaceStrings.ets',
   'entry/src/main/ets/theme/McpStrings.ets',
   'entry/src/main/ets/theme/OverviewStrings.ets',
+  'entry/src/main/ets/theme/PinStrings.ets',
   'entry/src/main/ets/theme/ProjectStrings.ets',
   'entry/src/main/ets/theme/ProvidersThemesStrings.ets',
   'entry/src/main/ets/theme/RelayComboStrings.ets',
@@ -83,11 +84,9 @@ const HARMONY_ADDRESSES = [
   [/\bkettu\/\{slug\}/g, 'yuyu/{slug}'],
 ]
 
-// Whole-string overrides specific to HarmonyOS copy (our fish icon and Help FAQ answers, which
+// Whole-string overrides specific to HarmonyOS copy (Help FAQ answers, which
 // share answerEn/answerZh keys across entries).
 const HARMONY_OWN_TEXT = new Map([
-  ['Origami Fox', 'Origami Fish'],
-  ['折纸狐', '折纸白鱼'],
   [
     'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure Yuyu Code Relay or your own relay is enabled on that computer.',
     'Yuyu Code desktop must be running on your computer with Remote Access turned on. If you are away from home, make sure the official relay or your own relay is enabled on that computer.',
@@ -158,14 +157,6 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/Strings.ets:en:raOfficialRelayTitle', 'Official relay'],
   ['entry/src/main/ets/theme/ProvidersThemesStrings.ets:en:remoteOfficialRelay', 'Official relay'],
   ['entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:remoteOfficialRelay', '官方中继'],
-  [
-    'entry/src/main/ets/theme/ProvidersThemesStrings.ets:en:remoteGuardDisableRelay',
-    'This phone is currently connected through the official relay (or has no other enabled transport). Turning it off may disconnect you.',
-  ],
-  [
-    'entry/src/main/ets/theme/ProvidersThemesStrings.ets:zh:remoteGuardDisableRelay',
-    '当前手机正通过官方中继连接（或无其他可用通道），关闭后可能会断连。',
-  ],
   ['entry/src/main/ets/theme/HostAdminStrings.ets:en:hostRelayOfficial', 'Official relay'],
   ['entry/src/main/ets/theme/HostAdminStrings.ets:zh:hostRelayOfficial', '官方中继'],
   ['entry/src/main/ets/theme/BotV2Strings.ets:en:origamiTab', 'Monsters'],
@@ -223,9 +214,8 @@ for (const [key, en, zh] of [
   ['pickerCommunitySection', 'Official relay', '官方中继'],
   ['pickerCommunitySectionSub', 'For sessions and tools', '用于会话和工具调用'],
   ['officialTitle', 'Official relay', '官方中继'],
-  ['officialBadgePro', 'Dedicated', '专属'],
   ['officialDescPro', 'Dedicated relay nodes', '专属中继节点'],
-  ['officialDescFreeLocked', 'Unavailable for this account.', '此账号暂不可用。'],
+  ['officialDescLocked', 'Unavailable for this account.', '此账号暂不可用。'],
   [
     'officialDescSignedOut',
     'Sign in to a Yuyu Code account on this host to enable the official relay.',
@@ -249,10 +239,15 @@ for (const [key, en, zh] of [
 }
 
 for (const [table, key, en, zh] of [
-  ['Strings', 'accountPlanHeader', 'Account limits', '账号额度'],
   ['SystemTabletStrings', 'onbDeviceLimitLead', DEVICE_LIMIT_RETRY.en, DEVICE_LIMIT_RETRY.zh],
   ['RoutineStrings', 'runNow', 'Run now', '现在跑'],
   ['RoutineStrings', 'sectionOff', 'Off', '关着'],
+  [
+    'RoutineStrings',
+    'sectionLimits',
+    'A run stops at its time limit, including time spent waiting for approval.',
+    '每次运行到时限就会停止，等你批准的时间也算在内。',
+  ],
   [
     'RoutineStrings',
     'runsEmptyHint',
@@ -280,7 +275,6 @@ for (const [table, key, en, zh] of [
   ],
   ['HostAdminStrings', 'computerUseAccessibility', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['HostAdminStrings', 'computerUseScreenRecording', MAC_SCREEN.en, MAC_SCREEN.zh],
-  ['HostAdminStrings', 'generalLightModel', 'Model for lightweight tasks', '轻量任务的模型'],
   [
     'HostAdminStrings',
     'hostRemoveConfirm',
@@ -562,7 +556,9 @@ function patchCode(source, path) {
     return { text, changed: Number(text !== source) }
   }
   if (!path.endsWith('/ProvidersThemesStrings.ets')) return patchBotStrings(source, path)
-  const [theirs, ours] = PROVIDERS_LABEL
+  const [theirs, ours] = source.includes("case 'modelProviders':")
+    ? PROVIDERS_LABEL.map((line) => line.replace("'providers'", "'modelProviders'"))
+    : PROVIDERS_LABEL
   if (source.includes(ours)) return { text: source, changed: 0 }
   if (!source.includes(theirs)) throw new Error('Missing the providers label in ' + path)
   return { text: source.replace(theirs, ours), changed: 1 }

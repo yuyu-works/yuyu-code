@@ -1,16 +1,21 @@
-import type { BotAvatar, BotChannelView, ProjectIcon } from '@yuyu/kit';
+import { workflowStepAt } from '@yuyu/kit';
+import type { BotAvatar, BotChannelView, ProjectIcon, TaskSummary } from '@yuyu/kit';
 import { AgentBubble, agentMarkMedia } from '../../components/AgentMark';
 import { BotAvatarView } from '../../components/BotAvatarView';
 import { BotPluginIconTile } from '../../components/BotBadges';
 import { ProjectIconMark } from '../../components/ProjectIconMark';
 import { TurnDots } from '../../components/TurnDots';
+import { WorkflowLineText, WorkflowTile, WorkflowUnfold } from '../../components/WorkflowCardParts';
+import { WorkflowMovedNotice, WorkflowRecordPill } from '../../components/WorkflowRecord';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
+import { fill, returnCopy } from '../YuyuWorkflowReturnText';
+import { workflowLineText, workflowRingStates, workflowRowLine } from '../YuyuWorkflowWords';
+import type { WorkflowLine } from '../YuyuWorkflowWords';
 
 export type HomeCardState = 'read' | 'new' | 'run' | 'wait' | 'error';
-export type HomeRingStep = 'done' | 'run' | 'wait' | 'error' | 'idle';
 
 export interface HomeFace {
   hostId: string;
@@ -27,6 +32,9 @@ export interface HomeCardCounts {
   rest?: string;
 }
 
+/** How much is left of the mark and the name in a row whose computer is out of reach. */
+const AWAY_LEFT = 0.66;
+
 export interface HomeCardData {
   title: string;
   subtitle: string;
@@ -38,10 +46,18 @@ export interface HomeCardData {
   badge?: HomeFace;
   face?: HomeFace;
   marks?: string[];
-  ring?: HomeRingStep[];
+  /** A workflow's ring in place of an agent's mark. */
+  states?: string;
+  ended?: boolean;
+  /** Takes the place of the subtitle and the detail. */
+  line?: WorkflowLine;
+  /** The switch that unfolds a workflow's steps, in words; the line says how far it is without one. */
+  unfold?: string;
   state?: HomeCardState;
   waiting?: number;
   unread?: boolean;
+  /** Its computer is out of reach. */
+  away?: boolean;
   tag?: string;
   expanded?: boolean;
   stacked?: boolean;
@@ -51,6 +67,10 @@ export interface HomeCardData {
 }
 
 export interface HomeHeadingData {
+  /** How many workflows were stopped or gave their result back. */
+  record?: number;
+  /** Said once where stopped workflows went. */
+  moved?: string[];
   kind: 'host' | 'bot' | 'project' | 'pinned' | 'section';
   title: string;
   detail?: string;
@@ -70,6 +90,26 @@ export interface HomeHeadingData {
   joinBelow?: boolean;
   addLabel?: string;
   accessibilityLabel?: string;
+}
+
+/** Turns a card into a workflow's: its ring, how it stands, and how far it is, which unfolds its steps. */
+export function workflowCard(data: HomeCardData, task: TaskSummary, away: string | undefined, ended: string,
+  unfolds: boolean, language: string): void {
+  const line = workflowRowLine(task, away, ended, language);
+  data.states = workflowRingStates(task, away !== undefined);
+  data.ended = task.status === 'cancelled' || task.status === 'dropped';
+  data.line = line;
+  data.unfold = unfolds && line.place ? fill(returnCopy(language).stepOf, 'at', String(workflowStepAt(task)),
+    'total', String(task.steps.length)) : undefined;
+  if (task.status !== 'running' || away !== undefined) {
+    data.waiting = 0;
+    data.state = data.unread ? 'new' : 'read';
+  }
+}
+
+export function homeCardLine(data: HomeCardData): string {
+  return data.line ? workflowLineText(data.line) :
+    [data.subtitle, data.detail ?? ''].filter((part: string): boolean => !!part).join(' · ');
 }
 
 // The largest type step (1.32x) keeps the total inline and can wrap.
@@ -110,45 +150,6 @@ function SplitCounts($$: SplitCountArgs) {
     .maxLines(1).displayPriority(1);
   YuyuIcon({ icon: $$.chevron, iconSize: 13, tint: $$.palette.ink3 })
     .margin({ left: $$.batch ? 4 : 5 }).flexShrink(0).displayPriority(2);
-}
-
-@Component
-struct HomeRing {
-  @Prop @Watch('draw') steps: HomeRingStep[] = [];
-  @Prop @Watch('draw') palette: ThemePalette;
-  private context: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
-  private ready: boolean = false;
-
-  private color(step: HomeRingStep): string {
-    if (step === 'done') return this.palette.success;
-    if (step === 'run') return this.palette.fox;
-    if (step === 'wait') return this.palette.warning;
-    if (step === 'error') return this.palette.danger;
-    return this.palette.track;
-  }
-
-  draw(): void {
-    if (!this.ready) return;
-    const ctx = this.context;
-    ctx.clearRect(0, 0, 40, 40);
-    const angle = 2 * Math.PI / Math.max(1, this.steps.length);
-    const gap = Math.min(0.065, angle / 6);
-    ctx.lineWidth = 4;
-    for (let i = 0; i < this.steps.length; i++) {
-      const start = i * angle - Math.PI / 2;
-      ctx.beginPath();
-      ctx.strokeStyle = this.color(this.steps[i]);
-      ctx.arc(20, 20, 16, start + gap, start + angle - gap);
-      ctx.stroke();
-    }
-  }
-
-  build() {
-    Canvas(this.context).width(40).height(40).onReady((): void => {
-      this.ready = true;
-      this.draw();
-    });
-  }
 }
 
 @Component
@@ -207,8 +208,9 @@ export struct YuyuHomeMark {
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
-      if (this.data.ring?.length) {
-        HomeRing({ steps: this.data.ring, palette: this.palette });
+      if (this.data.states !== undefined) {
+        WorkflowTile({ side: 40, markSize: 23, states: this.data.states, ended: this.data.ended ?? false,
+          palette: this.palette, isDark: this.isDark, reduceMotion: this.reduceMotion });
       } else if (this.data.face) {
         HomeAvatar({ face: this.data.face, markSize: 40, palette: this.palette,
           isDark: this.isDark, reduceMotion: this.reduceMotion });
@@ -252,9 +254,9 @@ export struct YuyuHomeStatus {
   build() {
     Stack() {
       if (this.state === 'wait' || this.waiting > 0) {
-        Text(String(Math.max(1, this.waiting))).fontSize(12).fontWeight(FontWeight.Bold)
+        Text(String(Math.max(1, this.waiting))).fontSize(12.5).fontWeight(600)
           .fontColor(Color.White).textAlign(TextAlign.Center).padding({ left: 4, right: 4 })
-          .constraintSize({ minWidth: 20, minHeight: 20 }).borderRadius(12).backgroundColor(this.palette.fox);
+          .constraintSize({ minWidth: 20, minHeight: 20 }).borderRadius(10).backgroundColor(this.palette.attDot);
       } else if (this.state === 'run') {
         TurnDots({ color: this.palette.fox, dotGridSize: 16, reduceMotion: this.reduceMotion });
       } else if (this.state === 'new') {
@@ -311,13 +313,18 @@ export struct YuyuHomeCard {
       return [this.data.title, counts.running ?? '', counts.waiting ?? '', counts.rest ?? '']
         .filter((part: string): boolean => !!part).join(' · ');
     }
-    return [this.data.title, this.data.subtitle, this.data.detail ?? ''].join(' ');
+    return this.data.title + ' ' + homeCardLine(this.data);
   }
 
   private subtitleColor(): string {
     if (this.data.state === 'wait') return this.palette.att;
     if (this.data.state === 'error') return this.palette.danger;
     return this.data.state === 'run' || this.data.stacked ? this.palette.ink : this.palette.ink3;
+  }
+
+  private separateWaitingAction(): boolean {
+    return (this.language === 'en' || this.textSizeIndex > 2) && this.data.state === 'wait' && !!this.data.tag &&
+      !!this.data.subtitle && !this.data.counts && !this.data.line;
   }
 
   private isBatch(): boolean {
@@ -335,11 +342,20 @@ export struct YuyuHomeCard {
     Column({ space: 2 }) {
       Text(this.data.title).fontSize(scaledFont(16, this.textSizeIndex))
         .lineHeight(scaledFont(21, this.textSizeIndex) + 'fp').fontColor(this.palette.ink)
-        .fontWeight(this.data.unread || this.data.state === 'new' || this.data.stacked ?
-          FontWeight.Bold : FontWeight.Medium)
-        .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
-      Row({ space: this.isBatch() ? 0 : 4 }) {
-        if (this.separateTotal()) {
+        .fontWeight(this.data.stacked ? FontWeight.Bold :
+          this.data.unread || this.data.state === 'new' ? 600 : FontWeight.Normal)
+        .maxLines(this.textSizeIndex > 2 ? 3 : 1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .opacity(this.data.away ? AWAY_LEFT : 1);
+      if (this.separateWaitingAction()) {
+        Text(this.data.subtitle).fontSize(scaledFont(13.5, this.textSizeIndex))
+          .lineHeight(scaledFont(18, this.textSizeIndex) + 'fp').fontColor(this.palette.att).width('100%');
+      }
+      Row({ space: this.isBatch() || this.data.unfold ? 0 : 4 }) {
+        if (this.data.line) {
+          WorkflowLineText({ line: this.data.line!, lines: this.textSizeIndex > 2 ? 3 : 1, placed: !this.data.unfold,
+            palette: this.palette, textSizeIndex: this.textSizeIndex })
+            .flexShrink(1);
+        } else if (this.separateTotal()) {
           SplitCounts({ running: this.data.counts?.running, waiting: this.data.counts?.waiting,
             total: this.data.counts?.rest, palette: this.palette, textSizeIndex: this.textSizeIndex,
             batch: true, chevron: 'chevron-right' });
@@ -359,6 +375,8 @@ export struct YuyuHomeCard {
                 Span((this.data.counts.running || this.data.counts.waiting ? ' · ' : '') + this.data.counts.rest)
                   .fontColor(this.palette.ink3);
               }
+            } else if (this.separateWaitingAction()) {
+              Span(this.data.detail ?? '').fontColor(this.palette.ink3);
             } else {
               Span(this.data.subtitle).fontColor(this.subtitleColor());
               if (this.data.detail) {
@@ -373,13 +391,18 @@ export struct YuyuHomeCard {
               .margin({ left: this.isBatch() ? 4 : 0 });
           }
         }
-        if (this.data.tag) {
+        if (this.data.unfold) {
+          WorkflowUnfold({ place: this.data.line?.place ?? '', label: this.data.unfold ?? '',
+            open: this.data.expanded ?? false, palette: this.palette, textSizeIndex: this.textSizeIndex,
+            onTap: (): void => this.onTag() });
+        } else if (this.data.tag) {
           Row() {
             Text(this.data.tag).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
               .flexShrink(1);
             YuyuIcon({ icon: this.data.expanded ? 'chevron-down' : 'chevron-right',
               iconSize: 12, tint: this.palette.ink3 });
-          }.padding({ left: 8, right: 5 }).constraintSize({ minHeight: 20, maxWidth: '65%' })
+          }.padding({ left: 8, right: 5 })
+            .constraintSize({ minHeight: 20, maxWidth: this.separateWaitingAction() ? '100%' : '65%' })
             .borderRadius(10).backgroundColor(this.palette.subtle)
             .responseRegion({ x: -4, y: -12, width: '110%', height: 44 })
             .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.data.tag)
@@ -405,7 +428,8 @@ export struct YuyuHomeCard {
       Column() {
         Row() {
           YuyuHomeMark({ data: this.data, palette: this.palette, language: this.language,
-            isDark: this.isDark, reduceMotion: this.reduceMotion });
+            isDark: this.isDark, reduceMotion: this.reduceMotion })
+            .opacity(this.data.away ? AWAY_LEFT : 1);
           this.Copy();
           if (this.data.toggleLabel) {
             YuyuHomeShorten({ label: this.data.toggleLabel, shortened: this.data.shortened ?? false,
@@ -433,12 +457,15 @@ export struct YuyuHomeCard {
 export struct YuyuHomeHeading {
   @Prop data: HomeHeadingData;
   @Prop palette: ThemePalette;
+  @Prop language: AppLanguage = 'en';
   @Prop clearBackground: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
   onTap: () => void = () => {};
   onAdd: () => void = () => {};
+  onRecord: () => void = () => {};
+  onReadMoved: () => void = () => {};
   onLongPress: () => void = () => {};
 
   private card(): boolean {
@@ -582,6 +609,11 @@ export struct YuyuHomeHeading {
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .onClick((): void => this.onTap())
           .gesture(LongPressGesture().onAction((): void => this.onLongPress()));
+        if (this.data.record) {
+          WorkflowRecordPill({ count: this.data.record ?? 0, palette: this.palette, language: this.language,
+            textSizeIndex: this.textSizeIndex, onTap: (): void => this.onRecord() })
+            .margin({ left: 4, right: this.data.addLabel && !this.data.offline ? 6 : 0 });
+        }
         if (this.data.addLabel && !this.data.offline) {
           Stack() {
             YuyuIcon({ icon: 'plus', iconSize: 20, tint: this.palette.ink3 });
@@ -590,6 +622,11 @@ export struct YuyuHomeHeading {
         }
       }.width('100%').padding({ left: 12, right: this.data.addLabel ? 4 : 16 })
         .opacity(this.data.offline ? 0.56 : 1);
+      if (this.data.moved?.length) {
+        WorkflowMovedNotice({ lines: this.data.moved ?? [], palette: this.palette, language: this.language,
+          textSizeIndex: this.textSizeIndex, onRead: (): void => this.onReadMoved() })
+          .margin({ bottom: 8 });
+      }
     }.width('100%')
       .backgroundColor(this.card() ? this.palette.card : (this.clearBackground ? Color.Transparent : this.palette.desk))
       .borderRadius(this.card() ? {

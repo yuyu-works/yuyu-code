@@ -58,6 +58,9 @@ class FakeWebContents extends EventEmitter {
   reloadCount = 0
   reloadIgnoringCacheCount = 0
   reloadHandler: (() => void) | null = null
+  stopCount = 0
+  stopHandler: (() => void) | null = null
+  loadUrlHandler: ((url: string) => Promise<void>) | null = null
   readonly navigationHistory = {
     canGoBack: () => this.historyIndex > 0,
     canGoForward: () =>
@@ -74,6 +77,7 @@ class FakeWebContents extends EventEmitter {
   }
   scriptsAtLoad: Record<string, unknown>[] = []
   readonly loadedUrls: string[] = []
+  readonly loadedCalls: Array<{ url: string; options?: Electron.LoadURLOptions }> = []
   url = ''
   title = ''
   destroyed = false
@@ -99,11 +103,16 @@ class FakeWebContents extends EventEmitter {
     this.on('-run-dialog', () => {})
   }
 
-  async loadURL(url: string): Promise<void> {
+  async loadURL(url: string, options?: Electron.LoadURLOptions): Promise<void> {
     this.scriptsAtLoad = this.debugger.commands.flatMap(({ method, params }) =>
       method === 'Page.addScriptToEvaluateOnNewDocument' && params ? [params] : [],
     )
     this.loadedUrls.push(url)
+    this.loadedCalls.push({ url, ...(options ? { options } : {}) })
+    if (this.loadUrlHandler) {
+      await this.loadUrlHandler(url)
+      return
+    }
     this.url = url
   }
 
@@ -114,6 +123,11 @@ class FakeWebContents extends EventEmitter {
   reload(): void {
     this.reloadCount += 1
     this.reloadHandler?.()
+  }
+
+  stop(): void {
+    this.stopCount += 1
+    this.stopHandler?.()
   }
 
   reloadIgnoringCache(): void {
@@ -295,6 +309,19 @@ class FakeBrowserWindow extends EventEmitter {
 
 const createdViews = vi.hoisted(() => [] as FakeWebContentsView[])
 const closeAllConnectionsSpy = vi.hoisted(() => vi.fn(async () => {}))
+const openExternalSpy = vi.hoisted(() => vi.fn(async () => {}))
+const webRequestHooks = vi.hoisted(() => ({
+  onBeforeRequest: null as
+    | ((
+        details: Electron.OnBeforeRequestListenerDetails,
+        callback: (response: Electron.CallbackResponse) => void,
+      ) => void)
+    | null,
+  onSendHeaders: null as ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
+  onResponseStarted: null as ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
+  onErrorOccurred: null as ((details: Electron.OnErrorOccurredListenerDetails) => void) | null,
+  onBeforeRedirect: null as ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
+}))
 
 vi.mock('electron', () => ({
   BrowserWindow: FakeBrowserWindow,
@@ -310,7 +337,34 @@ vi.mock('electron', () => ({
       setUserAgent: () => {},
       webRequest: {
         onBeforeSendHeaders: () => {},
-        onBeforeRequest: () => {},
+        onSendHeaders: (
+          listener: ((details: Electron.OnSendHeadersListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onSendHeaders = listener
+        },
+        onResponseStarted: (
+          listener: ((details: Electron.OnResponseStartedListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onResponseStarted = listener
+        },
+        onBeforeRequest: (
+          listener:
+            | ((
+                details: Electron.OnBeforeRequestListenerDetails,
+                callback: (response: Electron.CallbackResponse) => void,
+              ) => void)
+            | null,
+        ) => {
+          webRequestHooks.onBeforeRequest = listener
+        },
+        onErrorOccurred: (listener: typeof webRequestHooks.onErrorOccurred) => {
+          webRequestHooks.onErrorOccurred = listener
+        },
+        onBeforeRedirect: (
+          listener: ((details: Electron.OnBeforeRedirectListenerDetails) => void) | null,
+        ) => {
+          webRequestHooks.onBeforeRedirect = listener
+        },
       },
       setPermissionRequestHandler: () => {},
       setPermissionCheckHandler: () => {},
@@ -322,7 +376,7 @@ vi.mock('electron', () => ({
     }),
   },
   shell: {
-    openExternal: vi.fn(async () => {}),
+    openExternal: openExternalSpy,
   },
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
@@ -360,6 +414,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const states: BrowserState[] = []
     const findResults: BrowserFindResult[] = []
     const dialogsOpened: { tabId: string; type: string; accepted: boolean }[] = []
+    const navigationNotices: { tabId: string; message: string }[] = []
     const originRequests: { id: number; sessionId: string; origin: string }[] = []
     const originAnswers: { id: number; sessionId: string; decision: BrowserOriginAnswer }[] = []
 
@@ -382,6 +437,9 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       },
       dialogOpened: (tabId, type, accepted) => {
         dialogsOpened.push({ tabId, type, accepted })
+      },
+      navigationNotice: (tabId, message) => {
+        navigationNotices.push({ tabId, message })
       },
       control: (sessionId) =>
         options?.linkControl ? toolsRef.current!.control(sessionId) : currentControl,
@@ -451,6 +509,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       states,
       findResults,
       dialogsOpened,
+      navigationNotices,
       hiddenWindows,
       originRequests,
       originAnswers,
@@ -873,7 +932,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const dtVisBeforePageFreeze = dtView.visibilityChanges.length
 
     // 1. An overlay covering only the top page freezes the page without hiding or touching DevTools.
-    expect(await views.freeze(sessionId)).toBe(pageStill)
+    expect(await views.freeze(sessionId)).toEqual({ still: pageStill })
     expect(pageView.visible).toBe(false)
     expect(pageView.webContents.backgroundThrottling).toBe(false)
     expect(dtView.visible).toBe(true)
@@ -914,7 +973,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       views.freeze(sessionId),
       views.freezeDevTools(sessionId),
     ])
-    expect(frozenPage).toBe(pageStill)
+    expect(frozenPage).toEqual({ still: pageStill })
     expect(frozenDt).toEqual({ still: dtStill })
     expect(pageView.visible).toBe(false)
     expect(dtView.visible).toBe(false)
@@ -2696,5 +2755,672 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       [1, 3],
       [1, 3],
     ])
+  })
+
+  it('hides the native view on freeze even while a page has not loaded or never answers, and keeps Stop/Reload usable (#10957)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-loading-menu-10957'
+    const pageBounds: BrowserBounds = { x: 400, y: 80, width: 700, height: 420, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, pageBounds)
+    views.newTab(sessionId)
+
+    // Simulate a never-answering URL: loadURL starts loading, but never commits a URL.
+    views.navigate(sessionId, 'http://127.0.0.1:18957/hang')
+    const pageView = createdViews[0]!
+    pageView.webContents.url = ''
+    pageView.webContents.loadUrlHandler = async () => {}
+    pageView.webContents.captureHandler = async () => ({
+      isEmpty: () => true,
+      toDataURL: () => '',
+    })
+
+    expect(pageView.visible).toBe(true)
+
+    // 1. Opening a dropdown menu over the loading/unanswered page must still hide the native view
+    // so menu items remain clickable, returning `{ still: null }`, and thaw restores visibility.
+    expect(await views.freeze(sessionId)).toEqual({ still: null })
+    expect(pageView.visible).toBe(false)
+    await views.thaw(sessionId)
+    expect(pageView.visible).toBe(true)
+
+    // 2. Even if a committed page returns an empty capture (e.g. hung renderer), freeze must still
+    // hide the native view instead of leaving it covering the menu.
+    pageView.webContents.url = 'http://127.0.0.1:18957/slow'
+    expect(await views.freeze(sessionId)).toEqual({ still: null })
+    expect(pageView.visible).toBe(false)
+    await views.thaw(sessionId)
+    expect(pageView.visible).toBe(true)
+
+    // 3. Annotation requires a loaded page and is refused while loading.
+    expect(await views.setAnnotate(sessionId, true)).toBe(false)
+
+    // 4. Stop cancels the pending load, and Reload re-requests the uncommitted lastUrl rather than
+    // calling a no-op webContents.reload() on an empty URL.
+    pageView.webContents.url = ''
+    views.stop(sessionId)
+    expect(pageView.webContents.stopCount).toBe(1)
+    const loadsBefore = pageView.webContents.loadedUrls.length
+    views.reload(sessionId)
+    expect(pageView.webContents.loadedUrls.slice(loadsBefore)).toEqual([
+      'http://127.0.0.1:18957/hang',
+    ])
+  })
+
+  it('ignores subframe will-redirect for origin prompts while keeping scheme blocking and main-frame gating (#11133)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, setControl } = await setup(win)
+    const sessionId = 'sess-subframe-redirect-11133'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    setControl({ kind: 'agent', acting: true })
+
+    views.agentNewTab(sessionId)
+    views.navigate(sessionId, 'http://127.0.0.1:3000/dashboard')
+    const view = createdViews.at(-1)!
+    const loadsBefore = view.webContents.loadedUrls.length
+
+    // 1. Subframe http(s) redirect via legacy positional `isMainFrame=false` arg: allowed without
+    // prompting or replacing the top-level page.
+    const subEventPositional = { preventDefault: vi.fn() }
+    view.webContents.emit(
+      'will-redirect',
+      subEventPositional,
+      'https://embed.unapproved.example/widget',
+      false,
+      false,
+    )
+    expect(subEventPositional.preventDefault).not.toHaveBeenCalled()
+    expect(originRequests).toHaveLength(0)
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+
+    // 2. Subframe http(s) redirect via Electron details `event.isMainFrame=false`: same behavior.
+    const subEventObject = { preventDefault: vi.fn(), isMainFrame: false }
+    view.webContents.emit('will-redirect', subEventObject, 'https://ads.unapproved.example/frame')
+    expect(subEventObject.preventDefault).not.toHaveBeenCalled()
+    expect(originRequests).toHaveLength(0)
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+
+    // 3. Disallowed schemes in subframes are still blocked unconditionally.
+    for (const badUrl of ['file:///etc/passwd', 'javascript:alert(1)', 'kettu-app://secret']) {
+      const badEvent = { preventDefault: vi.fn(), isMainFrame: false }
+      view.webContents.emit('will-redirect', badEvent, badUrl, false, false)
+      expect(badEvent.preventDefault).toHaveBeenCalledTimes(1)
+    }
+    expect(originRequests).toHaveLength(0)
+
+    // 4. Main-frame redirect (`isMainFrame=true` and omitted/fail-closed) MUST still block unapproved
+    // origins and never open them when denied.
+    const mainEvent = { preventDefault: vi.fn(), isMainFrame: true }
+    view.webContents.emit(
+      'will-redirect',
+      mainEvent,
+      'https://blocked-main.example/landing',
+      false,
+      true,
+    )
+    expect(mainEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(originRequests).toHaveLength(1)
+    expect(originRequests[0]).toMatchObject({ origin: 'https://blocked-main.example' })
+    views.answerOrigin(sessionId, originRequests[0]!.id, 'deny')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+
+    // Omitted isMainFrame fails closed (treated as main frame).
+    const unknownFrameEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-redirect', unknownFrameEvent, 'https://fail-closed.example/next')
+    expect(unknownFrameEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(originRequests).toHaveLength(2)
+    views.answerOrigin(sessionId, originRequests[1]!.id, 'deny')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+  })
+
+  it('does not downgrade approved cross-origin form POST to GET and informs both user and agent (#11208)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, originRequests, navigationNotices, setControl } = await setup(win)
+    const sessionId = 'sess-post-nav-11208'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    setControl({ kind: 'agent', acting: true })
+
+    const tabId = views.agentNewTab(sessionId)!
+    views.navigate(sessionId, 'http://127.0.0.1:3000/checkout')
+    const view = createdViews.at(-1)!
+    view.webContents.debugger.emit('message', {}, 'Page.frameNavigated', {
+      frame: { id: 'main-frame-1', url: 'http://127.0.0.1:3000/checkout' },
+    })
+    const loadsBefore = view.webContents.loadedUrls.length
+
+    // 1. Form POST arriving before will-navigate: approval records origin without calling loadURL.
+    view.webContents.debugger.emit('message', {}, 'Page.frameRequestedNavigation', {
+      frameId: 'main-frame-1',
+      disposition: 'currentTab',
+      url: 'https://pay.example/submit',
+      reason: 'formSubmissionPost',
+    })
+    const postEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', postEvent, 'https://pay.example/submit')
+    expect(postEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(originRequests).toHaveLength(1)
+
+    views.answerOrigin(sessionId, originRequests[0]!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(views.origins.needsAsking(sessionId, 'https://pay.example/submit')).toBe(false)
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'form-resubmit',
+      origin: 'https://pay.example',
+    })
+    expect(navigationNotices).toHaveLength(1)
+    expect(navigationNotices[0]!.tabId).toBe(tabId)
+    expect(navigationNotices[0]!.message).toMatch(/form submission|resubmit|submit the form again/i)
+
+    // Resubmitting now that pay.example is allowed passes straight through without prevention.
+    const retryEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', retryEvent, 'https://pay.example/submit')
+    expect(retryEvent.preventDefault).not.toHaveBeenCalled()
+
+    // 2. Late CDP Page.frameRequestedNavigation arriving after will-navigate (while prompt is open).
+    const lateEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', lateEvent, 'https://late-post.example/save')
+    expect(lateEvent.preventDefault).toHaveBeenCalledTimes(1)
+    view.webContents.debugger.emit('message', {}, 'Page.frameRequestedNavigation', {
+      frameId: 'main-frame-1',
+      disposition: 'currentTab',
+      url: 'https://late-post.example/save',
+      reason: 'formSubmissionPost',
+    })
+    const lateReq = originRequests.at(-1)!
+    views.answerOrigin(sessionId, lateReq.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'form-resubmit',
+      origin: 'https://late-post.example',
+    })
+
+    // 3. Denied form POST never opens or allows the origin.
+    view.webContents.debugger.emit('message', {}, 'Page.frameRequestedNavigation', {
+      frameId: 'main-frame-1',
+      disposition: 'currentTab',
+      url: 'https://denied-post.example/save',
+      reason: 'formSubmissionPost',
+    })
+    const deniedEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', deniedEvent, 'https://denied-post.example/save')
+    const deniedReq = originRequests.at(-1)!
+    views.answerOrigin(sessionId, deniedReq.id, 'deny')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(views.origins.needsAsking(sessionId, 'https://denied-post.example/save')).toBe(true)
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore)
+
+    // 4. Normal GET link after a POST still auto-opens on Allow.
+    view.webContents.debugger.emit('message', {}, 'Page.frameRequestedNavigation', {
+      frameId: 'main-frame-1',
+      disposition: 'currentTab',
+      url: 'https://docs.example/guide',
+      reason: 'anchorClick',
+    })
+    const getEvent = { preventDefault: vi.fn() }
+    view.webContents.emit('will-navigate', getEvent, 'https://docs.example/guide')
+    const getReq = originRequests.at(-1)!
+    views.answerOrigin(sessionId, getReq.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls.at(-1)).toBe('https://docs.example/guide')
+    expect(states.at(-1)?.notice).toBeNull()
+  })
+
+  it('handles 307/308 body-preserving redirects, missing-method fallback, and 302 GET redirects (#11208)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states, originRequests, setControl } = await setup(win)
+    const sessionId = 'sess-redirect-307-11208'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    setControl({ kind: 'agent', acting: true })
+
+    views.agentNewTab(sessionId)
+    views.navigate(sessionId, 'http://127.0.0.1:3000/start')
+    const view = createdViews.at(-1)!
+    const webContentsId = view.webContents.id
+
+    // 1. POST -> 307 redirect to unapproved origin during pending navigation: must NOT downgrade to GET.
+    const pendingNav = views.load(sessionId, 'http://127.0.0.1:3000/post-hop')
+    await new Promise((resolve) => setImmediate(resolve))
+    const loadsBefore307 = view.webContents.loadedUrls.length
+    webRequestHooks.onBeforeRequest?.(
+      {
+        id: 101,
+        url: 'http://127.0.0.1:3000/post-hop',
+        method: 'POST',
+        webContentsId,
+        resourceType: 'mainFrame',
+        referrer: '',
+        timestamp: Date.now(),
+        uploadData: [{ bytes: Buffer.from('a=1') }],
+      } as Electron.OnBeforeRequestListenerDetails,
+      () => {},
+    )
+    webRequestHooks.onBeforeRedirect?.({
+      id: 101,
+      url: 'http://127.0.0.1:3000/post-hop',
+      method: 'POST',
+      webContentsId,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      redirectURL: 'https://target-307.example/finish',
+      statusCode: 307,
+      statusLine: 'HTTP/1.1 307 Temporary Redirect',
+      fromCache: false,
+    } as Electron.OnBeforeRedirectListenerDetails)
+    const ev307 = { preventDefault: vi.fn(), isMainFrame: true }
+    view.webContents.emit('will-redirect', ev307, 'https://target-307.example/finish', false, true)
+    expect(ev307.preventDefault).toHaveBeenCalledTimes(1)
+    const req307 = originRequests.at(-1)!
+    views.answerOrigin(sessionId, req307.id, 'session')
+
+    const navResult307 = await pendingNav
+    expect(navResult307.ok).toBe(false)
+    if (!navResult307.ok) {
+      expect(navResult307.code).toBeUndefined()
+      expect(navResult307.error).toMatch(/form submission|resubmit|submit the form again/i)
+    }
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore307)
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'form-resubmit',
+      origin: 'https://target-307.example',
+    })
+
+    // 2. 308 redirect with missing method and no known GET request fails safe (requires resubmit).
+    view.webContents.emit('did-navigate', {}, 'http://127.0.0.1:3000/clean', 200)
+    const loadsBefore308 = view.webContents.loadedUrls.length
+    webRequestHooks.onBeforeRedirect?.({
+      id: 102,
+      url: 'http://127.0.0.1:3000/clean',
+      method: '',
+      webContentsId,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      redirectURL: 'https://target-308-unknown.example/finish',
+      statusCode: 308,
+      statusLine: 'HTTP/1.1 308 Permanent Redirect',
+      fromCache: false,
+    } as Electron.OnBeforeRedirectListenerDetails)
+    const ev308 = { preventDefault: vi.fn(), isMainFrame: true }
+    view.webContents.emit(
+      'will-redirect',
+      ev308,
+      'https://target-308-unknown.example/finish',
+      false,
+      true,
+    )
+    views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls).toHaveLength(loadsBefore308)
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'form-resubmit',
+      origin: 'https://target-308-unknown.example',
+    })
+
+    // 2b. 307 redirect with missing method falls back to a prior GET main-frame request and auto-opens.
+    view.webContents.emit('did-navigate', {}, 'http://127.0.0.1:3000/get-known', 200)
+    webRequestHooks.onBeforeRequest?.(
+      {
+        id: 1025,
+        url: 'http://127.0.0.1:3000/get-known',
+        method: 'GET',
+        webContentsId,
+        resourceType: 'mainFrame',
+        referrer: '',
+        timestamp: Date.now(),
+      } as Electron.OnBeforeRequestListenerDetails,
+      () => {},
+    )
+    webRequestHooks.onBeforeRedirect?.({
+      id: 1025,
+      url: 'http://127.0.0.1:3000/get-known',
+      method: '',
+      webContentsId,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      redirectURL: 'https://target-307-from-get.example/page',
+      statusCode: 307,
+      statusLine: 'HTTP/1.1 307 Temporary Redirect',
+      fromCache: false,
+    } as Electron.OnBeforeRedirectListenerDetails)
+    const ev307FromGet = { preventDefault: vi.fn(), isMainFrame: true }
+    view.webContents.emit(
+      'will-redirect',
+      ev307FromGet,
+      'https://target-307-from-get.example/page',
+      false,
+      true,
+    )
+    views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls.at(-1)).toBe('https://target-307-from-get.example/page')
+
+    // 3. 307 redirect with GET method (or 302 from POST) still auto-opens via loadURL after Allow.
+    view.webContents.emit('did-navigate', {}, 'http://127.0.0.1:3000/get-hop', 200)
+    webRequestHooks.onBeforeRedirect?.({
+      id: 103,
+      url: 'http://127.0.0.1:3000/get-hop',
+      method: 'GET',
+      webContentsId,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      redirectURL: 'https://target-get-307.example/page',
+      statusCode: 307,
+      statusLine: 'HTTP/1.1 307 Temporary Redirect',
+      fromCache: false,
+    } as Electron.OnBeforeRedirectListenerDetails)
+    const evGet307 = { preventDefault: vi.fn(), isMainFrame: true }
+    view.webContents.emit(
+      'will-redirect',
+      evGet307,
+      'https://target-get-307.example/page',
+      false,
+      true,
+    )
+    views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls.at(-1)).toBe('https://target-get-307.example/page')
+
+    // POST -> 302 (Post/Redirect/Get): browser converts to GET, so Allow auto-opens.
+    view.webContents.emit('did-navigate', {}, 'http://127.0.0.1:3000/prg', 200)
+    webRequestHooks.onBeforeRequest?.(
+      {
+        id: 104,
+        url: 'http://127.0.0.1:3000/prg',
+        method: 'POST',
+        webContentsId,
+        resourceType: 'mainFrame',
+        referrer: '',
+        timestamp: Date.now(),
+      } as Electron.OnBeforeRequestListenerDetails,
+      () => {},
+    )
+    webRequestHooks.onBeforeRedirect?.({
+      id: 104,
+      url: 'http://127.0.0.1:3000/prg',
+      method: 'POST',
+      webContentsId,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      redirectURL: 'https://target-302.example/done',
+      statusCode: 302,
+      statusLine: 'HTTP/1.1 302 Found',
+      fromCache: false,
+    } as Electron.OnBeforeRedirectListenerDetails)
+    const ev302 = { preventDefault: vi.fn(), isMainFrame: true }
+    view.webContents.emit('will-redirect', ev302, 'https://target-302.example/done', false, true)
+    views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(view.webContents.loadedUrls.at(-1)).toBe('https://target-302.example/done')
+  })
+
+  it('forwards popup details.postBody to loadURL after approval and on MAX_SESSION_TABS reuse (#11208)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, originRequests, setControl } = await setup(win)
+    const sessionId = 'sess-popup-postbody-11208'
+    views.setStrictOrigins(sessionId, true)
+    views.show(sessionId, null, false)
+    setControl({ kind: 'agent', acting: true })
+
+    views.agentNewTab(sessionId)
+    views.navigate(sessionId, 'http://127.0.0.1:3000/form')
+    const opener = createdViews[0]!
+
+    // 1. Multipart form target="_blank" to unapproved origin: gated first, then forwards postData + boundary.
+    const postData: Electron.UploadRawData[] = [
+      {
+        type: 'rawData',
+        bytes: Buffer.from(
+          '--bound123\r\nContent-Disposition: form-data; name="k"\r\n\r\nv\r\n--bound123--',
+        ),
+      },
+    ]
+    const viewsBefore = createdViews.length
+    const res = opener.webContents.windowOpenHandler!({
+      url: 'https://popup-post.example/upload',
+      frameName: '_blank',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: {
+        contentType: 'multipart/form-data',
+        boundary: 'bound123',
+        data: postData,
+      },
+    } as Electron.HandlerDetails)
+    expect(res).toEqual({ action: 'deny' })
+    const popupView = createdViews[viewsBefore]!
+    expect(popupView.webContents.loadedCalls).toEqual([])
+
+    views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'session')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(popupView.webContents.loadedCalls).toEqual([
+      {
+        url: 'https://popup-post.example/upload',
+        options: {
+          postData,
+          extraHeaders: 'Content-Type: multipart/form-data; boundary=bound123',
+        },
+      },
+    ])
+
+    // 2. Denied popup with postBody never loads.
+    const viewsBeforeDeny = createdViews.length
+    opener.webContents.windowOpenHandler!({
+      url: 'https://popup-denied.example/post',
+      frameName: '_blank',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: {
+        contentType: 'application/x-www-form-urlencoded',
+        data: [{ type: 'rawData', bytes: Buffer.from('a=1') }],
+      },
+    } as Electron.HandlerDetails)
+    const deniedPopup = createdViews[viewsBeforeDeny]!
+    views.answerOrigin(sessionId, originRequests.at(-1)!.id, 'deny')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(deniedPopup.webContents.loadedCalls).toEqual([])
+
+    // 3. MAX_SESSION_TABS reuse also forwards postBody on already-allowed origin.
+    while (views.agentTabs(sessionId).tabs.length < MAX_SESSION_TABS) {
+      views.agentNewTab(sessionId)
+    }
+    const urlEncodedData: Electron.UploadRawData[] = [
+      { type: 'rawData', bytes: Buffer.from('x=42') },
+    ]
+    const callsBefore = opener.webContents.loadedCalls.length
+    opener.webContents.windowOpenHandler!({
+      url: 'http://127.0.0.1:3000/target',
+      frameName: '_blank',
+      features: '',
+      disposition: 'foreground-tab',
+      referrer: { url: '', policy: 'default' },
+      postBody: {
+        contentType: 'application/x-www-form-urlencoded',
+        data: urlEncodedData,
+      },
+    } as Electron.HandlerDetails)
+    expect(opener.webContents.loadedCalls.slice(callsBefore)).toEqual([
+      {
+        url: 'http://127.0.0.1:3000/target',
+        options: {
+          postData: urlEncodedData,
+          extraHeaders: 'Content-Type: application/x-www-form-urlencoded',
+        },
+      },
+    ])
+  })
+
+  it('surfaces media-range-unsupported on ERR_FAILED (-2) without retrying and opens the media URL externally (#12499)', async () => {
+    openExternalSpy.mockClear()
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win)
+    const sessionId = 'sess-media-range-fail'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    const videoUrl = 'http://127.0.0.1:8765/monte_cristo_10min_1080p.mp4'
+    views.navigate(sessionId, videoUrl)
+    const view = createdViews.at(-1)!
+    const loadSpy = vi.spyOn(view.webContents, 'loadURL')
+
+    // Simple static server (e.g. python3 -m http.server) answers 200 OK without Accept-Ranges or 206.
+    webRequestHooks.onResponseStarted?.({
+      id: 124991,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.0 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'] },
+    })
+
+    // Chromium leaves webContents on chrome-error:// after main-frame ERR_FAILED (-2).
+    view.webContents.url = 'chrome-error://chromewebdata/'
+    view.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', videoUrl, true)
+
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'media-range-unsupported',
+      url: videoUrl,
+    })
+    // No automatic reload or repeated navigation triggered.
+    expect(loadSpy).not.toHaveBeenCalled()
+
+    // One-click "Open in external browser" opens the original media URL even from chrome-error://.
+    views.openExternal(sessionId)
+    expect(openExternalSpy).toHaveBeenCalledWith(videoUrl)
+
+    // Navigating away clears the notice.
+    view.webContents.emit('did-start-navigation', {
+      url: 'http://127.0.0.1:8765/',
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    expect(states.at(-1)?.notice).toBeNull()
+  })
+
+  it('detects media subresource Range-206 failure and blank standalone MediaDocument errors without false positives (#12499)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views, states } = await setup(win)
+    const sessionId = 'sess-media-range-subresource'
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, { x: 0, y: 0, width: 1200, height: 800, radius: 0 })
+
+    // 1. Committed MediaDocument whose <video> Range request gets 200 OK and fails with ERR_FAILED.
+    const videoUrl = 'http://localhost:8765/clip.mp4'
+    views.navigate(sessionId, videoUrl)
+    const view = createdViews.at(-1)!
+    webRequestHooks.onSendHeaders?.({
+      id: 124992,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'media',
+      referrer: videoUrl,
+      timestamp: Date.now(),
+      requestHeaders: { Range: 'bytes=0-' },
+    })
+    webRequestHooks.onResponseStarted?.({
+      id: 124992,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'media',
+      referrer: videoUrl,
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.0 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'] },
+    })
+    webRequestHooks.onErrorOccurred?.({
+      id: 124992,
+      url: videoUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'media',
+      referrer: videoUrl,
+      timestamp: Date.now(),
+      fromCache: false,
+      error: 'net::ERR_FAILED',
+    })
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'media-range-unsupported',
+      url: videoUrl,
+    })
+
+    // 2. Range-capable local server (Accept-Ranges: bytes / 206) never triggers media-range-unsupported.
+    const rangeOkUrl = 'http://127.0.0.1:8765/ranged.mp4'
+    view.webContents.emit('did-start-navigation', {
+      url: rangeOkUrl,
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    webRequestHooks.onResponseStarted?.({
+      id: 124993,
+      url: rangeOkUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.1 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'], 'Accept-Ranges': ['bytes'] },
+    })
+    view.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', rangeOkUrl, true)
+    expect(states.at(-1)?.notice).toEqual({
+      kind: 'load-failed',
+      description: 'ERR_FAILED',
+    })
+
+    // 3. Standalone MediaDocument finishing with an errored <video> element surfaces the notice.
+    const silentFailUrl = 'http://127.0.0.1:8765/silent-blank.mp4'
+    view.webContents.url = silentFailUrl
+    view.webContents.executeJavaScriptHandler = async () => true
+    view.webContents.emit('did-start-navigation', {
+      url: silentFailUrl,
+      isMainFrame: true,
+      isSameDocument: false,
+    })
+    webRequestHooks.onResponseStarted?.({
+      id: 124994,
+      url: silentFailUrl,
+      method: 'GET',
+      webContentsId: view.webContents.id,
+      resourceType: 'mainFrame',
+      referrer: '',
+      timestamp: Date.now(),
+      fromCache: false,
+      statusCode: 200,
+      statusLine: 'HTTP/1.0 200 OK',
+      responseHeaders: { 'Content-Type': ['video/mp4'] },
+    })
+    view.webContents.emit('did-stop-loading')
+    await vi.waitFor(() =>
+      expect(states.at(-1)?.notice).toEqual({
+        kind: 'media-range-unsupported',
+        url: silentFailUrl,
+      }),
+    )
   })
 })

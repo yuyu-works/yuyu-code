@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
@@ -68,7 +70,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.secretFieldKeyboardOptions
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.model.BotChannelBindingPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelGroupState
@@ -113,7 +117,7 @@ fun BotChannelEntryScreen(
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val pairContext = LocalContext.current
 
     val hostState by host.state.collectAsState()
     val isOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
@@ -344,7 +348,7 @@ fun BotChannelEntryScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(cmd))
+                                            copySensitiveText(pairContext, "pairing-code", cmd)
                                             app.showToast(YuyuStrings.t("Copied"))
                                         },
                                 ) {
@@ -528,6 +532,11 @@ fun BotChannelEntryScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = binding?.enabled == true,
+                                enabled = isOnline,
+                                onCheckedChange = { updateBinding(BotChannelBindingPatch(enabled = it)) },
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -541,6 +550,7 @@ fun BotChannelEntryScreen(
                             checked = binding?.enabled == true,
                             enabled = isOnline,
                             onCheckedChange = { updateBinding(BotChannelBindingPatch(enabled = it)) },
+                            decorative = true,
                         )
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -745,6 +755,7 @@ private fun BotChannelConnectSheet(
                                 onValueChange = { values[field.key] = it },
                                 singleLine = true,
                                 visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                                keyboardOptions = secretFieldKeyboardOptions(field.isSecret),
                                 textStyle = YuyuType.code.copy(fontSize = 13.sp, color = colors.ink),
                                 cursorBrush = SolidColor(colors.control),
                                 modifier = Modifier.fillMaxWidth(),
@@ -945,6 +956,16 @@ fun BotWebhookDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = webhook.enabled,
+                                enabled = isOnline,
+                                onCheckedChange = { on ->
+                                    scope.launch {
+                                        host.updateBotWebhook(bot.id, webhook.id, BotWebhookInput(enabled = on))
+                                            .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
+                                    }
+                                },
+                            )
                             .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -965,6 +986,7 @@ fun BotWebhookDetailScreen(
                                         .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
                                 }
                             },
+                            decorative = true,
                         )
                     }
                     if (webhook.authMode == BotWebhookAuthMode.TOKEN && !webhook.authHeader.isNullOrBlank()) {
@@ -1303,15 +1325,15 @@ private fun BotWebhookAuthSection(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = colors.attTint,
-                border = BorderStroke(0.5.dp, colors.attRing),
+                color = colors.warningTint,
+                border = BorderStroke(0.5.dp, colors.warning.copy(alpha = 0.3f)),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    YuyuIconView(icon = YuyuIcon.Alert, size = 15.dp, tint = colors.att)
+                    YuyuIconView(icon = YuyuIcon.Alert, size = 15.dp, tint = colors.warning)
                     Text(
                         text = YuyuStrings.t("Anyone with this URL can trigger this Bot without a secret. Keep the maximum permission level as low as possible."),
                         style = YuyuType.tag.copy(lineHeight = 16.sp),
@@ -1474,6 +1496,7 @@ fun BotWebhookSecretSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val matchedWebhook = remember(result) {
         result.webhookId?.let { id -> result.bot.webhooks?.firstOrNull { it.id == id } }
@@ -1560,7 +1583,7 @@ fun BotWebhookSecretSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            clipboard.setText(AnnotatedString(result.secret))
+                            copySensitiveText(context, secretSectionTitle, result.secret)
                             onCopied()
                         }
                         .padding(14.dp),

@@ -36,6 +36,9 @@ internal enum class DiscoverSectionId {
     BotsAndAlerts,
     FromTheCommunity,
     Yours,
+
+    /** Servers of catalog groups this version has no section for. */
+    More,
 }
 
 /** Local installation match resolved for any Discover item. */
@@ -458,14 +461,16 @@ internal fun buildDiscoverHomeSections(
     val designItems = linkedMapOf<String, DiscoverEntry>()
     val docsDataItems = linkedMapOf<String, DiscoverEntry>()
     val botsAlertsItems = linkedMapOf<String, DiscoverEntry>()
+    val moreItems = linkedMapOf<String, DiscoverEntry>()
 
     catalog?.sections.orEmpty().forEach { sec ->
         val bucket = when (sec.id.lowercase(Locale.ROOT)) {
             "development" -> devItems
             "design" -> designItems
             "data", "productivity" -> docsDataItems
-            else -> null
-        } ?: return@forEach
+            "featured" -> return@forEach
+            else -> moreItems
+        }
         sec.items.forEach { srv ->
             val entry = srv.toDiscoverEntry(locale, settings)
             bucket.putIfAbsent(entry.key, entry)
@@ -537,6 +542,11 @@ internal fun buildDiscoverHomeSections(
             showSeeAll = yoursEntries.size > previewLimit,
         )
     }
+
+    // 5. More: the groups the catalog has and this version does not know, so none goes missing.
+    val sorted = devItems.keys + designItems.keys + docsDataItems.keys
+    sorted.forEach { moreItems.remove(it) }
+    addUseCase(DiscoverSectionId.More, moreItems)
 
     return sections
 }

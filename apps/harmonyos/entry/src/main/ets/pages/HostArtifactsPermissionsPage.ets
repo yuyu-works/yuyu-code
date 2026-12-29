@@ -156,7 +156,7 @@ export struct HostArtifactsPermissionsPage {
             }
             ForEach(this.consents, (c: ArtifactConsent) => {
               Row({ space: 10 }) {
-                YuyuIcon({ icon: 'artifacts', iconSize: 18, tint: this.palette.control });
+                YuyuIcon({ icon: 'artifacts', iconSize: 18, tint: this.palette.iconInk });
                 Column({ space: 2 }) {
                   Text(c.title).fontSize(14.5).fontWeight(600).fontColor(this.palette.ink).maxLines(1);
                   Text(`${this.capsSummary(c)}${c.project.length > 0 ? ' · ' + c.project.split(/[\\/]/).pop() : ''}`)

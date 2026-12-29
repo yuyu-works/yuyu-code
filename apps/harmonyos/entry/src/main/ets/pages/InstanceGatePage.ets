@@ -118,12 +118,12 @@ export struct InstanceGatePage {
   private ServerRow(icon: string, name: string, note: string, onTap: () => void) {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({ icon: icon, iconSize: 19, tint: this.palette().control });
+        YuyuIcon({ icon: icon, iconSize: 19, tint: this.palette().iconInk });
       }
       .width(40)
       .height(40)
       .borderRadius(11)
-      .backgroundColor(this.palette().controlTint)
+      .backgroundColor(this.palette().subtle)
       .accessibilityLevel('no');
 
       Column({ space: 2 }) {
@@ -190,14 +190,14 @@ export struct InstanceGatePage {
           YuyuIcon({
             icon: this.instanceState.gate === 'managed_server' ? 'shield-check' : 'alert',
             iconSize: 26,
-            tint: this.instanceState.gate === 'managed_server' ? this.palette().control : this.palette().warning,
+            tint: this.instanceState.gate === 'managed_server' ? this.palette().ink2 : this.palette().warning,
           });
         }
         .width(56)
         .height(56)
         .borderRadius(16)
         .backgroundColor(
-          this.instanceState.gate === 'managed_server' ? this.palette().controlTint : this.palette().warningTint,
+          this.instanceState.gate === 'managed_server' ? this.palette().subtle : this.palette().warningTint,
         )
         .accessibilityLevel('no');
 

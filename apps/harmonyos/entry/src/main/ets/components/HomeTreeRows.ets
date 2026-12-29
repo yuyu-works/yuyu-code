@@ -5,6 +5,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import {
   computeStepDurationMs,
+  effectiveSessionPinScope,
   latestStepNeed,
   latestStepRound,
   rawSessionIdOf,
@@ -12,6 +13,8 @@ import {
   startedTaskSteps,
   waitingOnBackgroundText,
   workflowLocaleName,
+  workflowSourceId,
+  workflowStepAt,
   workflowStepName,
 } from '@yuyu/kit';
 import type {
@@ -27,6 +30,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
+import { relativeTimeText } from '../theme/BotV2Strings';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { sessionReasonText } from './RequestCopy';
 import { BackgroundWait } from './BackgroundWait';
@@ -34,12 +38,19 @@ import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { fill, returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { asksToStart } from '../yuyu/YuyuWorkflowSuggestion';
+import { sourceRowLine, workflowNeed, workflowRingStates, workflowRowLine } from '../yuyu/YuyuWorkflowWords';
+import type { WorkflowLine } from '../yuyu/YuyuWorkflowWords';
 import { AgentBubble } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
+import { archiveSessionWithPinUndo } from './PinPlaceSheet';
+import { SubagentCountBadge } from './SubagentRows';
 import { SwarmSidebarMemberRows } from './SwarmMarks';
 import { TaskMark } from './TaskRing';
 import { TurnDots } from './TurnDots';
+import { WorkflowLineText, WorkflowUnfold } from './WorkflowCardParts';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { Scrim } from './Scrim';
 
@@ -135,10 +146,38 @@ export function homeNodeKey(node: HomeNode, view?: TaskViewSummary): string {
   if (node.kind === 'task' && node.task !== undefined) {
     const t = node.task;
     const viewSig = view !== undefined ? `${view.rounds.length}:${view.needs.length}:${view.workflow !== undefined ? 1 : 0}` : '';
-    return `${node.id}|${t.updatedAt}|${t.status}|${t.unread ? 1 : 0}|${t.pinnedAt ?? 0}|${stepStatesKey(t.steps)}|${viewSig}|${childParts.join(',')}`;
+    return `${node.id}|${t.updatedAt}|${t.status}|${t.unread ? 1 : 0}|${t.pinnedAt ?? 0}|${t.pinScope ?? ''}|${stepStatesKey(t.steps)}|${viewSig}|${childParts.join(',')}`;
   }
   const s = node.session;
-  return `${node.id}|${s?.updatedAt ?? 0}|${s?.phase ?? ''}|${s?.unread ? 1 : 0}|${s?.pinnedAt ?? 0}|${s?.lastTurnReason ?? ''}|${node.subagents.length}|${childParts.join(',')}`;
+  const subSig = node.subagents.map((sa: SessionSummary): string =>
+    `${sa.id}:${sa.status ?? ''}:${sa.phase}:${sa.pendingRequestCount}`).join(',');
+  return `${node.id}|${s?.updatedAt ?? 0}|${s?.phase ?? ''}|${s?.unread ? 1 : 0}|${s?.pinnedAt ?? 0}|${s?.pinScope ?? ''}|${s?.lastTurnReason ?? ''}|${s?.stillRunningSubagents ?? 0}|${subSig}|${childParts.join(',')}`;
+}
+
+/** How long ago a computer went out of reach, while it is. */
+export function homeAway(store: AppStore, hostId: string, nowMs: number, language: AppLanguage): string | undefined {
+  return store.isHostCutOff(hostId) ? relativeTimeText(store.hostOfflineSince[hostId], language, nowMs) : undefined;
+}
+
+/** What a row says of workflows: how its own goes, or what became of the one its conversation started. */
+export function homeWorkflowLine(
+  store: AppStore,
+  node: HomeNode,
+  nowMs: number,
+  language: AppLanguage,
+): WorkflowLine | undefined {
+  const when = (at: number): string => relativeTimeText(store.onPhoneClock(node.hostId, at), language, nowMs);
+  const task = node.task;
+  if (task !== undefined) {
+    // One that no conversation started shows what it changed once it is done.
+    if (task.status === 'done' && workflowSourceId(task) === undefined) return undefined;
+    return workflowRowLine(task, homeAway(store, node.hostId, nowMs, language), when(task.endedAt ?? task.updatedAt),
+      language, store.taskViews[`${node.hostId}/${task.id}`]);
+  }
+  const session = node.session;
+  if (session === undefined) return undefined;
+  const asks = node.needsYou && asksToStart(store.pendingAsksBySession[session.id]?.requests);
+  return sourceRowLine(session, store.tasks, asks ? 'asks' : node.needsYou || node.running ? 'busy' : 'quiet', when, language);
 }
 
 interface ChildRenderState {
@@ -233,7 +272,6 @@ export struct HomeTreeChildRow {
   }
 
   private childTitle(view: TaskViewSummary | undefined): string {
-    if (this.child.startedHere) return this.strings.taskStartedHere;
     if (this.child.kind === 'session' && this.child.session !== undefined) {
       return this.child.session.title;
     }
@@ -245,8 +283,8 @@ export struct HomeTreeChildRow {
 
   private stateColor(state: ChildRenderState): string {
     if (state.kind === 'asks') return this.palette.att;
-    if (state.kind === 'needs_you') return this.palette.warning;
-    if (state.kind === 'done') return this.child.startedHere ? this.palette.ink3 : this.palette.success;
+    if (state.kind === 'needs_you') return this.palette.att;
+    if (state.kind === 'done') return this.palette.success;
     if (state.kind === 'failed') return this.palette.dangerStrong;
     return this.palette.ink3;
   }
@@ -317,15 +355,7 @@ export struct HomeTreeChildRow {
     Row({ space: 9 }) {
       // Child leading bubble mark (24vp)
       Stack({ alignContent: Alignment.Center }) {
-        if (this.child.startedHere) {
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'chat', iconSize: 13, tint: this.palette.ink2 });
-          }
-          .width(CHILD_MARK_SIZE)
-          .height(CHILD_MARK_SIZE)
-          .borderRadius(CHILD_MARK_SIZE / 2)
-          .backgroundColor(this.palette.subtle);
-        } else if (this.child.agentId !== undefined && this.child.agentId.length > 0) {
+        if (this.child.agentId !== undefined && this.child.agentId.length > 0) {
           AgentBubble({
             agentId: this.child.agentId,
             agentName: this.child.session?.agentName ?? this.child.agentId,
@@ -391,7 +421,15 @@ export struct HomeTreeChildRow {
               .flexShrink(0);
           }
 
-          if (this.runningSubagentCount() > 0) {
+          if (this.child.sessionId !== undefined && this.child.sessionId.length > 0) {
+            SubagentCountBadge({
+              store: this.store,
+              sessionId: this.child.sessionId,
+              palette: this.palette,
+              strings: this.strings,
+              compact: true,
+            });
+          } else if (this.runningSubagentCount() > 0) {
             Row({ space: 3 }) {
               YuyuIcon({ icon: 'subagent', iconSize: 12, tint: this.palette.ink3 });
               Text(`${this.runningSubagentCount()}`)
@@ -437,7 +475,7 @@ export struct HomeTreeChildRow {
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'running') {
         if (resolveChildState(this.child, this.node, this.taskView(), this.strings).since !== undefined) {
           Text(formatElapsedUnits(
-            Math.max(0, (this.nowMs - (resolveChildState(this.child, this.node, this.taskView(), this.strings).since ?? this.nowMs)) / 1000),
+            Math.max(0, (this.nowMs - this.store.onPhoneClock(this.node.hostId, resolveChildState(this.child, this.node, this.taskView(), this.strings).since ?? this.nowMs)) / 1000),
             this.strings.localeCode
           ))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -452,22 +490,15 @@ export struct HomeTreeChildRow {
           brief: true,
         });
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'done') {
-        if (this.child.startedHere && this.child.session !== undefined) {
-          Text(formatClockTime(this.child.session.updatedAt, this.strings))
+        YuyuIcon({ icon: 'check', iconSize: 12.5, tint: this.palette.success });
+        if (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs !== undefined) {
+          Text(formatElapsedUnits(
+            (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs ?? 0) / 1000,
+            this.strings.localeCode
+          ))
             .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
+            .fontColor(this.palette.success)
             .maxLines(1);
-        } else {
-          YuyuIcon({ icon: 'check', iconSize: 12.5, tint: this.palette.success });
-          if (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs !== undefined) {
-            Text(formatElapsedUnits(
-              (resolveChildState(this.child, this.node, this.taskView(), this.strings).tookMs ?? 0) / 1000,
-              this.strings.localeCode
-            ))
-              .fontSize(scaledFont(13, this.store.textSizeIndex))
-              .fontColor(this.palette.success)
-              .maxLines(1);
-          }
         }
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'failed') {
         YuyuIcon({ icon: 'alert-circle', iconSize: 13.5, tint: this.palette.dangerStrong });
@@ -478,7 +509,7 @@ export struct HomeTreeChildRow {
       } else if (resolveChildState(this.child, this.node, this.taskView(), this.strings).kind === 'needs_you') {
         Text(resolveChildState(this.child, this.node, this.taskView(), this.strings).needLabel ?? this.strings.taskNeedsYou)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.warning)
+          .fontColor(this.palette.att)
           .maxLines(1);
       } else {
         YuyuIcon({ icon: 'timer', iconSize: 13, tint: this.palette.faint });
@@ -513,9 +544,21 @@ export struct HomeTaskNodeCard {
     return this.store.taskViews[`${this.node.hostId}/${this.task().id}`];
   }
 
+  private isAway(): boolean {
+    return this.store.isHostCutOff(this.node.hostId);
+  }
+
+  /** Once it ended, or while nobody knows how far it is, its steps are on its own page. */
+  private unfolds(): boolean {
+    return this.task().status === 'running' && !this.isAway() && this.node.children.length > 0;
+  }
+
   private isOpen(): boolean {
-    const choice = this.store.homeFolds[this.node.id];
-    return choice !== undefined ? choice : this.node.opensByItself;
+    return this.unfolds() && (this.store.homeFolds[this.node.id] ?? this.node.opensByItself);
+  }
+
+  private line(): WorkflowLine | undefined {
+    return homeWorkflowLine(this.store, this.node, this.nowMs, this.strings.language);
   }
 
   private isHostConnected(): boolean {
@@ -531,23 +574,9 @@ export struct HomeTaskNodeCard {
     return false;
   }
 
-  private activeStepLabel(view: TaskViewSummary | undefined): string {
-    const task = this.task();
-    const current: TaskStepSummary[] = [];
-    for (let i = 0; i < task.steps.length; i++) {
-      const s = task.steps[i];
-      if (s.state === 'running' || s.state === 'needs_you' || s.state === 'error') {
-        current.push(s);
-      }
-    }
-    if (current.length === 0) {
-      for (let i = 0; i < task.steps.length; i++) {
-        if (task.steps[i].state === 'waiting') current.push(task.steps[i]);
-      }
-    }
-    if (current.length === 0) return workflowLocaleName(view, task, this.strings.localeCode);
-    const first = workflowStepName(view, current[0], this.strings.localeCode);
-    return current.length > 1 ? `${first} +${current.length - 1}` : first;
+  private placeLabel(): string {
+    return fill(returnCopy(this.strings.language).stepOf, 'at', String(workflowStepAt(this.task())),
+      'total', String(this.task().steps.length));
   }
 
   private endedPullRequest(): PullRequestRef | undefined {
@@ -564,24 +593,20 @@ export struct HomeTaskNodeCard {
   private trailingTime(): string {
     const task = this.task();
     if (task.status !== 'running') {
-      return formatClockTime(task.updatedAt, this.strings);
+      return formatClockTime(this.store.onPhoneClock(this.node.hostId, task.updatedAt), this.strings);
     }
-    const stepText = task.at !== undefined ? `${task.at}/${task.steps.length}` : '';
-    if (!this.isHostConnected() || stepText.length === 0) {
-      return stepText;
-    }
+    if (!this.isHostConnected()) return '';
     if (this.node.group === 'needs_you') {
-      return `${stepText} · ${formatShortRelative(task.updatedAt, this.nowMs, this.strings)}`;
+      return formatShortRelative(this.store.onPhoneClock(this.node.hostId, task.updatedAt), this.nowMs, this.strings);
     }
-    const seconds = Math.max(0, Math.floor((this.nowMs - task.createdAt) / 1000));
-    const elapsed = seconds < 60
+    const seconds = Math.max(0, Math.floor((this.nowMs - this.store.onPhoneClock(this.node.hostId, task.createdAt)) / 1000));
+    return seconds < 60
       ? fmt(this.strings.ovSecondsShort, seconds)
       : fmt(this.strings.homeMinutes, Math.floor(seconds / 60));
-    return `${stepText} · ${elapsed}`;
   }
 
   private toggleFold(): void {
-    if (this.node.children.length === 0) return;
+    if (!this.unfolds()) return;
     if (this.store.reduceMotion) {
       this.store.toggleHomeNodeFold(this.node.id, this.node.opensByItself);
     } else {
@@ -591,11 +616,64 @@ export struct HomeTaskNodeCard {
     }
   }
 
+  @Builder
+  private Facts() {
+    Row({ space: 10 }) {
+      Row({ space: 4 }) {
+        ProjectIconMark({
+          icon: this.task().projectPath !== undefined
+            ? this.store.projectIconFor(this.task().hostId, this.task().projectPath!) : undefined,
+          markSize: 13,
+          fallbackKind: this.task().projectName.length > 0 ? 'line' : 'dashed',
+          repo: this.task().projectPath !== undefined
+            ? this.store.projectIsRepo(this.task().hostId, this.task().projectPath!) : false,
+          defaultIconTint: this.palette.ink3,
+          palette: this.palette,
+        });
+        Text(this.task().projectName.length > 0 ? this.task().projectName : this.strings.homeNoProject)
+          .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1);
+      }
+      .flexShrink(1);
+
+      if (this.endedPullRequest() !== undefined) {
+        Row({ space: 3 }) {
+          YuyuIcon({
+            icon: this.endedPullRequest()!.state === 'merged' ? 'merge' : 'pr',
+            iconSize: 13,
+            tint: prColor(this.endedPullRequest()!, this.palette),
+          });
+          Text(`#${this.endedPullRequest()?.number ?? ''}`)
+            .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .maxLines(1);
+        }
+        .flexShrink(0);
+      } else if (workflowLocaleName(this.taskView(), this.task(), this.strings.localeCode).length > 0) {
+        Row({ space: 4 }) {
+          YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.ink3 });
+          Text(workflowLocaleName(this.taskView(), this.task(), this.strings.localeCode))
+            .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1);
+        }
+        .flexShrink(1);
+      }
+    }
+    .layoutWeight(1)
+    .alignItems(VerticalAlign.Center);
+  }
+
   build() {
     Column() {
-      // Parent workflow task row with left chevron and downward tree stub when expanded
+      // Parent workflow task row with a downward tree stub when expanded
       Stack({ alignContent: Alignment.TopStart }) {
-        if (this.node.children.length > 0 && this.isOpen() && this.parentRowHeight > PARENT_MARK_BOTTOM + 2) {
+        if (this.isOpen() && this.parentRowHeight > PARENT_MARK_BOTTOM + 2) {
           Column()
             .width(1)
             .height(this.parentRowHeight - (PARENT_MARK_BOTTOM + 2))
@@ -608,19 +686,19 @@ export struct HomeTaskNodeCard {
           // Segmented progress ring mark with optional orange AskDot
           Stack({ alignContent: Alignment.TopEnd }) {
             TaskMark({
-              statesKey: stepStatesKey(this.task().steps),
+              statesKey: workflowRingStates(this.task(), this.isAway()),
               ended: this.task().status === 'dropped' || this.task().status === 'cancelled',
               bubbleSize: PARENT_BUBBLE_SIZE,
               bubbleColor: this.palette.subtle,
               okColor: this.palette.ok,
               foxColor: this.palette.fox,
-              amberColor: this.palette.limitWarn,
+              waitsColor: this.palette.attDot,
               dangerColor: this.palette.dangerStrong,
               trackColor: this.palette.ringTrack,
-              offColor: this.palette.lineSubtle,
+              offColor: this.palette.ringTrack,
               reduceMotion: this.store.reduceMotion,
             });
-            if (this.node.needsYou && !(this.isOpen() && this.childAsks())) {
+            if (this.node.needsYou && !this.isAway() && !(this.isOpen() && this.childAsks())) {
               Column()
                 .width(10)
                 .height(10)
@@ -644,7 +722,7 @@ export struct HomeTaskNodeCard {
                 .wordBreak(WordBreak.BREAK_ALL)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              if (this.task().pinnedAt !== undefined) {
+              if (effectiveSessionPinScope(this.task().pinnedAt, this.task().pinScope) === 'project') {
                 YuyuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
               }
               if (this.task().unread) {
@@ -660,68 +738,32 @@ export struct HomeTaskNodeCard {
             .width('100%')
             .alignItems(VerticalAlign.Center);
 
-            // Subtitle facts line: project + workflow/step/PR + optional host
+            // How it goes, or what it was about once it is done, + optional host
             Row({ space: 8 }) {
-              Row({ space: 10 }) {
-                Row({ space: 4 }) {
-                  ProjectIconMark({
-                    icon: this.task().projectPath !== undefined
-                      ? this.store.projectIconFor(this.task().hostId, this.task().projectPath!) : undefined,
-                    markSize: 13,
-                    fallbackKind: this.task().projectName.length > 0 ? 'line' : 'dashed',
-                    repo: this.task().projectPath !== undefined
-                      ? this.store.projectIsRepo(this.task().hostId, this.task().projectPath!) : false,
-                    defaultIconTint: this.palette.ink3,
-                    palette: this.palette,
-                  });
-                  Text(this.task().projectName.length > 0 ? this.task().projectName : this.strings.homeNoProject)
-                    .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .flexShrink(1);
-                }
-                .flexShrink(1);
-
-                if (this.task().status === 'running') {
-                  Row({ space: 4 }) {
-                    YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.ink3 });
-                    Text(this.activeStepLabel(this.taskView()))
-                      .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink3)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .flexShrink(1);
-                  }
-                  .flexShrink(1);
-                } else if (this.endedPullRequest() !== undefined) {
-                  Row({ space: 3 }) {
-                    YuyuIcon({
-                      icon: this.endedPullRequest()!.state === 'merged' ? 'merge' : 'pr',
-                      iconSize: 13,
-                      tint: prColor(this.endedPullRequest()!, this.palette),
+              if (this.line() !== undefined) {
+                Row() {
+                  WorkflowLineText({
+                    line: this.line()!, placed: !this.unfolds(), palette: this.palette,
+                    textSizeIndex: this.store.textSizeIndex,
+                  }).flexShrink(1);
+                  if (this.unfolds()) {
+                    WorkflowUnfold({
+                      place: this.line()?.place ?? '', open: this.isOpen(), label: this.placeLabel(),
+                      palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+                      onTap: (): void => this.toggleFold(),
                     });
-                    Text(`#${this.endedPullRequest()?.number ?? ''}`)
-                      .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink)
-                      .maxLines(1);
                   }
-                  .flexShrink(0);
-                } else if (workflowLocaleName(this.taskView(), this.task(), this.strings.localeCode).length > 0) {
-                  Row({ space: 4 }) {
-                    YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.ink3 });
-                    Text(workflowLocaleName(this.taskView(), this.task(), this.strings.localeCode))
-                      .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink3)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .flexShrink(1);
-                  }
-                  .flexShrink(1);
                 }
+                .layoutWeight(1)
+                .alignItems(VerticalAlign.Center);
+                if (this.task().status === 'running' && !this.isAway() && workflowNeed(this.task()) === undefined) {
+                  TurnDots({
+                    phase: 'chase', color: this.palette.fox, dotGridSize: 12, reduceMotion: this.store.reduceMotion,
+                  });
+                }
+              } else {
+                this.Facts();
               }
-              .layoutWeight(1)
-              .alignItems(VerticalAlign.Center);
 
               if (this.store.hosts.length > 1 && this.store.selectedHostId === null) {
                 Text(this.node.hostName)
@@ -749,26 +791,6 @@ export struct HomeTaskNodeCard {
             this.parentRowHeight = h;
           }
         });
-
-        // Left fold chevron sitting cleanly in the left margin before the ring bubble
-        if (this.node.children.length > 0) {
-          Stack({ alignContent: Alignment.TopStart }) {
-            Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.faint });
-            }
-            .width(16)
-            .height(PARENT_BUBBLE_SIZE)
-            .margin({ left: 3, top: PARENT_TOP_PAD })
-            .rotate({ angle: this.isOpen() ? 90 : 0 })
-            .animation({ duration: this.store.reduceMotion ? 0 : 240, curve: Curve.EaseOut });
-          }
-          .width(56)
-          .height(52)
-          .accessibilityText(this.isOpen() ? this.strings.taskCollapse : this.strings.taskExpand)
-          .onClick(() => {
-            this.toggleFold();
-          });
-        }
       }
       .width('100%')
       .opacity(this.isHostConnected() ? 1 : 0.45)
@@ -787,7 +809,7 @@ export struct HomeTaskNodeCard {
       });
 
       // Expanded workflow conversation group children
-      if (this.node.children.length > 0 && this.isOpen()) {
+      if (this.isOpen()) {
         Column() {
           ForEach(this.node.children, (child: HomeChild) => {
             HomeTreeChildRow({
@@ -838,6 +860,10 @@ export struct HomeSessionNodeCard {
 
   private hasChildren(): boolean {
     return this.node.children.length > 0;
+  }
+
+  private line(): WorkflowLine | undefined {
+    return homeWorkflowLine(this.store, this.node, this.nowMs, this.strings.language);
   }
 
   private activeSubagentCount(): number {
@@ -901,6 +927,10 @@ export struct HomeSessionNodeCard {
                 bubbleColor: this.palette.subtle,
                 ink: this.palette.ink,
                 bubbleSize: PARENT_BUBBLE_SIZE,
+                accountColor: (this.node.needsYou && !this.isOpen()) || this.node.running
+                  ? ''
+                  : this.store.agentDotColor(this.session().hostId, this.session().agentId),
+                dotRingColor: this.palette.app,
               });
             }
             if (this.node.needsYou && !this.isOpen()) {
@@ -911,7 +941,7 @@ export struct HomeSessionNodeCard {
                 .backgroundColor(this.palette.attDot)
                 .border({ width: 2, color: this.palette.app })
                 .offset({ x: 2, y: 2 });
-            } else if (this.session().phase === 'running' || (this.store.subSessionStats(this.session().id)?.running ?? 0) > 0) {
+            } else if (this.node.running) {
               Row() {
                 TurnDots({
                   phase: 'chase',
@@ -940,31 +970,25 @@ export struct HomeSessionNodeCard {
                 .wordBreak(WordBreak.BREAK_ALL)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
-              if (this.activeSubagentCount() > 0) {
-                Row({ space: 3 }) {
-                  YuyuIcon({ icon: 'subagent', iconSize: 12, tint: this.palette.ink3 });
-                  Text(`${this.activeSubagentCount()}`)
-                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.ink2);
-                }
-                .padding({ left: 5, right: 6, top: 2, bottom: 2 })
-                .borderRadius(999)
-                .backgroundColor(this.palette.subtle);
-              }
+              SubagentCountBadge({
+                store: this.store,
+                sessionId: this.session().id,
+                palette: this.palette,
+                strings: this.strings,
+              });
               if (this.session().worktree !== undefined) {
-                YuyuIcon({ icon: 'git-fork', iconSize: 12.5, tint: this.palette.control });
+                YuyuIcon({ icon: 'git-fork', iconSize: 12.5, tint: this.palette.faint });
               }
               if (this.store.isSessionMuted(this.session().id)) {
                 YuyuIcon({ icon: 'bell-off', iconSize: 12.5, tint: this.palette.faint });
               }
-              if (this.session().pinned === true) {
+              if (effectiveSessionPinScope(this.session().pinnedAt, this.session().pinScope) === 'project') {
                 YuyuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
               }
               if (this.session().unread) {
                 Column().width(7).height(7).borderRadius(3.5).backgroundColor(this.palette.control);
               }
-              Text(formatClockTime(this.session().updatedAt, this.strings))
+              Text(formatClockTime(this.store.onPhoneClock(this.node.hostId, this.session().updatedAt), this.strings))
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1);
@@ -972,7 +996,11 @@ export struct HomeSessionNodeCard {
             .width('100%')
             .alignItems(VerticalAlign.Center);
 
-            if (this.session().needsYouReason !== undefined && this.session().needsYouReason!.length > 0) {
+            if (this.line() !== undefined) {
+              WorkflowLineText({
+                line: this.line()!, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+              });
+            } else if (this.session().needsYouReason !== undefined && this.session().needsYouReason!.length > 0) {
               Text(sessionReasonText(this.session().needsYouReason!, this.strings.language))
                 .fontSize(scaledFont(YuyuType.facts.size + 0.5, this.store.textSizeIndex))
                 .fontColor(this.palette.att)
@@ -1143,7 +1171,7 @@ export struct HomeSessionNodeCard {
               nowMs: this.nowMs,
               onSelectSession: this.onSelectSession,
             });
-          }, (child: HomeChild) => `${child.id}:${child.session?.phase ?? ''}:${child.session?.updatedAt ?? 0}:${child.placeLast ? 1 : 0}`);
+          }, (child: HomeChild) => `${child.id}:${child.session?.phase ?? ''}:${child.session?.updatedAt ?? 0}:${child.sessionId !== undefined ? this.store.runningSubagentCount(child.sessionId) : 0}:${this.store.showFinishedSubagents ? 1 : 0}:${child.placeLast ? 1 : 0}`);
         }
         .width('100%')
         .padding({ bottom: 6 });
@@ -1154,11 +1182,6 @@ export struct HomeSessionNodeCard {
 }
 
 // MARK: - Shared Session Actions, Rename Modal & Archive-with-Children Sheet (1:1 with iOS HomeMenu.swift)
-
-interface ArchiveOnlyWireParams {
-  sessionId: string;
-  subSessions: boolean;
-}
 
 /** Copies a session's CLI resume command to the system clipboard and shows a subtle toast. */
 export function copyResumeCommandToClipboard(
@@ -1247,18 +1270,7 @@ export function userSubSessionsOf(store: AppStore, parentFullId: string): Sessio
 
 /** Archives only this session while leaving sub-sessions in the list (`sessions.archive` with `subSessions: false`). */
 export async function archiveSessionOnly(store: AppStore, fullSessionId: string): Promise<boolean> {
-  const slash = fullSessionId.indexOf('/');
-  if (slash <= 0) return store.archiveSession(fullSessionId);
-  const hostId = fullSessionId.slice(0, slash);
-  const rawId = fullSessionId.slice(slash + 1);
-  if (!store.isHostConnected(hostId)) return false;
-  const params: ArchiveOnlyWireParams = { sessionId: rawId, subSessions: false };
-  try {
-    await store.requestHost(hostId, 'sessions.archive', params);
-    return true;
-  } catch {
-    return store.archiveSession(fullSessionId);
-  }
+  return store.archiveSession(fullSessionId, false);
 }
 
 export interface ArchiveChildrenAsk {
@@ -1275,6 +1287,7 @@ export struct RenameSessionModal {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  canSubmit?: () => boolean;
   onDismiss: () => void = () => {};
 
   @State private titleDraft: string = '';
@@ -1286,6 +1299,10 @@ export struct RenameSessionModal {
 
   private async submit(): Promise<void> {
     if (this.saving) return;
+    if (this.canSubmit && !this.canSubmit()) {
+      this.onDismiss();
+      return;
+    }
     this.saving = true;
     const trimmed = this.titleDraft.trim();
     try {
@@ -1340,7 +1357,7 @@ export struct RenameSessionModal {
               if (this.saving) {
                 TurnDots({
                   phase: 'chase',
-                  color: '#FFFFFF',
+                  color: this.palette.onFill,
                   dotGridSize: 11,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -1348,7 +1365,7 @@ export struct RenameSessionModal {
               Text(homeNewSessionStrings(this.lang).renameAction)
                 .fontSize(scaledFont(14.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .backgroundColor(this.palette.control)
@@ -1384,6 +1401,8 @@ export struct ArchiveWithChildrenSheet {
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
+  canSubmit?: () => boolean;
+  onArchive?: (includeChildren: boolean) => Promise<void>;
   onDismiss: () => void = () => {};
 
   @State private workByRawId: Record<string, RunningWork> = {};
@@ -1395,6 +1414,19 @@ export struct ArchiveWithChildrenSheet {
 
   private lang(): AppLanguage {
     return this.strings.language;
+  }
+
+  private async archive(includeChildren: boolean): Promise<void> {
+    if (this.canSubmit && (this.busy || !this.canSubmit())) return;
+    if (this.onArchive && this.busy) return;
+    this.busy = true;
+    try {
+      if (this.onArchive) await this.onArchive(includeChildren);
+      else await archiveSessionWithPinUndo(this.store, this.ask.summary.id, this.lang(), includeChildren);
+    } finally {
+      this.busy = false;
+      this.onDismiss();
+    }
   }
 
   private async loadRunningWork(): Promise<void> {
@@ -1423,7 +1455,7 @@ export struct ArchiveWithChildrenSheet {
     if (Date.now() - kid.updatedAt < 60000) {
       return hs.idleSimple;
     }
-    return hs.idleFinishedAgo.replace('{ago}', formatShortRelative(kid.updatedAt, Date.now(), this.strings));
+    return hs.idleFinishedAgo.replace('{ago}', formatShortRelative(this.store.onPhoneClock(kid.hostId, kid.updatedAt), Date.now(), this.strings));
   }
 
   private kidHasCommand(kid: SessionSummary): boolean {
@@ -1554,13 +1586,7 @@ export struct ArchiveWithChildrenSheet {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .enabled(!this.busy)
-            .onClick((): void => {
-              this.busy = true;
-              void archiveSessionOnly(this.store, this.ask.summary.id).finally((): void => {
-                this.busy = false;
-                this.onDismiss();
-              });
-            });
+            .onClick((): void => { void this.archive(false); });
 
           Button(homeNewSessionStrings(this.lang()).stopAndArchiveAll, { type: ButtonType.Normal })
             .width('100%')
@@ -1571,13 +1597,7 @@ export struct ArchiveWithChildrenSheet {
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.dangerStrong)
             .enabled(!this.busy)
-            .onClick((): void => {
-              this.busy = true;
-              void this.store.archiveSession(this.ask.summary.id).finally((): void => {
-                this.busy = false;
-                this.onDismiss();
-              });
-            });
+            .onClick((): void => { void this.archive(true); });
 
           Button(projectStrings(this.lang()).cancel, { type: ButtonType.Normal })
             .width('100%')

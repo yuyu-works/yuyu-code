@@ -1,7 +1,7 @@
 // Pi tool permission gate helpers: symlink canonicalization, gate payload validation,
 // and authoritative PermissionRequest construction for Routines and workflow steps.
 
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { PendingPermission, ToolEntry, ToolKind } from '@shared/thread'
@@ -14,9 +14,9 @@ import {
   shareRootHasSubdir,
   targetsMappedDrive,
 } from '../mapped-paths'
-import { resolvePiPath, toolFacts, writesFile } from './mapper'
+import { resolvePiPathCandidates, toolFacts, writesFile } from './mapper'
 
-export { resolvePiPath } from './mapper'
+export { resolvePiPath, resolvePiPathCandidates, type PiPathCandidates } from './mapper'
 
 const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
 const SEARCH_TOOLS: ReadonlySet<string> = new Set(['grep', 'find', 'ls'])
@@ -145,6 +145,22 @@ function rawSearchToolPaths(input: Record<string, unknown>, cwd: string): string
   return [input.path]
 }
 
+async function variantPathState(
+  target: string,
+  platform: Platform,
+): Promise<'exists' | 'missing' | 'error'> {
+  const isWin = platform === 'win32'
+  if (isWin !== (process.platform === 'win32')) return 'missing'
+  try {
+    await lstat(target)
+    return 'exists'
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing'
+    return 'error'
+  }
+}
+
 async function resolveLocations(
   rawPaths: readonly string[] | null,
   cwd: string,
@@ -153,22 +169,45 @@ async function resolveLocations(
   if (!rawPaths || rawPaths.length === 0) return []
   const platform = options.platform ?? (process.platform as Platform)
   const rootCwd = options.canonicalCwd ?? cwd
+  const seen = new Set<string>()
   const resolved: ToolEntry['locations'] = []
   for (const raw of rawPaths) {
-    const lexical = resolvePiPath(raw, cwd, options)
-    if (!lexical) return []
+    const candidates = resolvePiPathCandidates(raw, cwd, options)
+    if (!candidates) return []
     if (
       platform === 'win32' &&
       options.canonicalCwd &&
       hasWindowsParentSegment(raw.replace(/^@/, ''))
     ) {
       const mapping = deriveMappedDriveRoot(cwd, rootCwd)
-      if (mapping && targetsMappedDrive(lexical, mapping) && shareRootHasSubdir(mapping.shareRoot))
+      if (
+        mapping &&
+        shareRootHasSubdir(mapping.shareRoot) &&
+        [...candidates.primary, ...candidates.variants].some((target) =>
+          targetsMappedDrive(target, mapping),
+        )
+      )
         return []
     }
-    const canonical = await resolveCanonicalPiPath(lexical, rootCwd, platform)
-    if (!canonical) return []
-    resolved.push({ path: canonical })
+    for (const candidate of candidates.primary) {
+      const canonical = await resolveCanonicalPiPath(candidate, rootCwd, platform)
+      if (!canonical) return []
+      if (!seen.has(canonical)) {
+        seen.add(canonical)
+        resolved.push({ path: canonical })
+      }
+    }
+    for (const variant of candidates.variants) {
+      const state = await variantPathState(variant, platform)
+      if (state === 'error') return []
+      if (state === 'missing') continue
+      const canonical = await resolveCanonicalPiPath(variant, rootCwd, platform)
+      if (!canonical) return []
+      if (!seen.has(canonical)) {
+        seen.add(canonical)
+        resolved.push({ path: canonical })
+      }
+    }
   }
   return resolved
 }
@@ -215,8 +254,8 @@ export async function buildPiPermission(
       ...base,
       toolKind: toolName === 'read' ? 'read' : 'edit',
       locations:
-        line !== undefined && locations.length === 1
-          ? [{ path: locations[0]!.path, line }]
+        line !== undefined && locations.length > 0
+          ? [{ path: locations[0]!.path, line }, ...locations.slice(1)]
           : locations,
       options: permissionOptions,
     }

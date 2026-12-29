@@ -557,6 +557,7 @@ export class SessionSendCoordinator {
 
   async removeHeld(sessionId: string, itemId: string): Promise<HeldMessage | undefined> {
     if (this.inFlightIds.has(itemId)) return undefined;
+    const epoch = this.sessionEpoch.get(sessionId) ?? 0;
     const current = this.adapter.loadDraft(sessionId);
     const removed = current.held.find((item: HeldMessage): boolean => item.id === itemId);
     if (removed === undefined || removed.sending === true) return undefined;
@@ -567,6 +568,7 @@ export class SessionSendCoordinator {
     });
     this.adapter.onStateChanged?.(sessionId);
     const saved = await this.adapter.persistDraft(sessionId);
+    if ((this.sessionEpoch.get(sessionId) ?? 0) !== epoch) return undefined;
     if (!saved) {
       const latest = this.adapter.loadDraft(sessionId);
       this.adapter.updateDraft(sessionId, { ...latest, held: [removed].concat(latest.held) });

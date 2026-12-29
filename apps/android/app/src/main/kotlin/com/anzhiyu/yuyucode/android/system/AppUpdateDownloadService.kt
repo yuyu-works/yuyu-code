@@ -186,7 +186,7 @@ internal object UpdateDownloadNotificationFormatter {
                 body = if (chinese) {
                     "请开启“允许安装来自${YuyuBrand.CHINESE_NAME} 的应用”权限以继续安装"
                 } else {
-                    "Allow installs from ${YuyuBrand.NAME} in Settings to continue"
+                    "Allow installs from ${YuyuBrand.NAME} in Settings to continue" // not a count: the app name
                 },
                 actionLabel = if (chinese) "继续" else "Continue",
             )

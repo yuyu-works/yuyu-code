@@ -7,6 +7,8 @@ import { groupResolvedByDay } from '@yuyu/kit';
 import type { AgentInboxItem, BotView, OverviewDoneDayGroup, TeamDeskState } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { TEAM_STATE_KEY } from '../state/TeamState';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -62,8 +64,14 @@ export struct OverviewResolvedView {
       await this.store.reopenAgentInbox(entry.hostId, msg.id);
       this.store.showToast(overviewStrings(this.lang).toastReopened);
       this.onReopened();
-    } catch {
-      // Optimistic state rolled back in store.
+    } catch (error) {
+      this.store.showToast(
+        formatAppActionFailure('overview_reopen_inbox', error as BotActionError, this.lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.reopeningKey = '';
     }

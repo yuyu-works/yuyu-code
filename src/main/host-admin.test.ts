@@ -18,6 +18,8 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { answerSettingsCall } from './settings-call'
 import { SettingsStore } from './settings'
 import { Sharing, type SharingDeps } from './sharing'
 import type { ComputerUseStatus } from '@shared/computer-use'
@@ -30,6 +32,7 @@ import { setLocale } from './i18n'
 import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { forgetUnread } from './unread-files'
 
 /** The key store of a host whose test changes other settings. */
 const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
@@ -340,6 +343,7 @@ describe('host-admin-computer', () => {
       expect('result' in initial && (initial.result as HostSettingsPart).computerUse).toEqual({
         enabled: false,
         allowedApps: [],
+        blockedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
         allowRemoteAgentAutomation: false,
@@ -349,6 +353,7 @@ describe('host-admin-computer', () => {
         computerUse: {
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -359,6 +364,7 @@ describe('host-admin-computer', () => {
       expect('result' in updated && (updated.result as HostSettingsPart).computerUse).toEqual({
         enabled: true,
         allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+        blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
         pauseOnUse: false,
         stopShortcut: 'Control+Alt+Command+K',
         allowRemoteAgentAutomation: true,
@@ -371,6 +377,7 @@ describe('host-admin-computer', () => {
         expect(events[0].event.settings.computerUse).toEqual({
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -1422,9 +1429,29 @@ describe('host-admin-remote', () => {
           codeId: 42,
           add: true,
           name: 'Owner iPhone',
+          attempt: 'attempt_1',
         }),
       ).toEqual({ result: null })
-      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', 'attempt_1')
+
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+          codeId: 42,
+          add: true,
+          name: 'Owner iPhone',
+        }),
+      ).toEqual({ result: null })
+      expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone', undefined)
+
+      // Invalid attempt ids are rejected with invalid_params.
+      expect(
+        await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+          codeId: 42,
+          add: true,
+          name: 'Owner iPhone',
+          attempt: '',
+        }),
+      ).toMatchObject({ error: { code: 'invalid_params' } })
 
       // Disconnecting the owning desktop client automatically closes an active pairing code.
       events.length = 0
@@ -1799,6 +1826,135 @@ describe('host-admin-remote', () => {
       expect(settings.get().general.scratchRoot).toBe(dedicatedDir)
     })
 
+    it.each(['en', 'zh-CN'] as const)(
+      'rechecks paired settings after preflight in %s',
+      async (language) => {
+        setLocale(language)
+        const settings = await SettingsStore.load(dir)
+        settings.update({ remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: false } })
+        const changed = vi.fn()
+        const owner = {
+          settings,
+          desktop: true,
+          facts: () => ({}),
+          changed,
+          beforeChange: async () => {
+            settings.update({ remoteDesktop: { shareClipboard: false } })
+          },
+        }
+        const call = {
+          kind: 'change',
+          remote: true,
+          patch: {
+            remoteDesktop: { shareClipboard: true, autoLockOnDisconnect: true },
+          },
+        }
+        const words = language === 'en' ? enMain : zhMain
+        expect(await answerSettingsCall(call, owner)).toEqual({
+          error: words.hostAdmin.settingLocalOnly,
+        })
+        expect(changed).not.toHaveBeenCalled()
+        expect(settings.get().remoteDesktop).toMatchObject({
+          shareClipboard: false,
+          autoLockOnDisconnect: false,
+        })
+        if (!PRIVACY_SCREEN) {
+          const patch = { remoteDesktop: { privacyScreen: true } }
+          expect(await answerSettingsCall({ ...call, patch }, owner)).toEqual({
+            error: words.hostAdmin.privacyUnavailable,
+          })
+        }
+        await settings.flush()
+      },
+    )
+
+    it('rejects an entire paired privacy card after preflight but allows local changes', async () => {
+      const settings = await SettingsStore.load(dir)
+      if (!PRIVACY_SCREEN) settings.update({ remoteDesktop: { privacyScreen: true } })
+      const patch = { remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' } }
+      const owner = {
+        settings,
+        desktop: true,
+        facts: () => ({}),
+        beforeChange: async () => {
+          settings.update({ remoteDesktop: { privacyScreen: true } })
+        },
+      }
+      const previous = settings.get().remoteDesktop.defaultQuality
+      const card = { kind: 'change', patch }
+      expect(await answerSettingsCall({ ...card, remote: true }, owner)).toHaveProperty('error')
+      expect(settings.get().remoteDesktop).toMatchObject({
+        privacyScreen: true,
+        defaultQuality: previous,
+      })
+      expect(await answerSettingsCall(card, owner)).toHaveProperty('result')
+      expect(settings.get().remoteDesktop).toMatchObject(patch.remoteDesktop)
+    })
+
+    it.runIf(PRIVACY_SCREEN)(
+      'prevents a stale remote privacy write after directory validation',
+      async () => {
+        const settings = await SettingsStore.load(dir)
+        const { admin } = createAdmin(settings)
+        const scratchRoot = join(dir, 'remote-scratch')
+        await mkdir(scratchRoot)
+        const pending = admin.answer(CALLER_ID, 'settings.update', {
+          patch: {
+            general: { scratchRoot },
+            remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' },
+          },
+        })
+        const newer = await admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remoteDesktop: { privacyScreen: true } },
+        })
+        expect(newer).toHaveProperty('result')
+        expect(await pending).toMatchObject({ error: { code: 'forbidden' } })
+        expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+        await admin.answer(CALLER_ID, 'settings.update', {
+          patch: { remoteDesktop: { defaultQuality: 'smooth' } },
+        })
+        expect(settings.get().remoteDesktop).toMatchObject({
+          privacyScreen: true,
+          defaultQuality: 'smooth',
+        })
+      },
+    )
+
+    it.runIf(!PRIVACY_SCREEN)(
+      'hides privacy from remote reads and events while preserving the stored values',
+      async () => {
+        const settings = await SettingsStore.load(dir)
+        // Initialize the direct port before comparing settings broadcasts.
+        settings.update({ remoteDesktop: { defaultQuality: 'smooth' } })
+        const { admin, events } = createAdmin(settings)
+        const stored = { privacyScreen: true, privacyLook: 'picture' }
+        settings.update({ remoteDesktop: stored })
+        const got = await admin.answer(CALLER_ID, 'settings.get', undefined)
+        expect(JSON.stringify(got)).not.toMatch(/privacy(Screen|Look)/)
+        admin.settingsChanged(settings.get())
+        expect(events).toHaveLength(0)
+        settings.update({ remoteDesktop: { defaultQuality: 'crisp' } })
+        admin.settingsChanged(settings.get())
+        expect(events).toHaveLength(1)
+        expect(JSON.stringify(events)).not.toMatch(/privacy(Screen|Look)/)
+        expect(settings.get().remoteDesktop).toMatchObject(stored)
+      },
+    )
+
+    it.runIf(!PRIVACY_SCREEN)('rejects both hidden privacy fields from paired writes', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+      for (const remoteDesktop of [{ privacyScreen: true }, { privacyLook: 'black' }]) {
+        expect(
+          await admin.answer(CALLER_ID, 'settings.update', { patch: { remoteDesktop } }),
+        ).toHaveProperty('error')
+      }
+      expect(settings.get().remoteDesktop).toMatchObject({
+        privacyScreen: false,
+        privacyLook: 'clock',
+      })
+    })
+
     it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings, {})
@@ -2153,9 +2309,10 @@ describe('host-admin-remote', () => {
           codeId: 101,
           add: true,
           name: 'Phone',
+          attempt: 'attempt_web',
         }),
       ).toEqual({ result: null })
-      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone')
+      expect(daemon.remote.answerPairing).toHaveBeenCalledWith(101, true, 'Phone', 'attempt_web')
 
       const desktopCode = await daemon.admin.answer(DESKTOP_ID, 'remote.pair', undefined)
       expect(desktopCode).toEqual({ result: 102 })
@@ -2776,5 +2933,122 @@ describe('host-admin-remote', () => {
         },
       })
     })
+  })
+})
+
+describe('host-admin settings persistence guard (#11701)', () => {
+  const CALLER_ID = 'fedcba9876543210fedcba9876543210'
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-host-admin-settings-guard-'))
+  })
+
+  afterEach(async () => {
+    forgetUnread(join(dir, 'unread', 'settings.json'))
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('rejects settings and relay-config writes when settings.json is unreadable or from a newer version', async () => {
+    const unreadDir = join(dir, 'unread')
+    await mkdir(join(unreadDir, 'settings.json'), { recursive: true })
+    const unreadSettings = await SettingsStore.load(unreadDir)
+    const reorderRelays = vi.fn(async () => {})
+    const setRelayMode = vi.fn(async () => {})
+    const useOwnRelay = vi.fn(async () => ({
+      ok: true as const,
+      url: 'https://relay.example.com',
+      pin: null,
+      version: null,
+    }))
+    const makeAdmin = (settings: SettingsStore) =>
+      new HostAdmin({
+        settings,
+        agentFolders: {} as never,
+        platform: 'linux',
+        remote: {
+          pendingDiscovery: () => null,
+          closePairing: vi.fn(),
+          measureRelays: vi.fn(async () => {}),
+          useOwnRelay,
+          reorderRelays,
+          setRelayMode,
+        } as never,
+        remoteStatus: () => ({
+          state: 'on',
+          hostName: 'Host',
+          systemName: 'Host',
+          devices: [
+            {
+              id: CALLER_ID,
+              publicKey: 'pk',
+              name: 'Laptop',
+              kind: 'desktop',
+              platform: 'darwin',
+              model: 'MacBook',
+              addedAt: 1,
+              lastConnectedAt: 1,
+              account: null,
+            },
+          ],
+          online: [CALLER_ID],
+          plainTextKey: false,
+          direct: { state: 'off' },
+          relay: { state: 'off' },
+        }),
+        info: async () => ({}) as never,
+        restart: vi.fn(),
+        sharing: null,
+        updates: null,
+        themes: {} as never,
+        marketKeys: {} as never,
+        thumbnail: null,
+        png: null,
+        remoteAlwaysOn: true,
+        allowWebRemoteAdmin: true,
+        cloudAlwaysOn: true,
+        send: vi.fn(),
+      })
+
+    const unreadAdmin = makeAdmin(unreadSettings)
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.reorderRelays', { order: ['official'] }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.useOwnRelay', {
+        url: 'https://relay.example.com',
+        key: 'k',
+        pin: null,
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+
+    const newerDir = join(dir, 'newer')
+    await mkdir(newerDir, { recursive: true })
+    await writeFile(join(newerDir, 'settings.json'), JSON.stringify({ version: 999 }), 'utf8')
+    const newerSettings = await SettingsStore.load(newerDir)
+    const newerAdmin = makeAdmin(newerSettings)
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    expect(reorderRelays).not.toHaveBeenCalled()
+    expect(setRelayMode).not.toHaveBeenCalled()
+    expect(useOwnRelay).not.toHaveBeenCalled()
   })
 })

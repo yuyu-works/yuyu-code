@@ -119,7 +119,7 @@ export struct YuyuPairedDeviceSheet {
           .borderRadius(12)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
           .fontWeight(600)
-          .fontColor('#FFFFFF')
+          .fontColor(this.canSave() ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(this.canSave() ? this.palette.control : this.palette.disabled)
           .enabled(this.canSave())
           .onClick((): void => { void this.saveName(); });
@@ -146,7 +146,7 @@ export struct YuyuPairedDeviceSheet {
             if (this.loading) {
               Row() {
                 TurnDots({
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });

@@ -70,13 +70,19 @@ function compareCards(a: RoutineCard, b: RoutineCard): number {
   return left.name.localeCompare(right.name) || (a.key < b.key ? -1 : (a.key === b.key ? 0 : 1));
 }
 
+// The base routines API shipped list, create and update together. No separate write flags are advertised.
+export function canCopyRoutine(loaded: boolean, missing: string[]): boolean {
+  return loaded && !missing.includes('routines.list') && !missing.includes('routines.create') &&
+    !missing.includes('routines.update');
+}
+
 function routineCard(
   host: RoutineComputer, routine: Routine, missing: string[], needs: NeedItem[],
 ): RoutineCard {
   const actions: RoutineAction[] = [];
   if (!missing.includes('routines.runNow')) actions.push('run');
   if (!missing.includes('routines.update')) actions.push('toggle');
-  if (!missing.includes('routines.create')) actions.push('duplicate');
+  if (canCopyRoutine(host.loaded && !host.error, missing)) actions.push('duplicate');
   if (!missing.includes('routines.delete')) actions.push('delete');
   const session = routine.activeRun?.sessionId ?? '';
   const sessionId = session && !session.startsWith(host.id + '/') ? host.id + '/' + session : session;

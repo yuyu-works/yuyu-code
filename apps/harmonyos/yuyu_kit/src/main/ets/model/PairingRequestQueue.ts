@@ -3,7 +3,7 @@
 // computation, closed/expiry/disconnect cleanup, pending-fetch race protection, and
 // parallel answerDiscovery dispatch.
 
-import { groupCodeOf, sanitizeDiscoveryDeviceName } from '../protocol/Discovery';
+import { discoveryEndsAt, groupCodeOf, sanitizeDiscoveryDeviceName } from '../protocol/Discovery';
 import type {
   DiscoveryAnswerResult,
   DiscoveryConfirmRequest,
@@ -29,6 +29,7 @@ export interface PairingRequestTarget {
   requestId: number;
   code: string;
   startedAt: number;
+  /** When it ends by this phone's clock. */
   expiresAt: number;
   deviceConfirmed: boolean;
   transcript?: DiscoveryTranscript;
@@ -479,7 +480,8 @@ export class PairingRequestQueue {
     confirm: DiscoveryConfirmRequest,
     nowMs: number,
   ): Promise<boolean> {
-    if (confirm.expiresAt <= nowMs) {
+    const expiresAt = discoveryEndsAt(confirm, nowMs);
+    if (expiresAt <= nowMs) {
       return this.dropHostTargets(host.hostId);
     }
 
@@ -498,7 +500,7 @@ export class PairingRequestQueue {
       requestId,
       code: confirm.code,
       startedAt: confirm.startedAt,
-      expiresAt: confirm.expiresAt,
+      expiresAt,
       deviceConfirmed: confirm.deviceConfirmed,
     };
     if (host.relayId !== undefined && host.relayId.length > 0) {
@@ -520,7 +522,7 @@ export class PairingRequestQueue {
         ready: !isMultiGroup,
         deviceConfirmed: !isMultiGroup && confirm.deviceConfirmed,
         startedAt: confirm.startedAt,
-        expiresAt: confirm.expiresAt,
+        expiresAt,
         version: 1,
       };
       this.cards.set(cardKey, card);
@@ -534,6 +536,10 @@ export class PairingRequestQueue {
         (item: PairingRequestTarget): boolean => item.hostId === host.hostId,
       );
       if (existingIdx >= 0) {
+        const previous = card.targets[existingIdx];
+        if (previous.requestId === requestId && previous.startedAt === target.startedAt) {
+          target.expiresAt = Math.min(previous.expiresAt, target.expiresAt);
+        }
         card.targets[existingIdx] = target;
       } else {
         card.targets.push(target);

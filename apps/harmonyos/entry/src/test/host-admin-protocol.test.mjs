@@ -2,18 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openApp } from './app-store.mjs';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, sheetsIn, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
+import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
+import { yuyuAgentText } from '../main/ets/yuyu/YuyuAgentText.ts';
 import { setImmediate as noticeTick } from 'node:timers/promises';
 import { load as loadPluginPage } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import * as admin from '../main/ets/state/HostAdminProtocol.ts';
 import { HostCallError, HostRequestNotStarted, HostSessions } from '../main/ets/state/HostSessions.ts';
-import { parseHostSettings, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
+import { agentsTurnedOff, harnessesToAddTo, parseRichAgentStatus, runHostHarnessUninstall, takesStartMode } from '../main/ets/state/HostAgentsProtocol.ts';
+import { encodeHostSettingsPatch, parseHostSettings, parseIdleReleaseState, parseInstalledPlugin, parseRelayRegionSamples } from '../main/ets/state/HostAdminProtocol.ts';
 import { parsePluginSetting } from '../main/ets/state/BotProtocol.ts';
 import { parsePluginSettingsList } from '../main/ets/state/MarketplaceProtocol.ts';
 import {
+  AGENT_DOT_COLORS,
   isRawOfficialEndpoint,
   pluginSettingDescription,
   pluginSettingOptionTitle,
@@ -877,7 +881,7 @@ test('late drafts stay optional, and a different computer, account or page never
     const policy = kit.evaluateInstancePolicy(kit.createOfficialInstanceRecord(), '1.0.2', Date.now(), {});
     const accountSession = { state: { status: 'signedIn' }, sessionGeneration: 1 };
     const { HostReportPage } = load('pages/HostReportPage.ets', {
-      ...kit, ...copy, accountSession, accountScopeKey: () => 'official',
+      ...kit, ...copy, IOS_PARITY_UI: false, accountSession, accountScopeKey: () => 'official',
       instanceStore: { activePolicy: () => policy, activeScopeKey: () => 'official' },
     });
     let online = true;
@@ -1407,6 +1411,8 @@ test('expiry alerts respect the feature flag without changing local alerts for o
     }, 'a', enabled);
     await read();
     assert.equal(store.allowsHostSound('on', expiry), enabled);
+    const withdrawal = { ...expiry, raw: { ...expiry.raw, level: 'soon', key: 'empty', items: [], title: '', body: '' } };
+    assert.equal(store.allowsHostSound('off', withdrawal), enabled);
     assert.equal(store.allowsHostSound('on', routine), enabled);
     assert.equal(store.allowsHostSound('off', { ...expiry, raw: { ...expiry.raw, soundScenario: 'turnEnded' } }), false);
     assert.equal(store.allowsHostSound('old', expiry), false);
@@ -1467,6 +1473,218 @@ test('a lost notification receipt blocks both the source switch and category wri
   assert.equal(sent.length, 1);
   source.aboutToDisappear();
   details.aboutToDisappear();
+});
+
+test("a computer's settings are read where it keeps them", () => {
+  const settings = parseHostSettings({
+    general: { defaultAgent: null, defaultAgentUnset: 'last', sessionTitles: true },
+    proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true },
+    terminal: { shellPath: '/bin/zsh' },
+    git: { worktreeRoot: '/work/trees' },
+    updates: { automatic: 'notify', channel: 'stable' },
+    idleSessions: { release: 'never', outOfView: 5, inView: 15, limit: null },
+  });
+  assert.deepEqual([settings.general.defaultAgent, settings.general.defaultAgentUnset], ['', 'last']);
+  assert.deepEqual(settings.proxy, { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: 'localhost', applyToBrowser: true });
+  assert.deepEqual(
+    [settings.terminal.shellPath, settings.git.worktreeRoot, settings.updates.automatic, settings.idleSessions.release],
+    ['/bin/zsh', '/work/trees', 'notify', 'never'],
+  );
+  const bare = parseHostSettings({});
+  assert.deepEqual([bare.proxy.mode, bare.general.defaultAgentUnset, bare.git.worktreeRoot], ['environment', undefined, '']);
+
+  const rule = { outOfView: 5, inView: 15, limit: null, now: false };
+  assert.deepEqual(parseIdleReleaseState({ memory: 'plenty', rule, fallback: [] }).rule, { outOfView: 5, inView: 15, limit: null });
+  assert.deepEqual(parseIdleReleaseState({ memory: 'plenty', rule: null, fallback: [] }).rule, undefined);
+});
+
+test("changes to a computer's settings name only what it takes", () => {
+  // Anything beside the mode has the whole change refused, except with a proxy of one's own.
+  assert.deepEqual(encodeHostSettingsPatch({ proxy: { mode: 'off', url: 'http://127.0.0.1:7890' } }), { proxy: { mode: 'off' } });
+  assert.deepEqual(
+    encodeHostSettingsPatch({ proxy: { mode: 'custom', url: 'http://127.0.0.1:7890' } }),
+    { proxy: { mode: 'custom', url: 'http://127.0.0.1:7890', noProxy: '' } },
+  );
+  const patch = {
+    general: { defaultAgent: null, defaultAgentUnset: 'ask' },
+    terminal: { shellPath: null },
+    git: { worktreeRoot: null },
+    updates: { automatic: 'off' },
+    idleSessions: { release: 'auto' },
+    diagnostics: { verboseUntil: 1000 },
+  };
+  assert.deepEqual(encodeHostSettingsPatch(patch), patch);
+});
+
+const agentStatus = {
+  id: 'claude-code~work', name: 'Work', harnessId: 'claude-code', harnessName: 'Claude Code', isDefault: false,
+  state: 'ready', color: 'rose', apiKey: null, canLogout: false, account: { kind: 'account', label: 'Plan', email: null },
+  binaryOverride: null, program: { command: 'claude', onPath: true },
+  providers: [
+    { id: 'one', name: 'One', methods: [{ type: 'key', label: 'API key' }], accounts: [{ id: null, label: 'Key', method: 'key' }] },
+    { id: 'two', name: 'Two', methods: [{ type: 'oauth', label: 'Browser' }], accounts: [] },
+  ],
+};
+
+test('an agent offers only what its computer takes for it', () => {
+  const added = parseRichAgentStatus(agentStatus);
+  assert.deepEqual([added.added, added.color, added.supportsApiKey, added.supportsLogout], [true, '#C0466C', false, false]);
+  assert.deepEqual([added.takesProgram, added.program, added.binary], [true, 'claude', undefined]);
+  assert.deepEqual(added.providers.map((p) => [p.takesKey, p.connected]), [[true, true], [false, false]]);
+
+  const own = parseRichAgentStatus({
+    ...agentStatus, id: 'codex', harnessId: 'codex', isDefault: true, color: undefined, program: null,
+    apiKey: { set: false, providers: false }, canLogout: true,
+  });
+  assert.deepEqual([own.added, own.color, own.takesProgram, own.supportsApiKey, own.supportsLogout], [false, undefined, false, true, true]);
+  // One a plugin brought leaves with the plugin.
+  assert.equal(parseRichAgentStatus({ ...agentStatus, plugin: { id: 'p', name: 'P', icon: null } }).added, false);
+
+  const single = parseRichAgentStatus({ ...agentStatus, id: 'gemini', harnessId: 'gemini', isDefault: true });
+  assert.deepEqual(harnessesToAddTo([added, own, single]).map((a) => a.id), ['codex']);
+});
+
+test('an agent is turned off, and its new sessions get a mode, in the settings the computer keeps', () => {
+  const settings = parseHostSettings({ disabledAgents: ['codex'], startModes: { codex: 'plan' } });
+  assert.deepEqual([settings.disabledAgents, settings.startModes], [['codex'], { codex: 'plan' }]);
+  assert.deepEqual(agentsTurnedOff(['codex'], 'gemini', false), ['codex', 'gemini']);
+  assert.deepEqual(agentsTurnedOff(['codex'], 'codex', false), ['codex']);
+  assert.deepEqual(agentsTurnedOff(['codex', 'gemini'], 'codex', true), ['gemini']);
+  assert.deepEqual(encodeHostSettingsPatch({ disabledAgents: [], startModes: { codex: null } }), { disabledAgents: [], startModes: { codex: null } });
+});
+
+test('a mode for new sessions is offered only where the computer takes one', () => {
+  assert.deepEqual(['claude-code', 'codex', 'opencode', 'gemini', 'added-by-a-plugin'].map(takesStartMode), [true, true, false, false, false]);
+  const page = readFileSync(new URL('../main/ets/pages/HostAgentDetailPage.ets', import.meta.url), 'utf8');
+  assert.match(/private startModeOption\(\)[\s\S]*?\n  \}/.exec(page)[0], /if \(!takesStartMode\(/);
+  assert.match(/private modes\(\)[\s\S]*?\n  \}/.exec(page)[0], /this\.startModeOption\(\)\?\.choices/);
+});
+
+test('the sheets of the pages for agents bring their own close button, so the system adds none', async () => {
+  const sheets = sheetsIn();
+  for (const name of ['HostAgentsPage', 'HostAgentDetailPage', 'HostHarnessesPage']) {
+    const bindings = sheets.filter(({ file }) => file === `pages/${name}.ets`);
+    assert.ok(bindings.length > 0, name);
+    for (const { options } of bindings) assert.match(options, /\bshowClose\s*:\s*false\b/, name);
+    if (name === 'HostHarnessesPage') {
+      // The page loader erases ArkUI's two-way binding marker.
+      const log = bindings.find(({ content }) => content === 'LogSheetModal');
+      assert.ok(log, name);
+      assert.match(log.options, /\.bindSheet\(\s*\$\$this\.showLogSheet\s*,/);
+    }
+  }
+
+  const copied = [];
+  const parts = {
+    ...kit, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
+    SUBSCRIPTION_DATES, takesStartMode, yuyuAgentText, showAppToast() {},
+    scaledFont: size => size, LengthMetrics: { vp: size => size },
+    pasteboard: {
+      MIMETYPE_TEXT_PLAIN: 'text/plain', createData: (type, text) => ({ type, text }),
+      getSystemPasteboard: () => ({ async setData(data) { copied.push(data); } }),
+    },
+  };
+  const { HarnessLogSheet } = load('components/AgentKeySheet.ets', parts);
+  const press = (view, label) => {
+    const buttons = controls(view).filter(button => button.label === label);
+    assert.equal(buttons.length, 1, label);
+    buttons[0].press();
+  };
+  for (const [name, entry] of [
+    ['HostAgentDetailPage', 'View install log chevron-right'],
+    ['HostHarnessesPage', 'View install log'],
+  ]) {
+    const Page = load(`pages/${name}.ets`, { ...parts, HarnessLogSheet })[name];
+    const wire = new LiveSessions('h1', 'Mac');
+    const agent = { id: 'gemini', name: 'Gemini', harnessId: 'gemini', isDefault: true, state: 'ready' };
+    const task = { kind: 'install', state: 'running', progress: ['starting', 'last line'] };
+    const store = {
+      hostRichAgentsByHost: {}, hostSettingsByHost: {}, hostEnvironmentByHost: {}, textSizeIndex: 2,
+      hostById() {}, hostSignal: () => 'connected', offersCodexDeviceSignInFor: () => false,
+      async refreshHostAgents() {}, async refreshHostEnvironment() {}, async refreshAgentOptions() {},
+      async refreshHostSettings() {}, async fetchHostAutoCompact() {},
+    };
+    const report = current => {
+      const status = { ...agent, task: current };
+      store.hostRichAgentsByHost.h1 = [wire.receive({ type: 'agent.status', status }).richAgentChanged];
+    };
+    report(task);
+    const page = open(Page, { store, hostId: 'h1', agentId: agent.id, palette: {}, strings: { language: 'en' } });
+    const binding = () => {
+      const logs = all(page, 'Column').map(c => c.bindSheet).filter(args => args?.[1] === page.LogSheetModal);
+      assert.equal(logs.length, 1, name);
+      assert.equal(logs[0][2].showClose, false, name);
+      return logs[0];
+    };
+    const mounted = () => mountedComponent(page, HarnessLogSheet);
+    assert.equal(binding()[0], false, name);
+    press(page, entry);
+    const log = mounted();
+    assert.ok(log, name);
+    assert.deepEqual(controls(log).map(c => c.label), ['Close', 'Copy log', 'Cancel task']);
+
+    // The wire clears the task. The open sheet owns the last output until dismissed.
+    report(null);
+    assert.equal(binding()[0], true, name);
+    assert.equal(mounted(), log, name);
+    assert.equal(log.task, undefined);
+    assert.deepEqual(controls(log).map(c => c.label), ['Close', 'Copy log']);
+    assert.ok(!controls(page).some(c => c.label === entry));
+    press(log, 'Copy log');
+    await noticeTick();
+    assert.deepEqual(copied.splice(0), [{ type: 'text/plain', text: 'starting\nlast line' }]);
+    press(log, 'Close');
+    assert.equal(binding()[0], false, name);
+    assert.equal(mounted(), undefined, name);
+
+    report(task);
+    press(page, entry);
+    assert.ok(mounted(), name);
+    report(null);
+    assert.ok(mounted(), name);
+    store.hostRichAgentsByHost.h1 = [];
+    assert.equal(mounted(), undefined, name);
+    if (name === 'HostAgentDetailPage') {
+      // The detail must dismiss the sheet itself, even if its builder would render nothing.
+      const [visible, , options] = binding();
+      assert.equal(visible, false);
+      assert.equal(typeof options.onDisappear, 'function');
+      options.onDisappear();
+      report(task);
+      assert.equal(binding()[0], false);
+      assert.equal(mounted(), undefined);
+    }
+  }
+});
+
+test('changes to an agent have the shape the computer takes', () => {
+  const wire = new LiveSessions();
+  const sent = (request) => [request.method, request.params];
+  assert.deepEqual(sent(wire.addAgent('codex', 'Work', null)), ['settings.addAgent', { harnessId: 'codex', name: 'Work', folder: null }]);
+  assert.deepEqual(sent(wire.setAgentBinary('codex', '/opt/codex')), ['settings.setAgentBinary', { harnessId: 'codex', path: '/opt/codex' }]);
+  assert.deepEqual(sent(wire.setAgentColor('codex~work', 'teal')), ['settings.setAgentColor', { agentId: 'codex~work', color: 'teal' }]);
+  assert.deepEqual(AGENT_DOT_COLORS.map((c) => c.id), ['teal', 'violet', 'amber', 'rose', 'green', 'slate']);
+  assert.deepEqual(sent(wire.setAutoCompact('codex', null, null)), ['agents.setAutoCompact', { agentId: 'codex', change: { model: null, value: null } }]);
+
+  const asked = wire.autoCompactSettings('codex');
+  assert.deepEqual(sent(asked), ['agents.autoCompact', { agentId: 'codex' }]);
+  const answer = { unit: 'percent', min: 10, max: 100, all: 85, allOther: null, models: null, file: null };
+  const { autoCompactSettings } = wire.receive({ type: 'response', id: asked.id, result: answer });
+  assert.deepEqual([autoCompactSettings.unit, autoCompactSettings.all], ['percent', 85]);
+});
+
+test('detailed records are turned on and off in the settings of the computer', () => {
+  assert.deepEqual(encodeHostSettingsPatch({ diagnostics: { verboseUntil: null } }), { diagnostics: { verboseUntil: null } });
+  // What the page shows is read from the settings too, as the status says nothing of it.
+  const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
+  const store = read('state/AppStore.ets');
+  const from = store.indexOf('async setDiagnosticsVerbose(');
+  const set = store.slice(from, store.indexOf('\n  }', from));
+  assert.match(set, /verboseUntil: verbose \? .+ : null/);
+  assert.doesNotMatch(set, /clearDiagnosticsVerbose/);
+  const section = read('components/HostDiagnosticsSection.ets');
+  assert.match(section, /hostSettingsByHost\[this\.hostId\]\?\.diagnostics\?\.verboseUntil/);
+  assert.match(section, /canClearVerbose === true && !isHostVerboseActive/);
 });
 
 function notificationAccounts() {
@@ -1549,4 +1767,99 @@ test('notification rows and detail reject a different account even on a stale cl
   assert.match(textOn(sources), /Current Mac/);
   assert.doesNotMatch(textOn(sources), /Private Mac/);
   for (const page of [detail, direct]) page.aboutToDisappear();
+});
+
+test('harness uninstall encodes agents patch, respects install state, and writes uninstalled setting', async () => {
+  assert.deepEqual(
+    encodeHostSettingsPatch({ agents: { antigravity: { uninstalled: true, enabled: false } } }),
+    { agents: { antigravity: { uninstalled: true, enabled: false } } },
+  );
+
+  // Not-installed and already-uninstalled default harnesses must not advertise supportsUninstall.
+  const notInstalled = parseRichAgentStatus({
+    id: 'antigravity',
+    name: 'Google Antigravity',
+    harnessId: 'antigravity',
+    isDefault: true,
+    registered: true,
+    uninstalled: false,
+    state: 'not-installed',
+    cli: { command: 'agy', installed: null },
+    package: null,
+    release: null,
+    binaryOverride: null,
+  });
+  assert.equal(notInstalled.supportsUninstall, false);
+
+  const alreadyUninstalled = parseRichAgentStatus({
+    id: 'codex',
+    name: 'Codex',
+    harnessId: 'codex',
+    isDefault: true,
+    registered: false,
+    uninstalled: true,
+    state: 'ready',
+    cli: { command: 'codex', installed: { path: '/usr/local/bin/codex', version: '1.0.0' } },
+  });
+  assert.equal(alreadyUninstalled.supportsUninstall, false);
+
+  const installedCli = parseRichAgentStatus({
+    id: 'codex',
+    name: 'Codex',
+    harnessId: 'codex',
+    isDefault: true,
+    registered: true,
+    uninstalled: false,
+    state: 'ready',
+    cli: { command: 'codex', installed: { path: '/usr/local/bin/codex', version: '1.0.0' } },
+  });
+  assert.equal(installedCli.supportsUninstall, true);
+
+  // LiveSessions.uninstallAgent sends removeProgram and parses program-uninstall errors.
+  const wire = new LiveSessions();
+  const req = wire.uninstallAgent('antigravity');
+  assert.deepEqual([req.method, req.params], ['agents.uninstall', { agentId: 'antigravity', removeProgram: false }]);
+  const resp = wire.receive({ type: 'response', id: req.id, result: { command: 'brew uninstall agy', error: 'cli busy' } });
+  assert.equal(resp.agentUninstallError, 'cli busy');
+
+  // Uninstall sequence calls agents.uninstall -> settings.removeAgent for registered agents -> settings.update uninstalled.
+  const steps = [];
+  const allAgents = [
+    { id: 'codex', harnessId: 'codex', registered: true },
+    { id: 'codex~work', harnessId: 'codex', registered: true },
+    { id: 'codex~off', harnessId: 'codex', registered: false },
+    { id: 'claude-code', harnessId: 'claude-code', registered: true },
+  ];
+  const err = await runHostHarnessUninstall('codex', allAgents, {
+    uninstall: async (id, removeProgram) => { steps.push(['uninstall', id, removeProgram]); return 'cli failed'; },
+    removeAgent: async (id) => { steps.push(['removeAgent', id]); },
+    markUninstalled: async (id) => { steps.push(['markUninstalled', id]); },
+  }, false);
+  assert.equal(err, 'cli failed');
+  assert.deepEqual(steps, [
+    ['uninstall', 'codex', false],
+    ['removeAgent', 'codex'],
+    ['removeAgent', 'codex~work'],
+    ['markUninstalled', 'codex'],
+  ]);
+
+  // Failing settings.update surfaces the error instead of succeeding silently.
+  await assert.rejects(
+    () => runHostHarnessUninstall('codex', allAgents, {
+      uninstall: async () => undefined,
+      removeAgent: async () => {},
+      markUninstalled: async () => { throw new Error('settings refused'); },
+    }, false),
+    /settings refused/,
+  );
+
+  // Verify AppStore.uninstallHostAgent and HostAgentDetailPage wire the flow and surface failures.
+  const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
+  const store = read('state/AppStore.ets');
+  const fnStart = store.indexOf('async uninstallHostAgent(');
+  const fnBody = store.slice(fnStart, store.indexOf('\n  }', fnStart));
+  assert.match(fnBody, /runHostHarnessUninstall/);
+  assert.match(fnBody, /uninstalled:\s*true/);
+  const page = read('pages/HostAgentDetailPage.ets');
+  assert.match(page, /this\.change\([\s\S]*?uninstallHostAgent/);
 });

@@ -29,6 +29,7 @@ import type {
   SurfaceAccessUploadFile,
 } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
+import { formatCount } from '../state/CountWords';
 import type { AppLanguage } from '../theme/Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -60,6 +61,7 @@ export struct DeviceAccessCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop clockOffset: number = 0;
   @State private pendingTick: number = 0;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -165,6 +167,7 @@ export struct DeviceAccessCard {
           if (!this.answersInDock && (this.entry.expiresAt ?? 0) > 0) {
             RequestCountdown({
               expiresAt: this.entry.expiresAt ?? 0,
+              clockOffset: this.clockOffset,
               palette: this.palette,
               lang: this.lang,
               textSizeIndex: this.textSizeIndex,
@@ -236,6 +239,7 @@ export struct DeviceAccessCard {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.clockOffset,
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -263,6 +267,7 @@ export struct SurfaceAccessCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop clockOffset: number = 0;
   @State private pendingTick: number = 0;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -336,8 +341,7 @@ export struct SurfaceAccessCard {
     const s = requestStrings(this.lang);
     if (this.isBrowserUpload()) {
       const count = this.entry.browserUpload?.files.length ?? 0;
-      return s.browserUploadTitle
-        .replace('{count}', String(count))
+      return formatCount(count, s.browserUploadTitleOne, s.browserUploadTitle)
         .replace('{host}', this.uploadHost());
     }
     if (this.entry.browserTarget === true) {
@@ -356,7 +360,8 @@ export struct SurfaceAccessCard {
     const s = requestStrings(this.lang);
     const agent = this.agentName.length > 0 ? this.agentName : yuyuUiCopy(this.lang).agentFallback;
     if (this.isBrowserUpload()) {
-      return s.browserUploadWhere
+      const count = this.entry.browserUpload?.files.length ?? 0;
+      return (count === 1 ? s.browserUploadWhereOne : s.browserUploadWhere)
         .replace('{agent}', agent)
         .replace('{url}', this.entry.browserUpload?.url ?? this.uploadHost());
     }
@@ -531,6 +536,7 @@ export struct SurfaceAccessCard {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.clockOffset,
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -559,6 +565,7 @@ export struct HostRequestCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
+  @Prop clockOffset: number = 0;
   @State private pendingTick: number = 0;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -839,6 +846,7 @@ export struct HostRequestCard {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.clockOffset,
             palette: this.palette,
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
@@ -1368,17 +1376,17 @@ export struct FileAccessCard {
 
           // Finish on Mac banner
           Row({ space: 7 }) {
-            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.control });
+            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink2 });
             Text(requestStrings(this.lang).fileAccessAway.replace('{host}', this.hostDisplay()))
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .layoutWeight(1);
           }
           .width('100%')
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
           .borderRadius(10)
-          .backgroundColor(this.palette.controlTint)
+          .backgroundColor(this.palette.subtle)
           .alignItems(VerticalAlign.Center);
 
           // Read-only options summary matching desktop

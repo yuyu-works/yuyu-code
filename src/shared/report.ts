@@ -241,7 +241,13 @@ export const REPORT_SUBMIT_FAILURES = [
 ] as const
 export type ReportSubmitFailure = (typeof REPORT_SUBMIT_FAILURES)[number]
 
-export type ReportSubmitError = { ok: false; reason: ReportSubmitFailure; message?: string }
+export type ReportSubmitError = {
+  ok: false
+  reason: ReportSubmitFailure
+  message?: string
+  /** The local uploader failed before dispatch or received a definite refusal. */
+  notSent?: true
+}
 export type ReportUploadResult = { ok: true; id: string } | ReportSubmitError
 
 /** Only a report quota refusal can carry a localized service message across hosts. */

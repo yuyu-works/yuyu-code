@@ -1,12 +1,17 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
+import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -56,8 +60,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
@@ -68,7 +70,10 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatar
+import com.anzhiyu.yuyucode.android.ui.common.BoundedDataUrlImageCache
+import com.anzhiyu.yuyucode.android.ui.common.DataUrlImageProfile
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.secretFieldKeyboardOptions
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
@@ -83,7 +88,6 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Collections
 import java.util.Locale
 import kotlin.math.abs
 
@@ -91,34 +95,17 @@ import kotlin.math.abs
 // Marketplace 共享基础组件（零转圈 spinner，统一使用 3×3 九点阵 DotMatrix）
 // ============================================================================
 
-/** 内存中对 data URL 插件图标位图的轻量 LRU 缓存，避免滑动反复解码。 */
+/** Byte- and entry-bounded LRU cache for base64 `data:image/...` plugin, market, and theme icons. */
 internal object MarketDataUrlImageCache {
-    private const val MAX_ENTRIES = 96
-    private val map = Collections.synchronizedMap(
-        object : LinkedHashMap<String, ImageBitmap>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-                size > MAX_ENTRIES
-        },
-    )
+    private val cache = BoundedDataUrlImageCache()
 
-    fun peek(key: String): ImageBitmap? = synchronized(map) { map[key] }
+    fun peek(key: String, profile: DataUrlImageProfile = DataUrlImageProfile.ICON): ImageBitmap? =
+        cache.peek(key, profile)
 
-    suspend fun decode(dataUrl: String): ImageBitmap? {
-        peek(dataUrl)?.let { return it }
-        val comma = dataUrl.indexOf(',')
-        if (comma <= 0) return null
-        val header = dataUrl.substring(0, comma)
-        if (!header.contains(";base64", ignoreCase = true)) return null
-        val encoded = dataUrl.substring(comma + 1)
-        val bitmap = withContext(Dispatchers.Default) {
-            runCatching {
-                val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
-        } ?: return null
-        synchronized(map) { map[dataUrl] = bitmap }
-        return bitmap
-    }
+    suspend fun decode(
+        dataUrl: String,
+        profile: DataUrlImageProfile = DataUrlImageProfile.ICON,
+    ): ImageBitmap? = cache.decode(dataUrl, profile)
 }
 
 /** Marketplace navigation bar: circular back button, title, optional computer capsule, and trailing actions. */
@@ -483,6 +470,7 @@ internal fun MarketTextField(
             textStyle = style,
             cursorBrush = SolidColor(colors.control),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = secretFieldKeyboardOptions(secret),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -798,6 +786,7 @@ internal fun MarketBanner(text: String, tone: String = "danger") {
     val (bg, border, fg) = when (tone) {
         "warn" -> Triple(colors.warningTint, colors.warning.copy(alpha = 0.25f), colors.warning)
         "info" -> Triple(colors.primaryBg, colors.control.copy(alpha = 0.25f), colors.primaryInk)
+        "neutral" -> Triple(colors.subtle, colors.line, colors.ink2)
         else -> Triple(colors.dangerTint, colors.dangerBorder, colors.dangerStrong)
     }
     Row(
@@ -826,7 +815,7 @@ internal fun MarketLoadingCard(text: String) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+            DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
             Text(text = text, style = YuyuType.facts, color = colors.ink2)
         }
     }
@@ -834,7 +823,7 @@ internal fun MarketLoadingCard(text: String) {
 
 /** 行内轻量九点阵加载指示器（用于弹窗/按钮/等待授权态）。 */
 @Composable
-internal fun MarketInlineLoading(text: String, color: Color = Palette.colors.fox) {
+internal fun MarketInlineLoading(text: String, color: Color = Palette.colors.ink3) {
     val colors = Palette.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -961,6 +950,60 @@ internal fun MarketGroupedCard(
         content = content,
     )
 }
+
+/**
+ * One row's part of a [MarketGroupedCard] that is spread over the entries of a lazy list. Each part
+ * draws the card as if it went on past the edges it shares with its neighbours, and cuts it there, so
+ * the parts together look like the one card.
+ */
+@Composable
+internal fun MarketCardSlice(
+    first: Boolean,
+    last: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                val beyond = CardSliceOverlap.toPx()
+                clipRect(
+                    left = -beyond,
+                    top = if (first) -beyond else 0f,
+                    right = size.width + beyond,
+                    bottom = if (last) size.height + beyond else size.height,
+                ) { this@drawWithContent.drawContent() }
+            },
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .layout { measurable, constraints ->
+                    val above = if (first) 0 else CardSliceOverlap.roundToPx()
+                    val below = if (last) 0 else CardSliceOverlap.roundToPx()
+                    val card = measurable.measure(
+                        Constraints.fixed(constraints.maxWidth, constraints.maxHeight + above + below),
+                    )
+                    layout(constraints.maxWidth, constraints.maxHeight) { card.place(0, -above) }
+                }
+                .yuyuRaised(raise = YuyuRaise.Card, shape = shape, fill = Palette.colors.card),
+        )
+        // The first and last row's pressed look keeps to the card's corners.
+        val top = if (first) 16.dp else 0.dp
+        val bottom = if (last) 16.dp else 0.dp
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)),
+            content = content,
+        )
+    }
+}
+
+/** More than the card's corners and its shadow, so neither shows where two parts meet. */
+private val CardSliceOverlap = 24.dp
 
 /** Discover section header with optional count, subtitle, and right-aligned "See all >" link. */
 @Composable
@@ -1131,7 +1174,7 @@ internal fun MarketPillButton(
         MarketPillButtonVariant.Plain -> Color.Transparent
     }
     val fg = when (variant) {
-        MarketPillButtonVariant.Primary -> if (colors.isDark) Color(0xFF0A1424) else Color.White
+        MarketPillButtonVariant.Primary -> colors.onFill
         MarketPillButtonVariant.Tonal -> colors.primaryInk
         MarketPillButtonVariant.Plain -> colors.control
     }
@@ -1327,19 +1370,20 @@ internal fun MarketDiscoverRow(
     }
 }
 
-/** Inline orange warning marker (icon + short 2-3 word label). Never uses a left card stripe. */
+/** Inline marker (icon + short 2-3 word label): a warning, or a review that [waits] for the user. Never uses a left card stripe. */
 @Composable
-internal fun MarketWarningInline(text: String) {
+internal fun MarketWarningInline(text: String, waits: Boolean = false) {
     val colors = Palette.colors
+    val ink = if (waits) colors.att else colors.warning
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.Alert, size = 14.dp, tint = colors.att)
+        YuyuIconView(icon = YuyuIcon.Alert, size = 14.dp, tint = ink)
         Text(
             text = text,
             style = YuyuType.facts.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
-            color = colors.att,
+            color = ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1354,14 +1398,14 @@ internal fun MarketStatusPill(
 ) {
     val colors = Palette.colors
     val fg = when (tone) {
-        "warn" -> colors.att
+        "warn" -> colors.warning
         "ok" -> colors.added
         "info" -> colors.primaryInk
         "danger" -> colors.dangerStrong
         else -> colors.ink2
     }
     val bg = when (tone) {
-        "warn" -> colors.att.copy(alpha = 0.12f)
+        "warn" -> colors.warning.copy(alpha = 0.12f)
         "ok" -> colors.added.copy(alpha = 0.12f)
         "info" -> colors.primaryBg
         "danger" -> colors.dangerTint
@@ -1422,7 +1466,7 @@ internal fun MarketRadioRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),

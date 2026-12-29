@@ -12,7 +12,7 @@ function RadioGroup({ className, ...props }: RadioGroupPrimitive.Props) {
   )
 }
 
-// Off, a ring of the strong line; on, a 5 px fox ring around the surface: the fill turns fox and
+// Off, a ring of the strong line; on, a 5 px blue ring around the surface: the fill turns blue and
 // a dot of the surface stays in the middle, so only colors change.
 const DOT =
   'relative size-4 shrink-0 rounded-full bg-card shadow-[inset_0_0_0_1.5px_var(--border-strong)] transition-[background-color,box-shadow] duration-(--duration-fast) before:absolute before:inset-[5px] before:rounded-full before:bg-card'
@@ -34,7 +34,7 @@ function RadioGroupItem({ className, ...props }: RadioPrimitive.Root.Props) {
 
 /**
  * An option tile: a choice drawn as a card, its radio's dot beside what the choice is. Chosen, it
- * takes a fox line and tint.
+ * takes a blue line and tint.
  */
 function RadioGroupTile({ className, children, ...props }: RadioPrimitive.Root.Props) {
   return (

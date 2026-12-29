@@ -50,16 +50,19 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Ring } from '@renderer/components/ui/ring'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
+  flowLaneEdges,
   headOf,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
+  type FlowEdgeRef,
   type FlowLayout,
   type FlowMetrics,
 } from '@renderer/features/tasks/flow-layout'
+import { useEdgeLabelSizes } from '@renderer/features/tasks/use-edge-label-sizes'
 import { outcomeTitle } from '@renderer/features/tasks/model'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
@@ -269,8 +272,35 @@ export function WorkflowBlueprint({
     }),
     [workflow],
   )
+  const laneEdges = useMemo(() => flowLaneEdges(drawnWorkflow), [drawnWorkflow])
+  const laneLabelText = useCallback(
+    (edge: Pick<FlowEdgeRef, 'from' | 'outcomes' | 'back'>): string | null => {
+      if (edge.outcomes.length > 0) {
+        return edge.outcomes.map((o) => outcomeTitle(workflow, edge.from, o)).join(t('tasks:or'))
+      }
+      return t('tasks:flow.youSendBack')
+    },
+    [workflow, t],
+  )
+  const labelEntries = useMemo(
+    () =>
+      laneEdges.flatMap((edge) => {
+        const text = laneLabelText(edge)
+        return text ? [{ id: edge.id, text }] : []
+      }),
+    [laneEdges, laneLabelText],
+  )
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(labelEntries, 'kettu-wf-edge-pill', {
+    fontSize: 10.5,
+    padX: 14,
+    height: 18,
+    maxWidth: 240,
+  })
   // 计算工作流结构复杂度：是否需要双行紧凑卡、封顶 Pan/Zoom 视口。
-  const probeLayout = useMemo(() => layoutFlow(drawnWorkflow, STANDARD_METRICS), [drawnWorkflow])
+  const probeLayout = useMemo(
+    () => layoutFlow(drawnWorkflow, STANDARD_METRICS, { labelSizeOf }),
+    [drawnWorkflow, labelSizeOf],
+  )
   const rowCounts = useMemo(() => {
     const map = new Map<number, number>()
     for (const n of probeLayout.nodes) map.set(n.row, (map.get(n.row) ?? 0) + 1)
@@ -280,8 +310,11 @@ export function WorkflowBlueprint({
   const isDenseParallel = maxParallel >= 3
   const metrics = isDenseParallel ? PARALLEL_DENSE_METRICS : STANDARD_METRICS
   const layout = useMemo(
-    () => (isDenseParallel ? layoutFlow(drawnWorkflow, PARALLEL_DENSE_METRICS) : probeLayout),
-    [drawnWorkflow, isDenseParallel, probeLayout],
+    () =>
+      isDenseParallel
+        ? layoutFlow(drawnWorkflow, PARALLEL_DENSE_METRICS, { labelSizeOf })
+        : probeLayout,
+    [drawnWorkflow, isDenseParallel, labelSizeOf, probeLayout],
   )
   const isComplex = workflow.steps.length >= 6 || maxParallel >= 3 || layout.height > 460
 
@@ -362,7 +395,14 @@ export function WorkflowBlueprint({
   const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const resolveDisplayNames = useCallback(
     (spec: EffectiveStepSpec) => {
-      if (!spec.agentId) return { agent: null, model: null, effort: null, effectiveHostId: hostId }
+      if (!spec.agentId)
+        return {
+          agent: null,
+          model: null,
+          origin: null,
+          effort: null,
+          effectiveHostId: hostId,
+        }
       const effectiveHostId =
         spec.hostSpec && !isLocalHostAlias(spec.hostSpec)
           ? (otherHosts.find(
@@ -388,6 +428,7 @@ export function WorkflowBlueprint({
       return {
         agent: agentName(spec.agentId, effectiveHostId),
         model: names.model,
+        origin: names.origin,
         effort: spec.effort ? levelName(spec.effort, names.effort) : null,
         effectiveHostId,
       }
@@ -417,10 +458,11 @@ export function WorkflowBlueprint({
       <div
         ref={root}
         className={cn(
-          'kettu-wf-blueprint mt-3.5 flex w-full flex-col rounded-2xl',
+          'kettu-wf-blueprint relative mt-3.5 flex w-full flex-col rounded-2xl',
           isComplex && 'kettu-wf-blueprint--wide',
         )}
       >
+        {labelProbe}
         {/* 毛玻璃蓝图摘要顶栏：1 秒看清涉及的 Agent、人工暂停点，以及 [DAG | List] 与 ⤢ 大图切换 */}
         <div className="kettu-wf-bp-head flex h-9 items-center justify-between gap-2 px-3.5 text-small">
           <div className="flex min-w-0 items-center gap-2">
@@ -796,7 +838,7 @@ export function WorkflowBlueprint({
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-meta font-medium text-primary">{title}</span>
                         {step.reviewOf.length > 0 && (
-                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--agent-violet)_11%,transparent)] px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--agent-violet)">
+                          <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                             {t('newSession.workflow.freshReviewShort')}
                           </span>
                         )}
@@ -813,7 +855,7 @@ export function WorkflowBlueprint({
                             {names.model && (
                               <>
                                 <span className="text-tertiary">·</span>
-                                <span className="truncate">{names.model}</span>
+                                <ModelWords origin={names.origin} name={names.model} />
                               </>
                             )}
                             {names.effort && (
@@ -832,7 +874,7 @@ export function WorkflowBlueprint({
                       </span>
                       <span className="flex shrink-0 items-center justify-end gap-1.5 text-small text-tertiary">
                         {remoteHost ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-(--control-on-tint) px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-(--control-on)">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-subtle px-2 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-secondary">
                             <Glyph icon={ComputerIcon} size={10} />
                             <span>{remoteHost}</span>
                           </span>
@@ -1032,6 +1074,7 @@ function DagViewport({
   resolveDisplayNames: (spec: EffectiveStepSpec) => {
     agent: string | null
     model: string | null
+    origin: string | null
     effort: string | null
     effectiveHostId: string | null
   }
@@ -1209,7 +1252,7 @@ function DagViewport({
         {layout.edges.map((edge) => {
           const text = edgeLabelText(edge)
           if (!text) return null
-          const [lx, ly] = edge.back ? laneMiddle(edge.points) : edge.label
+          const [lx, ly] = edge.label
           const hl =
             edge.back &&
             activeHighlight !== null &&
@@ -1236,14 +1279,6 @@ function DagViewport({
           const remoteHost = hostLabelFor(spec.hostSpec)
           const stepMode: StepMode = stepModeOf(step)
           const selected = selectedStepId === step.id
-          const modeTone =
-            stepMode === 'input'
-              ? 'bg-warning-tint text-warning'
-              : stepMode === 'collab'
-                ? 'bg-[color-mix(in_srgb,var(--control-on)_12%,transparent)] text-(--control-on)'
-                : stepMode === 'review'
-                  ? 'bg-[color-mix(in_srgb,var(--agent-violet)_12%,transparent)] text-(--agent-violet)'
-                  : 'bg-subtle text-tertiary'
 
           // H1 墨黑素雅 + 细虚线暂停框用户输入节点
           if (spec.kind === 'human') {
@@ -1260,12 +1295,7 @@ function DagViewport({
                     <Glyph icon={UserIcon} size={11} />
                   </span>
                   <span className="kettu-wf-node__title">{title}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                      modeTone,
-                    )}
-                  >
+                  <span className="shrink-0 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                     {t(`newSession.workflow.mode.${stepMode}`)}
                   </span>
                 </div>
@@ -1297,16 +1327,11 @@ function DagViewport({
                 <span className="kettu-wf-disc">{String(index + 1).padStart(2, '0')}</span>
                 <span className="kettu-wf-node__title">{title}</span>
                 <span className="flex shrink-0 items-center gap-1">
-                  <span
-                    className={cn(
-                      'rounded-full px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium',
-                      modeTone,
-                    )}
-                  >
+                  <span className="rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                     {t(`newSession.workflow.mode.${stepMode}`)}
                   </span>
                   {remoteHost && (
-                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-(--control-on-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-(--control-on)">
+                    <span className="inline-flex max-w-22 items-center gap-0.5 rounded-full bg-subtle px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium text-secondary">
                       <Glyph icon={ComputerIcon} size={9.5} className="shrink-0" />
                       <span className="truncate">{remoteHost}</span>
                     </span>
@@ -1346,9 +1371,11 @@ function DagViewport({
                     )}
                   </div>
                   <div className="flex items-center justify-between gap-1.5 text-[calc(10.5px*var(--ui-scale))]">
-                    <span className="truncate text-secondary">
-                      {names.model ?? t('newSession.workflow.defaultModelShort')}
-                    </span>
+                    <ModelWords
+                      origin={names.origin}
+                      name={names.model ?? t('newSession.workflow.defaultModelShort')}
+                      className="text-secondary"
+                    />
                     {names.effort && (
                       <span className="inline-flex shrink-0 items-center gap-1 text-tertiary">
                         <EffortArcIcon level={spec.effort ?? names.effort} />
@@ -1367,7 +1394,11 @@ function DagViewport({
                         {names.model && (
                           <>
                             <span className="text-tertiary">·</span>
-                            <span className="truncate text-secondary">{names.model}</span>
+                            <ModelWords
+                              origin={names.origin}
+                              name={names.model}
+                              className="text-secondary"
+                            />
                           </>
                         )}
                       </>

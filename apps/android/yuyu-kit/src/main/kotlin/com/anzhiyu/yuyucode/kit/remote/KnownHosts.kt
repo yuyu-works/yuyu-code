@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.client.PendingPublishes
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -152,6 +153,8 @@ data class KnownHost(
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Optional device-local display name (alias) overriding [name] in UI and surviving reconnects/re-pairing. */
     val displayName: String? = null,
+    /** Legacy pairing marker retained for storage migration. It never overrides the owner. */
+    val unsignedLocalPairing: Boolean = false,
 ) {
     /** 主机唯一标识：公钥 SHA-256 前 16 字节小写十六进制（与主机端设备 ID 算法一致）。 */
     val id: String
@@ -218,6 +221,7 @@ data class KnownHost(
             ((signingKey == null && other.signingKey == null) ||
                 (signingKey != null && other.signingKey != null && signingKey.contentEquals(other.signingKey))) &&
             accountId == other.accountId &&
+            unsignedLocalPairing == other.unsignedLocalPairing &&
             relayRoutePreference == other.relayRoutePreference
     }
 
@@ -234,9 +238,13 @@ data class KnownHost(
         result = 31 * result + (lastRelay?.hashCode() ?: 0)
         result = 31 * result + (signingKey?.contentHashCode() ?: 0)
         result = 31 * result + (accountId?.hashCode() ?: 0)
+        result = 31 * result + unsignedLocalPairing.hashCode()
         result = 31 * result + relayRoutePreference.hashCode()
         return result
     }
+
+    fun belongsToOtherAccount(signedInAccountId: String?): Boolean =
+        accountId != null && accountId != signedInAccountId
 
     companion object {
         /** 派生密钥对应的主机/设备 ID（SHA-256 前 16 字节小写 hex）。 */
@@ -300,8 +308,10 @@ data class PairingsReadout(
     val copy: File? = null,
     /** Why there is no copy of a damaged file. */
     val copyProblem: String? = null,
+    /** A confirmed account binding is in effect but has not reached the file yet. */
+    val bindingPending: Boolean = false,
 ) {
-    val complete: Boolean get() = opened && damaged == 0
+    val complete: Boolean get() = opened && damaged == 0 && !bindingPending
 
     /** Whether the damaged file may be given up for an empty list. */
     val canStartOver: Boolean get() = !opened && fileDamaged && copy != null
@@ -318,9 +328,17 @@ class PairingsNotOpenedException(file: File) : IOException("${file.name} has not
  */
 class KnownHostStore(val file: File) {
     private val lock = Any()
+    private val publishes = mutableMapOf<Pair<String, String?>, PendingPublishes>()
+
+    // Sign-out hides a pairing but leaves it here. Nothing from this map goes into its file.
+    internal fun pendingPublishes(host: KnownHost): PendingPublishes = synchronized(lock) {
+        publishes.getOrPut(host.id to host.accountId) { PendingPublishes() }
+    }
 
     /** The file's list; null as long as the file was not read. */
     private var entries: List<JsonElement>? = null
+    // Keep only the host and owner, never a channel snapshot that could undo a later edit.
+    private val pendingBindings = mutableMapOf<String, String>()
     private val _hostsFlow = MutableStateFlow<List<KnownHost>>(emptyList())
     private val _readout = MutableStateFlow(PairingsReadout(opened = false))
 
@@ -339,15 +357,43 @@ class KnownHostStore(val file: File) {
     val readout: StateFlow<PairingsReadout>
         get() = _readout.asStateFlow()
 
-    /** Reads the file unless that was done before. False when it did not work. */
+    /** Reads the file once. Returning to the foreground also retries outstanding bindings. */
     fun open(): Boolean = synchronized(lock) {
-        if (entries == null) readFile()
+        if (entries == null) readFile() else retryPendingBindings()
         entries != null
     }
 
     /** Returns the stored [KnownHost] matching [id], or null if not found. */
     fun find(id: String): KnownHost? = synchronized(lock) {
         _hostsFlow.value.firstOrNull { it.id == id }
+    }
+
+    /** Account isolation takes effect immediately, even if the file cannot be replaced yet. */
+    internal fun bindLocalPairing(id: String, account: String) {
+        synchronized(lock) {
+            val host = find(id) ?: return
+            if (!host.unsignedLocalPairing || host.accountId != account) return
+            pendingBindings[id] = account
+            if (!retryPendingBindings()) {
+                _readout.value = _readout.value.copy(bindingPending = true)
+                _hostsFlow.value = applyBindings(checkNotNull(entries)).mapNotNull(::hostOf)
+            }
+        }
+    }
+
+    /** False while the confirmed bindings still need saving. */
+    fun retryPendingBindings(): Boolean = synchronized(lock) {
+        if (pendingBindings.isEmpty()) return true
+        try {
+            val list = entriesForEdit()
+            val bound = applyBindings(list)
+            if (bound == list) show(list) else write(bound)
+            true
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     /** Updates the device-local [KnownHost.displayName] alias for [id], or clears it when null/blank. */
@@ -387,27 +433,28 @@ class KnownHostStore(val file: File) {
         }
     }
 
-    /** 返回属于指定账号（或无账号绑定）的可见主机列表。 */
+    /** The same account boundary as [accountGroups], including for signed-out devices. */
     fun hostsForAccount(accountId: String?): List<KnownHost> = hosts.filter { host ->
-        host.accountId == null || (accountId != null && host.accountId == accountId)
+        !host.belongsToOtherAccount(accountId)
     }
 
     /** 将全部主机按 `accountId` 分组（`null` 键表示本地/无账号绑定主机）。 */
     fun groupedByAccount(): Map<String?, List<KnownHost>> = hosts.groupBy { it.accountId }
 
-    /**
-     * 按当前登录账号生成折叠隔离分组：
-     * - [AccountHostGroups.current]：当前账号主机 + 本地直连/自建中继主机（`accountId == null`）
-     * - [AccountHostGroups.otherAccounts]：其他非当前账号的主机，按账号 ID 折叠隔离
-     */
+    /** Account-bound computers stay folded after sign-out and while another account is active. */
     fun accountGroups(currentAccountId: String?): AccountHostGroups {
+        val snapshot = synchronized(lock) {
+            // Sign-out removes hidden channels before they can receive accountChanged.
+            if (pendingBindings.values.any { it != currentAccountId }) retryPendingBindings()
+            _hostsFlow.value
+        }
         val current = ArrayList<KnownHost>()
         val others = LinkedHashMap<String, MutableList<KnownHost>>()
-        for (host in hosts) {
+        for (host in snapshot) {
             val owner = host.accountId
-            if (owner == null || owner == currentAccountId) {
+            if (!host.belongsToOtherAccount(currentAccountId)) {
                 current.add(host)
-            } else {
+            } else if (owner != null) {
                 others.getOrPut(owner) { ArrayList() }.add(host)
             }
         }
@@ -416,8 +463,26 @@ class KnownHostStore(val file: File) {
 
     private fun edit(change: (List<JsonElement>) -> List<JsonElement>) {
         synchronized(lock) {
-            if (!open()) throw PairingsNotOpenedException(file)
-            write(change(entries.orEmpty()))
+            if (entries == null && !open()) throw PairingsNotOpenedException(file)
+            write(applyBindings(change(entriesForEdit())))
+        }
+    }
+
+    private fun entriesForEdit(): List<JsonElement> {
+        if (pendingBindings.isEmpty()) return checkNotNull(entries)
+        // A binding may follow a newer write. Never replace unreadable data with a cached list.
+        return parseEntries(file.readBytes()) ?: throw PairingsNotOpenedException(file)
+    }
+
+    private fun applyBindings(list: List<JsonElement>): List<JsonElement> {
+        if (pendingBindings.isEmpty()) return list
+        return list.map { entry ->
+            val host = hostOf(entry)
+            if (entry is JsonObject && host != null && host.unsignedLocalPairing &&
+                host.accountId != null && pendingBindings[host.id] == host.accountId
+            ) {
+                JsonObject(entry + ("unsignedLocalPairing" to JsonPrimitive(false)))
+            } else entry
         }
     }
 
@@ -429,18 +494,23 @@ class KnownHostStore(val file: File) {
 
     private fun show(list: List<JsonElement>) {
         val readable = list.mapNotNull(::hostOf)
+        if (publishes.isNotEmpty()) {
+            publishes.keys.retainAll(readable.filterNot { it.wasRemoved }.map { it.id to it.accountId }.toSet())
+        }
         entries = list
-        _hostsFlow.value = readable
+        pendingBindings.clear()
         _readout.value = PairingsReadout(opened = true, damaged = list.size - readable.size)
+        _hostsFlow.value = readable
     }
+
+    private fun parseEntries(content: ByteArray): JsonArray? =
+        runCatching { YuyuJson.parseToJsonElement(content.toString(Charsets.UTF_8)).arr("hosts") }.getOrNull()
 
     private fun readFile() {
         // Only a file known to be missing is an empty list; one that is out of reach is not.
         if (Files.notExists(file.toPath())) return show(emptyList())
         val content = runCatching { file.readBytes() }.getOrNull()
-        val list = content?.let {
-            runCatching { YuyuJson.parseToJsonElement(it.toString(Charsets.UTF_8)).arr("hosts") }.getOrNull()
-        }
+        val list = content?.let(::parseEntries)
         if (list != null) {
             show(list)
         } else {

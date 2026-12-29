@@ -65,6 +65,7 @@ import { ThreadStore } from '../threads/store'
 import { createValidators } from '../validate'
 import type { BotManager } from './manager'
 import { remoteToolEntryToSnapshot } from './remote-work'
+import { BotStorage } from './storage'
 import { workRequestContent } from './work-permissions'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
@@ -2861,6 +2862,59 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       logs,
     }
   }
+
+  it('keeps a new work permission answerable while the role baseline loads', async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: main } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Check',
+      prompt: 'Check the build',
+    })
+    const sessionId = work.sessionId!
+    h.bridge.turnOrigin = () => 'outside'
+    const reading = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const read = BotStorage.prototype.readRole
+    const slow = vi.spyOn(BotStorage.prototype, 'readRole').mockImplementationOnce(async function (
+      this: BotStorage,
+      id,
+    ) {
+      reading.resolve()
+      await release.promise
+      return read.call(this, id)
+    })
+    const snapshot = makePermissionSnapshot({ botId: bot.id, workSessionId: sessionId })
+    const running = h.manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
+    try {
+      await reading.promise
+      await h.manager.onWorkPermissionRequested(snapshot)
+    } finally {
+      release.resolve()
+      slow.mockRestore()
+    }
+    await running
+    await h.manager.roleTurns.begin(sessionId)
+    await h.manager.answerEscalatedWorkRequest(main, snapshot.requestId, {
+      optionId: 'reject-once',
+    })
+    expect(h.forwardedAnswers).toEqual([
+      { sessionId, requestId: snapshot.requestId, answer: { optionId: 'reject-once' } },
+    ])
+  })
 
   it.each(['risky', 'destructive', 'outside_scope', 'above_grant'] as const)(
     'sends %s work to the user even in Full access',

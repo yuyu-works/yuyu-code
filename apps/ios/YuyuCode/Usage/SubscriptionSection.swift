@@ -337,7 +337,7 @@ struct SubscriptionSection: View {
           Text("Choose the day shown on the website. Saves only on \(names(editable)).", tableName: "Yuyu")
             .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
           if SubscriptionDay.string(selection) < words.today {
-            Text("This date has already passed.", tableName: "Yuyu").foregroundStyle(Palette.att)
+            Text("This date has already passed.", tableName: "Yuyu").foregroundStyle(Palette.warning)
           }
           feedback
           Button {

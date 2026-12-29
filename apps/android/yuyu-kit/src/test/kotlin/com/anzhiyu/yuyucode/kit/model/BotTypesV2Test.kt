@@ -606,6 +606,11 @@ class BotTypesV2Test {
         assertEquals(1, client.botMemoryProposals("b1").size)
         client.answerBotMemoryProposal("b1", "s1", "e1", remember = true)
         assertEquals("remember", channel.lastRequest?.params?.str("decision"))
+        client.answerBotMemoryProposal("b1", "s1", "e1", remember = true, digest = "reviewed")
+        assertEquals("reviewed", channel.lastRequest?.params?.str("digest"))
+        client.answerBotMemoryProposal("b1", "s1", "e1", remember = false, digest = "reviewed")
+        assertEquals("skip", channel.lastRequest?.params?.str("decision"))
+        assertNull(channel.lastRequest?.params?.get("digest"))
 
         client.bindBotChannel("b1", "plugin:tg:bot", BotChannelBindingPatch(maxLevel = BotGrantLevel.FULL, clearProject = true))
         assertEquals("full", channel.lastRequest?.params?.obj("binding")?.str("maxLevel"))

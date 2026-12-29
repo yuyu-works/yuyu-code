@@ -6,24 +6,32 @@
 import path from 'node:path'
 import {
   backgroundTaskCount,
-  hasActiveBackgroundWork,
   isActivelyRunning,
   isWaitingBackground,
   repliedWithBackgroundWork,
+  sessionBackgroundWorkState,
   type SessionSummary,
 } from '@shared/agent-host'
 import type {
   HostActivityBackground,
+  HostActivityFollowData,
+  HostActivityFollowTask,
   HostActivityLimit,
   HostActivityRecent,
   HostActivityRunning,
+  HostActivitySessionMeta,
   HostActivitySnapshot,
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import { template, type MessageTemplate } from '@shared/message-templates'
+import type { FollowStepState } from '@shared/remote/push'
+import { cutText } from '@shared/whole-text'
+import { LIMIT_ACTIVITY_MS } from '@shared/remote/limit-activity'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
+import { maskCommand } from '@shared/command-preview'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { currentLocale, translate, type HostMessage } from './i18n'
+import { limitActivityOwner, type ActivitySession } from './sessions/limit-windows'
 import { WORKING } from './workflow/views'
 
 /** 失败状态在实时活动中的展示窗口（15 分钟）。 */
@@ -31,23 +39,66 @@ export const HOST_ACTIVITY_ERROR_WINDOW_MS = 15 * 60_000
 /** 完成状态在实时活动中的展示窗口（2 分钟）。 */
 export const HOST_ACTIVITY_ENDED_WINDOW_MS = 2 * 60_000
 /** 套餐限额暂停状态在实时活动中的展示窗口（30 分钟）。 */
-export const HOST_ACTIVITY_LIMIT_WINDOW_MS = 30 * 60_000
+export const HOST_ACTIVITY_LIMIT_WINDOW_MS = LIMIT_ACTIVITY_MS
 
 const MAX_RUNNING_ITEMS = 50
 const MAX_RECENT_ITEMS = 10
+const MAX_FOLLOW_ITEMS = 2000
+const MAX_FOLLOW_LINE_CHARS = 300
 const FALLBACK_WORKFLOW_AGENT_ID = 'kettu'
 
 export interface HostActivitySnapshotInput {
   /** 当前主机时间戳（ms）。 */
   now: number
   /** `sessions.activitySummaries(now)` 返回的普通公开会话摘要。 */
-  sessions: readonly SessionSummary[]
+  sessions: readonly ActivitySession[]
+  /** Only pauses recorded under this host account may contribute to the label or count. */
+  limitAccount?: string | null
   /** 当前主机上活跃及近期结束的工作流任务视图。 */
   tasks: readonly TaskView[]
   /** 按需查询工作流本机步骤会话（或原发起会话）的实时摘要，用于提取实时工具活动与权限等待元数据。 */
   stepSessionSummary?: (sessionId: string) => SessionSummary | null
   /** When a session's last background task ended, if that was after its turn did. */
   backgroundEndedAt?: (session: SessionSummary) => number | undefined
+  /** Local Bots currently living on this host (for followed-Bot liveness and names). */
+  bots?: readonly { id: string; name: string; mainSessionId: string | null; paused: boolean }[]
+  /** Unarchived projects registered on this host (for followed-project liveness and names). */
+  projects?: readonly { path: string; name: string }[]
+  /** All unarchived, non-prepared public session ids on this host (for followed-session liveness). */
+  activeSessionIds?: readonly string[]
+  /** All non-archived, non-cancelled, non-dropped task ids on this host (for followed-task liveness). */
+  activeTaskIds?: readonly string[]
+}
+
+const VALID_STEP_STATES = new Set<FollowStepState>([
+  'not_reached',
+  'waiting',
+  'running',
+  'needs_you',
+  'done',
+  'error',
+])
+
+function openPullRequestOf(session: SessionSummary): number | undefined {
+  if (session.prs) {
+    const open = session.prs.find((pr) => pr.state === 'open' || pr.state === 'draft')
+    if (open && open.number > 0) return open.number
+  }
+  if (session.pr && session.pr.state.toLowerCase() === 'open' && session.pr.number > 0) {
+    return session.pr.number
+  }
+  return undefined
+}
+
+function stepStatesOf(task: TaskView): FollowStepState[] | undefined {
+  if (task.steps.length === 0) return undefined
+  const out: FollowStepState[] = []
+  for (const step of task.steps) {
+    if (VALID_STEP_STATES.has(step.state as FollowStepState)) {
+      out.push(step.state as FollowStepState)
+    }
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -292,13 +343,19 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   const error: HostActivityRecent[] = []
   const ended: HostActivityRecent[] = []
   const background: HostActivityBackground[] = []
+  const followOnlyBackground: HostActivityBackground[] = []
   const waitingMeta: Record<string, HostActivityWaitingMeta> = {}
+  const bySession: Record<string, HostActivitySessionMeta> = {}
+  const followTasks: Record<string, HostActivityFollowTask> = {}
+  const botNameById = new Map<string, string>()
+  for (const bot of input.bots ?? []) botNameById.set(bot.id, bot.name)
   const sessionById = new Map<string, SessionSummary>()
   const runningIds = new Set<string>()
   const errorIds = new Set<string>()
   const endedIds = new Set<string>()
+  const backgroundIds = new Set<string>()
 
-  let limitPausedCount = 0
+  const pauseTimes: number[] = []
   let latestLimitSession: SessionSummary | null = null
 
   // 1. 聚合普通公开会话（保持既有过滤、窗口与字段语义完全不变）
@@ -306,6 +363,44 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     sessionById.set(s.id, s)
     const title = s.title?.trim() || 'Session'
     const project = s.scratch ? undefined : projectNameOf(s.projectPath)
+    const localBotId = s.bot && s.bot.homeHostId == null ? s.bot.botId : undefined
+    const botName = localBotId ? (botNameById.get(localBotId) ?? s.bot?.botName) : undefined
+    const botMain = s.origin === 'bot_main' ? (true as const) : undefined
+    const scratch = s.scratch ? (true as const) : undefined
+    const primaryProjectPath =
+      !s.scratch && !botMain ? (s.projectOwner ?? s.projectPath).trim() || undefined : undefined
+    const openPr = openPullRequestOf(s)
+    const files =
+      s.lastTurn?.changedFiles !== undefined && s.lastTurn.changedFiles > 0
+        ? s.lastTurn.changedFiles
+        : undefined
+    const rawLastLine =
+      firstNonEmptyLine(s.lastTurn?.summary) ?? firstNonEmptyLine(s.lastTurn?.error) ?? undefined
+    const lastLine = rawLastLine ? cutText(rawLastLine, MAX_FOLLOW_LINE_CHARS) : undefined
+    const failed =
+      (s.attention === 'error' || s.lastTurn?.reason === 'failed') && s.lastTurn?.reason !== 'limit'
+        ? (true as const)
+        : undefined
+    const meta: HostActivitySessionMeta = {
+      ...(localBotId ? { botId: localBotId } : {}),
+      ...(botName ? { botName } : {}),
+      ...(botMain ? { botMain } : {}),
+      ...(primaryProjectPath ? { projectPath: primaryProjectPath } : {}),
+      ...(scratch ? { scratch } : {}),
+      ...(s.parentId ? { parentId: s.parentId } : {}),
+      ...(s.task?.taskId ? { taskId: s.task.taskId } : {}),
+      ...(openPr !== undefined ? { pullRequest: openPr } : {}),
+      ...(files !== undefined ? { files } : {}),
+      ...(lastLine ? { lastLine } : {}),
+      ...(failed ? { failed } : {}),
+      ...(s.lastTurn?.endedAt !== undefined ? { endedAt: s.lastTurn.endedAt } : {}),
+      ...((s.stillRunning?.scheduled ?? 0) > 0 ? { scheduled: s.stillRunning!.scheduled } : {}),
+      ...(typeof s.stillRunning?.nextScheduledAt === 'number' &&
+      Number.isFinite(s.stillRunning.nextScheduledAt)
+        ? { nextScheduledAt: s.stillRunning.nextScheduledAt }
+        : {}),
+    }
+    if (Object.keys(meta).length > 0) bySession[s.id] = meta
     if (s.permissionCount > 0) {
       waitingMeta[s.id] = {
         agentId: s.agentId,
@@ -314,8 +409,12 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         ...(project ? { project } : {}),
       }
     }
-    const heldOpen = isWaitingBackground(s) && !!s.stillRunning && hasActiveBackgroundWork(s)
-    if (s.status === 'running' || s.status === 'awaiting_permission') {
+    const heldOpen =
+      isWaitingBackground(s) && !!s.stillRunning && sessionBackgroundWorkState(s) === 'running'
+    const showInRunning =
+      s.status === 'awaiting_permission' ||
+      (s.status === 'running' && (!isWaitingBackground(s) || heldOpen))
+    if (showInRunning) {
       if (!runningIds.has(s.id)) {
         runningIds.add(s.id)
         const activityBody = displayActivityText(s.activity, currentLocale())
@@ -325,7 +424,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
           title,
           turnStartedAt: s.turnStartedAt ?? s.updatedAt,
           ...(project ? { project } : {}),
-          ...(activityBody ? { body: activityBody } : {}),
+          ...(activityBody ? { body: maskCommand(activityBody) } : {}),
           ...(s.phase ? { phase: s.phase } : {}),
           ...(s.activity?.toolKind ? { activityKind: s.activity.toolKind } : {}),
           ...(s.plan && s.plan.total > 0
@@ -356,14 +455,17 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     }
     const tasksLeft = backgroundWait(s)
     const counted = tasksLeft ? { backgroundTasks: tasksLeft } : {}
-    if (tasksLeft !== null && heldOpen && !s.lastTurn) {
+    if (tasksLeft !== null && heldOpen && !s.lastTurn && !backgroundIds.has(s.id)) {
+      backgroundIds.add(s.id)
       background.push({ ...recent, endedAt: s.updatedAt, ...counted, turnOpen: true })
     }
     if (
       s.lastTurn?.reason === 'limit' &&
       now - s.lastTurn.endedAt <= HOST_ACTIVITY_LIMIT_WINDOW_MS
     ) {
-      limitPausedCount++
+      const owner = limitActivityOwner(input.limitAccount, s.id, s.lastTurn.endedAt)
+      if (!owner || s.limitActivityOwner !== owner) continue
+      pauseTimes.push(s.lastTurn.endedAt)
       if (!latestLimitSession || s.lastTurn.endedAt > (latestLimitSession.lastTurn?.endedAt ?? 0)) {
         latestLimitSession = s
       }
@@ -397,7 +499,10 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     ) {
       const endedAt = input.backgroundEndedAt?.(s) ?? s.lastTurn.endedAt
       if (tasksLeft !== null) {
-        background.push({ ...recent, endedAt: s.lastTurn.endedAt, ...counted })
+        if (!backgroundIds.has(s.id)) {
+          backgroundIds.add(s.id)
+          background.push({ ...recent, endedAt: s.lastTurn.endedAt, ...counted })
+        }
       } else if (
         !repliedWithBackgroundWork(s) &&
         now - endedAt <= HOST_ACTIVITY_ENDED_WINDOW_MS &&
@@ -405,6 +510,26 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ) {
         endedIds.add(s.id)
         ended.push({ ...recent, endedAt })
+      }
+    }
+    // Followed cards keep showing active background tasks even after the reply is read on desktop
+    // or for bot_work sessions, while the general background list preserves notification filtering.
+    if (tasksLeft !== null && !backgroundIds.has(s.id)) {
+      const allowFollowBackground =
+        heldOpen ||
+        !s.lastTurn ||
+        (s.attention !== 'error' &&
+          s.lastTurn.reason !== 'failed' &&
+          s.lastTurn.reason !== 'limit' &&
+          s.lastTurn.reason !== 'cancelled')
+      if (allowFollowBackground) {
+        backgroundIds.add(s.id)
+        followOnlyBackground.push({
+          ...recent,
+          endedAt: heldOpen ? s.updatedAt : (s.lastTurn?.endedAt ?? s.updatedAt),
+          ...counted,
+          ...(heldOpen ? { turnOpen: true as const } : {}),
+        })
       }
     }
   }
@@ -417,13 +542,51 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
 
     const title = task.title.trim() || task.workflowName.trim() || 'Workflow'
     const project = projectNameOf(task.projectPath)
+    const taskProjectPath = task.projectPath.trim() || undefined
     const names = stepNameMap(task)
+    const steps = stepStatesOf(task)
+    const stepSessionIds = [
+      ...new Set(
+        task.rounds
+          .map((round) => usableLocalSessionId(round))
+          .filter((sid): sid is string => sid !== null),
+      ),
+    ]
+    const attachTaskMeta = (sid: string, includeTaskId: boolean): void => {
+      const existing = bySession[sid]
+      bySession[sid] = {
+        ...existing,
+        ...(taskProjectPath && !existing?.projectPath ? { projectPath: taskProjectPath } : {}),
+        ...(includeTaskId && !existing?.taskId ? { taskId: task.id } : {}),
+        ...(steps && !existing?.steps ? { steps } : {}),
+      }
+    }
+    for (const sid of stepSessionIds) attachTaskMeta(sid, true)
 
     // 2a. 工作流正常完成（done）：纳入 2 分钟短时结束展示窗口（未读时展示）
     if (task.status === 'done') {
       const endedAt = task.endedAt ?? task.updatedAt
-      if (!task.unread || now - endedAt > HOST_ACTIVITY_ENDED_WINDOW_MS) continue
       const lastDoneRound = pickLatestRound(task.rounds.filter((r) => r.state === 'done'))
+      const note = firstNonEmptyLine(lastDoneRound?.note)
+      const workflow = task.workflowName.trim()
+      const doneBody = note
+        ? { body: note }
+        : workflow
+          ? said(template('tasks.endedBody', { workflow, steps: task.steps.length }))
+          : undefined
+      const donePlan = buildTaskPlan(task, names, undefined)
+      followTasks[task.id] = {
+        title,
+        ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
+        status: 'done',
+        ...(steps ? { steps } : {}),
+        ...(donePlan ? { done: donePlan.done, total: donePlan.total } : {}),
+        ...(doneBody?.body ? { line: cutText(doneBody.body, MAX_FOLLOW_LINE_CHARS) } : {}),
+        since: task.createdAt,
+        endedAt,
+        sessionIds: [...new Set([...stepSessionIds, task.id])],
+      }
+      if (!task.unread || now - endedAt > HOST_ACTIVITY_ENDED_WINDOW_MS) continue
       const sessionId = pickTaskSessionId(task, lastDoneRound, endedIds)
       if (endedIds.has(sessionId)) continue
       endedIds.add(sessionId)
@@ -438,19 +601,14 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         sessionById,
         stepSessionSummary,
       )
-      const note = firstNonEmptyLine(lastDoneRound?.note)
-      const workflow = task.workflowName.trim()
+      attachTaskMeta(sessionId, sessionId === task.id || stepSessionIds.includes(sessionId))
       ended.push({
         sessionId,
         agentId,
         title,
         endedAt,
         workedMs: Math.max(0, endedAt - task.createdAt),
-        ...(note
-          ? { body: note }
-          : workflow
-            ? said(template('tasks.endedBody', { workflow, steps: task.steps.length }))
-            : {}),
+        ...doneBody,
         ...(project ? { project } : {}),
       })
       continue
@@ -509,6 +667,20 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
           ? task.rounds.find((r) => r.id === errNeed.roundId)
           : pickLatestRound(task.rounds.filter((r) => r.stepId === errNeed.stepId))
       const errorAt = stuckRound?.endedAt ?? task.updatedAt
+      const errBody = taskErrorBody(task, errNeed, names)
+      const errPlan = buildTaskPlan(task, names, stuckRound?.stepId)
+      followTasks[task.id] = {
+        title,
+        ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
+        status: 'running',
+        error: true,
+        ...(steps ? { steps } : {}),
+        ...(errPlan ? { done: errPlan.done, total: errPlan.total } : {}),
+        ...(errBody.body ? { line: cutText(errBody.body, MAX_FOLLOW_LINE_CHARS) } : {}),
+        since: task.createdAt,
+        endedAt: errorAt,
+        sessionIds: [...new Set([...stepSessionIds, task.id])],
+      }
       if (!task.unread || now - errorAt > HOST_ACTIVITY_ERROR_WINDOW_MS) continue
       const sessionId = pickTaskSessionId(task, stuckRound, errorIds)
       if (errorIds.has(sessionId)) continue
@@ -524,12 +696,13 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         sessionById,
         stepSessionSummary,
       )
+      attachTaskMeta(sessionId, sessionId === task.id || stepSessionIds.includes(sessionId))
       error.push({
         sessionId,
         agentId,
         title,
         endedAt: errorAt,
-        ...taskErrorBody(task, errNeed, names),
+        ...errBody,
         ...(project ? { project } : {}),
       })
       continue
@@ -578,6 +751,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         phase = focusStepSummary.phase || 'working'
         activityKind = focusStepSummary.activity?.toolKind || undefined
         body = displayActivityText(focusStepSummary.activity, currentLocale())
+        if (body) body = maskCommand(body)
         if (!body && (focusRound.asking || focusStepSummary.permissionCount > 0)) {
           state = template('tasks.liveAsking')
         }
@@ -600,8 +774,25 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       )
     }
 
+    const taskLine = (state ? translate(state) : body) || plan?.current || undefined
+    followTasks[task.id] = {
+      title,
+      ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
+      status: 'running',
+      ...(hasHumanOrBlockedWait ? { needsYou: true as const } : {}),
+      ...(steps ? { steps } : {}),
+      ...(plan ? { done: plan.done, total: plan.total } : {}),
+      ...(taskLine ? { line: cutText(taskLine, MAX_FOLLOW_LINE_CHARS) } : {}),
+      since: task.createdAt,
+      sessionIds: [...new Set([...stepSessionIds, task.id])],
+    }
+
     if (!runningIds.has(taskSessionId)) {
       runningIds.add(taskSessionId)
+      attachTaskMeta(
+        taskSessionId,
+        taskSessionId === task.id || stepSessionIds.includes(taskSessionId),
+      )
       running.push({
         sessionId: taskSessionId,
         agentId: taskAgentId,
@@ -679,25 +870,85 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
 
   // 仅当存在近期因套餐限额暂停的会话时才在实时活动展示限额卡片。
   let limit: HostActivityLimit | null = null
-  if (latestLimitSession?.lastTurn?.limit && limitPausedCount > 0) {
+  if (latestLimitSession?.lastTurn?.limit && input.limitAccount) {
     const lim = latestLimitSession.lastTurn.limit
     limit = {
+      limitAccount: input.limitAccount,
       agentId: latestLimitSession.agentId,
       label: lim.label,
       ...(lim.account ? { planLabel: lim.account } : {}),
       ...(lim.resetsAt !== null ? { resetsAt: lim.resetsAt } : {}),
-      pausedSessions: limitPausedCount,
+      pausedSessions: pauseTimes.length,
+      ...(pauseTimes.length > 1 ? { pauseTimes } : {}),
       pausedAt: latestLimitSession.lastTurn.endedAt,
     }
   }
 
+  if (input.activeTaskIds) {
+    for (const taskId of input.activeTaskIds) {
+      if (!Object.hasOwn(followTasks, taskId)) {
+        followTasks[taskId] = { title: '', status: 'done' }
+      }
+    }
+  }
+
+  const visibleRunning = running.slice(0, MAX_RUNNING_ITEMS)
+  const followRunning = running.slice(MAX_RUNNING_ITEMS, MAX_RUNNING_ITEMS + MAX_FOLLOW_ITEMS)
+  const visibleBackground = background.slice(0, MAX_RECENT_ITEMS)
+  const followBackground = [...background.slice(MAX_RECENT_ITEMS), ...followOnlyBackground]
+    .sort((a, b) => b.endedAt - a.endedAt)
+    .slice(0, MAX_FOLLOW_ITEMS)
+
+  let follow: HostActivityFollowData | undefined
+  const hasFollowMeta =
+    Object.keys(bySession).length > 0 ||
+    Object.keys(followTasks).length > 0 ||
+    followRunning.length > 0 ||
+    followBackground.length > 0 ||
+    input.activeSessionIds !== undefined ||
+    input.bots !== undefined ||
+    input.projects !== undefined ||
+    input.activeTaskIds !== undefined
+  if (hasFollowMeta) {
+    const botsRecord: NonNullable<HostActivityFollowData['bots']> = {}
+    if (input.bots !== undefined) {
+      for (const bot of input.bots) {
+        botsRecord[bot.id] = {
+          name: bot.name,
+          ...(bot.mainSessionId !== null ? { mainSessionId: bot.mainSessionId } : {}),
+          ...(bot.paused ? { paused: true as const } : {}),
+        }
+      }
+    }
+    const projectsRecord: NonNullable<HostActivityFollowData['projects']> = {}
+    if (input.projects !== undefined) {
+      for (const proj of input.projects) {
+        if (proj.path) projectsRecord[proj.path] = { name: proj.name }
+      }
+    }
+    follow = {
+      bySession,
+      ...(followRunning.length > 0 ? { running: followRunning } : {}),
+      ...(followBackground.length > 0 ? { background: followBackground } : {}),
+      ...(input.activeSessionIds !== undefined
+        ? { sessions: [...new Set(input.activeSessionIds)].sort() }
+        : {}),
+      ...(input.bots !== undefined ? { bots: botsRecord } : {}),
+      ...(input.projects !== undefined ? { projects: projectsRecord } : {}),
+      ...(Object.keys(followTasks).length > 0 || input.activeTaskIds !== undefined
+        ? { tasks: followTasks }
+        : {}),
+    }
+  }
+
   return {
-    running: running.slice(0, MAX_RUNNING_ITEMS),
+    running: visibleRunning,
     error: error.slice(0, MAX_RECENT_ITEMS),
     ended: ended.slice(0, MAX_RECENT_ITEMS),
-    background: background.slice(0, MAX_RECENT_ITEMS),
+    background: visibleBackground,
     limit,
     waitingMeta,
+    ...(follow ? { follow } : {}),
   }
 }
 

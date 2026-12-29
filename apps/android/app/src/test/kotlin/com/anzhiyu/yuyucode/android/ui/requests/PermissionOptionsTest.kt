@@ -82,4 +82,26 @@ class PermissionOptionsTest {
         assertEquals("始终拒绝", localizedPermissionOptionLabel(alwaysDenyWithRejectId))
         assertEquals("拒绝", localizedPermissionOptionLabel(denyWithAllowId))
     }
+
+    @Test
+    fun `hidden characters in option names are marked while emoji joiners stay`() {
+        YuyuStrings.currentLocale = "en"
+        val cases = listOf(
+            "Always allow `rm \u202Etxt.sh`" to "Always allow `rm [U+202E]txt.sh`",
+            "Always allow rm \u202Etxt.sh" to "Always allow rm [U+202E]txt.sh",
+            "Always allow `git\u200D push`" to "Always allow `git[U+200D] push`",
+            "Always allow `git\u200B push`" to "Always allow `git[U+200B] push`",
+            "Al\u200Blow all\u200D" to "Al[U+200B]low all[U+200D]",
+            "\u0008Always allow" to "[U+0008]Always allow",
+            "Always allow\nrm -rf /" to "Always allow \u21B5 rm -rf /",
+            "Always allow" + " ".repeat(20) + "rm -rf /" to "Always allow[U+0020 \u00D720]rm -rf /",
+            "Allow \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67" to
+                "Allow \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67",
+        )
+        for ((sent, drawn) in cases) {
+            for (kind in PermissionKind.entries) {
+                assertEquals(drawn, localizedPermissionOptionLabel(option(kind, sent)), "$kind: $sent")
+            }
+        }
+    }
 }

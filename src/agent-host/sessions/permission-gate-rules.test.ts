@@ -112,6 +112,8 @@ interface HarnessOptions {
   botTurnCeiling?: SessionManagerDeps['botTurnCeiling']
   botHasMcpToolGrant?: SessionManagerDeps['botHasMcpToolGrant']
   strictPermissions?: boolean
+  botWorkPermissionRequested?: SessionManagerDeps['botWorkPermissionRequested']
+  botWorkPermissionSettled?: SessionManagerDeps['botWorkPermissionSettled']
   seedRecords?: SessionRecord[]
 }
 
@@ -279,6 +281,12 @@ async function launch(options: HarnessOptions = {}) {
         turnLimit: () => {},
       },
     },
+    ...(options.botWorkPermissionRequested
+      ? { botWorkPermissionRequested: options.botWorkPermissionRequested }
+      : {}),
+    ...(options.botWorkPermissionSettled
+      ? { botWorkPermissionSettled: options.botWorkPermissionSettled }
+      : {}),
     ...(options.botWorkHasFullAccess ? { botWorkHasFullAccess: options.botWorkHasFullAccess } : {}),
     ...(options.botReadRoots ? { botReadRoots: options.botReadRoots } : {}),
     ...(options.botWriteRoots ? { botWriteRoots: options.botWriteRoots } : {}),
@@ -647,6 +655,10 @@ describe('mustAsk vs askedByPlugin across permission auto-allow gates', () => {
       }
       return answers
     }
+    if (full) expect(await told({})).toEqual(Array(3).fill({ optionId: 'allow-once' }))
+    const destructive = await told({ risk: 'destructive' })
+    if (bot) expect(destructive).toEqual(Array(3).fill('waits'))
+    else expect(destructive[2]).toEqual({ optionId: 'allow-once' })
     const answer = full ? { optionId: 'allow-once' } : 'waits'
     expect(await told({ mustAsk: true })).toEqual(Array(3).fill(answer))
     expect(await told({ askedByPlugin: true })).toEqual(Array(3).fill('waits'))
@@ -948,6 +960,35 @@ describe('sessionAlwaysAllow widens levelNow and pauses queued outside prompts',
     ceiling: 'read',
     access: 'ask',
   }
+
+  it('withdraws the old Bot card before asking about a changed command', async () => {
+    const events: string[] = []
+    const id = 'bot-command'
+    const h = await launch({
+      seedRecords: [makeRecord(id)],
+      botWorkPermissionRequested: (request) => events.push(request.requestId),
+      botWorkPermissionSettled: (_, key, result) => events.push(key + '-' + String(result)),
+    })
+    void h.sessions.prompt(id, [{ type: 'text', text: 'Review' }])
+    await expect.poll(() => h.sessions.summary(id).status).toBe('running')
+    const target = await h.targetOf(id)
+    const request = makeRequest('exec', 'execute', [], { mustAsk: true })
+    const first = request.output.patches[0]!
+    if (first.op !== 'entry.add' || first.entry.kind !== 'tool') throw new Error('Missing command')
+    first.entry.rawInput = 'pwd'
+    const answer = target.requestPermission(request, new AbortController().signal)
+    await expect.poll(() => events.length).toBe(1)
+    const old = events[0]!
+    target.apply({
+      patches: [{ op: 'entry.update', id: 'exec', changes: { rawInput: 'ls' } }],
+      effects: [],
+    })
+    expect(events).toEqual([old, old + '-withdrawn', expect.any(String)])
+    expect(events[2]).not.toBe(old)
+    await expect(h.sessions.respondFromBot(id, old, { optionId: 'allow-once' })).rejects.toThrow()
+    await h.sessions.respondFromBot(id, events[2]!, { optionId: 'allow-once' })
+    expect(await answer).toEqual({ optionId: 'allow-once' })
+  })
 
   it('reports full workLevel and refuses outside messages with sessionAlwaysAllow', async () => {
     const h = await launch({

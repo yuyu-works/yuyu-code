@@ -233,7 +233,7 @@ struct AttachmentTile {
         YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.palette.danger })
           .padding(4).borderRadius(14).backgroundColor(this.palette.card);
       } else if (this.item.confirming === true) {
-        YuyuIcon({ icon: 'clock', iconSize: 18, tint: this.palette.warning })
+        YuyuIcon({ icon: 'clock', iconSize: 18, tint: this.palette.ink3 })
           .padding(4).borderRadius(14).backgroundColor(this.palette.card);
       } else if (this.item.record === undefined) {
         Stack() {

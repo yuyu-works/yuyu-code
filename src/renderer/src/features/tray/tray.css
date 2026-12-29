@@ -1004,10 +1004,6 @@ html[data-theme='dark'] {
   background: var(--tray-fox-soft);
   color: var(--tray-fox);
 }
-.tray-pill--accent {
-  background: var(--tray-accent-soft);
-  color: var(--tray-accent);
-}
 .tray-pill--danger {
   background: var(--tray-danger-bg);
   color: var(--tray-danger);

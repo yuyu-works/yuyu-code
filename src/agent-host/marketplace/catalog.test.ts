@@ -15,6 +15,7 @@ import { catalogServer, REGISTRY_URL } from './registry'
 
 const KLING_GLOBAL_ID = 'io.github.klingai-dev/kling-ai'
 const KLING_CN_ID = 'io.github.klingai-dev/kling-ai-cn'
+const CNB_ID = 'cool.cnb/cnb-mcp-server'
 const GITHUB_ID = 'io.github.github/github-mcp-server'
 
 const { KETTU_CHECK_REGISTRY } = process.env
@@ -221,7 +222,7 @@ describe('Marketplace curated catalog', () => {
 
     const persisted = JSON.parse(await readFile(filePath, 'utf8')) as CatalogFile
     const allCuratedIds = [...new Set(SECTIONS.flatMap((section) => section.ids))]
-    expect(persisted.ids).toEqual(allCuratedIds)
+    expect(persisted.ids).toEqual(allCuratedIds.filter((id) => !LISTINGS[id]?.entry))
 
     // Subsequent reads stay fresh without refetching even though other curated entries returned 404.
     fetchMock.mockClear()
@@ -296,25 +297,87 @@ describe('Marketplace curated catalog', () => {
     expect(stillStale.stale).toBe(true)
   })
 
-  it('returns empty sections with an error when the registry cannot be reached and no cache exists', async () => {
+  it('lists and finds CNB offline without a cache or a registry lookup for its id', async () => {
     const dir = await makeTempDir()
-    const fetchMock = vi.fn(async () => {
-      throw new Error('net::ERR_NAME_NOT_RESOLVED')
-    })
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error('net::ERR_NAME_NOT_RESOLVED'))
     const service = new MarketCatalogService({
       file: catalogFile(dir, () => {}),
       log: () => {},
-      fetch: fetchMock as typeof fetch,
+      fetch: fetchMock,
       now: () => 1_700_000_000_000,
     })
 
     const result = await service.catalog(false, false)
-    expect(result.sections).toEqual([])
     expect(result.fetchedAt).toBeNull()
     expect(result.error).toContain('net::ERR_NAME_NOT_RESOLVED')
+    const cnb = result.sections[0]?.items[0]
+    expect(cnb).toMatchObject({ id: CNB_ID, title: 'CNB', official: true, version: '0.6.7' })
+    expect(result.sections).toEqual([{ id: 'development', items: [cnb] }])
+    expect(cnb?.spec).toEqual({
+      type: 'stdio',
+      command: 'npx',
+      args: ['-y', '-p', '@cnbcool/mcp-server@0.6.7', 'cnb-mcp-stdio'],
+      env: [
+        {
+          name: 'API_TOKEN',
+          input: true,
+          secret: true,
+          required: true,
+          description: 'https://cnb.cool/profile/token',
+        },
+        { name: 'DOTENV_CONFIG_QUIET', value: 'true' },
+      ],
+    })
+    const aliases = [
+      'cnb',
+      'cnb.cool',
+      '云原生构建',
+      '腾讯云',
+      'cloud native build',
+      'tencent cloud',
+    ]
+    for (const query of aliases) {
+      expect((await service.search(query)).items).toContainEqual(cnb)
+    }
+    const urls = fetchMock.mock.calls.map(([url]) => decodeURIComponent(String(url)))
+    expect(urls.some((url) => url.includes(CNB_ID))).toBe(false)
   })
 
-  it('returns empty sections with no error when the registry succeeds with no available servers', async () => {
+  it('keeps a pre-CNB cache fresh and prefers local CNB over registry matches', async () => {
+    const dir = await makeTempDir()
+    const now = 1_700_000_000_000
+    await seedCatalog(dir, {
+      version: 1,
+      fetchedAt: now,
+      entries: {},
+      ids: Object.keys(LISTINGS).filter((id) => id !== CNB_ID),
+    })
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        servers: [
+          registryEntry('org.example/cnb', 'Other', 'https://example.org/other'),
+          registryEntry(CNB_ID, 'Duplicate', 'https://example.org/duplicate'),
+        ],
+      }),
+    )
+    const service = new MarketCatalogService({
+      file: catalogFile(dir, () => {}),
+      log: () => {},
+      fetch: fetchMock,
+      now: () => now,
+    })
+    const cached = await service.catalog(false, true)
+    expect(cached.stale).toBe(false)
+    expect(cached.sections[0]?.items[0]?.id).toBe(CNB_ID)
+    expect(fetchMock).not.toHaveBeenCalled()
+    const result = await service.search('cnb')
+    expect(result.items.map((item) => item.title)).toEqual(['CNB', 'Other'])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps local entries when the registry has no available servers', async () => {
     const dir = await makeTempDir()
     const now = 1_700_000_000_000
     const fetchMock = vi.fn(async () => new Response(null, { status: 404 }))
@@ -326,7 +389,7 @@ describe('Marketplace curated catalog', () => {
     })
 
     const result = await service.catalog(false, false)
-    expect(result.sections).toEqual([])
+    expect(result.sections).toEqual(catalogSections({}))
     expect(result.fetchedAt).toBe(now)
     expect(result.error).toBeNull()
     await service.flush()
@@ -535,7 +598,8 @@ describe('curated entries the Registry has withdrawn', () => {
   it.runIf(KETTU_CHECK_REGISTRY === '1')(
     'has none among the listed servers',
     async () => {
-      const { withdrawn, unchecked } = await withdrawnListings(Object.keys(LISTINGS), fetch)
+      const ids = Object.keys(LISTINGS).filter((id) => !LISTINGS[id]?.entry)
+      const { withdrawn, unchecked } = await withdrawnListings(ids, fetch)
       const lines = [
         ...withdrawn.map(
           ({ id, status, replacement, note }) =>

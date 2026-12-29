@@ -221,12 +221,15 @@ final class PendingAsks {
     return hidden[ref] != nil
   }
 
-  /// Whether an item that just went from a list was answered on this device, or only gave way to the
-  /// requests read for its session, which are listed as `now`.
+  /// Whether an item that just went from a list was answered on this device. `itemId` and the items
+  /// listed `now` may carry what they ask for after a tab, as `NeedItem.answersId` does: one still
+  /// listed that asks for something else gave way by itself.
   func answeredHere(itemId: String, now items: [String] = []) -> Bool {
-    if items.contains(where: { $0.hasPrefix(itemId + "/") }) { return true }
+    let item = { (id: String) in id.prefix { $0 != "\t" } }
+    let gone = item(itemId)
+    if items.contains(where: { item($0) == gone }) { return false }
     let now = Date.now.timeIntervalSinceReferenceDate
-    return itemId.split(separator: "/").contains { own.has(String($0), at: now) }
+    return gone.split(separator: "/").contains { own.has(String($0), at: now) }
   }
 
   /// A task's step was answered on this device.

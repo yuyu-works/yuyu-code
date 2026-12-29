@@ -96,15 +96,15 @@ internal data class SwarmVisualTokens(
 )
 
 private val LightSwarmVisualTokens = SwarmVisualTokens(
-    runningBg = Color(0x19008FF5),
-    runningFg = Color(0xF2006DCB),
-    runningAccent = Color(0xFF007AE6),
-    runningShimmer = Color(0x28008FF5),
-    waitingBg = Color(0x29FF9C00),
-    waitingBorder = Color(0x40D97706),
-    waitingFg = Color(0xFFB25E00),
-    waitingDot = Color(0xFFD97706),
-    waitingFlagBg = Color(0xFFD97706),
+    runningBg = Color(0x17FA5615),
+    runningFg = Color(0xFFC2410C),
+    runningAccent = Color(0xFFFA5615),
+    runningShimmer = Color(0x28FA5615),
+    waitingBg = Color(0x2EFA5615),
+    waitingBorder = Color(0x4DFA5615),
+    waitingFg = Color(0xFFC2410C),
+    waitingDot = Color(0xFFFA5615),
+    waitingFlagBg = Color(0xFFC2410C),
     waitingFlagInk = Color.White,
     failedBg = Color(0x18F52B00),
     failedBorder = Color(0x38D72400),
@@ -112,9 +112,9 @@ private val LightSwarmVisualTokens = SwarmVisualTokens(
     doneBg = Color(0x0D000000),
     doneBorder = Color(0x14000000),
     doneFg = Color(0xBD000000),
-    nowLineLive = Color(0x66006DCB),
-    nowBadgeBgLive = Color(0x19008FF5),
-    nowBadgeFgLive = Color(0xF2006DCB),
+    nowLineLive = Color(0x8CFA5615),
+    nowBadgeBgLive = Color(0x17FA5615),
+    nowBadgeFgLive = Color(0xFFC2410C),
     tooltipBg = Color(0xFF1A1C20),
     tooltipBorder = Color(0x24FFFFFF),
     tooltipInk = Color(0xFFF5F6F8),
@@ -123,15 +123,15 @@ private val LightSwarmVisualTokens = SwarmVisualTokens(
 )
 
 private val DarkSwarmVisualTokens = SwarmVisualTokens(
-    runningBg = Color(0x3A0077FF),
-    runningFg = Color(0xFF4FB0FE),
-    runningAccent = Color(0xFF4FB0FE),
-    runningShimmer = Color(0x334FB0FE),
-    waitingBg = Color(0x25FB6A00),
-    waitingBorder = Color(0x47FF9D3B),
-    waitingFg = Color(0xFFFFB35C),
-    waitingDot = Color(0xFFFFA53E),
-    waitingFlagBg = Color(0xFFD97706),
+    runningBg = Color(0x1FFA6E28),
+    runningFg = Color(0xFFFB8A55),
+    runningAccent = Color(0xFFFA6E28),
+    runningShimmer = Color(0x33FA6E28),
+    waitingBg = Color(0x3DFA6E28),
+    waitingBorder = Color(0x57FA6E28),
+    waitingFg = Color(0xFFFB8A55),
+    waitingDot = Color(0xFFFA6E28),
+    waitingFlagBg = Color(0xFFC2410C),
     waitingFlagInk = Color.White,
     failedBg = Color(0x2BFF3523),
     failedBorder = Color(0x4DFF6B5C),
@@ -139,9 +139,9 @@ private val DarkSwarmVisualTokens = SwarmVisualTokens(
     doneBg = Color(0x14FFFFFF),
     doneBorder = Color(0x1AFFFFFF),
     doneFg = Color(0xDBFFFFFF),
-    nowLineLive = Color(0x734FB0FE),
-    nowBadgeBgLive = Color(0x330077FF),
-    nowBadgeFgLive = Color(0xFF4FB0FE),
+    nowLineLive = Color(0x99FA6E28),
+    nowBadgeBgLive = Color(0x1FFA6E28),
+    nowBadgeFgLive = Color(0xFFFB8A55),
     tooltipBg = Color(0xFFF3F4F6),
     tooltipBorder = Color(0x1F000000),
     tooltipInk = Color(0xFF15171B),
@@ -237,7 +237,7 @@ fun SwarmYouMark(
             if (initial != null) {
                 Text(
                     text = initial,
-                    color = Color.White,
+                    color = Color.White, // color-role: the fallback avatar keeps its white mark
                     fontSize = (size.value * 0.56f).sp,
                     fontWeight = FontWeight.SemiBold,
                     lineHeight = (size.value * 0.56f).sp,
@@ -247,7 +247,7 @@ fun SwarmYouMark(
                 YuyuIconView(
                     icon = YuyuIcon.User,
                     size = size * 0.62f,
-                    tint = Color.White,
+                    tint = Color.White, // color-role: the fallback avatar keeps its white mark
                 )
             }
         }
@@ -436,13 +436,13 @@ fun SwarmThreadApprovalRows(
 }
 
 /**
- * Compact spinning blue activity ring shown on working Swarm member rows in the session list.
+ * Compact spinning activity ring shown on working Swarm member rows in the session list.
  */
 @Composable
 fun SwarmMemberSpinner(
     modifier: Modifier = Modifier,
     size: Dp = 13.dp,
-    color: Color = Palette.colors.control,
+    color: Color = Palette.colors.fox,
     trackColor: Color = Palette.colors.line,
 ) {
     val transition = rememberInfiniteTransition(label = "swarmMemberSpin")
@@ -473,7 +473,7 @@ fun SwarmMemberSpinner(
 
 /**
  * Trailing status indicator for a Swarm member row in the session list:
- * `7.dp` amber dot when waiting for user approval, spinning blue ring when working, or empty.
+ * `7.dp` dot when waiting for user approval, spinning ring when working, or empty.
  */
 @Composable
 fun SwarmMemberStatusIndicator(
@@ -491,12 +491,12 @@ fun SwarmMemberStatusIndicator(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(colors.att)
+                    .background(colors.attDot)
                     .semantics { contentDescription = YuyuStrings.t("Needs you (swarm)") },
             )
             working -> SwarmMemberSpinner(
                 size = 13.dp,
-                color = colors.control,
+                color = colors.fox,
                 trackColor = colors.line,
             )
         }
@@ -506,7 +506,7 @@ fun SwarmMemberStatusIndicator(
 /**
  * Indented Swarm member rows rendered under a Coordinator session in the Home / tablet session
  * list and Project pages. Each row displays the member's colored initial mark, name, and live
- * working spinner or needs-you amber dot.
+ * working spinner or needs-you dot.
  */
 @Composable
 fun SwarmSidebarMemberRows(

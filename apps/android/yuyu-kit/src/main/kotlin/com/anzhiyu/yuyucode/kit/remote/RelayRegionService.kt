@@ -2596,6 +2596,8 @@ class RelayRegionService(
         if (!hasRelayTokenLocked()) return null
         val currentList = list ?: return null
         val signed = saved.signed ?: return null
+        // Wait for the refreshed list when a peer already advanced the serial floor past our cached copy.
+        if (currentList.serial < saved.serial) return null
         val normalizedMain = RelayRegions.normalizeOrigin(main) ?: main
         val regionalOnly = currentList.copy(
             regions = preferenceRegionsLocked(sponsors = false, now = now).filter { r ->
@@ -3112,14 +3114,17 @@ class RelayRegionService(
         if (resp.statusCode == 429 || resp.statusCode in 500..599) return CatalogRead.UNAVAILABLE
         val etag = resp.headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
         if (saveEtag && resp.statusCode == 304) {
-            mutex.withLock {
+            return mutex.withLock {
                 syncRdLocked()
                 val sent = headers["If-None-Match"]
                 if (login != null && rdLogin === login &&
                     (sent == null || sent != login.etag || (etag != null && etag != sent))
                 ) clearRdViewLocked()
+                // A peer can advance the serial while this conditional request is in flight.
+                // Keep the old routes for dialing, but try the mirrors for a current signed list.
+                val current = list
+                if (current == null || current.serial < saved.serial) CatalogRead.INVALID else CatalogRead.ACCEPTED
             }
-            return CatalogRead.ACCEPTED
         }
         if (resp.statusCode != 200) return CatalogRead.INVALID
         val json = try {

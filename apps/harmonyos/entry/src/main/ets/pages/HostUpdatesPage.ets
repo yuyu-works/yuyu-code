@@ -1,6 +1,6 @@
 // Single-host Updates page (1:1 port of Kettu/Hosts/UpdatesPage.swift, iOS PR #46):
 // - Current version, check, download, confirm (Now / When Idle / Cancel + unsaved-files guard),
-//   restart, cancel, dismiss, release notes, auto-download toggle, and channel selector.
+//   restart, cancel, dismiss, release notes, and when new versions download and install.
 
 import {
   DEFAULT_RESTART_TIMEOUT_MS,
@@ -23,9 +23,9 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
+import { SettingChoices } from '../components/SettingChoices';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -123,9 +123,10 @@ export struct HostUpdatesPage {
     return notes[langKey] ?? notes['zh'] ?? notes['en'] ?? [];
   }
 
-  private update(action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
+  private update(action: 'download' | 'restart' | 'dismiss' | 'dismissCompleted' | UpdateConfirmationAction): () => void {
     const hostId = this.hostId;
-    const send = this.store.updateAction(hostId, action);
+    const send = action === 'dismiss' || action === 'dismissCompleted' ?
+      this.store.dismissHostUpdate(hostId, action === 'dismissCompleted') : this.store.updateAction(hostId, action);
     return (): void => {
       if (hostId === this.hostId) toastFailure(send(), this.strings.language);
     };
@@ -140,6 +141,17 @@ export struct HostUpdatesPage {
       showAppToast(rpcFailureWords(err, this.strings.language));
     } finally {
       this.checking = false;
+    }
+  }
+
+  @Builder
+  private DismissOffer() {
+    if (this.store.canDismissHostUpdate(this.hostId)) {
+      Button(hostAdminStrings(this.strings.language).updateDismiss)
+        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+        .enabled(!this.store.hostUpdateBusy(this.hostId))
+        .onClick(this.update('dismiss'));
     }
   }
 
@@ -183,7 +195,7 @@ export struct HostUpdatesPage {
                 if (!this.restartTimedOut && (this.store.hostUpdateAccepted(this.hostId) ||
                   trackerIsRestarting(this.tracker()) || this.checking ||
                   this.status()?.stateKind === 'checking' || this.status()?.stateKind === 'downloading')) {
-                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 18 });
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 18 });
                 }
               }
               .width('100%');
@@ -196,7 +208,7 @@ export struct HostUpdatesPage {
                   Text(hostAdminStrings(this.strings.language).updateDismiss)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.control)
                     .enabled(!this.store.hostUpdateBusy(this.hostId))
-                    .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
+                    .onClick(this.update('dismissCompleted'));
                 }
                 .padding(10).borderRadius(10).backgroundColor(this.palette.successTint).width('100%');
               }
@@ -208,15 +220,15 @@ export struct HostUpdatesPage {
                   if (!this.store.hostOnline(this.hostId)) {
                     Button(this.strings.hostsReconnect)
                       .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14, this.store.textSizeIndex))
-                      .fontColor(this.palette.primaryInk).backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .onClick(this.retryRestartConnection());
                   }
                 } else if (this.store.hostUpdateAccepted(this.hostId)) {
                   Text(updateProcessingText(this.strings.language))
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (effectiveUpdatePhase(this.status()!) === 'restarting' || trackerIsRestarting(this.tracker())) {
                   Text(hostAdminStrings(this.strings.language).updateRestarting)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (this.status()!.stateKind === 'off') {
                   Text(this.status()!.offReason === 'development'
                     ? hostAdminStrings(this.strings.language).updateOffDev
@@ -225,7 +237,7 @@ export struct HostUpdatesPage {
                 } else if (this.status()!.stateKind === 'downloading') {
                   Column({ space: 6 }) {
                     Text(`${hostAdminStrings(this.strings.language).updateDownloading} v${updateTargetVersion(this.status()!) ?? ''} · ${Math.round(updateDownloadPercent(this.status()!) ?? 0)}%`)
-                      .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                      .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                     Stack({ alignContent: Alignment.Start }) {
                       Row().width('100%').height(6).borderRadius(3).backgroundColor(this.palette.subtle);
                       Row().width(`${Math.round(updateDownloadPercent(this.status()!) ?? 0)}%`).height(6).borderRadius(3).backgroundColor(this.palette.control);
@@ -234,7 +246,7 @@ export struct HostUpdatesPage {
                 } else if (this.status()!.confirmation !== undefined) {
                   Column({ space: 8 }) {
                     Text(hostAdminStrings(this.strings.language).updateAwaitingConfirm)
-                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.warning);
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.att);
                     if (this.status()!.confirmation!.busy.unsavedFiles > 0) {
                       Text(hostAdminStrings(this.strings.language).updateUnsavedWarning)
                         .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
@@ -243,7 +255,7 @@ export struct HostUpdatesPage {
                       if (this.status()!.confirmation!.choices.includes('whenIdle')) {
                         Button(hostAdminStrings(this.strings.language).updateRestartWhenIdle)
                           .height(36).borderRadius(10).layoutWeight(1).fontSize(scaledFont(13, this.store.textSizeIndex))
-                          .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                          .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                           .enabled(!this.store.hostUpdateBusy(this.hostId))
                           .onClick(this.update('whenIdle'));
                       }
@@ -260,10 +272,10 @@ export struct HostUpdatesPage {
                   Text(this.status()!.hostConfirmation!.kind === 'windows_system'
                     ? hostAdminStrings(this.strings.language).updateHostConfirmWindows
                     : hostAdminStrings(this.strings.language).updateHostConfirmMac)
-                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.warning);
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.att);
                 } else if (this.status()!.restartWhenIdle !== undefined) {
                   Text(hostAdminStrings(this.strings.language).updateWaitingIdle)
-                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.control);
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                 } else if (this.status()!.stateKind === 'ready') {
                   Column({ space: 10 }) {
                     Text(`${hostAdminStrings(this.strings.language).updateReadyLabel}: v${this.status()!.readyVersion ?? ''}`)
@@ -271,14 +283,10 @@ export struct HostUpdatesPage {
                     Row({ space: 10 }) {
                       Button(hostAdminStrings(this.strings.language).updateRestartToInstall)
                         .height(42).borderRadius(12).layoutWeight(1).fontSize(scaledFont(14, this.store.textSizeIndex))
-                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('restart'));
-                      Button(hostAdminStrings(this.strings.language).updateDismiss)
-                        .height(42).padding({ left: 14, right: 14 }).borderRadius(12).fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                        .enabled(!this.store.hostUpdateBusy(this.hostId))
-                        .onClick((): void => toastFailure(this.store.dismissHostUpdate(this.hostId), this.strings.language));
+                      this.DismissOffer();
                     }.width('100%');
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'available') {
@@ -288,13 +296,14 @@ export struct HostUpdatesPage {
                     if ((this.status()!.availableMode ?? 'install') === 'install') {
                       Button(hostAdminStrings(this.strings.language).updateDownloadNow)
                         .width('100%').height(42).borderRadius(12).fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                        .fontWeight(600).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                        .fontWeight(600).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                         .enabled(!this.store.hostUpdateBusy(this.hostId))
                         .onClick(this.update('download'));
                     } else {
                       Text(hostAdminStrings(this.strings.language).updateLinkOnly)
                         .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
                     }
+                    this.DismissOffer();
                   }.alignItems(HorizontalAlign.Start).width('100%');
                 } else if (this.status()!.stateKind === 'error') {
                   Text(this.status()!.errorMessage ?? yuyuUiCopy(this.strings.language).updateFailed)
@@ -350,25 +359,26 @@ export struct HostUpdatesPage {
               .alignItems(HorizontalAlign.Start).width('100%');
             }
 
-            // Update settings card (auto-download + channel)
-            if (this.settings() !== undefined) {
-              Column() {
-                Row() {
-                  Text(hostAdminStrings(this.strings.language).updateAutoDownload)
-                    .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  HostSwitch({
-                    on: this.settings()!.updates.autoDownload,
-                    palette: this.palette,
-                    language: this.strings.language,
-                    current: (): boolean => this.settings()!.updates.autoDownload,
-                    change: async (isOn: boolean): Promise<void> => {
-                      await this.store.updateHostSettingsPatch(this.hostId, { updates: { autoDownload: isOn } });
-                    },
-                  });
-                }
-                .padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+            if ((this.settings()?.updates.automatic ?? '').length > 0) {
+              Column({ space: 10 }) {
+                Text(hostAdminStrings(this.strings.language).updateAutomatic)
+                  .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                SettingChoices({
+                  choices: [
+                    { value: 'download', label: hostAdminStrings(this.strings.language).updateAutomaticDownload },
+                    { value: 'restart', label: hostAdminStrings(this.strings.language).updateAutomaticRestart },
+                    { value: 'notify', label: hostAdminStrings(this.strings.language).updateAutomaticNotify },
+                    { value: 'off', label: hostAdminStrings(this.strings.language).updateAutomaticOff },
+                  ],
+                  value: this.settings()?.updates.automatic ?? '',
+                  palette: this.palette, textStep: this.store.textSizeIndex,
+                  onPick: async (automatic: string): Promise<void> => {
+                    await this.store.updateHostSettingsPatch(this.hostId, { updates: { automatic } });
+                  },
+                });
               }
-              .borderRadius(14).backgroundColor(this.palette.card)
+              .alignItems(HorizontalAlign.Start)
+              .padding(14).borderRadius(14).backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line }).width('100%');
             }
           }

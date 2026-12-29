@@ -160,7 +160,7 @@ export struct MarketplacePublishSheet {
         Text(String(num))
           .fontSize(scaledFont(11, this.textSizeIndex))
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.step >= num ? '#FFFFFF' : this.palette.ink3);
+          .fontColor(this.step >= num ? this.palette.onFill : this.palette.ink3);
       }
       .width(18)
       .height(18)
@@ -274,7 +274,7 @@ export struct MarketplacePublishSheet {
 
               if (this.checking) {
                 Row() {
-                  TurnDots({ color: this.palette.control });
+                  TurnDots({ color: this.palette.ink3 });
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
@@ -295,7 +295,7 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(!this.checking && this.folderPath.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(!this.checking && this.folderPath.trim().length > 0 ? this.palette.control : this.palette.disabled)
               .enabled(!this.checking && this.folderPath.trim().length > 0)
               .onClick((): void => {
@@ -339,7 +339,7 @@ export struct MarketplacePublishSheet {
                       .height(36)
                       .fontSize(scaledFont(14, this.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
+                      .fontColor(this.palette.onFill)
                       .backgroundColor(this.palette.control)
                       .enabled(!this.converting)
                       .onClick((): void => {
@@ -504,7 +504,7 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.canPublish() ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(this.canPublish() ? this.palette.control : this.palette.disabled)
               .enabled(this.canPublish())
               .onClick((): void => {
@@ -561,7 +561,7 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => this.onClose());
           }

@@ -53,6 +53,7 @@ struct ImportSessionsPage: View {
       }
     }
     .animation(.snappy, value: state.sending || !state.selected.isEmpty)
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .refreshable { await state.refresh() }
     .task(id: connection) {
       guard !Task.isCancelled else { return }
@@ -71,20 +72,20 @@ struct ImportSessionsPage: View {
       Section {
         if state.interrupted {
           Text("It’s unclear which sessions were imported. Check before continuing.", tableName: "Yuyu")
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         } else if !state.sending && state.total > 0 && !state.incomplete {
           progress
         }
         if state.incomplete {
           Text("Some sessions couldn’t be read. The list may be incomplete.", tableName: "Yuyu")
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         }
         if state.loadFailed {
-          Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.att)
+          Text("Couldn’t read the session list.", tableName: "Yuyu").foregroundStyle(Palette.warning)
         }
         if state.copyStorageFailed {
           Text("Copy history is unavailable on this device. Refresh before importing.", tableName: "Yuyu")
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         }
         if state.loadFailed || state.incomplete || state.copyStorageFailed {
           Button("Refresh") { Task { await state.refresh() } }
@@ -197,7 +198,7 @@ struct ImportSessionsPage: View {
             }
             reasons(session)
               .font(.footnote)
-              .foregroundStyle(Palette.att)
+              .foregroundStyle(Palette.warning)
               .multilineTextAlignment(.leading)
               .fixedSize(horizontal: false, vertical: true)
           }
@@ -208,7 +209,7 @@ struct ImportSessionsPage: View {
         ZStack {
           if on {
             Circle().fill(Palette.control)
-            Image(icon: .check).font(Typography.icon(14, .bold)).foregroundStyle(.white)
+            Image(icon: .check).font(Typography.icon(14, .bold)).foregroundStyle(Palette.onFill)
           } else {
             Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
           }
@@ -233,7 +234,8 @@ struct ImportSessionsPage: View {
     var parts: [String] = []
     if let count = session.messageCount { parts.append(Inflected.text("^[\(count) message](inflect: true)")) }
     if let date = session.updated {
-      parts.append(date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
+      let local = date.addingTimeInterval(host.clock.offset / 1000)
+      parts.append(local.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
     }
     if session.held == true { parts.append(String(localized: "Open in a terminal")) }
     if session.earlierVersion == true { parts.append(String(localized: "Earlier version")) }

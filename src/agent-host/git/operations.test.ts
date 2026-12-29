@@ -1324,8 +1324,8 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
       expect.objectContaining({
         path: 'a',
         status: 'untracked',
-        insertions: null,
-        deletions: null,
+        insertions: 1,
+        deletions: 0,
       }),
     ])
 
@@ -2264,7 +2264,7 @@ describe('switchBranch with expectedHead (#1222)', () => {
 
   function asLegacyGit(baseExec: Exec): Exec {
     return async (file, args, opts) => {
-      if (file === 'git' && args[0] === 'update-ref' && opts.input?.includes('symref-update')) {
+      if (file === 'git' && args[0] === 'update-ref' && opts.stdin?.includes('symref-update')) {
         return {
           code: 128,
           stdout: '',
@@ -2302,6 +2302,13 @@ describe('switchBranch with expectedHead (#1222)', () => {
     await expect(service.switchBranch(wt, 'fix/loose', true, looseHead)).rejects.toMatchObject({
       code: 'conflict',
     })
+
+    await expect(
+      service.switchBranch(wt, 'fix/loose', true, { expectedHead: looseHead }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      service.switchBranch(wt, 'fix/loose', true, { expectedHead: baseHead, stash: true }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
 
     expect(gitSync(wt, 'branch', '--list', 'fix/loose')).toBe('')
     expect(gitSync(wt, 'rev-parse', 'HEAD')).toBe(baseHead)
@@ -2348,7 +2355,13 @@ describe('switchBranch with expectedHead (#1222)', () => {
 
     const result = await service.switchBranch(wt, 'fix/loose', true, looseHead)
 
-    expect(result.status.head).toEqual({ branch: 'fix/loose', oid: looseHead, detached: false })
+    expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
+      branch: 'fix/loose',
+      oid: looseHead,
+      detached: false,
+    })
     expect(gitSync(wt, 'symbolic-ref', 'HEAD')).toBe('refs/heads/fix/loose')
     expect(gitSync(wt, 'rev-parse', 'refs/heads/fix/loose')).toBe(looseHead)
     expect(gitSync(fixture.repo, 'symbolic-ref', 'HEAD')).toBe(mainHeadBefore)
@@ -2372,7 +2385,13 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(gitSync(wt, 'branch', '--list', 'fix/bad-oid')).toBe('')
 
     const normal = await service.switchBranch(wt, 'fix/normal', true)
-    expect(normal.status.head).toEqual({ branch: 'fix/normal', oid: looseHead, detached: false })
+    expect(normal.status.head).toEqual({
+      merge: false,
+      pushed: false,
+      branch: 'fix/normal',
+      oid: looseHead,
+      detached: false,
+    })
   })
 
   it('attaches the new branch in the main worktree on Git < 2.46 without touching index, files, or leaving HEAD.lock', async () => {
@@ -2404,6 +2423,8 @@ describe('switchBranch with expectedHead (#1222)', () => {
     const result = await service.switchBranch(fixture.repo, 'fix/legacy-main', true, detachedHead)
 
     expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
       branch: 'fix/legacy-main',
       oid: detachedHead,
       detached: false,
@@ -2442,6 +2463,8 @@ describe('switchBranch with expectedHead (#1222)', () => {
     const result = await service.switchBranch(wt, 'fix/legacy-wt', true, looseHead)
 
     expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
       branch: 'fix/legacy-wt',
       oid: looseHead,
       detached: false,
@@ -2562,6 +2585,8 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(headAfterBlockedCheckout).toBe(looseHead)
 
     expect(result.status.head).toEqual({
+      merge: false,
+      pushed: false,
       branch: 'fix/legacy-locked',
       oid: looseHead,
       detached: false,
@@ -2783,5 +2808,240 @@ describe('switchBranch with expectedHead (#1222)', () => {
     expect(String((fbErr as Error).message)).toMatch(/timed out/i)
     expect(gitSync(wt, 'branch', '--list', 'fix/fb-timeout')).toBe('')
     expect(await pathExists(lockPath)).toBe(false)
+  })
+})
+
+describe('amendCommit and unborn branch status', () => {
+  const amendCleanups: (() => Promise<void>)[] = []
+  afterEach(async () => {
+    while (amendCleanups.length > 0) await amendCleanups.pop()!()
+  })
+
+  async function makeService(exec?: Exec) {
+    const service = createGitService({ env: ENV, log: () => {} }, exec ? { exec } : undefined)
+    amendCleanups.push(() => service.dispose())
+    return service
+  }
+
+  it('amends only selected files into an unpushed commit and leaves other changes untouched', async () => {
+    const fixture = await createRepoFixture({ a: 'v1\n', keep: 'stay\n' })
+    amendCleanups.push(fixture.cleanup)
+    await writeFile(path.join(fixture.repo, 'a'), 'v2\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'second commit')
+
+    const headBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    const parentBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD^')
+
+    // Selected modified file, selected untracked file, unselected staged file, unselected unstaged file.
+    await writeFile(path.join(fixture.repo, 'a'), 'v3\n')
+    await writeFile(path.join(fixture.repo, 'added.txt'), 'new file\n')
+    await writeFile(path.join(fixture.repo, 'staged-other.txt'), 'staged\n')
+    gitSync(fixture.repo, 'add', 'staged-other.txt')
+    await writeFile(path.join(fixture.repo, 'keep'), 'dirty-unselected\n')
+
+    const service = await makeService(fixture.exec)
+    const beforeStatus = await service.status(fixture.repo)
+    expect(beforeStatus.head.pushed).toBe(false)
+    expect(beforeStatus.head.merge).toBe(false)
+
+    const op = await service.amendCommit(
+      fixture.repo,
+      'second commit amended',
+      ['a', 'added.txt'],
+      headBefore,
+    )
+    expect(op.status.head.oid).not.toBe(headBefore)
+    expect(op.status.head.pushed).toBe(false)
+    expect(op.status.head.merge).toBe(false)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD^')).toBe(parentBefore)
+    expect(gitSync(fixture.repo, 'log', '-1', '--format=%s')).toBe('second commit amended')
+    expect(gitShow(fixture.repo, 'HEAD:a')).toBe('v3')
+    expect(gitShow(fixture.repo, 'HEAD:added.txt')).toBe('new file')
+    expect(gitShow(fixture.repo, 'HEAD:keep')).toBe('stay')
+    expect(gitShow(fixture.repo, 'HEAD:staged-other.txt')).toBeNull()
+    expect(gitShortStatus(fixture.repo)).toBe(' M keep\nA  staged-other.txt')
+  })
+
+  it('refuses amending when HEAD is already pushed to upstream or any other remote', async () => {
+    const fixture = await createRepoFixture({ a: 'v1\n' })
+    amendCleanups.push(fixture.cleanup)
+    const originBare = path.join(fixture.root, 'origin.git')
+    const backupBare = path.join(fixture.root, 'backup.git')
+    await mkdir(originBare)
+    await mkdir(backupBare)
+    gitSync(originBare, 'init', '--bare', '-q')
+    gitSync(backupBare, 'init', '--bare', '-q')
+    gitSync(fixture.repo, 'remote', 'add', 'origin', originBare)
+    gitSync(fixture.repo, 'remote', 'add', 'backup', backupBare)
+
+    // 1. Pushed to upstream origin/main.
+    const branch = gitSync(fixture.repo, 'branch', '--show-current')
+    gitSync(fixture.repo, 'push', '-q', '-u', 'origin', branch)
+    const pushedHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    await writeFile(path.join(fixture.repo, 'a'), 'edited-after-origin-push\n')
+
+    const service = await makeService(fixture.exec)
+    const originStatus = await service.status(fixture.repo)
+    expect(originStatus.head.pushed).toBe(true)
+
+    await expect(
+      service.amendCommit(fixture.repo, 'should fail', ['a'], pushedHead),
+    ).rejects.toThrow(/already pushed/i)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(pushedHead)
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('edited-after-origin-push\n')
+    expect(gitShortStatus(fixture.repo)).toBe(' M a')
+
+    // 2. Branch with NO configured upstream, but commit was pushed to secondary remote `backup`.
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'local-only')
+    await writeFile(path.join(fixture.repo, 'a'), 'local-commit\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'local commit')
+    const secondHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    gitSync(fixture.repo, 'push', '-q', 'backup', 'HEAD:refs/heads/archived-copy')
+
+    await writeFile(path.join(fixture.repo, 'a'), 'edited-after-backup-push\n')
+    const service2 = await makeService(fixture.exec)
+    const backupStatus = await service2.status(fixture.repo)
+    expect(backupStatus.head.branch).toBe('local-only')
+    expect(backupStatus.upstream).toBeNull()
+    expect(backupStatus.head.pushed).toBe(true)
+
+    await expect(
+      service2.amendCommit(fixture.repo, 'should also fail', ['a'], secondHead),
+    ).rejects.toThrow(/already pushed/i)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(secondHead)
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('edited-after-backup-push\n')
+    expect(gitShortStatus(fixture.repo)).toBe(' M a')
+  })
+
+  it('refuses amending a merge commit and leaves working tree untouched', async () => {
+    const fixture = await createRepoFixture({ a: 'base\n' })
+    amendCleanups.push(fixture.cleanup)
+    const defaultBranch = gitSync(fixture.repo, 'branch', '--show-current')
+
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'side')
+    await writeFile(path.join(fixture.repo, 'side.txt'), 'side\n')
+    gitSync(fixture.repo, 'add', 'side.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'side commit')
+
+    gitSync(fixture.repo, 'checkout', '-q', defaultBranch)
+    await writeFile(path.join(fixture.repo, 'main.txt'), 'main\n')
+    gitSync(fixture.repo, 'add', 'main.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'main commit')
+
+    gitSync(fixture.repo, 'merge', '--no-ff', '-q', '-m', 'merge side', 'side')
+    const mergeHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    await writeFile(path.join(fixture.repo, 'a'), 'after-merge\n')
+
+    const service = await makeService(fixture.exec)
+    const status = await service.status(fixture.repo)
+    expect(status.head.merge).toBe(true)
+    expect(status.head.pushed).toBe(false)
+
+    await expect(
+      service.amendCommit(fixture.repo, 'should fail merge', ['a'], mergeHead),
+    ).rejects.toThrow(/merge commit/i)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(mergeHead)
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('after-merge\n')
+    expect(gitShortStatus(fixture.repo)).toBe(' M a')
+  })
+
+  it('refuses amending during an in-progress rebase or merge and leaves files untouched', async () => {
+    const fixture = await createRepoFixture({ a: 'base\n' })
+    amendCleanups.push(fixture.cleanup)
+    const defaultBranch = gitSync(fixture.repo, 'branch', '--show-current')
+
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'feature')
+    await writeFile(path.join(fixture.repo, 'a'), 'feature-change\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'feature commit')
+
+    gitSync(fixture.repo, 'checkout', '-q', defaultBranch)
+    await writeFile(path.join(fixture.repo, 'a'), 'main-change\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'main commit')
+
+    gitSync(fixture.repo, 'checkout', '-q', 'feature')
+    // Start a rebase that pauses on conflict.
+    expect(() => gitSync(fixture.repo, 'rebase', defaultBranch)).toThrow()
+    const rebaseHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    await writeFile(path.join(fixture.repo, 'extra.txt'), 'untouched\n')
+
+    const service = await makeService(fixture.exec)
+    await expect(
+      service.amendCommit(fixture.repo, 'should fail rebase', ['extra.txt'], rebaseHead),
+    ).rejects.toThrow(/merge or rebase/i)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(rebaseHead)
+    expect(await readFile(path.join(fixture.repo, 'extra.txt'), 'utf8')).toBe('untouched\n')
+    gitSync(fixture.repo, 'rebase', '--abort')
+
+    // Start a merge that pauses with --no-commit (MERGE_HEAD present, no conflicts).
+    gitSync(fixture.repo, 'checkout', '-q', defaultBranch)
+    await writeFile(path.join(fixture.repo, 'other.txt'), 'other\n')
+    gitSync(fixture.repo, 'add', 'other.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'other commit')
+    gitSync(fixture.repo, 'checkout', '-q', 'feature')
+    await writeFile(path.join(fixture.repo, 'a'), 'main-change\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'align a')
+    gitSync(fixture.repo, 'merge', '--no-commit', '--no-ff', defaultBranch)
+    const mergingHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await expect(
+      service.amendCommit(fixture.repo, 'should fail merge op', ['extra.txt'], mergingHead),
+    ).rejects.toThrow(/merge or rebase/i)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(mergingHead)
+    expect(await readFile(path.join(fixture.repo, 'extra.txt'), 'utf8')).toBe('untouched\n')
+    gitSync(fixture.repo, 'merge', '--abort')
+  })
+
+  it('refuses amending when HEAD changed since expectedHead was read', async () => {
+    const fixture = await createRepoFixture({ a: 'v1\n' })
+    amendCleanups.push(fixture.cleanup)
+    const staleHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'a'), 'v2\n')
+    gitSync(fixture.repo, 'add', 'a')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'newer commit')
+    const currentHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'a'), 'v3\n')
+    const service = await makeService(fixture.exec)
+    await expect(
+      service.amendCommit(fixture.repo, 'stale amend', ['a'], staleHead),
+    ).rejects.toThrow(/HEAD changed/i)
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(currentHead)
+    expect(await readFile(path.join(fixture.repo, 'a'), 'utf8')).toBe('v3\n')
+    expect(gitShortStatus(fixture.repo)).toBe(' M a')
+  })
+
+  it('preserves real branch name on an unborn git init repo while refusing amend and branch writes', async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-unborn-')))
+    amendCleanups.push(() => rm(root, { recursive: true, force: true }))
+    gitSync(root, 'init', '-q', '-b', 'main')
+    await writeFile(path.join(root, 'readme.md'), 'hello\n')
+
+    const service = await makeService()
+    const status = await service.status(root)
+    expect(status.repo?.root).toBe(root)
+    expect(status.head.branch).toBe('main')
+    expect(status.head.oid).toBeNull()
+    expect(status.head.detached).toBe(false)
+    expect(status.head.pushed).toBeUndefined()
+    expect(status.head.merge).toBeUndefined()
+    expect(status.push).toBeNull()
+
+    const [summary] = await service.repositories([{ root, name: 'unborn', source: 'root' }])
+    expect(summary).toMatchObject({ branch: 'main', unborn: true, changed: 1 })
+
+    await expect(
+      service.amendCommit(root, 'cannot amend unborn', ['readme.md'], 'a'.repeat(40)),
+    ).rejects.toThrow(/no commit to amend/i)
+    await expect(service.pull(root)).rejects.toThrow(/detached or has no commits/i)
+    await expect(service.publishBranch(root, 'origin')).rejects.toThrow(
+      /detached or has no commits/i,
+    )
+    expect(await readFile(path.join(root, 'readme.md'), 'utf8')).toBe('hello\n')
   })
 })

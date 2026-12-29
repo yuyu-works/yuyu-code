@@ -1,7 +1,9 @@
 package com.anzhiyu.yuyucode.android.ui.terminal
 
+import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.text.InputType
+import android.view.KeyCharacterMap
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -72,6 +75,345 @@ internal data class TerminalImeKeyResult(
     val consumed: Boolean,
     val bytesToSend: String? = null,
 )
+
+internal data class TerminalHardwareKeyResult(
+    val consumed: Boolean,
+    val bytesToSend: String? = null,
+    /** True when hardware modifiers or escape sequences are already encoded and sticky toolbar modifiers should not re-apply. */
+    val rawImmediate: Boolean = false,
+)
+
+private const val COMBINING_ACCENT_FLAG: Int = KeyCharacterMap.COMBINING_ACCENT
+private const val COMBINING_ACCENT_MASK: Int = KeyCharacterMap.COMBINING_ACCENT_MASK
+
+/**
+ * Translates physical / hardware `KeyEvent`s into terminal byte sequences while the hidden soft-IME
+ * field is unfocused (e.g. after dismissing the soft keyboard via the toolbar button or Back).
+ *
+ * Tracks consumed `ACTION_DOWN` keycodes so paired `ACTION_UP` events are also consumed and never
+ * bubble up to trigger parent clickable handlers (such as Space/Enter activating a clickable box).
+ */
+internal class TerminalHardwareKeyController(
+    private val combineDeadChar: (accent: Int, ch: Int) -> Int = KeyCharacterMap::getDeadChar,
+) {
+    private val consumedDownKeys = HashSet<Int>()
+    private var pendingDeadAccent: Int = 0
+
+    fun reset() {
+        consumedDownKeys.clear()
+        pendingDeadAccent = 0
+    }
+
+    fun onKeyEvent(
+        native: AndroidKeyEvent,
+        encodeArrowKey: (Char) -> String,
+    ): TerminalHardwareKeyResult = when (native.action) {
+        AndroidKeyEvent.ACTION_DOWN -> {
+            val meta = native.metaState
+            val unmaskedMeta = meta and (AndroidKeyEvent.META_CTRL_MASK or AndroidKeyEvent.META_ALT_MASK).inv()
+            onKeyDown(
+                keyCode = native.keyCode,
+                metaState = meta,
+                unicodeChar = native.getUnicodeChar(meta),
+                unmaskedUnicodeChar = native.getUnicodeChar(unmaskedMeta),
+                encodeArrowKey = encodeArrowKey,
+            )
+        }
+        AndroidKeyEvent.ACTION_UP -> {
+            if (consumedDownKeys.remove(native.keyCode)) {
+                TerminalHardwareKeyResult(consumed = true)
+            } else {
+                TerminalHardwareKeyResult(consumed = false)
+            }
+        }
+        else -> if (isActionMultiple(native.action)) {
+            onKeyMultiple(
+                keyCode = native.keyCode,
+                metaState = native.metaState,
+                characters = keyEventCharacters(native),
+                repeatCount = native.repeatCount,
+            )
+        } else {
+            TerminalHardwareKeyResult(consumed = false)
+        }
+    }
+
+    internal fun onKeyDown(
+        keyCode: Int,
+        metaState: Int,
+        unicodeChar: Int,
+        unmaskedUnicodeChar: Int = unicodeChar,
+        encodeArrowKey: (Char) -> String = { dir -> "\u001B[$dir" },
+    ): TerminalHardwareKeyResult {
+        if (isIgnoredHardwareKey(keyCode)) {
+            return TerminalHardwareKeyResult(consumed = false)
+        }
+        if ((metaState and AndroidKeyEvent.META_META_ON) != 0) {
+            return TerminalHardwareKeyResult(consumed = false)
+        }
+
+        val ctrl = (metaState and AndroidKeyEvent.META_CTRL_ON) != 0
+        val alt = (metaState and AndroidKeyEvent.META_ALT_ON) != 0
+        val altLeft = (metaState and AndroidKeyEvent.META_ALT_LEFT_ON) != 0
+        val shift = (metaState and AndroidKeyEvent.META_SHIFT_ON) != 0
+        val hasHardwareMod = ctrl || alt || shift
+
+        val special: Pair<String, Boolean>? = when (keyCode) {
+            AndroidKeyEvent.KEYCODE_ENTER,
+            AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+            -> {
+                pendingDeadAccent = 0
+                if (alt) "\u001B$TERMINAL_ENTER" to true else TERMINAL_ENTER to false
+            }
+            AndroidKeyEvent.KEYCODE_DEL -> {
+                pendingDeadAccent = 0
+                if (alt) "\u001B$TERMINAL_BACKSPACE" to true else TERMINAL_BACKSPACE to false
+            }
+            AndroidKeyEvent.KEYCODE_FORWARD_DEL -> {
+                pendingDeadAccent = 0
+                encodeCsiTildeKey(3, ctrl, alt, shift) to true
+            }
+            AndroidKeyEvent.KEYCODE_TAB -> {
+                pendingDeadAccent = 0
+                if (hasHardwareMod) {
+                    applyStickyModifiers("\t", ctrl = ctrl, alt = alt, shift = shift) to true
+                } else {
+                    "\t" to false
+                }
+            }
+            AndroidKeyEvent.KEYCODE_ESCAPE -> {
+                pendingDeadAccent = 0
+                if (alt) "\u001B\u001B" to true else "\u001B" to false
+            }
+            AndroidKeyEvent.KEYCODE_DPAD_UP -> encodeHardwareArrow('A', encodeArrowKey, ctrl, alt, shift)
+            AndroidKeyEvent.KEYCODE_DPAD_DOWN -> encodeHardwareArrow('B', encodeArrowKey, ctrl, alt, shift)
+            AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> encodeHardwareArrow('C', encodeArrowKey, ctrl, alt, shift)
+            AndroidKeyEvent.KEYCODE_DPAD_LEFT -> encodeHardwareArrow('D', encodeArrowKey, ctrl, alt, shift)
+            AndroidKeyEvent.KEYCODE_MOVE_HOME -> encodeHardwareSpecialCsi('H', ctrl, alt, shift)
+            AndroidKeyEvent.KEYCODE_MOVE_END -> encodeHardwareSpecialCsi('F', ctrl, alt, shift)
+            AndroidKeyEvent.KEYCODE_PAGE_UP -> {
+                pendingDeadAccent = 0
+                encodeCsiTildeKey(5, ctrl, alt, shift) to true
+            }
+            AndroidKeyEvent.KEYCODE_PAGE_DOWN -> {
+                pendingDeadAccent = 0
+                encodeCsiTildeKey(6, ctrl, alt, shift) to true
+            }
+            AndroidKeyEvent.KEYCODE_INSERT -> {
+                pendingDeadAccent = 0
+                encodeCsiTildeKey(2, ctrl, alt, shift) to true
+            }
+            AndroidKeyEvent.KEYCODE_F1 -> "\u001BOP" to true
+            AndroidKeyEvent.KEYCODE_F2 -> "\u001BOQ" to true
+            AndroidKeyEvent.KEYCODE_F3 -> "\u001BOR" to true
+            AndroidKeyEvent.KEYCODE_F4 -> "\u001BOS" to true
+            AndroidKeyEvent.KEYCODE_F5 -> "\u001B[15~" to true
+            AndroidKeyEvent.KEYCODE_F6 -> "\u001B[17~" to true
+            AndroidKeyEvent.KEYCODE_F7 -> "\u001B[18~" to true
+            AndroidKeyEvent.KEYCODE_F8 -> "\u001B[19~" to true
+            AndroidKeyEvent.KEYCODE_F9 -> "\u001B[20~" to true
+            AndroidKeyEvent.KEYCODE_F10 -> "\u001B[21~" to true
+            AndroidKeyEvent.KEYCODE_F11 -> "\u001B[23~" to true
+            AndroidKeyEvent.KEYCODE_F12 -> "\u001B[24~" to true
+            else -> null
+        }
+        if (special != null) {
+            consumedDownKeys.add(keyCode)
+            return TerminalHardwareKeyResult(
+                consumed = true,
+                bytesToSend = special.first,
+                rawImmediate = special.second,
+            )
+        }
+
+        if (ctrl) {
+            pendingDeadAccent = 0
+            val ctrlByte = encodeHardwareCtrlChord(keyCode, unmaskedUnicodeChar, shift) ?: return TerminalHardwareKeyResult(consumed = false)
+            val bytes = if (alt) "\u001B$ctrlByte" else ctrlByte
+            consumedDownKeys.add(keyCode)
+            return TerminalHardwareKeyResult(consumed = true, bytesToSend = bytes, rawImmediate = true)
+        }
+
+        if (alt) {
+            pendingDeadAccent = 0
+            // Right-Alt (AltGr) on international layouts can produce a distinct localized character.
+            if (!altLeft && unicodeChar > 0 && (unicodeChar and COMBINING_ACCENT_FLAG) == 0 && unicodeChar != unmaskedUnicodeChar) {
+                consumedDownKeys.add(keyCode)
+                return TerminalHardwareKeyResult(
+                    consumed = true,
+                    bytesToSend = String(Character.toChars(unicodeChar)),
+                    rawImmediate = true,
+                )
+            }
+            if (unmaskedUnicodeChar > 0 && (unmaskedUnicodeChar and COMBINING_ACCENT_FLAG) == 0) {
+                consumedDownKeys.add(keyCode)
+                return TerminalHardwareKeyResult(
+                    consumed = true,
+                    bytesToSend = "\u001B" + String(Character.toChars(unmaskedUnicodeChar)),
+                    rawImmediate = true,
+                )
+            }
+            return TerminalHardwareKeyResult(consumed = false)
+        }
+
+        if (unicodeChar == 0) {
+            return TerminalHardwareKeyResult(consumed = false)
+        }
+        if ((unicodeChar and COMBINING_ACCENT_FLAG) != 0) {
+            pendingDeadAccent = unicodeChar and COMBINING_ACCENT_MASK
+            consumedDownKeys.add(keyCode)
+            return TerminalHardwareKeyResult(consumed = true, bytesToSend = null)
+        }
+
+        val resolvedCodePoint = if (pendingDeadAccent != 0) {
+            val combined = combineDeadChar(pendingDeadAccent, unicodeChar)
+            pendingDeadAccent = 0
+            if (combined != 0) combined else unicodeChar
+        } else {
+            unicodeChar
+        }
+        if (resolvedCodePoint <= 0) {
+            return TerminalHardwareKeyResult(consumed = false)
+        }
+        consumedDownKeys.add(keyCode)
+        return TerminalHardwareKeyResult(
+            consumed = true,
+            bytesToSend = String(Character.toChars(resolvedCodePoint)),
+            rawImmediate = false,
+        )
+    }
+
+    internal fun onKeyUp(keyCode: Int): Boolean = consumedDownKeys.remove(keyCode)
+
+    internal fun onKeyMultiple(
+        keyCode: Int,
+        metaState: Int,
+        characters: String?,
+        repeatCount: Int = 0,
+    ): TerminalHardwareKeyResult {
+        if ((metaState and AndroidKeyEvent.META_META_ON) != 0) {
+            return TerminalHardwareKeyResult(consumed = false)
+        }
+        if (keyCode == AndroidKeyEvent.KEYCODE_ENTER || keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER) {
+            pendingDeadAccent = 0
+            val count = repeatCount.coerceAtLeast(1)
+            return TerminalHardwareKeyResult(consumed = true, bytesToSend = TERMINAL_ENTER.repeat(count))
+        }
+        if (!characters.isNullOrEmpty()) {
+            pendingDeadAccent = 0
+            return TerminalHardwareKeyResult(
+                consumed = true,
+                bytesToSend = normalizeTerminalNewlines(characters),
+            )
+        }
+        return TerminalHardwareKeyResult(consumed = false)
+    }
+
+    private fun encodeHardwareArrow(
+        dir: Char,
+        encodeArrowKey: (Char) -> String,
+        ctrl: Boolean,
+        alt: Boolean,
+        shift: Boolean,
+    ): Pair<String, Boolean> {
+        pendingDeadAccent = 0
+        val base = encodeArrowKey(dir)
+        return if (ctrl || alt || shift) {
+            applyStickyModifiers(base, ctrl = ctrl, alt = alt, shift = shift) to true
+        } else {
+            base to false
+        }
+    }
+
+    private fun encodeHardwareSpecialCsi(
+        finalChar: Char,
+        ctrl: Boolean,
+        alt: Boolean,
+        shift: Boolean,
+    ): Pair<String, Boolean> {
+        pendingDeadAccent = 0
+        val base = "\u001B[$finalChar"
+        return if (ctrl || alt || shift) {
+            applyStickyModifiers(base, ctrl = ctrl, alt = alt, shift = shift) to true
+        } else {
+            base to false
+        }
+    }
+
+    private fun encodeCsiTildeKey(code: Int, ctrl: Boolean, alt: Boolean, shift: Boolean): String {
+        if (!ctrl && !alt && !shift) return "\u001B[${code}~"
+        val mod = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+        return "\u001B[$code;${mod}~"
+    }
+
+    private fun encodeHardwareCtrlChord(keyCode: Int, unmaskedUnicode: Int, shift: Boolean): String? {
+        if (unmaskedUnicode > 0 && (unmaskedUnicode and COMBINING_ACCENT_FLAG) == 0 && unmaskedUnicode <= 0x7F) {
+            val ch = unmaskedUnicode.toChar()
+            val upper = ch.uppercaseChar()
+            when {
+                ch == ' ' || ch == '@' -> return "\u0000"
+                ch == '?' -> return "\u007F"
+                ch == '/' || ch == '_' -> return "\u001F"
+                upper in '@'..'_' -> return (upper.code and 0x1F).toChar().toString()
+            }
+        }
+        return when (keyCode) {
+            AndroidKeyEvent.KEYCODE_SPACE -> "\u0000"
+            AndroidKeyEvent.KEYCODE_2 -> if (!shift) "\u0000" else "\u0000"
+            AndroidKeyEvent.KEYCODE_6 -> "\u001E"
+            AndroidKeyEvent.KEYCODE_MINUS, AndroidKeyEvent.KEYCODE_SLASH -> "\u001F"
+            AndroidKeyEvent.KEYCODE_LEFT_BRACKET -> "\u001B"
+            AndroidKeyEvent.KEYCODE_BACKSLASH -> "\u001C"
+            AndroidKeyEvent.KEYCODE_RIGHT_BRACKET -> "\u001D"
+            else -> null
+        }
+    }
+
+    // Explicitly pass Back and system/navigation keys through untouched instead of intercepting them.
+    @SuppressLint("GestureBackNavigation")
+    private fun isIgnoredHardwareKey(keyCode: Int): Boolean = when (keyCode) {
+        AndroidKeyEvent.KEYCODE_SHIFT_LEFT,
+        AndroidKeyEvent.KEYCODE_SHIFT_RIGHT,
+        AndroidKeyEvent.KEYCODE_CTRL_LEFT,
+        AndroidKeyEvent.KEYCODE_CTRL_RIGHT,
+        AndroidKeyEvent.KEYCODE_ALT_LEFT,
+        AndroidKeyEvent.KEYCODE_ALT_RIGHT,
+        AndroidKeyEvent.KEYCODE_META_LEFT,
+        AndroidKeyEvent.KEYCODE_META_RIGHT,
+        AndroidKeyEvent.KEYCODE_CAPS_LOCK,
+        AndroidKeyEvent.KEYCODE_NUM_LOCK,
+        AndroidKeyEvent.KEYCODE_SCROLL_LOCK,
+        AndroidKeyEvent.KEYCODE_FUNCTION,
+        AndroidKeyEvent.KEYCODE_SYM,
+        AndroidKeyEvent.KEYCODE_BACK,
+        AndroidKeyEvent.KEYCODE_HOME,
+        AndroidKeyEvent.KEYCODE_APP_SWITCH,
+        AndroidKeyEvent.KEYCODE_MENU,
+        AndroidKeyEvent.KEYCODE_VOLUME_UP,
+        AndroidKeyEvent.KEYCODE_VOLUME_DOWN,
+        AndroidKeyEvent.KEYCODE_VOLUME_MUTE,
+        AndroidKeyEvent.KEYCODE_POWER,
+        AndroidKeyEvent.KEYCODE_SLEEP,
+        AndroidKeyEvent.KEYCODE_WAKEUP,
+        AndroidKeyEvent.KEYCODE_CAMERA,
+        AndroidKeyEvent.KEYCODE_ASSIST,
+        AndroidKeyEvent.KEYCODE_VOICE_ASSIST,
+        AndroidKeyEvent.KEYCODE_NOTIFICATION,
+        AndroidKeyEvent.KEYCODE_HEADSETHOOK,
+        AndroidKeyEvent.KEYCODE_CALL,
+        AndroidKeyEvent.KEYCODE_ENDCALL,
+        AndroidKeyEvent.KEYCODE_BRIGHTNESS_DOWN,
+        AndroidKeyEvent.KEYCODE_BRIGHTNESS_UP,
+        AndroidKeyEvent.KEYCODE_MEDIA_PLAY,
+        AndroidKeyEvent.KEYCODE_MEDIA_PAUSE,
+        AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        AndroidKeyEvent.KEYCODE_MEDIA_STOP,
+        AndroidKeyEvent.KEYCODE_MEDIA_NEXT,
+        AndroidKeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        -> true
+        else -> false
+    }
+}
 
 /**
  * Normalizes line breaks committed by Android IMEs (`\r\n`, `\n`, Unicode line/paragraph
@@ -524,6 +866,7 @@ internal fun TerminalHiddenImeField(
     suggestions: Boolean = true,
     /** Called with the text an input method is still composing, which has not been sent. */
     onComposingChange: (String) -> Unit = {},
+    onFocusChanged: (Boolean) -> Unit = {},
 ) {
     var fieldValue by remember(controller, clearEpoch) { mutableStateOf(TextFieldValue("")) }
     var resetGeneration by remember(controller, clearEpoch) {
@@ -531,9 +874,13 @@ internal fun TerminalHiddenImeField(
     }
     val latestHasStickyModifier by rememberUpdatedState(hasStickyModifier)
     val latestOnSendBytes by rememberUpdatedState(onSendBytes)
+    val latestOnFocusChanged by rememberUpdatedState(onFocusChanged)
 
     DisposableEffect(controller) {
         onDispose { controller.reset() }
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnFocusChanged(false) }
     }
 
     val currentResetGen = resetGeneration
@@ -591,6 +938,7 @@ internal fun TerminalHiddenImeField(
                 .size(1.dp)
                 .alpha(0f)
                 .focusRequester(focusRequester)
+                .onFocusChanged { latestOnFocusChanged(it.isFocused) }
                 .onPreviewKeyEvent { event ->
                     val native = event.nativeKeyEvent
                     when (native.action) {

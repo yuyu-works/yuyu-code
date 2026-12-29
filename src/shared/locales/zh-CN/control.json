@@ -29,6 +29,7 @@
     "remoteDesktop": {
       "controlling": "<b>{{device}}</b> 正在远程控制此电脑",
       "viewing": "<b>{{device}}</b> 正在查看此屏幕（只读）",
+      "lockFailed": "没能锁上屏幕，隐私屏先留着",
       "collapse": "收起至屏幕顶边",
       "tuckedControlling": "{{device}} 正在远程控制此电脑",
       "tuckedViewing": "{{device}} 正在查看此屏幕（只读）"
@@ -72,6 +73,7 @@
     "skip": "跳过",
     "stop": "停止",
     "readOnly": "改为只读",
+    "removePrivacy": "撤掉隐私屏",
     "disconnect": "断开"
   },
   "dock": {

@@ -1,3 +1,4 @@
+import { formatBotActionFailure } from '../main/ets/state/BotActionFeedback.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -10,7 +11,7 @@ import { botCreationRefused } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
 const parts = {
   ...kit,
   ...load('theme/BotStrings.ets', kit),
-  botCreationRefused,
+  botCreationRefused, formatBotActionFailure, LengthMetrics: { vp: n => n },
   scaledFont: size => size,
   YuyuType: { button: { size: 14 }, buttonSmall: { size: 12 } },
 };
@@ -83,6 +84,17 @@ function button(page, label) {
   assert.ok(action, label + ' missing from ' + textOn(page));
   return action.press;
 }
+
+test('quick dispatch keeps typed work but cannot submit without a current Bot', async () => {
+  const { page, store, sent } = fixture();
+  const current = store.botById;
+  store.botById = () => undefined;
+  await page.submit();
+  assert.equal(sent.length, 0);
+  store.botById = current;
+  assert.equal(page.taskPrompt, '  Check the sample.  ');
+  assert.equal(page.canSubmit(), true);
+});
 
 test('a lost quick dispatch receipt never turns retry or another submit into a second job', async () => {
   const { page, sent, received, store } = fixture();

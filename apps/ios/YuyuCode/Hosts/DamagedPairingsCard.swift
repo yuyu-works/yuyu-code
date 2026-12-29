@@ -13,6 +13,11 @@ struct DamagedPairingsCard: View {
     let snapshot = store.recovery
     content(snapshot)
       .alert(item: $confirmation) { prompt($0) }
+      .onChange(of: ObjectIdentifier(store)) {
+        confirmation = nil
+        failed = false
+        changed = false
+      }
   }
 
   @ViewBuilder private func content(_ snapshot: KnownHostStore.Recovery) -> some View {
@@ -87,6 +92,7 @@ struct DamagedPairingsCard: View {
   }
 
   private func ask(_ snapshot: KnownHostStore.Recovery) {
+    guard app.knownHosts === store else { return }
     changed = false
     confirmation = snapshot
   }
@@ -129,7 +135,7 @@ struct DamagedPairingsCard: View {
       DispatchQueue.main.async {
         guard app.knownHosts === store else { return }
         let current = store.recovery
-        guard current.readout.needsAttention, current.readout.opened == snapshot.readout.opened,
+        guard confirmation == nil, current.readout.needsAttention, current.readout.opened == snapshot.readout.opened,
           current.readout != .damagedFile(copy: nil)
         else { return }
         changed = true

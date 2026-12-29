@@ -345,18 +345,18 @@ internal fun SemanticSearchBadge(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = colors.primaryBg,
+        color = colors.subtle,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Sparkles, size = 11.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Sparkles, size = 11.dp, tint = colors.ink2)
             Text(
                 text = YuyuStrings.t("Semantic"),
                 style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                color = colors.primaryInk,
+                color = colors.ink2,
             )
         }
     }

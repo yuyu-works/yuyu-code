@@ -255,11 +255,13 @@ export function startModeView(input: {
   )
   // A provisional entry can have the model's options alone, so no mode counts as unused.
   if (!option) return stay(failed && !entry ? 'failed' : 'unused')
-  const choices = (option.choices ?? []).map((choice): StartModeChoice => ({
-    value: choice.value,
-    name: nameWords(choice),
-    offered: true,
-  }))
+  const choices = (option.choices ?? [])
+    .filter((choice) => isStartMode(agentId, choice.value))
+    .map((choice): StartModeChoice => ({
+      value: choice.value,
+      name: nameWords(choice),
+      offered: true,
+    }))
   if (kept !== null && !choices.some((choice) => choice.value === kept)) {
     choices.push({ value: kept, name: kept, offered: false })
   }

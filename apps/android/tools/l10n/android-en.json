@@ -42,6 +42,7 @@
   "Open (pr)": "Open",
   "Permission (inbox)": "Permission",
   "Permissions (inbox)": "Permissions",
+  "Pinned (section)": "Pinned",
   "Pinned model": "Pinned",
   "Plan limit: Full": "Full",
   "Post (swarm)": "Post",
@@ -53,6 +54,7 @@
   "Replied (live chip)": "Replied",
   "Report (overview)": "Report",
   "Report listing: %@": "Report %@",
+  "Review (delivery)": "Review",
   "Review (step)": "Review",
   "Revoke (MCP grant)": "Revoke",
   "Revoke SSH lease": "Revoke",
@@ -73,5 +75,10 @@
   "Testing connection…": "Testing…",
   "to (swarm)": "to",
   "Up (folder)": "Up",
-  "Your turn (overview)": "Your turn"
+  "Your turn (overview)": "Your turn",
+  "Full (content)": "Full",
+  "only you (listing)": "only you",
+  "Waiting for you · %@ (step)": "Waiting for you · %@",
+  "Waiting for you (step)": "Waiting for you",
+  "Kept (storage)": "Kept"
 }

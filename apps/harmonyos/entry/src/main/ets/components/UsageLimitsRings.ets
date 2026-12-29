@@ -1,7 +1,7 @@
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import type { UsageLimitsCardWindow } from '../state/UsageLimitsModel';
 import type { ThemePalette } from '../theme/Palette';
-import { AgentBubble } from './AgentMark';
+import { AgentBubble, AgentMark } from './AgentMark';
 
 export function usageLimitsColor(window: UsageLimitsCardWindow, palette: ThemePalette): string {
   return window.level === 'bad' ? palette.limitBad : window.level === 'warn' ? palette.limitWarn : palette.limitOk;
@@ -12,6 +12,7 @@ export struct UsageLimitsRings {
   @Prop @Watch('redraw') windows: UsageLimitsCardWindow[] = [];
   @Prop @Watch('redraw') palette: ThemePalette;
   @Prop @Watch('redraw') ringSize: number = 50;
+  @Prop @Watch('redraw') subscriptionDates: boolean = false;
   @Prop @Watch('redraw') showRemaining: boolean = false;
   @Prop @Watch('redraw') agentId: string = '';
   @Prop agentName: string = '';
@@ -20,12 +21,18 @@ export struct UsageLimitsRings {
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings, LengthMetricsUnit.PX);
   private ready: boolean = false;
 
+  private subscriptionRow(): boolean {
+    return this.subscriptionDates && this.ringSize === 44;
+  }
+
   private step(): number {
+    if (this.subscriptionRow()) return 6.5;
     const center = this.agentId ? 28 : 6;
     return Math.min(this.ringSize > 60 ? 15 : 7, (this.ringSize - center) / (2 * Math.max(1, this.windows.length)));
   }
 
   private strokeWidthVp(): number {
+    if (this.subscriptionRow()) return 4;
     if (this.windows.length === 0) {
       return Math.min(4, Math.max(2, this.ringSize * 0.12));
     }
@@ -43,20 +50,9 @@ export struct UsageLimitsRings {
 
     const center = sizePx / 2;
     const linePx = ui.vp2px(this.strokeWidthVp());
-    if (this.windows.length === 0) {
-      const radius = Math.max(1, (sizePx - linePx) / 2);
-      ctx.lineWidth = linePx;
-      ctx.lineCap = 'butt';
-      ctx.strokeStyle = this.palette.ringTrack;
-      ctx.beginPath();
-      ctx.arc(center, center, radius, 0, Math.PI * 2, false);
-      ctx.stroke();
-      return;
-    }
-
     const stepPx = ui.vp2px(this.step());
-    for (let index = 0; index < this.windows.length; index++) {
-      const window = this.windows[index];
+    const tracks = this.windows.length || (this.subscriptionRow() ? 2 : 1);
+    for (let index = 0; index < tracks; index++) {
       const diameterPx = sizePx - 2 * index * stepPx;
       const radius = Math.max(1, (diameterPx - linePx) / 2);
 
@@ -67,6 +63,9 @@ export struct UsageLimitsRings {
       ctx.arc(center, center, radius, 0, Math.PI * 2, false);
       ctx.stroke();
 
+      // Missing readings stay empty in both used and remaining modes.
+      const window = this.windows[index];
+      if (!window) continue;
       const used = window.reached ? 100 : Math.min(100, Math.max(0, window.percent));
       const value = this.showRemaining ? Math.max(0, 100 - used) : used;
       const share = value / 100;
@@ -99,7 +98,10 @@ export struct UsageLimitsRings {
           this.redraw();
         })
         .accessibilityLevel('no');
-      if (this.agentId) {
+      if (this.agentId && this.subscriptionDates) {
+        AgentMark({ agentId: this.agentId, agentName: this.agentName, isDark: this.isDark,
+          ink: this.palette.ink, markSize: this.subscriptionRow() ? 16 : 28 });
+      } else if (this.agentId) {
         AgentBubble({ agentId: this.agentId, agentName: this.agentName, isDark: this.isDark,
           ink: this.palette.ink, bubbleColor: this.palette.card, bubbleSize: 28 });
       }

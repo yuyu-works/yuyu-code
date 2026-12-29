@@ -6,7 +6,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { dismissInterruptedSession, resumeInterruptedSession } from '@renderer/stores/sessions'
 import { StateRow } from './tray-state'
-import { TurnDots } from './turn-dots'
+import { WaitDots } from './turn-dots'
 
 /**
  * The tray's row for a session that was running when Kettu restarted, updated or exited. It never
@@ -95,7 +95,9 @@ export function InterruptedRow({
                 main: true,
                 disabled: busy,
                 onPress: handleContinue,
-                lead: resuming && <TurnDots phase="thinking" className="ks-row__dots" />,
+                lead: resuming && (
+                  <WaitDots phase="thinking" className="ks-row__dots text-current" />
+                ),
                 own: { 'data-interrupted-continue': '' },
               },
             ]

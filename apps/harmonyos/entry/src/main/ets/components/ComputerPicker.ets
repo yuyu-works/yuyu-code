@@ -4,9 +4,9 @@
 import type { HostSignal, HostSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
-import { projectWaitingCount } from '../yuyu/YuyuWaitingText';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { ConnectionMark } from './ConnectionMark';
@@ -22,7 +22,8 @@ import {
   TEAM_INSTANCES,
   TeamDeskState,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountSession } from '../state/AccountState';
+import { securityLock } from '../state/SecurityLockStore';
 import {
   emptyInstanceSnapshot,
   INSTANCE_STATE_KEY,
@@ -315,6 +316,58 @@ interface PickerPlace {
   team: TeamPickerRow | null;
 }
 
+export interface PickerTeamState {
+  teams: TeamDeskState | null;
+  certId: string;
+}
+
+interface PickerTeamTarget {
+  accountId: string;
+  origin: string;
+  verify: boolean;
+}
+
+/** Recheck the owner, server and certificate before switching. Leave the page intact on refusal. */
+export function selectPickerTeam(serverId: string, teamId: string, read: () => PickerTeamState | null,
+  verify: (origin: string) => void, store: AppStore, language: string): boolean {
+  if (!TEAM_INSTANCES || !serverId || !teamId || securityLock.isLocked) return false;
+  const generation = accountSession.sessionGeneration;
+  const locks = securityLock.lockCount;
+  const active = instanceStore.activeInstance().id;
+  const current = (): boolean => !securityLock.isLocked && locks === securityLock.lockCount &&
+    generation === accountSession.sessionGeneration && active === instanceStore.activeInstance().id;
+  const refuse = (managed: boolean): boolean => {
+    const copy = yuyuInstanceCopy(language);
+    store.showToast(managed ? copy.errorManagedLock : copy.errorTeamUnavailable, '', undefined, 'alert');
+    return false;
+  };
+  const resolve = (state: PickerTeamState): PickerTeamTarget | null => {
+    const server = instanceStore.listInstances().find(record => record.id === serverId);
+    const group = state.teams?.servers.find(row => row.serverId === serverId);
+    if (!server || !group || !group.teams.some(team => team.teamId === teamId)) return null;
+    return { accountId: group.accountId, origin: server.origin, verify: state.certId === serverId };
+  };
+  const initial = read();
+  if (!initial || !current()) return false;
+  const target = resolve(initial);
+  const allowed = instanceStore.canSelectInstance(serverId);
+  if (!current()) return false;
+  if (!allowed) return refuse(instanceStore.listInstances().some(record => record.id === serverId));
+  if (!target) return refuse(false);
+  const latest = read();
+  if (!latest) return false;
+  const checked = resolve(latest);
+  if (!current()) return false;
+  if (!checked || checked.accountId !== target.accountId || checked.origin !== target.origin) return refuse(false);
+  if (target.verify || checked.verify) {
+    verify(checked.origin);
+    return false;
+  }
+  const result = openTeam(serverId, teamId);
+  if (result !== 'opened') return refuse(result === 'managed_locked');
+  return true;
+}
+
 /** Full modal computer picker sheet opened by tapping ComputerScopeCapsule. */
 @Component
 export struct ComputerPickerSheet {
@@ -329,7 +382,7 @@ export struct ComputerPickerSheet {
   @Prop textSizeIndex: number = 2;
   onDismiss: () => void = () => {};
   onPickHost: (hostId: string | null) => void = () => {};
-  /** Called before the team opens. */
+  /** Called only after the team opens. */
   onPickTeam: () => void = () => {};
   onTeamInvite: () => void = () => {};
   onOpenHost: (hostId: string) => void = () => {};
@@ -360,7 +413,7 @@ export struct ComputerPickerSheet {
 
   /** The teams of every server, the official one first. */
   private places(): PickerPlace[] {
-    const servers = this.instanceState.instances;
+    const servers = this.instanceState.instances.filter(record => instanceStore.canSelectInstance(record.id));
     const places: PickerPlace[] = [];
     for (const server of servers) {
       const teams = teamPickerRows(this.teamState, server.id, servers, this.hasOtherCertificate(server), this.lang);
@@ -433,13 +486,18 @@ export struct ComputerPickerSheet {
   }
 
   private selectTeam(server: SavedInstanceRecord, team: TeamPickerRow): void {
-    if (this.hasOtherCertificate(server)) {
-      this.selectCompanyServer(server);
-      return;
+    const read = (): PickerTeamState | null => {
+      if (this.instanceState.leavingId || instanceStore.activeInstance().id !== this.instanceState.activeId) return null;
+      return { teams: this.teamState, certId: this.instanceState.certAlert?.recordId ?? '' };
+    };
+    const opened = selectPickerTeam(server.id, team.teamId, read, (origin: string): void => {
+      this.onDismiss();
+      this.onOpenVerifyCert(origin);
+    }, this.store, this.lang);
+    if (opened) {
+      this.onPickTeam();
+      this.onDismiss();
     }
-    this.onPickTeam();
-    openTeam(server.id, team.teamId);
-    this.onDismiss();
   }
 
   private onlineCount(): number {

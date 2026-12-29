@@ -15,7 +15,7 @@ import { HostIcon } from '../components/HostIcon';
 import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
-import { ACCOUNT_STATE_KEY, accountMessage, accountSession, confirmAccountSignOut, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountMessage, accountSession, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
 import { getAppVersionName } from '../state/AppVersion';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { backToMyComputers } from '../state/TeamState';
@@ -408,7 +408,7 @@ export struct AccountPage {
                 if (this.companyAccountView().tone === 'progress') {
                   TurnDots({
                     phase: 'fetch',
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 22,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -419,7 +419,7 @@ export struct AccountPage {
                       iconSize: 22,
                       tint: this.companyAccountView().tone === 'danger'
                         ? this.palette.danger
-                        : (this.companyAccountView().tone === 'warning' ? this.palette.warning : this.palette.control),
+                        : (this.companyAccountView().tone === 'warning' ? this.palette.warning : this.palette.ink2),
                     });
                   }
                   .width(46)
@@ -428,7 +428,7 @@ export struct AccountPage {
                   .backgroundColor(
                     this.companyAccountView().tone === 'danger'
                       ? this.palette.dangerTint
-                      : (this.companyAccountView().tone === 'warning' ? this.palette.warningTint : this.palette.controlTint),
+                      : (this.companyAccountView().tone === 'warning' ? this.palette.warningTint : this.palette.subtle),
                   );
                 }
 
@@ -643,7 +643,7 @@ export struct AccountPage {
           ListItem() {
             Column({ space: 0 }) {
               Row({ space: 8 }) {
-                Text(this.strings.accountPlanHeader)
+                Text(this.isZh() ? '账号额度' : 'Account limits')
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
                 Blank();

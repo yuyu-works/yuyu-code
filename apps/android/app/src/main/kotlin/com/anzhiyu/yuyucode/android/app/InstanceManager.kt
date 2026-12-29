@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
@@ -100,6 +101,7 @@ class InstanceScope internal constructor(
     val pictures: PictureStore,
     val drafts: DraftStore,
     internal val newSessionDrafts: NewSessionDrafts,
+    internal val fileEditorDrafts: FileEditorDraftStore,
     val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
     val accountAvatars: AccountAvatarStore,
@@ -165,6 +167,7 @@ private class ServerStores(
     val pictures: PictureStore,
     val drafts: DraftStore,
     val newSessionDrafts: NewSessionDrafts,
+    val fileEditorDrafts: FileEditorDraftStore,
     val pendingBotShares: PendingBotShareStore,
     /** The sign-in to a company server, whose refresh token must never be used by two at once. */
     val companySession: CompanySession?,
@@ -175,6 +178,7 @@ private class ServerStores(
         pictures.stopWriting()
         drafts.stopWriting()
         newSessionDrafts.store.stopWriting()
+        fileEditorDrafts.clearAll()
         pendingBotShares.close()
         companySession?.close()
     }
@@ -341,6 +345,7 @@ class InstanceManager(
                     sharingLimit = { InstanceStorageLayout.allPicturesDirs(context.cacheDir) },
                 ),
                 drafts = DraftStore(layout.draftsDir),
+                fileEditorDrafts = FileEditorDraftStore(File(layout.noBackupRoot, "file_editor_drafts")),
                 newSessionDrafts = NewSessionDraftStore(layout.newSessionDraftsDir).let { store ->
                     NewSessionDrafts(
                         store = store,
@@ -533,6 +538,7 @@ class InstanceManager(
             pictures = stores.pictures,
             drafts = stores.drafts,
             newSessionDrafts = stores.newSessionDrafts,
+            fileEditorDrafts = stores.fileEditorDrafts,
             pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,

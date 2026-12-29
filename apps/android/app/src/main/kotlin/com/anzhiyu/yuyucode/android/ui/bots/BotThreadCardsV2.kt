@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.DeliveryWork
+import com.anzhiyu.yuyucode.android.app.HandoffReview
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -123,6 +124,7 @@ import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionResult
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.approvalWords
@@ -321,7 +323,7 @@ fun BotDeliveryCard(
                 YuyuIconView(
                     icon = YuyuIcon.Pr,
                     size = 16.dp,
-                    tint = if (needsAction) colors.att else colors.control,
+                    tint = if (needsAction) colors.att else colors.ink2,
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
@@ -351,14 +353,14 @@ fun BotDeliveryCard(
                         needsAction -> colors.att
                         liveDelivery.isPassed -> colors.ink2
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerStrong
-                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.fox
+                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.att
                         else -> colors.success
                     },
                     bg = when {
                         needsAction -> colors.attTint
                         liveDelivery.isPassed -> colors.subtle
                         liveDelivery.steps.any { it.state == BotDeliveryStepState.FAILED } -> colors.dangerTint
-                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.controlTint
+                        liveDelivery.steps.any { it.state == BotDeliveryStepState.RUNNING } -> colors.attTint
                         else -> colors.successTint
                     },
                 )
@@ -419,9 +421,10 @@ fun BotDeliveryDetailBlock(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (delivery.summary.isNotBlank()) {
+        val summary = remember(delivery.summary) { ReplyCard.plain(delivery.summary) }
+        if (summary.isNotBlank()) {
             Text(
-                text = delivery.summary,
+                text = summary,
                 style = YuyuType.facts,
                 color = colors.ink2,
             )
@@ -854,17 +857,34 @@ fun BotTargetAccessCard(
     val folds = remember(entry.id) { RequestFolds() }
 
     val isHandoff = summary.isHandoff
+    val review = remember(host, sessionId, entry) { if (isHandoff) HandoffReview(entry) else null }
 
     fun submit(decision: BotTargetAccessDecision, registerProject: Boolean = false) {
         if (folds.interceptAllow(decision != BotTargetAccessDecision.DECLINE)) return
         if (busy) return
-        busy = true
         error = null
+        if (isHandoff) {
+            val payload = when (decision) {
+                BotTargetAccessDecision.ALLOW_ONCE -> review?.payloadFor(entry) ?: return
+                BotTargetAccessDecision.DECLINE -> emptyMap()
+                else -> return
+            }
+            host.answers.answer(
+                sessionId = sessionId,
+                request = ThreadRequest.BotTargetAccess(entry),
+                decision = decision.rawValue,
+                payload = payload,
+                onAccepted = { busy = true },
+                onFailed = { error = it },
+                onAnswered = { haptic.performHapticFeedback(HapticFeedbackType.Confirm) },
+                onSettled = { busy = false },
+            )
+            return
+        }
+        busy = true
         scope.launch {
-            val paths = if (isHandoff) null else entry.requestedProjectPath?.let { listOf(it) }
-            val mode = if (isHandoff) {
-                null
-            } else if (paths != null) {
+            val paths = entry.requestedProjectPath?.let { listOf(it) }
+            val mode = if (paths != null) {
                 BotHostProjectMode.SELECTED_PROJECTS
             } else {
                 BotHostProjectMode.ALL_PROJECTS
@@ -873,10 +893,10 @@ fun BotTargetAccessCard(
                 sessionId = sessionId,
                 entryId = entry.id,
                 decision = decision,
-                projectMode = if (!isHandoff && decision != BotTargetAccessDecision.DECLINE) mode else null,
-                projectPaths = if (!isHandoff && decision != BotTargetAccessDecision.DECLINE) paths else null,
-                level = if (!isHandoff && decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
-                registerProject = if (!isHandoff && decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
+                projectMode = if (decision != BotTargetAccessDecision.DECLINE) mode else null,
+                projectPaths = if (decision != BotTargetAccessDecision.DECLINE) paths else null,
+                level = if (decision != BotTargetAccessDecision.DECLINE) selectedLevel else null,
+                registerProject = if (decision == BotTargetAccessDecision.ALLOW_PERMANENT && registerProject) true else null,
             )?.onSuccess {
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }?.onFailure { err ->
@@ -926,7 +946,9 @@ fun BotTargetAccessCard(
                         if (!isHandoff) {
                             HostSystemIcon(system = entry.platform, size = 11.dp, tint = colors.ink3)
                         }
-                        val hostSubtitle = listOfNotNull(summary.hostName, summary.scopeLabel).joinToString(" · ")
+                        val hostSubtitle = listOfNotNull(
+                            summary.hostName, summary.scopeLabel, summary.levelLabel.takeIf { isHandoff },
+                        ).joinToString(" · ")
                         Text(
                             text = hostSubtitle.ifBlank { YuyuStrings.t("Resource access") },
                             style = YuyuType.tag,
@@ -994,12 +1016,18 @@ fun BotTargetAccessCard(
                     ) {
                         ExpandableRequestText(
                             text = handoffBody,
+                            preserveWhitespace = true,
                             maxLines = 6,
                             style = YuyuType.facts,
                             color = colors.ink,
                             countInFolds = true,
+                            handoffReview = review,
+                            onExpand = folds::openAll,
                         )
                     }
+                }
+                if (review?.incomplete == true) {
+                    Text(YuyuStrings.t("Preview truncated"), style = YuyuType.tag, color = colors.dangerStrong)
                 }
             } else {
                 val rawPath = entry.requestedProjectPath?.trim()?.takeIf { it.isNotEmpty() }
@@ -1065,7 +1093,7 @@ fun BotTargetAccessCard(
                         icon = YuyuIcon.Check,
                         style = YuyuButtonStyle.Primary,
                         compact = true,
-                        enabled = host.isOnline && !busy,
+                        enabled = host.isOnline && !busy && review?.canAllow == true,
                         modifier = Modifier.mainAnswer().weight(1f),
                         onClick = { submit(BotTargetAccessDecision.ALLOW_ONCE) },
                     )

@@ -10,6 +10,8 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.ToolInputDigest
+import com.anzhiyu.yuyucode.kit.model.commandContext
+import com.anzhiyu.yuyucode.kit.model.hasClippedPermissionDetails
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -51,6 +53,10 @@ internal data class PermissionRequestPresentation(
     val contentDigested: Boolean = false,
     /** What the agent says about the request. Never what the request would do. */
     val agentWords: List<String>,
+    /** Whether expanding the request still leaves some input or details unseen. */
+    val inputCut: Boolean,
+    val hasContext: Boolean = false,
+    val incompleteContext: Boolean = false,
 ) {
     /**
      * Whether the computer sent no command, file or address for a request that has one, or only a
@@ -58,12 +64,8 @@ internal data class PermissionRequestPresentation(
      * A tool called without input is not this: its name says it all.
      */
     val textMissing: Boolean
-        get() = (targetText == null && toolKind in TEXT_KINDS) ||
+        get() = (targetText == null && toolKind in TEXT_KINDS && (!hasContext || incompleteContext)) ||
             (toolKind in EDIT_MISSING_KINDS && (omittedInput != null || contentDigested))
-
-    /** Whether the computer truncated an over-64-KiB input (`…\n…`) so expanding on the phone still misses the end. */
-    val inputCut: Boolean
-        get() = isHostCutInput(targetText) || isHostCutInput(inputText)
 
     /** [targetText] as a row's detail: with hidden characters marked, or that it was not sent. */
     val detail: String
@@ -72,7 +74,7 @@ internal data class PermissionRequestPresentation(
     /** Whether [line] is the whole request, as a row of a list or a notification can show it. */
     val fitsOneLine: Boolean
         get() {
-            if (inputCut || textMissing) return false
+            if (hasContext || inputCut || textMissing) return false
             val text = targetText?.trim()
                 ?: return !textMissing && line.length <= ONE_LINE_PATH_MAX && saysRequestWhole(line)
             if (toolName != null || !saysRequestWhole(text)) return false
@@ -106,7 +108,7 @@ internal data class PermissionRequestPresentation(
             val text = targetText?.let(::visibleRequestLine)
             val name = toolName?.let(::visibleRequestLine)
             return when {
-                text == null && toolKind == ToolEntry.Kind.EXECUTE ->
+                textMissing && toolKind == ToolEntry.Kind.EXECUTE ->
                     YuyuStrings.t("The computer didn’t send the command")
                 text == null && !textMissing -> name ?: YuyuStrings.t(actionTagKey)
                 text == null -> "${name ?: YuyuStrings.t(actionTagKey)} · ${YuyuStrings.t("content not sent")}"
@@ -174,6 +176,7 @@ internal fun allowStep(
     inOwnSession: Boolean,
     folded: Boolean = false,
 ): AllowStep = when {
+    presentation.hasContext && presentation.inputCut -> AllowStep.OPEN
     presentation.textMissing || presentation.inputCut ->
         if (inOwnSession) AllowStep.CONFIRM else AllowStep.OPEN
     folded -> AllowStep.SHOW
@@ -239,6 +242,7 @@ internal fun orderPermissionOptions(
 internal fun buildPermissionRequestPresentation(
     tool: ToolEntry,
     permissionReason: String? = null,
+    clippedDetails: List<String>? = tool.permission?.clippedDetails,
 ): PermissionRequestPresentation {
     val rawInput = tool.rawInput?.takeIf { it.isNotBlank() }
     val paths = (tool.locations.map { it.path } + tool.content.filterIsInstance<ToolContent.Diff>().map { it.path })
@@ -251,6 +255,7 @@ internal fun buildPermissionRequestPresentation(
         else -> false
     }
     val targetText = if (touchesFiles) paths ?: rawInput else rawInput
+    val context = tool.commandContext(targetText)
     val title = tool.displayTitle.trim().takeIf { it.isNotEmpty() }
     val toolName = title.takeIf {
         when (tool.toolKind) {
@@ -274,7 +279,11 @@ internal fun buildPermissionRequestPresentation(
         actionTagKey = permissionActionTagKey(tool.toolKind),
         targetText = targetText,
         toolName = toolName,
-        inputText = rawInput.takeIf { it != targetText },
+        inputText = context?.detail?.takeIf { it.isNotEmpty() } ?: rawInput.takeIf { it != targetText },
+        inputCut = context?.complete == false || isHostCutInput(rawInput) ||
+            tool.hasClippedPermissionDetails(clippedDetails),
+        hasContext = context != null,
+        incompleteContext = context?.complete == false,
         omittedInput = tool.rawInputDigest.takeIf { rawInput == null },
         contentDigested = tool.isDigested,
         agentWords = words,
@@ -282,7 +291,7 @@ internal fun buildPermissionRequestPresentation(
 }
 
 internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation =
-    buildPermissionRequestPresentation(request.tool, request.permission.reason)
+    buildPermissionRequestPresentation(request.tool, request.permission.reason, request.permission.clippedDetails)
 
 /** Maps a tool kind to an existing localization key describing the requested permission type. */
 internal fun permissionActionTagKey(kind: ToolEntry.Kind): String = when (kind) {

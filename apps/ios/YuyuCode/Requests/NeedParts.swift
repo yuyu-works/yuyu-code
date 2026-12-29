@@ -30,7 +30,8 @@ struct NeedHead: View {
       TimelineView(.periodic(from: .now, by: 30)) { context in
         Text(
           verbatim: item.host.state.isConnected
-            ? RelativeTime.short(item.askedAt, now: context.date) : RelativeTime.clock(item.askedAt)
+            ? RelativeTime.short(item.host.clock.local(item.askedAt), now: context.date)
+            : RelativeTime.clock(item.askedAt)
         )
         .font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
       }
@@ -173,6 +174,9 @@ enum TaskNeedWords {
     case .stuck(let id, _, _, _): Text("\(name(id)) is stuck")
     case .blocked(let id, _): Text("\(name(id)) can't start")
     case .endMerge: Text("The task's branch didn't merge at the end")
+    case .paused(let id, _): Text("\(name(id)) is paused at the workflow's limit")
+    case .asking(let id, _, _, .some): Text("Waiting for you · \(name(id))")
+    case .asking(let id, _, _, nil): Text("\(name(id)) is asking you")
     default: host.state.isConnected ? Text("Reading what it waits for…") : Text("Waiting for you")
     }
   }
@@ -188,9 +192,7 @@ struct TaskNeedBody: View {
   @Environment(AppModel.self) private var app
   /// Send back asks what should change first.
   @State private var writing = false
-  @State private var note = ""
   @State private var outcome: String?
-  @State private var busy = false
   @State private var failure: String?
   @State private var answered = 0
   @FocusState private var focused: Bool
@@ -198,6 +200,7 @@ struct TaskNeedBody: View {
   var body: some View {
     VStack(spacing: 0) {
       AskCard(icon: icon, title: title) {
+        facts
         if let next { AskFact(icon: .arrowRight, text: Text("Next is \(next), once you approve")) }
       }
       Group {
@@ -209,8 +212,47 @@ struct TaskNeedBody: View {
           .padding(.top, 10)
       }
     }
-    .disabled(busy)
+    .disabled(key.map(host.taskSends.contains) == true)
     .sensoryFeedback(.success, trigger: answered)
+  }
+
+  private var key: String? { need.map { host.stepKey(task.id, $0) } }
+  private var note: String { key.flatMap { host.taskDrafts[$0] } ?? "" }
+  private var draft: Binding<String> { host.stepDraft(key ?? task.id) }
+
+  /// What is asked and what was handed in, enough to answer from here.
+  @ViewBuilder private var facts: some View {
+    switch need {
+    case .review(_, let roundId):
+      if let round = view?.rounds.first(where: { $0.id == roundId }) { handed(round) }
+    case .person(let stepId, _):
+      if let view, let step = view.workflow.steps.first(where: { $0.id == stepId }) {
+        if let question = TaskWords.question(view, step) {
+          AskFact(icon: .help, text: Text(TaskText.inline(question)), lines: 12)
+        }
+        ForEach(view.rounds(leadingTo: stepId)) { handed($0) }
+      }
+    case .asking(_, _, _, let question?):
+      AskFact(icon: .message, text: Text(TaskText.inline(question)), lines: 12)
+    case .paused(_, let limit):
+      // Continuing is on the task's page, which also says when this computer can't.
+      AskFact(
+        icon: .clock,
+        text: Text(limit.map(TaskWords.paused) ?? String(localized: "Continue it on your computer.")), lines: 4)
+    default: EmptyView()
+    }
+  }
+
+  @ViewBuilder private func handed(_ round: RoundView) -> some View {
+    if let said = round.note?.noteValue { AskFact(icon: .message, text: Text(TaskText.inline(said)), lines: 6) }
+    if let document = round.document { AskFact(icon: .doc, text: Text(verbatim: document.title), lines: 2) }
+    ForEach(Array(round.handedFiles.prefix(4).enumerated()), id: \.offset) { _, item in
+      switch item {
+      case .file(let title, _, _): AskFact(icon: .file, text: Text(verbatim: title), lines: 1)
+      case .link(let title, _, _): AskFact(icon: .link, text: Text(verbatim: title), lines: 1)
+      default: EmptyView()
+      }
+    }
   }
 
   private var icon: ImageResource {
@@ -218,6 +260,8 @@ struct TaskNeedBody: View {
     case .review: .review
     case .person: .user
     case .stuck, .blocked, .endMerge: .alertCircle
+    case .paused: .clock
+    case .asking: .help
     default: .workflow
     }
   }
@@ -252,9 +296,10 @@ struct TaskNeedBody: View {
         .buttonStyle(AnswerCapsule(tone: .allow))
       }
       AnswerLine(title: Text("Read it first"), icon: .doc) {
-        app.openDocument(of: TaskRef(hostId: host.id, taskId: task.id), roundId: roundId)
+        app.openDocument(of: TaskRef(hostId: host.id, taskId: task.id), roundId: roundId, toReview: true)
       }
       .padding(.top, 2)
+      AnswerLine(title: Text("Open task"), icon: .external, action: open)
     case .person(let stepId, let roundId):
       let outcomes = view?.workflow.steps.first { $0.id == stepId }?.outcomes ?? []
       if outcomes.isEmpty {
@@ -276,17 +321,29 @@ struct TaskNeedBody: View {
             .buttonStyle(OptionStyle(selected: on, compact: true))
             .accessibilityAddTraits(on ? .isSelected : [])
           }
+          TaskDockField(placeholder: String(localized: "A note with your answer (optional)"), text: draft)
+            .padding(.top, 4)
           Button("Answer") {
             guard let outcome else { return }
+            let words = note.noteValue
             send(allows: true) {
-              try await $0.answerStep(taskId: task.id, roundId: roundId, outcome: outcome, note: nil)
+              try await $0.answerStep(taskId: task.id, roundId: roundId, outcome: outcome, note: words)
             }
           }
           .buttonStyle(AnswerCapsule(tone: .blue))
           .disabled(outcome == nil)
           .padding(.top, 8)
+          if let document = view?.rounds(leadingTo: stepId).last(where: { $0.document != nil }) {
+            AnswerLine(title: Text("Read it first"), icon: .doc) {
+              app.openDocument(of: TaskRef(hostId: host.id, taskId: task.id), roundId: document.id)
+            }
+          }
           AnswerLine(title: Text("Open task"), icon: .external, action: open)
         }
+      }
+    case .asking(_, _, let sessionId, let question):
+      OpenCapsule(title: question == nil ? Text("Open session") : Text("Open session to reply")) {
+        app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: app.usesSplitSelection)
       }
     default: openTask
     }
@@ -294,7 +351,7 @@ struct TaskNeedBody: View {
 
   private var sendBack: some View {
     VStack(spacing: 10) {
-      TextField("What should change?", text: $note, axis: .vertical)
+      TextField("What should change?", text: draft, axis: .vertical)
         .lineLimit(2...6)
         .font(Typography.scaled(16, relativeTo: .callout))
         .foregroundStyle(Palette.ink)
@@ -310,10 +367,9 @@ struct TaskNeedBody: View {
         .buttonStyle(AnswerCapsule(tone: .plain))
         Button("Send back") {
           guard case .review(_, let roundId) = need else { return }
-          let words = note.trimmingCharacters(in: .whitespacesAndNewlines)
+          let words = note.noteValue
           send(allows: false) {
-            try await $0.reviewRound(
-              taskId: task.id, roundId: roundId, approve: false, note: words.isEmpty ? nil : words)
+            try await $0.reviewRound(taskId: task.id, roundId: roundId, approve: false, note: words)
           }
         }
         .buttonStyle(AnswerCapsule(tone: .deny))
@@ -325,30 +381,38 @@ struct TaskNeedBody: View {
 
   private func open() { app.open(TaskRef(hostId: host.id, taskId: task.id)) }
 
-  private func send(allows: Bool, _ call: @escaping (HostClient) async throws -> Void) {
+  private func send(allows: Bool, _ call: @escaping (HostClient) async throws -> TaskView) {
+    guard let key else { return }
     focused = false
     let expectedNeed = need
     Task {
-      if allows {
-        guard await AppLock.mayAllow() else { return }
-        if let expectedNeed, let currentView = app.requests.views.view(host, task.id),
-          !currentView.needs.contains(expectedNeed)
-        {
+      if allows, !(await AppLock.mayAllow()) { return }
+      guard let expectedNeed, let view, host.state.isConnected else { return }
+      do {
+        let current = try await host.client.task(task.id)
+        guard !Task.isCancelled, current.id == task.id, current.needs.contains(expectedNeed),
+          current.summary.updatedAt == view.summary.updatedAt,
+          app.requests.views.view(host, task.id)?.needs.contains(expectedNeed) == true
+        else {
+          failure = HostModel.stepHandled
           return
         }
-      }
-      busy = true
-      failure = nil
-      defer { busy = false }
-      app.requests.asks.answeredTask(task.id)
-      do {
-        try await call(host.client)
-        answered += 1
-        writing = false
-      } catch let error as HostRequestError where error.answeredAlready || error.code == "not_found" {
-        app.sayRequestsGone()
       } catch {
         failure = host.words(for: error)
+        return
+      }
+      failure = nil
+      // So that the task leaving the list is not said to have been answered elsewhere.
+      app.requests.asks.answeredTask(task.id)
+      // A second tap while the first is on its way, or through Face ID, is dropped there.
+      switch await host.send(task.id, key, call) {
+      case .sent:
+        answered += 1
+        writing = false
+      // Said on the card: a toast would lie under the drawer that shows it.
+      case .handled: failure = HostModel.stepHandled
+      case .failed(let words): failure = words
+      case .ignored: break
       }
     }
   }

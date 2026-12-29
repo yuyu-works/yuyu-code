@@ -87,7 +87,7 @@ function RemoteDesktopFloatingLabel({
   const { t } = useTranslation(['control'])
   const box = useRef<HTMLDivElement>(null)
 
-  const triggerKey = `${rd.mode}|${rd.deviceId ?? ''}|${rd.deviceName}`
+  const triggerKey = `${rd.mode}|${rd.deviceId ?? ''}|${rd.deviceName}|${rd.covered ?? false}|${rd.reveal ?? 0}|${rd.lockFailed ?? false}`
   const [prevTriggerKey, setPrevTriggerKey] = useState(triggerKey)
   const [tucked, setTucked] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -112,6 +112,7 @@ function RemoteDesktopFloatingLabel({
   const scheduleTuck = useCallback(
     (delayMs: number) => {
       clearTuckTimer()
+      if (rd.lockFailed) return
       tuckTimerRef.current = setTimeout(() => {
         tuckTimerRef.current = null
         if (!hoveringRef.current && !dragRef.current?.moved) {
@@ -119,7 +120,7 @@ function RemoteDesktopFloatingLabel({
         }
       }, delayMs)
     },
-    [clearTuckTimer],
+    [clearTuckTimer, rd.lockFailed],
   )
 
   useEffect(() => {
@@ -281,7 +282,9 @@ function RemoteDesktopFloatingLabel({
           <span key={`rd-${rd.mode}`} className="kco-float__in">
             <Glyph icon={ComputerIcon} size={15} />
             <span className="kco-float__text">
-              {rd.agentName ? (
+              {rd.lockFailed ? (
+                t('label.remoteDesktop.lockFailed')
+              ) : rd.agentName ? (
                 rd.sourceHostName ? (
                   isControl ? (
                     <Trans
@@ -339,13 +342,15 @@ function RemoteDesktopFloatingLabel({
             </span>
             {isControl ? (
               <>
-                <button
-                  type="button"
-                  className="kco-float__btn"
-                  onClick={() => api.act('rd-read-only')}
-                >
-                  {t('actions.readOnly')}
-                </button>
+                {!rd.covered && (
+                  <button
+                    type="button"
+                    className="kco-float__btn"
+                    onClick={() => api.act('rd-read-only')}
+                  >
+                    {t('actions.readOnly')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="kco-float__btn kco-float__btn--quiet"
@@ -363,19 +368,21 @@ function RemoteDesktopFloatingLabel({
                 onClick={() => api.act('rd-disconnect')}
               >
                 <Glyph icon={StopCircleIcon} />
-                {t('actions.disconnect')}
+                {t(rd.lockFailed ? 'actions.removePrivacy' : 'actions.disconnect')}
                 <kbd>{stopShortcutText(shortcut, api.platform)}</kbd>
               </button>
             )}
-            <button
-              type="button"
-              className="kco-float__btn kco-float__btn--icon"
-              title={t('label.remoteDesktop.collapse')}
-              aria-label={t('label.remoteDesktop.collapse')}
-              onClick={handleManualTuck}
-            >
-              <Glyph icon={ArrowUp01Icon} size={13} />
-            </button>
+            {!rd.lockFailed && (
+              <button
+                type="button"
+                className="kco-float__btn kco-float__btn--icon"
+                title={t('label.remoteDesktop.collapse')}
+                aria-label={t('label.remoteDesktop.collapse')}
+                onClick={handleManualTuck}
+              >
+                <Glyph icon={ArrowUp01Icon} size={13} />
+              </button>
+            )}
           </span>
         </div>
       )}

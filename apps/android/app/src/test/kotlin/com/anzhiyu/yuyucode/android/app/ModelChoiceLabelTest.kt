@@ -314,6 +314,22 @@ class ModelChoiceLabelTest {
             choices.map { it.value },
         )
         assertEquals(listOf("Mixed · Model On"), choices.map { it.name })
+        assertEquals(choices.map { it.value }, state.selectableModels("claude-code").map { it.value })
+
+        val legacy = state.copy(providers = listOf(mixedProvider, clearedProvider.copy(modelsPicked = null)))
+        assertEquals(
+            listOf(
+                AgentProviderRouting.encodeProviderModelChoice("prov-mixed", "model-on"),
+                AgentProviderRouting.encodeProviderModelChoice("prov-cleared", "disabled-a"),
+                AgentProviderRouting.encodeProviderModelChoice("prov-cleared", "disabled-b"),
+            ),
+            legacy.selectableModels("claude-code").map { it.value },
+        )
+        val unpicked = state.copy(providers = listOf(mixedProvider, clearedProvider.copy(modelsPicked = false)))
+        assertEquals(
+            legacy.selectableModels("claude-code").map { it.value },
+            unpicked.selectableModels("claude-code").map { it.value },
+        )
     }
 
     @Test

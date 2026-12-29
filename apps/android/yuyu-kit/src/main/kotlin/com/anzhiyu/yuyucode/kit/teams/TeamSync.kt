@@ -199,6 +199,11 @@ internal class TeamSync(
         }
         readPeople(ledger, state)
         val projects = api.projects(team).map { it.id }.distinct()
+        // A missing grant alone cannot settle a lost reply. Keep that project isolated until
+        // this account is listed again outside a restore.
+        if (!isRestoring && saved.leavingProjects.isNotEmpty()) {
+            saved = saved.copy(leavingProjects = saved.leavingProjects - projects.toSet())
+        }
         view = view.copy(projectCount = projects.size)
         onProgress()
         if (view.standing == TeamStanding.APPROVED) {
@@ -244,6 +249,7 @@ internal class TeamSync(
     private suspend fun readContent(state: ChainState, listed: List<String>, skipped: Set<String>, onProgress: () -> Unit) {
         view = view.copy(access = takeKeys(null))
         untouched.addAll(skipped)
+        untouched.addAll(saved.leavingProjects)
         leaveProjects(listed.toSet())
         withdrawn[null] = openWithdrawals(null, listOfNotNull(state.publications[withdrawalsOf(null)]?.version))
         for (project in listed) {
@@ -540,7 +546,7 @@ internal class TeamSync(
     private suspend fun leaveProjects(listed: Set<String>) {
         val teamState = session.ledger!!.state!!
         for ((project, known) in (former ?: session).projects.toMap()) {
-            if (project in listed) continue
+            if (project in listed || project in saved.leavingProjects) continue
             if (isRestoring || !isOutOf(project)) {
                 untouched.add(project)
                 continue
@@ -554,15 +560,7 @@ internal class TeamSync(
                 }
                 continue
             }
-            val keys = session.keys.without(project)
-            store.saveKeys(account, team, keys)
-            session.keys = keys
-            for (name in store.names(account, team)) {
-                if (name == TeamSession.PROJECT_RECORDS + project || name.startsWith("$RESOURCE_FILES$project-")) {
-                    store.delete(account, team, name)
-                }
-            }
-            session.drop(project)
+            session.deleteProjectData(store, account, project)
             former?.drop(project)
         }
     }

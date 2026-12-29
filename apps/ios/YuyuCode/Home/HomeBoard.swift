@@ -15,22 +15,32 @@ final class HomeBoard {
   struct Key: Equatable {
     /// The computers themselves: one paired again is another object with the same id.
     let hosts: [ObjectIdentifier]
+    let activity: Bool
     let only: HomeOnly
     let layout: HomeProjectLayout
     let sort: HomeProjectSort
     let showEmpty: Bool
     let projectOrder: [String]
+    let pinnedProjectOrder: [String]
     let botOrder: String
+    let pinnedBotOrder: String
+    let botFolds: [String: Bool]
     let limits: HomeLimits
 
-    init(_ app: AppModel, hosts: [HostModel], botOrder: String, limits: HomeLimits) {
+    init(
+      _ app: AppModel, hosts: [HostModel], botOrder: String, pinnedBotOrder: String, limits: HomeLimits, activity: Bool
+    ) {
       self.hosts = hosts.map(ObjectIdentifier.init)
+      self.activity = activity
       only = app.homeOnly
       layout = app.homeProjectLayout
       sort = app.homeProjectSort
       showEmpty = app.homeShowEmptyProjects
       projectOrder = app.homeFlatProjectOrder
+      pinnedProjectOrder = app.homePinnedProjectOrder
       self.botOrder = botOrder
+      self.pinnedBotOrder = pinnedBotOrder
+      botFolds = app.folds.savedStates.filter { $0.key.hasPrefix("bot:") || $0.key.hasPrefix("host:") }
       self.limits = limits
     }
   }

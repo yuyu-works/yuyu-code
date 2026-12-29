@@ -15,7 +15,7 @@ import type { ClientRelayNodes } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -75,7 +75,7 @@ export function ClientRelayNodesMeasureButton({
         disabled={probing}
         icon={
           probing ? (
-            <TurnDots phase="working" className="size-3" />
+            <WaitDots className="size-3 text-current" />
           ) : (
             <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
           )

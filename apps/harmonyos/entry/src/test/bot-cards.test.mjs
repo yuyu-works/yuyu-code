@@ -7,7 +7,7 @@ import { homeData } from '../main/ets/form/HomeData.ts';
 import { readSnapshot } from '../main/ets/form/SessionSnapshot.ts';
 import { readHome } from '../main/ets/form/HomeSnapshot.ts';
 
-import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { utf8Encode } from '@yuyu/kit';
 import * as copy from '../main/ets/yuyu/YuyuSessionCardText.ts';
 import * as snapshot from '../main/ets/form/HomeSnapshot.ts';
@@ -92,6 +92,62 @@ test('project counts exclude children, scratch, archived and hidden Bot work and
   assert.ok(resolve().notice);
   assert.doesNotMatch(files.get('Project'), /private\//);
 });
+
+async function checkProjectWidget(source, primary, reversed) {
+  const kit = await import('@yuyu/kit');
+  const { openApp } = await import('./app-store.mjs');
+  const { ProjectPage } = load('pages/ProjectPage.ets', { ...kit, IOS_PARITY_UI: false });
+  const { api, data } = launcher();
+  const { store } = openApp();
+  const link = '/private/web';
+  const shared = source === 'folder' ? { folders: [link] } : { repositories: [{ path: link }] };
+  const a = { path: '/private', name: 'Parent', lastOpenedAt: 1, ...shared };
+  const b = { path: primary ? link : '/second', name: 'Second', lastOpenedAt: 2, ...(primary ? {} : shared) };
+  const folders = reversed ? [b, a] : [a, b];
+  const owner = primary ? b : folders[0];
+  const live = { ...session('job', primary ? 'web/' : 'web', 'running'), projectName: 'Web' };
+  const queried = [];
+  Object.assign(store, {
+    hosts: [host], hostProjectsByHost: { h: folders }, sessions: [live],
+    refreshPendingAsks() {}, isHostConnected: () => true,
+    fetchRunningWork: async (id, ids) => { queried.push([id, ids]); return []; },
+  });
+  api.observeCardAccount('app', 'a', { status: 'signedOut' });
+  const feed = api.sessionCardFeed;
+  feed.receivedProjects(host.id);
+  api.updateSessionCard(store, host.id);
+  const card = data.storedHome('app', 'Project').projects[0];
+  const list = data.storedHome('app', 'Projects').projects;
+  const page = open(ProjectPage, { store, hostId: host.id, initialPath: owner.path });
+  try {
+    for (const folder of folders) {
+      page.switchProjectInPlace(folder.path);
+      await page.beginRemoveProject();
+      const count = folder === owner ? 1 : 0;
+      assert.equal(page.countForPath(folder.path), count);
+      assert.equal(page.removeRunningCount, count);
+      assert.equal(list.find(item => item.title === folder.name).working, count);
+    }
+    assert.deepEqual(queried, [[host.id, [live.id]]]);
+    assert.equal(card.title, owner.name);
+    assert.deepEqual(card.rows.map(row => row.id), [live.id]);
+    const tap = feed.link({ homeCard: 'project/' + card.id });
+    assert.equal(feed.destination(tap, store.hosts, store.sessions, 'en').projectPath, owner.path);
+    assert.equal(live.projectPath, primary ? link + '/' : link);
+  } finally {
+    page.aboutToDisappear();
+  }
+}
+
+for (const source of ['folder', 'repository']) {
+  for (const primary of [true, false]) {
+    for (const reversed of [false, true]) {
+      const scenario = `${source}, ${primary ? 'active root' : 'links only'}, ${reversed ? 'BA' : 'AB'}`;
+      test(`project widget follows the page for a linked path (${scenario})`, () =>
+        checkProjectWidget(source, primary, reversed));
+    }
+  }
+}
 
 test('offline, deleted and changed-owner selections never silently fall back', () => {
   const { read, view, update, choice, feed } = widget();

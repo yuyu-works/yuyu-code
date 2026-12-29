@@ -124,7 +124,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     }
   }
   const deps = {
-    ...kit,
+    ...kit, forgetHomeModes() {},
     securityLock: { isLocked: false },
     ...drafts,
     ...sends,

@@ -1,6 +1,8 @@
 // Bilingual (English + Simplified Chinese) strings for all in-session approval and
 // interactive request cards, settled lines, and the bottom RequestDock.
 
+import { KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID } from '@yuyu/kit';
+import type { PermissionOption } from '@yuyu/kit';
 import type { AppLanguage } from './Strings';
 
 export interface RequestStrings {
@@ -10,6 +12,7 @@ export interface RequestStrings {
   alwaysAllowForBot: string;
   allowForSession: string;
   deny: string;
+  alwaysDeny: string;
   dontAllow: string;
   done: string;
   skip: string;
@@ -92,6 +95,8 @@ export interface RequestStrings {
   withdrawn: string;
   failed: string;
   timedOut: string;
+  requestGone: string;
+  requestsGone: string;
 
   // Plan approval
   planLabel: string;
@@ -291,7 +296,9 @@ export interface RequestStrings {
   surfaceWhereTab: string;
   browserTargetTitle: string;
   browserTargetWhere: string;
+  browserUploadTitleOne: string;
   browserUploadTitle: string;
+  browserUploadWhereOne: string;
   browserUploadWhere: string;
   browserUploadFilesTitle: string;
   browserUploadAllow: string;
@@ -457,6 +464,7 @@ const EN: RequestStrings = {
   alwaysAllowForBot: 'Always allow for this Bot',
   allowForSession: 'Allow for this session',
   deny: 'Deny',
+  alwaysDeny: 'Always deny',
   dontAllow: "Don't allow",
   done: 'Done',
   skip: 'Skip',
@@ -537,6 +545,8 @@ const EN: RequestStrings = {
   withdrawn: 'Withdrawn',
   failed: 'Failed',
   timedOut: 'Timed out',
+  requestGone: 'This request was already answered or withdrawn.',
+  requestsGone: '{n} requests were already answered or withdrawn.',
 
   planLabel: 'Plan',
   planVersion: 'Plan {n}',
@@ -724,8 +734,10 @@ const EN: RequestStrings = {
   surfaceWhereTab: 'A tab you opened. {agent} will see what is on the page.',
   browserTargetTitle: 'Use your browser tab {name}',
   browserTargetWhere: 'A browser tab you opened. {agent} can view and interact with it.',
-  browserUploadTitle: 'Upload {count} file(s) to {host}',
-  browserUploadWhere: '{agent} wants to attach local file(s) on {url}.',
+  browserUploadTitleOne: 'Upload 1 file to {host}',
+  browserUploadTitle: 'Upload {count} files to {host}',
+  browserUploadWhereOne: '{agent} wants to attach a local file on {url}.',
+  browserUploadWhere: '{agent} wants to attach local files on {url}.',
   browserUploadFilesTitle: 'Files to upload',
   browserUploadAllow: 'Allow upload',
   browserUploadAllowed: 'Allowed file upload on {name}',
@@ -882,6 +894,7 @@ const ZH: RequestStrings = {
   alwaysAllowForBot: '为此 Bot 始终允许',
   allowForSession: '本次会话允许',
   deny: '拒绝',
+  alwaysDeny: '始终拒绝',
   dontAllow: '不允许',
   done: '完成',
   skip: '跳过',
@@ -962,6 +975,8 @@ const ZH: RequestStrings = {
   withdrawn: '已撤回',
   failed: '失败',
   timedOut: '已超时',
+  requestGone: '这个请求已在别处处理，或已撤回。',
+  requestsGone: '{n} 个请求已在别处处理，或已撤回。',
 
   planLabel: '计划',
   planVersion: '计划 {n}',
@@ -1079,7 +1094,7 @@ const ZH: RequestStrings = {
   computerSetupTitle: '在 {host} 设置桌面控制',
   computerSetupBody: '请在 {host} 上完成以下步骤，以便代理操作桌面应用。',
   setupStepEnable: '在鱼鱼 Code 中开启桌面控制',
-  setupStepAccessibility: '允许辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  setupStepAccessibility: '允许辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
   setupStepScreenRecording: '允许录屏与系统录音',
   siteAllowedSession: '已在本次会话允许访问 {origin}',
   siteAllowedProject: '已在此项目允许访问 {origin}',
@@ -1149,7 +1164,9 @@ const ZH: RequestStrings = {
   surfaceWhereTab: '这是你打开的标签页。{agent} 可以看到页面上的内容。',
   browserTargetTitle: '使用你的浏览器标签页 {name}',
   browserTargetWhere: '这是你打开的浏览器标签页。{agent} 可以查看并与页面交互。',
+  browserUploadTitleOne: '上传 1 个文件到 {host}',
   browserUploadTitle: '上传 {count} 个文件到 {host}',
+  browserUploadWhereOne: '{agent} 请求在 {url} 上传本地文件。',
   browserUploadWhere: '{agent} 请求在 {url} 上传本地文件。',
   browserUploadFilesTitle: '待上传文件',
   browserUploadAllow: '允许上传',
@@ -1303,6 +1320,18 @@ const ZH: RequestStrings = {
 
 export function requestStrings(lang: AppLanguage): RequestStrings {
   return lang === 'zh-CN' ? ZH : EN;
+}
+
+/** The app's own name for each answer to a permission request, whatever the agent calls it. */
+export function permissionOptionLabel(option: PermissionOption, lang: AppLanguage): string {
+  const s = requestStrings(lang);
+  if (option.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return s.alwaysAllowForBot;
+  if (option.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return s.allowForSession;
+  if (option.kind === 'allow_once') return s.allowOnce;
+  if (option.kind === 'allow_always') return s.alwaysAllow;
+  if (option.kind === 'reject_once') return s.deny;
+  if (option.kind === 'reject_always') return s.alwaysDeny;
+  return option.label;
 }
 
 export function formatRequestBytes(bytes: number): string {

@@ -145,11 +145,15 @@ struct StepPickSheet<Footer: View>: View {
     .padding(.top, 6)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
-    let models = options(agent.id)?.modelOption?.choices ?? []
-    if models.isEmpty {
+    let listed = host.listedModels(of: agent.id)
+    let own = listed.own
+    if own.models.isEmpty {
       modelRow(agent, value: nil, name: host.agentName(agent.id))
     } else {
-      ForEach(models, id: \.value) { modelRow(agent, value: $0.value, name: $0.name) }
+      ForEach(own.models) { model in
+        let origin = listed.origins[model.id].flatMap { own.several || !$0.upstream.isEmpty ? $0.words : nil }
+        modelRow(agent, value: model.id, name: model.fullName, origin: origin)
+      }
     }
   }
 
@@ -165,9 +169,9 @@ struct StepPickSheet<Footer: View>: View {
       } else {
         switch planLimitDisplayMode {
         case .used:
-          Pill(Text(verbatim: "\(window.limit.barName) \(window.formattedPercent(in: .used))"), tone: .fox)
+          Pill(Text(verbatim: "\(window.limit.barName) \(window.formattedPercent(in: .used))"), tone: .warn)
         case .left:
-          Pill(Text("\(window.limit.barName) \(window.shownPercent(in: .left))% left"), tone: .fox)
+          Pill(Text("\(window.limit.barName) \(window.shownPercent(in: .left))% left"), tone: .warn)
         }
       }
     }
@@ -187,10 +191,13 @@ struct StepPickSheet<Footer: View>: View {
     }
   }
 
-  private func modelRow(_ agent: AgentStatus, value: String?, name: String) -> some View {
-    option(.model(agentId: agent.id, model: value), title: Text(name), note: nil, reason: reason(agent, value)) {
-      EmptyView()
-    }
+  private func modelRow(_ agent: AgentStatus, value: String?, name: String, origin: String? = nil) -> some View {
+    let reason = reason(agent, value)
+    let line = [origin, reason].compactMap(\.self).joined(separator: " \u{00B7} ")
+    return option(
+      .model(agentId: agent.id, model: value), title: Text(verbatim: name), note: origin,
+      reason: reason == nil ? nil : line
+    ) { EmptyView() }
   }
 
   /// Why a model may not be picked: it did a step this one reviews, or its window is used up.

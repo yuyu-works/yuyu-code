@@ -11,6 +11,7 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import { REMOTE_BOT_CALLS } from './testing/bot-remote-calls'
+import { BOT_MOVE_VERIFIED_SINCE } from '@shared/bot-move'
 import { PortRequestError } from '@shared/port-rpc'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import {
@@ -1074,6 +1075,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       hostId: offlineHost.id,
       name: 'Offline Mac',
       platform: 'darwin',
+      version: '0.1.30',
       online: false,
       self: false,
       projects: [],
@@ -1183,6 +1185,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         hostId: hungHost.id,
         name: 'Stalled Mac',
         platform: 'darwin',
+        version: '0.1.30',
         online: false,
         self: false,
         projects: [],
@@ -1255,6 +1258,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
             hostId: 'host-fail',
             name: 'Broken Box',
             platform: 'linux',
+            version: '0.1.30',
             online: false,
             self: false,
             projects: [],
@@ -1565,7 +1569,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
-      version: SINCE_KETTU_0_1_107,
+      version: BOT_MOVE_VERIFIED_SINCE ?? '99.0.0',
     }
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
@@ -1605,7 +1609,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         case 'sessions.create':
           return { id: 'remote-work-1', branch: 'bot/fix' }
         case 'bots.list':
-          return { requests: [{ botId: 'a' }, { botId: 'b' }] }
+          return { bots: [{ id: 'bot-1' }], requests: [{ botId: 'a' }, { botId: 'b' }] }
         case 'bots.checkFolder':
           return { ok: true, path: '/srv/api', name: 'api' }
         case 'sessions.checkSend':
@@ -1712,6 +1716,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      has_bot: { kind: 'has_bot', hostId: HOST_ID, botId: 'bot-1' },
       count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ID },
       move_bot: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
       work_delivery: { kind: 'work_delivery', hostId: HOST_ID, sessionId: 'work-1', op: 'read' },
@@ -1724,9 +1729,14 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
       results[kind] = await run(allCalls[kind])
+      if (kind === 'move_bot' && BOT_MOVE_VERIFIED_SINCE === null) {
+        expect(results[kind]).toMatchObject({ ok: false, code: 'outdated', unsent: true })
+        continue
+      }
       expect(results[kind].ok, `kind=${kind} should succeed`).toBe(true)
     }
 
+    expect(results.has_bot).toEqual({ ok: true, data: true })
     expect(results.count_bot_requests).toEqual({ ok: true, data: 2 })
     expect(results.check_send).toEqual({ ok: true, data: { delivered: 'queued', arrived: true } })
     expect(rpcCalls.filter((c) => c.method === 'sessions.checkSend')).toEqual([
@@ -1792,7 +1802,58 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       sessionId: 'work-1',
       op: 'read',
     })
-    expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(sampleMoveBundle)
+    expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(
+      BOT_MOVE_VERIFIED_SINCE === null ? undefined : sampleMoveBundle,
+    )
+
+    // move_bot must return bots.moveIn's verification payload rather than discarding it.
+    const moveRes = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
+      hosts: [onlineHost],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'local-host', accessToken: null }),
+      callHost: async () => ({
+        id: 'bot-move-1',
+        moveVerification: {
+          workspace: [],
+          memory: [],
+          avatars: [],
+          preservesExecutable: true,
+        },
+      }),
+    })
+    if (BOT_MOVE_VERIFIED_SINCE === null) {
+      expect(moveRes).toMatchObject({ ok: false, code: 'outdated', unsent: true })
+    } else {
+      expect(moveRes).toEqual({
+        ok: true,
+        data: {
+          id: 'bot-move-1',
+          moveVerification: {
+            workspace: [],
+            memory: [],
+            avatars: [],
+            preservesExecutable: true,
+          },
+        },
+      })
+    }
+
+    // Older target hosts must be rejected before sending bots.moveIn.
+    const oldCallHost = vi.fn(async () => ({ id: 'should-not-run' }))
+    const oldMoveRes = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
+      hosts: [{ ...makeHost([SESSION_SCOPE_FEATURE]), version: SINCE_KETTU_0_1_107 }],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'local-host', accessToken: null }),
+      callHost: oldCallHost,
+    })
+    expect(oldCallHost).not.toHaveBeenCalled()
+    expect(oldMoveRes).toMatchObject({ ok: false, code: 'outdated', unsent: true })
+    if (!oldMoveRes.ok) {
+      expect(oldMoveRes.message).toContain('Linux Build Box')
+      expect(oldMoveRes.message).not.toContain('null')
+    }
   })
 
   it('never treats a malformed remote approval list as an empty one', async () => {
@@ -1977,6 +2038,19 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(callHost.mock.calls.map(([, method]) => method)).toEqual(['sessions.toolSend'])
   })
 
+  it('marks a Bot move as unsent when its destination is offline before dispatch', async () => {
+    const callHost = vi.fn()
+    const answer = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: OFFLINE_HOST_ID, bundle: sampleMoveBundle },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(answer).toMatchObject({ ok: false, code: 'offline', unsent: true })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('目标主机离线时返回 offline，并准确映射纯对象 PortError 避免出现 [object Object] 或误报离线', async () => {
     const callHost = vi.fn()
     const offline = await handleBotRemoteCall({
@@ -2053,7 +2127,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       branch: 'bot/fix-build',
       archivedAt: null,
       workPending: true,
-      lastTurn: { endedAt: 5000, reason: 'end_turn', error: null },
+      lastTurn: { endedAt: 5000, reason: 'end_turn', error: null, botTurnId: 'end-2' },
       interrupted: { reason: 'restart', at: 4500 },
       botDeliveryAt: 6000,
     } as unknown as SessionSummary
@@ -2073,10 +2147,26 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       archivedAt: null,
       workPending: true,
       lastTurnEndedAt: 5000,
+      lastTurnId: 'end-2',
       lastTurnReason: 'end_turn',
       interrupted: { reason: 'restart', at: 4500 },
       deliveryAt: 6000,
     })
+  })
+
+  it('keeps the runner turn and resume marker on a reconnect probe', async () => {
+    const work = {
+      id: 'work-1',
+      status: 'ready',
+      permissionCount: 0,
+      botResumedAt: 100,
+      lastTurn: { endedAt: 100, reason: 'end_turn', botTurnId: 'end-2' },
+    }
+    const answer = await readRemoteBotSessionState({
+      call: { kind: 'session_state', hostId: HOST_ID, sessionId: 'work-1' },
+      callHost: async () => [work],
+    })
+    expect(answer).toMatchObject({ ok: true, data: { resumedAt: 100, lastTurnId: 'end-2' } })
   })
 
   it('says a session runs each call at its own level only when its computer says so', async () => {
@@ -3372,5 +3462,79 @@ describe('remoteBotWorkDelivery discard safety on older hosts', () => {
       code: 'forbidden',
       message: 'This session was widened by the owner.',
     })
+  })
+})
+
+describe('Bot remote dispatch on-demand SSH wake', () => {
+  const standbyHost: HostStatus = {
+    id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    publicKey: 'pub-a',
+    name: 'CloudSandbox',
+    platform: 'linux',
+    version: '0.1.90',
+    addresses: [],
+    deviceName: 'Mac',
+    addedAt: 1,
+    lastOnlineAt: null,
+    removed: false,
+    ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' },
+    connection: { state: 'offline', sshPaused: 'idle' },
+  }
+  const accountContext = async () => ({
+    hostId: 'local',
+    accessToken: null,
+    webhookRoute: null,
+    webhookUnavailable: null,
+  })
+
+  it('marks standby hosts onDemand on list_targets, skips wake on session_state, and wakes on explicit sends', async () => {
+    const ensureHostOnline = vi.fn(async () => true)
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'sessions.toolSend') return { delivered: 'sent' }
+      return null
+    })
+
+    const listed = await handleBotRemoteCall({
+      call: { kind: 'list_targets' },
+      hosts: [standbyHost],
+      openHostIds: new Set(),
+      getAccountContext: accountContext,
+      callHost,
+      ensureHostOnline,
+    })
+    expect(listed.ok).toBe(true)
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+    if (listed.ok) {
+      expect(listed.data).toEqual([
+        expect.objectContaining({ hostId: standbyHost.id, online: false, onDemand: true }),
+      ])
+    }
+
+    const polled = await handleBotRemoteCall({
+      call: { kind: 'session_state', hostId: standbyHost.id, sessionId: 'work-1' },
+      hosts: [standbyHost],
+      openHostIds: new Set(),
+      getAccountContext: accountContext,
+      callHost,
+      ensureHostOnline,
+    })
+    expect(polled).toMatchObject({ ok: false, code: 'offline' })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+
+    const sent = await handleBotRemoteCall({
+      call: {
+        kind: 'send_session',
+        hostId: standbyHost.id,
+        sessionId: 'work-1',
+        text: 'hello',
+      },
+      hosts: [standbyHost],
+      openHostIds: new Set(),
+      getAccountContext: accountContext,
+      callHost,
+      ensureHostOnline,
+    })
+    expect(ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
+    expect(sent).toEqual({ ok: true, data: { delivered: 'sent' } })
   })
 })

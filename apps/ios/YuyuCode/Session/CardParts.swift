@@ -124,12 +124,12 @@ struct ChoiceMark: View {
           .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? Palette.control : .clear))
           .overlay {
             if on {
-              Image(icon: .check).font(Typography.icon(14)).foregroundStyle(.white)
+              Image(icon: .check).font(Typography.icon(14)).foregroundStyle(Palette.onFill)
             }
           }
       } else {
         Circle().fill(on ? Palette.control : .clear)
-          .overlay { if on { Circle().fill(.white).frame(width: 7, height: 7) } }
+          .overlay { if on { Circle().fill(Palette.onFill).frame(width: 7, height: 7) } }
           .overlay { if !on { Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5) } }
       }
     }
@@ -182,6 +182,7 @@ struct AnswerButtons: View {
       HStack(spacing: 7) { buttons }
       VStack(spacing: 7) { buttons }
     }
+    .holdsNewAnswers()
     .disabled(busy != nil)
   }
 
@@ -286,10 +287,11 @@ struct RequestNote: View {
 struct AutoDenyNote: View {
   /// The host's milliseconds since 1970.
   let expiresAt: Double
+  let clock: HostClock
 
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
-      let left = max(0, Int((expiresAt / 1000 - context.date.timeIntervalSince1970).rounded(.up)))
+      let left = Int(clock.secondsLeft(until: expiresAt, at: context.date).rounded(.up))
       RequestNote(
         icon: .timer,
         text: Text("Auto-deny in \(Text(verbatim: String(format: "%d:%02d", left / 60, left % 60)).monospacedDigit())"))

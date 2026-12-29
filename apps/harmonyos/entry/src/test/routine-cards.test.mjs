@@ -17,6 +17,7 @@ import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 class GalleryStore {
   routinesLoadedByHost = {};
   routinesErrorByHost = {};
+  readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; }
   pendingAsksBySession = {};
   unreadableHostIds = [];
   routineRunsByKey = {};
@@ -74,6 +75,7 @@ function fixture(t) {
   const store = {
     hosts: [{ id: 'a', name: 'Studio' }], unreadableHostIds: [], routines: [routine],
     routinesLoadedByHost: { a: true }, routinesErrorByHost: {}, routineRunsFor: () => [],
+    readingPendingAsks(id) { return this.pendingAsksBySession[id]?.loading === true; },
     pendingAsksBySession: { 'a/s': pending }, overviewResolvedRecords: [], findRoutineSession() {}, workflowSuggestionsFor: () => [],
     agentDisplayName: () => 'Codex', overviewResolutionScope: () => 'scope',
     isCurrentOverviewResolution: choice => choice.resolutionScope === 'scope',
@@ -308,7 +310,7 @@ test('the old route stays selected in release and in a normal debug launch', () 
   for (const [debug, json, expected] of [[false, launch, false], [true, '', false], [true, launch, true]]) {
     const picked = [];
     const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', {
-      ...scope, BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
+      ...scope, emptySecuritySnapshot: () => ({ locked: false }), BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
       YuyuRoutinesPage: () => picked.push(false), YuyuRoutineCardsPage: () => picked.push(true),
     });
     const page = new YuyuRoutinesRoute.struct();

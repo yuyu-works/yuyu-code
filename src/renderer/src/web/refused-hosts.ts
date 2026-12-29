@@ -42,6 +42,8 @@ export const REFUSED_HOSTS: YuyuApi['hosts'] = {
   updateSsh: refuse,
   changeSsh: refuse,
   reconnect: refuse,
+  setSshStartup: refuse,
+  setSshIdleTimeout: refuse,
   uninstall: refuse,
   wslDistros: refuse,
   addWsl: refuse,

@@ -34,6 +34,13 @@ All notable changes to kettu-relay. Versions follow [semantic versioning](https:
   sharing of a node that updates itself, within bounds built into the node.
 - `Relay.SetLimits` changes limits while the relay runs, and `Relay.EndIdleRD` ends the lease for
   Remote Desktop when nobody watches.
+- Counts devices waiting for acceptance against the device limit per computer and frees their slots
+  on disconnect, timeout, revocation or host replacement.
+- Bounds webhook reconnect waits separately from delivery acknowledgments and stops waiting
+  when the caller cancels.
+- Rejects invalid UTF-8 sync item IDs with `400 invalid_request` and keeps legacy indexes readable.
+- Drains relay connections alongside HTTP shutdown. Offline webhook calls return `503 offline`
+  immediately while connected hosts can finish acknowledgments.
 
 ## [0.1.9] - 2026-12-23
 

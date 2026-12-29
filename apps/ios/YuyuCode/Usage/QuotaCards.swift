@@ -243,20 +243,34 @@ final class QuotaSources {
 
   private(set) var byHost: [String: ExternalQuotas] = [:]
   private(set) var ring: Set<String>
+  @ObservationIgnored private var readTracker = PlanLimitReadTracker()
 
   private init() {
     ring = Set(UserDefaults.standard.stringArray(forKey: Self.ringKey) ?? [])
   }
 
-  func read(_ hosts: [HostModel], again: Bool = false) async {
-    await withTaskGroup(of: (String, ExternalQuotas?).self) { group in
-      for host in hosts {
+  func read(_ hosts: [HostModel], again: Bool = false, bypassCooldown: Bool = false) async {
+    var uniqueHosts: [HostModel] = []
+    var seen: Set<String> = []
+    for host in hosts where seen.insert(host.id).inserted { uniqueHosts.append(host) }
+    let started = Set(
+      readTracker.start(uniqueHosts.map(\.id), force: again, quiet: true, bypassCooldown: bypassCooldown))
+    let targets = uniqueHosts.filter { started.contains($0.id) }
+    guard !targets.isEmpty else { return }
+    await withTaskGroup(of: (String, ExternalQuotas?, Bool).self) { group in
+      for host in targets {
         let (id, client) = (host.id, host.client)
         group.addTask {
-          (id, again ? try? await client.refreshExternalQuotas() : try? await client.externalQuotas())
+          do {
+            let quotas = try await (again ? client.refreshExternalQuotas() : client.externalQuotas())
+            return (id, quotas, true)
+          } catch {
+            return (id, nil, false)
+          }
         }
       }
-      for await (id, quotas) in group {
+      for await (id, quotas, ok) in group {
+        readTracker.finish(id, ok: ok, quiet: true, cancelled: Task.isCancelled)
         if let quotas, byHost[id] != quotas { byHost[id] = quotas }
       }
     }

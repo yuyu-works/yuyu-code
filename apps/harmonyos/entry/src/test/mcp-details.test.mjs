@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { friendlyServiceErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as protocol from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/yuyu/YuyuMarketText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
 const { McpServerPage } = load('pages/McpServerPage.ets', {
-  ...kit, ...protocol, ...market, yuyuUiCopy, ...load('theme/McpStrings.ets'),
+  ...kit, friendlyServiceErrorWords, ...protocol, ...market, yuyuUiCopy, ...load('theme/McpStrings.ets'),
   ...load('theme/MarketplaceStrings.ets'), DARK_PALETTE: { app: 'dark' }, scaledFont: n => n,
 });
 const settle = () => new Promise(resolve => setImmediate(resolve));

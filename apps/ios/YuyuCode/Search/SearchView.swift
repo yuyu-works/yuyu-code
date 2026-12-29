@@ -4,8 +4,8 @@ import SwiftUI
 /// Search, pushed with the keyboard up: the field and Cancel, what was opened and searched lately
 /// until something is typed, then Bots, sessions, projects, library items and settings together,
 /// each group under its title and the words marked. What was said is searched on each computer
-/// from 2 characters, and a hit opens its thread at the message; a computer that is offline is
-/// named at the end as not searched.
+/// from 2 characters, and a hit opens its thread at the message; a computer that is offline, whose
+/// search failed or that is still indexing is named at the end.
 struct SearchView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
@@ -18,6 +18,11 @@ struct SearchView: View {
   @State private var asking = false
   /// The computers that answered that they have no conversation search.
   @State private var noSearch: Set<String> = []
+  /// The computers whose search of `failedText` failed.
+  @State private var failed: Set<String> = []
+  @State private var failedText = ""
+  /// Retries, each asking the computers again.
+  @State private var attempt = 0
   @State private var recents = RecentSearches.load()
   @State private var opened = RecentOpens.load()
 
@@ -52,7 +57,7 @@ struct SearchView: View {
       refresh()
     }
     .task { await loadLists() }
-    .task(id: trimmed) { await searchConversations(trimmed) }
+    .task(id: [trimmed, String(attempt)]) { await searchConversations(trimmed) }
   }
 
   private func refresh() { results = SearchResults(words, app: app, sources: sources) }
@@ -80,6 +85,7 @@ struct SearchView: View {
     }
     .padding(.horizontal, 16)
     .frame(minHeight: 52)
+    .kettuClearsWindowControls()
   }
 
   private var chips: some View {
@@ -226,16 +232,41 @@ struct SearchView: View {
     group(.settings, results.settings, first: &first) { entry in
       SettingsHitRow(entry: entry, words: words, opened: remember)
     }
-    ForEach(app.hosts.filter { !$0.state.isConnected }) { host in
-      HStack(spacing: 7) {
-        HostIcon(host.info, size: 12, relativeTo: .footnote)
-        Text("\(host.displayName) is offline and was not searched.")
+    ForEach(app.hosts) { host in
+      if !host.state.isConnected {
+        hostNote(host) { Text("\(host.displayName) is offline and was not searched.") }
+      } else if failedText == trimmed, failed.contains(host.id) {
+        hostNote(host) {
+          Text("Could not search conversations on \(host.displayName).")
+          Spacer(minLength: 8)
+          if asking {
+            ProgressView().controlSize(.small)
+          } else {
+            Button("Retry") { attempt += 1 }
+              .fontWeight(.medium)
+              .foregroundStyle(Palette.primaryInk)
+              .buttonStyle(.plain)
+          }
+        }
+      } else if trimmed.count >= 2, let indexing = sources.found[host.id]?.indexing, indexing.total > 0 {
+        let percent = min(99, indexing.done * 100 / indexing.total)
+        hostNote(host) {
+          Text("Indexing conversations on \(host.displayName) (\(percent)%). What is built can be searched.")
+        }
       }
-      .font(Typography.facts)
-      .foregroundStyle(Palette.ink3)
-      .padding(.horizontal, 20)
-      .padding(.top, 18)
     }
+  }
+
+  /// A line at the end about a computer whose conversations are not all in what was found.
+  private func hostNote(_ host: HostModel, @ViewBuilder content: () -> some View) -> some View {
+    HStack(spacing: 7) {
+      HostIcon(host.info, size: 12, relativeTo: .footnote)
+      content()
+    }
+    .font(Typography.facts)
+    .foregroundStyle(Palette.ink3)
+    .padding(.horizontal, 20)
+    .padding(.top, 18)
   }
 
   /// A group under its title: the first few in All, with the rest behind its chip.
@@ -308,6 +339,7 @@ struct SearchView: View {
     guard text.count >= 2 else {
       sources.found = [:]
       sources.saved = []
+      failed = []
       asking = false
       return
     }
@@ -316,6 +348,7 @@ struct SearchView: View {
     guard !Task.isCancelled else { return }
     var next: [String: ConversationSearch] = [:]
     var older: [HostModel] = []
+    var missed: Set<String> = []
     for host in app.hosts where host.state.isConnected && !noSearch.contains(host.id) {
       do {
         next[host.id] = try await host.client.searchConversations(text)
@@ -323,7 +356,7 @@ struct SearchView: View {
         noSearch.insert(host.id)
         older.append(host)
       } catch {
-        continue
+        missed.insert(host.id)
       }
     }
     older += app.hosts.filter { host in noSearch.contains(host.id) && !older.contains { $0.id == host.id } }
@@ -332,6 +365,8 @@ struct SearchView: View {
     guard !Task.isCancelled else { return }
     sources.found = next
     sources.saved = saved
+    failed = missed
+    failedText = text
     asking = false
     refresh()
   }

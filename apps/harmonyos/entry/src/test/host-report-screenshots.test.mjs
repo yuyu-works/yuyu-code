@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as trail from '../main/ets/state/SettingsTrail.ts';
 import { launch } from './external-arrival.mjs';
+import { recordReportRetries } from './report-retry.mjs';
 import * as words from '../main/ets/yuyu/YuyuReportText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -11,10 +14,11 @@ function shot(value) {
   return { bytes, preview: Buffer.from(bytes).toString('base64'), width: 123, height: 456 };
 }
 
-function report(hostId = '', online = true) {
+function report(hostId = '', online = true, parity = false) {
   const calls = [];
   const accountSession = {
     state: { status: 'signedIn' }, sessionGeneration: 3,
+    async supportsReportAssistant() { return false; },
     async submitReport(report, version, id, current) {
       assert.ok(current());
       calls.push(['phone', report, version, id]);
@@ -23,15 +27,21 @@ function report(hostId = '', online = true) {
   };
   const instance = kit.createOfficialInstanceRecord();
   const env = {
-    scope: 'official', accountSession, calls,
+    scope: 'official', accountSession, calls, pairing: 'key', connection: 1, securityLock: { isLocked: false, lockCount: 1 },
     policy: kit.evaluateInstancePolicy(instance, '1.0.2', Date.now(), {}),
     photos: [shot(23), shot(41)],
     save: async bytes => { env.saved = bytes; return true; },
   };
+  const guards = load('yuyu/parity/YuyuSettingsGuard.ets', {
+    accountSession, accountScopeKey: () => env.scope, securityLock: env.securityLock,
+  });
+  const { YuyuReportRange } = load('yuyu/parity/YuyuReportRange.ets', {
+    ...kit, ...words, ...load('theme/HostAdminStrings.ets'), scaledFont: value => value,
+  });
   const { HostReportPage } = load('pages/HostReportPage.ets', {
     ...kit, ...words, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
-    rpcFailureWords: () => 'failed', scaledFont: size => size,
-    yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
+    ...guards, YuyuReportRange, IOS_PARITY_UI: parity, rpcFailureWords: () => 'failed', scaledFont: size => size,
+    util: { generateRandomUUID: randomUUID }, yuyuUiCopy, accountSession, getAppVersionName: () => '1.0.2',
     accountScopeKey: () => env.scope,
     instanceStore: { activePolicy: () => env.policy, activeScopeKey: () => env.scope },
     pickReportShots: async (...args) => env.pick ? env.pick(...args) : env.photos,
@@ -45,6 +55,12 @@ function report(hostId = '', online = true) {
     hosts: hostId ? [{ id: hostId, name: 'Studio' }] : [],
     cloudEnabledByHost: { [hostId]: true }, isHostConnected: () => online,
     hostById(id) { return this.hosts.find(h => h.id === id); },
+    hostPairingKey: id => id + env.pairing, hostConnectionGeneration: () => env.connection,
+    async draftHostProblemReport(id, language, error, allowed) {
+      assert.ok(allowed());
+      calls.push(['draft', id, language, error]);
+      return 'Suggested steps';
+    },
     phoneReportLog: new kit.PhoneReportLog(),
     async buildHostProblemReport(...args) {
       calls.push(['build', ...args]);
@@ -63,9 +79,35 @@ function report(hostId = '', online = true) {
   return { page, env, store, calls, HostReportPage };
 }
 
+test('only parity report drafts store and restore range, pairing and guard state', async () => {
+  for (const parity of [false, true]) {
+    const { page, store, HostReportPage } = report('host', true, parity);
+    const route = {};
+    page.reportRoute = () => route;
+    await page.draft();
+    page.phoneRangeKind = 'twoDays';
+    await page.buildBundle();
+    page.keptForPairing = 'hostkey';
+    const fields = ['phoneRangeKind', 'previewAt', 'keptForPairing', 'draftGuard', 'previewGuard'];
+    const expected = fields.map(key => page[key]);
+    page.aboutToDisappear();
+    const draft = route.reportDraft;
+    for (const key of fields) {
+      assert.equal(Object.hasOwn(draft, key), parity, key);
+      if (!parity) Object.defineProperty(draft, key, { get() { assert.fail('Unexpected read of ' + key); } });
+    }
+    const restored = open(HostReportPage, {
+      store, hostId: 'host', strings: { language: 'en' }, palette: {}, reportRoute: () => route,
+    });
+    assert.equal(restored.candidate, 'Suggested steps');
+    assert.ok(restored.phone);
+    if (parity) assert.deepEqual(fields.map(key => restored[key]), expected);
+  }
+});
+
 function reportStack(split = false, settings = false) {
   const { HostReportPage, store, env, calls } = report('host');
-  const parts = { HostReportPage, accountSession: env.accountSession, accountScopeKey: () => env.scope };
+  const parts = { ...trail, HostReportPage, accountSession: env.accountSession, accountScopeKey: () => env.scope };
   if (settings) {
     const { SettingsPage } = load('pages/SettingsPage.ets', {
       ...kit, HostReportPage, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
@@ -77,7 +119,7 @@ function reportStack(split = false, settings = false) {
     Object.assign(parts, { $settingsSubPage: 'report', $settingsTrail: [], $settingsNotifHostId: '' });
   }
   const { page: shell } = launch(parts);
-  Object.assign(shell.store, store);
+  Object.assign(shell.store, store, { requestsCameUp() {} });
   Object.assign(shell, {
     build: split ? shell.SplitDetailSlot : shell.CompactShellSlot,
     isSplitLayout: () => split, showsDockedSidebarNow: () => split, palette: () => ({}), isDark: () => false,
@@ -116,7 +158,7 @@ test('covered reports keep the chosen logs, reviewed shots and both bundles thro
     review.confirmShot();
     await review.buildBundle();
     const phone = review.phone;
-    const computer = review.builtReport;
+    const computer = review.builtReport();
     cover();
     const restored = back();
     assert.equal(restored.rangeKind, 'today');
@@ -126,7 +168,7 @@ test('covered reports keep the chosen logs, reviewed shots and both bundles thro
     assert.equal(restored.shots.length, 2);
     assert.ok(phone && computer);
     assert.equal(restored.phone, phone);
-    assert.equal(restored.builtReport, computer);
+    assert.equal(restored.builtReport(), computer);
     await restored.submitBundle();
     assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
     cover();
@@ -144,7 +186,8 @@ test('refilling a covered report keeps its preview until the form actually chang
     page.draftError = 'Example';
     page.candidate = 'Suggestion';
     await page.buildBundle();
-    const { phone, builtReport } = page;
+    const phone = page.phone;
+    const builtReport = page.builtReport();
     assert.ok(phone);
     cover();
     const restored = back();
@@ -158,11 +201,11 @@ test('refilling a covered report keeps its preview until the form actually chang
     toggles[1].onChange[0](restored.includeLog);
     controls(restored).find(button => button.label === 'Today').press();
     assert.equal(restored.phone, phone);
-    assert.equal(restored.builtReport, builtReport);
+    assert.equal(restored.builtReport(), builtReport);
     if (settings) toggles[1].onChange[0](true);
     else description.onChange[0]('Changed');
     assert.equal(restored.phone, null);
-    assert.equal(restored.builtReport, null);
+    assert.equal(restored.builtReport(), null);
   }
 });
 
@@ -222,11 +265,11 @@ test('covered reports accept late receipts without resending or keeping a submit
       const restored = earlyReturn ? visible() : back();
       assert.equal(restored.sending, false);
       assert.equal(restored.description, stage === 'computer' ? 'Original' : '');
-      assert.equal(restored.computerReceipt, stage === 'computer' ? 'KR-7F3K2Q' : '');
+      assert.equal(restored.computerReceipt(), stage === 'computer' ? 'KR-7F3K2Q' : '');
       if (stage === 'phone') {
         assert.match(textOn(restored), /Report sent.*KR-123ABC/);
         assert.equal(restored.phone, null);
-        assert.equal(restored.builtReport, null);
+        assert.equal(restored.builtReport(), null);
         assert.equal(restored.shots.length, 0);
         cover();
         const returned = back();
@@ -269,6 +312,63 @@ test('covered reports keep both receipt numbers without storing the bundle or sh
   }
 });
 
+test('report assistant selection stays out of saved drafts and can be cleared on retry', async () => {
+  const { page, env, store, HostReportPage } = report();
+  const route = {};
+  page.reportRoute = () => route;
+  env.accountSession.supportsReportAssistant = async () => true;
+  const choices = [];
+  env.accountSession.submitReport = async (...args) => {
+    choices.push(args[4]);
+    throw new kit.AccountError('invalid_request');
+  };
+  await page.buildBundle();
+  assert.equal(page.assistantConsent, false);
+  assert.ok(page.assistantAvailable);
+  page.assistantConsent = true;
+  await page.submitBundle();
+  assert.deepEqual(choices, [true]);
+  page.assistantConsent = false;
+  await page.submitBundle();
+  assert.deepEqual(choices, [true, false]);
+  page.assistantConsent = true;
+  page.aboutToDisappear();
+  const next = open(HostReportPage, { store, palette: {}, strings: { language: 'zh-CN' }, reportRoute: () => route });
+  await Promise.resolve();
+  assert.ok(next.phone);
+  assert.equal(next.assistantConsent, false);
+  assert.match(textOn(next), /第三方 AI/);
+});
+
+for (const status of [408, 502, 503]) {
+  test(`checking a phone report after ${status} requires fresh consent and keeps the computer receipt`, async () => {
+    const { page, env, calls } = report('host');
+    const uploads = recordReportRetries(env.accountSession, status);
+    const optIn = () => all(page, 'Toggle').find(toggle =>
+      toggle.accessibilityText?.[0] === words.phoneReportWords('en').assistant).onChange[0](true);
+    await page.buildBundle();
+    optIn();
+    await page.submitBundle();
+    await page.submitBundle();
+    assert.equal(uploads.length, 1);
+    assert.equal(page.assistantConsent, false);
+    controls(page).find(button => button.label === 'I checked my feedback list').press();
+    await page.submitBundle();
+    assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], []]);
+
+    // The second upload was explicitly refused. The user can opt in and retry it directly.
+    optIn();
+    await page.submitBundle();
+    assert.equal(page.submitted.id, 'KR-123ABC');
+    assert.deepEqual(uploads.map(form => form.getAll('assistantConsent')), [['v1'], [], ['v1']]);
+    const ids = uploads.map(form => form.get('submissionId'));
+    assert.equal(new Set(ids).size, 3);
+    for (const id of ids) assert.match(id, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
+    for (const form of uploads) assert.match(form.get('description'), /Computer: KR-7F3K2Q$/);
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  });
+}
+
 test('themed report placeholders stay readable and Done leaves no confirmation on the route', async () => {
   const { page } = report('host');
   page.palette = { ink2: '#aaaaaa' };
@@ -301,7 +401,7 @@ test('both report entry points retain only the confirmation on repeated covers u
       assert.match(textOn(restored), /KR-123ABC.*KR-7F3K2Q/);
       assert.equal(restored.description, '');
       assert.equal(restored.phone, null);
-      assert.equal(restored.builtReport, null);
+      assert.equal(restored.builtReport(), null);
     }
     assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
     cover();
@@ -323,7 +423,7 @@ test('covered reports retain a computer receipt and the check before retrying an
   cover();
   env.accountSession.submitReport = send;
   const restored = back();
-  assert.equal(restored.computerReceipt, 'KR-7F3K2Q');
+  assert.equal(restored.computerReceipt(), 'KR-7F3K2Q');
   await restored.submitBundle();
   assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
   restored.checkFeedback = false;
@@ -389,7 +489,7 @@ test('the host request preserves recorded bounds and carries no local filenames 
   assert.doesNotMatch(page.phone.description, /confidential/);
   page.invalidate();
   await page.submitBundle();
-  assert.equal(page.builtReport, null);
+  assert.equal(page.builtReport(), null);
   assert.equal(page.phone, null);
   assert.equal(calls.length, 1);
 });
@@ -510,7 +610,7 @@ test('a lost computer submission reply leaves delivery uncertain and the phone u
     assert.doesNotMatch(page.errorText, /失败|重试/);
     assert.equal(page.phone, preview);
     assert.equal(page.submitted, null);
-    assert.equal(page.computerReceipt, '');
+    assert.equal(page.computerReceipt(), '');
     assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
   }
 });
@@ -530,7 +630,7 @@ test('editing phone attachments after a 413 keeps the computer receipt across pr
   assert.match(page.errorText, /Remove attachments/);
   page.removeShot(0);
   await page.buildBundle();
-  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  assert.equal(page.computerReceipt(), 'KR-7F3K2Q');
   assert.match(textOn(page), /KR-7F3K2Q/);
   assert.deepEqual(files(page.phone).get('screenshot-1.jpg'), Buffer.from(shot(41).bytes));
   env.photos = [shot(55)];
@@ -542,7 +642,7 @@ test('editing phone attachments after a 413 keeps the computer receipt across pr
   assert.equal(page.includeLog, false);
   store.isHostConnected = () => false;
   await page.buildBundle();
-  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  assert.equal(page.computerReceipt(), 'KR-7F3K2Q');
   env.accountSession.submitReport = send;
   await page.submitBundle();
   assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'too large', 'phone']);
@@ -617,7 +717,7 @@ test('leaving or switching accounts during a build discards all old content and 
     page.description = 'previous account';
     await page.buildBundle();
     assert.equal(page.phone, null);
-    assert.equal(page.builtReport, null);
+    assert.equal(page.builtReport(), null);
     assert.equal(page.description, '');
     assert.deepEqual(page.shots, []);
   }
@@ -745,8 +845,369 @@ test('revocation during computer submission blocks the phone stage and retains t
   await page.buildBundle();
   await page.submitBundle();
   assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
-  assert.equal(page.computerReceipt, 'KR-7F3K2Q');
+  assert.equal(page.computerReceipt(), 'KR-7F3K2Q');
   env.policy.allowCloudSync = true;
   await page.submitBundle();
   assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+});
+
+function parityReport() {
+  const context = report('', true, true);
+  const { HostReportPage, store } = context;
+  store.hosts = [{ id: 'studio', name: 'Studio' }, { id: 'office', name: 'Office' }];
+  store.cloudEnabledByHost = { studio: true, office: true };
+  store.selectedHostId = 'office';
+  const route = {};
+  const reopen = () => open(HostReportPage, {
+    store, palette: {}, strings: { language: 'en' }, description: 'Handwritten', reportRoute: () => route,
+  });
+  return { ...context, reopen, page: reopen() };
+}
+
+function pressReport(page, name) {
+  const button = controls(page).find(c => c.label === name);
+  assert.ok(button, name + ' in ' + textOn(page));
+  button.press();
+}
+
+test('the preferred online computer drafts only on request and does not opt in to computer logs', async () => {
+  const { page, calls, store } = parityReport();
+  assert.match(textOn(page), /Draft with Office/);
+  assert.deepEqual(calls, []);
+  pressReport(page, 'Studio');
+  pressReport(page, 'Draft with Studio');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['draft', 'studio', 'en', '']]);
+  assert.equal(store.selectedHostId, 'office');
+  assert.equal(page.description, 'Handwritten');
+  pressReport(page, 'Append draft');
+  assert.equal(page.description, 'Handwritten\n\nSuggested steps');
+  await page.buildBundle();
+  assert.ok(page.phone);
+  assert.equal(page.builtReport(), null);
+  assert.equal(calls.length, 1);
+});
+
+test('draft replies and adoption belong to the same pairing, connection and unlock cycle', async () => {
+  for (const change of [env => env.pairing += '2', env => env.connection++, env => env.securityLock.lockCount++]) {
+    const { page, store, env, reopen } = parityReport();
+    const pending = Promise.withResolvers();
+    store.draftHostProblemReport = async (_id, _lang, _text, allowed) => {
+      await pending.promise;
+      assert.equal(allowed(), false);
+      return 'Late';
+    };
+    const waiting = page.draft();
+    change(env);
+    pending.resolve();
+    await waiting;
+    assert.equal(page.candidate, '');
+    store.draftHostProblemReport = async () => 'Ready';
+    await page.draft();
+    assert.equal(page.candidate, 'Ready');
+    page.aboutToDisappear();
+    change(env);
+    const restored = reopen();
+    restored.adoptDraft();
+    assert.equal(restored.description, 'Handwritten');
+    assert.equal(restored.candidate, '');
+  }
+});
+
+test('a retired preview cannot submit to a replacement or continue past a lock', async () => {
+  for (const change of [env => env.pairing += '2', env => env.connection++, env => env.securityLock.lockCount++]) {
+    const { page, env, calls, reopen } = parityReport();
+    page.includeComputer = true;
+    await page.buildBundle();
+    page.aboutToDisappear();
+    const restored = reopen();
+    change(env);
+    await restored.submitBundle();
+    assert.deepEqual(calls.map(call => call[0]), ['build']);
+    assert.equal(restored.phone, null);
+    assert.match(restored.errorText, /preview/i);
+  }
+});
+
+test('locking after a computer receipt stops the phone request and never resends the computer bundle', async () => {
+  const { page, store, env, calls } = parityReport();
+  page.includeComputer = true;
+  const send = store.submitHostProblemReport;
+  store.submitHostProblemReport = async (...args) => {
+    const result = await send(...args);
+    env.securityLock.lockCount++;
+    return result;
+  };
+  await page.buildBundle();
+  await page.submitBundle();
+  assert.equal(page.computerReceipt(), 'KR-7F3K2Q');
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  await page.buildBundle();
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+});
+
+function replaceOffice(store, env) {
+  env.pairing += '-new';
+  store.hosts = [store.hosts[0], { id: 'office', name: 'Repaired' }];
+}
+
+test('after pairing again the visible actions can keep or remove the old reference and send', async () => {
+  for (const keep of [true, false]) {
+    const { page, store, env, calls, reopen } = parityReport();
+    const send = env.accountSession.submitReport;
+    env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
+    all(page, 'Toggle')[1].onChange[0](true);
+    pressReport(page, 'Preview report');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(textOn(page), /Office · 42 B/);
+    pressReport(page, 'Send report');
+    await new Promise(resolve => setImmediate(resolve));
+    env.accountSession.submitReport = send;
+
+    page.aboutToDisappear();
+    replaceOffice(store, env);
+    const restored = reopen();
+    assert.match(textOn(restored), /previous pairing with Office.*KR-7F3K2Q/);
+    assert.doesNotMatch(textOn(restored), /Retry phone upload|Send report/);
+    pressReport(restored, keep ? 'Keep reference' : 'Remove reference');
+    pressReport(restored, 'Preview report');
+    if (keep) assert.match(textOn(restored), /Office · 42 B.*KR-7F3K2Q/);
+    else assert.doesNotMatch(textOn(restored), /Office · 42 B|KR-7F3K2Q/);
+    pressReport(restored, keep ? 'Retry phone upload' : 'Send report');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+    assert.equal(calls.at(-1)[3], keep ? 'KR-7F3K2Q' : '');
+    assert.match(textOn(restored), /Report sent.*KR-123ABC/);
+    assert.equal(textOn(restored).includes('KR-7F3K2Q'), keep);
+  }
+});
+
+test('after phone failure a fresh preview needs a choice before linking the previous pairing', async () => {
+  const { page, env, calls, store, reopen } = parityReport();
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
+  all(page, 'Toggle')[1].onChange[0](true);
+  await page.buildBundle();
+  const original = page.builtReport();
+  await page.submitBundle();
+  assert.equal(page.computerReceipt(), 'KR-7F3K2Q');
+  env.accountSession.submitReport = send;
+  page.aboutToDisappear();
+  replaceOffice(store, env);
+  const restored = reopen();
+  await restored.submitBundle();
+  assert.equal(restored.phone, null);
+  await restored.buildBundle();
+  assert.equal(restored.builtReport(), original);
+  assert.match(textOn(restored), /Office · 42 B/);
+  assert.doesNotMatch(textOn(restored), /Repaired · 42 B|Include logs from Repaired|Retry phone upload/);
+  assert.match(textOn(restored), /previous pairing with Office/);
+  assert.match(textOn(restored), /KR-7F3K2Q/);
+  await restored.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  pressReport(restored, 'Keep reference');
+  assert.match(textOn(restored), /Retry phone upload/);
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  assert.equal(restored.submitted, null);
+  restored.aboutToDisappear();
+  const kept = reopen();
+  assert.match(textOn(kept), /Office · 42 B/);
+  pressReport(kept, 'Retry phone upload');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(kept.submitted.id, 'KR-123ABC');
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+  assert.equal(calls.at(-1)[3], 'KR-7F3K2Q');
+});
+
+test('a receipt arriving across a lock can be detached without contacting the new pairing', async () => {
+  const { page, store, env, calls, reopen } = parityReport();
+  const send = store.submitHostProblemReport;
+  store.submitHostProblemReport = async (...args) => {
+    const result = await send(...args);
+    env.securityLock.lockCount++;
+    return result;
+  };
+  page.includeComputer = true;
+  await page.buildBundle();
+  await page.submitBundle();
+  assert.equal(page.phone, null);
+  page.aboutToDisappear();
+  replaceOffice(store, env);
+  const restored = reopen();
+  restored.strings = { language: 'zh-CN' };
+  await restored.buildBundle();
+  assert.match(textOn(restored), /Office · 42 B/);
+  assert.match(textOn(restored), /这份日志来自上一次配对的 Office/);
+  assert.doesNotMatch(textOn(restored), /重试发送手机包/);
+  pressReport(restored, '取消关联');
+  assert.equal(restored.computerReceipt(), '');
+  assert.equal(restored.includeComputer, false);
+  assert.equal(restored.builtReport(), null);
+  assert.doesNotMatch(textOn(restored), /KR-7F3K2Q/);
+  await restored.buildBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  await restored.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+  assert.equal(calls.at(-1)[3], '');
+});
+
+test('a late computer receipt keeps its original bundle even if the route is covered during pairing', async () => {
+  for (const earlyReturn of [false, true]) {
+    const { page, store, env, calls, reopen } = parityReport();
+    const answer = Promise.withResolvers();
+    const submit = store.submitHostProblemReport;
+    store.submitHostProblemReport = async (...args) => {
+      const result = await submit(...args);
+      await answer.promise;
+      return result;
+    };
+    page.includeComputer = true;
+    await page.buildBundle();
+    const pending = page.submitBundle();
+    page.aboutToDisappear();
+    replaceOffice(store, env);
+    const returned = earlyReturn ? reopen() : undefined;
+    answer.resolve();
+    await pending;
+    const restored = returned ?? reopen();
+    await restored.buildBundle();
+    assert.match(textOn(restored), /previous pairing with Office/);
+    assert.match(textOn(restored), /Office · 42 B.*KR-7F3K2Q/);
+    pressReport(restored, 'Keep reference');
+    replaceOffice(store, env);
+    await restored.submitBundle();
+    await restored.buildBundle();
+    assert.match(textOn(restored), /Keep reference/);
+    await restored.submitBundle();
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host']);
+  }
+});
+
+test('a rename within the same pairing keeps the name recorded at build time without a pairing warning', async () => {
+  const { page, store, env, calls } = parityReport();
+  const send = env.accountSession.submitReport;
+  page.includeComputer = true;
+  await page.buildBundle();
+  store.hosts[1].name = 'Renamed';
+  env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
+  await page.submitBundle();
+  env.accountSession.submitReport = send;
+  assert.match(textOn(page), /Office · 42 B/);
+  assert.doesNotMatch(textOn(page), /Renamed · 42 B|previous pairing|Keep reference/);
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+  assert.equal(calls.at(-1)[3], 'KR-7F3K2Q');
+});
+
+test('classic report retries keep the existing computer selection and upload flow', async () => {
+  const { page, store, env, calls } = report('office');
+  const send = env.accountSession.submitReport;
+  await page.buildBundle();
+  env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
+  await page.submitBundle();
+  env.accountSession.submitReport = send;
+  env.pairing += '-new';
+  store.hosts[0].name = 'Renamed';
+  assert.match(textOn(page), /Renamed · 42 B/);
+  assert.doesNotMatch(textOn(page), /Keep reference|Remove reference/);
+  await page.submitBundle();
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+  assert.equal(calls.at(-1)[3], 'KR-7F3K2Q');
+});
+
+test('separate log windows drive the phone filter and computer request, stay on the route and invalidate preview', async () => {
+  const { page, calls, store, reopen } = parityReport();
+  const owner = { scope: 'official', generation: 3 };
+  store.phoneReportLog.record(owner, 'connected', Date.now() - 3 * 3600000);
+  store.phoneReportLog.record(owner, 'disconnected', Date.now() - 30000);
+  assert.match(textOn(page), /Phone log time range/);
+  assert.doesNotMatch(textOn(page), /Computer log time range/);
+  all(page, 'Toggle')[1].onChange[0](true);
+  assert.match(textOn(page), /Computer log time range/);
+  assert.equal(page.rangeKind, 'today');
+  pressReport(page, 'Last 2 days');
+  controls(page).filter(c => c.label === 'Last hour')[1].press();
+  assert.equal(page.rangeKind, 'hour');
+  assert.deepEqual(calls, []);
+  await page.buildBundle();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 4), ['build', 'office', 'Handwritten', { kind: 'hour' }]);
+  assert.deepEqual(calls[0][4], { titles: false, messages: false, verbose: false, dumps: false });
+  assert.match(page.phone.log, /connection connected/);
+  assert.match(page.phone.log, /disconnected/);
+  assert.match(textOn(page), /Phone log time range · Last 2 days[\s\S]*Computer log time range · Last hour/);
+  page.aboutToDisappear();
+  const restored = reopen();
+  assert.match(textOn(restored), /Phone log time range · Last 2 days/);
+  pressReport(restored, 'Last hour');
+  assert.equal(restored.phone, null);
+  await restored.buildBundle();
+  assert.doesNotMatch(restored.phone.log, /connection connected/);
+  assert.match(restored.phone.log, /disconnected/);
+  assert.deepEqual(calls.map(call => call[0]), ['build', 'build']);
+});
+
+test('only enabled log sources offer a window and recorded spans stay exact for the computer', async () => {
+  const { HostReportPage, store, calls } = parityReport();
+  const from = Date.now() - 120000;
+  const page = open(HostReportPage, {
+    store, palette: {}, strings: { language: 'zh-CN' }, description: 'Problem',
+    hostId: 'studio', recordedFrom: from, recordedTo: from + 60000,
+  });
+  assert.equal(page.includeComputer, false);
+  assert.match(textOn(page), /手机日志时段 · 已录制时段/);
+  const toggles = all(page, 'Toggle');
+  toggles[0].onChange[0](false);
+  toggles[1].onChange[0](true);
+  assert.doesNotMatch(textOn(page), /手机日志时段/);
+  assert.match(textOn(page), /电脑日志时段 · 已录制时段/);
+  await page.buildBundle();
+  assert.deepEqual(calls[0][3], { kind: 'span', from, to: from + 60000 });
+  assert.equal(page.phone.log, '');
+  assert.equal(calls.length, 1);
+});
+
+test('unavailable log sources and private servers never offer a computer draft', async () => {
+  const { page, store, env, calls } = parityReport();
+  store.isHostConnected = () => false;
+  assert.doesNotMatch(textOn(page), /Draft with|Computer log time range/);
+  store.isHostConnected = () => true;
+  env.policy.isPrivateInstance = true;
+  assert.doesNotMatch(textOn(page), /Choose a computer|Draft with|Computer log time range/);
+  await page.draft();
+  await page.buildBundle();
+  await page.submitBundle();
+  assert.deepEqual(calls, []);
+  assert.ok(page.phone);
+});
+
+test('uncertain receipt explains withdrawal and where to stop AI', () => {
+  assert.match(words.phoneReportWords('en').uncertain, /does not withdraw.*stop AI/);
+  assert.match(words.phoneReportWords('zh').uncertain, /取消勾选不会撤回.*停止 AI/);
+});
+
+test('the new report preview asks separately for each submission and forgets the choice on return', async () => {
+  const { page, env, reopen } = parityReport();
+  env.accountSession.supportsReportAssistant = async () => true;
+  const sent = [];
+  env.accountSession.submitReport = async (_phone, _version, _receipt, current, consent, id) => {
+    assert.ok(current());
+    sent.push({ consent, id });
+    throw new kit.AccountError('invalid_request');
+  };
+  const toggle = screen => all(screen, 'Toggle').find(item =>
+    item.accessibilityText?.[0] === words.phoneReportWords('en').assistant);
+  await page.buildBundle();
+  assert.equal(page.assistantConsent, false);
+  toggle(page).onChange[0](true);
+  await page.submitBundle();
+  page.aboutToDisappear();
+  const next = reopen();
+  await Promise.resolve();
+  assert.ok(toggle(next));
+  assert.equal(next.assistantConsent, false);
+  await next.submitBundle();
+  assert.deepEqual(sent.map(item => item.consent), [true, false]);
+  assert.ok(sent[0].id && sent[1].id && sent[0].id !== sent[1].id);
 });

@@ -23,6 +23,13 @@ import { RequestAgentHeading, RequestChoiceMark, RequestDoneLine } from './Reque
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
+/** The enclosing page may keep unfinished, non-secret answers across card replacements. */
+export interface QuestionDraft {
+  read: () => QuestionAnswer[];
+  write: (answers: QuestionAnswer[]) => void;
+  discard: () => void;
+}
+
 @Component
 export struct QuestionCard {
   @Prop question: AgentQuestion;
@@ -35,7 +42,9 @@ export struct QuestionCard {
   @Prop isDark: boolean = false;
   /** Inside a card that says who asks and has the frame. */
   @Prop nested: boolean = false;
+  @Prop fieldAnchorPrefix: string = '';
   @State answers: QuestionAnswer[] = [];
+  draft?: QuestionDraft;
   @State currentIndex: number = 0;
   @State expandedSettled: boolean = false;
   @State private pendingRev: number = 0;
@@ -43,6 +52,16 @@ export struct QuestionCard {
     this.pendingRev++;
   });
   onSubmit: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
+  onFieldFocus: (fieldId: string) => void = () => {};
+  onFieldBlur: (fieldId: string) => void = () => {};
+
+  private inputFieldId(): string {
+    return this.fieldAnchorPrefix.length > 0 ? `${this.fieldAnchorPrefix}:q-input` : '';
+  }
+
+  aboutToAppear(): void {
+    if (this.draft) this.answers = this.draft.read();
+  }
 
   aboutToDisappear(): void {
     this.pending.dispose();
@@ -85,6 +104,10 @@ export struct QuestionCard {
 
   private save(answer: QuestionAnswer): void {
     this.answers = this.answers.filter((item: QuestionAnswer): boolean => item.question !== answer.question).concat([answer]);
+    if (this.draft) {
+      const prompts = this.allPrompts();
+      this.draft.write(this.answers.filter(item => prompts[item.question] && !prompts[item.question].secret));
+    }
   }
 
   private toggle(prompt: QuestionPrompt, index: number, choice: number): void {
@@ -354,10 +377,23 @@ export struct QuestionCard {
                   .backgroundColor(Color.Transparent)
                   .layoutWeight(1)
                   .enabled(this.online && !this.isBusy())
+                  .onFocus((): void => {
+                    const id = this.inputFieldId();
+                    if (id.length > 0) this.onFieldFocus(id);
+                  })
+                  .onBlur((): void => {
+                    const id = this.inputFieldId();
+                    if (id.length > 0) this.onFieldBlur(id);
+                  })
+                  .onDisAppear((): void => {
+                    const id = this.inputFieldId();
+                    if (id.length > 0) this.onFieldBlur(id);
+                  })
                   .onChange((text: string): void => {
                     this.save(writeQuestionText(this.answer(this.safeIndex()), text, this.currentPrompt().multiSelect));
                   });
               }
+              .id(this.inputFieldId())
               .width('100%')
               .padding({ left: 10, right: 10, top: 4, bottom: 4 })
               .borderRadius(10)

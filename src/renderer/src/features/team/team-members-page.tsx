@@ -354,7 +354,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
 
   const memberStatusPill = (status: string) => {
     if (status === 'suspended') {
-      return <Pill tone="attention">{t('teamWorkspace.common.statusSuspended')}</Pill>
+      return <Pill tone="warning">{t('teamWorkspace.common.statusSuspended')}</Pill>
     }
     if (status === 'waiting-key' || status === 'pending-confirm') {
       return <Pill tone="neutral">{t('teamWorkspace.common.statusPending')}</Pill>
@@ -903,7 +903,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    {isSelf && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">{roleLabel(member.role)}</Pill>
                     {memberStatusPill(member.status)}
                   </span>

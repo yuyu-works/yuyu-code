@@ -11,6 +11,7 @@
 import {
   ANTIGRAVITY_FULL_ACCESS,
   FULL_ACCESS_MODES,
+  QODER_MODES,
   isFullAccessMode,
   type HarnessId,
 } from '@shared/agents'
@@ -88,6 +89,19 @@ const AGY_KEYS: Record<AgyMode, 'default' | 'acceptEdits' | 'auto' | 'plan' | 'f
   [ANTIGRAVITY_FULL_ACCESS]: 'fullAccess',
 }
 
+// CodeBuddy Code's ACP permission modes, ordered narrow to wide.
+const CODEBUDDY_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const
+const CODEBUDDY_MODE_KEYS = {
+  default: 'default',
+  acceptEdits: 'acceptEdits',
+  plan: 'plan',
+  auto: 'auto',
+  dontAsk: 'dontAsk',
+  bypassPermissions: 'bypassPermissions',
+  fullAccess: 'fullAccess',
+} as const
+type CodebuddyMode = keyof typeof CODEBUDDY_MODE_KEYS
+
 // Grok 经 ACP 扩展通知与 session/set_mode 托管的四档权限模式。
 const GROK_MODES = ['default', 'auto', 'plan', 'bypassPermissions'] as const
 
@@ -96,6 +110,9 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
   'claude-code': availableModes(true),
   codex: CODEX_MODES.map((mode) => mode.id),
   deepseek: DSH_MODES,
+  codebuddy: CODEBUDDY_MODES,
+  qoder: QODER_MODES,
+  'qoder-cn': QODER_MODES,
   antigravity: AGY_MODES,
   grok: GROK_MODES,
   pi: PI_MODES,
@@ -295,6 +312,10 @@ export function defaultMode(harness: RankedHarness): string {
       return CODEX_DEFAULT
     case 'deepseek':
       return DSH_DEFAULT
+    case 'qoder':
+    case 'qoder-cn':
+    case 'codebuddy':
+      return 'default'
     case 'antigravity':
       return 'default'
     case 'grok':
@@ -335,8 +356,15 @@ export interface ModeLabel {
 }
 
 /** Harnesses whose mode menu Kettu words from its own catalog, in the language of the moment. */
-export function hasWordedModes(harness: HarnessId): harness is 'claude-code' | 'codex' | 'grok' {
-  return harness === 'claude-code' || harness === 'codex' || harness === 'grok'
+export function hasWordedModes(
+  harness: HarnessId,
+): harness is 'claude-code' | 'codex' | 'grok' | 'codebuddy' {
+  return (
+    harness === 'claude-code' ||
+    harness === 'codex' ||
+    harness === 'grok' ||
+    harness === 'codebuddy'
+  )
 }
 
 /**
@@ -385,6 +413,27 @@ function modeKeys(
       return isClaudeMode(mode)
         ? { name: `claude.mode.${mode}.name`, description: `claude.mode.${mode}.description` }
         : null
+    case 'qoder':
+    case 'qoder-cn':
+      if (mode === 'yolo')
+        return {
+          name: 'codebuddy.mode.fullAccess.name',
+          description: 'codebuddy.mode.fullAccess.description',
+        }
+      if (mode !== 'default' && mode !== 'acceptEdits' && mode !== 'auto' && mode !== 'dontAsk')
+        return null
+      return {
+        name: `codebuddy.mode.${mode}.name`,
+        description: `codebuddy.mode.${mode}.description`,
+      }
+    case 'codebuddy': {
+      if (!Object.hasOwn(CODEBUDDY_MODE_KEYS, mode)) return null
+      const key = CODEBUDDY_MODE_KEYS[mode as CodebuddyMode]
+      return {
+        name: `codebuddy.mode.${key}.name`,
+        description: `codebuddy.mode.${key}.description`,
+      }
+    }
     case 'codex': {
       const known = codexModeOf(mode)?.id
       return known

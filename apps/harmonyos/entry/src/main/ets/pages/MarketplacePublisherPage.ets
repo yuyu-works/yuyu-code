@@ -146,7 +146,7 @@ export struct MarketplacePublisherPage {
               Text(computeAvatarInitial(this.displayName, this.cleanHandle(), null) || '?')
                 .fontSize(scaledFont(22, this.textSizeIndex))
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF');
+                .fontColor('#FFFFFF');  // color-role: the fallback avatar keeps its white mark
             }
             .width(56)
             .height(56)
@@ -161,7 +161,7 @@ export struct MarketplacePublisherPage {
                   .fontColor(this.palette.ink)
                   .maxLines(1);
                 if (this.official) {
-                  VerifiedBadge({ badgeSize: 15, fillColor: this.palette.control });
+                  VerifiedBadge({ badgeSize: 15, palette: this.palette });
                 }
               }
               .alignItems(VerticalAlign.Center);
@@ -188,7 +188,7 @@ export struct MarketplacePublisherPage {
                   Text(marketplaceCategoryLabel(cat, this.ms()))
                     .fontSize(scaledFont(13, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.selectedCategory === cat ? '#FFFFFF' : this.palette.ink2);
+                    .fontColor(this.selectedCategory === cat ? this.palette.onFill : this.palette.ink2);
                 }
                 .height(32)
                 .padding({ left: 14, right: 14 })
@@ -206,7 +206,7 @@ export struct MarketplacePublisherPage {
 
           if (this.loading && this.allItems().length === 0) {
             Row() {
-              TurnDots({ color: this.palette.control });
+              TurnDots({ color: this.palette.ink3 });
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)

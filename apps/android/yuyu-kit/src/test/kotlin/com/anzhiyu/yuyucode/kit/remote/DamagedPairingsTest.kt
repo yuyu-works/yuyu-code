@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -14,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import java.io.File
 import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.Executor
 
 /** The file of paired computers with a damaged entry, damaged as a whole, and out of reach for a while. */
 class DamagedPairingsTest {
@@ -41,6 +43,107 @@ class DamagedPairingsTest {
     private fun names(store: KnownHostStore = KnownHostStore(file)) = store.hosts.map { it.name }
 
     private fun otherFiles() = folder.listFiles().orEmpty().filter { it != file }
+
+    @Test
+    fun `phone sign-in survives a failed binding write and sign-out without a welcome`() {
+        checkBindingRecovery(coldStart = false)
+    }
+
+    @Test
+    fun `signed-in startup survives a failed binding write and sign-out without a welcome`() {
+        checkBindingRecovery(coldStart = true)
+    }
+
+    private fun checkBindingRecovery(coldStart: Boolean) {
+        val local = desk.copy(accountId = "owner", unsignedLocalPairing = true)
+        val bound = local.copy(unsignedLocalPairing = false)
+        val store = KnownHostStore(file)
+        store.save(local)
+        store.save(travel)
+        val original = file.readText()
+        val blocked = File(folder, "${file.name}.tmp")
+        assertTrue(blocked.mkdir())
+        var account = if (coldStart) local.accountId else null
+        // Hold the connection loop until stop. No welcome or unrelated save can repair the file.
+        val queue = ArrayDeque<Runnable>()
+        val channel = RemoteChannel(
+            host = local,
+            clientProvider = { ClientInfo(version = "test", account = account) },
+            deviceKey = { error("No connection expected") },
+            store = store,
+            dispatcher = Executor { queue.addLast(it) }.asCoroutineDispatcher(),
+        )
+        try {
+            channel.start()
+            if (!coldStart) {
+                assertEquals(listOf(travel), store.hostsForAccount(null))
+                account = local.accountId
+                channel.accountChanged()
+            }
+            assertEquals(original, file.readText())
+            assertEquals(bound, channel.hostState.value)
+            assertEquals(listOf(bound, travel), store.hostsFlow.value)
+            assertFalse(store.readout.value.complete)
+            assertEquals(listOf(bound, travel), store.accountGroups(account).current)
+            assertEquals(listOf(travel), store.hostsForAccount("other"))
+            assertTrue(blocked.delete())
+            account = null
+            // The app groups first and stops hidden channels before notifying the survivors.
+            val groups = store.accountGroups(account)
+            assertEquals(listOf(travel), groups.current)
+            assertEquals(mapOf("owner" to listOf(bound)), groups.otherAccounts)
+            assertTrue(channel.host.belongsToOtherAccount(account))
+            assertTrue(store.readout.value.complete)
+            val reopened = KnownHostStore(file)
+            assertEquals(groups, reopened.accountGroups(null))
+            assertEquals(listOf(travel), reopened.hostsForAccount(null))
+        } finally {
+            channel.stop()
+            while (queue.isNotEmpty()) queue.removeFirst().run()
+        }
+    }
+
+    @Test
+    fun `retry only binds matching pairings and keeps later edits and damaged entries`() {
+        val local = desk.copy(accountId = "owner", unsignedLocalPairing = true)
+        val other = travel.copy(accountId = "owner", unsignedLocalPairing = true)
+        fun entry(host: KnownHost) = YuyuJson.encodeToString(KnownHost.serializer(), host)
+        write(entry(local), damagedAttic, entry(other))
+        val store = KnownHostStore(file)
+        val blocked = File(folder, "${file.name}.tmp")
+        assertTrue(blocked.mkdir())
+        for (host in listOf(local, other)) {
+            val channel = RemoteChannel(
+                host = host,
+                client = ClientInfo(version = "test", account = "owner"),
+                deviceKey = { error("No connection expected") },
+                store = store,
+            )
+            try {
+                channel.accountChanged()
+            } finally {
+                channel.stop()
+            }
+        }
+        assertTrue(store.accountGroups(null).current.isEmpty())
+        assertEquals(1, store.readout.value.damaged)
+        assertFalse(store.readout.value.canStartOver)
+        assertTrue(blocked.delete())
+        file.writeText("{")
+        assertTrue(store.accountGroups(null).current.isEmpty())
+        assertEquals("{", file.readText())
+        assertThrows(PairingsNotOpenedException::class.java) { store.save(attic) }
+        assertEquals("{", file.readText())
+        val newer = local.copy(displayName = "New alias")
+        val switched = other.copy(accountId = "another")
+        write(entry(newer), damagedAttic, entry(switched))
+        store.accountGroups(null)
+        val reopened = KnownHostStore(file)
+        assertEquals(listOf(newer.copy(unsignedLocalPairing = false), switched), reopened.hosts)
+        assertEquals(reopened.hosts, store.hosts)
+        assertEquals(1, reopened.readout.value.damaged)
+        assertTrue(damagedAttic in file.readText())
+    }
 
     @Test
     fun `a damaged entry hides no other computer`() {

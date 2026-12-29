@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -903,5 +905,327 @@ func TestStreamEndWithoutDone(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func makeFakeResponse(status int, location string, body string) *http.Response {
+	h := make(http.Header)
+	if location != "" {
+		h.Set("Location", location)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     h,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestUpstreamRedirectsStopAtFirstResponse(t *testing.T) {
+	for _, target := range []struct {
+		name, from, to string
+	}{
+		{"same-origin", "https://a.test", "/next"},
+		{"cross-origin", "https://a.test", "https://b.test/next"},
+		{"upgrade", "http://a.test", "https://a.test/next"},
+		{"default-ports", "http://a.test:80", "https://a.test:443/next"},
+		{"non-default-source", "http://a.test:8080", "https://a.test/next"},
+		{"non-default-target", "http://a.test", "https://a.test:8443/next"},
+		{"same-host-port-change", "https://a.test", "https://a.test:8443/next"},
+		{"downgrade", "https://a.test", "http://a.test/next"},
+		{"unsupported", "https://a.test", "file:///next"},
+		{"malformed", "https://a.test", "http://%xx"},
+		{"missing-location", "https://a.test", ""},
+	} {
+		for _, code := range []int{300, 301, 302, 303, 304, 305, 306, 307, 308, 399} {
+			for _, method := range []string{http.MethodGet, http.MethodPost} {
+				t.Run(fmt.Sprintf("%s/%d/%s", target.name, code, method), func(t *testing.T) {
+					hits := 0
+					client := &http.Client{Transport: noRedirectTransport{roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						hits++
+						if r.Body != nil {
+							defer r.Body.Close()
+						}
+						if hits == 1 {
+							return makeFakeResponse(code, target.to, "private response"), nil
+						}
+						// A second hop could send the request back to its original host.
+						return makeFakeResponse(302, target.from, ""), nil
+					})}}
+					var body io.Reader
+					if method == http.MethodPost {
+						body = strings.NewReader("private prompt")
+					}
+					req, err := http.NewRequest(method, target.from+"/v1", body)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Authorization", "Bearer fake-key")
+					req.Header.Set("X-Lease-Token", "fake-lease")
+					resp, err := client.Do(req)
+					if resp != nil {
+						resp.Body.Close()
+					}
+					if hits != 1 || !errors.Is(err, errUpstreamRedirect) || resp != nil {
+						t.Fatalf("want a refusal after one request, got %d requests, response %v, error %v", hits, resp, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestBridgeRefusesRedirectsForEveryEndpoint(t *testing.T) {
+	for _, endpoint := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/models"},
+		{http.MethodPost, "/v1/messages"},
+		{http.MethodPost, "/v1/messages/count_tokens"},
+	} {
+		t.Run(endpoint.path, func(t *testing.T) {
+			var hits atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if r.URL.Path != endpoint.path {
+					t.Errorf("unexpected second request to %s", r.URL.Path)
+					return
+				}
+				if r.Header.Get("X-Api-Key") != "fake-key" || r.Header.Get("X-Tenant") != "fake-tenant" {
+					t.Error("first request missing credentials or lease header")
+				}
+				w.Header().Set("Location", "/private?code=fake-code")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				_, _ = io.WriteString(w, "private response")
+			}))
+			defer upstream.Close()
+			store := newLeaseStore()
+			transports := newTransportPool()
+			defer transports.CloseIdleConnections()
+			bridge := newBridgeServer(store, transports, nil)
+			store.Set(Lease{
+				Token:            "test-lease",
+				UpstreamURL:      upstream.URL,
+				AgentProtocol:    "claude",
+				UpstreamProtocol: "claude",
+				AuthKind:         "x-api-key",
+				APIKey:           "fake-key",
+				Headers:          map[string]string{"X-Tenant": "fake-tenant"},
+			})
+			var body io.Reader
+			if endpoint.method == http.MethodPost {
+				body = strings.NewReader(`{"model":"test","max_tokens":32,"messages":[{"role":"user","content":"ping"}]}`)
+			}
+			req := httptest.NewRequest(endpoint.method, endpoint.path, body)
+			req.Header.Set("Authorization", "Bearer test-lease")
+			req.Header.Set("Content-Type", "application/json")
+			out := httptest.NewRecorder()
+			bridge.ServeHTTP(out, req)
+			if hits.Load() != 1 || out.Code != http.StatusBadGateway || out.Header().Get("Location") != "" {
+				t.Fatalf("got %d requests and status %d, want one request and 502", hits.Load(), out.Code)
+			}
+			for _, private := range []string{"fake-code", "private response", "fake-key", "fake-tenant"} {
+				if strings.Contains(out.Body.String(), private) {
+					t.Error("redirect disclosed sensitive data")
+				}
+			}
+		})
+	}
+}
+
+func TestStreamSSEFrameSizeLimit(t *testing.T) {
+	// Upstream streams 1 MiB data: lines without any blank line separator (exceeding 64 MiB).
+	line := append([]byte("data: "), bytes.Repeat([]byte("a"), 1024*1024)...)
+	line = append(line, '\n')
+
+	var mu sync.Mutex
+	var upstreamAborted bool
+	var linesWritten int
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if r.Header.Get("X-Mode") == "ok" {
+			// Multi-line data: frame + [DONE] to verify normal SSE still translates cleanly.
+			frames := []string{
+				"data: {\"id\":\"chatcmpl-ok\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\n" +
+					"data: \"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}",
+				"data: {\"id\":\"chatcmpl-ok\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}",
+				"data: [DONE]",
+			}
+			for _, f := range frames {
+				_, _ = w.Write([]byte(f + "\n\n"))
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			return
+		}
+		for i := 0; i < 200; i++ {
+			if r.Context().Err() != nil {
+				mu.Lock()
+				upstreamAborted = true
+				mu.Unlock()
+				return
+			}
+			if _, err := w.Write(line); err != nil {
+				mu.Lock()
+				upstreamAborted = true
+				mu.Unlock()
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			mu.Lock()
+			linesWritten = i + 1
+			mu.Unlock()
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	var events bytes.Buffer
+	srv := httptest.NewServer(newBridgeServer(store, transports, newControlWriter(&events)))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-oversized-sse",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+	})
+	store.Set(Lease{
+		Token:            "tok-healthy-sse",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+		Headers:          map[string]string{"X-Mode": "ok"},
+	})
+
+	req, err := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer tok-oversized-sse")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200 SSE stream, got %d: %s", resp.StatusCode, string(body))
+	}
+	sseText := string(body)
+	if !strings.Contains(sseText, "event: error") || !strings.Contains(sseText, "exceeded") {
+		t.Fatalf("expected SSE error event mentioning size limit, got:\n%s", sseText)
+	}
+	controlEvents := parseControlEvents(t, &events)
+	found := false
+	for _, ev := range controlEvents {
+		if ev.Type == "conversion_error" && ev.Stage == "stream" && strings.Contains(ev.Detail, "exceeded") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected conversion_error control event for oversized SSE frame, got %+v", controlEvents)
+	}
+	mu.Lock()
+	aborted, written := upstreamAborted, linesWritten
+	mu.Unlock()
+	if !aborted && written >= 200 {
+		t.Fatalf("expected bridge to close upstream before draining all %d lines", written)
+	}
+
+	// Another lease on the same bridge server still streams normally (including multi-line data and [DONE]).
+	okReq, _ := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	okReq.Header.Set("Authorization", "Bearer tok-healthy-sse")
+	okReq.Header.Set("Content-Type", "application/json")
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatalf("healthy request failed: %v", err)
+	}
+	okBody, _ := io.ReadAll(okResp.Body)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK || !strings.Contains(string(okBody), "hello") || !strings.Contains(string(okBody), "message_stop") {
+		t.Fatalf("healthy session affected after oversized frame: status=%d body=%s", okResp.StatusCode, string(okBody))
+	}
+}
+
+func TestStreamSSEFrameCounterResetsPerEvent(t *testing.T) {
+	// Multiple valid events whose combined bytes exceed the per-frame cap must succeed because
+	// processFrame resets the frame byte counter on each blank line.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 6; i++ {
+			chunk := `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", 100) + `"},"finish_reason":null}]}`
+			_, _ = w.Write([]byte(chunk + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	bridge := newBridgeServer(store, transports, nil)
+	bridge.maxSSEFrameBytes = 400 // Each frame is ~230 bytes, 6 frames total ~1400 bytes > 400.
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-multi-frame",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+	})
+
+	req, _ := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	req.Header.Set("Authorization", "Bearer tok-multi-frame")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("multi-frame request failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), "event: error") || !strings.Contains(string(body), "message_stop") {
+		t.Fatalf("expected multi-frame stream to pass after per-frame counter reset, got status=%d body=%s", resp.StatusCode, string(body))
 	}
 }

@@ -118,7 +118,7 @@ export struct ProviderAgentsSection {
           .fontColor(this.palette.ink3)
           .layoutWeight(1)
         if (this.changing.length > 1) {
-          TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 13 })
+          TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 13 })
         } else if (this.configsRead && this.able().length > 1) {
           Text(this.off().length === 0
             ? providersThemesStrings(this.lang).providersTurnOffAll

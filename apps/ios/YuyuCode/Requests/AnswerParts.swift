@@ -82,11 +82,17 @@ struct AnswerTitle: View {
 /// Answers side by side, or one under the other where their words would not fit.
 struct AnswerRow<Content: View>: View {
   @ViewBuilder let content: Content
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 10) { content }
-      VStack(spacing: 8) { content }
+    if typeSize.isAccessibilitySize {
+      // The combined width can fit even when the longer answer overflows its half.
+      AnswerPairLayout(horizontalSpacing: 10, mainFirstWhenStacked: false) { content }
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) { content }
+        VStack(spacing: 8) { content }
+      }
     }
   }
 }
@@ -304,12 +310,28 @@ struct RiskTag: View {
   }
 }
 
+/// What an answer that runs a command asks of the text it is about, so it never runs what is folded.
+struct AskGate: Equatable {
+  /// All of the text is drawn; false until it is laid out.
+  var isWhole = false
+  private(set) var opens = 0
+
+  /// Opens the text in place when not all of it is drawn; true when it did, so the answer waits.
+  mutating func openFirst() -> Bool {
+    guard !isWhole else { return false }
+    opens += 1
+    return true
+  }
+}
+
 /// The command or path a request is about, as it will run. What is cut ends in "…", and Show all
 /// under it opens the rest in place.
 struct AskCode: View {
   let text: String
   /// Marks what would not show; off for an output, which allows nothing.
   var marks = true
+  /// Told whether all of the text is drawn, and opens it when an answer asks.
+  var gate: Binding<AskGate>?
   var lines = 6
   var size: CGFloat = 13
   var indent: CGFloat = 26
@@ -382,6 +404,8 @@ struct AskCode: View {
         .buttonStyle(.plain)
       }
     }
+    .onChange(of: isWhole, initial: true) { gate?.wrappedValue.isWhole = isWhole }
+    .onChange(of: gate?.wrappedValue.opens) { withAnimation(.easeOut(duration: 0.2)) { open = true } }
     .padding(.leading, indent)
     .padding(.top, 7)
     .background {
@@ -450,7 +474,7 @@ struct AskSubject: View {
   var onWholeChange: ((Bool) -> Void)? = nil
 
   var body: some View {
-    if let text = subject.text {
+    if let text = subject.reviewText {
       VStack(alignment: .leading, spacing: 0) {
         AskCode(text: text, lines: lines, indent: indent, spotId: spotId, onWholeChange: onWholeChange)
         if subject.isCut {
@@ -459,7 +483,7 @@ struct AskSubject: View {
       }
     } else if subject.isMissing {
       AskFact(icon: .alertCircle, text: Text(verbatim: subject.missingWords))
-        .background { if let spotId { AskedSpot(requestId: spotId) } }
+        .background { if let spotId { AskedSpot(requestId: spotId, whole: false) } }
     }
   }
 }
@@ -527,7 +551,7 @@ struct SubjectDrawer: View {
             if subject.isCut {
               AskFact(icon: .alertCircle, text: Text(verbatim: subject.cutWarning))
             }
-          } else if let text = subject.text {
+          } else if let text = subject.reviewText {
             let drawn = VisibleText.marked(text)
             Text(verbatim: drawn)
               .font(Typography.mono(14, relativeTo: .subheadline, protected: true))
@@ -550,6 +574,7 @@ struct SubjectDrawer: View {
           AgentWords(words: subject.agentWords)
           if !answers.isEmpty {
             RequestAnswers(answers: answers, given: given, stillCurrent: stillCurrent, onStale: onStale)
+              .holdsAnswersWhileOpening()
               .padding(.top, 14)
           }
         }

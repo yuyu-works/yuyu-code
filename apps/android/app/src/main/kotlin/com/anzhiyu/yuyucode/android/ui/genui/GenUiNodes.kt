@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.requests.SelectableOptionCard
 import com.anzhiyu.yuyucode.android.ui.requests.resolveOptionCardColumns
@@ -1623,9 +1624,11 @@ private fun SwitchNodeView(node: GenUiNode.Switch, ctx: GenUiRenderContext) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = ctx.interactive) {
-                ctx.onChange(node.bind, GenUiValue.Bool(!checked))
-            }
+            .kettuSwitchRow(
+                checked = checked,
+                enabled = ctx.interactive,
+                onCheckedChange = { ctx.onChange(node.bind, GenUiValue.Bool(it)) },
+            )
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1652,6 +1655,7 @@ private fun SwitchNodeView(node: GenUiNode.Switch, ctx: GenUiRenderContext) {
             checked = checked,
             onCheckedChange = { ctx.onChange(node.bind, GenUiValue.Bool(it)) },
             enabled = ctx.interactive,
+            decorative = true,
         )
     }
 }
@@ -1878,10 +1882,10 @@ private fun RadioGroupNodeView(node: GenUiNode.RadioGroup, ctx: GenUiRenderConte
                                         .weight(1f)
                                         .heightIn(min = 44.dp)
                                         .clip(shape)
-                                        .background(if (selected) colors.attTint else colors.card)
+                                        .background(if (selected) colors.controlTint else colors.card)
                                         .border(
                                             width = if (selected) 1.25.dp else 0.75.dp,
-                                            color = if (selected) colors.fox else colors.line,
+                                            color = if (selected) colors.control else colors.line,
                                             shape = shape,
                                         )
                                         .clickable(enabled = ctx.interactive) {

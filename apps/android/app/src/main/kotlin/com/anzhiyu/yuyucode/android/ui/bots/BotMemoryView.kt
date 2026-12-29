@@ -78,6 +78,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.hosts.MemoryDegradedLayerCard
 import com.anzhiyu.yuyucode.android.ui.hosts.MemoryEditorSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.MemorySourcePill
@@ -467,7 +468,7 @@ fun BotMemoryView(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DotMatrix(size = 18.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 18.dp, color = colors.ink3, animated = true)
                     }
                 }
             } else if (filteredEntries.isEmpty() && proposals.isEmpty()) {
@@ -564,6 +565,7 @@ fun BotMemoryView(
                                 border = BorderStroke(0.5.dp, colors.line),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .swipeRevealSemantics()
                                     .combinedClickable(
                                         onClick = {
                                             if (isRevealed) {

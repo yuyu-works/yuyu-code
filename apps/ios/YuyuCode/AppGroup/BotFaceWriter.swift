@@ -55,7 +55,9 @@ enum BotFaceWriter {
     let avatar = (try? encoder.encode(subject.avatar)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     switch subject.avatar {
     case .preset, .monogram: return "\(version)|\(avatar)"
-    case .image, .pack: return "\(version)|\(Int(subject.updatedAt))|\(avatar)"
+    case .image, .pack:
+      let stampMs = GeometrySafety.finiteInt(subject.updatedAt).map(String.init) ?? "invalid"
+      return "\(version)|\(stampMs)|\(avatar)"
     }
   }
 

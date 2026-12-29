@@ -454,14 +454,24 @@ private struct SlideBullets: View {
   }
 }
 
-/// A slide's table: ruled cells, the header on the deck's surface; smaller when it is long.
+/// A slide's table: ruled cells, the header on the deck's surface; smaller when it is long,
+/// or drawn at the explicit size set on a freeform table element.
 private struct SlideTable: View {
   let columns: [String]
   let rows: [[String]]
   let palette: SlidePalette
+  /// Explicit cell font size in slide CSS pixels (used by freeform table elements); nil uses the
+  /// layout table's default sizing.
+  var fontSize: CGFloat? = nil
 
   var body: some View {
-    let size: CGFloat = rows.count > 10 ? 20 : 25
+    let size = CGFloat(
+      SlideTableSizing.fontSize(
+        explicitSize: fontSize.map(Double.init),
+        bodyRowCount: rows.count,
+        isFreeElement: false
+      )
+    )
     VStack(spacing: 0) {
       row(columns, size: size).fontWeight(.bold).background(palette.surface)
       ForEach(Array(rows.enumerated()), id: \.offset) { _, cells in row(cells, size: size) }
@@ -547,10 +557,16 @@ private struct SlideElementView: View {
         }
       }
     case .table(let rows, let size):
-      let fontSize = CGFloat(size ?? 20)
+      let bodyRows = Array(rows.dropFirst())
+      let fontSize = CGFloat(
+        SlideTableSizing.fontSize(
+          explicitSize: size,
+          bodyRowCount: bodyRows.count,
+          isFreeElement: true
+        )
+      )
       if let header = rows.first {
-        SlideTable(columns: header, rows: Array(rows.dropFirst()), palette: palette)
-          .font(.system(size: fontSize))
+        SlideTable(columns: header, rows: bodyRows, palette: palette, fontSize: fontSize)
           .frame(width: width, height: height, alignment: .topLeading)
       }
     case .unknown:

@@ -44,6 +44,7 @@ export type ConfigSyncIpcHost = Pick<
   | 'resolveGateItems'
   | 'resolveConflict'
   | 'restoreSnapshot'
+  | 'retrySnapshot'
   | 'resetCloudVault'
   | 'leavePendingReset'
 >
@@ -238,6 +239,12 @@ export function registerConfigSyncIpc(
   )
   handle('config-sync:restore-snapshot', 1, (_, snapshotId) =>
     service.restoreSnapshot(nonEmptyStringArg(snapshotId, 'snapshotId', 128)),
+  )
+  handle('config-sync:retry-snapshot', 2, (_, snapshotId, token) =>
+    service.retrySnapshot(
+      nonEmptyStringArg(snapshotId, 'snapshotId', 128),
+      nonEmptyStringArg(token, 'token', 128),
+    ),
   )
   handle('config-sync:reset-cloud-vault', 0, () => service.resetCloudVault())
   handle('config-sync:leave-pending-reset', 1, (_, id) =>

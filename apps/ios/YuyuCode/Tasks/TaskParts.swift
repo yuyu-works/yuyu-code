@@ -16,7 +16,7 @@ struct AutoSpark: View {
 
 /// A small tinted label: an outcome, You review, Pinned, Accepted.
 struct TaskChip: View {
-  enum Shade { case green, amber, red, gray, blue, auto }
+  enum Shade { case green, red, gray, blue, auto }
   let text: Text
   var icon: ImageResource?
   var tone: Shade = .gray
@@ -24,7 +24,6 @@ struct TaskChip: View {
   private var kitTone: Tone {
     switch tone {
     case .green: .ok
-    case .amber: .warn
     case .red: .bad
     case .gray: .neutral
     case .blue: .blue
@@ -53,8 +52,8 @@ extension AgentOptions {
 
 extension HostModel {
   /// A pick's model and effort as its agent names them, else the values themselves.
-  func pickNames(_ pick: StepPick) -> (model: String?, effort: String?) {
-    let model = formatModelChoiceLabel(agentId: pick.agentId, model: pick.model, includeProvider: false)
+  func pickNames(_ pick: StepPick) -> (model: ModelTitle?, effort: String?) {
+    let model = pick.model.map { modelTitle($0, agentId: pick.agentId) }
     let effort = formatEffortChoiceLabel(agentId: pick.agentId, model: pick.model, effort: pick.effort)
     return (model, effort)
   }
@@ -64,7 +63,7 @@ extension HostModel {
     let names = pickNames(pick)
     let parts =
       [withAgent || (names.model == nil && names.effort == nil) ? agentName(pick.agentId) : nil]
-      + [names.model, names.effort]
+      + [names.model?.words, names.effort]
     return parts.compactMap(\.self).joined(separator: " · ")
   }
 }
@@ -82,7 +81,8 @@ struct ApproveButtonStyle: ButtonStyle {
       .font(
         dock
           ? Typography.Role.bodyMedium.font(protected: protectedSurface)
-          : Typography.Role.buttonLarge.font(protected: protectedSurface))
+          : Typography.Role.buttonLarge.font(protected: protectedSurface)
+      )
       .lineLimit(1)
       .labelStyle(.titleAndIcon)
       .foregroundStyle(Palette.success)

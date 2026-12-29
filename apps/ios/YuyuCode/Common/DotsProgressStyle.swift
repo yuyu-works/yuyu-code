@@ -31,8 +31,8 @@ extension ProgressViewStyle where Self == DotsProgressStyle {
   static var dots: DotsProgressStyle { DotsProgressStyle() }
 }
 
-/// The dots in the room the system's spinner takes, so that nothing around them moves: fox orange
-/// for a page or a section, gray for the small sizes, which stand in rows.
+/// The dots in the room the system's spinner takes, so that nothing around them moves: gray,
+/// since the app waits here and no agent is at work.
 private struct LoadingDots: View {
   @Environment(\.controlSize) private var controlSize
   @Environment(\.loadingInk) private var ink
@@ -43,7 +43,7 @@ private struct LoadingDots: View {
   var body: some View {
     let inRow = controlSize == .mini || controlSize == .small
     let room = inRow ? small : regular
-    DotMatrix(size: controlSize == .mini ? room * 0.8 : room, tint: ink ?? (inRow ? Palette.ink3 : Palette.fox))
+    DotMatrix(size: controlSize == .mini ? room * 0.8 : room, tint: ink ?? Palette.ink3)
       .frame(width: room, height: room)
       // Where the system's spinner has it.
       .alignmentGuide(.firstTextBaseline) { $0[.top] }

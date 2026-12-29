@@ -3973,3 +3973,31 @@ test('rest retry discards a late failure when a newer signed list replaces the p
   assert.equal(relayHistory(f)[node.origin].until, 0);
   assert.equal(relayHistory(f)[node.origin].rests, 1);
 });
+
+test('preferredRegions suppresses stale local lists after a newer host serial until refresh catches up', async () => {
+  const hk = region('hk-1');
+  const sh = region('sh-1');
+  const f = setup();
+  f.answer = f.signed(1, [hk, sh]);
+  const rttByOrigin = { [hk.origin]: 15, [sh.origin]: 25 };
+  f.store.ping = async origin => rttByOrigin[origin] ?? null;
+  await f.start();
+  assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+
+  // Keep the background refresh triggered by adoptHostRegions pending until we check stale state.
+  let stateChanges = 0;
+  f.store.onStateChange = () => { stateChanges += 1; };
+  const newer = f.signed(4, [hk, sh]);
+  f.answer = newer;
+  f.etag = '"v4"';
+  f.now += 1000; // within retryGap so adoptHostRegions's failed() does not finish immediately
+  await f.store.adoptHostRegions('host', f.message(newer, [{ id: 'hk-1', rtt: 10 }]));
+  assert.deepEqual(f.store.preferredRegions(), []);
+
+  // Once the refresh catches up to serial 4, onStateChange fires and preferredRegions resumes.
+  stateChanges = 0;
+  f.now += kit.REGION_TIMING.retryGap + 1;
+  await f.store.tick();
+  assert.ok(stateChanges > 0);
+  assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+});

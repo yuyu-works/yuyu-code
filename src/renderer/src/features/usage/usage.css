@@ -1,3 +1,5 @@
+@import './plan-rows.css';
+
 /* Usage page: single header, two summary tiles switching between usage statistics and plan quota,
    a sticky view-specific toolbar, and the active view below. */
 
@@ -1045,9 +1047,9 @@
   background: var(--plan-bad-chip);
   color: var(--plan-bad-chip-text);
 }
-.k-u-qtier[data-tone='accent'] {
-  background: color-mix(in srgb, var(--switch-on) 12%, transparent);
-  color: var(--switch-on);
+.k-u-qtier[data-tone='ok'] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
 }
 .k-u-qtier--merged {
   cursor: default;
@@ -2209,7 +2211,7 @@ button.k-u-legend__item:hover {
   font-weight: var(--weight-semibold);
   color: var(--strong);
 }
-.k-u-bd__sum > span + span {
+.k-u-bd__sum > span:where(:last-child) {
   margin-top: 6px;
   color: var(--text);
 }

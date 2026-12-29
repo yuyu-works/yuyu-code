@@ -4,6 +4,8 @@
 // Dust-Dissolve deletion, and Select batch mode with floating Liquid Glass bar.
 
 import {
+  IOS_PARITY_UI,
+  activeProjectOwnerByPath,
   archivedAgentFacets,
   archivedFilterAll,
   archivedFilterNoProject,
@@ -35,6 +37,7 @@ import { rowDustCoordinator } from '../components/RowDustOverlay';
 import type { DustDissolvePiece } from '../components/RowDustOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
+import { YuyuArchiveBar } from '../yuyu/parity/YuyuArchiveBar';
 import { Scrim } from '../components/Scrim';
 
 interface DeleteConfirmTarget {
@@ -111,14 +114,20 @@ export struct ArchivedSessionsPage {
     });
   }
 
-  private filtered(): SessionSummary[] {
+  private projectOwners(): Map<string, string> | undefined {
+    if (this.initialHostId === null) return undefined;
+    return activeProjectOwnerByPath(this.store.projectsForHost(this.initialHostId));
+  }
+
+  private filtered(projectOnly: boolean = false): SessionSummary[] {
     return filterArchivedSessions(
       this.scopedAll(),
       this.projectFilter,
-      this.agentFilter,
-      this.query,
+      projectOnly ? undefined : this.agentFilter,
+      projectOnly ? '' : this.query,
       (p: string): string => this.resolveProjectName(p),
       (a: string): string => this.resolveAgentName(a),
+      this.projectOwners(),
     );
   }
 
@@ -131,14 +140,23 @@ export struct ArchivedSessionsPage {
       this.scopedAll(),
       (p: string): string => this.resolveProjectName(p),
       projectStrings(this.lang()).noProject,
+      this.projectOwners(),
     );
   }
 
   private agentFacets(): ArchivedAgentFacet[] {
     return archivedAgentFacets(
-      this.scopedAll(),
+      IOS_PARITY_UI ? this.filtered(true) : this.scopedAll(),
       (a: string): string => this.resolveAgentName(a),
     );
+  }
+
+  private canChange(list: SessionSummary[]): boolean {
+    return list.length > 0 && (!IOS_PARITY_UI || list.every(row => this.store.isHostConnected(row.hostId)));
+  }
+
+  private canChangeSelection(): boolean {
+    return IOS_PARITY_UI ? this.canChange(this.selectedSessionObjects()) : this.selectedIds.length > 0;
   }
 
   private hasActiveFilters(): boolean {
@@ -223,7 +241,7 @@ export struct ArchivedSessionsPage {
   }
 
   private async restoreSessions(list: SessionSummary[]): Promise<void> {
-    if (list.length === 0) return;
+    if (!this.canChange(list)) return;
     const ps = projectStrings(this.lang());
     const ids = list.map((s: SessionSummary): string => s.id);
     const results = await Promise.all(ids.map((id: string): Promise<boolean> => this.store.unarchiveSession(id)));
@@ -250,6 +268,7 @@ export struct ArchivedSessionsPage {
     const target = this.deleteTarget;
     if (target === null) return;
     this.deleteTarget = null;
+    if (!this.canChange(target.sessions)) return;
     const pieces: DustDissolvePiece[] = target.sessions.map((s: SessionSummary): DustDissolvePiece => ({
       componentId: `arch-row-${s.id}`,
       onHold: (): void => this.store.holdDeleteSession(s.id),
@@ -270,6 +289,24 @@ export struct ArchivedSessionsPage {
 
   private glassBorder(): string {
     return this.isDark ? '#30FFFFFF' : this.palette.line;
+  }
+
+  @Builder
+  private ProjectChipLabel(clear: boolean) {
+    ProjectIconMark({
+      icon: this.projectFilter.kind === 'project' && this.projectFilter.path !== undefined && this.initialHostId !== null
+        ? this.store.projectIconFor(this.initialHostId, this.projectFilter.path) : undefined,
+      markSize: 13,
+      fallbackKind: this.projectFilter.kind === 'no_project' ? 'dashed' : 'line',
+      defaultIconTint: this.projectFilter.kind !== 'all' ? this.palette.control : this.palette.ink2,
+      palette: this.palette,
+    });
+    Text(this.activeProjectChipLabel())
+      .fontSize(scaledFont(13, this.store.textSizeIndex))
+      .fontWeight(this.projectFilter.kind !== 'all' ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(this.projectFilter.kind !== 'all' ? this.palette.control : this.palette.ink2)
+      .maxLines(1);
+    YuyuIcon({ icon: clear ? 'close' : 'chevron-down', iconSize: clear ? 12 : 10, tint: this.palette.ink3 });
   }
 
   @Builder
@@ -295,7 +332,8 @@ export struct ArchivedSessionsPage {
   private AgentFilterMenu() {
     Menu() {
       MenuItem({
-        content: projectStrings(this.lang()).allAgentsCount.replace('{n}', String(this.scopedAll().length)),
+        content: projectStrings(this.lang()).allAgentsCount.replace('{n}', String(
+          IOS_PARITY_UI ? this.filtered(true).length : this.scopedAll().length)),
         labelInfo: this.agentFilter === undefined ? '✓' : '',
       })
         .onClick((): void => { this.agentFilter = undefined; });
@@ -312,13 +350,17 @@ export struct ArchivedSessionsPage {
 
   @Builder
   private RowContextMenu(session: SessionSummary) {
-    Menu() {
-      MenuItem({ content: projectStrings(this.lang()).openReadOnly })
-        .onClick((): void => this.onOpenSession(session.id));
-      MenuItem({ content: projectStrings(this.lang()).restore })
-        .onClick((): void => { void this.restoreSessions([session]); });
-      MenuItem({ content: projectStrings(this.lang()).deleteEllipsis })
-        .onClick((): void => { this.deleteTarget = { sessions: [session] }; });
+    if (!IOS_PARITY_UI || !this.selecting) {
+      Menu() {
+        MenuItem({ content: projectStrings(this.lang()).openReadOnly })
+          .onClick((): void => this.onOpenSession(session.id));
+        MenuItem({ content: projectStrings(this.lang()).restore })
+          .enabled(this.canChange([session]))
+          .onClick((): void => { void this.restoreSessions([session]); });
+        MenuItem({ content: projectStrings(this.lang()).deleteEllipsis })
+          .enabled(this.canChange([session]))
+          .onClick((): void => { if (this.canChange([session])) this.deleteTarget = { sessions: [session] }; });
+      }
     }
   }
 
@@ -333,7 +375,8 @@ export struct ArchivedSessionsPage {
         .borderRadius(12)
         .height('100%')
         .padding({ left: 14, right: 14 })
-        .onClick((): void => { this.deleteTarget = { sessions: [session] }; });
+        .enabled(this.canChange([session]))
+        .onClick((): void => { if (this.canChange([session])) this.deleteTarget = { sessions: [session] }; });
     }
     .padding({ left: 8 })
     .height('100%');
@@ -394,6 +437,7 @@ export struct ArchivedSessionsPage {
             .borderRadius(13)
             .height(42)
             .layoutWeight(1)
+            .enabled(this.canChange(target.sessions))
             .onClick((): void => this.confirmDeleteTarget());
         }
         .width('100%');
@@ -412,85 +456,103 @@ export struct ArchivedSessionsPage {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 0 }) {
-        // Header bar
-        Row({ space: 10 }) {
-          if (this.selecting) {
-            Button(projectStrings(this.lang()).cancel, { type: ButtonType.Normal })
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink2)
-              .backgroundColor(this.palette.subtle)
-              .borderRadius(999)
-              .height(34)
-              .padding({ left: 12, right: 12 })
-              .onClick((): void => {
-                this.selecting = false;
-                this.selectedIds = [];
-              });
-          } else {
-            Stack({ alignContent: Alignment.Center }) {
-              Column()
-                .width(36)
-                .height(36)
-                .borderRadius(18)
-                .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
-                  policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-                  colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-                  inactiveColor: this.palette.card,
+        if (IOS_PARITY_UI) {
+          YuyuArchiveBar({
+            palette: this.palette, strings: this.strings, topInset: this.topInset, isDark: this.isDark,
+            textSizeIndex: this.store.textSizeIndex, selecting: this.selecting,
+            visible: this.filtered().length, selected: this.selectedSessionObjects().length,
+            scope: this.projectFilter.kind === 'all' ? '' : this.activeProjectChipLabel(),
+            filtered: this.hasActiveFilters(),
+            hostName: this.initialHostId === null ? projectStrings(this.lang()).allComputers :
+              this.store.hostById(this.initialHostId)?.name ?? this.initialHostId,
+            onBack: this.onBack,
+            onSelect: (active: boolean) => { this.selecting = active; this.selectNone(); },
+            onToggleAll: (select: boolean) => {
+              if (select) this.selectAllVisible();
+              else this.selectNone();
+            },
+          });
+        } else {
+          // Header bar
+          Row({ space: 10 }) {
+            if (this.selecting) {
+              Button(projectStrings(this.lang()).cancel, { type: ButtonType.Normal })
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .backgroundColor(this.palette.subtle)
+                .borderRadius(999)
+                .height(34)
+                .padding({ left: 12, right: 12 })
+                .onClick((): void => {
+                  this.selecting = false;
+                  this.selectedIds = [];
                 });
-              BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => this.onBack() });
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                Column()
+                  .width(36)
+                  .height(36)
+                  .borderRadius(18)
+                  .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+                    policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                    colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                    inactiveColor: this.palette.card,
+                  });
+                BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => this.onBack() });
+              }
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .border({ width: 0.5, color: this.glassBorder() })
+              .onClick((): void => this.onBack());
             }
-            .width(36)
-            .height(36)
-            .borderRadius(18)
-            .border({ width: 0.5, color: this.glassBorder() })
-            .onClick((): void => this.onBack());
-          }
 
-          Text(this.selecting
-            ? (this.selectedIds.length > 0
-              ? projectStrings(this.lang()).nSelected.replace('{n}', String(this.selectedIds.length))
-              : projectStrings(this.lang()).selectSessions)
-            : projectStrings(this.lang()).archivedSessions)
-            .fontSize(scaledFont(17, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
-
-          if (this.selecting) {
-            Button(this.selectedIds.length === this.filtered().length && this.filtered().length > 0
-              ? projectStrings(this.lang()).noneSelect
-              : projectStrings(this.lang()).all, { type: ButtonType.Normal })
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
-              .backgroundColor(this.palette.subtle)
-              .borderRadius(999)
-              .height(32)
-              .padding({ left: 12, right: 12 })
-              .onClick((): void => {
-                if (this.selectedIds.length === this.filtered().length) this.selectNone();
-                else this.selectAllVisible();
-              });
-          } else if (this.filtered().length > 0) {
-            Button(projectStrings(this.lang()).selectAction, { type: ButtonType.Normal })
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            Text(this.selecting
+              ? (this.selectedIds.length > 0
+                ? projectStrings(this.lang()).nSelected.replace('{n}', String(this.selectedIds.length))
+                : projectStrings(this.lang()).selectSessions)
+              : projectStrings(this.lang()).archivedSessions)
+              .fontSize(scaledFont(17, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
-              .backgroundColor(this.palette.subtle)
-              .borderRadius(999)
-              .height(32)
-              .padding({ left: 12, right: 12 })
-              .onClick((): void => {
-                this.selecting = true;
-                this.selectedIds = [];
-              });
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+
+            if (this.selecting) {
+              Button(this.selectedIds.length === this.filtered().length && this.filtered().length > 0
+                ? projectStrings(this.lang()).noneSelect
+                : projectStrings(this.lang()).all, { type: ButtonType.Normal })
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.control)
+                .backgroundColor(this.palette.subtle)
+                .borderRadius(999)
+                .height(32)
+                .padding({ left: 12, right: 12 })
+                .onClick((): void => {
+                  if (this.selectedIds.length === this.filtered().length) this.selectNone();
+                  else this.selectAllVisible();
+                });
+            } else if (this.filtered().length > 0) {
+              Button(projectStrings(this.lang()).selectAction, { type: ButtonType.Normal })
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .backgroundColor(this.palette.subtle)
+                .borderRadius(999)
+                .height(32)
+                .padding({ left: 12, right: 12 })
+                .onClick((): void => {
+                  this.selecting = true;
+                  this.selectedIds = [];
+                });
+            }
           }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 })
+          .alignItems(VerticalAlign.Center);
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset + 8, bottom: 10 })
-        .alignItems(VerticalAlign.Center);
 
         // Search input
         if (this.scopedAll().length > 0) {
@@ -523,70 +585,67 @@ export struct ArchivedSessionsPage {
           .borderRadius(12)
           .backgroundColor(this.palette.subtle);
 
-          // Horizontal Project & Agent filter chips
-          Scroll() {
-            Row({ space: 8 }) {
-              if (this.projectFacets().length > 1) {
-                Row({ space: 6 }) {
-                  ProjectIconMark({
-                    icon: this.projectFilter.kind === 'project' && this.projectFilter.path !== undefined && this.initialHostId !== null
-                      ? this.store.projectIconFor(this.initialHostId, this.projectFilter.path) : undefined,
-                    markSize: 13,
-                    fallbackKind: this.projectFilter.kind === 'no_project' ? 'dashed' : 'line',
-                    defaultIconTint: this.projectFilter.kind !== 'all' ? this.palette.control : this.palette.ink2,
-                    palette: this.palette,
-                  });
-                  Text(this.activeProjectChipLabel())
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontWeight(this.projectFilter.kind !== 'all' ? FontWeight.Medium : FontWeight.Regular)
-                    .fontColor(this.projectFilter.kind !== 'all' ? this.palette.control : this.palette.ink2)
-                    .maxLines(1);
-                  YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.palette.ink3 });
-                }
-                .height(30)
-                .padding({ left: 10, right: 9 })
-                .borderRadius(999)
-                .backgroundColor(this.projectFilter.kind !== 'all' ? this.palette.controlTint : this.palette.subtle)
-                .bindMenu(this.ProjectFilterMenu);
-              }
-
-              if (this.agentFacets().length > 1) {
-                Row({ space: 6 }) {
-                  if (this.agentFilter !== undefined && agentMarkMedia(this.agentFilter, this.isDark) !== null) {
-                    Image(agentMarkMedia(this.agentFilter, this.isDark) as Resource)
-                      .width(13)
-                      .height(13)
-                      .objectFit(ImageFit.Contain);
-                  } else {
-                    YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.agentFilter !== undefined ? this.palette.control : this.palette.ink2 });
+          if (!IOS_PARITY_UI || !this.selecting) {
+            // Horizontal Project & Agent filter chips
+            Scroll() {
+              Row({ space: 8 }) {
+                if (IOS_PARITY_UI && this.projectFilter.kind !== 'all') {
+                  Row({ space: 6 }) {
+                    this.ProjectChipLabel(true);
                   }
-                  Text(this.activeAgentChipLabel())
-                    .fontSize(scaledFont(13, this.store.textSizeIndex))
-                    .fontWeight(this.agentFilter !== undefined ? FontWeight.Medium : FontWeight.Regular)
-                    .fontColor(this.agentFilter !== undefined ? this.palette.control : this.palette.ink2)
-                    .maxLines(1);
-                  YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.palette.ink3 });
+                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9 })
+                  .borderRadius(999).backgroundColor(this.palette.controlTint)
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+                  .onClick((): void => { this.projectFilter = archivedFilterAll(); });
+                } else if (this.projectFacets().length > 1) {
+                  Row({ space: 6 }) {
+                    this.ProjectChipLabel(false);
+                  }
+                  .height(30)
+                  .padding({ left: 10, right: 9 })
+                  .borderRadius(999)
+                  .backgroundColor(this.projectFilter.kind !== 'all' ? this.palette.controlTint : this.palette.subtle)
+                  .bindMenu(this.ProjectFilterMenu);
                 }
-                .height(30)
-                .padding({ left: 10, right: 9 })
-                .borderRadius(999)
-                .backgroundColor(this.agentFilter !== undefined ? this.palette.controlTint : this.palette.subtle)
-                .bindMenu(this.AgentFilterMenu);
-              }
 
-              if (this.hasActiveFilters()) {
-                Text(projectStrings(this.lang()).clearFilters)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.control)
-                  .padding({ left: 6, right: 6 })
-                  .onClick((): void => this.clearFilters());
+                if (this.agentFacets().length > 1 || (IOS_PARITY_UI && this.agentFilter !== undefined)) {
+                  Row({ space: 6 }) {
+                    if (this.agentFilter !== undefined && agentMarkMedia(this.agentFilter, this.isDark) !== null) {
+                      Image(agentMarkMedia(this.agentFilter, this.isDark) as Resource)
+                        .width(13)
+                        .height(13)
+                        .objectFit(ImageFit.Contain);
+                    } else {
+                      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.agentFilter !== undefined ? this.palette.control : this.palette.ink2 });
+                    }
+                    Text(this.activeAgentChipLabel())
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(this.agentFilter !== undefined ? FontWeight.Medium : FontWeight.Regular)
+                      .fontColor(this.agentFilter !== undefined ? this.palette.control : this.palette.ink2)
+                      .maxLines(1);
+                    YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.palette.ink3 });
+                  }
+                  .height(30)
+                  .padding({ left: 10, right: 9 })
+                  .borderRadius(999)
+                  .backgroundColor(this.agentFilter !== undefined ? this.palette.controlTint : this.palette.subtle)
+                  .bindMenu(this.AgentFilterMenu);
+                }
+
+                if (this.hasActiveFilters()) {
+                  Text(projectStrings(this.lang()).clearFilters)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.control)
+                    .padding({ left: 6, right: 6 })
+                    .onClick((): void => this.clearFilters());
+                }
               }
+              .padding({ left: 16, right: 16, bottom: 8 });
             }
-            .padding({ left: 16, right: 16, bottom: 8 });
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%');
           }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%');
         }
 
         // Archived sessions list
@@ -653,7 +712,7 @@ export struct ArchivedSessionsPage {
                     if (this.selecting) {
                       Stack({ alignContent: Alignment.Center }) {
                         if (this.isSelected(session.id)) {
-                          YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+                          YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
                         }
                       }
                       .width(22)
@@ -732,6 +791,7 @@ export struct ArchivedSessionsPage {
                         .height(32)
                         .borderRadius(10)
                         .backgroundColor(this.palette.subtle)
+                        .enabled(this.canChange([session]))
                         .onClick((): void => { void this.restoreSessions([session]); });
 
                         Stack({ alignContent: Alignment.Center }) {
@@ -741,7 +801,10 @@ export struct ArchivedSessionsPage {
                         .height(32)
                         .borderRadius(10)
                         .backgroundColor(this.palette.dangerTint)
-                        .onClick((): void => { this.deleteTarget = { sessions: [session] }; });
+                        .enabled(this.canChange([session]))
+                        .onClick((): void => {
+                          if (this.canChange([session])) this.deleteTarget = { sessions: [session] };
+                        });
                       }
                     }
                   }
@@ -762,11 +825,13 @@ export struct ArchivedSessionsPage {
                   .bindContextMenu(this.RowContextMenu(session), ResponseType.LongPress);
                 }
                 .swipeAction({
-                  end: !this.selecting ? { builder: (): void => this.RowSwipeEnd(session) } : undefined,
+                  end: !this.selecting && this.canChange([session]) ? { builder: (): void => this.RowSwipeEnd(session) } : undefined,
                 });
               }, (session: SessionSummary): string =>
                 `${session.id}:${session.title}:${this.query}:${this.selecting ? 1 : 0}:${this.isSelected(session.id) ? 1 : 0}`);
-            }, (group: ArchivedDateGroup): string => `${group.key}:${group.sessions.length}`);
+            }, (group: ArchivedDateGroup): string => IOS_PARITY_UI
+              ? JSON.stringify([group.key, group.sessions.map(row => [row.id, row.title, row.updatedAt, row.archivedAt])])
+              : `${group.key}:${group.sessions.length}`);
           }
 
           ListItem() {
@@ -785,6 +850,10 @@ export struct ArchivedSessionsPage {
       if (this.selecting) {
         Row() {
           Row({ space: 10 }) {
+            if (IOS_PARITY_UI) {
+              Text(projectStrings(this.lang()).nSelected.replace('{n}', String(this.selectedSessionObjects().length)))
+                .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2).flexShrink(1);
+            }
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
                 YuyuIcon({ icon: 'undo', iconSize: 15, tint: this.palette.ink });
@@ -798,8 +867,8 @@ export struct ArchivedSessionsPage {
             .height(40)
             .borderRadius(13)
             .backgroundColor(this.palette.subtle)
-            .enabled(this.selectedIds.length > 0)
-            .opacity(this.selectedIds.length > 0 ? 1 : 0.45)
+            .enabled(this.canChangeSelection())
+            .opacity(this.canChangeSelection() ? 1 : 0.45)
             .onClick((): void => { void this.restoreSessions(this.selectedSessionObjects()); });
 
             Button({ type: ButtonType.Normal }) {
@@ -815,11 +884,11 @@ export struct ArchivedSessionsPage {
             .height(40)
             .borderRadius(13)
             .backgroundColor(this.palette.dangerStrong)
-            .enabled(this.selectedIds.length > 0)
-            .opacity(this.selectedIds.length > 0 ? 1 : 0.45)
+            .enabled(this.canChangeSelection())
+            .opacity(this.canChangeSelection() ? 1 : 0.45)
             .onClick((): void => {
               const list = this.selectedSessionObjects();
-              if (list.length > 0) this.deleteTarget = { sessions: list };
+              if (this.canChange(list)) this.deleteTarget = { sessions: list };
             });
           }
           .width('100%')

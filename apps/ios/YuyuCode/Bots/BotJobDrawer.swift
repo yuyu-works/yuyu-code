@@ -75,6 +75,7 @@ struct BotJobDrawer: View {
                 title: Text("Agent"), art: AnyView(AgentMark(agent ?? live.agentId, size: 20)),
                 value: agentName(on: place.target)
               ) { agents(on: place.target) }
+              .truncationMode(.head)
               Toggle(isOn: $worktree) {
                 Label {
                   BotRowText(Text("In a worktree"), note: Text("On a branch of its own, away from your checkout"))
@@ -180,7 +181,7 @@ struct BotJobDrawer: View {
     guard let agent else { return BotDisplay.modelDisplayName(for: live, on: host) }
     let name = known(target)?.agentName(agent) ?? target.agents.first { $0.id == agent }?.name ?? agent
     guard let model else { return name }
-    return known(target)?.formatModelChoiceLabel(agentId: agent, model: model)
+    return known(target)?.modelTitle(model, agentId: agent).words
       ?? AgentProviderRouting.formatModelChoiceLabel(
         agentId: agent,
         rawValue: model,
@@ -213,20 +214,19 @@ struct BotJobDrawer: View {
             model = nil
           }
         }
-        var row = PopItem.more(
-          choice.name,
-          [
-            .row(String(localized: "Agent default"), on: agent == choice.id && model == nil) {
-              agent = choice.id
-              model = nil
-            }
-          ]
-            + models.map { item in
-              .row(item.name, on: agent == choice.id && model == item.value) {
-                agent = choice.id
-                model = item.value
-              }
-            })
+        let byDefault = PopItem.row(String(localized: "Agent default"), on: agent == choice.id && model == nil) {
+          agent = choice.id
+          model = nil
+        }
+        let computer = known(target)
+        let listed = models.map { item in
+          let title = computer?.modelTitle(item.value, agentId: choice.id).words ?? item.name
+          return PopItem.row(title, on: agent == choice.id && model == item.value) {
+            agent = choice.id
+            model = item.value
+          }
+        }
+        var row = PopItem.more(choice.name, [byDefault] + listed)
         row.art = AnyView(AgentMark(choice.id, size: 18))
         row.on = agent == choice.id
         return row
@@ -279,7 +279,7 @@ struct BotJobDrawer: View {
       .disabled(!host.state.isConnected)
       .drawer(isPresented: $adding) {
         BotAddPlacesDrawer(host: host, name: bot.name, existing: bot.effectiveGrants) { added in
-          host.saveBot(bot.id, BotChanges(grants: BotGrant.merging(bot.effectiveGrants, with: added)))
+          host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: added)) }
         }
       }
     }

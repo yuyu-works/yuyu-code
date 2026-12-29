@@ -10,13 +10,27 @@ import {
   type SettingId,
 } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
-import { WORKBENCH_MIGRATION } from '@shared/yuyu/features'
+import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
+import * as features from '@shared/yuyu/features'
+import { AgentPage } from '@renderer/features/settings/agent-page'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
+import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import UsagePage from '@renderer/features/usage/usage-page'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
+import {
+  HostScopeContext,
+  hostScope,
+  LOCAL_SCOPE,
+  useSettingsHostStore,
+} from '@renderer/stores/host-scope'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { hostSettingsPart } from '@shared/remote/host-admin'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import { setUsageView } from '@renderer/stores/usage'
 import {
@@ -63,7 +77,11 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       for (const [alias, expectedSection, expectedRow] of [
         ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
-        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline'],
+        [
+          'migration',
+          'storage',
+          features.WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline',
+        ],
       ] as const) {
         act(() => openSettings(alias))
         await settle()
@@ -80,6 +98,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         'always-allow-sites',
         'always-allow-devices',
         'always-allow-apps',
+        'blocked-apps',
         'always-allow-artifacts',
         'always-allow-project-config',
       ] as const) {
@@ -195,6 +214,7 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'appearance.sidebar-plugin-pages',
   'appearance.toolbar-plugin-buttons',
   'account.plan',
+  'appearance.effort-translated',
   'account.devices',
   'account.storage',
   'account.points',
@@ -391,5 +411,287 @@ describe('Settings links', () => {
       setUsageView('usage')
       guard.restore()
     }
+  })
+
+  it('shows the restart action in Advanced on this computer, finds it by search, and hides it for another computer', async () => {
+    applyLanguage('en')
+    seedStores()
+    useSettingsHostStore.setState({ hostId: null })
+    const restartSpy = vi.fn(async () => {})
+    const originalApp = window.kettu.app
+    Object.defineProperty(window.kettu, 'app', {
+      value: new Proxy(originalApp, {
+        get(target, key) {
+          if (key === 'restart') return restartSpy
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+    openSettings('advanced')
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const row = view.baseElement.querySelector('[data-setting-row="restart"]')
+      expect(row).not.toBeNull()
+      const button = row!.querySelector('button')
+      expect(button).not.toBeNull()
+      act(() => {
+        fireEvent.click(button!)
+      })
+      await settle()
+      expect(restartSpy).toHaveBeenCalledTimes(1)
+
+      // Searching finds the restart action in both English and Chinese.
+      const search = view.baseElement.querySelector<HTMLInputElement>(
+        '.kettu-settings__search input',
+      )
+      expect(search).not.toBeNull()
+      act(() => {
+        fireEvent.change(search!, { target: { value: 'restart' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain(`Restart ${PRODUCT_NAME}`)
+
+      applyLanguage('zh-CN')
+      act(() => {
+        fireEvent.change(search!, { target: { value: '重启' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain(`重启${PRODUCT_NAME_ZH}`)
+
+      // Viewing another computer's settings hides the restart action (in both page and search).
+      act(() => {
+        fireEvent.change(search!, { target: { value: '' } })
+        useSettingsHostStore.setState({ hostId: 'studio' })
+        openSettings('advanced')
+      })
+      await settle()
+      expect(view.baseElement.querySelector('[data-setting-row="restart"]')).toBeNull()
+      act(() => {
+        fireEvent.change(search!, { target: { value: '重启' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).not.toContain(`重启${PRODUCT_NAME_ZH}`)
+    } finally {
+      Object.defineProperty(window.kettu, 'app', {
+        value: originalApp,
+        configurable: true,
+      })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+
+  it('scopes Conversation host settings and thinking translation agents to the selected remote host (#11494)', async () => {
+    applyLanguage('en')
+    seedStores()
+    const studioHostId = 'studio'
+    const remotePart = {
+      ...hostSettingsPart(DEFAULT_SETTINGS),
+      general: {
+        ...hostSettingsPart(DEFAULT_SETTINGS).general,
+        sessionTitles: false,
+      },
+    }
+    const remotePatches: unknown[] = []
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const agentsProxy = new Proxy(originalAgents, {
+      get(target, key) {
+        if (key === 'request') {
+          return async (method: string) => {
+            if (method === 'agents.lightAgents') return { agents: [] }
+            return new Promise(() => {})
+          }
+        }
+        return Reflect.get(target, key)
+      },
+    })
+    const hostsProxy = new Proxy(originalHosts, {
+      get(target, key) {
+        if (key === 'request') {
+          return async (hostId: string, method: string, params?: Record<string, unknown>) => {
+            if (hostId !== studioHostId) return new Promise(() => {})
+            if (method === 'settings.get') return remotePart
+            if (method === 'settings.update') {
+              remotePatches.push(params?.patch)
+              return {
+                ...remotePart,
+                general: {
+                  ...remotePart.general,
+                  ...((params?.patch as { general?: Record<string, unknown> } | undefined)
+                    ?.general ?? {}),
+                },
+              }
+            }
+            if (method === 'agents.lightAgents') {
+              return { agents: [{ agentId: 'opencode', name: 'OpenCode' }] }
+            }
+            if (method === 'host.info')
+              return { version: '0.1.109', sharing: false, updates: false }
+            return new Promise(() => {})
+          }
+        }
+        return Reflect.get(target, key)
+      },
+    })
+    Object.defineProperty(window.kettu, 'agents', { value: agentsProxy, configurable: true })
+    Object.defineProperty(window.kettu, 'hosts', { value: hostsProxy, configurable: true })
+
+    useAgentOptionsStore.setState({
+      hosts: {
+        [studioHostId]: {
+          opencode: {
+            agentId: 'opencode',
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                value: 'gpt-5-mini',
+                choices: [{ value: 'gpt-5-mini', name: 'GPT-5 mini' }],
+              },
+            ],
+            remembered: {},
+            levels: {},
+            pinned: [],
+            observedAt: 1,
+          },
+        },
+      },
+    })
+    useAgentProvidersStore.setState({
+      byHost: {
+        [studioHostId]: { providers: [], configs: {}, loaded: true, loading: false },
+      },
+    })
+
+    // Pre-populate studio scope settings as loaded with sessionTitles=false so localize-upstream-titles reflects studio.
+    const studioScope = hostScope(studioHostId)
+    studioScope.useSettingsStore.setState((s) => ({
+      ...s,
+      loaded: true,
+      error: null,
+      settings: {
+        ...s.settings,
+        general: { ...s.settings.general, sessionTitles: false },
+      },
+    }))
+
+    openSettings('conversation')
+    openHostSettings(studioHostId)
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+
+      // Switching HostPicker while on Conversation must stay on Conversation.
+      expect(useViewStore.getState().settings.section).toBe('conversation')
+      expect(useSettingsHostStore.getState().hostId).toBe(studioHostId)
+      expect(view.baseElement.textContent).toContain('apply to Studio')
+
+      // Thinking translation model dropdown loads remote host lightAgents (OpenCode), not local [].
+      const translationTrigger = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="thinking-translation-model"] button[aria-haspopup="menu"]',
+      )
+      expect(translationTrigger).not.toBeNull()
+      act(() => {
+        fireEvent.click(translationTrigger!)
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain('OpenCode')
+
+      // Auto-translate thoughts must NOT report "No agent can translate thinking" when studio has OpenCode.
+      const autoTranslateRow = view.baseElement.querySelector(
+        '[data-setting-row="auto-translate-thoughts"]',
+      )
+      expect(autoTranslateRow).not.toBeNull()
+      expect(autoTranslateRow!.textContent).not.toContain('No agent can translate thinking')
+
+      // Localize upstream titles switch reflects studio's sessionTitles=false (disabled).
+      const localizeSwitch = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="localize-upstream-titles"] [role="switch"]',
+      )
+      expect(localizeSwitch?.disabled).toBe(true)
+
+      // Toggling prompt-suggestions updates studio (remote), not only local.
+      const promptSuggestionsSwitch = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="prompt-suggestions"] [role="switch"]',
+      )
+      expect(promptSuggestionsSwitch).not.toBeNull()
+      act(() => {
+        fireEvent.click(promptSuggestionsSwitch!)
+      })
+      await settle()
+      expect(remotePatches).toContainEqual({ general: { promptSuggestions: false } })
+
+      guard.expectNoCrash('Settings › Conversation on remote host')
+    } finally {
+      Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+})
+
+describe('Agent subscription details', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps back and rename available while the selected computer reconnects', async () => {
+    vi.spyOn(features, 'SUBSCRIPTION_ACCOUNTS', 'get').mockReturnValue(true)
+    seedStores()
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({
+      status: { ...status, hosts: [{ ...status.hosts![0]!, connection: { state: 'connecting' } }] },
+    })
+    useAgentsStore.setState(({ byId }) => ({
+      byId: {
+        ...byId,
+        codex: {
+          ...byId.codex!,
+          account: { kind: 'account', label: 'Pro', email: null },
+          subscription: { renews: false },
+        },
+      },
+    }))
+    const { container } = render(
+      <HostScopeContext.Provider value={{ ...LOCAL_SCOPE, hostId: 'studio' }}>
+        <AgentPage agentId="codex" />
+      </HostScopeContext.Provider>,
+    )
+    await settle()
+    expect(container.querySelector<HTMLButtonElement>('.k-detail-calendar')?.disabled).toBe(true)
+    for (const selector of ['.k-back', '.k-title-edit button']) {
+      const button = container.querySelector<HTMLButtonElement>(selector)!
+      expect(button.disabled).toBe(false)
+      expect.soft(button.closest('[inert]') === null, selector).toBe(true)
+    }
+  })
+
+  it('omits the date and email hint for an API key alone', async () => {
+    vi.spyOn(features, 'SUBSCRIPTION_ACCOUNTS', 'get').mockReturnValue(true)
+    seedStores()
+    useAgentsStore.setState(({ byId }) => ({
+      byId: {
+        ...byId,
+        codex: {
+          ...byId.codex!,
+          account: { kind: 'api_key', label: 'API Key', email: null },
+          apiKey: { set: true, providers: false },
+        },
+      },
+    }))
+    const { container } = render(<AgentPage agentId="codex" />)
+    await settle()
+    expect(container.querySelector('.k-detail-page')?.textContent).toContain('API Key')
+    expect(screen.queryByText(i18n.t('agents:detail.private'))).toBeNull()
   })
 })

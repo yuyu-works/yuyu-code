@@ -22,6 +22,8 @@ import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { ChoiceMenu } from './ChoiceMenu';
+import type { ChoiceMenuItem } from './ChoiceMenu';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -174,6 +176,20 @@ export struct ArtifactCommentsSheet {
     }
   }
 
+  private sendTargetMenuItems(): ChoiceMenuItem[] {
+    return this.sendTargets().slice(0, 8).map((s: SessionSummary): ChoiceMenuItem => ({
+      key: `st-${s.id}`,
+      label: s.title,
+      selected: s.id === this.selectedSessionId,
+      action: (): void => { this.selectedSessionId = s.id; },
+    }));
+  }
+
+  @Builder
+  private SendTargetMenu() {
+    ChoiceMenu({ items: this.sendTargetMenuItems(), lang: this.language });
+  }
+
   build() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
@@ -213,7 +229,7 @@ export struct ArtifactCommentsSheet {
               Column({ space: 8 }) {
                 Row({ space: 8 }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    Text(`${idx + 1}`).fontSize(11).fontWeight(600).fontColor('#FFFFFF');
+                    Text(`${idx + 1}`).fontSize(11).fontWeight(600).fontColor(thread.resolvedAt !== null ? '#FFFFFF' : this.palette.onFill);
                   }
                   .width(22).height(22).borderRadius(11)
                   .backgroundColor(thread.resolvedAt !== null ? this.palette.faint : this.palette.control);
@@ -299,10 +315,7 @@ export struct ArtifactCommentsSheet {
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
             }
             .alignItems(HorizontalAlign.Start).layoutWeight(1)
-            .bindMenu(this.sendTargets().slice(0, 8).map((s: SessionSummary): MenuElement => ({
-              value: (s.id === this.selectedSessionId ? '✓ ' : '') + s.title,
-              action: (): void => { this.selectedSessionId = s.id; },
-            })));
+            .bindMenu(this.SendTargetMenu);
             Button(`${this.copy().send} (${this.pendingUnsentThreads().length})`)
               .height(36).fontSize(13.5).fontWeight(600)
               .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
@@ -423,9 +436,9 @@ export struct ArtifactVersionsSheet {
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
                     if (v.version === this.headVersion) {
                       Text(this.copy().latestTag).fontSize(10.5).fontWeight(600)
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.ink2)
                         .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-                        .borderRadius(6).backgroundColor(this.palette.controlTint);
+                        .borderRadius(6).backgroundColor(this.palette.subtle);
                     }
                   }
                   Text(v.author !== undefined

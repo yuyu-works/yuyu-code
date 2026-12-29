@@ -24,6 +24,11 @@ struct ComposerQueue: View {
   var keyboardFocused: Bool = false
   /// Whether the queue sits directly above `ComposerTray` and can tuck behind its upper edge.
   var tuckedUnderTray: Bool = true
+  var board: SessionBoardWork?
+  var openBoard: (() -> Void)?
+
+  private var hasWork: Bool { openBoard != nil && board?.hasWork == true }
+  private var extraHeight: CGFloat { hasWork ? max(0, 44 - CGFloat(ComposerQueueStackLayout.topBarHeight)) : 0 }
 
   @State private var selected: String?
   @State private var scrollOffset: Double = 0
@@ -63,7 +68,8 @@ struct ComposerQueue: View {
   }
 
   private var topBarReserve: CGFloat {
-    showsTopBar ? CGFloat(ComposerQueueStackLayout.topBarHeight + ComposerQueueStackLayout.topBarSpacing) : 0
+    showsTopBar
+      ? extraHeight + CGFloat(ComposerQueueStackLayout.topBarHeight + ComposerQueueStackLayout.topBarSpacing) : 0
   }
 
   private var bottomTuck: CGFloat {
@@ -82,7 +88,7 @@ struct ComposerQueue: View {
   }
 
   private var containerHeight: CGFloat {
-    totalVisibleHeight + bottomTuck
+    totalVisibleHeight + bottomTuck + extraHeight
   }
 
   private var frontIndex: Int {
@@ -108,7 +114,7 @@ struct ComposerQueue: View {
     ZStack(alignment: .top) {
       if showsTopBar {
         floatingTopBar
-          .frame(height: CGFloat(ComposerQueueStackLayout.topBarHeight))
+          .frame(height: CGFloat(ComposerQueueStackLayout.topBarHeight) + extraHeight)
           .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin))
           .zIndex(200)
           .transition(.opacity)
@@ -197,7 +203,11 @@ struct ComposerQueue: View {
           pausedBadge
         }
         if effectiveOpen {
-          if queue.count > capacity && !paused {
+          if paused && hasWork {
+            Text(verbatim: String(queue.count))
+              .monospacedDigit()
+              .accessibilityLabel(Text("\(queue.count) queued"))
+          } else if queue.count > capacity && !paused {
             let start = min(queue.count, frontIndex + 1)
             let end = min(queue.count, start + capacity - 1)
             Text(verbatim: "\(start)–\(end) / \(queue.count)")
@@ -234,15 +244,21 @@ struct ComposerQueue: View {
       .frame(height: 24)
       .background(Palette.app.opacity(0.92), in: Capsule())
       .overlay(Capsule().strokeBorder(Palette.lineSubtle, lineWidth: 0.5))
+      .layoutPriority(1)
 
-      Spacer(minLength: 4)
+      if hasWork, let board, let openBoard {
+        BoardWorkButton(work: board, compact: true, open: openBoard)
+          .frame(maxWidth: .infinity, alignment: effectiveOpen ? .center : .trailing)
+      } else {
+        Spacer(minLength: 4)
+      }
 
       if effectiveOpen {
         Button {
           collapseStack()
         } label: {
           HStack(spacing: 3) {
-            Text("Collapse")
+            if !hasWork || !paused { Text("Collapse") }
             Image(icon: .chevronDown).font(Typography.icon(11.5, .semibold))
           }
           .font(.system(size: 11.5, weight: .medium))
@@ -255,6 +271,9 @@ struct ComposerQueue: View {
           .contentShape(Capsule().inset(by: -6))
         }
         .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: hasWork ? 44 : 24)
+        .contentShape(Rectangle())
+        .layoutPriority(1)
         .accessibilityLabel("Collapse")
       }
     }
@@ -1101,13 +1120,34 @@ private struct QueueStackCard: View {
 }
 
 /// Messages the computer has not taken: those written while it is being reached again, each
-/// removable, which go in order once it is back, and those on their way.
+/// removable, which go in order once it is back, and those on their way. A switch of agent
+/// waits for the current turn to finish.
 struct HeldMessages: View {
   let model: SessionModel
 
   var body: some View {
     ComposerTab {
       VStack(alignment: .leading, spacing: 4) {
+        ForEach(model.unconfirmed) { message in
+          HStack(spacing: 8) {
+            Image(icon: .clock).font(Typography.icon(14)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(verbatim: message.text.isEmpty ? (message.comments.first?.note ?? "") : message.text)
+                .font(.system(size: 14.5)).foregroundStyle(Palette.ink).lineLimit(1)
+              (model.host.state.isConnected ? Text("Checking whether it arrived") : Text("Checks when it is back"))
+                .font(.caption).foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 4)
+            Button {
+              withAnimation(.easeOut(duration: 0.18)) { model.putBackUnconfirmed(message) }
+            } label: {
+              Image(icon: .undo).font(Typography.icon(14)).foregroundStyle(Palette.ink3)
+                .frame(width: 30, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Put back in the message box")
+          }
+        }
         ForEach(model.heldCards) { message in
           HStack(spacing: 8) {
             Group {
@@ -1144,6 +1184,9 @@ struct HeldMessages: View {
   private func what(_ message: HeldMessage) -> Text {
     if message.isSending { return Text("Sending…") }
     guard let agent = message.switchTo?.agentId else { return Text("Sends when it is back") }
+    if model.host.state.isConnected {
+      return Text("Goes to \(model.host.agentName(agent)) after this turn")
+    }
     return Text("Goes to \(model.host.agentName(agent)) when it is back", tableName: "Yuyu")
   }
 }

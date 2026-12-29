@@ -14,7 +14,9 @@ import type {
   BotWorkspaceFileContent,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import { attachmentName, pickAttachments } from '../state/AttachmentPicker';
+import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings, byteSizeText, relativeTimeText } from '../theme/BotV2Strings';
@@ -81,7 +83,7 @@ export struct BotSpaceView {
     try {
       this.space = await this.store.botSpaceList(this.hostId, this.bot.id);
     } catch (error) {
-      this.loadError = (error as Error).message;
+      this.loadError = friendlyErrorWords(error, this.lang);
     } finally {
       this.loading = false;
     }
@@ -102,7 +104,7 @@ export struct BotSpaceView {
     try {
       this.previewContent = await this.store.botWorkspaceRead(this.hostId, this.bot.id, entry.path);
     } catch (error) {
-      this.previewError = (error as Error).message;
+      this.previewError = friendlyErrorWords(error, this.lang);
     } finally {
       this.previewLoading = false;
     }
@@ -132,7 +134,7 @@ export struct BotSpaceView {
       this.store.showToast(botV2Strings(this.lang).uploadedFileToast.replace('{name}', name), '', undefined, 'upload');
       await this.reloadSpace();
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
     } finally {
       this.uploading = false;
     }
@@ -143,10 +145,19 @@ export struct BotSpaceView {
     this.cleaning = true;
     try {
       const removed = await this.store.botWorkspaceClean(this.hostId, this.bot.id, 'tmp');
-      this.store.showToast(botV2Strings(this.lang).cleanedTempToast.replace('{n}', String(removed)), '', undefined, 'trash');
+      this.store.showToast(
+        formatBotCount(
+          removed,
+          botV2Strings(this.lang).cleanedTempOneToast,
+          botV2Strings(this.lang).cleanedTempToast,
+        ),
+        '',
+        undefined,
+        'trash',
+      );
       await this.reloadSpace();
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
     } finally {
       this.cleaning = false;
     }
@@ -348,7 +359,7 @@ export struct BotSpaceView {
               Row() {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -500,7 +511,7 @@ export struct BotSpaceView {
             Row() {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.control,
+                color: this.palette.ink3,
                 dotGridSize: 16,
                 reduceMotion: this.store.reduceMotion,
               });
@@ -570,8 +581,11 @@ export struct BotSpaceView {
 
           // Bottom summary footer
           ListItem() {
-            Text(botV2Strings(this.lang).filesSummaryFooter
-              .replace('{n}', String(botSpaceTotalFileCount(this.space)))
+            Text(formatBotCount(
+              botSpaceTotalFileCount(this.space),
+              botV2Strings(this.lang).fileSummaryFooter,
+              botV2Strings(this.lang).filesSummaryFooter,
+            )
               .replace('{size}', byteSizeText(this.space.totalBytes))
               .replace('{host}', this.hostName()))
               .fontSize(scaledFont(12, this.store.textSizeIndex))

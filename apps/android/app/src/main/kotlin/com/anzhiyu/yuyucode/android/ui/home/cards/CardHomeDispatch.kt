@@ -44,24 +44,31 @@ internal class CardHomeDispatch(
     }
 
     init {
-        val hosts = buildBotHomeHostSnapshots(snapshot.groups.associate { it.id to it.hostState })
-        val owners = bots.associateBy { it.key }
-        val projects = snapshot.allFlatEditableItems.filter { it.project != null }.associateBy { it.id }
-        for (group in snapshot.groups) {
+        // A cached Bot from a removed computer or another account cannot opt work into a project.
+        val groups = snapshot.groups.filter { it.host.isPairedBotHomeHost }
+        val hosts = buildBotHomeHostSnapshots(groups.associate { it.id to it.hostState })
+        val owners = bots.filter { it.host.isPairedBotHomeHost }.associateBy { it.key }
+        // Pinned projects are displayed but no longer part of the flat editing order.
+        val projects = (snapshot.allDisplayedItems + snapshot.allFlatEditableItems)
+            .filter { it.project != null }.associateBy { it.id }
+        for (group in groups) {
             val state = group.hostState
             for (session in state.sessions.distinctBy { it.id }) {
                 if (!session.isBotWork || session.prepared != null || state.isSessionArchived(session.id)) continue
                 val ref = session.bot ?: continue
                 val owner = owners["${resolveBotHomeHost(group.id, ref, hosts)}/${ref.botId}"]
                 val projectId = "${group.id}/${if (session.scratch) ":none" else session.projectPath}"
-                val project = if (session.isBotWorkListedInProject(owner?.bot)) projects[projectId] else null
+                val project = if (session.isBotWorkListedInProject(owner?.bot)) {
+                    projects[projectId]
+                        ?: session.projectOwner?.let { projects["${group.id}/$it"] }
+                } else null
                 if (project == null && owner == null) continue
-                val node = indexWork(projectId, HomeNode(group.host, state, session))
+                val node = indexWork(project?.id ?: projectId, HomeNode(group.host, state, session))
                 val asks = questions.forNode(node)
                 val row = CardHomeRow(
                     key = node.stableListKey, title = node.title, agent = session.agentId.ifBlank { owner?.bot?.agentId.orEmpty() },
                     node = node, bot = owner, project = project, route = AppRoute.Session(SessionRef(group.id, session.id)),
-                    waiting = asks.size, request = asks.firstHeadline(),
+                    waiting = asks.size, request = asks.firstHeadline(), decides = asks.firstDecides(),
                 )
                 if (project != null) byProject.getOrPut(project.id) { mutableListOf() }.add(row)
                 else if (owner != null) byBot.getOrPut(owner.key) { mutableListOf() }.add(row)

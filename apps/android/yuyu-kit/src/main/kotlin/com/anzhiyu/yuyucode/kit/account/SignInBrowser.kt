@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 class SignInBrowser(private val scope: CoroutineScope) {
     private class Page(address: String) {
         val state = stateOf(address)
+        val redirect = YuyuAccount.parseQueryParams(address)["redirect_uri"] ?: AccountService.DEFAULT_REDIRECT_URI
         val callback = CompletableDeferred<String>()
 
         /** The answer to another sign-in has just put the app in front of it, and the user has not left it. */
@@ -43,12 +44,18 @@ class SignInBrowser(private val scope: CoroutineScope) {
     fun take(callbackUrl: String): Boolean {
         stay()
         val own = waiting ?: return false
-        if (stateOf(callbackUrl) != own.state) {
+        if (own.state == null || !YuyuAccount.matchesExpectedCallback(callbackUrl, own.state, own.redirect)) {
             own.isCovered = true
             return true
         }
         waiting = null
         return own.callback.complete(callbackUrl)
+    }
+
+    /** A link brought the app forward without the user leaving the browser. */
+    fun cover() {
+        stay()
+        waiting?.isCovered = true
     }
 
     /** The user is back in the app, and has left the browser unless a callback comes right after. */

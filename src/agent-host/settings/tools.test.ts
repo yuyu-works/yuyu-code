@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { PRIVACY_SCREEN } from '@shared/yuyu/features'
+import { SettingsStore } from '../../main/settings'
+import { answerSettingsCall } from '../../main/settings-call'
 import { pluginCatalog } from '../host/plugin-catalog'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { toolSettings } from '../plugins/profile-policy'
@@ -108,7 +114,7 @@ function makeTools(
     english: (key) => key,
     ...over,
   }
-  return { tools: new SettingsTools(deps), applied, readFile: () => file }
+  return { deps, tools: new SettingsTools(deps), applied, readFile: () => file }
 }
 
 it('hides injected fields from find, open and change even under full access', async () => {
@@ -527,6 +533,203 @@ describe('SettingsTools changes to several rows of one list', () => {
     })
     return { tools, recorded, file: () => file }
   }
+
+  // Exercise all three routes with a real clipboard edit. Include synthetic fields at
+  // the settings boundary for rows the catalog never lets an agent change directly.
+  for (const route of ['answer', 'undo', 'direct'] as const) {
+    it.each([
+      ['clipboard', { remoteDesktop: { shareClipboard: true } }],
+      ['tightening', { remoteDesktop: { autoLockOnDisconnect: true } }],
+      ['desktop', { remoteDesktop: { enabled: true } }],
+      ['lock', { remoteDesktop: { autoLockOnDisconnect: false } }],
+      ['privacy', { remoteDesktop: { privacyScreen: false } }],
+      ['automation', { computerUse: { allowRemoteAgentAutomation: true } }],
+    ] as const)(`checks the device before a settings ${route} for %s`, async (name, patch) => {
+      const dir = await mkdtemp(join(tmpdir(), 'paired-settings-'))
+      const settings = await SettingsStore.load(dir)
+      onTestFinished(async () => {
+        await settings.flush()
+        await rm(dir, { recursive: true, force: true })
+      })
+      const disk = async () => {
+        await settings.flush()
+        return readFile(join(dir, 'settings.json'), 'utf8')
+      }
+      const enable = name === 'clipboard'
+      settings.update({
+        remoteDesktop: {
+          shareClipboard: route === 'undo' ? enable : !enable,
+          autoLockOnDisconnect: name !== 'tightening',
+          privacyScreen: true,
+        },
+      })
+      let remote = true
+      let undo: SettingChangeItem[] = []
+      const changed = vi.fn()
+      const beforeChange = vi.fn()
+      const owner = { settings, desktop: true, facts: () => ({}), changed, beforeChange }
+      const settle = vi.fn()
+      const recorded = vi.fn((_: string, items: SettingChangeItem[]) => {
+        undo = items
+        return 'line'
+      })
+      const tools = new SettingsTools({
+        ...makeTools().deps,
+        directAccess: () => route !== 'answer',
+        localTurn: () => (route === 'direct' ? !remote : remote),
+        read: async () => ({ desktop: true, file: settings.get(), facts: {} }),
+        apply: async (edit, paired) => {
+          const extra: SettingsPatch =
+            name === 'clipboard' || (route === 'undo' && !undo.length) ? {} : patch
+          const call = {
+            kind: 'change',
+            remote: paired,
+            patch: { ...extra, remoteDesktop: { ...edit.remoteDesktop, ...extra.remoteDesktop } },
+          }
+          const answer = await answerSettingsCall(call, owner)
+          if ('error' in answer) throw new Error(answer.error)
+          return answer.result
+        },
+        ask: () => ({ entryId: 'card', answer: Promise.resolve({ decision: 'change', remote }) }),
+        settle,
+        recorded,
+      })
+      const change = (value: boolean) =>
+        tools.call(caller, CHANGE_SETTINGS, {
+          changes: [{ id: 'remote.remote-desktop-clipboard', value }],
+        })
+      if (route === 'undo') {
+        expect((await change(!enable)).isError).not.toBe(true)
+        expect(undo).toHaveLength(1)
+        changed.mockClear()
+        beforeChange.mockClear()
+        recorded.mockClear()
+      }
+      const before = await disk()
+      if (name === 'tightening') {
+        if (route === 'undo') await tools.undo(undo, true)
+        else expect((await change(false)).isError).not.toBe(true)
+        expect(settings.get().remoteDesktop).toMatchObject({
+          shareClipboard: false,
+          autoLockOnDisconnect: true,
+        })
+        expect(changed).toHaveBeenCalledOnce()
+        expect(await disk()).not.toBe(before)
+        return
+      }
+      const reason = /that computer|那台电脑/
+      if (route === 'undo') {
+        await expect(tools.undo(undo, true)).rejects.toThrow(reason)
+      } else {
+        const result = await change(enable)
+        expect(result.isError).toBe(true)
+        expect(result.content).toEqual([{ type: 'text', text: expect.stringMatching(reason) }])
+        expect(JSON.stringify(result.content)).not.toContain('\\n    at ')
+        if (route === 'answer') {
+          expect(settle).toHaveBeenCalledWith('s1', 'card', {
+            kind: 'failed',
+            message: expect.stringMatching(reason),
+          })
+        }
+      }
+      expect(beforeChange).not.toHaveBeenCalled()
+      expect(changed).not.toHaveBeenCalled()
+      expect(recorded).not.toHaveBeenCalled()
+      expect(await disk()).toBe(before)
+      remote = false
+      if (route === 'undo') await tools.undo(undo, false)
+      else expect((await change(enable)).isError).not.toBe(true)
+      expect(settings.get()).toMatchObject(patch)
+      expect(settings.get().remoteDesktop.shareClipboard).toBe(enable)
+      expect(changed).toHaveBeenCalledOnce()
+      expect(await disk()).not.toBe(before)
+    })
+  }
+
+  it.each([true, false])(
+    'keeps direct settings remote if the sender changes during a read (local at start: %s)',
+    async (initiallyLocal) => {
+      const { deps } = makeTools()
+      const apply = vi.spyOn(deps, 'apply')
+      let local = initiallyLocal
+      const tools = new SettingsTools({
+        ...deps,
+        localTurn: () => local,
+        read: () => {
+          local = !local
+          return deps.read()
+        },
+      })
+      await tools.call(caller, CHANGE_SETTINGS, {
+        changes: [{ id: 'remote.remote-desktop-clipboard', value: false }],
+      })
+      expect(apply).toHaveBeenCalledWith({ remoteDesktop: { shareClipboard: false } }, true)
+    },
+  )
+
+  it.runIf(PRIVACY_SCREEN)(
+    'allows only a local confirmation or undo to turn privacy off',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'privacy-settings-'))
+      const settings = await SettingsStore.load(dir)
+      onTestFinished(async () => {
+        await settings.flush()
+        await rm(dir, { recursive: true, force: true })
+      })
+      let remote = true
+      let last: SettingChangeItem[] = []
+      const owner = { settings, desktop: true, facts: () => ({}) }
+      const tools = new SettingsTools({
+        ...makeTools().deps,
+        directAccess: () => false,
+        read: async () => ({ desktop: true, file: settings.get(), facts: {} }),
+        apply: async (patch, paired) => {
+          const answer = await answerSettingsCall({ kind: 'change', patch, remote: paired }, owner)
+          if ('error' in answer) throw new Error(answer.error)
+          return answer.result
+        },
+        ask: (_, ask) => {
+          last = ask.items
+          return { entryId: 'privacy', answer: Promise.resolve({ decision: 'change', remote }) }
+        },
+      })
+      const change = (value: boolean) =>
+        tools.call(caller, CHANGE_SETTINGS, {
+          changes: [{ id: 'remote.remote-desktop-privacy', value }],
+        })
+      expect((await change(true)).isError).not.toBe(true)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+      const enabled = last
+      await expect(tools.undo(enabled, true)).rejects.toThrow(/that computer|那台电脑/)
+      expect((await change(false)).isError).toBe(true)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+      remote = false
+      expect((await change(false)).isError).not.toBe(true)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(false)
+      await change(true)
+      await tools.undo(last, false)
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(false)
+    },
+  )
+
+  it.each([true, false])(
+    'passes the current caller to each settings write (remote: %s)',
+    async (remote) => {
+      const h = makeStoredTools(false, {})
+      const deps = (h.tools as unknown as { deps: SettingsToolsDeps }).deps
+      const apply = vi.spyOn(deps, 'apply')
+      const ask = deps.ask
+      deps.ask = (...args) => ({
+        ...ask(...args)!,
+        answer: Promise.resolve({ decision: 'change', remote }),
+      })
+      await h.tools.call(caller, CHANGE_SETTINGS, {
+        changes: [{ id: 'appearance.sidebar-overview', value: false }],
+      })
+      await h.tools.undo(h.recorded, !remote)
+      expect(apply.mock.calls.map((call) => call[1])).toEqual([remote, !remote])
+    },
+  )
 
   it.each([true, false])('applies and undoes every row (direct access: %s)', async (direct) => {
     const h = makeStoredTools(direct, {

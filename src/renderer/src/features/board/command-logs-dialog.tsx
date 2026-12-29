@@ -27,11 +27,13 @@ import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { ansiRuns, type AnsiRun } from '@renderer/features/session/entries/shell'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { shortDuration } from '@renderer/lib/format'
+import { fullTime, scheduledTime, shortDuration } from '@renderer/lib/format'
 import { formatShortcut } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { revealMessage } from '@renderer/stores/reveal'
+import { resolveScheduledFireAt } from '@shared/scheduled-tasks'
 import {
   countLinesSincePause,
   deriveEarlierBarState,
@@ -51,6 +53,7 @@ import {
   type SessionCommandRun,
 } from './command-runs-model'
 import { Clock } from './row-parts'
+import { translateTaskGuidance, useTaskStopAction } from './scheduled-task-control'
 import { useFullRun } from './use-full-run'
 import { useStopTask } from './use-stop-task'
 import { useCommandLog } from './use-task-log'
@@ -87,9 +90,9 @@ function runIcon(run: SessionCommandRun) {
   return Tick02Icon
 }
 
-function runTone(run: SessionCommandRun): 'info' | 'success' | 'danger' | 'draft' {
-  if (run.isSchedule) return 'info'
-  if (run.status === 'running') return run.kind === 'monitor' ? 'info' : 'success'
+function runTone(run: SessionCommandRun): 'live' | 'success' | 'danger' | 'draft' {
+  if (run.isSchedule) return 'draft'
+  if (run.status === 'running') return 'live'
   if (run.status === 'failed') return 'danger'
   if (run.status === 'stopped') return 'draft'
   return 'success'
@@ -189,6 +192,7 @@ const RunListItem = memo(function RunListItem({
   stoppedLabel: string
   onSelectRun: (runId: string) => void
 }) {
+  const now = useNow()
   const tone = runTone(run)
   const tailLine = useMemo(
     () => (run.isSchedule || !run.entryOutput ? null : lastLine(run.entryOutput)),
@@ -196,8 +200,13 @@ const RunListItem = memo(function RunListItem({
   )
   const subtitle = run.isSchedule ? run.command : (tailLine ?? run.command)
   const isLive = run.status === 'running'
+  const nextFireAt = isLive && run.isSchedule ? resolveScheduledFireAt(run.schedule, now) : null
   const metricText = isLive
-    ? null
+    ? run.isSchedule
+      ? nextFireAt !== null
+        ? scheduledTime(nextFireAt, now)
+        : (run.schedule?.cron ?? null)
+      : null
     : run.status === 'failed' && run.exitCode !== null
       ? `exit ${run.exitCode}`
       : run.durationMs !== null
@@ -226,8 +235,12 @@ const RunListItem = memo(function RunListItem({
               : 'kl-run-item__meta tabular'
           }
         >
-          {isLive && <TurnDots phase="working" className="kl-inline-dots" />}
-          {isLive && run.startedAt !== null ? <Clock since={run.startedAt} /> : metricText}
+          {isLive && !run.isSchedule && <TurnDots phase="working" className="kl-inline-dots" />}
+          {isLive && !run.isSchedule && run.startedAt !== null ? (
+            <Clock since={run.startedAt} />
+          ) : (
+            metricText
+          )}
         </span>
       </div>
       <div className="kl-run-item__sub">{subtitle}</div>
@@ -297,6 +310,18 @@ export function CommandLogsDialog({
     requested,
     error: stopError,
   } = useStopTask(sessionId, selectedRun?.taskId ?? '')
+  const now = useNow()
+  const stopAction = useTaskStopAction(
+    sessionId,
+    null,
+    selectedRun?.stopCapability ?? 'none',
+    selectedRun?.isSchedule ?? false,
+    selectedRun?.schedule?.survivesRestart === true,
+  )
+  const selectedFireAt =
+    selectedRun?.isSchedule && selectedRun.status === 'running'
+      ? resolveScheduledFireAt(selectedRun.schedule, now)
+      : null
 
   // 切换选中记录时在 render 阶段同步重置瞬态状态（保留用户对 Wrap 与左栏折叠的偏好）。
   const selectedId = selectedRun?.id ?? null
@@ -497,6 +522,7 @@ export function CommandLogsDialog({
   const endedRuns = filteredRuns.filter((run) => run.status !== 'running')
 
   const statusPillLabel = (run: SessionCommandRun): string => {
+    if (run.isSchedule && run.status === 'running') return t('logs.statusScheduled')
     if (run.kind === 'timer') return t('logs.statusTimer')
     if (run.kind === 'cron') return t('logs.statusCron')
     if (run.status === 'running') {
@@ -532,8 +558,13 @@ export function CommandLogsDialog({
     selectedRun !== null &&
     selectedRun.status === 'running' &&
     selectedRun.taskId !== undefined &&
-    selectedRun.stopCapability !== 'none'
-  const isAskAgent = selectedRun?.stopCapability === 'ask_agent'
+    (stopAction.mode === 'stop' || stopAction.mode === 'ask_agent')
+  const canRestartSelected =
+    selectedRun !== null &&
+    selectedRun.status === 'running' &&
+    selectedRun.taskId !== undefined &&
+    stopAction.mode === 'restart'
+  const isAskAgent = stopAction.mode === 'ask_agent'
   const hasLogContent = parsedLines.length > 0
   const readingFull = !hasLogContent && full.loading
   const readError = log.error ?? full.error
@@ -626,7 +657,7 @@ export function CommandLogsDialog({
                       {selectedRun.title}
                     </span>
                     <span className={`kl-status-pill kl-status-pill--${runTone(selectedRun)}`}>
-                      {selectedRun.status === 'running' && (
+                      {selectedRun.status === 'running' && !selectedRun.isSchedule && (
                         <TurnDots phase="working" className="kl-inline-dots" />
                       )}
                       <span>{statusPillLabel(selectedRun)}</span>
@@ -646,15 +677,38 @@ export function CommandLogsDialog({
                           onClick={stop}
                         >
                           {stopping ? (
-                            <TurnDots phase="working" className="kl-inline-dots" />
+                            <WaitDots className="kl-inline-dots" />
                           ) : (
                             <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={12} />
                           )}
                           {stopping
-                            ? t(isAskAgent ? 'actions.requestingCancel' : 'actions.stopping')
+                            ? t(
+                                isAskAgent
+                                  ? 'actions.requestingCancel'
+                                  : selectedRun.isSchedule
+                                    ? 'actions.cancelling'
+                                    : 'actions.stopping',
+                              )
                             : isAskAgent
                               ? t(requested ? 'actions.cancelRequested' : 'actions.requestCancel')
-                              : t('actions.stop')}
+                              : t(selectedRun.isSchedule ? 'actions.cancel' : 'actions.stop')}
+                        </Button>
+                      )}
+                      {canRestartSelected && (
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled={stopAction.restarting}
+                          onClick={stopAction.onRestart}
+                        >
+                          {stopAction.restarting ? (
+                            <WaitDots className="kl-inline-dots" />
+                          ) : (
+                            <PaneIcon icon={RefreshIcon} size={12} />
+                          )}
+                          {t(
+                            stopAction.restarting ? 'actions.restarting' : 'actions.restartToStop',
+                          )}
                         </Button>
                       )}
                     </div>
@@ -697,8 +751,15 @@ export function CommandLogsDialog({
                         <code className="tabular">{formatClockTime(selectedRun.startedAt)}</code>
                       </span>
                     )}
-                    {(selectedRun.status === 'running' && selectedRun.startedAt !== null) ||
-                    selectedRun.durationMs !== null ? (
+                    {selectedRun.isSchedule && selectedRun.status === 'running' ? (
+                      selectedFireAt !== null ? (
+                        <span className="kl-meta-kv" title={fullTime(selectedFireAt)}>
+                          <span>{t('logs.metaNextRun')}</span>
+                          <code className="tabular">{scheduledTime(selectedFireAt, now)}</code>
+                        </span>
+                      ) : null
+                    ) : (selectedRun.status === 'running' && selectedRun.startedAt !== null) ||
+                      selectedRun.durationMs !== null ? (
                       <span className="kl-meta-kv">
                         <span>{t('logs.metaDuration')}</span>
                         <code className="tabular">
@@ -897,6 +958,12 @@ export function CommandLogsDialog({
                         <dl className="kl-empty-meta">
                           <dt>{t('logs.scheduleMode')}</dt>
                           <dd>{scheduleModeLabel(selectedRun.kind, t)}</dd>
+                          {selectedFireAt !== null && (
+                            <>
+                              <dt>{t('logs.scheduleNextAt')}</dt>
+                              <dd>{fullTime(selectedFireAt)}</dd>
+                            </>
+                          )}
                           {selectedRun.schedule?.durationSeconds !== undefined && (
                             <>
                               <dt>{t('logs.scheduleDuration')}</dt>
@@ -922,6 +989,11 @@ export function CommandLogsDialog({
                             </>
                           )}
                         </dl>
+                        {selectedRun.status === 'running' && stopAction.mode === 'guidance' && (
+                          <p className="kl-empty-desc">
+                            {translateTaskGuidance(t, stopAction.guidanceFull)}
+                          </p>
+                        )}
                         <div className="kl-empty-acts">
                           {selectedRun.entryId && (
                             <Button variant="default" size="sm" onClick={handleLocateInChat}>
@@ -930,17 +1002,45 @@ export function CommandLogsDialog({
                             </Button>
                           )}
                           {canStopSelected && (
-                            <Button variant="outline" size="sm" disabled={stopping} onClick={stop}>
+                            <Button
+                              variant={isAskAgent ? 'outline' : 'destructive-tint'}
+                              size="sm"
+                              disabled={stopping}
+                              onClick={stop}
+                            >
                               {stopping ? (
-                                <TurnDots phase="working" className="kl-inline-dots" />
+                                <WaitDots className="kl-inline-dots" />
                               ) : (
-                                <PaneIcon icon={Message01Icon} size={13} />
+                                <PaneIcon icon={isAskAgent ? Message01Icon : StopIcon} size={13} />
                               )}
                               {stopping
-                                ? t('actions.requestingCancel')
-                                : t(
-                                    requested ? 'actions.cancelRequested' : 'actions.requestCancel',
-                                  )}
+                                ? t(isAskAgent ? 'actions.requestingCancel' : 'actions.cancelling')
+                                : isAskAgent
+                                  ? t(
+                                      requested
+                                        ? 'actions.cancelRequested'
+                                        : 'actions.requestCancel',
+                                    )
+                                  : t('actions.cancel')}
+                            </Button>
+                          )}
+                          {canRestartSelected && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={stopAction.restarting}
+                              onClick={stopAction.onRestart}
+                            >
+                              {stopAction.restarting ? (
+                                <WaitDots className="kl-inline-dots" />
+                              ) : (
+                                <PaneIcon icon={RefreshIcon} size={13} />
+                              )}
+                              {t(
+                                stopAction.restarting
+                                  ? 'actions.restarting'
+                                  : 'actions.restartToStop',
+                              )}
                             </Button>
                           )}
                         </div>
@@ -955,7 +1055,7 @@ export function CommandLogsDialog({
                       </div>
                     ) : log.loading || readingFull ? (
                       <div className="kl-empty">
-                        <TurnDots phase="working" />
+                        <WaitDots />
                         <p className="kl-empty-desc">
                           {t(readingFull ? 'logs.loadingOutput' : 'detail.refreshed')}
                         </p>
@@ -1021,7 +1121,7 @@ export function CommandLogsDialog({
                                 onClick={log.loadEarlier}
                               >
                                 {earlierBar.loading ? (
-                                  <TurnDots phase="working" className="kl-inline-dots" />
+                                  <WaitDots className="kl-inline-dots" />
                                 ) : (
                                   <PaneIcon icon={RefreshIcon} size={11} />
                                 )}

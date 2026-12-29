@@ -316,18 +316,18 @@ struct McpTargetWords: View {
 /// allowing stays blocked until the user has scrolled to the bottom so long paths never hide
 /// later grants off-screen.
 struct DockScroll<Content: View>: View {
-  private static var maxHeight: CGFloat { CGFloat(DockScrollReview.maxViewport) }
-
-  var scrollKey: String = ""
+  let scrollKey: String
+  let limit: CGFloat
   @ViewBuilder var content: Content
 
-  init(scrollKey: String = "", @ViewBuilder content: () -> Content) {
+  init(scrollKey: String = "", limit: CGFloat = 300, @ViewBuilder content: () -> Content) {
     self.scrollKey = scrollKey
+    self.limit = min(limit, CGFloat(DockScrollReview.maxViewport))
     self.content = content()
   }
 
   var body: some View {
-    DockScrollBody(scrollKey: scrollKey, maxHeight: Self.maxHeight, content: content)
+    DockScrollBody(scrollKey: scrollKey, maxHeight: limit, content: content)
       .id(scrollKey)
   }
 }
@@ -408,7 +408,7 @@ private struct DockScrollBody<Content: View>: View {
             Text("Scroll to the bottom to review all", tableName: "Yuyu")
               .font(Typography.scaled(12, .medium, relativeTo: .caption, protected: true))
           }
-          .foregroundStyle(Palette.att)
+          .foregroundStyle(Palette.control)
           .frame(maxWidth: .infinity, alignment: .center)
           .padding(.vertical, 3)
           .contentShape(Rectangle())

@@ -4,8 +4,10 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ProviderBalance } from '@shared/providers'
+import type { MenuGateway } from '@renderer/features/agents/menu-gateway'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
-import { agentPickerRow, type AgentTag } from '@renderer/features/session/new-session/agent-tag'
+import type { PickerTag } from '@renderer/features/session/new-session/picker-subscription'
+import { agentPickerRow } from '@renderer/features/session/new-session/agent-tag'
 import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
@@ -39,6 +41,7 @@ export function UnifiedHead({
   showCols,
   source,
   aboutRow,
+  gateway,
   hasProvider = false,
   officialDisabled = false,
   refresh,
@@ -47,10 +50,12 @@ export function UnifiedHead({
   roleCount?: number
   onManageRoles?: () => void
   status: AgentStatus | undefined
-  tag: AgentTag | null
+  tag: PickerTag | null
   showCols: boolean
   source?: RowSource | undefined
   aboutRow: boolean
+  /** The gateway the agent's own models come from, told in place of an account. */
+  gateway?: MenuGateway | null
   hasProvider?: boolean
   officialDisabled?: boolean
   /** The button that reads the models again, at the far end. */
@@ -81,7 +86,8 @@ export function UnifiedHead({
 
   const row = agentPickerRow(status)
   const need = agentNeed(status)
-  const isSignedOut = need === 'sign-in' && !hasProvider && !officialDisabled
+  const stopped = tag?.subscription === 'stopped'
+  const isSignedOut = !stopped && need === 'sign-in' && !hasProvider && !officialDisabled
   const subText = officialDisabled
     ? null
     : isSignedOut
@@ -89,9 +95,11 @@ export function UnifiedHead({
         ? tSession('newSession.picker.tag.addProvider')
         : tSession('newSession.picker.notSignedIn')
       : row.tier
-  const whoText = isSignedOut || officialDisabled ? null : row.account
+  const whoText = isSignedOut || officialDisabled ? null : (gateway?.title ?? row.account)
   const headTagText =
-    tag && !isSignedOut && !(hasProvider && need === 'sign-in') ? (tag.compact ?? tag.text) : null
+    tag && (stopped || (!isSignedOut && !(hasProvider && need === 'sign-in')))
+      ? (tag.compact ?? tag.text)
+      : null
 
   if (source && !isSignedOut) {
     const age =
@@ -180,6 +188,11 @@ export function UnifiedHead({
         {whoText && (
           <span className="kettu-agent-picker__head-who" title={row.tooltip ?? whoText}>
             {whoText}
+            {gateway?.trouble && (
+              <span className="kettu-agent-picker__head-detail" data-warn="">
+                {gateway.trouble}
+              </span>
+            )}
           </span>
         )}
         {showCols && (

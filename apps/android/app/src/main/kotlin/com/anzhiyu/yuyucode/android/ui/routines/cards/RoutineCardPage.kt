@@ -399,7 +399,7 @@ private fun RoutinePageContent(
                         item("loading") {
                             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 val error = page.loadError ?: if (!online) tf("%@ is offline", state.name) else null
-                                if (error == null) DotMatrix(size = 22.dp, color = colors.control)
+                                if (error == null) DotMatrix(size = 22.dp, color = colors.ink3)
                                 else {
                                     Text(error, style = YuyuType.body, color = colors.ink2)
                                     TextButton(enabled = online, onClick = { scope.launch { page.reload() } }) { Text(t("Reload")) }
@@ -431,7 +431,7 @@ private fun RoutinePageContent(
                     item("next") {
                         NextCard(routine, clock, state.clockOffsetMs, editable) { page.save(routine, RoutineChange.Enabled(it)) }
                         if (!online) Text(tf("%@ is offline · Read-only until reconnected", state.name),
-                            Modifier.padding(8.dp), style = YuyuType.facts, color = colors.att)
+                            Modifier.padding(8.dp), style = YuyuType.facts, color = colors.warning)
                         listOfNotNull(page.loadError, page.saveError).forEach {
                             Text(it, Modifier.padding(8.dp), style = YuyuType.facts, color = colors.danger)
                         }
@@ -483,7 +483,7 @@ private fun PageBar(
         YuyuGlassIconButton(YuyuIcon.Back, t("Back"), back, visualSize = 44.dp)
         Text(if (scrolled) routine?.name.orEmpty() else "", Modifier.weight(1f), style = YuyuType.navTitle,
             textAlign = TextAlign.Center, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (page.busy) DotMatrix(size = 14.dp, color = colors.control)
+        if (page.busy) DotMatrix(size = 14.dp, color = colors.ink3)
         Box {
             YuyuGlassIconButton(YuyuIcon.More, t("More"), {
                 menu = RoutineRunActions(page.routine?.activeRun)
@@ -592,7 +592,7 @@ private fun NextCard(routine: Routine, clock: RoutineClock, offset: Long, enable
                 }
             }
             Text(label, style = YuyuType.navTitle.copy(fontSize = 30.sp, lineHeight = 36.sp, fontFeatureSettings = "tnum"),
-                color = if (paused) colors.att else colors.ink)
+                color = if (paused) colors.warning else colors.ink)
             Text(note, style = YuyuType.facts.copy(fontSize = 14.5.sp), color = colors.ink2)
         }
         if (!done) RoutineDetailSwitch(t("Enabled"), routine.enabled, enabled, toggle)

@@ -33,6 +33,8 @@ import { compareVersions, isVersion } from './versions'
 
 export const INSTALLED_FILE = 'installed.json'
 export const PARTIAL_PREFIX = '.partial-'
+/** Default upper bound on retained `stdout` bytes in `runProgram`. */
+export const DEFAULT_MAX_STDOUT_BYTES = 8 * 1024 * 1024
 
 /** Every word is a constant, so an `npm.cmd` may run through cmd.exe. */
 export const NPM_INSTALL_ARGS = [
@@ -249,6 +251,8 @@ export interface ProgramRun {
   aborted: boolean
   output: TextRing
   stdout: string
+  /** True when `stdout` reached `maxStdoutBytes` and subsequent chunks were dropped. */
+  stdoutTruncated?: boolean
 }
 
 export type NpmRun = ProgramRun
@@ -268,6 +272,8 @@ export interface ProgramOptions {
   signal?: AbortSignal
   /** Allows a local sign-in to verify that its child still owns the callback socket. */
   onSpawn?(child: ProgramChild): void
+  /** Maximum UTF-8 bytes retained in `ProgramRun.stdout` (0 skips capture). Defaults to 8 MiB. */
+  maxStdoutBytes?: number
   onOutput?(text: string): void
   /** Receives each UTF-8 stdout chunk without stderr interleaving. */
   onStdout?(text: string): void
@@ -340,6 +346,22 @@ type ProgramAttemptResult =
   | { kind: 'done'; code: number | null; signal: string | null }
   | { kind: 'spawn-error'; error: string; errorCode?: string }
 
+/** Returns the longest valid UTF-8 prefix of `text` fitting within `maxBytes`. */
+function sliceUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) return ''
+  let endCodeUnits = Math.min(text.length, maxBytes)
+  if (endCodeUnits < text.length) {
+    const lastCode = text.charCodeAt(endCodeUnits - 1)
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) endCodeUnits -= 1
+  }
+  const prefix = endCodeUnits === text.length ? text : text.slice(0, endCodeUnits)
+  const buf = Buffer.from(prefix, 'utf8')
+  if (buf.byteLength <= maxBytes) return prefix
+  let end = maxBytes
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1
+  return buf.subarray(0, end).toString('utf8')
+}
+
 /**
  * Runs a tool such as npm, brew, or a harness CLI to its end, its time limit, or the signal's
  * abort. Retries transient `EBUSY`/`ETXTBSY` spawn errors within the overall timeout budget.
@@ -347,11 +369,28 @@ type ProgramAttemptResult =
 export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
   const { platform } = options
   const output = new TextRing(16 * 1024)
-  let stdout = ''
+  const maxStdoutBytes =
+    options.maxStdoutBytes !== undefined && Number.isFinite(options.maxStdoutBytes)
+      ? Math.max(0, Math.floor(options.maxStdoutBytes))
+      : DEFAULT_MAX_STDOUT_BYTES
+  const stdoutChunks: string[] = []
+  let stdoutBytes = 0
+  let stdoutTruncated = false
   let timedOut = false
   let aborted = false
+  const makeRun = (
+    base: Omit<ProgramRun, 'timedOut' | 'aborted' | 'output' | 'stdout' | 'stdoutTruncated'>,
+  ): ProgramRun => ({
+    ...base,
+    timedOut,
+    aborted,
+    output,
+    stdout: stdoutChunks.length > 0 ? stdoutChunks.join('') : '',
+    ...(stdoutTruncated ? { stdoutTruncated: true } : {}),
+  })
   if (options.signal?.aborted) {
-    return { code: null, signal: null, timedOut, aborted: true, output, stdout }
+    aborted = true
+    return makeRun({ code: null, signal: null })
   }
 
   const spawnFn = options.spawnImpl ?? spawn
@@ -372,6 +411,9 @@ export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
 
   const runOnce = (): Promise<ProgramAttemptResult> =>
     new Promise<ProgramAttemptResult>((resolve) => {
+      stdoutChunks.length = 0
+      stdoutBytes = 0
+      stdoutTruncated = false
       let child: ChildProcessWithoutNullStreams
       try {
         // yuyu: Volta's marker belongs to the launching tool. Passing it on can loop a shim.
@@ -430,7 +472,25 @@ export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
       }
       const onStdout = (text: string): void => {
         if (!withinLimit('stdout', text)) return
-        stdout += text
+        if (!stdoutTruncated && text.length > 0) {
+          if (maxStdoutBytes === 0) {
+            stdoutTruncated = true
+          } else {
+            const chunkBytes = Buffer.byteLength(text, 'utf8')
+            if (stdoutBytes + chunkBytes <= maxStdoutBytes) {
+              stdoutChunks.push(text)
+              stdoutBytes += chunkBytes
+            } else {
+              const remaining = maxStdoutBytes - stdoutBytes
+              const kept = sliceUtf8Bytes(text, remaining)
+              if (kept.length > 0) {
+                stdoutChunks.push(kept)
+                stdoutBytes += Buffer.byteLength(kept, 'utf8')
+              }
+              stdoutTruncated = true
+            }
+          }
+        }
         options.onStdout?.(text)
         take(text)
       }
@@ -506,40 +566,32 @@ export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
   try {
     for (let attempt = 0; ; attempt++) {
       if (aborted || timedOut) {
-        return { code: null, signal: null, timedOut, aborted, output, stdout }
+        return makeRun({ code: null, signal: null })
       }
       const result = await runOnce()
       if (result.kind === 'done') {
-        return {
+        return makeRun({
           code: result.code,
           signal: result.signal,
           ...(overflow ? { error: overflow } : {}),
-          timedOut,
-          aborted,
-          output,
-          stdout,
-        }
+        })
       }
       if (aborted || timedOut) {
-        return { code: null, signal: null, timedOut, aborted, output, stdout }
+        return makeRun({ code: null, signal: null })
       }
       if (isTransientSpawnBusyFailure(result.errorCode, result.error) && attempt < delays.length) {
         const waited = await sleep(delays[attempt]!, attemptAbort.signal)
         if (!waited || aborted || timedOut) {
-          return { code: null, signal: null, timedOut, aborted, output, stdout }
+          return makeRun({ code: null, signal: null })
         }
         continue
       }
-      return {
+      return makeRun({
         code: null,
         signal: null,
         error: result.error,
         ...(result.errorCode ? { errorCode: result.errorCode } : {}),
-        timedOut,
-        aborted,
-        output,
-        stdout,
-      }
+      })
     }
   } finally {
     clearTimeout(timer)
@@ -681,7 +733,12 @@ export async function installAdapter(options: InstallOptions): Promise<Installed
   await removeStalePartials(agentDir, options.timeoutMs)
   const partial = path.join(agentDir, `${PARTIAL_PREFIX}${randomBytes(6).toString('hex')}`)
   await createPartial(partial)
-  const run = (args: readonly string[], timeoutMs: number, progress: boolean): Promise<NpmRun> =>
+  const run = (
+    args: readonly string[],
+    timeoutMs: number,
+    progress: boolean,
+    maxStdoutBytes?: number,
+  ): Promise<NpmRun> =>
     runNpm({
       npm: options.npm,
       args,
@@ -689,6 +746,7 @@ export async function installAdapter(options: InstallOptions): Promise<Installed
       env: options.env,
       platform,
       timeoutMs,
+      ...(maxStdoutBytes !== undefined ? { maxStdoutBytes } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(progress && options.onOutput ? { onOutput: options.onOutput } : {}),
     })
@@ -712,7 +770,7 @@ export async function installAdapter(options: InstallOptions): Promise<Installed
       )}\n`,
     )
     const args = options.withoutCli ? [...NPM_INSTALL_ARGS, OMIT_CLI_ARG] : NPM_INSTALL_ARGS
-    const result = await run(args, options.timeoutMs, true)
+    const result = await run(args, options.timeoutMs, true, 0)
     const failure = programFailure('npm', result, options.timeoutMs)
     if (failure) throw new Error(failure)
     if (!(await binEntry(partial, options.package))) {

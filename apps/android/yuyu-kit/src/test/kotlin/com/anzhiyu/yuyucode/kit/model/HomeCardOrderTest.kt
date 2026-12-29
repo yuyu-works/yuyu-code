@@ -39,4 +39,22 @@ class HomeCardOrderTest {
             )
         }
     }
+
+    @Test fun aRunningWorkflowStaysRightBelowItsConversation() {
+        val rows = listOf(
+            HomeListItem("chat", HomeListState.READ),
+            HomeListItem("source", HomeListState.READ),
+            HomeListItem("workflow", HomeListState.RUN),
+            HomeListItem("fresh", HomeListState.NEW),
+        )
+        assertEquals(
+            listOf("source", "workflow", "fresh", "chat"),
+            orderHomeCards(rows, null, emptyMap(), SessionSort.ACTIVITY, mapOf("workflow" to "source")).map { it.id },
+        )
+        // Without its conversation in the list it is placed by its own state.
+        assertEquals(
+            listOf("workflow", "fresh", "chat"),
+            orderHomeCards(rows.filter { it.id != "source" }, null, emptyMap(), SessionSort.ACTIVITY, mapOf("workflow" to "source")).map { it.id },
+        )
+    }
 }

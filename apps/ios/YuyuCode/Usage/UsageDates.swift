@@ -173,7 +173,7 @@ struct UsageDatesDrawer: View {
         .font(Typography.scaled(16.5, edge || day == today ? .semibold : .regular, relativeTo: .body)).monospacedDigit()
         .minimumScaleFactor(0.6).lineLimit(1)
         .foregroundStyle(
-          edge ? Color.white : off ? Palette.disabled : day == today ? Palette.primaryInk : Palette.ink
+          edge ? Palette.onFill : off ? Palette.disabled : day == today ? Palette.primaryInk : Palette.ink
         )
         .frame(width: 38, height: 38)
         .background { if edge { Circle().fill(Palette.control) } }

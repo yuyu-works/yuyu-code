@@ -35,6 +35,7 @@ public final class AccountStore: Sendable {
 
   private static let legacyItem = "kettu-account"
   private static let service = "sh.kettu.ios"
+  fileprivate let rotation: AccountRefresh
   private let item: String
   private let scope: InstanceStorageScope?
   private let store: any SecretStore
@@ -80,6 +81,7 @@ public final class AccountStore: Sendable {
     self.scope = scope
     self.session = session
     self.item = scope?.keychainAccount ?? Self.legacyItem
+    rotation = AccountRefresh.shared(store, item: item)
   }
 
   func read(now: Date = .now) throws -> Stored? {
@@ -116,6 +118,10 @@ public final class AccountStore: Sendable {
 
   /// Removes this instance's sign-in from the Keychain.
   public func remove() throws {
+    _ = try rotation.remove(self, generation: nil)
+  }
+
+  fileprivate func deleteItem() throws {
     if let voiceStore {
       defaults().removeObject(forKey: VoiceInputStorage.engine)
       for attempt in 1...2 {
@@ -283,13 +289,14 @@ public actor YuyuAccount {
 
   private let service: AccountService
   private let store: AccountStore
-  private let client: AccountClientInfo
+  private var client: AccountClientInfo
   /// Read each time it counts, since a policy can expire or change while the app runs.
   private let policy: @Sendable () -> InstancePolicy
   private let language: @Sendable () -> String
   private var stored: AccountStore.Stored?
   private var access: (token: String, expiresAt: Date)?
   private var refreshing: Task<String, any Error>?
+  private var storedGeneration: UUID
   /// Changes whenever the sign-in is replaced or forgotten, so late answers are dropped.
   private var generation = 0
   /// Changes with each try to sign in and when one is given up, so what the browser hands back late is dropped.
@@ -297,7 +304,7 @@ public actor YuyuAccount {
   private let session: CompanySession?
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
-  /// The Keychain did not say at launch whether there is a company sign-in, which is not the same as none.
+  /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
   private var isUnread = false
   private let holding: @Sendable () async -> (@Sendable () async -> Void)
   private let pause: @Sendable (Duration) async throws -> Void
@@ -336,6 +343,7 @@ public actor YuyuAccount {
   ) {
     self.service = service
     self.store = store
+    storedGeneration = store.rotation.generation
     self.client = client
     self.holding = holding
     self.pause = pause
@@ -361,7 +369,7 @@ public actor YuyuAccount {
     } catch {
       Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
       stored = nil
-      isUnread = session != nil
+      isUnread = true
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
@@ -406,7 +414,7 @@ public actor YuyuAccount {
   /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
   /// hands back counts only when the server that the sign-in began at is the one that answered.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
-    if readAgain() { return status }
+    if readStored() { return status }
     let replaces = renewing != nil
     if !replaces { guard case .signedOut = status else { return status } }
     func ended(_ outcome: AccountStatus) -> AccountStatus { replaces ? outcome : set(outcome) }
@@ -566,10 +574,12 @@ public actor YuyuAccount {
       return await endAtService { [session, service] in try await session?.giveBack(using: service) }
     }
     // After a refresh in flight, so the token revoked is the newest.
+    let signingOut = generation
     _ = try? await refreshing?.value
-    let refreshToken = stored?.refreshToken
+    if service.instance.isOfficial { await store.rotation.waitForRefresh() }
+    guard signingOut == generation else { return }
     let accessToken = access?.token ?? stored?.accessToken
-    forget(nil)
+    let refreshToken = forget(nil)
     await endAtService { [service] in
       if let refreshToken {
         try await service.revoke(refreshToken)
@@ -647,7 +657,13 @@ public actor YuyuAccount {
         stored = kept
         set(.signedIn(reading.account))
         do {
-          if let renewing { try session?.update(reading.account, of: renewing) } else { try store.write(kept) }
+          if let renewing {
+            try session?.update(reading.account, of: renewing)
+          } else if service.instance.isOfficial {
+            try store.rotation.updateProfile(reading.account, store: store, generation: storedGeneration)
+          } else {
+            try store.write(kept)
+          }
         } catch {
           Logger.account.error("Could not keep the account: \(error.localizedDescription)")
         }
@@ -918,10 +934,28 @@ public actor YuyuAccount {
     return try await authorized { try await service.relayToken($0, remoteDesktop: remoteDesktop) }
   }
 
+  private var reportSupport: PairingAccount?
+
+  public func supportsReportAssistant(owner: PairingAccount) async -> Bool {
+    guard owner === pairingAccount, owner.isCurrent, service.canAskReportAssistant,
+      policy().allowsProblemReportUpload
+    else { return false }
+    let service = service
+    let readPolicy = policy
+    let supported = try? await authorized { token in
+      guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else { return false }
+      return await service.supportsReportAssistant(token)
+    }
+    guard owner === pairingAccount, owner.isCurrent else { return false }
+    reportSupport = supported == true && readPolicy().allowsProblemReportUpload ? owner : nil
+    return reportSupport === owner
+  }
+
   /// Sends a problem report of this device with the account; its id. Throws `AccountNotSignedIn`
   /// while signed out, and what the service answered otherwise.
   public func submitReport(
-    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil
+    bundle: Data, description: String, version: String, platform: String, owner: PairingAccount? = nil,
+    assistantConsent: Bool = false, submissionID: UUID? = nil
   ) async throws -> String {
     let owner = owner ?? pairingAccount
     guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
@@ -933,14 +967,19 @@ public actor YuyuAccount {
         url: service.base.appending(path: "api/v1/reports"))
     }
     let service = service
-    return try await authorized(retryUnauthorized: true) {
+    let id = reportSupport === owner ? submissionID ?? UUID() : nil
+    guard !assistantConsent || id != nil else { throw AccountNotSignedIn() }
+    let receipt = try await authorized(retryUnauthorized: true) {
       // Refreshing a token or retrying a refusal can outlive the reviewed account or policy.
       guard owner.isCurrent, readPolicy().allowsProblemReportUpload, !Task.isCancelled else {
         throw CancellationError()
       }
       return try await service.submitReport(
-        $0, bundle: bundle, description: description, version: version, platform: platform)
+        $0, bundle: bundle, description: description, version: version, platform: platform,
+        assistantConsent: assistantConsent, submissionID: id)
     }
+    guard owner === pairingAccount, owner.isCurrent else { throw AccountNotSignedIn() }
+    return receipt
   }
 
   /// Runs a request with the access token, once more with a new one when the service refused it.
@@ -986,13 +1025,13 @@ public actor YuyuAccount {
       defer { follow() }
       return try await session.access(refusing: refused, using: renewer)
     }
+    if service.instance.isOfficial, storedGeneration != store.rotation.generation { throw SignedOut() }
     if let access, access.token != refused, access.expiresAt > now() { return access.token }
     // Other company servers never refresh tokens; expiry requires interactive re-authentication.
     if !service.instance.isOfficial || stored?.refreshToken == nil {
       throw AccountServiceError(code: "invalid_grant", message: "Access token expired.", status: 401, reason: "expired")
     }
-    // One refresh at a time: each use of the refresh token replaces it, and a second use of the
-    // old one makes the service sign this device out.
+    // Join this account's refresh. Other instances join through the shared store.
     if let refreshing { return try await refreshing.value }
     let task = Task { try await refresh() }
     refreshing = task
@@ -1001,23 +1040,15 @@ public actor YuyuAccount {
   }
 
   private func refresh() async throws -> String {
-    guard let token = stored?.refreshToken else { throw SignedOut() }
+    guard let id = stored?.account.profile.id else { throw SignedOut() }
     let refreshing = generation
-    let tokens = try await service.refresh(token)
-    guard refreshing == generation, var kept = stored else {
-      let service = service
-      if let refreshToken = tokens.refreshToken {
-        Task { try? await service.revoke(refreshToken) }
-      }
+    let tokens = try await store.rotation.rotate(
+      store: store, service: service, generation: storedGeneration, account: id)
+    guard refreshing == generation, storedGeneration == store.rotation.generation, stored != nil else {
       throw SignedOut()
     }
-    kept.refreshToken = tokens.refreshToken
-    stored = kept
+    stored?.refreshToken = tokens.refreshToken
     access = (tokens.accessToken, tokens.accessExpiresAt)
-    // If this fails, the next launch sends the old token, which signs this device out.
-    do { try store.write(kept) } catch {
-      Logger.account.error("Could not keep the new refresh token: \(error.localizedDescription)")
-    }
     return tokens.accessToken
   }
 
@@ -1036,14 +1067,17 @@ public actor YuyuAccount {
       kept.accessToken = nil
       kept.accessExpiresAt = nil
     }
-    if let session { renewing = try session.adopt(kept, renewable) } else { try store.write(kept) }
-    generation += 1
+    if let session {
+      renewing = try session.adopt(kept, renewable)
+    } else {
+      storedGeneration = try store.rotation.replace { try store.write(kept) }
+    }
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = kept
     access = renewable == nil ? (tokens.accessToken, tokens.accessExpiresAt) : nil
     isUnread = false
-    set(.signedIn(account))
+    set(.signedIn(account), newGeneration: true)
     guard renewing == nil else { return follow() }
     // Nothing of what was said of the sign-in before holds for this one.
     say(SignInRenewal())
@@ -1069,10 +1103,11 @@ public actor YuyuAccount {
     }
   }
 
-  private func forget(_ reason: SignedOutReason?) {
-    guard stored != nil else { return }
+  @discardableResult
+  private func forget(_ reason: SignedOutReason?) -> String? {
+    guard stored != nil else { return nil }
+    var token = stored?.refreshToken
     pairingAccount.invalidate()
-    generation += 1
     syncedMetadataGeneration = nil
     metadataSyncUnsupportedGeneration = nil
     stored = nil
@@ -1081,13 +1116,20 @@ public actor YuyuAccount {
     renewing = nil
     do {
       // One of its own only: the next one may be there already.
-      if let renewed { session?.discard(renewed) } else { try store.remove() }
+      if let renewed {
+        session?.discard(renewed)
+      } else if service.instance.isOfficial {
+        token = try store.rotation.remove(store, generation: storedGeneration) ?? token
+      } else {
+        try store.remove()
+      }
     } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
-    set(.signedOut(reason: reason, failure: nil))
+    set(.signedOut(reason: reason, failure: nil), newGeneration: true)
     say(SignInRenewal())
     plan()
+    return token
   }
 
   // MARK: Company sign-ins that are renewed
@@ -1112,19 +1154,32 @@ public actor YuyuAccount {
   public func wake() async {
     guard let session else { return }
     session.catchUp()
-    readAgain()
+    readStored()
     Task { await giveBack() }
     guard renewing != nil else { return }
     await session.renewIfDue(urgently: true, using: renewer)
     follow()
   }
 
-  /// Takes over the company sign-in the Keychain did not give at launch, if it does now.
+  /// Replaces the device description once its installation ID can be read.
+  public func describe(_ client: AccountClientInfo) { self.client = client }
+
+  /// Takes over the sign-in the Keychain did not give at launch, if it does now.
   /// - Returns: whether there is one.
   @discardableResult
-  private func readAgain() -> Bool {
-    guard isUnread, let session, case .signedOut = status else { return false }
+  public func readStored() -> Bool {
+    guard isUnread, case .signedOut = status else { return false }
     do {
+      guard let session else {
+        storedGeneration = store.rotation.generation
+        let kept = try store.read(now: now())
+        isUnread = false
+        guard let kept else { return false }
+        stored = kept
+        generation += 1
+        set(.signedIn(kept.account))
+        return true
+      }
       let kept = try session.resume(now: now())
       isUnread = false
       guard let kept else { return false }
@@ -1133,8 +1188,7 @@ public actor YuyuAccount {
       if let token = kept.record.accessToken, let expiresAt = kept.record.accessExpiresAt {
         access = (token, expiresAt)
       }
-      generation += 1
-      set(.signedIn(kept.record.account))
+      set(.signedIn(kept.record.account), newGeneration: true)
       follow()
       return true
     } catch {
@@ -1169,11 +1223,13 @@ public actor YuyuAccount {
     guard let session, let renewing else { return }
     let view = session.view()
     guard view.signIn == renewing else {
-      guard let next = view.signIn, let account = view.account else { return forget(view.ended) }
+      guard let next = view.signIn, let account = view.account else {
+        forget(view.ended)
+        return
+      }
       self.renewing = next
-      generation += 1
       stored?.account = account
-      set(.signedIn(account))
+      set(.signedIn(account), newGeneration: true)
       return follow()
     }
     say(view.renewal)
@@ -1208,9 +1264,12 @@ public actor YuyuAccount {
   }
 
   @discardableResult
-  private func set(_ next: AccountStatus) -> AccountStatus {
-    if next != status {
-      if next.account?.profile.id != status.account?.profile.id {
+  private func set(_ next: AccountStatus, newGeneration: Bool = false) -> AccountStatus {
+    // A company sign-in can replace a live one with the same profile. End its work and notify
+    // followers even when the visible status is identical. An ordinary refresh keeps its owner.
+    if newGeneration { generation += 1 }
+    if newGeneration || next != status {
+      if newGeneration || next.account?.profile.id != status.account?.profile.id {
         pairing.withLock { current in
           current.invalidate()
           current = PairingAccount(next.account?.profile.id)
@@ -1235,4 +1294,145 @@ public struct SignInCancelled: Error, Hashable, Sendable {
 
 extension Logger {
   static let account = Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "account")
+}
+
+/// One rotation per official Keychain item. Company sign-ins use CompanySession instead.
+private final class AccountRefresh: Sendable {
+  private struct Key: Hashable {
+    let item: String
+    let service: String?
+    let group: String?
+    let suffix: String?
+    let object: ObjectIdentifier?
+  }
+
+  private struct Entry {
+    weak var owner: AnyObject?
+    let rotation: AccountRefresh
+  }
+
+  private static let registry = Mutex<[Key: Entry]>([:])
+
+  static func shared(_ store: any SecretStore, item: String) -> AccountRefresh {
+    let keychain = store as? KeychainStore
+    guard keychain != nil || type(of: store) is AnyClass else { return AccountRefresh() }
+    let key = Key(
+      item: item, service: keychain?.service, group: keychain?.accessGroup,
+      suffix: keychain?.sharedAccessGroupSuffix, object: keychain == nil ? ObjectIdentifier(store as AnyObject) : nil)
+    return registry.withLock { entries in
+      if let entry = entries[key], keychain != nil || entry.owner != nil { return entry.rotation }
+      let entry = Entry(owner: keychain == nil ? store as AnyObject : nil, rotation: AccountRefresh())
+      entries[key] = entry
+      return entry.rotation
+    }
+  }
+
+  private struct State {
+    var generation = UUID()
+    var flight: Task<TokenSet, any Error>?
+    // Keep an unsaved replacement only in this process. After a restart the service
+    // decides whether the saved token can still be exchanged.
+    var pending: (saved: String, latest: String)?
+
+    mutating func persist(
+      _ latest: String, replacing saved: String, in record: AccountStore.Stored, store: AccountStore
+    ) {
+      var updated = record
+      updated.refreshToken = latest
+      do {
+        try store.write(updated)
+        pending = nil
+      } catch {
+        pending = (saved, latest)
+        Logger.account.error("Could not save the refreshed sign-in")
+      }
+    }
+  }
+
+  private let state = Mutex(State())
+  var generation: UUID { state.withLock { $0.generation } }
+
+  func replace(_ write: () throws -> Void) throws -> UUID {
+    try state.withLock { state in
+      try write()
+      state = State()
+      return state.generation
+    }
+  }
+
+  func updateProfile(_ account: SignedInAccount, store: AccountStore, generation: UUID) throws {
+    try state.withLock { state in
+      guard generation == state.generation, var current = try store.read(),
+        current.account.profile.id == account.profile.id
+      else { return }
+      current.account = account
+      try store.write(current)
+    }
+  }
+
+  func waitForRefresh() async {
+    let task = state.withLock { $0.flight }
+    _ = try? await task?.value
+  }
+
+  func remove(_ store: AccountStore, generation: UUID?) throws -> String? {
+    try state.withLock { state in
+      guard generation == nil || generation == state.generation else { return nil }
+      let token = state.pending?.latest ?? (try? store.read())?.refreshToken
+      try store.deleteItem()
+      state = State()
+      return token
+    }
+  }
+
+  func rotate(store: AccountStore, service: AccountService, generation: UUID, account: String) async throws -> TokenSet
+  {
+    let task = try state.withLock { state -> Task<TokenSet, any Error> in
+      guard generation == state.generation else { throw CancellationError() }
+      if let flight = state.flight { return flight }
+      guard let record = try store.read(), record.account.profile.id == account,
+        let saved = record.refreshToken
+      else { throw CancellationError() }
+      let token = state.pending?.latest ?? saved
+      if let pending = state.pending {
+        guard pending.saved == saved else { throw CancellationError() }
+        state.persist(token, replacing: saved, in: record, store: store)
+      }
+      let expected = state.pending?.saved ?? token
+      let flight = Task { [self] in
+        let tokens: TokenSet
+        do {
+          tokens = try await service.refresh(token)
+        } catch {
+          self.state.withLock { state in
+            if generation == state.generation { state.flight = nil }
+          }
+          throw error
+        }
+        return try self.state.withLock { state in
+          guard generation == state.generation else {
+            if let token = tokens.refreshToken { Task { try? await service.revoke(token) } }
+            throw CancellationError()
+          }
+          defer { state.flight = nil }
+          guard let next = tokens.refreshToken else { throw CancellationError() }
+          // Preserve profile edits made while the request was in flight.
+          let current: AccountStore.Stored?
+          do {
+            current = try store.read()
+          } catch {
+            state.pending = (expected, next)
+            return tokens
+          }
+          guard let current, current.account.profile.id == account, current.refreshToken == expected
+          else { throw CancellationError() }
+          state.persist(next, replacing: expected, in: current, store: store)
+          return tokens
+        }
+      }
+      state.flight = flight
+      return flight
+    }
+    return try await task.value
+  }
 }

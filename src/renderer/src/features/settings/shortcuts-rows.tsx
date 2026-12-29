@@ -380,9 +380,9 @@ function FixedShortcutRow({ shortcut }: { shortcut: Shortcut }) {
 }
 
 const LEFT_GROUPS: readonly ShortcutGroupName[] = ['general', 'terminal']
-const RIGHT_GROUPS: readonly ShortcutGroupName[] = ['sessions', 'composer']
+const RIGHT_GROUPS: readonly ShortcutGroupName[] = ['sessions', 'composer', 'git']
 
-/** Two-column editable cheat sheet of all in-app shortcuts (16 editable + 20 fixed). */
+/** Two-column editable cheat sheet of all in-app shortcuts. */
 export function ShortcutsCheatSheet({
   filter,
   recordingId,
@@ -591,7 +591,7 @@ export function GlobalShortcutControl({
           <Pill tone="warning">{t('shortcuts.global.unavailableBadge')}</Pill>
         )}
         {!recording && !persistedConflict && waylandLimited && (
-          <Pill tone="attention">{t('shortcuts.global.waylandBadge')}</Pill>
+          <Pill tone="warning">{t('shortcuts.global.waylandBadge')}</Pill>
         )}
         {!recording && registrationFailed && (
           <SetButton variant="ghost" size="sm" disabled={busy} onClick={onRetry}>

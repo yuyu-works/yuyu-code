@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// One artifact as a library card (`.art`): the title, a line with its agent's mark, its kind and
 /// when, ending with a lock or a globe while it is shared, then a panel where its page
@@ -96,7 +96,7 @@ private struct ArtifactSelectionBadge: View {
           .fill(Palette.control)
         Image(icon: .check)
           .font(Typography.icon(12, .bold))
-          .foregroundStyle(.white)
+          .foregroundStyle(Palette.onFill)
       } else {
         Circle()
           .fill(Palette.card.opacity(0.92))
@@ -154,10 +154,9 @@ struct ArtifactCardPanel: View {
       if !artifact.editing.isEmpty, artifact.deletedAt == nil {
         ArtifactWritingTag().padding(7)
       } else if let tag {
-        Text(tag.shown).font(Typography.scaled(11.5, .medium, relativeTo: .caption2)).foregroundStyle(Palette.primaryInk)
+        Text(tag.shown).font(ArtifactTagStyle.font).foregroundStyle(Palette.primaryInk)
           .padding(.horizontal, 7)
-          .frame(height: 20)
-          .raised(.card, in: Capsule())
+          .modifier(ArtifactTagStyle())
           .padding(7)
       }
     }
@@ -178,12 +177,24 @@ struct ArtifactWritingTag: View {
   var body: some View {
     HStack(spacing: 5) {
       DotMatrix(phase: .write, size: 9)
-      Text("Writing…").font(Typography.scaled(11.5, .medium, relativeTo: .caption2)).foregroundStyle(Palette.att)
+      Text("Writing…").font(ArtifactTagStyle.font).foregroundStyle(Palette.att)
     }
     .padding(.leading, 6)
     .padding(.trailing, 7)
-    .frame(height: 20)
-    .raised(.card, in: Capsule())
+    .modifier(ArtifactTagStyle())
+  }
+}
+
+private struct ArtifactTagStyle: ViewModifier {
+  static var font: Font { Typography.scaled(11.5, .medium, relativeTo: .caption2, maximumPointSize: 22) }
+
+  func body(content: Content) -> some View {
+    content
+      .lineLimit(1)
+      .minimumScaleFactor(0.7)
+      .padding(.vertical, 2)
+      .frame(minHeight: 20)
+      .raised(.card, in: Capsule())
   }
 }
 

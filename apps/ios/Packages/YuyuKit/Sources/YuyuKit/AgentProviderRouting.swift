@@ -114,7 +114,11 @@ public enum AgentProviderRouting {
   /// Harnesses that reach every provider through the converter.
   private static let bridgedHarnesses: Set<String> = ["glm"]
 
-  private static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+  private static let codexEffortLevels = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+  ]
+  /// Modes of Codex itself: it sends the model another level for them, so no provider lists them.
+  private static let codexModes = ["ultra", "persistent"]
   private static let codexDefaultEffortLevels = ["low", "medium", "high", "xhigh"]
   private static let claudeEffortLevels = ["low", "medium", "high", "xhigh", "max"]
   private static let claudeDefaultEffortLevels = ["low", "medium", "high", "max"]
@@ -125,7 +129,9 @@ public enum AgentProviderRouting {
   private static let deepseekEffortLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
   private static let deepseekDefaultEffortLevels = ["low", "medium", "high", "max"]
   private static let nonTunableEffortValues: Set<String> = ["", "none", "off", "default"]
-  private static let effortOrder = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+  private static let effortOrder = [
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+  ]
 
   /// Extracts the underlying harness identifier from an agent ID (e.g. `claude-code~work` -> `claude-code`).
   public static func harnessId(of agentId: String) -> String {
@@ -388,6 +394,19 @@ public enum AgentProviderRouting {
     }
   }
 
+  /// Whether the name is that of a Claude model with every level, Extra high included: Fable, Opus
+  /// and Sonnet from 4.7 and Haiku from 5.5, as the computer reads it.
+  static func namesAllClaudeLevels(_ modelId: String?) -> Bool {
+    let version = /(?:^|[^a-z0-9])(fable|opus|sonnet|haiku)[\s_-]+(\d{1,2})(?:[.-](\d{1,2})(?![0-9]))?(?![0-9])/
+    guard let match = modelId?.lowercased().firstMatch(of: version), let major = Int(match.2) else { return false }
+    let minor = match.3.flatMap { Int($0) } ?? 0
+    switch match.1 {
+    case "fable": return true
+    case "haiku": return major >= 6 || (major == 5 && minor >= 5)
+    default: return major >= 5 || (major == 4 && minor >= 7)
+    }
+  }
+
   /// Resolves tunable effort levels for a custom provider model on a harness.
   public static func effortLevels(for agentOrHarnessId: String, model: ProviderModel?) -> [String] {
     if model?.reasoning == false { return [] }
@@ -412,7 +431,8 @@ public enum AgentProviderRouting {
         let levels = normalize(raw, claudeEffortLevels, [:])
         if !levels.isEmpty { return levels }
       }
-      return claudeDefaultEffortLevels
+      // A relay lists Claude's own models by their names, mostly without their levels.
+      return namesAllClaudeLevels(model?.id) ? claudeEffortLevels : claudeDefaultEffortLevels
     case "pi":
       if let raw = model?.reasoningLevels, !raw.isEmpty {
         let levels = normalize(raw, piEffortLevels, ["none": "off"])
@@ -437,6 +457,16 @@ public enum AgentProviderRouting {
     default:
       return []
     }
+  }
+
+  /// The levels a provider lists for its model, with the modes Codex offers for it (`own`) above
+  /// `max`. Levels the user set stay as they are.
+  private static func withCodexModes(_ levels: [String], model: ProviderModel?, own: ConfigOption?) -> [String] {
+    guard let model, model.reasoningLevels?.isEmpty == false, !model.levelsEdited, levels.contains("max") else {
+      return levels
+    }
+    let offered = own?.choices?.map(\.value) ?? []
+    return levels + codexModes.filter { offered.contains($0) && !levels.contains($0) }
   }
 
   /// Carries an existing effort selection onto a new list of supported levels, lowering to the nearest supported tier.
@@ -502,7 +532,10 @@ public enum AgentProviderRouting {
       return known
     }
     guard let optionId = effortOptionId(for: harness) else { return fallbackOption }
-    let levels = effortLevels(for: harness, model: modelMeta)
+    var levels = effortLevels(for: harness, model: modelMeta)
+    if harness == "codex" {
+      levels = withCodexModes(levels, model: modelMeta, own: knownLevels?[providerView.model])
+    }
     guard !levels.isEmpty else { return nil }
     let offered =
       harness == "opencode" && !levels.contains("default") ? ["default"] + levels : levels

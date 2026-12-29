@@ -421,6 +421,18 @@ describe('ArtifactFiles remote artifact handling (#7549)', () => {
     expect(path.basename(defaultPaths[3]!)).toBe(`${HOST_A}-art_01J9Z3K4V5W6X7Y8Z9A0B1C2D5`)
     expect(path.basename(defaultPaths[4]!)).toBe(`${HOST_A}-art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6.md`)
     expect(path.basename(defaultPaths[5]!)).toBe(`${HOST_B}-art_01J9Z3K4V5W6X7Y8Z9A0B1C2D6`)
+
+    // A diagram can become available after the single-file save dialog opened.
+    const target = path.join(mockDownloadsDir, 'keep.md')
+    await writeFile(target, 'unchanged')
+    showSaveDialogMock.mockResolvedValueOnce({ canceled: false, filePath: target })
+    await expect(
+      files.exportAs(null, refDocA, 1, 'md', async () => [
+        { path: 'doc.md', bytes: Buffer.from('new') },
+        { path: 'chart.svg', bytes: Buffer.from('<svg/>') },
+      ]),
+    ).rejects.toThrow()
+    expect(await readFile(target, 'utf8')).toBe('unchanged')
   })
 
   it('exportAs allows PDF export for single-page HTML artifacts and classifies failed/missing/unsupported errors', async () => {

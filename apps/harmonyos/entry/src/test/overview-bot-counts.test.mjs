@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { usageLimitsClosest } from '../main/ets/state/UsageLimitsModel.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { botWorkAskedInChats } from '../main/ets/state/RequestStore.ts';
@@ -38,7 +39,7 @@ const parts = {
   stringsFor: () => ({ language: 'en' }),
   loadStoredStringPref: () => '',
   writeAppearancePref: () => {},
-  usageLimitsFullest: () => null,
+  usageLimitsClosest,
   AppStorage: {
     get: () => undefined,
     setOrCreate: () => {},
@@ -177,13 +178,15 @@ const makeStore = (overrides = {}) => ({
   usageLimitsSnapshotFor: () => undefined,
   ensureOverviewUsageLimits: () => {},
   hostUsageProvidersFor: () => [],
+  onPhoneClock: (_hostId, at) => at,
   taskViewFor: () => undefined,
   sessionOutputsFor: () => undefined,
   hostOnline: () => true,
+  isHostConnected: () => true,
   hostLoadState: () => undefined,
   hostLoadRevision: 0,
   planLimitDisplayMode: 'used',
-  usageLimits: [],
+  usageLimits: { cards: [], unreported: [] },
   startWatchingHostLoad: () => {},
   stopWatchingHostLoad: () => {},
   agentDisplayName: (_h, id) => id,
@@ -213,9 +216,9 @@ const makeStore = (overrides = {}) => ({
   botAvatarUrl: () => '',
   pendingBotDeliveries: () => [],
   sessionById: () => undefined,
-  unreadOpenAgentInboxCount: () => 0,
-  archivableOpenAgentInboxReportCount: () => 0,
-  refreshPendingAsks: () => {},
+  unreadAgentInboxCount: () => 0,
+  archivableAgentInboxReportsCount: () => 0,
+  requestsCameUp: () => {},
   refreshSessionOutputs: async () => {},
   refreshAgentInbox: async () => {},
   markAllAgentInboxRead: async () => {},
@@ -306,6 +309,35 @@ test('Overview Panorama running count counts only jobs actually running (#1250)'
   assert.equal(stuckJobs.find((j) => j.taskId === 't-stuck')?.stepText, 'Merge');
   assert.equal(stuckJobs.find((j) => j.routineId === 'rt-q')?.state, 'queued');
   assert.equal(parts.runningPanoramaLiveJobs(stuckJobs).length, 0);
+});
+
+test('Bot work rows separate only the project, computer and time that are present', t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const bot = makeBot();
+  const { BotWorkRecordPage } = load('pages/BotWorkRecordPage.ets', parts);
+  const now = NOW - 60_000;
+  for (const [projectName, targetHostName, place] of [
+    ['', '', ''], ['  ', 'Mac', 'Mac'], ['repo', '', 'repo'], ['repo', 'Mac', 'repo · Mac'],
+  ]) {
+    const req = makeRequest({ projectName, targetHostName, status: 'running', updatedAt: now, endedAt: now });
+    const store = makeStore({ bots: [bot], botRequests: [req] });
+    const props = { store, hostId: bot.hostId, botId: bot.id, bot, palette, lang: 'en' };
+    const tasks = open(parts.BotTasksView, props);
+    const preview = open(parts.BotAVSegmentPreview, props);
+    const history = open(parts.BotDoneIssuesSheet, props);
+    const record = open(BotWorkRecordPage, { store, hostId: bot.hostId, botId: bot.id, palette, strings: { language: 'en' } });
+    history.build = () => history.HistoryRow(req);
+    record.build = () => record.WorkRowCard(req);
+    const labels = page => textNodes(page).map(node => node.text);
+    const timed = place ? place + ' · 1m ago' : '1m ago';
+    for (const page of [tasks, record]) assert.ok(labels(page).includes(timed), textOn(page));
+    const projectTime = projectName.trim() ? 'repo · 1m ago' : '1m ago';
+    assert.ok(labels(history).includes(projectTime), textOn(history));
+    if (place) assert.ok(labels(preview).includes(place), textOn(preview));
+    assert.ok(!labels(preview).some(label => /^\s*·|·\s*$/.test(label)));
+    store.botRequests = [{ ...req, status: 'waiting_user' }];
+    assert.ok(labels(preview).includes(projectTime), textOn(preview));
+  }
 });
 
 test('Bot Tasks updates the dock as failures arrive and the language changes on the same page', () => {
@@ -529,3 +561,30 @@ test('cross-host Bot dispatch from host A to host B counts once, respects host s
   assert.equal(queuedJobs[0].botHostId, 'hA');
 });
 
+
+test('live jobs use the dispatch clock for Bot times and compare all hosts on the phone clock', () => {
+  const dispatch = makeRequest({
+    status: 'running', hostId: 'home', targetHostId: 'work',
+    startedAt: NOW + 240_000, updatedAt: NOW + 250_000,
+  });
+  const store = makeStore({
+    botRequests: [dispatch, makeRequest({
+      id: 'fallback', hostId: 'unknown', status: 'running', updatedAt: NOW - 90_000,
+    })],
+    sessions: [makeSession({ status: 'running', phase: 'running', hostId: 'work',
+      id: 'work/s1', updatedAt: NOW - 310_000 })],
+    tasks: [{ id: 't', hostId: 'home', title: 'Task', steps: [], status: 'running',
+      createdAt: NOW, updatedAt: NOW + 270_000 }],
+    routines: [{ id: 'r', hostId: 'work', name: 'Run', updatedAt: NOW - 340_000,
+      activeRun: { id: 'r1', status: 'running', startedAt: NOW - 370_000 } }],
+    onPhoneClock: (host, at) => at + ({ home: -300_000, work: 300_000 }[host] ?? 0),
+  });
+  const jobs = parts.buildPanoramaLiveJobs(store, null, 'en');
+  assert.deepEqual(jobs.map((j) => j.id), [
+    'session:work/s1', 'task:home/t', 'routine:work/r:r1', 'botreq:home/req-1', 'botreq:unknown/fallback',
+  ]);
+  assert.equal(jobs[3].hostId, 'work');
+  assert.equal(jobs[3].startedAt, NOW - 60_000);
+  assert.equal(jobs[4].startedAt, NOW - 90_000);
+  assert.equal(dispatch.updatedAt, NOW + 250_000);
+});

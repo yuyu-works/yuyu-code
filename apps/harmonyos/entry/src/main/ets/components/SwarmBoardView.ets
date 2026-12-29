@@ -4,8 +4,10 @@
 // - Message cards with sender mark, conditional amber "Needs you" tag (only while approval is pending),
 //   recipient + reply-quote pill box, body text, and tap-to-inspect post metadata facts.
 
-import { DEFAULT_SWARM_CHANNEL } from '@yuyu/kit';
+import { LengthMetrics } from '@kit.ArkUI';
+import { DEFAULT_SWARM_CHANNEL, modelLine } from '@yuyu/kit';
 import type {
+  RanModel,
   SwarmBoardMessage,
   SwarmLaneAgent,
   SwarmMemberColorKey,
@@ -20,16 +22,20 @@ import type { AppLanguage } from '../theme/Strings';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
+import { ModelNameLine } from './ComposerParts';
 import { SwarmMemberMark, SwarmYouMark } from './SwarmMarks';
 
 interface BoardFactItem {
   label: string;
   value: string;
+  model?: RanModel;
 }
 
 @Component
 export struct SwarmBoardView {
   @Prop agents: SwarmLaneAgent[] = [];
+  /** The members' models by their IDs. */
+  @Prop models: Record<string, RanModel> = {};
   @Prop messages: SwarmBoardMessage[] = [];
   @Prop focusAgent: string | null = null;
   @Prop live: boolean = false;
@@ -61,14 +67,10 @@ export struct SwarmBoardView {
     return map;
   }
 
-  private modelFor(agentId: string): string {
+  private modelFor(agentId: string): RanModel | undefined {
     const key = agentId.trim().toLowerCase();
-    for (let i = 0; i < this.agents.length; i++) {
-      if (this.agents[i].id.trim().toLowerCase() === key) {
-        return this.agents[i].model ?? '';
-      }
-    }
-    return '';
+    const id = this.agents.find((agent: SwarmLaneAgent): boolean => agent.id.trim().toLowerCase() === key)?.model;
+    return id !== undefined ? this.models[id] : undefined;
   }
 
   private colorOf(name: string): SwarmMemberColorKey {
@@ -117,8 +119,8 @@ export struct SwarmBoardView {
       out.push({ label: c.swarmBoardFactChannel, value: `#${msg.channel}` });
     }
     const model = this.modelFor(msg.from);
-    if (model.length > 0) {
-      out.push({ label: c.swarmBoardFactModel, value: model });
+    if (model !== undefined) {
+      out.push({ label: c.swarmBoardFactModel, value: `${modelLine(model.words)} ${model.effort}`, model });
     }
     return out;
   }
@@ -150,14 +152,6 @@ export struct SwarmBoardView {
     if (idx >= 0) {
       this.scroller.scrollToIndex(idx, true, ScrollAlign.CENTER);
     }
-  }
-
-  private needsYouBg(): string {
-    return this.isDark ? '#2DFB6A00' : '#FEF1DC';
-  }
-
-  private needsYouFg(): string {
-    return this.isDark ? '#FFB35C' : '#B45309';
   }
 
   @Builder
@@ -192,10 +186,10 @@ export struct SwarmBoardView {
             Text(this.copy().swarmBoardNeedsYou)
               .fontSize(10.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.needsYouFg())
+              .fontColor(this.palette.att)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(5)
-              .backgroundColor(this.needsYouBg())
+              .backgroundColor(this.palette.attTint)
               .maxLines(1);
           } else if (msg.kind === 'handoff') {
             Text(this.copy().swarmBoardHandoff)
@@ -286,16 +280,26 @@ export struct SwarmBoardView {
 
         // Tap-expanded metadata facts (Post #, Channel, Model)
         if (this.selectedMessageId === msg.id) {
-          Row({ space: 12 }) {
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(3) } }) {
             ForEach(this.factsFor(msg), (fact: BoardFactItem) => {
               Row({ space: 4 }) {
                 Text(fact.label)
                   .fontSize(11)
                   .fontColor(this.palette.faint);
-                Text(fact.value)
-                  .fontSize(11)
-                  .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.ink2);
+                if (fact.model !== undefined) {
+                  ModelNameLine({
+                    words: fact.model.words,
+                    note: fact.model.effort,
+                    textSize: 11,
+                    nameColor: this.palette.ink2,
+                    originColor: this.palette.ink3,
+                  });
+                } else {
+                  Text(fact.value)
+                    .fontSize(11)
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink2);
+                }
               }
               .alignItems(VerticalAlign.Center);
             }, (fact: BoardFactItem): string => `${msg.id}:f:${fact.label}:${fact.value}`);
@@ -415,7 +419,7 @@ export struct SwarmBoardView {
             Text(this.copy().swarmBoardLive)
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink3)
               .maxLines(1)
               .padding({ left: 6 })
               .flexShrink(0);

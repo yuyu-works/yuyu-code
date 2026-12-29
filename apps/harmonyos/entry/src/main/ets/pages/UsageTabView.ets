@@ -6,8 +6,12 @@ import type { HostSummary } from '@yuyu/kit';
 import { HostCallError, isUnsentHostRequest } from '../state/HostSessions';
 import type { AppStore } from '../state/AppStore';
 import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
-import type { PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
-import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
+import type {
+  PlanLimitDisplayMode, UsageLimitsCard, UsageLimitsFullest, UsageLimitsPool,
+} from '../state/UsageLimitsModel';
+import {
+  formattedPlanPercent, refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsSummary, usageLimitsTitle,
+} from '../state/UsageLimitsModel';
 import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageLimitsFormat';
 import { formatBytes } from '../state/DeviceCache';
 import type { UsageCacheHost } from '../state/UsageFeed';
@@ -30,6 +34,8 @@ import { UsageFormat, usageText } from '../components/UsageFormat';
 import { UsageDashboard } from '../components/UsageDashboard';
 import { UsageFilters } from '../components/UsageFilters';
 import { UsageLimitsSection } from '../components/UsageLimitsSection';
+import { subscriptionSummary } from '../state/UsageSubscriptionText';
+import type { SubscriptionSummary } from '../state/UsageSubscriptionText';
 import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import type { SubscriptionChange } from '../state/UsageSubscriptions';
 import type { UsageLimitsPlace } from '../state/UsageLimitsModel';
@@ -147,6 +153,16 @@ export struct UsageTabView {
   private card(key: string): UsageLimitsCard | null {
     return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean =>
       card.key === key && (!this.fromAgent() || this.fromOriginalPlace(card))) ?? null;
+  }
+
+  private loginPlace(): UsageLimitsPlace | null {
+    const card = this.card(this.accountKey);
+    if (!card?.loginRequired || card.subscription?.stoppedAt !== undefined) return null;
+    return card.places.find(place => {
+      if (!place.connected || place.agentId.split('~')[0] !== 'codex') return false;
+      const agent = this.store.hostRichAgentsByHost[place.hostId]?.find(item => item.id === place.agentId);
+      return this.store.offersCodexDeviceSignInFor(place.hostId, agent);
+    }) ?? null;
   }
 
   private cardTitle(key: string): string {
@@ -424,6 +440,7 @@ export struct UsageTabView {
       language: this.strings.language, textSizeIndex: this.store.textSizeIndex, isDark: this.palette.app === '#141416',
       displayMode: this.store.planLimitDisplayMode,
       hostsCount: this.store.hosts.length, subscriptionDates: SUBSCRIPTION_DATES,
+      loginPlace: SUBSCRIPTION_DATES ? this.loginPlace() : null,
       onSaveSubscription: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
         this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
@@ -444,7 +461,7 @@ export struct UsageTabView {
         this.onOpenAgent(host, agent);
       },
       onSpendReset: (card: UsageLimitsCard) => this.showReset(card)
-    }).bindSheet(this.resetOpen && this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false,
+    }).bindSheet(this.resetOpen && this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false, showClose: false,
       onWillDismiss: (action: DismissSheetAction) => { if (!this.resetBusy) action.dismiss(); },
         onDisappear: () => { this.resetOpen = false; }, backgroundColor: this.palette.card });
   }
@@ -579,7 +596,7 @@ export struct UsageTabView {
                       .borderRadius(10).height(36).layoutWeight(1)
                       .onClick((): void => { this.confirmReimportHostId = ''; this.confirmReimportAgentId = ''; });
                     Button(this.t('Re-import', '重新导入'), { type: ButtonType.Normal })
-                      .fontSize(this.font(13.5)).fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .fontSize(this.font(13.5)).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .borderRadius(10).height(36).layoutWeight(1)
                       .enabled(!this.recordsBusy)
                       .onClick((): void => { void this.runReimport(host.id, this.confirmReimportAgentId); });
@@ -659,7 +676,17 @@ export struct UsageTabView {
         },
       });
     } else {
-      this.Empty(this.t('Reset unavailable', '重置已不可用'), this.t('This account no longer reports a reset credit.', '此账号目前没有可用的重置次数。'));
+      Column({ space: 12 }) {
+        this.Empty(this.t('Reset unavailable', '重置已不可用'), this.t('This account no longer reports a reset credit.', '此账号目前没有可用的重置次数。'));
+        Button(this.t('Close', '关闭'))
+          .height(40)
+          .padding({ left: 24, right: 24 })
+          .borderRadius(12)
+          .fontSize(this.font(14))
+          .fontColor(this.palette.ink)
+          .backgroundColor(this.palette.subtle)
+          .onClick(() => { this.resetOpen = false; });
+      }.width('100%').padding({ bottom: 20 });
     }
   }
 
@@ -676,9 +703,9 @@ export struct UsageTabView {
   private Notices() {
     ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
       Row({ space: 6 }) {
-        YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 });
-        Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3);
-      }.width('100%').padding({ left: 4, top: 8 })
+        YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 }).margin({ top: 3 });
+        Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3).layoutWeight(1);
+      }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 4, right: 4, top: 8 })
     }, (host: UsageHostState) => host.id + '/' + this.hostNotice(host))
     if (this.store.usage!.status?.unavailable || this.store.usage!.error !== null) {
       Row({ space: 8 }) {
@@ -708,7 +735,7 @@ export struct UsageTabView {
     Column({ space: 10 }) {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
         Row({ space: 9 }) {
-          TurnDots({ phase: 'read', color: this.palette.fox, dotGridSize: this.font(14), reduceMotion: this.store.reduceMotion });
+          TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: this.font(14), reduceMotion: this.store.reduceMotion });
           Text(this.t('Reading the agents’ logs', '正在读取智能体的日志'))
             .fontSize(this.font(15)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).flexShrink(1);
         }.padding({ right: 6 })
@@ -729,6 +756,29 @@ export struct UsageTabView {
       .width('100%').backgroundColor(this.palette.subtle).borderRadius(20).margin({ top: 12 }).accessibilityGroup(true)
   }
 
+  private attention(): SubscriptionSummary {
+    return subscriptionSummary(this.store.usageLimits.cards, Date.now(), this.strings.language);
+  }
+
+  @Builder
+  private Headline() {
+    if (SUBSCRIPTION_DATES && this.store.usageLimits.cards.length > 0 && this.attention().title) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        Text(this.attention().title).fontSize(this.font(14.5)).fontWeight(FontWeight.Bold)
+          .fontColor(this.attention().stopped ? this.palette.danger : this.palette.att).margin({ right: 6 });
+        Text(this.attention().detail).fontSize(this.font(14.5)).fontColor(this.palette.ink3);
+      }.width('100%').padding({ left: 4, right: 4, top: 5 }).accessibilityGroup(true);
+    } else if (usageLimitsFullest(this.store.usageLimits.cards, Date.now())) {
+      UsagePlanHeadline({
+        fullest: usageLimitsFullest(this.store.usageLimits.cards, Date.now())!,
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        displayMode: this.store.planLimitDisplayMode,
+      });
+    }
+  }
+
   @Builder
   private Content() {
     if (this.store.usage!.hosts.length === 0) {
@@ -736,15 +786,7 @@ export struct UsageTabView {
     } else {
       Text(this.title(this.store.usage!)).fontSize(this.font(26)).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
         .width('100%').padding({ left: 4, right: 4, top: 8 });
-      if (usageLimitsFullest(this.store.usageLimits.cards, Date.now())) {
-        UsagePlanHeadline({
-          fullest: usageLimitsFullest(this.store.usageLimits.cards, Date.now())!,
-          palette: this.palette,
-          language: this.strings.language,
-          textSizeIndex: this.store.textSizeIndex,
-          displayMode: this.store.planLimitDisplayMode,
-        });
-      }
+      this.Headline();
       this.Notices();
       this.Limits();
       if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageCacheHost) => host.online || host.cacheMiss !== undefined)) {
@@ -835,7 +877,7 @@ export struct UsageTabView {
       }.alignItems(HorizontalAlign.Start).width('100%')
         .padding({ top: 8, left: 16, right: 16, bottom: this.bottomSpace })
     }.align(Alignment.Top).width('100%').height('100%').backgroundColor(this.palette.app)
-      .bindSheet(this.resetOpen && !this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false,
+      .bindSheet(this.resetOpen && !this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false, showClose: false,
         onWillDismiss: (action: DismissSheetAction) => { if (!this.resetBusy) action.dismiss(); },
         onDisappear: () => { this.resetOpen = false; }, backgroundColor: this.palette.card })
       .onDidScroll((_x: number, y: number) => { this.onDockScroll(y, this.scroller.currentOffset().yOffset <= 1); })
@@ -850,6 +892,26 @@ struct UsagePlanHeadline {
   @Prop textSizeIndex: number;
   @Prop displayMode: PlanLimitDisplayMode = 'used';
 
+  /** The plan's independent pools, which the line shows one by one; empty when it has one limit. */
+  private pools(): UsageLimitsPool[] {
+    const summary = usageLimitsSummary(this.fullest.card.limits, Date.now());
+    return summary !== null && summary.pools.length > 1 ? summary.pools : [];
+  }
+
+  private poolShare(pool: UsageLimitsPool): string {
+    return formattedPlanPercent(pool.window.percent, this.displayMode, pool.window.reached);
+  }
+
+  private poolText(pool: UsageLimitsPool): string {
+    return `${pool.name ?? ''} ${this.poolShare(pool)}`;
+  }
+
+  private spoken(): string {
+    const pools = this.pools();
+    if (pools.length === 0) return usageLimitsFullestLine(this.fullest, this.language, this.displayMode);
+    return `${this.leadText()} ${pools.map((pool: UsageLimitsPool): string => this.poolText(pool)).join(', ')}`;
+  }
+
   private leadText(): string {
     if (this.displayMode === 'left') {
       return this.fullest.title + (this.language === 'zh-CN' ? ' 剩余' : ' has');
@@ -861,20 +923,45 @@ struct UsagePlanHeadline {
     return usageLimitsFullestShare(this.fullest, this.language, this.displayMode);
   }
 
+  /** Each pool with its share. They wrap, and only a long name is shortened, never the share. */
+  @Builder
+  private PoolShares() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+      ForEach(this.pools(), (pool: UsageLimitsPool) => {
+        Row({ space: 5 }) {
+          UsageLimitsRings({
+            windows: [pool.window],
+            palette: this.palette,
+            ringSize: 15,
+            showRemaining: this.displayMode === 'left',
+          });
+          Text(pool.name ?? '').fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 180 });
+          Text(this.poolShare(pool)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
+        }.margin({ right: 14 });
+      }, (pool: UsageLimitsPool): string => `${this.poolText(pool)}:${pool.window.level}`);
+    }.width('100%').padding({ left: 25 });
+  }
+
   build() {
-    Row({ space: 5 }) {
-      AgentBubble({ agentId: this.fullest.card.agentId, agentName: this.fullest.title, isDark: this.palette.app === '#141416',
-        bubbleColor: '#00000000', bubbleSize: 20 });
-      Text(this.leadText()).fontSize(scaledFont(15, this.textSizeIndex))
-        .fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
-      UsageLimitsRings({
-        windows: [this.fullest.window],
-        palette: this.palette,
-        ringSize: 15,
-        showRemaining: this.displayMode === 'left',
-      });
-      Text(this.period()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
-    }.width('100%').padding({ left: 4, top: 6 }).accessibilityGroup(true)
-      .accessibilityText(usageLimitsFullestLine(this.fullest, this.language, this.displayMode))
+    Column({ space: 2 }) {
+      Row({ space: 5 }) {
+        AgentBubble({ agentId: this.fullest.card.agentId, agentName: this.fullest.title, isDark: this.palette.app === '#141416',
+          bubbleColor: '#00000000', bubbleSize: 20 });
+        Text(this.leadText()).fontSize(scaledFont(15, this.textSizeIndex))
+          .fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+        if (this.pools().length === 0) {
+          UsageLimitsRings({
+            windows: [this.fullest.window],
+            palette: this.palette,
+            ringSize: 15,
+            showRemaining: this.displayMode === 'left',
+          });
+          Text(this.period()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
+        }
+      }.width('100%');
+      if (this.pools().length > 0) this.PoolShares();
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 4, top: 6 }).accessibilityGroup(true)
+      .accessibilityText(this.spoken())
   }
 }

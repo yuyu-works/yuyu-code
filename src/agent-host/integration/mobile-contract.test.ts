@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import { isThreadEntry } from '@shared/thread'
 import { startTestHost } from '../testing/harness'
 import { createValidators } from '../validate'
 
@@ -10,7 +11,7 @@ import { createValidators } from '../validate'
 const FILE = 'apps/ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/session-contract.json'
 const samples = JSON.parse(readFileSync(FILE, 'utf8')) as Record<
   string,
-  { params: Record<string, unknown>; result: unknown }
+  { params: Record<string, unknown>; result: unknown; computerAppEntry?: Record<string, unknown> }
 >
 
 /** Numbers that differ from run to run, as the samples have them; a null in place of one still shows. */
@@ -48,6 +49,16 @@ it('takes the requests the phones send, and drops none of their fields', () => {
   for (const [method, { params }] of Object.entries(samples)) {
     expect({ [method]: validators[method as HostMethod](params) }).toEqual({ [method]: params })
   }
+})
+
+it('accepts application requests with and without an executable path', () => {
+  const entry = samples['sessions.open']!.computerAppEntry!
+  expect(entry.appPath).toBeTypeOf('string')
+  expect(isThreadEntry(entry)).toBe(true)
+  const legacy = { ...entry }
+  delete legacy.appPath
+  expect(isThreadEntry(legacy)).toBe(true)
+  expect(isThreadEntry({ ...entry, appPath: 7 })).toBe(false)
 })
 
 it('answers an ordinary session as the phones read it', async () => {

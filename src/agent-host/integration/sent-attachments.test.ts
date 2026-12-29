@@ -3,6 +3,7 @@
 // with the last of those sessions, and with none while the list of them cannot be read or an agent
 // still has the conversation, to be imported again.
 
+import { expectedMoveChecks } from '../bots/storage'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -11,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
 import type { ThreadEntry, UserContent } from '@shared/thread'
-import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { ClaudeConnection } from '../claude/connection'
 import type { TranscriptRecord } from '../claude/rewind'
 import type { StoredMessage } from '../claude/sdk'
@@ -252,7 +253,7 @@ it('keeps the files of a Bot that moves to another computer', async () => {
   const target = {
     hostId: 'devbox',
     name: 'DevBox',
-    version: SINCE_KETTU_0_1_107,
+    version: SINCE_KETTU_0_1_109,
     platform: process.platform,
     online: true,
     self: false,
@@ -263,7 +264,19 @@ it('keeps the files of a Bot that moves to another computer', async () => {
   // The other computer takes the Bot in.
   host.host.botRemoteCall = async (call) => ({
     ok: true,
-    data: call.kind === 'list_targets' ? [target] : null,
+    data:
+      call.kind === 'list_targets'
+        ? [target]
+        : call.kind === 'move_bot'
+          ? {
+              moveVerification: {
+                workspace: expectedMoveChecks(call.bundle.workspace),
+                memory: expectedMoveChecks(call.bundle.memory),
+                avatars: [],
+                preservesExecutable: true,
+              },
+            }
+          : null,
   })
   const { botId, work } = await botWithJob()
   await send('work', work)

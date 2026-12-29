@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as inlineMath from '../../../entry/src/main/ets/state/InlineMathCache.ts';
 import * as kit from '../main/ets/index.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
@@ -169,7 +170,7 @@ test('PR details, text and avatar use the host and only GitHub destinations', as
 
 function surfaces(external) {
   const parts = {
-    ...kit, ...ui, ...load('theme/GitFilesStrings.ets'),
+    ...kit, ...ui, ...inlineMath, ...load('theme/GitFilesStrings.ets'),
     scaledFont: size => size, MONO_FONT_FAMILY: 'mono', $r: () => '',
     themeProseFontFamily: () => '', themeCodeFontFamily: () => '',
     inlineMathStore: { ensureStorageInitialized() {} },

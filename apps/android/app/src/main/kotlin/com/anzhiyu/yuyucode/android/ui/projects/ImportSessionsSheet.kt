@@ -36,7 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +60,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.home.formatRelativeClock
 import com.anzhiyu.yuyucode.kit.client.importSession
 import com.anzhiyu.yuyucode.kit.client.importableSessions
@@ -168,12 +172,17 @@ fun ImportSessionsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val closeLabel = YuyuStrings.t("Close")
                 Box(
                     modifier = Modifier
                         .size(34.dp)
+                        .semantics {
+                            contentDescription = closeLabel
+                            role = Role.Button
+                        }
                         .clip(CircleShape)
                         .background(colors.subtle)
-                        .clickable(enabled = !running, onClick = onDismiss),
+                        .clickable(enabled = !running, onClickLabel = closeLabel, role = Role.Button, onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(icon = YuyuIcon.Close, size = 15.dp, tint = colors.ink2)
@@ -198,7 +207,8 @@ fun ImportSessionsSheet(
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .sheetProtectedBody(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "intro") {
@@ -344,7 +354,7 @@ fun ImportSessionsSheet(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    DotMatrix(size = 16.dp, color = colors.fox)
+                                    DotMatrix(size = 16.dp, color = colors.ink3)
                                 }
                             }
                         }
@@ -410,7 +420,7 @@ fun ImportSessionsSheet(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             if (checked || session.imported) {
-                                                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+                                                YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
                                             }
                                         }
                                         Column(
@@ -463,7 +473,7 @@ fun ImportSessionsSheet(
                                         horizontalArrangement = Arrangement.Center,
                                     ) {
                                         if (st.loading) {
-                                            DotMatrix(size = 14.dp, color = colors.fox)
+                                            DotMatrix(size = 14.dp, color = colors.ink3)
                                         } else {
                                             YuyuButton(
                                                 text = YuyuStrings.t("Show older sessions"),

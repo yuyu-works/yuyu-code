@@ -114,6 +114,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.AccountPairingModalContent
@@ -1017,7 +1018,7 @@ private fun BoxScope.LocalNetworkStageArt() {
                 .border(0.5.dp, colors.line, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Wifi, size = 21.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Wifi, size = 21.dp, tint = colors.ink2)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(56.dp),
@@ -1630,10 +1631,10 @@ private fun WelcomeStepChooseMode(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(colors.controlTint),
+                            .background(colors.subtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(icon = YuyuIcon.Computer, size = 20.dp, tint = colors.primaryInk)
+                        YuyuIconView(icon = YuyuIcon.Computer, size = 20.dp, tint = colors.ink2)
                     }
                 },
                 title = YuyuStrings.t("Local"),
@@ -1730,11 +1731,7 @@ private fun OnboardingModeCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (!badgeText.isNullOrBlank()) {
-                        YuyuTag(
-                            text = badgeText,
-                            color = colors.primaryInk,
-                            background = colors.controlTint,
-                        )
+                        YuyuTag(text = badgeText)
                     }
                 }
                 Text(
@@ -1756,7 +1753,7 @@ private fun OnboardingModeCard(
                 contentAlignment = Alignment.Center,
             ) {
                 if (selected) {
-                    YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+                    YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
                 }
             }
         }
@@ -2034,7 +2031,7 @@ private fun WelcomeStepComputers(
                             .height(72.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 failed -> {
@@ -2093,7 +2090,7 @@ private fun WelcomeStepComputers(
                             number = 3,
                             text = YuyuStrings.t("It appears here by itself"),
                             trailing = {
-                                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             },
                         )
                     }
@@ -2320,7 +2317,7 @@ private fun WelcomeStepInstall(
                         number = 3,
                         text = YuyuStrings.t("It appears here by itself"),
                         trailing = {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         },
                     )
                 }
@@ -2574,6 +2571,7 @@ private fun NotifySwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .kettuSwitchRow(checked = checked, onCheckedChange = onCheckedChange)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2591,7 +2589,7 @@ private fun NotifySwitchRow(
             Text(text = title, style = YuyuType.rowTitle.copy(fontSize = 15.sp), color = colors.ink)
             Text(text = subtitle, style = YuyuType.facts, color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        YuyuSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        YuyuSwitch(checked = checked, onCheckedChange = onCheckedChange, decorative = true)
     }
 }
 

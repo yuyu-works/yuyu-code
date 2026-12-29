@@ -314,7 +314,7 @@ fun MarketListingScreen(
                                 )
                                 VersionStatus.HELD -> MarketStatusPill(
                                     text = YuyuStrings.tf("%@ in review", rev.version),
-                                    tone = "info",
+                                    tone = "muted",
                                 )
                                 else -> Unit
                             }
@@ -755,7 +755,7 @@ private fun ListingVersionRow(
     val colors = Palette.colors
     val (pillLabel, pillTone) = when (version.status) {
         VersionStatus.LIVE -> YuyuStrings.t("Live") to "ok"
-        VersionStatus.HELD -> YuyuStrings.t("In review") to "info"
+        VersionStatus.HELD -> YuyuStrings.t("In review") to "muted"
         VersionStatus.REFUSED -> YuyuStrings.t("Changes requested") to "warn"
         VersionStatus.WITHDRAWN -> YuyuStrings.t("Withdrawn") to "muted"
         VersionStatus.UNKNOWN -> YuyuStrings.t("Unknown") to "muted"

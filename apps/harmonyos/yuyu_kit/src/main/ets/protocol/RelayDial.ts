@@ -93,6 +93,8 @@ export interface DialRelaysOptions {
   open: (endpoint: RelayEndpoint, signal: CancelSignal) => Promise<FrameTransport>;
   attempted?: (origin: string, attempt: RelayAttempt, endpoint: RelayEndpoint) => void;
   credentialRefused?: () => void;
+  /** A cancelled race can be the enclosing connection's deadline, including concurrent owner and cloud dials. */
+  timedOut?: () => boolean;
 }
 
 /** End one wait without cancelling the account exchange shared by other computers. */
@@ -138,6 +140,8 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
     let settled = false;
     let next = 0;
     let unsettled = endpoints.length;
+    let nextAttemptId = 0;
+    const pending: Map<number, RelayEndpoint> = new Map();
     const refusals: RecordedRefusal[] = [];
     let staggerTimer: ReturnType<typeof setTimeout> | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -210,6 +214,7 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         return;
       }
       settled = true;
+      pending.clear();
       cleanup();
       localCancel.abort();
       if (options.signal?.aborted) {
@@ -222,12 +227,20 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
       resolve(result);
     };
 
+    const reportTimeout = (): void => {
+      const timedOut: RelayEndpoint[] = Array.from(pending.values());
+      pending.clear();
+      for (const ep of timedOut) options.attempted?.(ep.origin, 'unreachable', ep);
+    };
+
     if (options.signal !== undefined) {
       unsubParent = options.signal.onCancel((): void => {
         if (settled) {
           return;
         }
         settled = true;
+        if (options.timedOut?.() === true) reportTimeout();
+        else pending.clear();
         cleanup();
         localCancel.abort();
         reject(new RelayDialCancelledError());
@@ -248,6 +261,9 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
           }
         : rawEndpoint;
 
+      const attemptId = nextAttemptId++;
+      pending.set(attemptId, endpoint);
+
       let opening: Promise<FrameTransport>;
       try {
         opening = options.open(endpoint, localCancel.signal);
@@ -256,14 +272,16 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
       }
 
       void opening.then((transport: FrameTransport): void => {
-        if (settled || localCancel.signal.aborted) {
+        const wasPending = pending.delete(attemptId);
+        if (settled || localCancel.signal.aborted || !wasPending) {
           transport.close();
           return;
         }
         options.attempted?.(endpoint.origin, 'joined', endpoint);
         finish({ kind: 'joined', transport, relay: endpoint.origin, endpoint });
       }).catch((error: unknown): void => {
-        if (settled) {
+        const wasPending = pending.delete(attemptId);
+        if (settled || !wasPending) {
           return;
         }
         const cancelled = localCancel.signal.aborted || error instanceof RelayDialCancelledError;
@@ -292,6 +310,10 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
     };
 
     deadlineTimer = setTimeout((): void => {
+      if (settled) {
+        return;
+      }
+      if (!options.signal?.aborted) reportTimeout();
       finish(verdict());
     }, options.timeoutMs);
 

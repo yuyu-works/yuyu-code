@@ -128,7 +128,7 @@ internal fun HomeCardSwipe(
                 if (archive != null && x <= -full) {
                     Row(
                         Modifier.width(with(density) { (-x).toDp() }).heightIn(min = 56.dp)
-                            .background(Palette.colors.violet, CircleShape),
+                            .background(Palette.colors.info, CircleShape),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
                     ) {

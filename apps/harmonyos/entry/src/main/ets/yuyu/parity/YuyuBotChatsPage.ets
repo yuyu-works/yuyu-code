@@ -94,6 +94,16 @@ export struct YuyuBotChatsPage {
     if (this.menuOpen && !this.current(this.menuId)) this.menuOpen = false;
   }
 
+  private retry(): void {
+    const owner = this.input.hostId;
+    const worker = this.input.workHostId ?? owner;
+    const tab = this.view.tab;
+    const retryWorker = tab === 'sent' && !!this.input.workPath && worker !== owner &&
+      (this.input.sentPhase === 'failed' || this.input.sentPhase === 'offline');
+    if (!retryWorker || this.input.phase === 'failed' || this.input.phase === 'offline') this.onRetry(owner, tab);
+    if (retryWorker) this.onRetry(worker, tab);
+  }
+
   private current(id: string): ListRow | undefined {
     for (const group of this.view.groups) {
       const row = group.rows.find(item => item.id === id);
@@ -320,7 +330,7 @@ export struct YuyuBotChatsPage {
           onOpenArchived: (): void => this.onOpenWorkArchive(this.input.workHostId ?? this.input.hostId,
             this.input.botId, this.input.workPath ?? ''),
           onQuery: (query: string): void => { this.query = query; this.update(); },
-          onRetry: (): void => this.onRetry(this.input.workHostId ?? this.input.hostId, this.view.tab),
+          onRetry: (): void => this.retry(),
           onOpenSession: this.onOpenSession, onOpenSwarm: this.onOpenSwarm,
           onOpen: (row: ListRow): void => this.open(row), onMenu: (row: ListRow): void => this.showMenu(row),
           actions: (row: ListRow): ListAction[] => botSwipeActions(this.input, row),
@@ -328,7 +338,7 @@ export struct YuyuBotChatsPage {
         }).layoutWeight(1);
         this.Bottom();
       }.width('100%').height('100%').padding({ top: this.topInset, bottom: this.bottomInset });
-      PopMenu({ anchor: this.anchor, open: this.menuOpen, palette: this.palette, isDark: this.isDark,
+      PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, open: this.menuOpen, palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, entries: (): PopEntry[] => this.menu(),
         closeLabel: partsWords(this.language).closeMenu, onClose: (): void => { this.menuOpen = false; } });
     }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')

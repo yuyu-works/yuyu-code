@@ -368,6 +368,7 @@ async function createTestHarness(options?: {
     log,
   })
   await providers.load()
+  providers.trustList()
   providers.setSecretKeys(providerKeys)
   providers.onChange(() => {
     providerChangedCalls.push(Date.now())
@@ -409,7 +410,9 @@ async function createTestHarness(options?: {
       if (typeof patch.name === 'string') target.name = patch.name
       if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
       if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
-      if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+      if (patch.pinnedAt !== undefined) {
+        target.pinnedAt = patch.pinnedAt ?? undefined
+      }
       if (patch.groupName !== undefined) {
         if (patch.groupName === null || patch.groupName.trim() === '') {
           delete target.groupId
@@ -526,7 +529,9 @@ async function createMemoryBridgeHarness(projects: Project[]) {
       if (typeof patch.name === 'string') target.name = patch.name
       if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
       if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
-      if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+      if (patch.pinnedAt !== undefined) {
+        target.pinnedAt = patch.pinnedAt ?? undefined
+      }
     },
     log,
   })
@@ -3043,6 +3048,205 @@ describe('AgentHostSyncBridge', () => {
       ])
     } finally {
       await h.dispose()
+    }
+  })
+
+  it('keeps globally pinned projects out of encrypted pin sync in both directions while syncing computer pins and unpins', async () => {
+    const devA = await createTestHarness({
+      projects: [
+        {
+          path: '/Users/alice/work/app',
+          name: 'app',
+          missing: false,
+          lastOpenedAt: 2000,
+          pinnedAt: 5000,
+          pinScope: 'sidebar',
+        },
+        {
+          path: '/Users/alice/work/local-pin',
+          name: 'local-pin',
+          missing: false,
+          lastOpenedAt: 1500,
+          pinnedAt: 4000,
+        },
+        {
+          path: '/Users/alice/work/unpinned',
+          name: 'unpinned',
+          missing: false,
+          lastOpenedAt: 1000,
+          pinnedAt: null,
+        },
+      ],
+    })
+    const devB = await createTestHarness({
+      projects: [
+        {
+          path: '/srv/bob/app',
+          name: 'app',
+          missing: false,
+          lastOpenedAt: 2000,
+          pinnedAt: 3000,
+        },
+        {
+          path: '/srv/bob/local-pin',
+          name: 'local-pin',
+          missing: false,
+          lastOpenedAt: 1500,
+        },
+        {
+          path: '/srv/bob/unpinned',
+          name: 'unpinned',
+          missing: false,
+          lastOpenedAt: 1000,
+          pinnedAt: 2500,
+        },
+      ],
+    })
+    try {
+      // Sending: globally pinned project omits pinnedAt and never sends pinScope; computer-pinned
+      // and unpinned projects still travel via pinnedAt.
+      const snapA = await devA.bridge.readSnapshot()
+      const metasA = snapA.projectMetas ?? []
+      const appMeta = metasA.find((m) => m.name === 'app')
+      expect(appMeta).toBeDefined()
+      expect(appMeta?.pinnedAt).toBeUndefined()
+      expect('pinScope' in (appMeta ?? {})).toBe(false)
+      expect(metasA.find((m) => m.name === 'local-pin')?.pinnedAt).toBe(4000)
+      expect(metasA.find((m) => m.name === 'unpinned')?.pinnedAt).toBeNull()
+
+      // Applying devA's snapshot onto devB preserves devB's own pin on `app` (since pinnedAt was
+      // omitted), pins `local-pin` on devB's computer, and unpins `unpinned` on devB.
+      const appliedB = await devB.bridge.applyChanges({ projectMetaUpserts: metasA })
+      expect(appliedB.outcomes?.projectMetaUpserts).toEqual([
+        { status: 'applied' },
+        { status: 'applied' },
+        { status: 'applied' },
+      ])
+      expect(devB.projects.find((p) => p.name === 'app')?.pinnedAt).toBe(3000)
+      expect(devB.projects.find((p) => p.name === 'app')?.pinScope).toBeUndefined()
+      expect(devB.projects.find((p) => p.name === 'local-pin')?.pinnedAt).toBe(4000)
+      expect(devB.projects.find((p) => p.name === 'local-pin')?.pinScope).toBeUndefined()
+      expect(devB.projects.find((p) => p.name === 'unpinned')?.pinnedAt).toBeUndefined()
+
+      // Receiving onto a globally pinned project (`devA/app`) ignores incoming pinnedAt whether it
+      // carries a timestamp from an older computer or null, while still applying non-pin metadata.
+      const appKey = appMeta!.key
+      const appliedA1 = await devA.bridge.applyChanges({
+        projectMetaUpserts: [
+          { kind: 'project_meta', key: appKey, name: 'app-renamed', pinnedAt: 9999 },
+        ],
+      })
+      expect(appliedA1.outcomes?.projectMetaUpserts).toEqual([{ status: 'applied' }])
+      expect(devA.projects.find((p) => p.path === '/Users/alice/work/app')).toMatchObject({
+        name: 'app-renamed',
+        pinnedAt: 5000,
+        pinScope: 'sidebar',
+      })
+
+      const appliedA2 = await devA.bridge.applyChanges({
+        projectMetaUpserts: [
+          { kind: 'project_meta', key: appKey, name: 'app-renamed-2', pinnedAt: null },
+        ],
+      })
+      expect(appliedA2.outcomes?.projectMetaUpserts).toEqual([{ status: 'applied' }])
+      expect(devA.projects.find((p) => p.path === '/Users/alice/work/app')).toMatchObject({
+        name: 'app-renamed-2',
+        pinnedAt: 5000,
+        pinScope: 'sidebar',
+      })
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
+    }
+  })
+
+  it('syncs a backed-up provider list and skips an unreadable file', async () => {
+    const stubDeps = {
+      plugins: {
+        listForSync: async () => [],
+        syncUpsert: async () => ({ status: 'skipped' as const }),
+        syncRemove: async () => ({ removed: false }),
+      },
+      marketSkills: {
+        exportCustomSkillsForSync: async () => [],
+        syncUpsertCustomSkill: async () => {
+          throw new Error('unused')
+        },
+        syncDeleteCustomSkill: async () => false,
+        sync: async () => {},
+      },
+      bots: {
+        exportPersonasForSync: async () => [],
+        syncUpsertPersona: async () => ({ status: 'skipped' as const }),
+        syncDeletePersona: async () => false,
+      },
+      routines: {
+        listRawForSync: async () => [],
+        syncUpsertTemplate: async () => ({ status: 'skipped' as const }),
+        syncDeleteTemplate: async () => false,
+      },
+      listProjects: () => [],
+      log: () => {},
+    }
+
+    const unreadBridge = new AgentHostSyncBridge({
+      ...stubDeps,
+      providers: {
+        listForSync: async () => [],
+        syncKeyGiven: async () => {},
+        isUnread: true,
+        listComplete: false,
+        syncUpsertStructure: async () => ({ status: 'skipped' }),
+        syncRemoveStructure: async () => false,
+      },
+    })
+    expect((await unreadBridge.readSnapshot()).unavailableScopes).toContain(
+      'optional.modelProviders',
+    )
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-corrupt-prov-'))
+    try {
+      await mkdir(path.join(dir, 'state'), { recursive: true })
+      await writeFile(path.join(dir, 'state', 'providers.json'), '{"version":1,"providers":[')
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        canUseDownloadService: () => false,
+        readRetryMs: [],
+      })
+      await library.load()
+      expect(library.isUnread).toBe(false)
+      expect(library.listComplete).toBe(false)
+      const notice = library.unreadable.notices()[0]!
+      expect(await readFile(notice.copy, 'utf8')).toBe('{"version":1,"providers":[')
+
+      const bridge = new AgentHostSyncBridge({ ...stubDeps, providers: library })
+      const snapshot = await bridge.readSnapshot()
+      expect(snapshot.unavailableScopes).not.toContain('optional.modelProviders')
+      expect(snapshot.modelProviders).toEqual([])
+      const item: HostSyncModelProviderItem = {
+        kind: 'model_provider',
+        id: 'synced',
+        name: 'Synced',
+        icon: 'custom',
+        providerKind: 'custom',
+        presetId: null,
+        followPresetUpdates: false,
+        endpoints: { chat: 'https://api.example.com/v1' },
+        authKind: 'bearer',
+        headers: {},
+        currency: null,
+        budget: null,
+        models: [],
+        needsCredentials: true,
+      }
+      await bridge.applyChanges({ providerUpserts: [item] })
+      expect((await bridge.readSnapshot()).modelProviders.map(({ id }) => id)).toEqual([item.id])
+      library.stop()
+      await library.flush()
+      expect(await readFile(path.join(dir, 'state', 'providers.json'), 'utf8')).toContain(item.id)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

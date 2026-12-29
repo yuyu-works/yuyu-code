@@ -15,6 +15,7 @@ import type {
   RoutineSchedule,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { routineCopy } from '../theme/RoutineStrings';
@@ -28,6 +29,7 @@ export struct NewRoutinePage {
   @ObjectLink store: AppStore;
   @Prop template: RoutineExample | undefined = undefined;
   @Prop duplicateFrom: Routine | undefined = undefined;
+  @Prop initialHostId: string = '';
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop palette: ThemePalette;
@@ -53,6 +55,7 @@ export struct NewRoutinePage {
   aboutToAppear(): void {
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
     const preferredHost = this.duplicateFrom?.hostId
+      ?? (this.initialHostId || undefined)
       ?? (this.store.selectedHostId !== null && this.store.isHostConnected(this.store.selectedHostId)
         ? this.store.selectedHostId
         : (online.length > 0 ? online[0].id : (this.store.hosts.length > 0 ? this.store.hosts[0].id : '')));
@@ -108,7 +111,7 @@ export struct NewRoutinePage {
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
     } catch (e) {
-      this.errorText = (e as Error).message;
+      this.errorText = friendlyErrorWords(e, this.lang);
       this.saving = false;
     }
   }

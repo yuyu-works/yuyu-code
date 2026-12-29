@@ -31,6 +31,7 @@
         owners: [
           "usage.": channel(usage), "artifacts.": channel(ArtifactsGallery.hosts()),
           "routines.": routines.mac, "sessions.requests#s-": routines.mac, "bots.": channel(bots),
+          "sessions.requests#s-dev": channel(bots),
           "market.": channel(market), "plugins.": channel(market), "mcp.": channel(market),
           "skills.": channel(market), "workflows.": channel(market), "tasks.": tasks.mac, "git.": channel(panel),
           "git.tools": channel(agents), "providers.": channel(agents), "agentProviders.": channel(agents),

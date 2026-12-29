@@ -688,7 +688,7 @@ struct BotSwitchComputerSheet {
                 if (this.movingTo === this.keyOf(target)) {
                   TurnDots({
                     phase: 'chase',
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 14,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -879,7 +879,7 @@ struct DeliverableSendBackSheet {
         if (this.busy === choice) {
           TurnDots({
             phase: 'chase',
-            color: this.palette.control,
+            color: this.palette.ink3,
             dotGridSize: 15,
             reduceMotion: this.store.reduceMotion,
           });

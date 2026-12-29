@@ -144,6 +144,8 @@ final class RemoteDesktopStream {
   private(set) var localDroppedFrames: Int = 0
   private(set) var connectionState: ConnectionState
   private(set) var notice: Notice?
+  private(set) var privacy = RemoteDesktopPrivacy()
+  @ObservationIgnored private var privacyTask: Task<Void, Never>?
   private(set) var isTakingOver = false
   private(set) var isSwitchingDisplay = false
   /// The computer takes which click in a row one is, so that none has to wait for the next.
@@ -240,6 +242,7 @@ final class RemoteDesktopStream {
     leftKeyTask?.cancel()
     firstFrameWatchdog.close()
     briefNoticeTask?.cancel()
+    privacyTask?.cancel()
   }
 
   /// Active monitor metadata when reported by the host.
@@ -421,6 +424,7 @@ final class RemoteDesktopStream {
       cursorIncluded = false
       countsClicks = RemoteDesktopGallery.has("clicks")
       hasRenderedFrame = true
+      privacy = RemoteDesktopGallery.privacy
       phase = RemoteDesktopGallery.has("reconnecting") ? .reconnecting : .live
       handleHostCursorState(RemoteDesktopGallery.cursor)
     }
@@ -431,6 +435,7 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
+    privacy.end()
     nodeChange = nil
     previousNode = nil
     generation += 1
@@ -447,6 +452,7 @@ final class RemoteDesktopStream {
 
   /// Retries opening a fresh viewer stream after a failure, restriction, or host-side close.
   func reconnect(bypassBackoff: Bool = true) {
+    privacy.end()
     reconnection.stop()
     nodeChange = nil
     previousNode = nil
@@ -701,6 +707,16 @@ final class RemoteDesktopStream {
     localCursorEnabled = enabled
     RemoteDesktopPointerPreference.store(enabled)
     binarySession?.send(.sessionSetLocalCursor(localCursor: enabled))
+  }
+
+  func togglePrivacy() {
+    guard let session = binarySession, !session.isClosed, let on = privacy.press() else { return }
+    privacyTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(5))
+      guard !Task.isCancelled else { return }
+      self?.privacy.timeout()
+    }
+    session.send(.sessionSetPrivacy(on: on))
   }
 
   func dismissNotice() {
@@ -1308,6 +1324,8 @@ final class RemoteDesktopStream {
       openLegacyRpcStream(routeKind: route, generation: gen)
 
     case .asking:
+      privacyTask?.cancel()
+      privacy.reconnecting()
       isAskingHost = true
       cancelNodeSwitch()
 
@@ -1348,6 +1366,8 @@ final class RemoteDesktopStream {
       activeController = controller
       agentOperator = operatorInfo
       countsClicks = capabilities.countsClicks
+      privacyTask?.cancel()
+      privacy.ready(capabilities)
       if readyWidth > 0, readyHeight > 0 {
         pictureSize = CGSize(width: readyWidth, height: readyHeight)
       }
@@ -1387,6 +1407,10 @@ final class RemoteDesktopStream {
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       isTakingOver = false
       if nextMode == .control { touchLocked = false }
+
+    case .privacyChanged(let state, let removable):
+      privacyTask?.cancel()
+      privacy.changed(state, removable: removable)
 
     case .notice(let code, let rawCode, let message):
       clipboard.notice(code)
@@ -1465,10 +1489,12 @@ final class RemoteDesktopStream {
       previousNode = change.previous
       requiresManualRetry = true
       reconnection.stop()
+      privacy.end()
       show(self)
       return
     }
     guard started, sceneActive, reconnection.ended(ending) else {
+      privacy.end()
       if hasRenderedFrame || ending == .over { requiresManualRetry = true }
       show(self)
       return
@@ -1480,6 +1506,7 @@ final class RemoteDesktopStream {
   private func readiness() async -> RemoteChannel.Readiness { await host.remote?.checkedReadiness() ?? .over }
 
   private func giveUp() {
+    privacy.end()
     requiresManualRetry = true
     showEnding(self)
   }
@@ -1518,6 +1545,8 @@ final class RemoteDesktopStream {
       failStream(with: ClientDataLane.officialRelayRestrictedError(p2pReason: .unsupported))
       return
     }
+    privacyTask?.cancel()
+    privacy.end()
     usingLegacyRpc = true
     self.routeKind = routeKind
     openBuffer.reset()
@@ -1600,9 +1629,14 @@ final class RemoteDesktopStream {
         requestKeyframeRecovery()
         return
       }
-      if started, binarySession == nil, viewerId == nil || phase.isEnded || !hasRenderedFrame {
-        openStream(bypassBackoff: false)
-      } else if started, usingLegacyRpc {
+      if RemoteDesktopReconnectPolicy.shouldOpenOnConnect(
+        started: started,
+        ended: phase.isEnded,
+        hasBinarySession: binarySession != nil,
+        hasViewerId: viewerId != nil,
+        hasRenderedFrame: hasRenderedFrame,
+        usingLegacyRpc: usingLegacyRpc
+      ) {
         openStream(bypassBackoff: false)
       }
 
@@ -1634,7 +1668,7 @@ final class RemoteDesktopStream {
       }
       if let event = openBuffer.push(event) { apply(event) }
 
-    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .resync, .waiting:
+    case .closing, .deviceName, .host, .features, .terminal, .terminalsRestarted, .answered, .resync, .waiting:
       break
     }
   }
@@ -1976,6 +2010,8 @@ final class RemoteDesktopStream {
     gate.lost()
     stickyModifiers.clear()
     forgetHeldButtons()
+    privacyTask?.cancel()
+    privacy.reconnecting()
     countsClicks = false
     isSwitchingDisplay = false
     cursorSync.releaseLocalControl()

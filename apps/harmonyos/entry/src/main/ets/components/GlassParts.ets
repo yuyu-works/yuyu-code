@@ -15,11 +15,11 @@ export function glassOptions(palette: ThemePalette, isDark: boolean): Background
 }
 
 export function glassEdge(palette: ThemePalette, isDark: boolean): BorderOptions {
-  return { width: 0.5, color: isDark ? '#30FFFFFF' : palette.line };
+  return { width: 0.5, color: isDark ? palette.lineStrong : palette.line };
 }
 
-export function glassShadow(isDark: boolean): ShadowOptions {
-  return { radius: 8, color: isDark ? '#38000000' : '#14000000', offsetY: 2 };
+export function glassShadow(isDark: boolean, palette: ThemePalette): ShadowOptions {
+  return { radius: 8, color: isDark ? palette.scrim : palette.line, offsetY: 2 };
 }
 
 /** One round button on glass. */
@@ -27,6 +27,7 @@ export function glassShadow(isDark: boolean): ShadowOptions {
 export struct GlassButton {
   @Prop icon: string = '';
   @Prop label: string = '';
+  @Prop spokenState: string = '';
   @Prop buttonSize: number = BarSize.drawerButton;
   @Prop iconSize: number = 20;
   /** The icon's colour, the ink unless given. */
@@ -41,11 +42,12 @@ export struct GlassButton {
     Stack({ alignContent: Alignment.Center }) {
       if (this.isDark) {
         // The thin material turns near black over a dark page: a light veil inside lifts it.
-        Column().width('100%').height('100%').backgroundColor('#1FFFFFFF');
+        Column().width('100%').height('100%').backgroundColor(this.palette.line);
       }
       YuyuIcon({
         icon: this.icon, iconSize: this.iconSize, tint: this.tint.length > 0 ? this.tint : this.palette.ink,
-      });
+      })
+        .accessibilityLevel('no-hide-descendants');
     }
     .width(this.buttonSize)
     .height(this.buttonSize)
@@ -53,12 +55,11 @@ export struct GlassButton {
     .clip(true)
     .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, glassOptions(this.palette, this.isDark))
     .border(glassEdge(this.palette, this.isDark))
-    .shadow(glassShadow(this.isDark))
-    .scale({ x: this.pressed ? 0.93 : 1, y: this.pressed ? 0.93 : 1 })
-    .animation({ duration: 120, curve: Curve.EaseOut })
+    .shadow(glassShadow(this.isDark, this.palette))
+    .opacity(this.pressed ? 0.7 : 1)
     .enabled(this.usable)
-    .accessibilityText(this.label)
-    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityGroup(true).accessibilityText(this.label)
+    .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityDescription(this.spokenState)
     .onTouch((event: TouchEvent): void => {
       if (event.type === TouchType.Down) this.pressed = true;
       else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.pressed = false;
@@ -87,7 +88,7 @@ export struct GlassGroup {
     .clip(true)
     .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, glassOptions(this.palette, this.isDark))
     .border(glassEdge(this.palette, this.isDark))
-    .shadow(glassShadow(this.isDark));
+    .shadow(glassShadow(this.isDark, this.palette));
   }
 }
 
@@ -100,11 +101,12 @@ export struct GlassGroupIcon {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      YuyuIcon({ icon: this.icon, iconSize: 19, tint: this.palette.ink });
+      YuyuIcon({ icon: this.icon, iconSize: 19, tint: this.palette.ink })
+        .accessibilityLevel('no-hide-descendants');
     }
     .width(BarSize.button)
     .height(BarSize.button)
-    .accessibilityText(this.label)
+    .accessibilityGroup(true).accessibilityText(this.label)
     .accessibilityRole(AccessibilityRoleType.BUTTON);
   }
 }
@@ -122,19 +124,22 @@ export struct TitlePill {
   build() {
     Row({ space: 6 }) {
       if (this.icon.length > 0) {
-        YuyuIcon({ icon: this.icon, iconSize: 15, tint: this.palette.control });
+        YuyuIcon({ icon: this.icon, iconSize: 15, tint: this.palette.control })
+          .accessibilityLevel('no-hide-descendants');
       }
       Text(this.title)
         .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.control)
-        .maxLines(1);
+        .wordBreak(WordBreak.BREAK_WORD).flexShrink(1);
       if (this.menu) {
-        YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.ink3 })
+          .accessibilityLevel('no-hide-descendants');
       }
     }
-    .constraintSize({ minHeight: 36 })
-    .padding({ left: 14, right: 14 })
+    .constraintSize({ minHeight: BarSize.button })
+    .accessibilityGroup(true).accessibilityText(this.title).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
     .borderRadius(18)
     .clip(true)
     .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, glassOptions(this.palette, this.isDark))

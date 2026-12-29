@@ -166,7 +166,7 @@ export function PairedHostYuyuRow({ host }: { host: HostStatus }) {
       {!isWeb && needsUpdatesLink && (
         <button
           type="button"
-          data-tone={hasAttention ? 'attention' : undefined}
+          data-tone={hasAttention ? 'warning' : undefined}
           className="k-host-update-link"
           onClick={() => openFleetUpdatesSettings({ hostId: host.id })}
         >

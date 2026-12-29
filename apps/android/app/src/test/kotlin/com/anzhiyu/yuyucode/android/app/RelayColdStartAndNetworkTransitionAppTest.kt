@@ -263,8 +263,8 @@ class RelayColdStartAndNetworkTransitionAppTest {
         // Seamless handoff Wi-Fi (101L) -> 5G (202L): onAvailable(202L) fires RECOVERED; stale onLost(101L) is ignored.
         val handoff = filter.onAvailable(202L, cellularOnly = true, nowMs = 12_000L)
         assertEquals(Transition.RECOVERED, handoff.transition)
-        assertTrue(handoff.cellularOnly)
-        assertEquals(Transition.NONE, filter.onLost(101L, cellularOnly = true, nowMs = 12_050L).transition)
+        assertEquals(true, handoff.cellularOnly)
+        assertEquals(Transition.NONE, filter.onLost(101L, nowMs = 12_050L).transition)
         // Baseline LinkProperties for new network 202L does not double-trigger.
         assertEquals(
             Transition.NONE,
@@ -272,10 +272,10 @@ class RelayColdStartAndNetworkTransitionAppTest {
         )
 
         // True loss of active network 202L -> LOST, then recovery on 303L -> RECOVERED.
-        assertEquals(Transition.LOST, filter.onLost(202L, cellularOnly = false, nowMs = 20_000L).transition)
+        assertEquals(Transition.LOST, filter.onLost(202L, nowMs = 20_000L).transition)
         val recovered = filter.onAvailable(303L, cellularOnly = false, nowMs = 22_000L)
         assertEquals(Transition.RECOVERED, recovered.transition)
-        assertFalse(recovered.cellularOnly)
+        assertEquals(false, recovered.cellularOnly)
 
         // Case B: Cold start offline (initialNetworkHandle == null) -> first onAvailable MUST fire RECOVERED.
         val offlineStart = NetworkTransitionFilter(
@@ -283,6 +283,304 @@ class RelayColdStartAndNetworkTransitionAppTest {
             initialCellularOnly = false,
         )
         assertEquals(Transition.RECOVERED, offlineStart.onAvailable(404L, cellularOnly = true, nowMs = 500L).transition)
+    }
+
+    @Test
+    fun `deferred link change keeps the network type learned after the snapshots`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = false)
+        filter.onAvailable(2L, null, 100L)
+        filter.onLinkPropertiesChanged(2L, "first", null, 110L)
+        filter.onLinkPropertiesChanged(2L, "second", null, 120L)
+        assertTrue(filter.hasPendingChange())
+        assertEquals(true, filter.onCapabilitiesChanged(2L, true, 130L).cellularOnly)
+        val flushed = filter.onDebounceElapsed(2_000L)
+        assertEquals(Transition.CHANGED, flushed.transition)
+        assertEquals(true, flushed.cellularOnly)
+    }
+
+    @Test
+    fun `NetworkTransitionFilter defers LinkProperties changes inside debounce window and coalesces or cancels cleanly`() {
+        val filter = NetworkTransitionFilter(
+            initialNetworkHandle = null,
+            initialCellularOnly = false,
+            debounceMs = 1_500L,
+        )
+        assertEquals(Transition.RECOVERED, filter.onAvailable(202L, cellularOnly = false, nowMs = 10_000L).transition)
+        // Baseline LinkProperties after recovery never triggers a duplicate transition.
+        val baseline = filter.onLinkPropertiesChanged(202L, "wlan0|192.168.1.5|8.8.8.8", cellularOnly = false, nowMs = 10_100L)
+        assertEquals(Transition.NONE, baseline.transition)
+        assertNull(baseline.retryAfterMs)
+
+        // VPN tunnel changes DNS/IP 800ms after recovery -> deferred for the remaining 700ms.
+        val deferred1 = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.2|1.1.1.1", cellularOnly = false, nowMs = 10_800L)
+        assertEquals(Transition.NONE, deferred1.transition)
+        assertEquals(700L, deferred1.retryAfterMs)
+        assertTrue(filter.hasPendingChange())
+
+        // Unrelated signal-strength capability update or stale onLost must NOT cancel the deferred retry.
+        assertEquals(Transition.NONE, filter.onCapabilitiesChanged(202L, cellularOnly = false, nowMs = 10_900L).transition)
+        assertEquals(Transition.NONE, filter.onLost(101L, nowMs = 10_950L).transition)
+        assertTrue(filter.hasPendingChange())
+
+        // A second link change inside the same debounce window coalesces onto the same due time.
+        val deferred2 = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.2|9.9.9.9", cellularOnly = true, nowMs = 11_000L)
+        assertEquals(Transition.NONE, deferred2.transition)
+        assertEquals(false, deferred2.cellularOnly, "Debounced decision must keep last notified cellular flag until flushed")
+        assertEquals(500L, deferred2.retryAfterMs)
+
+        // Polling early before the window ends returns the remaining delay without firing.
+        val early = filter.onDebounceElapsed(nowMs = 11_300L)
+        assertEquals(Transition.NONE, early.transition)
+        assertEquals(200L, early.retryAfterMs)
+
+        // At due time, exactly one CHANGED fires with the coalesced state.
+        val flushed = filter.onDebounceElapsed(nowMs = 11_500L)
+        assertEquals(Transition.CHANGED, flushed.transition)
+        assertEquals(true, flushed.cellularOnly)
+        assertNull(flushed.retryAfterMs)
+        assertFalse(filter.hasPendingChange())
+
+        // Polling again is a no-op.
+        assertEquals(Transition.NONE, filter.onDebounceElapsed(nowMs = 12_000L).transition)
+
+        // Change inside the next debounce window that reverts to last notified state cancels pending flush.
+        val transient = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.9|8.8.4.4", cellularOnly = true, nowMs = 11_800L)
+        assertEquals(Transition.NONE, transient.transition)
+        assertEquals(1_200L, transient.retryAfterMs)
+        val reverted = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.2|9.9.9.9", cellularOnly = true, nowMs = 12_000L)
+        assertEquals(Transition.NONE, reverted.transition)
+        assertNull(reverted.retryAfterMs)
+        assertFalse(filter.hasPendingChange())
+        assertEquals(Transition.NONE, filter.onDebounceElapsed(nowMs = 13_500L).transition)
+
+        // Intervening cellular flip cancels pending link retry and absorbs the pending fingerprint.
+        val beforeFlip = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.3|1.0.0.1", cellularOnly = true, nowMs = 12_100L)
+        assertEquals(900L, beforeFlip.retryAfterMs)
+        val flipped = filter.onCapabilitiesChanged(202L, cellularOnly = false, nowMs = 12_300L)
+        assertEquals(Transition.CHANGED, flipped.transition)
+        assertEquals(false, flipped.cellularOnly)
+        assertFalse(filter.hasPendingChange())
+        assertEquals(Transition.NONE, filter.onDebounceElapsed(nowMs = 14_000L).transition)
+        // Absorbed fingerprint stays silent on renewal.
+        assertEquals(
+            Transition.NONE,
+            filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.3|1.0.0.1", cellularOnly = false, nowMs = 14_500L).transition,
+        )
+
+        // Intervening onLost cancels pending retry.
+        val beforeLost = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.4|1.1.1.1", cellularOnly = false, nowMs = 15_000L)
+        assertEquals(Transition.CHANGED, beforeLost.transition)
+        val pendingBeforeLost = filter.onLinkPropertiesChanged(202L, "tun0|10.8.0.5|1.1.1.1", cellularOnly = false, nowMs = 15_400L)
+        assertEquals(1_100L, pendingBeforeLost.retryAfterMs)
+        assertEquals(Transition.LOST, filter.onLost(202L, nowMs = 15_600L).transition)
+        assertFalse(filter.hasPendingChange())
+        assertEquals(Transition.NONE, filter.onDebounceElapsed(nowMs = 17_000L).transition)
+
+        // Intervening network handoff cancels pending retry.
+        assertEquals(Transition.RECOVERED, filter.onAvailable(303L, cellularOnly = false, nowMs = 20_000L).transition)
+        assertEquals(
+            Transition.NONE,
+            filter.onLinkPropertiesChanged(303L, "wlan0|10.0.0.2|8.8.8.8", cellularOnly = false, nowMs = 20_100L).transition,
+        )
+        val pendingBeforeHandoff = filter.onLinkPropertiesChanged(303L, "wlan0|10.0.0.2|1.1.1.1", cellularOnly = false, nowMs = 20_500L)
+        assertEquals(1_000L, pendingBeforeHandoff.retryAfterMs)
+        assertEquals(Transition.RECOVERED, filter.onAvailable(404L, cellularOnly = true, nowMs = 20_700L).transition)
+        assertFalse(filter.hasPendingChange())
+        assertEquals(Transition.NONE, filter.onDebounceElapsed(nowMs = 22_500L).transition)
+    }
+
+    @Test
+    fun `NetworkTransitionFilter updates baseline without deferred flush for cold-start DHCP completion within 1_5s`() {
+        // Cold start already online on Wi-Fi (net 101L).
+        val filter = NetworkTransitionFilter(
+            initialNetworkHandle = 101L,
+            initialCellularOnly = false,
+            debounceMs = 1_500L,
+        )
+        assertEquals(Transition.NONE, filter.onAvailable(101L, cellularOnly = false, nowMs = 100L).transition)
+        // Initial LinkProperties arrives before DHCP finishes populating DNS servers.
+        val firstLp = filter.onLinkPropertiesChanged(101L, "wlan0|192.168.1.5|", cellularOnly = false, nowMs = 120L)
+        assertEquals(Transition.NONE, firstLp.transition)
+        assertNull(firstLp.retryAfterMs)
+
+        // DHCP fills DNS and IPv6 within 1.5s of cold-start registration on the same initial network:
+        // must only refine baseline and must NOT schedule a deferred flush that would tear down cold-start dials.
+        val dhcpComplete = filter.onLinkPropertiesChanged(
+            101L,
+            "wlan0|192.168.1.5,fe80::1|8.8.8.8",
+            cellularOnly = false,
+            nowMs = 600L,
+        )
+        assertEquals(Transition.NONE, dhcpComplete.transition)
+        assertNull(dhcpComplete.retryAfterMs)
+        assertFalse(filter.hasPendingChange())
+        assertEquals(Transition.NONE, filter.onDebounceElapsed(nowMs = 2_000L).transition)
+
+        // Subsequent identical renewal stays silent because the baseline was updated.
+        assertEquals(
+            Transition.NONE,
+            filter.onLinkPropertiesChanged(101L, "wlan0|192.168.1.5,fe80::1|8.8.8.8", cellularOnly = false, nowMs = 2_500L).transition,
+        )
+
+        // After the initial window, a real VPN/DNS switch fires CHANGED, and a follow-up change inside
+        // its debounce window DOES schedule a deferred flush.
+        assertEquals(
+            Transition.CHANGED,
+            filter.onLinkPropertiesChanged(101L, "tun0|10.8.0.2|1.1.1.1", cellularOnly = false, nowMs = 3_000L).transition,
+        )
+        val followUp = filter.onLinkPropertiesChanged(101L, "tun0|10.8.0.2|9.9.9.9", cellularOnly = false, nowMs = 3_400L)
+        assertEquals(Transition.NONE, followUp.transition)
+        assertEquals(1_100L, followUp.retryAfterMs)
+        assertEquals(Transition.CHANGED, filter.onDebounceElapsed(nowMs = 4_500L).transition)
+    }
+
+    @Test
+    fun `NetworkTransitionCoordinator fires coalesced deferred retry once and cancels on network loss`() = runBlocking {
+        var fakeNow = 10_000L
+        val emitted = mutableListOf<NetworkTransitionFilter.Decision>()
+        val scheduledDelays = mutableListOf<Pair<Long, kotlinx.coroutines.CompletableDeferred<Unit>>>()
+        val filter = NetworkTransitionFilter(
+            initialNetworkHandle = null,
+            initialCellularOnly = false,
+            debounceMs = 1_500L,
+        )
+        val coordinator = NetworkTransitionCoordinator(
+            filter = filter,
+            scope = this,
+            clockMs = { fakeNow },
+            onDecision = { if (it.transition != Transition.NONE) emitted.add(it) },
+            delayFn = { ms ->
+                val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+                scheduledDelays.add(ms to gate)
+                gate.await()
+            },
+        )
+
+        coordinator.onAvailable(202L, cellularOnly = false)
+        fakeNow = 10_100L
+        coordinator.onLinkPropertiesChanged(202L, "wlan0|192.168.1.5|8.8.8.8", cellularOnly = false)
+        fakeNow = 10_600L
+        coordinator.onLinkPropertiesChanged(202L, "tun0|10.8.0.2|1.1.1.1", cellularOnly = false)
+        kotlinx.coroutines.yield()
+        assertEquals(1, scheduledDelays.size)
+        assertEquals(900L, scheduledDelays[0].first)
+
+        // Second change inside the same window replaces the timer with the shorter remaining delay.
+        fakeNow = 11_000L
+        coordinator.onLinkPropertiesChanged(202L, "tun0|10.8.0.2|9.9.9.9", cellularOnly = true)
+        kotlinx.coroutines.yield()
+        assertEquals(2, scheduledDelays.size)
+        assertEquals(500L, scheduledDelays[1].first)
+
+        // Complete both gates; only the active retry emits a single CHANGED transition.
+        fakeNow = 11_500L
+        scheduledDelays[0].second.complete(Unit)
+        scheduledDelays[1].second.complete(Unit)
+        kotlinx.coroutines.yield()
+
+        assertEquals(listOf(Transition.RECOVERED, Transition.CHANGED), emitted.map { it.transition })
+        assertEquals(true, emitted.last().cellularOnly)
+
+        // A pending retry interrupted by onLost never fires even if its gate completes later.
+        fakeNow = 12_000L
+        coordinator.onLinkPropertiesChanged(202L, "tun0|10.8.0.9|1.1.1.1", cellularOnly = true)
+        kotlinx.coroutines.yield()
+        assertEquals(3, scheduledDelays.size)
+        fakeNow = 12_200L
+        coordinator.onLost(202L)
+        fakeNow = 13_500L
+        scheduledDelays[2].second.complete(Unit)
+        kotlinx.coroutines.yield()
+
+        assertEquals(listOf(Transition.RECOVERED, Transition.CHANGED, Transition.LOST), emitted.map { it.transition })
+    }
+
+    @Test
+    fun `only the current network can fill in missing capabilities`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = true)
+        val handoff = filter.onAvailable(2L, cellularOnly = null, nowMs = 100L)
+        assertEquals(Transition.RECOVERED, handoff.transition)
+        assertNull(handoff.cellularOnly)
+        assertTrue(filter.onCapabilitiesChanged(1L, false, 110L).stale)
+        assertTrue(filter.onLinkPropertiesChanged(1L, "old", false, 120L).stale)
+        assertTrue(filter.onLost(1L, 130L).stale)
+        assertNull(filter.onAvailable(2L, null, 140L).cellularOnly)
+
+        val wifi = filter.onCapabilitiesChanged(2L, false, 150L)
+        assertFalse(wifi.stale)
+        assertEquals(Transition.NONE, wifi.transition)
+        assertEquals(false, wifi.cellularOnly)
+        assertEquals(wifi, filter.onCapabilitiesChanged(2L, false, 160L))
+        assertEquals(wifi, filter.onLinkPropertiesChanged(2L, "new", false, 2_000L))
+        assertEquals(Transition.CHANGED, filter.onCapabilitiesChanged(2L, true, 2_010L).transition)
+        assertEquals(Transition.LOST, filter.onLost(2L, 2_020L).transition)
+        assertTrue(filter.onCapabilitiesChanged(2L, false, 2_030L).stale)
+        assertTrue(filter.onLinkPropertiesChanged(2L, "new", false, 2_040L).stale)
+    }
+
+    @Test
+    fun `learning the initial transport does not signal another handoff`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        assertNull(filter.onAvailable(1L, null, 100L).cellularOnly)
+        val cellular = filter.onCapabilitiesChanged(1L, true, 110L)
+        assertEquals(Transition.NONE, cellular.transition)
+        assertEquals(true, cellular.cellularOnly)
+        assertEquals(Transition.RECOVERED, filter.onAvailable(2L, null, 120L).transition)
+        val wifi = filter.onLinkPropertiesChanged(2L, "wifi", false, 130L)
+        assertEquals(Transition.NONE, wifi.transition)
+        assertEquals(false, wifi.cellularOnly)
+        assertEquals(wifi, filter.onAvailable(2L, false, 140L))
+        assertEquals(wifi, filter.onLinkPropertiesChanged(2L, "wifi", null, 150L))
+        assertNull(filter.onCapabilitiesChanged(2L, null, 160L).cellularOnly)
+        assertEquals(wifi, filter.onLinkPropertiesChanged(2L, "wifi", false, 2_000L))
+    }
+
+    @Test
+    fun `queued cellular capabilities cannot resume a trial on another network or on a quick return`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        val cellular = filter.onCapabilitiesChanged(1L, true, 100L)
+        val wifi = filter.onAvailable(2L, false, 110L)
+
+        // Only networkChanged should reach the host if the main queue drains now.
+        assertEquals(listOf(wifi), listOf(cellular, wifi).mapNotNull(filter::forDelivery))
+
+        // Even the handle and type match again, but the old update is still obsolete.
+        val back = filter.onAvailable(1L, true, 120L)
+        assertEquals(Transition.RECOVERED, back.transition)
+        assertEquals(listOf(back), listOf(cellular, wifi, back).mapNotNull(filter::forDelivery))
+    }
+
+    @Test
+    fun `loss invalidates queued Wi-Fi without swallowing a later recovery`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = null)
+        val wifi = filter.onCapabilitiesChanged(1L, false, 100L)
+        val lost = filter.onLost(1L, 110L)
+        assertEquals(Transition.LOST, lost.transition)
+        assertEquals(listOf(lost), listOf(wifi, lost).mapNotNull(filter::forDelivery))
+        assertNull(filter.forDelivery(filter.onCapabilitiesChanged(1L, false, 120L)))
+
+        val recovery = filter.onAvailable(1L, false, 130L)
+        assertEquals(listOf(recovery), listOf(wifi, lost, recovery).mapNotNull(filter::forDelivery))
+    }
+
+    @Test
+    fun `same network Wi-Fi fills in a pending handoff and survives duplicate callbacks`() {
+        val filter = NetworkTransitionFilter(initialNetworkHandle = 1L, initialCellularOnly = true)
+        val handoff = filter.onAvailable(2L, null, 100L)
+        val wifi = filter.onCapabilitiesChanged(2L, false, 110L)
+        filter.onAvailable(2L, false, 120L)
+        filter.onLost(1L, 130L)
+        assertEquals(handoff.copy(cellularOnly = false), filter.forDelivery(handoff))
+        assertEquals(wifi, filter.forDelivery(wifi))
+
+        val cellular = filter.onCapabilitiesChanged(2L, true, 140L)
+        assertEquals(Transition.CHANGED, cellular.transition)
+        assertEquals(listOf(cellular), listOf(handoff, wifi, cellular).mapNotNull(filter::forDelivery))
+
+        val unknown = filter.onCapabilitiesChanged(2L, null, 150L)
+        val restored = filter.onCapabilitiesChanged(2L, false, 160L)
+        assertNull(filter.forDelivery(unknown))
+        assertEquals(restored, filter.forDelivery(restored))
     }
 
     @Test

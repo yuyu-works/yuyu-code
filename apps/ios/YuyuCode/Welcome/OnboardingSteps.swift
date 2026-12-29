@@ -282,7 +282,7 @@ struct OnboardingChoose: View {
             (.home, "Stays on your network"),
           ]
         ) {
-          Tile(icon: .computer, tone: .blue)
+          Tile(icon: .computer, tone: .neutral)
         } extra: {
           EmptyView()
         } pick: {
@@ -328,7 +328,7 @@ private struct OnboardingOption<Mark: View, Extra: View>: View {
           VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 7) {
               title.font(.system(size: 16.5, weight: .semibold)).tracking(-0.25).foregroundStyle(Palette.ink)
-              if let badge { Pill(badge, tone: .blue) }
+              if let badge { Pill(badge) }
             }
             detail.font(.system(size: 14)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
           }
@@ -407,7 +407,7 @@ private struct OnboardingRadio: View {
     ZStack {
       if on {
         Circle().fill(Palette.control)
-        Circle().fill(.white).frame(width: 8, height: 8)
+        Circle().fill(Palette.onFill).frame(width: 8, height: 8)
       } else {
         Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
       }

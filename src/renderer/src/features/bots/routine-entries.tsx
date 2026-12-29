@@ -110,7 +110,13 @@ import {
   ItemRow,
   RowGroup,
 } from '@renderer/features/settings/rows'
-import { errorMessage, routineHost } from '@renderer/lib/host'
+import {
+  botKey,
+  errorMessage,
+  hostOfBotKey,
+  learnSessionHosts,
+  routineHost,
+} from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -252,24 +258,24 @@ function useRoutineAgentSummary(routine: RoutineView, home: string | null): stri
 }
 
 function RoutineStatePill({ routine }: { routine: RoutineView }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'routines'])
   const state = routineState(routine)
   switch (state.kind) {
     case 'running':
       return (
-        <Pill tone="primary">
+        <Pill tone="attention">
           <TurnDots phase="working" className="size-2.5 shrink-0" />
           {t('manage.routineStateRunning')}
         </Pill>
       )
     case 'waiting':
-      return <Pill tone="warning">{t('manage.routineStateWaiting')}</Pill>
+      return <Pill tone="attention">{t('manage.routineStateWaiting')}</Pill>
     case 'queued':
       return <Pill tone="neutral">{t('manage.routineStateQueued')}</Pill>
     case 'paused':
       return <Pill tone="warning">{t('manage.routineStatePaused')}</Pill>
     case 'owed':
-      return <Pill tone="warning">{t('manage.routineStateWaiting')}</Pill>
+      return <Pill tone="warning">{t(`routines:owed.${state.for}.title`)}</Pill>
     case 'done':
       return <Fact>{t('manage.routineStateDone')}</Fact>
     case 'off':
@@ -1063,7 +1069,7 @@ function BotRoutineBody({
           >
             {followingBot ? (
               <span className="kbm-pair">
-                <Pill tone="primary">{t('manage.routineFollowing', { name: bot.name })}</Pill>
+                <Pill>{t('manage.routineFollowing', { name: bot.name })}</Pill>
                 <Fact>{botAgentSummary}</Fact>
               </span>
             ) : (
@@ -1299,9 +1305,19 @@ function BotRoutineRunRow({
           name={summary}
           onOpen={() => {
             const projectPath = botRoutineRunSessionPath(home, session.projectPath)
-            useSessionsStore
-              .getState()
-              .upsert(projectPath === session.projectPath ? session : { ...session, projectPath })
+            if (home !== null) learnSessionHosts(home, [session.id])
+            const qualifiedBot =
+              home !== null &&
+              session.bot &&
+              session.bot.homeHostId == null &&
+              hostOfBotKey(session.bot.botId) === null
+                ? { ...session.bot, botId: botKey(home, session.bot.botId) }
+                : session.bot
+            const nextSession =
+              projectPath === session.projectPath && qualifiedBot === session.bot
+                ? session
+                : { ...session, projectPath, ...(qualifiedBot ? { bot: qualifiedBot } : {}) }
+            useSessionsStore.getState().upsert(nextSession)
             openSession(session.id, projectPath)
           }}
         >

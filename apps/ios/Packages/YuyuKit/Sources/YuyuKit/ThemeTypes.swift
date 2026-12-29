@@ -154,7 +154,7 @@ public enum YuyuThemeConstants {
     ("subagent-stopped-border", "border-subtle"),
     ("subagent-failed", "danger"),
     ("subagent-failed-border", "border-subtle"),
-    ("status-dot-running", "control-on"),
+    ("status-dot-running", "send"),
     ("status-dot-active", "send"),
     ("status-dot-waiting", "attention-dot"),
     ("status-dot-done", "success"),

@@ -1,21 +1,27 @@
 // The app's own store in Node, on a disk that outlives it and connected to one computer, `h1`.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 
+import { appStoreFallbackError } from '../main/ets/state/LanguagePreferenceSync.ts';
+import { formatRequestAnswerError } from '../main/ets/state/RequestAnswerFeedback.ts';
+import { friendlyErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as agentSettings from '../main/ets/state/AgentSettingsModel.ts';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText, normalizeLoadedDraft, serializeDraftForStorage } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
+import { transferQueuedShare } from '../main/ets/state/QueuedShareTransfer.ts';
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import * as notes from '../main/ets/state/WorkflowNote.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -44,13 +50,20 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
-    ...kit, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
-    HostRequestNotStarted, HostSessions, isUnsentHostRequest,
+    cryptoFramework: { createMd(algorithm) {
+      const hash = createHash(algorithm);
+      return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) };
+    } },
+    ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
+    HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withSessionChanges, withThread,
+    HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
     LiveHost: { pairingKey: id => JSON.stringify(['official', id, 0]) },
     deleteAppearancePref(key) { disk.delete(key); },
+    appStoreFallbackError, formatRequestAnswerError, friendlyErrorWords, friendlyToastErrorWords,
+    requestStrings: () => ({ requestGone: 'gone', requestsGone: '{n} gone' }),
     sessionStrings: () => ({ maybeArrived: '{host}' }),
     util: { generateRandomUUID: randomUUID },
     accountSession: { state: { status: 'signedOut' } },
@@ -61,6 +74,7 @@ export function openApp(disk = new Map(), system = {}) {
       if (stored.text.length === 0 && stored.attachments === undefined) disk.delete(id);
       else disk.set(id, structuredClone(stored));
     },
+    beginOfflineShareLoad: () => ({ current: true }),
     writeOfflineShares: async () => {},
     cleanupStagedShareFiles: () => {},
     attachmentName: (uri) => uri.split('/').pop(),
@@ -74,6 +88,7 @@ export function openApp(disk = new Map(), system = {}) {
       }
     },
     fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
+    allowsNotificationKind,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },
     ...system,
