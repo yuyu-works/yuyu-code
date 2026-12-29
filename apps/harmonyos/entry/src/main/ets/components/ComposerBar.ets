@@ -199,6 +199,8 @@ export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @State private voice: VoiceDraft | null = null;
+  @State private trayWide: number = 0;
+  @State private modelSlotWide: number = 0;
   @State private voiceIssue: VoiceIssue | null = null;
   onOpenVoiceSettings?: () => void;
   editor: TextAreaController = new TextAreaController();
@@ -1643,7 +1645,10 @@ export struct ComposerBar {
               this.ModelChip();
             }
             .layoutWeight(1)
-            .justifyContent(FlexAlign.End);
+            .justifyContent(FlexAlign.End)
+            .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+              if (typeof next.width === 'number' && next.width > 0) this.modelSlotWide = next.width;
+            });
             if (!this.isPrimaryBusy()) {
               VoiceButton({
                 palette: this.palette, language: this.strings.language,
@@ -1735,7 +1740,7 @@ export struct ComposerBar {
                 .fontColor(this.palette.ink2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: this.hasPlanLimit() ? 64 : 86 });
+                .constraintSize({ maxWidth: this.trayWide >= 460 ? 220 : (this.hasPlanLimit() ? 88 : 112) });
             }
             .flexShrink(0)
             .onAreaChange((_old: Area, next: Area): void => {
@@ -1860,7 +1865,10 @@ export struct ComposerBar {
           .width('100%')
           .constraintSize({ minHeight: 34 })
           .padding({ left: 18, right: 18 })
-          .alignItems(VerticalAlign.Center);
+          .alignItems(VerticalAlign.Center)
+          .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+            if (typeof next.width === 'number' && next.width > 0) this.trayWide = next.width;
+          });
         }
       }
       .width('100%')
@@ -1917,7 +1925,7 @@ export struct ComposerBar {
             ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 90 });
+          .constraintSize({ maxWidth: this.trayWide >= 460 ? 180 : 126 });
       }
       .constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
@@ -1933,9 +1941,14 @@ export struct ComposerBar {
     }
   }
 
+  private modelLineMaxWidth(): number {
+    if (this.modelSlotWide <= 0) return 220;
+    return Math.max(40, this.modelSlotWide - 46 - (this.speedBadge() !== null ? 58 : 0));
+  }
+
   @Builder
   private ModelChip() {
-    Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(4) } }) {
+    Row({ space: 4 }) {
       OnlineMark({
         agentId: this.session.agentId,
         agentName: this.session.agentName,
@@ -1943,14 +1956,14 @@ export struct ComposerBar {
         online: this.online,
         isDark: this.isDark,
         cardColor: this.palette.card,
-      }).flexShrink(0);
+      });
       ModelNameLine({
         words: this.modelChipWords(),
         note: this.shownEffort(),
         nameWeight: FontWeight.Medium,
         nameColor: this.noModelSourcesActive() ? this.palette.warning : this.palette.ink,
         originColor: this.palette.threadMuted,
-      }).flexShrink(1);
+      }).constraintSize({ maxWidth: this.modelLineMaxWidth() });
       if (this.speedBadge() !== null) {
         Row({ space: 2.5 }) {
           YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
@@ -1965,9 +1978,9 @@ export struct ComposerBar {
         .borderRadius(5)
         .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
       }
-      YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
+      YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
     }
-    .width('auto').constraintSize({ minHeight: 34 })
+    .constraintSize({ minHeight: 34, maxWidth: '100%' })
     .padding({ left: 4, right: 4 })
     .borderRadius(10)
     .clip(true)

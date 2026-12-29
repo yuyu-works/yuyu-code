@@ -803,7 +803,11 @@ test('the run button fades from the same desk RGB, replacing any existing alpha'
   for (const desk of ['#F6F6F7', '#A0112233']) {
     page.palette = { ...page.palette, desk };
     const fade = all(page, 'Column').find(row => row.linearGradient);
-    assert.deepEqual(fade.linearGradient[0].colors, [['#00' + desk.slice(-6), 0], [desk, 1]]);
+    const colors = fade.linearGradient[0].colors;
+    assert.deepEqual(colors[0], ['#00' + desk.slice(-6), 0]);
+    assert.equal(colors[1][0], desk);
+    assert.ok(colors[1][1] > 0 && colors[1][1] < 0.5);
+    assert.deepEqual(colors[2], [desk, 1]);
   }
 });
 

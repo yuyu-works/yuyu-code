@@ -3736,6 +3736,10 @@ struct SettingsCardRow {
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink2)
             .textAlign(TextAlign.End)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '100%' })
+            .flexShrink(1)
             .flexGrow(this.expandValue ? 1 : 0);
         }
       }

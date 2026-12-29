@@ -1028,16 +1028,31 @@ export struct YuyuRoutineCardPage {
           Button(routineCopy(this.lang).reload).enabled(this.hostOnline()).onClick((): void => { void this.reloadAll(); });
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ left: 12, right: 12, bottom: this.bottomInset + (this.settings ? 40 : 124) });
+      .padding({ left: 12, right: 12, bottom: this.settings ? this.bottomInset + 40 : Math.max(34, this.bottomInset + 12) + 96 });
     }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
     .onDidScroll((): void => { this.compact = this.scroll.currentOffset().yOffset > 60; });
+  }
+
+  private runButtonBackdropHeight(): number {
+    return Math.max(34, this.bottomInset + 12) + 80;
+  }
+
+  private runButtonSolidStop(): number {
+    return 24 / this.runButtonBackdropHeight();
   }
 
   @Builder
   private RunButton() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column().height(110 + this.bottomInset).width('100%')
-        .linearGradient({ angle: 180, colors: [[withAlpha(this.palette.desk, 0), 0], [this.palette.desk, 1]] })
+      Column().height(this.runButtonBackdropHeight()).width('100%')
+        .linearGradient({
+          angle: 180,
+          colors: [
+            [withAlpha(this.palette.desk, 0), 0],
+            [this.palette.desk, this.runButtonSolidStop()],
+            [this.palette.desk, 1],
+          ],
+        })
         .hitTestBehavior(HitTestMode.None);
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 8 }) {

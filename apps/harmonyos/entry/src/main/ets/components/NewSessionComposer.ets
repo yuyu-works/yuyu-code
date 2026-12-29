@@ -106,6 +106,7 @@ export struct NewSessionComposer {
   @State private voice: VoiceDraft | null = null;
   /** What the tray's row has between its paddings. */
   @State private trayWide: number = 0;
+  @State private modelSlotWide: number = 0;
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
   currentHost: () => string = (): string => this.host?.id ?? '';
@@ -387,7 +388,10 @@ export struct NewSessionComposer {
             }
           }
           .layoutWeight(1)
-          .justifyContent(FlexAlign.End);
+          .justifyContent(FlexAlign.End)
+          .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+            if (typeof next.width === 'number' && next.width > 0) this.modelSlotWide = next.width;
+          });
           if (!this.starting && this.parent === undefined) {
             VoiceButton({
               palette: this.palette, language: this.strings.language,
@@ -623,7 +627,7 @@ export struct NewSessionComposer {
             ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 90 });
+          .constraintSize({ maxWidth: this.trayWide >= 460 ? 180 : 132 });
       }
       .constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
@@ -655,10 +659,15 @@ export struct NewSessionComposer {
     return wordedText(message, this.modeChipName(), this.strings.language);
   }
 
+  private modelLineMaxWidth(): number {
+    if (this.modelSlotWide <= 0) return 220;
+    return Math.max(40, this.modelSlotWide - 46 - (this.speedBadge() !== null ? 58 : 0));
+  }
+
   @Builder
   private ModelChip() {
     if (this.agentId.length > 0) {
-      Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(4) } }) {
+      Row({ space: 4 }) {
         OnlineMark({
           agentId: this.agentId,
           agentName: this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name ?? this.agentId,
@@ -666,14 +675,14 @@ export struct NewSessionComposer {
           online: this.host !== undefined,
           isDark: this.isDark,
           cardColor: this.palette.card,
-        }).flexShrink(0);
+        });
         ModelNameLine({
           words: this.modelChipWords(),
           note: this.shownEffort(),
           nameWeight: FontWeight.Medium,
           nameColor: this.noModelSources() ? this.palette.warning : this.palette.ink,
           originColor: this.palette.threadMuted,
-        }).flexShrink(1);
+        }).constraintSize({ maxWidth: this.modelLineMaxWidth() });
         if (this.speedBadge() !== null) {
           Row({ space: 2.5 }) {
             YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
@@ -688,9 +697,9 @@ export struct NewSessionComposer {
           .borderRadius(5)
           .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
         }
-        YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
+        YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
       }
-      .width('auto').constraintSize({ minHeight: 34 })
+      .constraintSize({ minHeight: 34, maxWidth: '100%' })
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .clip(true)
