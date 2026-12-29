@@ -3,6 +3,7 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import { splitLeadingThinking } from '@shared/leading-thinking'
+import { mayHaveArrived } from '@shared/pending-send'
 import type { SideQuote } from '@shared/prompt-stash'
 import { hostOfSessionKey } from '@shared/session-keys'
 import type { SideAccess, SidePassage, SideSessions } from '@shared/side-sessions'
@@ -22,10 +23,17 @@ import { userText } from '@renderer/features/session/entries/user-text'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { pageIsKept } from '@renderer/stores/kept-page'
-import { joinSideQuotes, openSideChat, setSideDraft, sideDraft } from '@renderer/stores/side-chat'
+import {
+  askSide,
+  joinSideQuotes,
+  openSideChat,
+  setSideDraft,
+  sideDraft,
+} from '@renderer/stores/side-chat'
 import { sideChatsOf, useSessionsStore } from '@renderer/stores/sessions'
 import {
   askedAmong,
+  canAskBotAside,
   setSideWindow,
   sideWindowOf,
   useSidesStore,
@@ -51,6 +59,12 @@ export const asksHere = (setup: SideSetup | null): boolean =>
 
 const loading = new Map<string, Promise<SideSetup | null>>()
 
+function legacySide(sessionId: string): SideSetup {
+  const setup: SideSetup = { way: 'old', readOnly: false, rereads: null }
+  setSideWindow(sessionId, { setup, shown: null })
+  return setup
+}
+
 /** Reads a session's side chats and how a new one would answer; null when its host did not say. */
 export function loadSides(sessionId: string): Promise<SideSetup | null> {
   const running = loading.get(sessionId)
@@ -67,9 +81,14 @@ export function loadSides(sessionId: string): Promise<SideSetup | null> {
         }
         throw error
       }
-      const setup: SideSetup = { way: 'old', readOnly: false, rereads: null }
-      setSideWindow(sessionId, { setup, shown: null })
-      return setup
+      return legacySide(sessionId)
+    }
+    // Bot chats can answer on the main thread even though they cannot open a side session.
+    if (
+      result.way === 'none' &&
+      canAskBotAside(useThreadsStore.getState().replicas[sessionId]?.state?.session)
+    ) {
+      return legacySide(sessionId)
     }
     const { sides, ...setup } = result
     useSessionsStore.getState().upsertMany(sides)
@@ -211,12 +230,14 @@ export function openSide(sessionId: string, options: OpenOptions = {}): void {
     error: null,
     ...(!open && setup?.way === 'old' ? { setup: null } : {}),
   })
+  let awaitingReceipt = false
   void show(sessionId, { ...options, fresh }, request)
     .catch((error: unknown) => {
+      awaitingReceipt = Boolean(request?.sending && mayHaveArrived(error))
       if (!request || request.current()) setSideWindow(sessionId, { error: errorMessage(error) })
     })
     .finally(() => {
-      if (!request?.arrival) request?.release()
+      if (!request?.arrival) request?.release(awaitingReceipt)
     })
 }
 
@@ -231,7 +252,28 @@ async function show(
   if (closed()) return
   const { passage, question } = options
   if (setup?.way === 'old') {
-    // A selection and /btw belong in the old host's own draft, never a new session.
+    const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+    if (session?.origin === 'bot_main') {
+      if (!canAskBotAside(session)) return
+      if (question && request) {
+        // Send only the command, leaving any existing question, quote and images in place.
+        openSideChat(sessionId)
+        request.sending = true
+        await askSide(
+          sessionId,
+          question,
+          null,
+          undefined,
+          'queue',
+          undefined,
+          undefined,
+          request.accepted,
+        )
+        request.accepted()
+        return
+      }
+    }
+    // On older hosts ordinary session commands fill the side draft.
     const draft = sideDraft(sessionId)
     if (question) {
       setSideDraft(sessionId, { text: [draft.text, question].filter(Boolean).join('\n\n') })

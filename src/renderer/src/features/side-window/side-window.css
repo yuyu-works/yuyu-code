@@ -7,6 +7,13 @@
   z-index: 30;
   pointer-events: none;
 }
+/* Docked Bot drawers leave the chat its own column. A floating drawer takes the whole
+   input area until dismissed, so keep the window open behind it without exposing controls. */
+.kbp-one:has(> .kbp-float-backdrop, > .kbp-browser-backdrop, > .kbp-browser--maximized)
+  > .kbp-chat
+  .ks-side-area {
+  visibility: hidden;
+}
 .ks-side-window {
   --side-prose: calc(var(--thread-prose-size) - 0.5px);
   --bg-app: var(--bg-raised);

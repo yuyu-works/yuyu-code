@@ -64,7 +64,7 @@ import {
 } from '@renderer/stores/projects'
 import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
-import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
+import { canAskBotAside, useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
@@ -748,9 +748,12 @@ function SessionBody({
   const boardHost = !embedded && summary.origin !== 'subagent' && summary.origin !== 'bot_main'
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
   const showFloatingBoard = boardHost && floatingBoardOpen
-  // A page that holds the session, such as a Bot's, has no side chats yet.
   const sides =
-    !embedded && header === undefined && !isSubagent && !isBotMain && !isBotWork && !archived
+    !embedded &&
+    !isSubagent &&
+    !isBotWork &&
+    !archived &&
+    (isBotMain ? canAskBotAside(session) : header === undefined)
 
   return (
     <LinkSessionContext value={sessionId}>
