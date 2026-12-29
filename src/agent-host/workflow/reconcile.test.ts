@@ -266,6 +266,63 @@ async function createEngineHarness(options?: {
   }
 }
 
+async function startBuild(h: Awaited<ReturnType<typeof createEngineHarness>>) {
+  const task = await h.engine.start({
+    workflowId: 'ship-fix',
+    projectPath: '/repo',
+    text: 'Build in the task worktree',
+    agentId: 'claude-code',
+    options: {},
+  })
+  await h.settle()
+  return h.store.get(task.id)!
+}
+
+describe('worktree availability while a step runs', () => {
+  it.each(['running', 'awaiting_permission'] as const)(
+    'keeps the original %s step bound when its drive briefly disappears',
+    async (status) => {
+      const h = await createEngineHarness()
+      const task = await startBuild(h)
+      const sid = task.rounds[0]!.sessionId!
+      const folder = task.lanes[0]!.worktree!.path
+      h.summaries.set(sid, {
+        ...h.summaries.get(sid)!,
+        status,
+        permissionCount: status === 'awaiting_permission' ? 1 : 0,
+      })
+      h.existingWorktrees.delete(folder)
+      await h.engine.reconcileAbandonedRounds()
+      h.existingWorktrees.add(folder)
+      expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', sessionId: sid })
+      expect(h.store.get(task.id)!.lanes[0]!.state).toBe('open')
+      const result = await h.engine.report(sid, {
+        outcome: 'Done',
+        note: 'The drive is back.',
+        artifactId: null,
+      })
+      expect(result.accepted).toBe(true)
+    },
+  )
+
+  it('rechecks a missing worktree before retry and reuses the remounted folder', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    const folder = task.lanes[0]!.worktree!.path
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    h.existingWorktrees.delete(folder)
+    await h.engine.reconcileAbandonedRounds()
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('stuck')
+    h.existingWorktrees.add(folder)
+    await h.engine.retry(task.id, 'build', null)
+    await h.settle()
+    const view = h.engine.get(task.id)
+    expect(view.worktreePath).toBe(folder)
+    expect(view.rounds.at(-1)?.state).toBe('working')
+  })
+})
+
 describe('workflow abandoned round reconciliation (#12888)', () => {
   it('notifies WorkflowEngine when SessionManager.archive archives a step session and freezes elapsed timer', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-wf-archive-'))
@@ -478,13 +535,19 @@ describe('workflow abandoned round reconciliation (#12888)', () => {
       lastTurn: { reason: 'failed', endedAt: 3_000, error: 'Upstream 500' },
     })
 
-    // 2. Delete missingWtTask's worktree on disk while its round is in picking.
+    // yuyu: Explicit removal still ends a live pick. A temporarily absent folder does not.
     const wtTaskRecord = h.store.get(missingWtTask.id)!
     const liveWtTask = (h.engine as unknown as { tasks: Map<string, TaskRecord> }).tasks.get(
       missingWtTask.id,
     )!
     liveWtTask.rounds[0]!.state = 'picking'
-    h.existingWorktrees.delete(wtTaskRecord.lanes[0]!.worktree!.path)
+    const wt = wtTaskRecord.lanes[0]!.worktree!
+    const pickingSid = liveWtTask.rounds[0]!.sessionId!
+    h.summaries.set(pickingSid, {
+      ...h.summaries.get(pickingSid)!,
+      worktree: { ...wt, state: 'removed' },
+    })
+    h.existingWorktrees.delete(wt.path)
 
     h.setNow(15_000)
     await h.engine.reconcileAbandonedRounds()

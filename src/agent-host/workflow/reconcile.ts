@@ -43,7 +43,7 @@ export function inspectLocalRoundSession(
   summary: SessionSummary | null,
   sessionExists: boolean,
   now: number,
-  options?: { worktreeGone?: boolean; onlyFatal?: boolean },
+  options?: { worktreeGone?: boolean; folderMissing?: boolean; onlyFatal?: boolean },
 ): AbandonedRoundFinding | null {
   const worktreeGone = options?.worktreeGone === true || worktreeSummaryGone(summary)
   if (!round.sessionId) {
@@ -87,6 +87,10 @@ export function inspectLocalRoundSession(
   const continuesAt = summary.lastTurn?.continuesAt
   if (typeof continuesAt === 'number' && continuesAt > now) return null
   if (summary.lastTurn?.reason === 'limit' && summary.lastTurn.continuePaused) return null
+  // A volume can come back. Keep the recorded path so Retry checks it before rebuilding.
+  if (options?.folderMissing && !round.asking && !round.question && !round.awaitingUser) {
+    return { reason: 'start_failed', detail: 'Step worktree is no longer available.' }
+  }
   const lastTurnFailed =
     (summary.status === 'closed' || summary.status === 'ready') &&
     summary.lastTurn?.reason === 'failed' &&
@@ -116,10 +120,7 @@ export async function findMissingLaneWorktrees(
       const lane = task.lanes.find((entry) => entry.id === round.lane)
       const worktree = lane?.worktree
       if (!lane || !worktree) continue
-      if (lane.state === 'removed') {
-        missing.add(worktree.path)
-        continue
-      }
+      if (lane.state === 'removed') continue
       let exists = checked.get(worktree.path)
       if (exists === undefined) {
         exists = await check(worktree).catch(() => true)
@@ -150,9 +151,6 @@ export async function findAbandonedLocalRounds(
       if (round.hostId || round.pausedByCircuitBreaker) continue
       if (round.state !== 'working' && round.state !== 'picking') continue
       const lane = task.lanes.find((entry) => entry.id === round.lane)
-      const worktreeGone =
-        lane?.worktree != null &&
-        (lane.state === 'removed' || missingWorktrees.has(lane.worktree.path))
       const canInspectSession = deps.sessions.summary !== undefined
       const sessionExists = !canInspectSession
         ? true
@@ -162,7 +160,8 @@ export async function findAbandonedLocalRounds(
           ? (deps.sessions.summary!(round.sessionId) ?? null)
           : null
       const finding = inspectLocalRoundSession(round, summary, sessionExists, now, {
-        worktreeGone,
+        worktreeGone: lane?.state === 'removed',
+        folderMissing: lane?.worktree != null && missingWorktrees.has(lane.worktree.path),
         onlyFatal: Boolean(round.limited),
       })
       if (!finding) continue
@@ -267,9 +266,6 @@ export function reconcileBootLocalRound(
 ): boolean {
   if (round.hostId) return false
   const lane = task.lanes.find((entry) => entry.id === round.lane)
-  const worktreeGone =
-    lane?.worktree != null &&
-    (lane.state === 'removed' || deps.missingWorktrees.has(lane.worktree.path))
   const canInspectSession = deps.sessions.summary !== undefined
   const sessionExists = !canInspectSession
     ? true
@@ -279,7 +275,8 @@ export function reconcileBootLocalRound(
       ? (deps.sessions.summary!(round.sessionId) ?? null)
       : null
   const finding = inspectLocalRoundSession(round, summary, sessionExists, host.now(), {
-    worktreeGone,
+    worktreeGone: lane?.state === 'removed',
+    folderMissing: lane?.worktree != null && deps.missingWorktrees.has(lane.worktree.path),
     onlyFatal: Boolean(round.limited),
   })
   if (!finding) return false
