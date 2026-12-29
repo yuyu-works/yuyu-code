@@ -926,7 +926,19 @@ async function pairedDesktops(options: { legacy?: boolean; timeoutMs?: number } 
     await expect.poll(() => t.agents.length, POLL).toBeGreaterThan(1)
     await expect.poll(() => t.client.statusOf(host.id)?.connection.state, POLL).toBe('online')
   }
-  return { ...t, a, b, laptop, dir, host, device, prompts, oneWay, reconnected, reverseRelay: relay }
+  return {
+    ...t,
+    a,
+    b,
+    laptop,
+    dir,
+    host,
+    device,
+    prompts,
+    oneWay,
+    reconnected,
+    reverseRelay: relay,
+  }
 }
 
 // Copy only the two completed snapshots, not temporary files or subsequent rollback writes.
