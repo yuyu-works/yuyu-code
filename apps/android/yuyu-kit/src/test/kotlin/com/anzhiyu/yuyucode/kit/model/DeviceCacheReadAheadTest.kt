@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -495,6 +496,121 @@ class DeviceCacheReadAheadTest {
             }
         } finally {
             callerPool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `rebuilding read-ahead index skips a damaged thread file and keeps read-ahead working`(@TempDir dir: File) {
+        val cache = DeviceCache(dir)
+        try {
+            cache.save(thread("healthy-1", updatedAt = 5.0), "host", 10_000L)
+            cache.save(thread("healthy-2", updatedAt = 7.0), "host", 11_000L)
+            cache.flushNow()
+            assertTrue(cache.notesFileForTest("host").delete())
+            val damaged = cache.threadFileForTest("damaged", "host")
+            damaged.writeText("{truncated")
+        } finally {
+            cache.close()
+        }
+
+        val rebuilt = DeviceCache(dir)
+        try {
+            val notes = rebuilt.notes("host")
+            assertNotNull(notes)
+            assertEquals(setOf("healthy-1", "healthy-2"), notes?.keys)
+            assertEquals(5.0, notes?.get("healthy-1")?.updatedAt)
+            assertEquals(7.0, notes?.get("healthy-2")?.updatedAt)
+
+            assertTrue(rebuilt.saveReadAhead(thread("ahead-new", updatedAt = 9.0), summary("ahead-new", updatedAt = 9.0), "host"))
+            assertTrue(rebuilt.notes("host")?.get("ahead-new")?.isReadAhead == true)
+            assertNotNull(rebuilt.thread("ahead-new", "host"))
+
+            // Damaged file is conservatively kept on disk rather than deleted.
+            val damaged = rebuilt.threadFileForTest("damaged", "host")
+            assertTrue(damaged.exists())
+            assertEquals("{truncated", damaged.readText())
+        } finally {
+            rebuilt.close()
+        }
+    }
+
+    @Test
+    fun `an unreadable thread file aborts index rebuild without writing partial threads json and recovers once readable`(
+        @TempDir dir: File,
+    ) {
+        val cache = DeviceCache(dir)
+        try {
+            cache.save(thread("healthy-1", updatedAt = 5.0), "host", 10_000L)
+            cache.save(thread("healthy-2", updatedAt = 7.0), "host", 11_000L)
+            cache.flushNow()
+            assertTrue(cache.notesFileForTest("host").delete())
+        } finally {
+            cache.close()
+        }
+
+        val rebuilt = DeviceCache(dir)
+        try {
+            val blocked = rebuilt.threadFileForTest("healthy-2", "host")
+            rebuilt.readTextForTest = { file ->
+                if (file.name == blocked.name) throw IOException("simulated read failure") else null
+            }
+            assertNull(rebuilt.notes("host"))
+            assertFalse(rebuilt.notesFileForTest("host").exists())
+
+            rebuilt.readTextForTest = { file ->
+                if (file.name == blocked.name) throw SecurityException("simulated locked storage") else null
+            }
+            assertNull(rebuilt.notes("host"))
+            assertFalse(rebuilt.notesFileForTest("host").exists())
+
+            // Once readable again, rebuilding indexes every thread and persists threads.json.
+            rebuilt.readTextForTest = null
+            val recovered = rebuilt.notes("host")
+            assertNotNull(recovered)
+            assertEquals(setOf("healthy-1", "healthy-2"), recovered?.keys)
+            assertEquals(5.0, recovered?.get("healthy-1")?.updatedAt)
+            assertEquals(7.0, recovered?.get("healthy-2")?.updatedAt)
+            assertFalse(recovered?.get("healthy-2")?.isReadAhead ?: true)
+            assertTrue(rebuilt.notesFileForTest("host").exists())
+        } finally {
+            rebuilt.close()
+        }
+    }
+
+    @Test
+    fun `an out-of-memory error while decoding a thread file aborts index rebuild without throwing or writing partial threads json`(
+        @TempDir dir: File,
+    ) {
+        val cache = DeviceCache(dir)
+        try {
+            cache.save(thread("healthy-1", updatedAt = 5.0), "host", 10_000L)
+            cache.save(thread("healthy-2", updatedAt = 7.0), "host", 11_000L)
+            cache.flushNow()
+            assertTrue(cache.notesFileForTest("host").delete())
+        } finally {
+            cache.close()
+        }
+
+        val rebuilt = DeviceCache(dir)
+        try {
+            val blocked = rebuilt.threadFileForTest("healthy-2", "host")
+            rebuilt.onBeforeDecodeThreadForTest = { file ->
+                if (file.name == blocked.name) throw OutOfMemoryError("simulated decode OOM")
+            }
+            assertNull(rebuilt.notes("host"))
+            assertFalse(rebuilt.notesFileForTest("host").exists())
+
+            // Once decoding can succeed again, rebuilding indexes every thread and persists threads.json.
+            rebuilt.onBeforeDecodeThreadForTest = null
+            val recovered = rebuilt.notes("host")
+            assertNotNull(recovered)
+            assertEquals(setOf("healthy-1", "healthy-2"), recovered?.keys)
+            assertEquals(5.0, recovered?.get("healthy-1")?.updatedAt)
+            assertEquals(7.0, recovered?.get("healthy-2")?.updatedAt)
+            assertFalse(recovered?.get("healthy-2")?.isReadAhead ?: true)
+            assertTrue(rebuilt.notesFileForTest("host").exists())
+        } finally {
+            rebuilt.close()
         }
     }
 }

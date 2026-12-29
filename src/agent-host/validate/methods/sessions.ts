@@ -1230,6 +1230,7 @@ export function sessionsValidators(
           op: 'clean' as const,
           why: o.why,
           ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
+          ...(o.fresh === true ? { fresh: true as const } : {}),
           ...(o.explain === true ? { explain: true as const } : {}),
           ...(o.expected === undefined ? {} : { expected: inspection(o.expected, platform) }),
         }

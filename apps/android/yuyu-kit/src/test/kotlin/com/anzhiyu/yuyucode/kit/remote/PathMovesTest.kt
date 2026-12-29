@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -69,6 +70,7 @@ class PathMovesTest {
         var pauseWriter = false
         var joins = 0
         var hellos = 0
+        var onHello: (suspend (MemoryTransport) -> Boolean)? = null
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -1413,6 +1415,47 @@ class PathMovesTest {
         assertEquals(there.name, path())
     }
 
+    @Test
+    fun `compares again right away when a desktop closes during a move that then fails`() = onTestClock {
+        here.ms = 400
+        there.ms = 20
+        connect()
+        val desktop = openDesktop()
+        channel.comparePaths()
+        delay(1_000)
+        assertEquals(0, there.dials)
+
+        val enteredMove = CompletableDeferred<Unit>()
+        val failMove = CompletableDeferred<Unit>()
+        there.onHello = {
+            if (there.hellos == 1) {
+                enteredMove.complete(Unit)
+                failMove.await()
+                true
+            } else {
+                false
+            }
+        }
+
+        // Trigger an unwaitable comparison while the desktop is still open.
+        here.hangs = true
+        backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+        withTimeout(15_000) { enteredMove.await() }
+        assertEquals(1, there.dials)
+
+        // Restore the current relay so it stays online, then close the desktop mid-move.
+        here.hangs = false
+        here.say(NEWS)
+        channel.cancelRdRelay(desktop)
+        runCurrent()
+
+        // Fail the in-flight move handshake; the deferred comparison must run right away.
+        failMove.complete(Unit)
+        delay(2_000)
+        assertEquals(2, there.dials)
+        assertEquals(there.name, path())
+    }
+
     /**
      * The most seconds until the session leaves [here] once a round trip there goes from [from] ms to
      * [to], whenever that is between two pings.
@@ -1570,7 +1613,13 @@ class PathMovesTest {
                     }
                     hello = next()
                 }
-                if (hello.str("type") == "hello") line.hellos++
+                if (hello.str("type") == "hello") {
+                    line.hellos++
+                    if (line.onHello?.invoke(end) == true) {
+                        end.close()
+                        return@runCatching
+                    }
+                }
                 val resumed = if (hello.obj("resume") != null || hello.str("type") == "standby.promote") 0 else null
                 val features = buildList {
                     addAll(FEATURES)
