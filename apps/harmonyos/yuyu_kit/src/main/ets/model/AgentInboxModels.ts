@@ -52,6 +52,7 @@ export interface AgentInboxOption {
 }
 
 export interface AgentInboxFact {
+  url?: string;
   label: string;
   value: string;
   mono?: boolean;
@@ -647,6 +648,7 @@ function parseFacts(raw: unknown): AgentInboxFact[] | undefined {
     const value = readString(obj.value);
     if (label.length === 0 || typeof obj.value !== 'string') continue;
     const fact: AgentInboxFact = { label, value };
+    if (typeof obj.url === 'string' && isSafeAgentInboxUrl(obj.url)) fact.url = obj.url.trim();
     if (obj.mono === true) fact.mono = true;
     out.push(fact);
   }
@@ -1154,7 +1156,7 @@ export function applyAgentInboxEvent(
   hostId: string,
   event: AgentInboxChangedEvent,
 ): AgentInboxStoreState {
-  const byKey = copyByKey(state.byKey);
+  let byKey = copyByKey(state.byKey);
   let changed = false;
   let mutedByHost = state.mutedByHost;
   if (event.muted !== undefined) {
@@ -1177,7 +1179,8 @@ export function applyAgentInboxEvent(
       for (const key of Object.keys(byKey)) {
         if (key !== removed) remaining[key] = byKey[key];
       }
-      return { byKey: remaining, loadedHosts: state.loadedHosts, mutedByHost };
+      byKey = remaining;
+      changed = true;
     }
   }
   if (event.item !== undefined) {
