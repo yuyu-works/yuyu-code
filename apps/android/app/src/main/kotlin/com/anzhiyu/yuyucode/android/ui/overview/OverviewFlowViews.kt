@@ -88,16 +88,6 @@ internal fun OverviewMiniFlowchart(
             ).joinToString(" · ")
         }
     }
-    val chart = remember(task, expanded, labels) {
-        OverviewFlowSummaryLayout.of(
-            task = task,
-            mode = if (expanded) OverviewFlowSummaryLayout.Mode.EXPANDED else OverviewFlowSummaryLayout.Mode.COMPACT,
-            roundLabel = { YuyuStrings.tf("Round %lld", it) },
-            waitingLabel = YuyuStrings.t("Needs you (Inbox)"),
-            secondaryLabel = { labels[it.id].orEmpty() },
-        )
-    }
-    if (chart.nodes.isEmpty()) return
     val density = LocalDensity.current
     val scale = density.fontScale.coerceAtLeast(1f)
     val pixel = scale * density.density
@@ -105,6 +95,18 @@ internal fun OverviewMiniFlowchart(
     val dragging by scroll.interactionSource.collectIsDraggedAsState()
     var manuallyScrolled by remember(task.id, expanded) { mutableStateOf(false) }
     var viewport by remember { mutableIntStateOf(0) }
+    val available = viewport.takeIf { expanded && it > 0 }?.let { it / pixel }
+    val chart = remember(task, expanded, labels, available) {
+        OverviewFlowSummaryLayout.of(
+            task = task,
+            mode = if (expanded) OverviewFlowSummaryLayout.Mode.EXPANDED else OverviewFlowSummaryLayout.Mode.COMPACT,
+            roundLabel = { YuyuStrings.tf("Round %lld", it) },
+            waitingLabel = YuyuStrings.t("Needs you (Inbox)"),
+            expandedWidth = available,
+            secondaryLabel = { labels[it.id].orEmpty() },
+        )
+    }
+    if (chart.nodes.isEmpty()) return
     val focus = selected ?: task.overviewFocus()?.id
     LaunchedEffect(dragging, focus, viewport, chart.width, scale) {
         if (dragging) manuallyScrolled = true

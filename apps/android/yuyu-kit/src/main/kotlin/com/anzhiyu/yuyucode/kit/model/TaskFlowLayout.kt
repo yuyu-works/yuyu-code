@@ -86,6 +86,7 @@ data class OverviewFlowSummaryLayout(
             maxCompactWidth: Float? = null,
             roundLabel: (Int) -> String = { "R$it" },
             waitingLabel: String = "Needs review",
+            expandedWidth: Float? = null,
             secondaryLabel: ((TaskStepSummary) -> String)? = null,
         ): OverviewFlowSummaryLayout {
             val steps = task.steps.take(30).distinctBy { it.id }
@@ -97,6 +98,12 @@ data class OverviewFlowSummaryLayout(
             val dx = if (hasTopology) (if (compact) 16f else 24f) else if (compact) 6f else 8f
             val dy = h + if (compact) 6f else 8f
             val pad = 2f
+            // Keep short diagrams inside the detail pane. Long flows and larger type
+            // can scroll horizontally without reducing the touch target or text size.
+            val columnLimit = if (!compact && expandedWidth != null) {
+                val count = graph.layers.size
+                floor((expandedWidth - (count - 1) * dx - pad * 2) / count).coerceAtLeast(100f)
+            } else Float.MAX_VALUE
             val widths = steps.associate { step ->
                 val icon = when (step.state) {
                     StepState.RUNNING -> 16f
@@ -113,7 +120,7 @@ data class OverviewFlowSummaryLayout(
                     val second = secondaryLabel?.invoke(step) ?: if (waiting) waitingLabel else ""
                     maxOf(112f, 26f + maxOf(icon + name + round, 15f + estimatedTextWidth(second, 11f)))
                 }
-                step.id to ceil(width)
+                step.id to ceil(width).coerceAtMost(columnLimit)
             }.toMutableMap()
             fun columnWidths() = graph.layers.map { ids -> ids.maxOf { widths.getValue(it) } }
             if (compact && hasTopology && maxCompactWidth != null) {

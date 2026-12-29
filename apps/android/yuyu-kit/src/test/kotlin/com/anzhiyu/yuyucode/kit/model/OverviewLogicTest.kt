@@ -140,6 +140,24 @@ class OverviewLogicTest {
     }
 
     @Test
+    fun standardPhoneFitsThreeColumnsWithoutShrinkingLongFlowsToDots() {
+        val task = summary(
+            listOf("plan", "build", "review", "ship"),
+            listOf(
+                TaskSummaryEdge("plan", "Ready", listOf("build", "review")),
+                TaskSummaryEdge("build", "Done", listOf("ship")),
+                TaskSummaryEdge("review", "Done", listOf("ship")),
+            ),
+        )
+        fun layout(width: Float) = OverviewFlowSummaryLayout.of(
+            task, Mode.EXPANDED, expandedWidth = width, secondaryLabel = { "Claude Code · Running" },
+        )
+        assertTrue(layout(380f).width <= 380f)
+        assertTrue(layout(260f).width > 260f)
+        assertTrue(layout(260f).nodes.all { it.width >= 100f && !it.compactDot })
+    }
+
+    @Test
     fun branchContinuationKeepsParentLane() {
         val layout = OverviewFlowSummaryLayout.of(parallel, Mode.EXPANDED)
         val nodes = layout.nodes.associateBy { it.id }
