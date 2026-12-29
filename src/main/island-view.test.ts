@@ -22,6 +22,7 @@ import {
   buildView,
   collapsedViewChanged,
   diffView,
+  mayStillAnswer,
   nextCollapsedStuckSyncAt,
   type HostState,
 } from './island/view'
@@ -120,6 +121,49 @@ describe('the name of the Bot whose work a session is', () => {
     const here = { ...makeHost([work('req-gone')]), botNames: new Map([['bot-1', 'Local']]) }
     expect(titleOf([here, computer(OTHER, 'Synced')])).toBe('Old · Fix login')
   })
+})
+
+it('resolves an older forwarded request on the work host and rechecks the project', () => {
+  const chat = makeSession('chat', { status: 'awaiting_permission', permissionCount: 1 })
+  const entry: BotWorkRequestEntry = {
+    kind: 'bot_work_request',
+    id: 'edit',
+    workSessionId: 'work',
+    workSessionTitle: 'Edit',
+    workHostId: 'remote',
+    workHostName: 'Studio',
+    workAgentId: 'codex',
+    toolTitle: 'Edit',
+    toolKind: 'edit',
+    locations: [{ path: '/remote/app/a.ts' }],
+    permission: {
+      requestId: 'request',
+      options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }],
+    },
+    permissionResult: null,
+    after: null,
+  }
+  const requests = pendingRequests([entry])
+  const owner = {
+    ...makeHost([chat, makeSession('work', { projectPath: '/local/app' })]),
+    requests: new Map([[chat.id, { requests, askedAt: {} }]]),
+  }
+  const remote = (projectPath: string) =>
+    makeHost([makeSession('work', { projectPath })], {
+      key: 'remote',
+      host: { id: 'remote', name: 'Studio', offline: false },
+    })
+  const hosts = [owner, remote('/remote/app')]
+  const built = buildView(hosts, NOW)
+  const card = built.view.requests[0]!
+  const sent = built.requests.get(card.key)!
+  const id = card.options[0]!.id
+  expect(card.lines.join(' ')).toContain('Studio · /remote/app')
+  expect(sent.projectPath).toBe('/remote/app')
+  expect(mayStillAnswer(sent, id, requests[0]!, undefined, hosts)).toBe(true)
+  const moved = [owner, remote('/other/app')]
+  expect(mayStillAnswer(sent, id, requests[0]!, undefined, moved)).toBe(false)
+  expect(buildView([owner], NOW).view.requests[0]!.options).toEqual([])
 })
 
 describe('a request for access the island does not list', () => {

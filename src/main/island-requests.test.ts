@@ -347,6 +347,42 @@ const ALL = ['deny', 'allow_once', 'allow_always']
 const run = (rawInput: string) => card({ rawInput })
 
 describe('a request on the island', () => {
+  it('binds a forwarded approval to the work computer, folder and agent', () => {
+    const entry = mappedCommand('remote Bot', { cwd: FOLDER })
+    if (entry.kind !== 'bot_work_request') throw new Error('Missing work request')
+    const work = { ...entry, workProjectPath: '/other/app' }
+    const request = pendingRequest(work)!
+    const { card, sent } = build(request, true)
+    expect(card.lines.join(' ')).toContain('Mac')
+    expect(card.lines.join(' ')).toContain('/other/app')
+    expect(card.lines.join(' ')).toContain('codex')
+    const once = card.options.find((o) => o.style === 'allow_once')!.id
+    expect(sent.answers.get(once)?.params).toMatchObject({ sessionId: session.id, requestId: 'r1' })
+    expect(mayStillAnswer(sent, once, request, card.whole)).toBe(true)
+    for (const change of [
+      { workHostId: 'new-host' },
+      { workSessionId: 'different' },
+      { workProjectPath: FOLDER },
+      { workAgentId: 'claude-code' as const },
+    ]) {
+      const changed = pendingRequest({ ...work, ...change })!
+      expect(mayStillAnswer(sent, once, changed, card.whole)).toBe(false)
+      expect(build(changed, true).sent.answers.has(once)).toBe(false)
+    }
+    const legacy = build(pendingRequest(entry)!)
+    expect(legacy.card.options.map((o) => o.style)).toContain('allow_once')
+    expect(legacy.sent.projectPath).toBe('')
+    const edit = {
+      ...entry,
+      toolKind: 'edit' as const,
+      rawInput: undefined,
+      locations: [{ path: '/other/app/a.ts' }],
+    }
+    expect(build(pendingRequest(edit)!).card.options.map((o) => o.style)).toEqual(['deny'])
+    const known = build(pendingRequest({ ...edit, workProjectPath: '/other/app' })!)
+    expect(known.card.options.map((o) => o.style)).toContain('allow_once')
+  })
+
   it('shows the exact persistent prefix and binds it to the answer', () => {
     const ask = (command: string) =>
       pendingRequest(
@@ -1446,7 +1482,9 @@ describe('fresh re-verification before allowing on the island', () => {
       const island = await runningMutable(() => entry)
       try {
         const drawn = island.card()
-        expect(drawn.lines).toEqual(['pnpm test'])
+        // yuyu: the forwarded card also identifies the work computer above the command.
+        if (source === 'remote Bot') expect(drawn.lines[0]).toContain('Mac')
+        expect(drawn.lines.slice(source === 'remote Bot' ? 1 : 0)).toEqual(['pnpm test'])
         const once = drawn.options.find((o) => o.style === 'allow_once')!.id
         entry = mappedCommand(source, { cwd: '/other' })
         const response = await island.answerRaw('changed', once)

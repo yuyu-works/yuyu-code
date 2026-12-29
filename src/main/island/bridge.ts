@@ -1187,7 +1187,8 @@ export class IslandBridge {
         }
         current = fresh
       }
-      if (!mayStillAnswer(sent, optionId, current, seen)) {
+      const targets = sent.work && granting ? this.hostStates() : undefined
+      if (!mayStillAnswer(sent, optionId, current, seen, targets)) {
         this.deps.log.warn('The island allowed a request that it did not show all of')
         reply({ result: 'failed', message: t('island.openToAllow') })
         return
