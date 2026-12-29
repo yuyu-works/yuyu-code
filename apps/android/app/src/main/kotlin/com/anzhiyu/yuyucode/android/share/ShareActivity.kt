@@ -819,10 +819,7 @@ private fun ShareSheetScreen(
         }
     }
     val activeProjects = remember(selectedOnlineHost) {
-        selectedOnlineHost?.second?.projects
-            ?.filter { it.archivedAt == null && !it.missing }
-            ?.sortedByDescending { it.lastOpenedAt }
-            .orEmpty()
+        selectedOnlineHost?.second?.let(::shareActiveProjects).orEmpty()
     }
     val activeAgents = selectedHostId?.let { destinationSnapshot.agentsByHost[it] }.orEmpty()
     val finalText = resolveSharedSubmissionText(

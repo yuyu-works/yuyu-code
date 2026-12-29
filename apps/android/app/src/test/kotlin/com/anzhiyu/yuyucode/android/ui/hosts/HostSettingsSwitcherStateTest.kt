@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.ScanProgress
@@ -264,5 +265,81 @@ class HostSettingsSwitcherStateTest {
         assertEquals(false, displayedSettings?.general?.sessionTitles)
         assertTrue(linuxChannel.recorded.none { it.method == "settings.update" })
         assertTrue(macChannel.recorded.any { it.method == "settings.update" })
+    }
+
+    @Test
+    fun `switching pinned light-model agent chip does not carry over previous agent model and restores when switched back`() {
+        val providerChoice = AgentProviderRouting.encodeProviderModelChoice("prov-1", "gpt-5-mini")
+        val fromProvider = PinnedLightModelDraft().withSaved("codex", providerChoice)
+        assertEquals("codex", fromProvider.agentId)
+        assertEquals("", fromProvider.modelDraft)
+        assertEquals(providerChoice, fromProvider.savedModelForSelectedAgent)
+        assertEquals(providerChoice, fromProvider.effectiveModelToSave)
+
+        // Switching to another agent must not keep the previous agent's saved provider model.
+        val switchedFromProvider = fromProvider.selectAgent("claude-code")
+        assertEquals("claude-code", switchedFromProvider.agentId)
+        assertEquals("", switchedFromProvider.modelDraft)
+        assertEquals("", switchedFromProvider.savedModelForSelectedAgent)
+        assertEquals("", switchedFromProvider.effectiveModelToSave)
+
+        // Switching back to the saved agent restores its saved provider model without needing to retype.
+        val backToCodex = switchedFromProvider.selectAgent("codex")
+        assertEquals("codex", backToCodex.agentId)
+        assertEquals("", backToCodex.modelDraft)
+        assertEquals(providerChoice, backToCodex.savedModelForSelectedAgent)
+        assertEquals(providerChoice, backToCodex.effectiveModelToSave)
+
+        // Same isolation for a plain model ID: switching away clears draft, switching back restores it.
+        val fromPlain = PinnedLightModelDraft().withSaved("codex", "gpt-5-mini")
+        assertEquals("gpt-5-mini", fromPlain.modelDraft)
+        val switchedFromPlain = fromPlain.selectAgent("claude-code")
+        assertEquals("", switchedFromPlain.modelDraft)
+        assertEquals("", switchedFromPlain.savedModelForSelectedAgent)
+        assertEquals("", switchedFromPlain.effectiveModelToSave)
+        val restoredPlain = switchedFromPlain.selectAgent("codex")
+        assertEquals("gpt-5-mini", restoredPlain.modelDraft)
+        assertEquals("gpt-5-mini", restoredPlain.effectiveModelToSave)
+
+        // Typing a draft for the new agent and re-tapping the same chip keeps the draft intact.
+        val typed = switchedFromPlain.withDraft("claude-haiku-4-5")
+        assertEquals("claude-haiku-4-5", typed.selectAgent("claude-code").effectiveModelToSave)
+        val savedNew = typed.withSaved("claude-code", "claude-haiku-4-5")
+        assertEquals("", savedNew.selectAgent("codex").effectiveModelToSave)
+    }
+
+    @Test
+    fun `committing a pinned light-model save preserves newer agent switches and in-flight draft edits`() {
+        val initial = PinnedLightModelDraft().withSaved("codex", "gpt-5-mini")
+
+        // Switching agent chip during an in-flight save stays on the new chip without restoring the saved draft.
+        val saving = initial.selectAgent("claude-code").withDraft("claude-haiku-4-5")
+        val switchedEmptyMidSave = saving.selectAgent("gemini")
+        val afterEmptySwitchCommit = switchedEmptyMidSave.committed("claude-code", "claude-haiku-4-5")
+        assertEquals("gemini", afterEmptySwitchCommit.agentId)
+        assertEquals("", afterEmptySwitchCommit.modelDraft)
+        assertEquals("", afterEmptySwitchCommit.savedModelForSelectedAgent)
+        assertEquals("", afterEmptySwitchCommit.effectiveModelToSave)
+
+        val switchedWithDraft = switchedEmptyMidSave.withDraft("gemini-2.5-flash")
+        val afterDraftSwitchCommit = switchedWithDraft.committed("claude-code", "claude-haiku-4-5")
+        assertEquals("gemini", afterDraftSwitchCommit.agentId)
+        assertEquals("gemini-2.5-flash", afterDraftSwitchCommit.modelDraft)
+        assertEquals("gemini-2.5-flash", afterDraftSwitchCommit.effectiveModelToSave)
+
+        // Switching back to the just-saved agent shows the newly committed model.
+        val backToSaved = afterDraftSwitchCommit.selectAgent("claude-code")
+        assertEquals("claude-code", backToSaved.agentId)
+        assertEquals("claude-haiku-4-5", backToSaved.savedModelForSelectedAgent)
+        assertEquals("claude-haiku-4-5", backToSaved.modelDraft)
+        assertEquals("claude-haiku-4-5", backToSaved.effectiveModelToSave)
+
+        // Typing further while saving is kept intact when the earlier save returns.
+        val editedMidSave = saving.withDraft("claude-sonnet-4-5")
+        val afterTypingCommit = editedMidSave.committed("claude-code", "claude-haiku-4-5")
+        assertEquals("claude-code", afterTypingCommit.agentId)
+        assertEquals("claude-sonnet-4-5", afterTypingCommit.modelDraft)
+        assertEquals("claude-haiku-4-5", afterTypingCommit.savedModelForSelectedAgent)
+        assertEquals("claude-sonnet-4-5", afterTypingCommit.effectiveModelToSave)
     }
 }
