@@ -191,23 +191,6 @@ function fallbackStepState(
 function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts | null {
   const step = view.workflow.steps.find((s) => s.id === stepId)
   if (!step) return null
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  const summary = view.steps.find((s) => s.id === stepId)
-  const round = latestRound(view, stepId)
-  const waiting = view.waiting.find((w) => w.stepId === stepId)
-  const live = round && round.state !== 'stopped' ? round : undefined
-  const state = summary?.state ?? fallbackStepState(view, round, waiting)
-  // Use the first round's start time for interrupted steps, just as the host summary does.
-  const displayStep = summary ?? {
-    id: stepId,
-    name: step.name,
-    state,
-    rounds: round?.n ?? 0,
-    agentId: round?.by?.agentId ?? null,
-    sessionId: round?.sessionId ?? null,
-    startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
-    endedAt: round?.endedAt ?? null,
-=======
   const round = latestRound(view, stepId)
   const waiting = view.waiting.find((w) => w.stepId === stepId)
   const live = round && round.state !== 'stopped' ? round : undefined
@@ -216,7 +199,6 @@ function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string)
     id: stepId,
     state: fallbackStepState(view, round, waiting),
     startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
   return {
     id: stepId,
@@ -231,9 +213,9 @@ function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string)
     pick: live?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? round?.by ?? null,
     remoteHost: stepHostLabel(view, stepId),
     stepHostId: round?.hostId ?? null,
-    word: stepWord(displayStep, view),
-    state,
-    look: stepLook(view, displayStep, away),
+    word: stepWord(summary, view),
+    state: summary.state,
+    look: stepLook(view, summary, away),
   }
 }
 
