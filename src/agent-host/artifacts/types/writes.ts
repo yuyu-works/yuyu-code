@@ -12,7 +12,6 @@ import type { LogFn } from '../../storage'
 import { t } from '../../i18n'
 import type { FileChange } from '../model'
 import { ArtifactError, type ArtifactStore } from '../store'
-import { restoreSheetFilters, type LegacySheetEdit } from './legacy-sheet'
 import type { ArtifactTypes } from './registry'
 
 /** Why a viewer's write was refused, with the runtime's code for it. */
@@ -49,7 +48,6 @@ export async function writeContent(
     id: string
     baseVersion: number
     text: string
-    legacySheet?: LegacySheetEdit
     /** The user's window that saves. */
     client?: string
     files?: readonly { path: string; data: Uint8Array }[]
@@ -65,19 +63,7 @@ export async function writeContent(
     })
   }
   const entry = CONTENT_ENTRIES[type.name]
-  let text = input.text
-  if (input.legacySheet && type.name === 'sheet' && input.baseVersion === base.artifact.head) {
-    const file = base.files.find((f) => f.path === entry)
-    if (file) {
-      const before = (await store.bytes(base, file)).toString('utf8')
-      const restored = restoreSheetFilters(before, text, input.legacySheet)
-      if (restored === null) {
-        throw new ContentWriteError('unsupported', 'Update the viewer to edit this sheet filter.')
-      }
-      text = restored
-    }
-  }
-  const bytes = Buffer.from(text, 'utf8')
+  const bytes = Buffer.from(input.text, 'utf8')
   if (bytes.length > INLINE_FILE_BYTES) {
     throw new ContentWriteError('too_large', `${entry} may be at most 5 MiB`)
   }
@@ -105,7 +91,7 @@ export async function writeContent(
     throw new ContentWriteError('too_large', 'The version would be too large')
   types.check(type, {
     paths: new Set([...existing, entry, ...seen]),
-    entry: text,
+    entry: input.text,
     changed: new Map<string, Uint8Array>([
       [entry, bytes],
       ...added.map((file) => [file.path, file.data] as const),
@@ -114,7 +100,7 @@ export async function writeContent(
   if (store.held(input.id).length > 0) {
     const file = base.files.find((f) => f.path === entry)
     const before = file ? (await store.bytes(base, file)).toString('utf8') : ''
-    store.refuseHeld(input.id, base.artifact.head, touches(type.name, before, text))
+    store.refuseHeld(input.id, base.artifact.head, touches(type.name, before, input.text))
   }
   return store.write({
     id: input.id,

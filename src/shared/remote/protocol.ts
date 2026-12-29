@@ -96,9 +96,6 @@ export const TOOL_OUTPUT_APPEND_FEATURE = 'tool-output-append'
  */
 export const STRUCTURED_DIFF_FEATURE = 'structured-diff'
 
-/** yuyu: older clients reject a workbook if a sheet filter value exceeds 255 characters. */
-export const LONG_SHEET_FILTERS_FEATURE = 'long-sheet-filters'
-
 /**
  * The hello's feature of a client that draws the pages plugins put together from blocks (the view
  * kind `page`). One without it gets such a view as a plain `detail`, which every client draws.
@@ -788,7 +785,6 @@ export function portDeviceFromHello(
     ...(has(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
     ...(has(TOOL_OUTPUT_APPEND_FEATURE) ? { toolOutputAppend: true as const } : {}),
     ...(has(STRUCTURED_DIFF_FEATURE) ? { structuredDiff: true as const } : {}),
-    ...(has(LONG_SHEET_FILTERS_FEATURE) ? { longSheetFilters: true as const } : {}),
     ...(has(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
     ...(has(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
     ...(has(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),

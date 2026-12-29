@@ -2,7 +2,6 @@
 // the user's edits to it as the user's versions. Every artifact made from a type has it, and only
 // those do, so the only page that can ask is the type's viewer, the one HTML page they serve.
 
-import type { PortDevice } from '@shared/remote/device'
 import { isEditsClient } from '@shared/artifact-edits'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import {
@@ -18,7 +17,6 @@ import {
   type CapabilityHandler,
 } from '../runtime/dispatcher'
 import { ArtifactError, type ArtifactStore } from '../store'
-import { legacySheetText, needsLegacySheet } from './legacy-sheet'
 import { ContentError, type ArtifactTypes } from './registry'
 import { INLINE_FILE_BYTES } from '@shared/artifact-files'
 import { CONTENT_WRITE_FILES, ContentWriteError, writeContent } from './writes'
@@ -41,7 +39,6 @@ export class ContentCapabilityError extends CapabilityError {
 export interface ContentCapabilityDeps {
   store: ArtifactStore
   types: ArtifactTypes
-  deviceOf?: (portId: string) => PortDevice | null
 }
 
 function version(value: unknown, name: string): number {
@@ -113,8 +110,6 @@ function refusal(error: unknown): unknown {
 
 export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandler {
   const { store, types } = deps
-  // Keep just the row digests from a successful save, scoped to the same viewer and version.
-  const previews = new Map<string, Map<string, string>>()
 
   async function read(ctx: CapabilityContext, args: unknown): Promise<ContentRead> {
     const o = fields(args, ['version'])
@@ -124,15 +119,13 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
     const entry = CONTENT_ENTRIES[found.type.name]
     const file = found.files.find((f) => f.path === entry)
     if (!file) throw new ContentCapabilityError('not_found', `The version has no ${entry}`)
-    const text = (await store.bytes(found, file)).toString('utf8')
-    const legacy = found.type.name === 'sheet' && needsLegacySheet(deps.deviceOf?.(ctx.client))
     return {
       type: found.type.name,
       format: found.type.format,
       version: found.version.version,
       head: found.artifact.head,
       entry,
-      text: legacy ? legacySheetText(text) : text,
+      text: (await store.bytes(found, file)).toString('utf8'),
       files: found.files.map((f) => ({ path: f.path, size: f.size })),
     }
   }
@@ -151,24 +144,13 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
     if (client !== undefined && (typeof client !== 'string' || !isEditsClient(client))) {
       throw new ContentCapabilityError('invalid', 'client must name a window')
     }
-    const key = (v: number) => JSON.stringify([ctx.client, client, ctx.artifactId, v])
-    const legacySheet = needsLegacySheet(deps.deviceOf?.(ctx.client))
-      ? { previous: previews.get(key(baseVersion)), submitted: new Map<string, string>() }
-      : undefined
-    const result = await writeContent(store, types, {
+    return writeContent(store, types, {
       id: ctx.artifactId,
       baseVersion,
       text: o.text,
-      ...(legacySheet && { legacySheet }),
       ...(files && { files }),
       ...(client !== undefined && { client }),
     })
-    if (legacySheet?.submitted.size) {
-      previews.delete(key(baseVersion))
-      previews.set(key(result.version), legacySheet.submitted)
-      if (previews.size > 64) previews.delete(previews.keys().next().value!)
-    }
-    return result
   }
 
   return {

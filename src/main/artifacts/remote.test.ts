@@ -1,13 +1,4 @@
-import { createHash } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -194,29 +185,6 @@ describe("another host's artifacts in main", () => {
     expect(fileCalls()).toHaveLength(3)
     expect(next.files[0]!.file).not.toBe(kept.files[0]!.file)
     expect(readFileSync(next.files[0]!.file, 'utf8')).toBe('a:index.html:v3')
-  })
-
-  it('fetches the full workbook after an older viewer cached a sheet preview', async () => {
-    const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-    const folder = path.join(dir, 'remote', hash([HOST_A, ID, 2].join('\0')))
-    mkdirSync(folder, { recursive: true })
-    writeFileSync(path.join(folder, hash('workbook.json').slice(0, 32)), 'preview')
-    answer = ({ method }) =>
-      method === 'artifacts.read'
-        ? {
-            title: 'Orders',
-            version: 2,
-            type: { name: 'sheet', format: 1 },
-            files: [{ path: 'workbook.json', size: 4 }],
-          }
-        : { bytes: new TextEncoder().encode('full') }
-    await remote.fetch(HOST_A, ID, 2, null)
-    const again = remoteIn(path.join(dir, 'remote'))
-    await again.fetch(HOST_A, ID, 2, null)
-    const found = await again.content(HOST_A, ID, 2)
-    if (found.kind !== 'found') throw new Error('not found')
-    expect(readFileSync(found.files[0]!.file, 'utf8')).toBe('full')
-    expect(fileCalls()).toHaveLength(1)
   })
 
   it('fetches again a file a run left unfinished', async () => {
