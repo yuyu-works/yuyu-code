@@ -21,6 +21,7 @@ import type {
   PendingPermission,
   PendingQuestion,
   QuestionAnswer,
+  QueuedPrompt,
   SessionUsage,
   SideChatStep,
   StopReason,
@@ -142,6 +143,8 @@ export type RequeuedMessage =
   | {
       text: string
       commentBatchId?: string
+      /** The queued sender and original body of a withdrawn message. */
+      queued?: QueuedPrompt
       images?: readonly PromptImageBlock[]
       content?: readonly UserContent[]
     }
@@ -786,6 +789,8 @@ export interface PromptOptions {
    * without collapsing attachments to plain text.
    */
   requeueContent?: readonly UserContent[]
+  /** Keep origin, device and reply metadata for a steer from the session's queue. */
+  requeuePrompt?: QueuedPrompt
   /** The original sender takes back a confirmed unread steer that cannot be retried in its turn. */
   onSteerWithdrawn?(): void
   /** Identifies a returned steer whose comments may already be back in drafts. */

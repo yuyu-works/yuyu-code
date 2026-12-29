@@ -28,6 +28,7 @@ export {
 export interface HeldQuickReply {
   prompt: readonly PromptBlock[]
   requeueContent?: readonly UserContent[]
+  requeuePrompt?: PromptOptions['requeuePrompt']
   promoting?: boolean
   /** Set when the turn settled normally while `cancelAsyncMessage` was in flight. */
   settledWhilePromoting?: boolean
@@ -156,6 +157,7 @@ export function dispatchSteer(
     session.quickReplies.set(uuid, {
       prompt,
       ...(options?.requeueContent ? { requeueContent: options.requeueContent } : {}),
+      ...(options?.requeuePrompt ? { requeuePrompt: options.requeuePrompt } : {}),
     })
     options.onQuickReplySent?.(uuid)
   } else if (moveForeground) {
@@ -164,7 +166,14 @@ export function dispatchSteer(
       uuid,
       () => send('now'),
       options?.onSteerWithdrawn ??
-        (() => requeue?.(toRequeuedMessage({ prompt, requeueContent: options?.requeueContent }))),
+        (() =>
+          requeue?.(
+            toRequeuedMessage({
+              prompt,
+              requeueContent: options?.requeueContent,
+              requeuePrompt: options?.requeuePrompt,
+            }),
+          )),
     )
   }
   session.turn!.pendingSteers.add(
@@ -203,6 +212,10 @@ export function handleCommandLifecycle(
 }
 
 function toRequeuedMessage(held: HeldQuickReply): RequeuedMessage {
+  if (held.requeuePrompt) {
+    const queued = held.requeuePrompt
+    return { text: '', queued, commentBatchId: queued.commentBatch?.batchId }
+  }
   const text = held.prompt
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
     .join('\n')

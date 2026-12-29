@@ -83,6 +83,7 @@ export function returnedPrompts(
     if (typeof entry === 'string') {
       return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
     }
+    if (entry.queued) return { ...entry.queued, id: randomUUID() }
     if (entry.content && entry.content.length > 0) {
       return { id: randomUUID(), content: [...entry.content], at }
     }

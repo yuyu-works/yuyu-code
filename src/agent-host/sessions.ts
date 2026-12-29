@@ -1207,6 +1207,7 @@ import { patchFlushPolicy } from './sessions/patch-flush'
 import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
   asWritten,
+  originalQueuedPrompt,
   PluginMessages,
   type HeldMessage,
   type Offered,
@@ -31170,11 +31171,10 @@ export class SessionManager {
           ref: null,
           read: null,
         }
-        const baseSteerOptions = steerOptions(
-          requeueContent,
-          isAutomatic(item) && !byUser,
-          item.commentBatch?.batchId,
-        )
+        const baseSteerOptions = {
+          ...steerOptions(requeueContent, isAutomatic(item) && !byUser, item.commentBatch?.batchId),
+          requeuePrompt: originalQueuedPrompt(item, resolved.shown, offered?.rewritten),
+        }
         const callSteerOptions: PromptOptions | undefined = wantQuickReply
           ? {
               ...baseSteerOptions,

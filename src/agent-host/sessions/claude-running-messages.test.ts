@@ -449,7 +449,7 @@ describe('messages that reach a running Claude Code turn', () => {
     },
   )
 
-  it.each(['composer', 'other session', 'stopped session'])(
+  it.each(['composer', 'answer', 'plugin', 'other session', 'stopped session'])(
     'keeps a withdrawn steer on its original channel after a normal finish (%s)',
     async (sender) => {
       const { sessions, claude, sdk, id, ask, send, status, thread, pending } = await setup(
@@ -480,7 +480,23 @@ describe('messages that reach a running Claude Code turn', () => {
       })
       await vi.waitFor(async () => expect(await thread()).toContain('call: pending'))
       const text = 'Please /review-build'
-      if (sender === 'composer') {
+      const event = { kind: 'inbox_answer', inboxId: 'answer', inboxKind: 'hand_off' } as const
+      const device = { id: 'phone', name: 'Phone' }
+      if (sender === 'answer') {
+        expect(await sessions.deliverInboxAnswer(id, 'Choice A', event, undefined, device)).toBe(true)
+        const queued = (await sessions.open(id)).session.queue[0]!
+        await sessions.sendNow(id, queued.id)
+      } else if (sender === 'plugin') {
+        const queued = await sessions.queue(id, [{ type: 'text', text: 'Before rewrite' }])
+        vi.spyOn(sessions.pluginMessages, 'offers').mockReturnValueOnce(true)
+        vi.spyOn(sessions.pluginMessages, 'offer').mockResolvedValueOnce({
+          content: [{ type: 'text', text: 'After rewrite' }],
+          rewritten: { original: 'Before rewrite', by: [{ pluginId: 'plugin', plugin: 'Rewrite' }] },
+          attached: [],
+          asked: new Set(['plugin']),
+        })
+        await sessions.sendNow(id, queued.itemId!)
+      } else if (sender === 'composer') {
         const queued = await sessions.queue(id, [{ type: 'text', text }])
         await sessions.sendNow(id, queued.itemId!)
       } else {
@@ -492,6 +508,7 @@ describe('messages that reach a running Claude Code turn', () => {
       if (sender === 'composer') {
         expect(JSON.stringify(steer.message.content)).toContain('read_skill')
       }
+      if (sender === 'plugin') expect(JSON.stringify(steer.message.content)).toContain('After rewrite')
       query.emit({ type: 'command_lifecycle', command_uuid: steer.uuid, state: 'queued' })
       await vi.waitFor(() => expect(withdrawn).toBe(true))
       claude.finish('build', 'built')
@@ -504,12 +521,20 @@ describe('messages that reach a running Claude Code turn', () => {
         await pause()
         expect(claude.read).toEqual(['Build it', 'build: built'])
         expect((await sessions.open(id)).session.queue).toEqual([])
-      } else if (sender === 'composer') {
+      } else if (sender === 'composer' || sender === 'answer' || sender === 'plugin') {
         await vi.waitFor(async () => {
           expect((await sessions.open(id)).session.queuePaused).toBe(true)
         })
         const { queue } = (await sessions.open(id)).session
-        expect(queue.map((item) => item.content)).toEqual([[{ type: 'text', text }]])
+        if (sender === 'answer') {
+          expect(queue).toMatchObject([
+            { kettu: true, from: { event }, device, content: [{ type: 'text', text: 'Choice A' }] },
+          ])
+        } else if (sender === 'plugin') {
+          expect(queue[0]?.content).toEqual([{ type: 'text', text: 'Before rewrite', asWritten: true }])
+        } else {
+          expect(queue.map((item) => item.content)).toEqual([[{ type: 'text', text }]])
+        }
         expect(claude.read).toEqual(['Build it', 'build: built'])
       } else {
         await vi.waitFor(() => expect(claude.read).toContain('From B'))
