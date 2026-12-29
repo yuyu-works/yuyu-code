@@ -1748,6 +1748,21 @@ test('refusing the last grant while locked also blocks that exact value from an 
   assert.equal(again.usableRelayToken, null);
 });
 
+test('a locked relay record can be read and rebound after ordinary access rotation', async () => {
+  const { f, saved, response } = await withRelay(true);
+  const read = saved.read;
+  saved.read = () => { throw new AccountError('storage'); };
+  const active = f.reopen();
+  f.respond = req => req.path === '/api/oauth/token'
+    ? { status: 200, body: JSON.stringify({ ...tokenBody, refresh_token: 'rotated' }) }
+    : { status: 503, body: '{}' };
+  assert.equal(await active.relayToken(), null);
+  f.now += 5000;
+  saved.read = read;
+  assert.equal(active.usableRelayToken?.token, response.token);
+  assert.equal(f.reopen().usableRelayToken?.token, response.token);
+});
+
 test('a temporary vault failure retries after five seconds without deleting the sealed record', async () => {
   const { f, saved, response } = await withRelay(true);
   const read = saved.read;

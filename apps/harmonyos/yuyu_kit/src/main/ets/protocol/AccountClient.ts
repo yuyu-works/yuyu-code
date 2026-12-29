@@ -1321,6 +1321,7 @@ export class AccountSession {
   private relayReceipt: RelayReceipt | null = null;
   relayVault?: RelayVault;
   private relayReadId: number = 0;
+  private unreadRelayBinding: string | null = null;
   private relayRetryAt: number | null = null;
   private relayRepairAt: number | null = null;
   private relayNextAttempt: number = 0;
@@ -2023,15 +2024,22 @@ export class AccountSession {
       return;
     }
     const vault = this.relayVault;
-    const binding = this.relayBinding();
+    // Access refresh rotates the key material, but a locked record is still bound to the old reading.
+    const binding = this.unreadRelayBinding ?? this.relayBinding();
+    this.unreadRelayBinding = binding;
     const generation = this.generation;
     const readId = ++this.relayReadId;
     this.relayRetryAt = null;
     const current = (): boolean => generation === this.generation && readId === this.relayReadId &&
       this.relayVault === vault && this.relay === null && this.saved.reading !== null;
     const accept = (value: string | null): void => {
-      if (!current() || value === null) return;
+      if (!current()) return;
+      if (value === null) {
+        this.unreadRelayBinding = null;
+        return;
+      }
       const marker = this.readInvalidation(binding);
+      this.unreadRelayBinding = null;
       if (marker === '*') {
         this.removeKeptRelay();
         return;
@@ -2103,6 +2111,7 @@ export class AccountSession {
 
   private keepRelay(): void {
     this.relayReadId++;
+    this.unreadRelayBinding = null;
     this.relayRetryAt = null;
     if (!this.relayVault) return;
     const held = this.availableRelay();
@@ -2157,6 +2166,7 @@ export class AccountSession {
   private removeKeptRelay(explicit: boolean = true): void {
     this.relayRepairAt = null;
     this.relayReadId++;
+    this.unreadRelayBinding = null;
     this.relayRetryAt = null;
     try {
       this.relayVault?.remove();
@@ -2391,7 +2401,7 @@ export class AccountSession {
       if (!refused && this.relayReceipt?.server !== undefined && this.hasRelayToken &&
         this.receipt().uptime < Math.max(this.relayNextAttempt, this.relayServerWait)) return held;
       // Refreshing access can rotate the binding while the secure-store read is still pending.
-      const binding = this.relayBinding();
+      const binding = this.unreadRelayBinding ?? this.relayBinding();
       let serverDelay = 0;
       const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> => {
         try {
@@ -2888,6 +2898,7 @@ export class AccountSession {
 
   private advanceGeneration(keepStoredRelay: boolean = false): number {
     this.relayReadId++;
+    this.unreadRelayBinding = null;
     this.relayRetryAt = null;
     this.relayRepairAt = null;
     if (!keepStoredRelay) this.removeKeptRelay();
