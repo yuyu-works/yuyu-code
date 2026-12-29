@@ -2348,7 +2348,7 @@ class HostModel(
                     pendingTaskDeleteSessions.clear()
                     stopSavingDrafts()
                     drafts?.remove(id)
-                    app?.onHostForgotten(id)
+                    app?.takeIf { it.hostById(id) === this }?.onHostForgotten(id)
                     (fileEditorDraftsOverride ?: app?.fileEditorDrafts)?.removeHost(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
@@ -2457,7 +2457,7 @@ class HostModel(
                     marketplaceState.markInstalledDirty()
                 }
                 if (parsed is HostEventMessage.AgentInboxChanged) {
-                    app?.agentInbox?.receive(id, parsed.payload)
+                    app?.takeIf { it.hostById(id) === this && !isDeviceForgotten }?.agentInbox?.receive(id, parsed.payload)
                 }
                 val previousBotForAvatar = (parsed as? HostEventMessage.BotChanged)?.let {
                     hostCache.bots[it.bot.id]

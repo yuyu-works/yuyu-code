@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -47,7 +48,17 @@ data class DoneBlockingRecord(
     val declined: Boolean,
     val note: String? = null,
     val answeredAtMs: Long,
+    val draftKey: String? = null,
 )
+
+/** Suggestions preview a reply separately from a handwritten note. */
+data class InboxReplyDraft(
+    val text: String = "",
+    val suggestion: String? = null,
+    val selectedOptionId: String? = null,
+) {
+    val reply: String get() = suggestion ?: text
+}
 
 /**
  * Multi-host reactive store for non-blocking `agentInbox.*` messages plus ephemeral Overview
@@ -69,6 +80,29 @@ class AgentInboxStore(
     private val _dismissedAlerts = MutableStateFlow<Set<String>>(emptySet())
     val dismissedAlerts: StateFlow<Set<String>> = _dismissedAlerts.asStateFlow()
 
+    // An optimistic answer can close the detail page before the host confirms it.
+    private data class DraftKey(val hostId: String, val itemId: String, val blocking: Boolean = false)
+    private val drafts = mutableStateMapOf<DraftKey, InboxReplyDraft>()
+
+    internal fun draft(hostId: String, itemId: String, blocking: Boolean = false): InboxReplyDraft =
+        drafts[DraftKey(hostId, itemId, blocking)] ?: InboxReplyDraft()
+
+    internal fun editDraft(
+        hostId: String,
+        itemId: String,
+        blocking: Boolean = false,
+        change: (InboxReplyDraft) -> InboxReplyDraft,
+    ) {
+        val key = DraftKey(hostId, itemId, blocking)
+        val next = change(drafts[key] ?: InboxReplyDraft())
+        if (next == InboxReplyDraft()) drafts.remove(key) else drafts[key] = next
+    }
+
+    internal fun consumeBlockingNote(hostId: String, itemId: String, submitted: InboxReplyDraft) {
+        val key = DraftKey(hostId, itemId, blocking = true)
+        if (drafts[key] === submitted) drafts.remove(key)
+    }
+
     /** Loads all open + done non-blocking inbox items from [host] (gracefully empty on legacy hosts). */
     suspend fun load(host: HostModel) {
         if (!host.isOnline && host.remote != null) return
@@ -79,7 +113,10 @@ class AgentInboxStore(
         } catch (_: Throwable) {
             return
         }
-        _state.update { cur -> applyAgentInboxList(cur, host.id, items) }
+        _state.update { cur ->
+            if (host.scopeJob?.isActive == false || host.isDeviceForgotten) cur
+            else applyAgentInboxList(cur, host.id, items)
+        }
     }
 
     /** Refreshes non-blocking inbox items across every online host in [hosts]. */
@@ -96,13 +133,24 @@ class AgentInboxStore(
 
     /** Applies one live `agentInbox.changed` event emitted by [hostId]. */
     fun receive(hostId: String, payload: AgentInboxChangedPayload) {
+        payload.removedId?.let { drafts.remove(DraftKey(hostId, it)) }
         _state.update { cur -> applyAgentInboxEvent(cur, hostId, payload) }
     }
 
     /** Drops cached inbox items and ephemeral state belonging to a removed host. */
     fun removeHost(hostId: String) {
+        drafts.keys.filter { it.hostId == hostId }.forEach { drafts.remove(it) }
         _state.update { cur -> removeAgentInboxHost(cur, hostId) }
         _recentDoneBlocking.update { list -> list.filterNot { it.hostId == hostId } }
+    }
+
+    /** Settle only the optimistic change owned by this call. A live event can arrive first. */
+    private fun replaceIfCurrent(hostId: String, expected: AgentInboxItem?, next: AgentInboxItem?) {
+        if (expected == null || next == null || expected.id != next.id) return
+        _state.update { cur ->
+            if (cur.itemFor(hostId, expected.id) !== expected) cur
+            else applyAgentInboxEvent(cur, hostId, AgentInboxChangedPayload(item = next))
+        }
     }
 
     /** Answers a non-blocking inbox item with optimistic state transition and rollback on failure. */
@@ -111,38 +159,45 @@ class AgentInboxStore(
         itemId: String,
         answer: AgentInboxAnswer,
         label: String? = null,
+        reviewed: AgentInboxItem? = null,
+        snapshot: InboxReplyDraft = draft(host.id, itemId),
     ): Result<AgentInboxItem> {
+        fun changed() = IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again."))
         val prev = _state.value.itemFor(host.id, itemId)
-        val at = nowMs().toDouble()
-        if (prev != null) {
-            val optimistic = prev.copy(
-                status = AgentInboxStatus.DONE,
-                unread = false,
-                laterAt = null,
-                updatedAt = at,
-                done = AgentInboxDone(
-                    answer = answer,
-                    at = at,
-                    label = label?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: defaultAgentInboxAnswerLabel(prev, answer),
-                    artifacts = prev.artifacts?.takeIf { it.isNotEmpty() },
-                ),
-            )
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = optimistic)) }
+        if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && prev.options != reviewed.options)) {
+            return Result.failure(changed())
         }
+        val at = nowMs().toDouble()
+        val optimistic = prev.copy(
+            status = AgentInboxStatus.DONE,
+            unread = false,
+            laterAt = null,
+            updatedAt = at,
+            done = AgentInboxDone(
+                answer = answer,
+                at = at,
+                label = label?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: defaultAgentInboxAnswerLabel(prev, answer),
+                artifacts = prev.artifacts?.takeIf { it.isNotEmpty() },
+            ),
+        )
+        replaceIfCurrent(host.id, prev, optimistic)
+        if (_state.value.itemFor(host.id, itemId) !== optimistic) return Result.failure(changed())
         return try {
             val updated = host.client.agentInboxAnswer(itemId, answer, label)
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
+            if (updated.id != itemId || updated.status != AgentInboxStatus.DONE) throw changed()
+            replaceIfCurrent(host.id, optimistic, updated)
+            if (_state.value.itemFor(host.id, itemId) != updated) return Result.failure(changed())
+            // Reference identity distinguishes identical text entered again after submission.
+            if (updated.done?.answer == answer && drafts[DraftKey(host.id, itemId)] === snapshot) {
+                val sent = (answer as? AgentInboxAnswer.Response)?.text
+                val keep = snapshot.suggestion != null || sent.isNullOrBlank() || sent != snapshot.text.trim()
+                editDraft(host.id, itemId) { InboxReplyDraft(text = if (keep) snapshot.text else "") }
+            }
             Result.success(updated)
-        } catch (e: CancellationException) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
-            throw e
         } catch (t: Throwable) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
+            replaceIfCurrent(host.id, optimistic, prev)
+            if (t is CancellationException) throw t
             Result.failure(t)
         }
     }
@@ -151,17 +206,16 @@ class AgentInboxStore(
     fun markRead(host: HostModel, itemId: String, unread: Boolean = false) {
         val prev = _state.value.itemFor(host.id, itemId) ?: return
         if (prev.unread == unread) return
-        _state.update { cur ->
-            applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev.copy(unread = unread)))
-        }
+        val optimistic = prev.copy(unread = unread)
+        replaceIfCurrent(host.id, prev, optimistic)
         scope.launch {
             try {
                 val updated = host.client.agentInboxMarkRead(itemId, unread)
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
+                replaceIfCurrent(host.id, optimistic, updated)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
+                replaceIfCurrent(host.id, optimistic, prev)
             }
         }
     }
@@ -200,27 +254,19 @@ class AgentInboxStore(
         val prev = _state.value.itemFor(host.id, itemId)
         val now = nowMs()
         val targetUntil = (untilMs ?: (now + AgentInboxConstants.DEFAULT_LATER_MS)).toDouble()
-        if (prev != null) {
-            val optimistic = prev.copy(
-                unread = false,
-                laterAt = targetUntil,
-                updatedAt = now.toDouble(),
-            )
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = optimistic)) }
-        }
+        val optimistic = prev?.copy(
+            unread = false,
+            laterAt = targetUntil,
+            updatedAt = now.toDouble(),
+        )
+        replaceIfCurrent(host.id, prev, optimistic)
         return try {
             val updated = host.client.agentInboxLater(itemId, untilMs)
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
+            replaceIfCurrent(host.id, optimistic, updated)
             Result.success(updated)
-        } catch (e: CancellationException) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
-            throw e
         } catch (t: Throwable) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
+            replaceIfCurrent(host.id, optimistic, prev)
+            if (t is CancellationException) throw t
             Result.failure(t)
         }
     }
@@ -228,28 +274,20 @@ class AgentInboxStore(
     /** Reopens a resolved inbox item back to open status (`agentInbox.reopen`). */
     suspend fun reopen(host: HostModel, itemId: String): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
-        if (prev != null) {
-            val optimistic = prev.copy(
-                status = AgentInboxStatus.OPEN,
-                done = null,
-                laterAt = null,
-                updatedAt = nowMs().toDouble(),
-            )
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = optimistic)) }
-        }
+        val optimistic = prev?.copy(
+            status = AgentInboxStatus.OPEN,
+            done = null,
+            laterAt = null,
+            updatedAt = nowMs().toDouble(),
+        )
+        replaceIfCurrent(host.id, prev, optimistic)
         return try {
             val updated = host.client.agentInboxReopen(itemId)
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
+            replaceIfCurrent(host.id, optimistic, updated)
             Result.success(updated)
-        } catch (e: CancellationException) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
-            throw e
         } catch (t: Throwable) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
+            replaceIfCurrent(host.id, optimistic, prev)
+            if (t is CancellationException) throw t
             Result.failure(t)
         }
     }
@@ -258,35 +296,27 @@ class AgentInboxStore(
     suspend fun archive(host: HostModel, itemId: String): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
         val at = nowMs().toDouble()
-        if (prev != null) {
-            val optimistic = prev.copy(
-                status = AgentInboxStatus.DONE,
-                unread = false,
-                laterAt = null,
-                updatedAt = at,
-                done = AgentInboxDone(
-                    answer = AgentInboxAnswer.Archive,
-                    at = at,
-                    label = "Archived",
-                    outcome = "Archived",
-                    artifacts = prev.artifacts?.takeIf { it.isNotEmpty() },
-                ),
-            )
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = optimistic)) }
-        }
+        val optimistic = prev?.copy(
+            status = AgentInboxStatus.DONE,
+            unread = false,
+            laterAt = null,
+            updatedAt = at,
+            done = AgentInboxDone(
+                answer = AgentInboxAnswer.Archive,
+                at = at,
+                label = "Archived",
+                outcome = "Archived",
+                artifacts = prev.artifacts?.takeIf { it.isNotEmpty() },
+            ),
+        )
+        replaceIfCurrent(host.id, prev, optimistic)
         return try {
             val updated = host.client.agentInboxArchive(itemId)
-            _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
+            replaceIfCurrent(host.id, optimistic, updated)
             Result.success(updated)
-        } catch (e: CancellationException) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
-            throw e
         } catch (t: Throwable) {
-            if (prev != null) {
-                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
-            }
+            replaceIfCurrent(host.id, optimistic, prev)
+            if (t is CancellationException) throw t
             Result.failure(t)
         }
     }
