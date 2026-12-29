@@ -483,6 +483,30 @@ export struct YuyuNeedRoute {
     this.onSelectTarget(row.hostId, row.key);
   }
 
+  // A notification can outlive its request. Only offer the original, still known source.
+  private noticeSession(): string {
+    const host = this.targetHostId;
+    const end = this.targetId.indexOf('::');
+    if (!host || end <= host.length + 1 || !this.targetId.startsWith(host + '/')) return '';
+    const id = this.targetId.slice(0, end);
+    const session = this.store.findSession(id);
+    return session?.id === id && session.hostId === host ? id : '';
+  }
+
+  private noticeTask(): string {
+    const host = this.targetHostId;
+    if (!host || !this.targetId.startsWith(host + '/task/')) return '';
+    return this.store.tasks.find(task => task.hostId === host && host + '/task/' + task.id === this.targetId)?.id ?? '';
+  }
+
+  private openNoticeSource(): void {
+    if (!this.stop || !this.pageVisible || !this.foreground || this.selected.key || securityLock.snapshot().locked) return;
+    const session = this.noticeSession();
+    const task = this.noticeTask();
+    if (session && !task) this.onOpenSession(session);
+    else if (task && !session) this.onOpenTask(this.targetHostId, task);
+  }
+
   private detailVersion(): string {
     const item = this.store.globalNeedItems().find(row => row.hostId === this.selected.hostId && row.id === this.selected.key);
     const home = item?.botHomeHostId;
@@ -542,6 +566,11 @@ export struct YuyuNeedRoute {
             Text(this.targetId ? needWords(this.language).gone : needWords(this.language).pick)
               .fontColor(this.palette.ink2).fontSize(scaledFont(16, this.textSizeIndex)).textAlign(TextAlign.Center);
             if (this.targetId) {
+              if (this.noticeSession() && !this.noticeTask()) {
+                Button(overviewStrings(this.language).detailOpenSession).onClick(() => this.openNoticeSource());
+              } else if (this.noticeTask() && !this.noticeSession()) {
+                Button(overviewStrings(this.language).detailOpenTask).onClick(() => this.openNoticeSource());
+              }
               Button(needWords(this.language).inbox).onClick((): void => this.onSelectTarget('', ''));
             }
           }

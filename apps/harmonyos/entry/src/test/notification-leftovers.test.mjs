@@ -92,7 +92,7 @@ test('a waiting summary and its Open button go to the session until a specific r
   assert.equal(at.shade.size, 1);
   const rawUri = [...at.shade.values()][0].wantAgent.wants[0].uri;
   assert.deepEqual(kit.parseExternalDeepLink(rawUri), {
-    kind: 'overview', inbox: true, hostId: 'h1', sessionId: 'h1/s1', itemId: 'h1/s1::q', rawUri,
+    kind: 'overview', inbox: true, hostId: 'h1', sessionId: 'h1/s1', itemId: 'h1/s1::q', entryId: 'e', rawUri,
   });
 });
 

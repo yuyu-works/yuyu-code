@@ -37,6 +37,8 @@ export function externalPage(link: ExternalDeepLink, selectedHost: string): Pari
       const key = link.itemId ?? link.requestId ?? link.sessionId ??
         (link.taskId ? 'task:' + link.taskId : link.routineId ? 'routine:' + link.routineId : '');
       if (key) page.targetId = key;
+      if (link.entryId && link.hostId && link.sessionId?.startsWith(link.hostId + '/') &&
+        link.itemId?.startsWith(link.sessionId + '::')) page.entryId = link.entryId;
     } else if (link.taskId) page.targetId = 'task:' + link.taskId;
     else if (link.routineId) page.targetId = 'routine:' + link.routineId;
     else if (link.sessionId) page.targetId = 'session:' + link.sessionId;

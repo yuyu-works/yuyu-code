@@ -808,6 +808,7 @@ export function parseExternalDeepLink(
     if (itemId) link.itemId = itemId;
     if (requestId) link.requestId = requestId;
     if (sessionId) link.sessionId = sessionId;
+    if (entryId && sessionId && itemId?.startsWith(sessionId + '::')) link.entryId = entryId;
     if (taskId) link.taskId = taskId;
     if (routineId) link.routineId = routineId;
     return link;

@@ -196,6 +196,33 @@ function detailFor(t, page, need) {
   return detail;
 }
 
+test('a resolved notification still opens its own session or workflow without picking another approval', t => {
+  for (const task of [false, true]) {
+    const opened = [];
+    const item = { ...request('a'), id: 'a/s::another' };
+    const source = { id: 'a/s', hostId: 'a' };
+    const { page, store } = mount(t, {
+      hosts: [host('a'), host('b')],
+      tasks: ['a', 'b'].map(hostId => ({ hostId, id: 'one' })),
+      findSession: id => id === source.id ? source : undefined,
+      globalNeedItems: () => [item],
+    }, {
+      targetHostId: 'a', targetId: task ? 'a/task/one' : 'a/s::gone',
+      onOpenSession: id => opened.push(id), onOpenTask: (host, id) => opened.push([host, id]),
+    });
+    assert.equal(page.selected.key, '');
+    const button = controls(page).find(c => c.label === (task ? 'Open task' : 'Open session'));
+    assert.ok(button, textOn(page));
+    button.press();
+    assert.deepEqual(opened, [task ? ['a', 'one'] : 'a/s']);
+    store.tasks = store.tasks.filter(row => row.hostId !== 'a');
+    store.findSession = () => undefined;
+    button.press();
+    assert.equal(opened.length, 1);
+    assert.ok(!controls(page).some(c => c.label === 'Open task' || c.label === 'Open session'));
+  }
+});
+
 test('request links match the actual request on one computer and never fall back to the first result', t => {
   const rows = [request('a'), request('b')];
   const { page } = mount(t, { globalNeedItems: () => rows });

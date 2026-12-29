@@ -373,7 +373,7 @@ test('only a host-qualified waiting summary can bypass the inbox', () => {
   }
   const rawUri = base + session + '%3A%3Aq&entryId=e';
   assert.deepEqual(parseExternalDeepLink(rawUri), {
-    kind: 'overview', inbox: true, hostId: 'mac', sessionId: 'mac/s', itemId: 'mac/s::q', rawUri,
+    kind: 'overview', inbox: true, hostId: 'mac', sessionId: 'mac/s', itemId: 'mac/s::q', entryId: 'e', rawUri,
   });
 });
 
