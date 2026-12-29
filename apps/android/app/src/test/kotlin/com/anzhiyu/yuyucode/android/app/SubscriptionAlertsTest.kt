@@ -403,6 +403,11 @@ class SubscriptionAlertsTest {
         assertEquals(first.id, actions.single().first)
         reconnected.receive(second.id, batch, { choices }) { paired }
         assertEquals(listOf(first.id, second.id), actions.map { it.first })
+        val alert = requireNotNull(actions.last().second)
+        assertTrue(!alert.immediate)
+        assertEquals(YuyuStrings.t("1 account needs your attention"), alert.title)
+        assertEquals(YuyuStrings.t("View usage"), alert.body)
+        assertEquals(second.id, reconnected.target(alert.notice, paired))
     }
 
     @Test

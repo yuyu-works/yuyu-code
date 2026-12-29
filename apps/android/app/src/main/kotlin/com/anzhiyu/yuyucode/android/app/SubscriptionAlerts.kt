@@ -205,7 +205,11 @@ internal class SubscriptionAlerts(
 
         // The first preferences read may also have supplied the signing key.
         if (!verified) observeReceipts(keys)
-        if (keys.all { it in seen }) return
+        val remaining = keys.count { it !in seen }
+        if (remaining == 0) return
+        val mixed = remaining < keys.size
+        val newStop = mixed && items.indices.any { keys[it] !in seen && items[it].obj("soon") == null }
+        val displayLevel = if (!mixed) level else if (newStop) "stopped" else "soon"
 
         // The live event has no canonical account binding. Its tap opens this computer's Usage page.
         val content = PushContent(
@@ -213,9 +217,11 @@ internal class SubscriptionAlerts(
             hostName = host.name,
             atMs = System.currentTimeMillis(),
             tag = tag(host, UUID.randomUUID().toString().replace("-", "")) ?: return,
-            title = HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
-            body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
-            kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
+            title = if (mixed) YuyuStrings.tf("%lld accounts need your attention", remaining)
+                else HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
+            body = if (mixed) YuyuStrings.t("View usage")
+                else HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
+            kind = PushContent.Kind.SubscriptionExpiry(displayLevel, key, keys, route = null),
         )
         val away = notice["away"] == JsonPrimitive(true)
         val alert = PushPresentation.subscription(content, prefs, away) ?: return
