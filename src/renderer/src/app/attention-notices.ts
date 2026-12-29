@@ -14,11 +14,12 @@ import {
 } from '@shared/attention-toast'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
-import { sessionKey } from '@shared/session-keys'
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { emitAppEvent } from '@renderer/app/events'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { openInboxItem } from '@renderer/features/inbox/inbox-store'
+import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { pickSide } from '@renderer/features/side-window/side-actions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -117,6 +118,16 @@ function isNoticeVisible(notice: AttentionNotice): boolean {
     return shownLayoutSessions(view).includes(sid) && shownSides([sid]).includes(sideId)
   }
   if (shownLayoutSessions(view).includes(sid)) return true
+  if (notice.inboxItemId && view.main.kind === 'overview' && !view.settings.open) {
+    const { visibleMessage } = useOverviewUiStore.getState()
+    if (
+      visibleMessage?.id === notice.inboxItemId &&
+      visibleMessage.hostId === (notice.hostId ?? hostOfSessionKey(notice.sessionId)) &&
+      rawSessionId(visibleMessage.sessionId) === rawSessionId(notice.sessionId)
+    ) {
+      return true
+    }
+  }
   const activeBotId = shownBotId(view)
   return Boolean(activeBotId && shownBotChatSession(activeBotId) === sid)
 }
@@ -233,6 +244,9 @@ export function useAttentionNotices(): void {
     const offView = useViewStore.subscribe(() => {
       controller.pruneVisible()
     })
+    const offOverview = useOverviewUiStore.subscribe((state, previous) => {
+      if (state.visibleMessage !== previous.visibleMessage) controller.pruneVisible()
+    })
     const offBots = useBotsStore.subscribe(() => {
       controller.pruneVisible()
     })
@@ -242,6 +256,7 @@ export function useAttentionNotices(): void {
     return () => {
       offAttention()
       offView()
+      offOverview()
       offBots()
       offSides()
     }

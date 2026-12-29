@@ -416,6 +416,7 @@ interface OverviewUiStore {
   hostFilter: string | null
   pickedOpen: string | null
   pendingMessage: { key: string; hostId: string | null } | null
+  visibleMessage: { id: string; hostId: string | null; sessionId: string } | null
   pickedDone: string | null
   enlargedKey: string | null
   queueFilter: ReviewFilterKind
@@ -450,6 +451,7 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
   hostFilter: null,
   pickedOpen: null,
   pendingMessage: null,
+  visibleMessage: null,
   pickedDone: null,
   enlargedKey: null,
   queueFilter: 'all',

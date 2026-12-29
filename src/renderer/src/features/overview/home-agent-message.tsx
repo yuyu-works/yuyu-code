@@ -2,7 +2,14 @@
 // `default_chosen`, `report`, `failed`), inline Sent confirmation with Undo hold,
 // and enlarged visual pick comparison (`F`).
 
-import { useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   Alert02Icon,
   Archive03Icon,
@@ -44,9 +51,11 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import type { BlockingFact, MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
+import { useOverviewUiStore } from './use-overview'
 import { useRegisterRequestFold } from '@renderer/features/session/entries/request-folds'
 
 /** Converts an `AgentInboxOption` with preview into the shape `DecisionPreviewMedia` expects. */
@@ -456,6 +465,20 @@ function MessageVisualVariants({
   )
 }
 
+// A picked row can be hidden behind a receipt, the batch controls, or the narrow list.
+function useVisibleMessage({ id, sessionId }: AgentInboxItem) {
+  const hostId = useAgentInboxStore((s) => s.hosts[id] ?? null)
+  useLayoutEffect(() => {
+    const visibleMessage = { id, hostId, sessionId }
+    useOverviewUiStore.setState({ visibleMessage })
+    return () => {
+      if (useOverviewUiStore.getState().visibleMessage === visibleMessage) {
+        useOverviewUiStore.setState({ visibleMessage: null })
+      }
+    }
+  }, [id, hostId, sessionId])
+}
+
 export interface HomeAgentMessageBodyProps {
   item: AgentInboxItem
   header: ReactNode
@@ -487,6 +510,7 @@ export function HomeAgentMessageBody({
   onEnlarge,
 }: HomeAgentMessageBodyProps) {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
+  useVisibleMessage(item)
   const archived = useSessionsStore(
     (s) =>
       item.autoArchiveSummary === true && isInboxItemSessionArchived(s.byId[item.sessionId], item),

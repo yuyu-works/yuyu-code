@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
@@ -10,6 +10,8 @@ import {
 import { useAppCommands } from '@renderer/app/commands'
 import * as hostSessions from '@renderer/app/host-sessions'
 import * as toast from '@renderer/components/ui/toast'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { onHost } from '@renderer/lib/host-paths'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -141,4 +143,51 @@ it('keeps a newer Review selection when an older archive lookup finishes', async
   pending.resolve({ status: 'found', summary: original })
   await settle()
   expect(useViewStore.getState().main.kind).toBe('overview')
+})
+
+it('removes only the displayed summary from merged notices and stops suppressing it on Back', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480)
+  useSessionsStore.getState().setAll([])
+  const first: AgentInboxItem = {
+    id: 'first',
+    sessionId: 'legacy',
+    kind: 'report',
+    renderKind: 'report',
+    title: 'First result',
+    taskTitle: 'Preview',
+    createdAt: 1,
+    updatedAt: 1,
+    status: 'open',
+    unread: false,
+    autoArchiveSummary: true,
+  }
+  const second = { ...first, id: 'second', sessionId: 'new', title: 'Second result' }
+  useAgentInboxStore.setState({
+    byId: { first, second },
+    hosts: { first: null, second: null },
+    loaded: true,
+  })
+  const { shown, openLatest } = watchNotices()
+  notify(first)
+  notify(second)
+  expect(shown.mock.calls.at(-1)?.[1]?.keepOpen).toBe(true)
+  openLatest()
+  const { container } = render(
+    <TooltipProvider>
+      <OverviewPage />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(container.querySelector('.k-ov-detail-title')?.textContent).toBe(second.title)
+  expect(shown.mock.calls.at(-1)?.[0].title).toBe(first.title)
+  shown.mockClear()
+  notify(second)
+  expect(shown).not.toHaveBeenCalled()
+  notify({ ...second, sessionId: sessionKey('studio', second.sessionId) })
+  expect(shown).toHaveBeenCalledTimes(1)
+  const back = container.querySelector('.k-ov-narrow-bar button')
+  if (back === null) throw new Error('Missing back button')
+  fireEvent.click(back)
+  notify(second)
+  expect(shown).toHaveBeenCalledTimes(2)
 })
