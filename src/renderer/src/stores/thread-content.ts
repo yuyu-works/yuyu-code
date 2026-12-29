@@ -71,10 +71,12 @@ export function sameContent(a: readonly UserContent[], b: readonly UserContent[]
   return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
 }
 
-// These comparisons are for displaying an accepted message only. They cannot prove delivery.
+// Echoes only replace rows on screen. Only a reply or receipt can confirm delivery.
 export interface SendPoint {
   /** Entries already present at dispatch or used by another send while this one waited. */
   seen: Set<string>
+  /** A page above this entry predates the send. */
+  after: string | undefined
   /** Local windows send unmarked entries. Remote clients may not know their own id yet. */
   deviceId: string | null | undefined
 }
@@ -94,9 +96,12 @@ export function echoOf(
   state: ThreadState,
   point: SendPoint,
   content: readonly UserContent[],
+  taken: ReadonlySet<string>,
 ): string | null {
   for (let i = state.order.length - 1; i >= 0; i--) {
     const id = state.order[i]!
+    if (id === point.after) break
+    if (taken.has(id)) continue
     const entry = state.byId[id]
     if (entry?.kind !== 'user' || isOptimisticSendingId(id)) continue
     if (matchesSend(point, content, entry)) return id

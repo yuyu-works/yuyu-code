@@ -166,6 +166,9 @@ describe('messages over a connection that loses answers', () => {
     const message = session.send()
     expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
     session.patch(2, [{ op: 'entry.add', entry: sentEntry('u2', 'go on', NOW + 1_000) }])
+    expect(session.ids()).toEqual(['u1', 'u2'])
+    expect(message.arrived).not.toHaveBeenCalled()
+    expect(hostAtMock).not.toHaveBeenCalled()
     await message.fail()
     expect(session.ids()).toEqual(['u1', 'u2'])
     expect(hostAtMock).toHaveBeenCalledWith('mac', 'sessions.checkSend', {
@@ -321,6 +324,63 @@ describe('messages over a connection that loses answers', () => {
       expect(session.ids()).toEqual(['u1', 'ours', 'later'])
     })
 
+    it('keeps the accepted row when an earlier open finishes before the real patch', async () => {
+      const session = await open()
+      await keepPage()
+      const { reloadSession } = await import('./threads')
+      const old = Promise.withResolvers<SessionSnapshot>()
+      hostMock.mockResolvedValueOnce(undefined).mockReturnValueOnce(old.promise)
+      const reading = reloadSession(SESSION)
+      expect(hostMock.mock.lastCall?.[0]).toBe('sessions.open')
+      const message = session.send()
+      await message.answer()
+      old.resolve(snapshot(1, [before]))
+      await reading
+      expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
+      session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW) }])
+      expect(session.ids()).toEqual(['u1', 'ours'])
+    })
+
+    it('keeps the accepted row when an earlier page has the same words before its patch', async () => {
+      held = { ...snapshot(1, [before]), older: 1 }
+      const session = await open()
+      const { loadOlder } = await import('./threads')
+      const old = Promise.withResolvers<{ entries: ThreadEntry[]; older: null }>()
+      hostMock.mockReturnValueOnce(old.promise)
+      const reading = loadOlder(SESSION)
+      const message = session.send()
+      await message.answer()
+      old.resolve({ entries: [sentEntry('past', 'go on', NOW - 80_000)], older: null })
+      await reading
+      expect(session.ids()).toEqual(['past', 'u1', expect.stringMatching(/^sending-/)])
+      session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW) }])
+      expect(session.ids()).toEqual(['past', 'u1', 'ours'])
+    })
+
+    it('keeps the accepted row when an unrelated history page arrives', async () => {
+      held = { ...snapshot(1, [before]), older: 1 }
+      const session = await open()
+      const message = session.send()
+      await message.answer()
+      const { loadOlder } = await import('./threads')
+      hostMock.mockResolvedValueOnce({
+        entries: [sentEntry('past', 'different', NOW - 80_000)],
+        older: null,
+      })
+      await loadOlder(SESSION)
+      expect(session.ids()).toEqual(['past', 'u1', expect.stringMatching(/^sending-/)])
+    })
+
+    it('keeps the accepted row until a snapshot advances beyond the send point', async () => {
+      const session = await open()
+      const message = session.send()
+      await message.answer()
+      await session.reconnect(snapshot(1, [before]))
+      expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
+      await session.reconnect(snapshot(2, [before, sentEntry('ours', 'go on', NOW)]))
+      expect(session.ids()).toEqual(['u1', 'ours'])
+    })
+
     it('retires only the answered request on a snapshot without a matching entry', async () => {
       const session = await open()
       const first = session.send()
@@ -360,6 +420,7 @@ describe('messages over a connection that loses answers', () => {
       const row = session.ids()?.at(-1)
       const second = session.send()
       session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW) }])
+      expect(session.ids()).toEqual(['u1', 'ours', expect.stringMatching(/^sending-/)])
       await second.answer()
       await first.answer()
       expect(session.ids()).toEqual(['u1', 'ours', row])
@@ -429,7 +490,8 @@ describe('messages over a connection that loses answers', () => {
       } else {
         if (source === 'live patch') session.patch(2, [{ op: 'entry.add', entry: ours }])
         else await session.reconnect({ ...snapshot(2, [before, ours]), hostNow })
-        expect(session.ids()?.at(-1)).toMatch(/^sending-/)
+        expect(session.ids()).toEqual(['u1', 'ours'])
+        expect(message.arrived).not.toHaveBeenCalled()
       }
       await message.fail()
       if (source !== 'queue') expect(session.ids()).toEqual(['u1', 'ours'])
