@@ -1,4 +1,4 @@
-import { act, cleanup, render, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import type { YuyuApi } from '@shared/ipc'
@@ -11,10 +11,11 @@ import * as host from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import * as scopes from '@renderer/stores/host-scope'
 import { useInstancesStore } from '@renderer/stores/instances'
-import { createSharing } from '@renderer/stores/sharing'
+import { createSharing, localSharing } from '@renderer/stores/sharing'
 import { seedStores } from './fixtures'
 
 const initial = useInstancesStore.getState()
+const kettu = window.kettu
 const legacy: SharingStatus = {
   kettu: { account: null, storage: null },
   cloudflare: { accountId: 'a', subdomain: 'demo', plainText: false },
@@ -26,6 +27,7 @@ const blocked = { ...legacy, publishingBlocked: true as const }
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
   useInstancesStore.setState(initial)
 })
 
@@ -106,4 +108,191 @@ it('keeps the latest host policy across late replies and still sends an unpublis
   sharing.setStatus(blocked)
   await read
   expect(sharing.useSharingStore.getState().status).toEqual(blocked)
+})
+
+async function paired(hostId: string, first: SharingStatus) {
+  await applyLanguage('en')
+  seedStores()
+  const reply = Promise.withResolvers<SharingStatus>()
+  const status = vi
+    .fn<() => Promise<SharingStatus>>()
+    .mockResolvedValueOnce(first)
+    .mockReturnValueOnce(reply.promise)
+  const publish = vi.fn(() => ({ status: legacy }))
+  const unpublish = vi.fn(() => ({ status: legacy }))
+  const refresh = vi.fn(async () => first)
+  const request = async (id: string, method: string) => {
+    if (id === hostId) {
+      if (method === 'host.info') return { sharing: true }
+      if (method === 'sharing.status') return status()
+      if (method === 'sharing.publish') return publish()
+      if (method === 'sharing.unpublish') return unpublish()
+      if (method === 'sharing.refresh') return refresh()
+    }
+    return new Promise<never>(() => {})
+  }
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, key) => (key === 'hosts' ? { request } : Reflect.get(target, key)),
+    }),
+  })
+  vi.spyOn(host, 'artifactHost').mockReturnValue(hostId)
+  const { sharing } = scopes.hostScope(hostId)
+  await vi.waitFor(() => expect(sharing.useSharingStore.getState().status).toEqual(first))
+  const menu = renderHook(() => useArtifactShares('report'))
+  const view = render(
+    <TooltipProvider>
+      <ShareButton id="report" shown={1} head={2} canvas={false} latest={false} />
+    </TooltipProvider>,
+  )
+  const reconnect = async () => {
+    act(() => scopes.invalidateHostSharing(hostId))
+    await act(async () => scopes.hostScopeOpened(hostId))
+    expect(scopes.hostScope(hostId).sharing).toBe(sharing)
+    expect(status).toHaveBeenCalledTimes(2)
+  }
+  return { sharing, menu, view, reconnect, status, reply, publish, unpublish, refresh }
+}
+
+it('waits for the new connection before offering to publish a visible artifact', async () => {
+  const { menu, view, reconnect, reply, sharing, publish, refresh } = await paired('away', legacy)
+  expect(menu.result.current).toBe(true)
+  fireEvent.click(view.getByRole('button', { name: 'Share' }))
+  expect(await view.findByRole('button', { name: 'Publish' })).toBeTruthy()
+  await reconnect()
+  expect.soft(menu.result.current).toBe(false)
+  expect.soft(view.queryByRole('button', { name: 'Publish' })).toBeNull()
+  // A save begun before the disconnect can finish while the new status is still pending.
+  await act(async () => {
+    await sharing.publish('report', 1, 'cloudflare', 'public')
+  })
+  expect.soft(publish).not.toHaveBeenCalled()
+  await act(async () => reply.resolve(blocked))
+  expect(menu.result.current).toBe(false)
+  expect(view.queryByRole('button', { name: 'Share' })).toBeNull()
+  expect(refresh).not.toHaveBeenCalled()
+})
+
+it('retries a failed read on open and by button, accepting a legacy host without a policy field', async () => {
+  const { menu, view, reconnect, status, reply, publish } = await paired('back', blocked)
+  expect(menu.result.current).toBe(false)
+  await reconnect()
+  await act(async () => reply.reject(new Error('Offline')))
+  expect(menu.result.current).toBe(true)
+  status.mockRejectedValueOnce(new Error('Still offline')).mockResolvedValueOnce(legacy)
+  fireEvent.click(view.getByRole('button', { name: 'Share' }))
+  const retry = await view.findByRole('button', { name: 'Try again' })
+  expect(status).toHaveBeenCalledTimes(3)
+  expect(view.queryByRole('button', { name: 'Publish' })).toBeNull()
+  expect(publish).not.toHaveBeenCalled()
+  fireEvent.click(retry)
+  fireEvent.click(await view.findByRole('button', { name: 'Publish' }))
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+  expect(status).toHaveBeenCalledTimes(4)
+})
+
+it('accepts a new event and ignores replies from the earlier connection', async () => {
+  const id = 'event'
+  const { menu, reconnect, reply, sharing, refresh } = await paired(id, blocked)
+  const old = Promise.withResolvers<SharingStatus>()
+  refresh.mockReturnValueOnce(old.promise)
+  const reading = sharing.refresh()
+  await reconnect()
+  act(() => scopes.hostScopeEvent(id, { type: 'sharing.changed', status: legacy }))
+  expect(menu.result.current).toBe(true)
+  await act(async () => {
+    old.resolve({ ...legacy, cloudflare: null })
+    await reading
+    reply.reject(new Error('Late failure'))
+  })
+  expect(menu.result.current).toBe(true)
+  expect(sharing.useSharingStore.getState().status).toEqual(legacy)
+})
+
+it('uses the legacy status only after this connection has received it', async () => {
+  const { menu, view, sharing, refresh, reconnect, reply, status, publish } = await paired(
+    'older',
+    legacy,
+  )
+  const old = Promise.withResolvers<SharingStatus>()
+  refresh.mockReturnValueOnce(old.promise)
+  const reading = sharing.refresh()
+  await reconnect()
+  await act(async () => {
+    old.resolve(legacy)
+    await reading
+  })
+  expect.soft(menu.result.current).toBe(false)
+  expect.soft(view.queryByRole('button', { name: 'Share' })).toBeNull()
+  await act(async () => reply.resolve(legacy))
+  expect(menu.result.current).toBe(true)
+  fireEvent.click(view.getByRole('button', { name: 'Share' }))
+  fireEvent.click(await view.findByRole('button', { name: 'Publish' }))
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+  expect(status).toHaveBeenCalledTimes(2)
+})
+
+it('keeps unpublish available while the new connection is checking or blocks publishing', async () => {
+  const published: SharingStatus = {
+    ...legacy,
+    published: [
+      {
+        id: 'report',
+        url: 'https://report.demo.workers.dev/',
+        target: 'cloudflare',
+        version: 1,
+        publishedAt: 1,
+        otherAccount: false,
+        accountEmail: null,
+        access: 'public',
+        code: null,
+        codeLocked: false,
+      },
+    ],
+  }
+  const { menu, view, reconnect, reply, unpublish, refresh } = await paired('online', published)
+  await reconnect()
+  expect(menu.result.current).toBe(true)
+  fireEvent.click(view.getByRole('button'))
+  const stop = () => view.findByRole('button', { name: 'Stop publishing' })
+  expect(await stop()).toBeTruthy()
+  expect(view.queryByRole('button', { name: /Update/ })).toBeNull()
+  expect(refresh).not.toHaveBeenCalled()
+  await act(async () => reply.resolve({ ...published, publishingBlocked: true }))
+  fireEvent.click(await stop())
+  fireEvent.click(await view.findByRole('button', { name: 'Stop' }))
+  await vi.waitFor(() => expect(unpublish).toHaveBeenCalledTimes(1))
+})
+
+it('opens a local Cloudflare panel and publishes without another status request', async () => {
+  await applyLanguage('en')
+  seedStores()
+  const status = vi.fn(async () => legacy)
+  const refresh = vi.fn(async () => legacy)
+  const publish = vi.fn(async () => ({ status: legacy }))
+  const before = localSharing.useSharingStore.getState()
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, key) =>
+        key === 'sharing' ? { status, refresh, publish } : Reflect.get(target, key),
+    }),
+  })
+  try {
+    await localSharing.loadStatus()
+    const view = render(
+      <TooltipProvider>
+        <ShareButton id="local-report" shown={1} head={1} canvas={false} latest={false} />
+      </TooltipProvider>,
+    )
+    fireEvent.click(view.getByRole('button', { name: 'Share' }))
+    fireEvent.click(await view.findByRole('button', { name: 'Publish' }))
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+    expect(status).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    view.unmount()
+  } finally {
+    localSharing.useSharingStore.setState(before)
+  }
 })
