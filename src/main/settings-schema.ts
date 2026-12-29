@@ -3529,10 +3529,6 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     return { settings, problems: ['"version" is missing or invalid'], readOnly: false }
   }
   const problems: string[] = []
-  // yuyu: profiles from before automatic cleanup kept Chrome tabs between turns.
-  if (!isRecord(raw.browser) || raw.browser.autoCloseTabs === undefined) {
-    settings.browser.autoCloseTabs = false
-  }
   if (raw.agentInstall !== undefined) {
     const value = raw.agentInstall
     if (

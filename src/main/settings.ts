@@ -333,10 +333,6 @@ export type SettingsFileInspection =
   | { kind: 'corrupt'; settings: SettingsFile; reason: string }
   | { kind: 'failed'; settings: SettingsFile; reason: string }
 
-function freshSettings(): SettingsFile {
-  return parseSettingsFile({ version: SETTINGS_VERSION, browser: DEFAULT_SETTINGS.browser }).settings
-}
-
 /**
  * Reads and validates `settings.json` without modifying, clearing, or quarantining the file.
  * Shared by read-only CLI inspection and locked on-disk updates.
@@ -345,7 +341,10 @@ export async function inspectSettingsFile(userDataPath: string): Promise<Setting
   const filePath = join(userDataPath, 'settings.json')
   const read = await readJsonFile(filePath)
   if (read.kind === 'missing') {
-    return { kind: 'missing', settings: freshSettings() }
+    return {
+      kind: 'missing',
+      settings: parseSettingsFile({ version: SETTINGS_VERSION }).settings,
+    }
   }
   if (read.kind === 'failed') {
     return { kind: 'failed', settings: parseSettingsFile(null).settings, reason: read.reason }
@@ -570,7 +569,7 @@ export class SettingsStore {
     const read = await readSettingsDiskState(path)
     const savedListen = await readDirectListen(userDataPath)
     if (read.kind === 'missing') {
-      const settings = freshSettings()
+      const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
       if (savedListen !== undefined) settings.remote.direct.listen = savedListen
       // A lost file belongs to someone who may have had this off.
       if (await isAwaited(userDataPath, 'settings.json')) settings.usage.fromComputer = false

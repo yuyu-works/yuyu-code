@@ -1271,7 +1271,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   browser: {
     defaultEngine: 'builtin',
     isolateTabs: true,
-    autoCloseTabs: true,
+    // yuyu: keep pages available between turns unless the user enables cleanup.
+    autoCloseTabs: false,
     autoTakeOverOnInteract: false,
     idleDetach: '60s',
     proxy: { ...DEFAULT_BROWSER_PROXY },
