@@ -1461,3 +1461,19 @@ test('built-in display labels never widen one-line, dock, batch, or notice appro
   assert.equal(checked, 216);
   assert.equal(stricterCount, 36);
 });
+
+test('overview approvals require intact details and individual review for mandatory prompts', () => {
+  for (const extra of [{ clippedDetails: ['content'] }, { clippedDetails: ['locations'] }, { mustAsk: true }]) {
+    const entry = entryOf({ rawInput: COMMAND }, { risk: 'safe', ...extra });
+    const request = openRequestFromEntry(entry);
+    const permission = entry.permission;
+    assert.deepEqual(permission.clippedDetails, extra.clippedDetails);
+    assert.equal(permission.mustAsk, extra.mustAsk);
+    assert.equal(isBatchSafePermission(request), false);
+    assert.equal(permissionFitsLine(permission), false);
+    assert.equal(boxAllowStep(permission, false, false), extra.mustAsk ? 'open' : 'never');
+    assert.equal(boxAllowStep(permission, true, true), extra.mustAsk ? 'now' : 'never');
+    assert.equal(dockAllowStep(permission, 'box', false, true), extra.mustAsk ? 'open' : 'never');
+    assert.equal(permissionNotice(permission, FOLDER, false).allowOnce, false);
+  }
+});

@@ -511,6 +511,10 @@ export interface McpToolRef {
 }
 
 export interface PermissionRequest {
+  /** Any clipped content or locations must be reviewed on the computer. */
+  clippedDetails?: string[];
+  /** The user's rules require a separate review for this call. */
+  mustAsk?: boolean;
   requestId: string;
   sessionId: string;
   actionKind: 'execute' | 'edit' | 'review';
