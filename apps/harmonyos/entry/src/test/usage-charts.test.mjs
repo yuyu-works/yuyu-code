@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as format from '../main/ets/components/UsageFormat.ts';
 import * as stats from '../main/ets/components/UsageStats.ts';
 
@@ -79,4 +79,27 @@ test('a selected day and the chart axis use currency symbols resolved for the wh
   board.page = { ...page, summary: { ...page.summary, days: days.slice(3) } };
   board.refresh();
   assert.equal(board.amount(2), '$2.00');
+});
+
+test('a disk total shows only the overview until a complete reading supplies the details', () => {
+  const { UsageDashboard } = load('components/UsageDashboard.ets', {
+    ...format, ...stats, projectStrings: () => ({ readingDots: 'Reading…' }),
+  });
+  const sections = ['overview', 'trendCard', 'breakdown', 'timeOfDay', 'activityCard'];
+  for (const provisional of [true, false]) {
+    const board = new UsageDashboard.struct();
+    board.page = { provisional, dailyOnly: provisional };
+    board.palette = {};
+    board.clockValues = provisional ? [] : Array(24).fill(0);
+    const shown = [];
+    for (const name of sections) board[name] = () => { shown.push(name); };
+    textOn(board);
+    assert.deepEqual(shown, provisional ? ['overview'] : sections);
+    if (!provisional) {
+      board.clockValues = [];
+      shown.length = 0;
+      assert.ok(textOn(board).includes('Reading…'));
+      assert.deepEqual(shown, ['overview', 'breakdown', 'activityCard']);
+    }
+  }
 });

@@ -210,7 +210,7 @@ export struct YuyuUsagePage {
 
   private share(format: UsageFileFormat): void {
     const page = this.board.page;
-    if (this.exporting || !page || this.board.stats !== 'ready') return;
+    if (this.exporting || !page || page.provisional || this.board.stats !== 'ready') return;
     this.exportError = false;
     try {
       const file = usageExport(page, this.metric, this.agent || null, this.board.names, format);
@@ -542,7 +542,7 @@ export struct YuyuUsagePage {
           .padding(10).constraintSize({ minHeight: BarSize.button }).id('usage-windows')
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.showMenu('windows'));
       }
-      if (this.board.stats === 'ready') {
+      if (this.board.stats === 'ready' && !this.board.page?.provisional) {
         Text(this.words().export).fontColor(this.palette.control)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).id('usage-export')
           .enabled(!this.exporting).opacity(this.exporting ? 0.5 : 1)

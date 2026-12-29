@@ -19,6 +19,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Platform } from '@shared/platform'
 import {
@@ -94,6 +95,7 @@ import {
 
 type Command = Record<string, unknown> & { type: string; id?: string }
 type Handler = (command: Command, pi: FakePi) => unknown
+const NO_REPLY = Symbol('no reply')
 
 const MODELS = [
   { provider: 'example', id: 'small-model', name: 'Small', contextWindow: 1_000_000 },
@@ -207,6 +209,7 @@ class FakePi extends EventEmitter {
     }
     try {
       const data = handler(command, this)
+      if (data === NO_REPLY) return
       this.send({ ...answer, success: true, ...(data === undefined ? {} : { data }) })
     } catch (error) {
       this.send({ ...answer, success: false, error: (error as Error).message })
@@ -989,6 +992,121 @@ describe('a turn', () => {
 })
 
 describe('stopping and steering', () => {
+  async function runningPi(holdPrompt = false) {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const pi = spawned[0]!
+    if (holdPrompt) pi.handlers.prompt = () => NO_REPLY
+    const turn = connection.prompt(sessionId, text('Work'))
+    await nextTurn()
+    expect(pi.sent('prompt')).toHaveLength(1)
+    return { connection, sessionId, pi, turn }
+  }
+
+  it('keeps pi when the abort reply is first read after the timeout callback', async () => {
+    const { connection, sessionId, pi, turn } = await runningPi()
+    pi.handlers.abort = () => {
+      pi.stdout.pause()
+      pi.send({ type: 'agent_settled', aborted: true })
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const cancel = connection.cancel(sessionId)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pi.sent('abort')).toHaveLength(1)
+      const read = nextTurn().then(() => pi.stdout.resume())
+      vi.advanceTimersByTime(15_000)
+      await read
+      await cancel
+      await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+      expect(pi.exitCode).toBeNull()
+    } finally {
+      pi.stdout.resume()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps pi when the abort reply is lost but the run has settled and usage is pending', async () => {
+    const { connection, sessionId, pi, turn } = await runningPi(true)
+    pi.handlers.abort = () => NO_REPLY
+    pi.handlers.get_session_stats = () => NO_REPLY
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const cancel = connection.cancel(sessionId)
+      await vi.advanceTimersByTimeAsync(0)
+      const read = nextTurn().then(() =>
+        pi.send(
+          { id: pi.sent('prompt')[0]!.id, type: 'response', command: 'prompt', success: true },
+          { type: 'agent_settled', aborted: true },
+        ),
+      )
+      const ended = vi.fn()
+      void turn.then(ended)
+      vi.advanceTimersByTime(15_000)
+      await read
+      await cancel
+      await nextTurn()
+      expect(pi.exitCode).toBeNull()
+      expect(ended).toHaveBeenCalledWith(expect.objectContaining({ stopReason: 'cancelled' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([true, false])(
+    'returns from cancel on time but waits to stop pi after a host pause (settled: %s)',
+    async (settled) => {
+      const { connection, sessionId, pi, turn } = await runningPi()
+      pi.handlers.abort = () => NO_REPLY
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      const now = performance.now.bind(performance)
+      let lag = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + lag)
+      try {
+        const returned = vi.fn()
+        void connection.cancel(sessionId).then(returned)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(pi.sent('abort')).toHaveLength(1)
+        lag = 5_000
+        vi.advanceTimersByTime(15_000)
+        await nextTurn()
+        await nextTurn()
+        expect(returned).toHaveBeenCalledOnce()
+        expect(pi.exitCode).toBeNull()
+        if (settled) {
+          // The run stopped even though the separate abort acknowledgement was lost.
+          pi.send({ type: 'agent_settled', aborted: true })
+          await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+        }
+        const next = settled ? connection.prompt(sessionId, text('Continue')) : null
+        await vi.advanceTimersByTimeAsync(14_999)
+        expect(pi.exitCode).toBeNull()
+        // A second Stop must not make the first timeout applicable again.
+        const secondStop = next && connection.cancel(sessionId)
+        await vi.advanceTimersByTimeAsync(0)
+        vi.advanceTimersByTime(1)
+        await nextTurn()
+        await nextTurn()
+        if (next) {
+          expect(pi.exitCode).toBeNull()
+          const id = pi.sent('abort')[1]!.id
+          pi.send(
+            { id, type: 'response', command: 'abort', success: true },
+            { type: 'agent_settled', aborted: true },
+          )
+          await secondStop
+          await expect(next).resolves.toMatchObject({ stopReason: 'cancelled' })
+        } else {
+          expect(pi.exitCode).toBe(0)
+          await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+        }
+      } finally {
+        clock.mockRestore()
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it("empties the queue before the stop, and hands what it held back to the session's queue", async () => {
     const { connection, spawned, cwd } = await connect()
     const { sessionId } = await connection.newSession(cwd)

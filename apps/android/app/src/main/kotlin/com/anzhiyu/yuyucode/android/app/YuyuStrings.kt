@@ -8173,7 +8173,7 @@ object YuyuStrings {
         m["Last month"] = "上个月"
         m["Last ran %@"] = "上次运行 %@"
         m["Last ran %@: %@"] = "上次运行 %1\$@：%2\$@"
-        m["Last read %@"] = "上次读取：%@"
+        m["Last read %@"] = "上次读取 %@"
         m["Last read %@: %@."] = "最后一次是%1\$@ 读的：%2\$@。"
         m["Last request"] = "上次请求"
         m["last seen %@"] = "上次在线 %@"

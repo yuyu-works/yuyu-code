@@ -4,7 +4,7 @@
 // reaches a host unchecked, and no method beyond the island's list is ever called.
 
 import { hostname } from 'node:os'
-import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type AgentStatus, type HostEvent } from '@shared/agent-host'
 import {
   attentionBackgroundTasks,
   attentionReminder,
@@ -446,6 +446,13 @@ export class IslandBridge {
     if (!this.trackingHosts()) return
     this.syncRemoteHosts()
     this.changed()
+  }
+
+  /** Rows kept while offline are for display only. Reopening starts a fresh load. */
+  targetSnapshot(hostId: string): { workingSessions: number; agents: AgentStatus[] } | null {
+    const host = this.hosts.get(hostId)
+    if (this.quitting || !host?.host || host.host.offline) return null
+    return host.feed.targetSnapshot()
   }
 
   /** A session with another host opened: it is read whole. */
