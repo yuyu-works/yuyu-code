@@ -715,6 +715,7 @@ private struct TaskCommentsSheet: View {
   @State private var draft = ""
   @State private var replyDraft = ""
   @State private var replyingTo: String?
+  @State private var replySending: CommentSubmission?
   @State private var showResolved = false
   @State private var target: String?
   @State private var sending = false
@@ -766,6 +767,14 @@ private struct TaskCommentsSheet: View {
       }
     }
     .drawerHeight(.half(520, tall: 900), pulledUp: $pulledUp, fill: Palette.card)
+    .alert(
+      "Something went wrong",
+      isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(model.actionError ?? "")
+    }
     .onChange(of: field) { _, active in
       if active != nil { withAnimation(.spring(duration: 0.36, bounce: 0.1)) { pulledUp = true } }
     }
@@ -894,7 +903,8 @@ private struct TaskCommentsSheet: View {
         .lineLimit(1...4)
         .focused($field, equals: focus)
         .padding(.vertical, 9)
-      let ready = !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let busy = focus == .reply && replySending?.target == replyingTo && replySending?.sent == text.wrappedValue
+      let ready = !busy && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       Button(action: send) {
         Image(icon: .arrowUp)
           .font(Typography.icon(15, .semibold))
@@ -1010,19 +1020,25 @@ private struct TaskCommentsSheet: View {
   }
 
   private func reply(to thread: CommentThread) {
-    let body = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty else { return }
-    replyDraft = ""
-    replyingTo = nil
+    guard let submission = CommentSubmission(draft: replyDraft, target: thread.id), replySending != submission else {
+      return
+    }
+    replySending = submission
     let artifactId = model.id
     let hostId = host.id
     let client = host.client
     SendOnce.shared.noteCommentThreadChanged(artifactId: artifactId, on: hostId, threadId: thread.id)
     Task {
-      await model.comments {
+      let ok = await model.comments {
         _ = try await SendOnce.shared.replyComment(artifactId: artifactId, on: hostId, threadId: thread.id) {
-          try await client.reply(artifactId, threadId: thread.id, body: body)
+          try await client.reply(artifactId, threadId: thread.id, body: submission.body)
         }
+      }
+      guard replySending == submission else { return }
+      replySending = nil
+      if submission.shouldClear(current: replyDraft, target: replyingTo, succeeded: ok) {
+        replyDraft = ""
+        replyingTo = nil
       }
     }
   }
