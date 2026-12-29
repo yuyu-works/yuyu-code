@@ -421,4 +421,155 @@ describe('workOpen vs process hold for background work', () => {
       expect(sessions.summary(work.sessionId).workPending).toBe(true)
     }
   })
+
+  it('reports idleBackgroundOnly with command names and last turn end time only when background commands alone hold workPending', async () => {
+    let clock = 50_000
+    const fake = createConnection(true)
+    const runtime = {
+      agentId: 'claude-code' as const,
+      kettu: false,
+      init: { capabilities: fake.capabilities },
+      connection: fake.connection,
+    }
+    const agents = {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      sessionActivityChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: () => ({
+        id: 'claude-code',
+        name: 'Claude Code',
+        capabilities: fake.capabilities,
+        limits: [],
+      }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+    const events = new Proxy({}, { get: () => () => {} }) as unknown as SessionEvents
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events,
+      settings: () =>
+        ({
+          startModes: {},
+          startedSessions: { working: null, reports: null, unarchived: null },
+        }) as never,
+      now: () => clock,
+    })
+    managers.push(sessions)
+    await sessions.load()
+
+    const work = await sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Start dev server',
+      title: 'Dev server work',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Ops',
+        botHandle: 'ops',
+        role: 'work',
+        requestId: 'req-bg-only',
+      },
+    })
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(1))
+    const prompt = fake.prompts[0]!
+    const target = fake.targets.get(prompt.acpSessionId)!
+
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-bg',
+            markdown: 'Started npm run dev.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            runningTask({ id: 'bg-dev', title: 'npm run dev', command: 'npm run dev' }),
+            runningTask({ id: 'bg-daemon', title: 'daemon helper', daemon: true }),
+          ],
+        },
+        { kind: 'backgroundRunning', running: true, listed: true },
+      ],
+    })
+    clock = 77_000
+    prompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+
+    // Advance updatedAt via a later touch to prove lastActivityAt uses lastTurn.endedAt (77_000).
+    clock = 95_000
+    const snap = sessions.workActivity(work.sessionId)
+    expect(snap).toMatchObject({
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: 77_000,
+      hasFinalReply: true,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+    expect(snap?.segmentEntryId).not.toBeNull()
+
+    // With a running subagent alongside the command, workActivity reverts to normal idle snapshot.
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'subagent', sessionId: 'sub-bg', title: 'Child', state: { kind: 'running' } },
+      ],
+    })
+    expect(sessions.workActivity(work.sessionId)?.idleBackgroundOnly).toBeFalsy()
+    expect(sessions.workActivity(work.sessionId)?.lingeringBackgroundTasks).toEqual([])
+
+    // Once the subagent ends, idleBackgroundOnly is reported again.
+    target.apply({
+      patches: [],
+      effects: [
+        { kind: 'subagent', sessionId: 'sub-bg', state: { kind: 'idle', stopReason: 'end_turn' } },
+      ],
+    })
+    expect(sessions.workActivity(work.sessionId)).toMatchObject({
+      running: false,
+      idleBackgroundOnly: true,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+
+    // With a queued prompt, it is no longer background-only.
+    await sessions.queue(work.sessionId, [{ type: 'text', text: 'follow-up' }])
+    expect(sessions.workActivity(work.sessionId)?.idleBackgroundOnly).toBeFalsy()
+  })
 })

@@ -1020,4 +1020,233 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
     expect(redirected?.sessionId).toBe(bot.mainSessionId)
     expect(redirected?.text).toContain('Topic chat')
   })
+
+  it('notices once after 3x threshold (15 min) when a finished work session is held only by background commands, without triggering inactivityLimitMinutes', async () => {
+    const harness = createBridgeHarness(() => Date.now())
+    const manager = makeManager(harness)
+    await manager.load()
+    const bot = await createBotWithMainChat(manager, { inactivityLimitMinutes: 5 })
+    const beforeMessages = harness.sentMessages.length
+
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Start dev server task',
+      prompt: 'Run the dev server and finish',
+      source: { kind: 'main', sessionId: bot.mainSessionId! },
+    })
+    const workSessionId = request.sessionId!
+    harness.replies.set(workSessionId, 'Dev server is running.')
+
+    const endedAt = Date.now()
+    harness.activities.set(workSessionId, {
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: endedAt,
+      segmentEntryId: 'u-1',
+      hasFinalReply: true,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+
+    // Simulate turn ending into ready + workPending=true via onLocalSessionUpdate.
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: endedAt,
+      lastTurnReason: 'end_turn',
+    })
+
+    // At 5 min (normal threshold & inactivityLimitMinutes): no notice and NOT stopped.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(harness.sentMessages.length).toBe(beforeMessages)
+    expect(harness.stopped).toEqual([])
+    expect(harness.cancelled).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe('running')
+
+    // At 14 min 59 s: still before 3x (15 min) threshold.
+    await vi.advanceTimersByTimeAsync(9 * 60_000 + 59_000)
+    expect(harness.sentMessages.length).toBe(beforeMessages)
+    expect(harness.stopped).toEqual([])
+
+    // At 15 min: sends one notice describing finished reply + lingering command, still NOT stopped.
+    await vi.advanceTimersByTimeAsync(1_000)
+    await waitForReportFlush(() => harness.sentMessages.length >= beforeMessages + 1)
+    expect(harness.sentMessages.length).toBe(beforeMessages + 1)
+    const msg = harness.sentMessages[beforeMessages]!
+    expect(msg.sessionId).toBe(bot.mainSessionId)
+    expect(msg.text).toContain('npm run dev')
+    expect(msg.text).toContain('finished')
+    expect(msg.text).not.toContain('may be preventing turn_end')
+    expect(msg.text).not.toContain('sub-session still running')
+    expect(harness.stopped).toEqual([])
+    expect(harness.cancelled).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe('running')
+
+    // Advancing another 30 min does not re-notify in the same segment and never stops the session.
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(harness.sentMessages.length).toBe(beforeMessages + 1)
+    expect(harness.stopped).toEqual([])
+    expect((await manager.workOf(bot.id)).find((r) => r.id === request.id)?.status).toBe('running')
+
+    // New turn activity (new segmentEntryId) resets suppression and notifies once after another 15 min.
+    const nextEndedAt = Date.now()
+    harness.activities.set(workSessionId, {
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: nextEndedAt,
+      segmentEntryId: 'u-2',
+      hasFinalReply: true,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: workSessionId,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: nextEndedAt,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    await waitForReportFlush(() => harness.sentMessages.length >= beforeMessages + 2)
+    expect(harness.sentMessages.length).toBe(beforeMessages + 2)
+  })
+
+  it('routes idle-background-only notices for handed-off work to the work session itself, while still skipping other handoff stalls', async () => {
+    const harness = createBridgeHarness(() => Date.now())
+    const manager = makeManager(harness)
+    await manager.load()
+    const bot = await createBotWithMainChat(manager)
+    const beforeMessages = harness.sentMessages.length
+
+    // 1. Handed-off work finished replying, held only by npm run dev -> notifies itself at 15 min.
+    const handoffIdle = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Handed-off dev task',
+      prompt: 'Check the app',
+      source: { kind: 'handoff', sessionId: 'caller-session-1', hostId: null, handoffId: 'ho-1' },
+    })
+    const idleSid = handoffIdle.sessionId!
+    const endedAt = Date.now()
+    harness.activities.set(idleSid, {
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: endedAt,
+      segmentEntryId: 'u-1',
+      hasFinalReply: true,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: idleSid,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: endedAt,
+      lastTurnReason: 'end_turn',
+    })
+
+    // 2. Handed-off work stalled while still running -> still never notified.
+    const handoffRunning = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Handed-off running stall',
+      prompt: 'Do something else',
+      source: { kind: 'handoff', sessionId: 'caller-session-2', hostId: null, handoffId: 'ho-2' },
+    })
+    const runningSid = handoffRunning.sessionId!
+    harness.activities.set(runningSid, {
+      running: true,
+      lastActivityAt: endedAt,
+      segmentEntryId: 'u-1',
+      hasFinalReply: true,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: true,
+      lingeringBackgroundTasks: ['sleep 999'],
+    })
+    manager.onLocalSessionActivity(runningSid, 'activity')
+
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    await waitForReportFlush(() => harness.deliveredReports.length >= 1)
+
+    expect(harness.sentMessages.length).toBe(beforeMessages)
+    expect(harness.deliveredReports).toHaveLength(1)
+    const notice = harness.deliveredReports[0]!
+    expect(notice.sessionId).toBe(idleSid)
+    expect(notice.from.sessionId).toBe('')
+    expect(notice.from.event).toEqual({ kind: 'work_stall', minutes: 15 })
+    expect(notice.text).toContain('npm run dev')
+    expect(notice.text).not.toContain('may be preventing turn_end')
+    // Running handoff stall was not notified.
+    expect(harness.deliveredReports.some((r) => r.sessionId === runningSid)).toBe(false)
+
+    // Only once for the same segment.
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(harness.deliveredReports).toHaveLength(1)
+  })
+
+  it('does not send idle-background notice while child work or a subagent is still open', async () => {
+    const harness = createBridgeHarness(() => Date.now())
+    const manager = makeManager(harness)
+    await manager.load()
+    const bot = await createBotWithMainChat(manager)
+
+    const parent = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Parent with child work',
+      prompt: 'Coordinate',
+      workspace: true,
+      source: { kind: 'main', sessionId: bot.mainSessionId! },
+    })
+    // Dispatch an open child request under parent.
+    const child = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Child work',
+      prompt: 'Run sub-step',
+      parentSessionId: parent.sessionId!,
+    })
+    expect(child.parentRequestId).toBe(parent.id)
+
+    const endedAt = Date.now()
+    harness.activities.set(parent.sessionId!, {
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: endedAt,
+      segmentEntryId: 'u-1',
+      hasFinalReply: true,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: parent.sessionId!,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: endedAt,
+      lastTurnReason: 'end_turn',
+    })
+
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(harness.sentMessages.some((m) => m.text.includes('Parent with child work'))).toBe(false)
+  })
 })

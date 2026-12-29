@@ -11,7 +11,11 @@ import type { MainTurns } from './main-turns'
 import type { WatchedMap, WorkStallMonitor } from './manager-state'
 import type { TrackedWorkPermission } from './work-permissions'
 import type { BotManagerDeps } from './manager-deps'
-import { DEFAULT_WORK_STALL_NOTICE_MS } from './manager-timings'
+import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
+import {
+  DEFAULT_WORK_STALL_NOTICE_MS,
+  WORK_STALL_IDLE_BACKGROUND_MULTIPLIER,
+} from './manager-timings'
 import {
   type RedirectedChatNote,
   workStallNoticeText,
@@ -55,6 +59,15 @@ export interface WorkStallHost {
 /** Noticing work that stands still, telling the Bot and ending it at its limit. */
 export class WorkStall {
   constructor(private readonly host: WorkStallHost) {}
+
+  private isIdleBackgroundOnly(snapshot: BotWorkActivitySnapshot | null): boolean {
+    return snapshot !== null && !snapshot.running && snapshot.idleBackgroundOnly === true
+  }
+
+  private noticeThresholdMs(idleBackgroundOnly: boolean): number {
+    const base = this.host.deps.workStallNoticeMs ?? DEFAULT_WORK_STALL_NOTICE_MS
+    return idleBackgroundOnly ? base * WORK_STALL_IDLE_BACKGROUND_MULTIPLIER : base
+  }
 
   private hasTrackedWorkPermission(sessionId: string): boolean {
     for (const item of this.host.workPermissions.values()) {
@@ -174,11 +187,17 @@ export class WorkStall {
     }
 
     const snapshot = this.host.deps.sessions.workActivity?.(sessionId) ?? null
+    const idleBackgroundOnly = this.isIdleBackgroundOnly(snapshot)
+    const activeForMonitor = snapshot?.running === true || idleBackgroundOnly
     if (!monitor) {
+      const initialActivityAt =
+        idleBackgroundOnly && snapshot && snapshot.lastActivityAt > 0
+          ? Math.min(now, snapshot.lastActivityAt)
+          : Math.max(now, snapshot?.running ? snapshot.lastActivityAt : 0)
       monitor = {
         requestId: request.id,
         sessionId,
-        lastActivityAt: Math.max(now, snapshot?.running ? snapshot.lastActivityAt : 0),
+        lastActivityAt: initialActivityAt,
         activityEpoch: 1,
         segmentEntryId: snapshot?.segmentEntryId ?? null,
         deliveryReportedAt: options?.deliveryReported ? now : null,
@@ -215,7 +234,7 @@ export class WorkStall {
         )
         monitor.stallNoticed = false
         sawFreshActivity = true
-      } else if (snapshot?.running && snapshot.lastActivityAt > monitor.lastActivityAt) {
+      } else if (activeForMonitor && snapshot && snapshot.lastActivityAt > monitor.lastActivityAt) {
         monitor.lastActivityAt = snapshot.lastActivityAt
         monitor.stallNoticed = false
         sawFreshActivity = true
@@ -227,7 +246,9 @@ export class WorkStall {
       this.host.hasOpenChildWork(request) ||
       this.hasTrackedWorkPermission(sessionId) ||
       (snapshot !== null &&
-        (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait))
+        ((!snapshot.running && !idleBackgroundOnly) ||
+          snapshot.hasActiveForegroundTool ||
+          snapshot.hasBlockingWait))
     if (pausedByWork) {
       monitor.paused = true
       this.host.clearWorkStallTimers(monitor)
@@ -239,9 +260,11 @@ export class WorkStall {
       monitor.activityEpoch++
     }
 
-    const noticeThresholdMs = this.host.deps.workStallNoticeMs ?? DEFAULT_WORK_STALL_NOTICE_MS
+    const noticeThresholdMs = this.noticeThresholdMs(idleBackgroundOnly)
     const hasPostWorkSignal =
-      (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
+      idleBackgroundOnly ||
+      (snapshot?.hasFinalReply ?? false) ||
+      monitor.deliveryReportedAt !== null
     if (
       !monitor.stallNoticed &&
       hasPostWorkSignal &&
@@ -256,7 +279,9 @@ export class WorkStall {
       monitor.noticeThresholdMs = 0
     }
 
-    const inactivityMinutes = bot.limits.inactivityLimitMinutes ?? null
+    // Never arm inactivityLimitMinutes for a finished session waiting on background commands, so
+    // legitimate long background builds or test suites are not killed.
+    const inactivityMinutes = idleBackgroundOnly ? null : (bot.limits.inactivityLimitMinutes ?? null)
     if (inactivityMinutes !== null) {
       const limitMs = inactivityMinutes * (this.host.deps.minuteMs ?? 60_000)
       if (Number.isFinite(limitMs) && limitMs > 0) {
@@ -307,8 +332,13 @@ export class WorkStall {
     }
 
     const snapshot = this.host.deps.sessions.workActivity?.(request.sessionId) ?? null
+    const idleBackgroundOnly = this.isIdleBackgroundOnly(snapshot)
     if (snapshot !== null) {
-      if (!snapshot.running || snapshot.hasActiveForegroundTool || snapshot.hasBlockingWait) {
+      if (
+        (!snapshot.running && !idleBackgroundOnly) ||
+        snapshot.hasActiveForegroundTool ||
+        snapshot.hasBlockingWait
+      ) {
         return
       }
       if (snapshot.segmentEntryId !== monitor.segmentEntryId) {
@@ -321,14 +351,17 @@ export class WorkStall {
       }
     }
 
-    const hasFinalReply = snapshot?.hasFinalReply ?? false
+    const hasFinalReply = idleBackgroundOnly || (snapshot?.hasFinalReply ?? false)
     const hasDelivery = monitor.deliveryReportedAt !== null
     if (!hasFinalReply && !hasDelivery) return
 
+    const expectedThresholdMs = this.noticeThresholdMs(idleBackgroundOnly)
     const now = this.host.now()
-    const remaining = monitor.lastActivityAt + thresholdMs - now
-    if (monitor.activityEpoch !== armedEpoch && remaining > 0) {
-      this.armWorkStallNoticeTimer(request, monitor, thresholdMs, now, { forceDelayMs: remaining })
+    const remaining = monitor.lastActivityAt + expectedThresholdMs - now
+    if ((monitor.activityEpoch !== armedEpoch || expectedThresholdMs !== thresholdMs) && remaining > 0) {
+      this.armWorkStallNoticeTimer(request, monitor, expectedThresholdMs, now, {
+        forceDelayMs: remaining,
+      })
       return
     }
 
@@ -337,7 +370,9 @@ export class WorkStall {
     monitor.stallNoticed = true
     const signal: 'reply' | 'delivery' | 'reply_and_delivery' =
       hasFinalReply && hasDelivery ? 'reply_and_delivery' : hasDelivery ? 'delivery' : 'reply'
-    const replyPreview = await this.host.readWorkReply(request).catch(() => null)
+    const notifySelf =
+      idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
+    const replyPreview = notifySelf ? null : await this.host.readWorkReply(request).catch(() => null)
     if (
       this.host.disposed() ||
       this.host.workStalls.get(requestId) !== monitor ||
@@ -355,12 +390,13 @@ export class WorkStall {
 
     const latestBot = this.host.bots.get(request.botId)
     if (!latestBot) return
-    const silentMs = Math.max(this.host.now() - monitor.lastActivityAt, thresholdMs)
+    const silentMs = Math.max(this.host.now() - monitor.lastActivityAt, expectedThresholdMs)
     const delivered = await this.deliverWorkStallNotice(latestBot, request, {
       silentMs,
       signal,
       replyPreview,
       lingeringTasks: snapshot?.lingeringBackgroundTasks ?? [],
+      idleBackgroundOnly,
     })
     this.host.deps.log(
       'info',
@@ -377,6 +413,7 @@ export class WorkStall {
       signal: 'reply' | 'delivery' | 'reply_and_delivery'
       replyPreview: string | null
       lingeringTasks: readonly string[]
+      idleBackgroundOnly?: boolean
     },
   ): Promise<boolean> {
     if (this.host.disposed()) return false
@@ -415,7 +452,28 @@ export class WorkStall {
       }
     }
 
-    if (request.source.kind === 'handoff') return false
+    if (request.source.kind === 'handoff') {
+      if (!details.idleBackgroundOnly) return false
+      const deliver = this.host.deps.sessions.deliverReport
+      if (!request.sessionId || !deliver) return false
+      const text = workStallNoticeText(request, { ...details, toSelf: true })
+      const selfFrom: FromSession = {
+        sessionId: '',
+        title: request.title,
+        report: false,
+        event: from.event,
+        ...this.host.outsideMark(request),
+      }
+      try {
+        return (await deliver(request.sessionId, text, selfFrom, 'notice')) !== false
+      } catch (error: unknown) {
+        this.host.deps.log(
+          'warn',
+          `Could not deliver idle-background notice for handed-off Bot work ${request.id} to its own session ${request.sessionId}: ${String(error)}`,
+        )
+        return false
+      }
+    }
     if (request.source.kind === 'routine' && this.host.routineReportPolicyOf(request) === 'never') {
       return false
     }

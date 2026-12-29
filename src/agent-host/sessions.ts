@@ -1262,6 +1262,7 @@ import {
   hasActiveBackgroundWorkForWait,
   hasRealBackgroundWork,
   hasWorkOpenBackground,
+  inspectIdleWorkActivity,
 } from './sessions/background-work'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import {
@@ -4686,11 +4687,8 @@ export class SessionManager {
     return live?.thread.session.error != null
   }
 
-  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
-  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
-    const own = this.live.get(sessionId)
-    if (own && this.workOpen(own, ownTurn)) return true
-    if (this.outcomeOwed(sessionId)) return true
+  /** Whether any non-subagent descendant session under `sessionId` still has open work or owed reports. */
+  private hasOpenCascadeDescendant(sessionId: string): boolean {
     for (const record of this.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
@@ -4699,6 +4697,13 @@ export class SessionManager {
       if (live && this.workOpen(live, true)) return true
     }
     return false
+  }
+
+  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
+  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
+    const own = this.live.get(sessionId)
+    if (own && this.workOpen(own, ownTurn)) return true
+    return this.outcomeOwed(sessionId) || this.hasOpenCascadeDescendant(sessionId)
   }
 
   /** Whether a report or an SSH card's outcome is still on its way to the session. */
@@ -8693,16 +8698,20 @@ export class SessionManager {
       ((turn !== null && !turn.ended) || live.agentTurn)
     const lastActivityAt = turn?.lastActivityAt ?? live.record.updatedAt
     if (!running) {
-      return {
-        running: false,
-        lastActivityAt,
-        segmentEntryId: null,
-        hasFinalReply: false,
-        hasActiveForegroundTool: false,
-        hasBlockingWait: false,
-        waitingBackground: live.thread.session.waitingBackground === true,
-        lingeringBackgroundTasks: [],
-      }
+      return inspectIdleWorkActivity(live, lastActivityAt, {
+        stopped: this.stopped,
+        workPending: this.workPending(live.record, live.thread.session.status),
+        hasOpenDescendants: this.hasOpenCascadeDescendant(live.id),
+        outcomeOwed: this.outcomeOwed(live.id),
+        interSessionRests: this.interSessionRests(live),
+        goesOnAfterRestart: this.goesOnAfterRestart(live),
+        workingSubagents: this.workingSubagents(live).length,
+        waitingCards: this.deps.cards?.waiting(live.id) ?? 0,
+        folderAsk:
+          live.record.archivedAt === undefined &&
+          !live.prepared &&
+          this.folderQuestions.asks(live.id),
+      })
     }
     const hasRuntimeBlockingWait =
       live.permissions.size > 0 ||

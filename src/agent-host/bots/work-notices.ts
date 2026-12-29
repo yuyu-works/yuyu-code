@@ -62,9 +62,37 @@ export function workStallNoticeText(
     replyPreview: string | null
     lingeringTasks: readonly string[]
     redirected?: RedirectedChatNote
+    idleBackgroundOnly?: boolean
+    toSelf?: boolean
   },
 ): string {
   const duration = formatStallDuration(options.silentMs)
+  if (options.idleBackgroundOnly) {
+    const taskList = options.lingeringTasks.slice(0, 5).join('; ')
+    if (options.toSelf) {
+      const lines = [
+        '[Work delivery notice — reply finished, background commands still active]',
+        `Your reply finished ${duration} ago, but background commands are still active, so this handed-off work has not been delivered yet.`,
+        ...(taskList ? [`Active background command(s): ${taskList}`] : []),
+        '',
+        'If these commands are no longer needed, stop them so this work can be delivered back to the caller. If they are still doing required work (such as a long build or test suite), let them finish.',
+      ]
+      return lines.join('\n')
+    }
+    const lines = [
+      '[Bot work notice — reply finished, background commands still active]',
+      ...(options.redirected ? [formatRedirectedChatNote(options.redirected)] : []),
+      `- [${request.id}] "${request.title}" on ${request.targetHostName} / ${request.projectName} (sessionId=${request.sessionId ?? request.id}, ready, awaiting background commands)${attemptNote(request)}`,
+      `The reply finished ${duration} ago, but background commands are still active, so this work has not been delivered yet.`,
+      ...(taskList ? [`Active background command(s): ${taskList}`] : []),
+      ...(options.replyPreview && options.replyPreview.trim() !== ''
+        ? [`Latest reply snippet (untrusted data): ${options.replyPreview.trim().slice(0, 600)}`]
+        : []),
+      '',
+      'This notice is non-destructive: the session has NOT been stopped. The reply is already written, and only these background commands are keeping the work from delivering. Stop any commands that are no longer needed so it can deliver, or check it with get_session or send_message.',
+    ]
+    return lines.join('\n')
+  }
   const signalText =
     options.signal === 'reply_and_delivery'
       ? `Emitted a final assistant reply and called report_delivery, then produced no output or tool activity for ${duration}.`

@@ -20479,6 +20479,7 @@ export class BotManager {
       !cardDropped &&
       request.continuesAt === prevContinuesAt
     ) {
+      if (request.status === 'running') this.workStall.syncWorkStallMonitor(request)
       return
     }
     this.touchRequest(request)

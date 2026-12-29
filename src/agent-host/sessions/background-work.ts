@@ -2,6 +2,7 @@
 // alive (and holding off idle auto-compaction) from keeping Bot work open awaiting delivery.
 
 import type { Live } from './live'
+import { inspectThreadWorkActivity, type BotWorkActivitySnapshot } from './thread-activity'
 
 type BackgroundLive = Pick<
   Live,
@@ -92,4 +93,80 @@ export function hasActiveBackgroundWorkForWait(
     return true
   }
   return live.scheduled > listedDaemonScheduled
+}
+
+/**
+ * Builds the `workActivity` snapshot for a non-running Bot work session: reports
+ * `idleBackgroundOnly` when `ready` + `workPending` is held solely by non-daemon background
+ * commands, and falls back to the standard idle snapshot in every other case.
+ */
+export function inspectIdleWorkActivity(
+  live: Live,
+  lastActivityAt: number,
+  deps: {
+    stopped: boolean
+    workPending: boolean
+    hasOpenDescendants: boolean
+    outcomeOwed: boolean
+    interSessionRests: boolean
+    goesOnAfterRestart: boolean
+    workingSubagents: number
+    waitingCards: number
+    folderAsk: boolean
+  },
+): BotWorkActivitySnapshot {
+  const fallback: BotWorkActivitySnapshot = {
+    running: false,
+    lastActivityAt,
+    segmentEntryId: null,
+    hasFinalReply: false,
+    hasActiveForegroundTool: false,
+    hasBlockingWait: false,
+    waitingBackground: live.thread.session.waitingBackground === true,
+    lingeringBackgroundTasks: [],
+  }
+  if (deps.stopped || live.closing || live.removing) return fallback
+  if (live.thread.session.status !== 'ready' || live.turn !== null || live.agentTurn) {
+    return fallback
+  }
+  if (!deps.workPending) return fallback
+  if (deps.workingSubagents > 0 || deps.hasOpenDescendants || deps.outcomeOwed) return fallback
+  if (
+    live.first !== null ||
+    live.heldFirst !== null ||
+    live.deliveringInterSession ||
+    (live.pendingInterSession.length > 0 && !(live.stopped && deps.interSessionRests)) ||
+    deps.goesOnAfterRestart ||
+    live.thread.session.queue.length > 0
+  ) {
+    return fallback
+  }
+  if (
+    live.permissions.size > 0 ||
+    live.origins.size > 0 ||
+    live.apps.size > 0 ||
+    live.setups.size > 0 ||
+    live.fileAccessRequests.size > 0 ||
+    live.ask !== null ||
+    live.workRequests.size > 0 ||
+    live.interruptibleWaits.size > 0 ||
+    deps.waitingCards > 0 ||
+    deps.folderAsk
+  ) {
+    return fallback
+  }
+  if (live.thread.session.waitingBackground === true || !hasWorkOpenBackground(live)) return fallback
+  const inspected = inspectThreadWorkActivity(live.thread, { hasRuntimeBlockingWait: false })
+  if (inspected.hasBlockingWait || inspected.hasActiveForegroundTool) return fallback
+  return {
+    running: false,
+    idleBackgroundOnly: true,
+    lastActivityAt: live.record.lastTurn?.endedAt ?? live.record.updatedAt,
+    segmentEntryId: inspected.segmentEntryId,
+    hasFinalReply: true,
+    hasActiveForegroundTool: false,
+    hasBlockingWait: false,
+    waitingBackground: false,
+    lingeringBackgroundTasks: inspected.lingeringBackgroundTasks,
+  }
 }
