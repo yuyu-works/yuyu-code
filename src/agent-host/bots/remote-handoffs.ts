@@ -1567,7 +1567,7 @@ export function admitInboundRemoteHandoff(params: {
 /** Builds cross-host BotTools deps so `host.ts` wires them in one compact spread. */
 export function botToolsCrossHostDeps(
   getRemoteHandoffs: () => {
-    listRemoteBots(options?: { host?: string }): Promise<RemoteHostBots[]>
+    listRemoteBots(options?: { host?: string; background?: boolean }): Promise<RemoteHostBots[]>
     canSeeRemoteBot(sessionId: string, bot: BotView): boolean
     remoteHandoffAsk(params: RemoteHandoffCallParams): Promise<BotTargetAccessCardDraft | null>
     startRemoteHandoff(
@@ -1577,7 +1577,8 @@ export function botToolsCrossHostDeps(
   localHostRef: () => { hostId: string; hostName: string },
 ) {
   return {
-    listRemoteBots: (options?: { host?: string }) => getRemoteHandoffs().listRemoteBots(options),
+    listRemoteBots: (options?: { host?: string; background?: boolean }) =>
+      getRemoteHandoffs().listRemoteBots(options),
     localHostRef,
     canSeeRemoteBot: (sessionId: string, bot: BotView) =>
       getRemoteHandoffs().canSeeRemoteBot(sessionId, bot),

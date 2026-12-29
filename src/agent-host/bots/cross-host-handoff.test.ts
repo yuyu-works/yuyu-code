@@ -205,6 +205,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
   function makeToolsHarness(options: {
     localBots?: BotView[]
     remoteHosts?: RemoteHostBots[]
+    listRemoteBots?: BotToolsDeps['listRemoteBots']
     allowAgentHandoff?: boolean
     remoteHandoffAsk?: BotToolsDeps['remoteHandoffAsk']
     remoteHandoff?: BotToolsDeps['remoteHandoff']
@@ -240,7 +241,7 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
         return { botSessionId: 'local-ho-1', entryId: 'entry-local-1' }
       },
       canSeeBot: options.canSeeBot,
-      listRemoteBots: async () => remoteHosts,
+      listRemoteBots: options.listRemoteBots ?? (async () => remoteHosts),
       localHostRef: () => ({ hostId: 'host-a', hostName: 'Host A' }),
       canSeeRemoteBot: options.canSeeRemoteBot,
       remoteHandoffAsk: options.remoteHandoffAsk,
@@ -285,6 +286,47 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
       },
     }
   }
+
+  it('lists and hands off by local id without waiting for slow discovery', async () => {
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    const callRemote = vi.fn(() => reply.promise)
+    const remote = new RemoteBotHandoffs({
+      deps: { userDataPath: '', remote: callRemote },
+      now: () => 1,
+      callRemote,
+    } as unknown as RemoteBotHandoffsHost)
+    const local = makeBotView()
+    const h = makeToolsHarness({
+      localBots: [local],
+      listRemoteBots: (options) => remote.listRemoteBots(options),
+    })
+    const run = async () => {
+      const list = await h.tools.call(h.caller, LIST_BOTS, {})
+      expect(resultText(list)).toContain(local.id)
+      return h.tools.call(h.caller, HANDOFF_TO_BOT, { bot: local.id, text: 'Check' })
+    }
+    vi.useFakeTimers()
+    try {
+      const pending = run()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.localHandoffs).toHaveLength(1)
+      expect(callRemote).toHaveBeenCalledTimes(1)
+      const other = { hostId: 'host-b', hostName: 'B', online: true, bots: [local] }
+      reply.resolve({ ok: true, data: [other] })
+      expect((await pending).isError).toBeUndefined()
+      await remote.listRemoteBots({ allowCached: true })
+      const conflict = await h.tools.call(h.caller, HANDOFF_TO_BOT, {
+        bot: local.id,
+        text: 'Again',
+      })
+      expect(resultText(conflict)).toContain('matches multiple hosts')
+      expect(h.localHandoffs).toHaveLength(1)
+      expect(callRemote).toHaveBeenCalledTimes(1)
+    } finally {
+      reply.resolve({ ok: true, data: [] })
+      vi.useRealTimers()
+    }
+  })
 
   it('lists local and paired online remote Bots while hiding private remote Bots and supporting optional host filter', async () => {
     const localBot = makeBotView({ id: 'bot-a', name: 'Alpha', handle: 'alpha' })
