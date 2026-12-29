@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortError } from '@shared/port-rpc'
-import type { MuxStream } from '@shared/remote/stream-mux'
+import { StreamMux, type MuxStream } from '@shared/remote/stream-mux'
 import {
   encodeRemoteDesktopControlMessage,
   encodeRemoteDesktopVideoFrame,
@@ -135,6 +135,67 @@ function bridge(
     },
   }
 }
+
+describe('reliable picture backlog', () => {
+  it.each(['bytes', 'age'])('sheds whole pictures on %s while control still flows', async (limit) => {
+    vi.useFakeTimers()
+    const b = bridge()
+    const control = await b.open('rd/control')
+    const video = await b.open('rd/video')
+    const received: Uint8Array[] = []
+    const mux = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async () => {},
+        sendBytes: async (_, bytes) => {
+          received.push(bytes)
+        },
+      },
+      onIncoming(request) {
+        const stream = request.accept()
+        video.stream.write = stream.write.bind(stream)
+      },
+    })
+    onTestFinished(() => {
+      mux.close()
+      b.off()
+      vi.useRealTimers()
+    })
+    mux.handleJson({
+      type: 'lane.open',
+      stream: 1,
+      target: target('rd/video'),
+      initWindow: 1024,
+    })
+    await Promise.resolve()
+    const frame = (kind: 'key' | 'delta', seq: number, bytes = 100) =>
+      encodeRemoteDesktopVideoFrame({ ...picture(kind, seq), payload: new Uint8Array(bytes) })
+    const send = (data: Uint8Array) => video.port.send({ type: 'lane.data', data })
+    const first = frame('key', 1, 2000)
+    send(first.subarray(0, 1500))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(Buffer.concat(received)).toEqual(Buffer.from(first.subarray(0, 1024)))
+    send(Buffer.concat([first.subarray(1500), frame('delta', 2)]))
+    if (limit === 'age') await vi.advanceTimersByTimeAsync(350)
+    else for (let i = 3; i < 100; i++) send(frame('delta', i, 41_667))
+    send(frame('key', 100))
+    const cursor = Uint8Array.of(7)
+    control.port.send({ type: 'lane.data', data: cursor })
+    expect(control.wrote).toEqual([cursor])
+    const pressure = () =>
+      b.messages.filter((m) => (m as { type: string }).type === 'lane.backpressure')
+    expect(pressure().at(-1)).toMatchObject({ stalled: true })
+    expect(pressure()).not.toContainEqual(expect.objectContaining({ stalled: false }))
+    mux.handleJson({ type: 'lane.credit', stream: 1, addBytes: 1_048_576 })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(Buffer.concat(received)).toEqual(Buffer.from(first))
+    expect(pressure().at(-1)).toMatchObject({ stalled: false })
+    send(frame('delta', 101))
+    send(frame('key', 102))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(Buffer.concat(received)).toEqual(Buffer.concat([first, frame('key', 102)]))
+  })
+})
 
 describe('existing Remote Desktop traffic', () => {
   it.each<[DataLaneRouteKind, string, boolean]>([
