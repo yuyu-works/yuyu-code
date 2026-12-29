@@ -79,6 +79,7 @@ class RelayVaultRecoveryTest {
     private fun regions(
         dispatcher: CoroutineDispatcher,
         owner: YuyuAccount = account(dispatcher),
+        fetcher: AccountHttpFetcher = AccountHttpFetcher { throw IOException() },
         exchange: suspend () -> RelayToken = { throw IOException() },
     ) = RelayRegionService(
         relayAccount = owner,
@@ -86,7 +87,7 @@ class RelayVaultRecoveryTest {
         rdAccount = { (owner.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
         exchangeRelayToken = exchange,
         accessToken = { null },
-        fetcher = AccountHttpFetcher { throw IOException() },
+        fetcher = fetcher,
         nowMs = { wall },
         elapsedMs = { elapsed },
         dispatcher = dispatcher,
@@ -94,12 +95,12 @@ class RelayVaultRecoveryTest {
 
     private fun grant(value: String) = RelayToken("kr1.$value", wall + 3_600_000L, validUntilMs = wall + 43_200_000L)
 
-    private suspend fun TestScope.seed() {
+    private suspend fun TestScope.seed(initial: RelayToken = grant("old")) {
         AccountStore(login).write(AccountStore.Stored(
             refreshToken = "initial",
             account = SignedInAccount(profile = AccountProfile("reader", "reader@example.com", "Test"), subscription = "active"),
         ))
-        val service = regions(StandardTestDispatcher(testScheduler)) { grant("old") }
+        val service = regions(StandardTestDispatcher(testScheduler)) { initial }
         service.setActive(true)
         runCurrent()
         assertEquals("kr1.old", service.token())
@@ -336,6 +337,100 @@ class RelayVaultRecoveryTest {
         } finally {
             release.countDown()
             active.close()
+        }
+    }
+
+    @Test
+    fun refusingMainPreservesOnlyTheIndependentNodesEvenWhenAWriteFailed() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val nodes = listOf("gz-1", "jp-1", "legacy").associateWith { id ->
+            RelayToken.NodeToken(nodeToken(id), wall + 3_600_000L, if (id == "legacy") null else wall + 7_200_000L)
+        }
+        for (cannotWrite in listOf(false, true)) {
+            seed(grant("old").copy(nodeTokens = nodes))
+            val active = regions(dispatcher)
+            active.setActive(true)
+            runCurrent()
+            readOnly = cannotWrite
+            active.refusedMainToken("kr1.old")
+            assertNull(active.mainRelayFallback())
+            assertTrue(active.hasIndependentNodeToken())
+            runCurrent()
+            active.close()
+            if (cannotWrite) assertNotNull(marker)
+            readOnly = false
+            val reopened = regions(dispatcher)
+            reopened.setActive(true)
+            runCurrent()
+            assertNull(reopened.mainRelayFallback())
+            assertTrue(reopened.hasIndependentNodeToken())
+            val kept = checkNotNull(disk.read(item)).decodeToString()
+            assertFalse(kept.contains("kr1.old"))
+            assertFalse(kept.contains(nodeToken("legacy")))
+            assertTrue(kept.contains(nodeToken("gz-1")))
+            assertTrue(kept.contains(nodeToken("jp-1")))
+            reopened.refusedNodeToken("https://gz.example", nodeToken("gz-1"), reopened.dialGeneration())
+            runCurrent()
+            assertTrue(reopened.hasIndependentNodeToken())
+            reopened.refusedNodeToken("https://jp.example", nodeToken("jp-1"), reopened.dialGeneration())
+            runCurrent()
+            assertFalse(reopened.hasIndependentNodeToken())
+            assertNull(disk.read(item))
+            reopened.close()
+        }
+    }
+
+    @Test
+    fun legacyNodeCredentialsStillEndWithTheRefusedMainToken() = runTest {
+        seed(RelayToken("kr1.old", wall + 3_600_000L, nodeTokens = mapOf(
+            "gz-1" to RelayToken.NodeToken(nodeToken("gz-1"), wall + 3_600_000L),
+        )))
+        val service = regions(StandardTestDispatcher(testScheduler))
+        service.setActive(true)
+        runCurrent()
+        service.refusedMainToken("kr1.old")
+        assertFalse(service.hasIndependentNodeToken())
+        assertNull(disk.read(item))
+        service.close()
+    }
+
+    @Test
+    fun aMissingFeatureSuppressesTheGrantWithoutInvalidatingItsSavedCopy() = runTest {
+        seed()
+        val original = checkNotNull(disk.read(item))
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val service = regions(dispatcher, fetcher = AccountHttpFetcher {
+            AccountHttpResponse(200, """{"relay":"yuyu","features":[]}""".toByteArray())
+        })
+        service.setActive(true)
+        runCurrent()
+        assertEquals("kr1.old", service.mainRelayFallback())
+        service.setForeground(true)
+        runCurrent()
+        assertNull(service.mainRelayFallback())
+        assertTrue(original.contentEquals(disk.read(item)))
+        service.close()
+        val reopened = regions(dispatcher)
+        reopened.setActive(true)
+        runCurrent()
+        assertEquals("kr1.old", reopened.token())
+        reopened.close()
+    }
+
+    @Test
+    fun switchingTheServerErasesTheGrantButRebuildingTheSameScopeDoesNot() = runTest {
+        seed()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        for (rebuild in listOf(true, false)) {
+            val owner = account(dispatcher)
+            val service = regions(dispatcher, owner)
+            service.setActive(true)
+            runCurrent()
+            assertEquals("kr1.old", service.token())
+            service.setActive(false, keepRelay = true)
+            owner.clearInMemoryForSwitch(keepSignIn = rebuild)
+            assertEquals(rebuild, disk.read(item) != null)
+            service.close()
         }
     }
 }

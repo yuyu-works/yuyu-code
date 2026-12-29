@@ -769,7 +769,7 @@ class RelayRegionService(
                 val kept = read.grant?.without(refusedGrants.keys) ?: return@launch
                 grant = kept
                 restored = true
-                rememberMainLocked(kept.credentials.token)
+                if (kept.credentials.token.isNotEmpty()) rememberMainLocked(kept.credentials.token)
                 if (kept.rebooted(elapsedMs(), bootId())) renewInBackgroundLocked(force = true)
                 syncRdLocked()
                 syncWakeMirrorsLocked()
@@ -2891,12 +2891,13 @@ class RelayRegionService(
     private fun grantTimeLocked(): Long =
         if (currentLoginLocked()) grant?.checkedTime(nowMs(), elapsedMs(), bootId()) ?: Long.MAX_VALUE else Long.MAX_VALUE
 
-    private fun mainGrantLocked(): RelayToken? = relay?.takeIf { it.deadlineMs > grantTimeLocked() }
+    private fun mainGrantLocked(): RelayToken? = relay?.takeIf { it.token.isNotEmpty() && it.deadlineMs > grantTimeLocked() }
 
     private fun hasRelayTokenLocked(): Boolean {
         val held = relay ?: return false
         val now = grantTimeLocked()
-        return held.deadlineMs > now || held.nodeTokens.values.any { it.validUntilMs != null && it.deadlineMs > now }
+        return (held.token.isNotEmpty() && held.deadlineMs > now) ||
+            held.nodeTokens.values.any { it.validUntilMs != null && it.deadlineMs > now }
     }
 
     private fun rememberMainLocked(token: String) {
@@ -2910,13 +2911,15 @@ class RelayRegionService(
     private fun fingerprint(token: String) = Base64Url.encode(CryptoPrimitives.sha256(token.encodeToByteArray()))
 
     private suspend fun saveGrantLocked(discard: Boolean = false) {
+        val exhausted = relay?.token?.isEmpty() == true && !hasRelayTokenLocked()
+        if (exhausted) grant = null
         syncRdLocked()
         syncWakeMirrorsLocked()
         val account = activeAccount ?: return
         val owner = activeOwner ?: return
         if (currentLoginLocked()) {
-            if (grant != null || discard) grantRevision++
-            relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs(), refusedGrants.keys, discard, bootId())
+            if (grant != null || discard || exhausted) grantRevision++
+            relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs(), refusedGrants.keys, discard || exhausted, bootId())
         }
     }
 
@@ -2936,7 +2939,12 @@ class RelayRegionService(
         if (accessFingerprint == fingerprint(refused)) accessFingerprint = null
         if (refused != relay?.token && !refused.startsWith("kr1.") && fingerprint(refused) !in recentRelayTokens) return@withLock
         rememberRefusalLocked(refused)
-        if (relay?.token == refused) forgetGrantLocked() else saveGrantLocked()
+        val matched = relay?.token == refused
+        if (matched) {
+            relayTokenJob = null
+            grant = grant?.without(refusedGrants.keys)
+        }
+        saveGrantLocked(discard = matched)
     }
 
     private fun rememberRefusalLocked(sent: String) {
@@ -3239,8 +3247,17 @@ class RelayRegionService(
             }
             mutex.withLock {
                 if (parsed != null) {
+                    val unsupported = features?.contains(Relay.RELAY_TOKENS_FEATURE) == false
                     features = parsed
-                    if (Relay.RELAY_TOKENS_FEATURE !in parsed && grant != null) forgetGrantLocked()
+                    if (Relay.RELAY_TOKENS_FEATURE !in parsed) {
+                        // A feature list is not a rejection. Stop using the grant but keep the copy.
+                        grant = null
+                        relayTokenJob = null
+                        syncWakeMirrorsLocked()
+                    } else if (unsupported) {
+                        needsRestore = true
+                        restoreLaterLocked()
+                    }
                     syncRdLocked()
                 }
                 featuresAtMs = nowMs()

@@ -40,19 +40,25 @@ internal class RelayGrant(
         val now = checkedTime(wall, elapsed, bootId)
         if (receivedAt <= 0 || elapsedAt < 0) return null
         val held = credentials
-        if (!held.token.startsWith("kr1.") || held.token.length !in 5..Relay.MAX_ACCESS_TOKEN) return null
-        val owner = claims(held.token)?.str("a")
-        if (owner != null && owner != account) return null
         val groups = held.effectiveRelayGroups
         if (groups.distinct().size != groups.size || held.nodeTokens.size > RelayRegions.MAX_LISTED) return null
         val latest = (held.serverTimeMs ?: receivedAt) + RelayToken.MAX_LIFETIME_MS
-        if (held.expiresAtMs !in 1..latest || held.deadlineMs !in held.expiresAtMs..latest) return null
+        val nodesOnly = held.token.isEmpty()
+        if (nodesOnly) {
+            if (held.expiresAtMs != 0L || held.validUntilMs != null || held.relayGroups == null) return null
+        } else {
+            if (!held.token.startsWith("kr1.") || held.token.length !in 5..Relay.MAX_ACCESS_TOKEN) return null
+            val owner = claims(held.token)?.str("a")
+            if (owner != null && owner != account) return null
+            if (held.expiresAtMs !in 1..latest || held.deadlineMs !in held.expiresAtMs..latest) return null
+        }
         val nodes = held.nodeTokens.filter { (id, node) ->
-            id != "main" && RelayRegions.isRegionId(id) && node.token.length <= Relay.MAX_ACCESS_TOKEN &&
+            (!nodesOnly || node.validUntilMs != null) && id != "main" && RelayRegions.isRegionId(id) &&
+                node.token.length <= Relay.MAX_ACCESS_TOKEN &&
                 node.expiresAtMs in 1..latest && node.deadlineMs in node.expiresAtMs..latest && node.deadlineMs > now &&
                 Relay.nodeOfToken(node.token) == id && claims(node.token)?.containsKey("rd") == false
         }
-        if (held.deadlineMs <= now && nodes.values.none { it.validUntilMs != null }) return null
+        if ((nodesOnly || held.deadlineMs <= now) && nodes.values.none { it.validUntilMs != null }) return null
         return withTokens(held.copy(relayGroups = groups, nodeTokens = nodes))
     }
 
@@ -188,7 +194,15 @@ internal class RelayVault(private val store: SecretStore) {
 internal fun RelayGrant.without(refused: Set<String>): RelayGrant? {
     if (refused.isEmpty()) return this
     fun rejected(token: String) = Base64Url.encode(CryptoPrimitives.sha256(token.encodeToByteArray())) in refused
-    if (rejected(credentials.token)) return null
-    val kept = credentials.nodeTokens.filterValues { !rejected(it.token) }
+    val nodesOnly = credentials.token.isEmpty() || rejected(credentials.token)
+    val kept = credentials.nodeTokens.filterValues { (!nodesOnly || it.validUntilMs != null) && !rejected(it.token) }
+    if (nodesOnly) {
+        if (kept.isEmpty()) return null
+        // Keep the original clock and entitlements, but never serialize the refused main credential.
+        return withTokens(credentials.copy(
+            token = "", expiresAtMs = 0L, validUntilMs = null,
+            relayGroups = credentials.effectiveRelayGroups, nodeTokens = kept,
+        ))
+    }
     return if (kept.size == credentials.nodeTokens.size) this else withTokens(credentials.copy(nodeTokens = kept))
 }
