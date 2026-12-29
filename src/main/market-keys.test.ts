@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +18,7 @@ import {
   type MarketKeysPush,
 } from './market-keys'
 import { t } from './i18n'
+import { settingsWithKeyVersions } from './market-key-version'
 import { SettingsStore } from './settings'
 import { applyRemoteSettingsChange } from './settings-call'
 import { mergeSettings, validateSettingsPatch } from './settings-schema'
@@ -1120,9 +1120,7 @@ describe('what the values of a server were given for', () => {
     servers = [at(ONE)]
     const keys = await load({ now: () => time })
     await set(keys, TOKEN, 'phone')
-    const version = createHash('sha256')
-      .update(mcpTargetOf(at(ONE)))
-      .digest('hex')
+    const version = keys.versions.target(at(ONE))
     await change(keys, at(TWO), 'desktop')
     time += MOVE_NOTICE_MS + 1
     const patch = { serverId: github.id, values: { Authorization: 'replacement' } }
@@ -1138,9 +1136,7 @@ describe('what the values of a server were given for', () => {
     let time = 1_000_000
     servers = [at(ONE)]
     const keys = await load({ now: () => time })
-    const version = createHash('sha256')
-      .update(mcpTargetOf(at(ONE)))
-      .digest('hex')
+    const version = keys.versions.target(at(ONE))
     await change(keys, at(ONE, { title: 'Renamed' }), 'desktop')
     time += MOVE_NOTICE_MS + 1
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } }, 'phone', version)
@@ -1152,12 +1148,8 @@ describe('what the values of a server were given for', () => {
     const keys = await load()
     await change(keys, at(TWO), 'desktop')
     const patch = { serverId: github.id, values: { Authorization: TOKEN } }
-    const stale = createHash('sha256')
-      .update(mcpTargetOf(at(ONE)))
-      .digest('hex')
-    const current = createHash('sha256')
-      .update(mcpTargetOf(at(TWO)))
-      .digest('hex')
+    const stale = keys.versions.target(at(ONE))
+    const current = keys.versions.target(at(TWO))
     await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
     await keys.set(patch, 'phone', current)
     await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
@@ -1198,6 +1190,30 @@ describe('what the values of a server were given for', () => {
     expect(given(again, github)).toEqual({ Authorization: [ONE, TWO] })
   })
 
+  it('refuses the old phone version on every save after an address input changes', async () => {
+    let time = 1_000_000
+    servers = [notes]
+    const keys = await load({ now: () => time })
+    const file = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: servers } })
+    const version = () =>
+      settingsWithKeyVersions(file, 'darwin', keys).mcpKeyTargetVersions![notes.id]!
+    const serverId = notes.id
+    const patch = { serverId, values: { NOTES_TOKEN: TOKEN } }
+    await keys.set({ serverId, values: { NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' } })
+    const opened = version()
+    await keys.set({ serverId, values: { NOTES_DIR: '/two' } })
+    time += MOVE_NOTICE_MS + 1
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(keys.set(patch, 'phone', opened)).rejects.toMatchObject({
+        message: t('marketKeys.serverChanged'),
+      })
+    }
+    expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])
+    expect(version()).not.toBe(opened)
+    await keys.set(patch, 'phone', version())
+    expect(held(keys, notes)).toEqual([])
+  })
+
   it('waits when another input changed below it while its user typed', async () => {
     let time = 1_000_000
     servers = [notes]
@@ -1207,6 +1223,7 @@ describe('what the values of a server were given for', () => {
       keys.set({ serverId: notes.id, target, typedAt, values })
     await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' }, time)
     const start = ++time
+    const version = keys.versions.target(notes)
     time += 1
     await keys.applySyncSecrets({
       mcpValues: { [notes.id]: { NOTES_TOKEN: TOKEN, NOTES_DIR: '/two' } },
@@ -1215,7 +1232,6 @@ describe('what the values of a server were given for', () => {
     await expect(
       keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'typed-for-one' } }, 'phone'),
     ).rejects.toBeInstanceOf(MarketKeysError)
-    const version = createHash('sha256').update(target).digest('hex')
     await expect(
       keys.set({ serverId: notes.id, values: { NOTES_TOKEN: TOKEN } }, 'tablet', version),
     ).rejects.toBeInstanceOf(MarketKeysError)

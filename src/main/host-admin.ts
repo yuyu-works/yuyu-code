@@ -445,7 +445,7 @@ export interface HostAdminDeps {
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
   /** The Marketplace's keys, which check an untrusted patch themselves. */
-  marketKeys: Pick<MarketKeys, 'set' | 'editedBy' | 'setAgentEnv' | 'restoreTargets'>
+  marketKeys: Pick<MarketKeys, 'set' | 'editedBy' | 'setAgentEnv' | 'restoreTargets' | 'versions'>
   /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
   sshVault?: SshVault | null
   /** Host-local Managed SSH audit log; optional for hosts or tests without it. */
@@ -749,7 +749,7 @@ export class HostAdmin {
   }
 
   private part(file: SettingsFile): HostAdminResult<'settings.get'> {
-    const part = settingsWithKeyVersions(file, this.deps.platform)
+    const part = settingsWithKeyVersions(file, this.deps.platform, this.deps.marketKeys)
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false

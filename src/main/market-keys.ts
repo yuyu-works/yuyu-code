@@ -38,7 +38,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
-import { marketKeyVersion } from './market-key-version'
+import { MarketKeyVersions } from './market-key-version'
 import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
@@ -806,6 +806,7 @@ export class MarketKeys {
   private clearRevision?: string
   /** The servers the settings kept at the last prune, by id, with their specs; null before one. */
   private known: Map<string, string> | null = null
+  readonly versions = new MarketKeyVersions()
   /** The servers that lately began to send their keys elsewhere, by id. */
   private readonly moves = new Map<string, Move>()
   /** The device whose change of the settings is being made. */
@@ -1283,18 +1284,22 @@ export class MarketKeys {
       if (!servers || !server) throw invalid(t('marketKeys.noServer'))
       if (
         expectedTargetVersion !== undefined &&
-        expectedTargetVersion !== marketKeyVersion(server)
+        expectedTargetVersion !== this.versions.target(server)
       ) {
         throw invalid(t('marketKeys.serverChanged'))
       }
       const { spec } = server
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
       const move = this.moves.get(server.id)
-      if (from !== undefined && patch.target === undefined && move && !move.told.has(from)) {
-        // A key may be typed for what the server was. The next one is for what it is now.
-        // A matching version covers the spec, but not a destination supplied by another input.
-        const since = expectedTargetVersion === undefined ? move.at : move.inputAt
-        const isFresh = (this.options.now ?? Date.now)() - since < MOVE_NOTICE_MS
+      if (
+        expectedTargetVersion === undefined &&
+        from !== undefined &&
+        patch.target === undefined &&
+        move &&
+        !move.told.has(from)
+      ) {
+        // Older devices can only be warned once after a move.
+        const isFresh = (this.options.now ?? Date.now)() - move.at < MOVE_NOTICE_MS
         if (isFresh && patch.values.some(([, value]) => value !== null)) {
           move.told.add(from)
           throw invalid(t('marketKeys.serverChanged'))
@@ -1336,6 +1341,7 @@ export class MarketKeys {
 
   private move(serverId: string, isInput: boolean, by?: string): void {
     const at = (this.options.now ?? Date.now)()
+    if (isInput) this.versions.moved(serverId)
     const inputAt = isInput ? at : (this.moves.get(serverId)?.inputAt ?? 0)
     this.moves.set(serverId, { at, inputAt, told: new Set(by === undefined ? [] : [by]) })
   }
@@ -1784,6 +1790,7 @@ export class MarketKeys {
     const now = (this.options.now ?? Date.now)()
     for (const server of uninstalled) {
       const { id } = server
+      this.versions.moved(id)
       this.holdServer(id, specOf(server), now)
       keys.delete(id)
       targets.delete(id)
@@ -1878,7 +1885,10 @@ export class MarketKeys {
     const now = (this.options.now ?? Date.now)()
     const ids = new Set(servers.map((server) => server.id))
     for (const [id, spec] of this.known ?? []) {
-      if (!ids.has(id)) this.holdServer(id, spec, now)
+      if (!ids.has(id)) {
+        this.versions.moved(id)
+        this.holdServer(id, spec, now)
+      }
     }
     for (const [id, held] of this.held) {
       if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)

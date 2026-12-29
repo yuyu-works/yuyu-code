@@ -19,6 +19,7 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
+import { MarketKeyVersions } from './market-key-version'
 import { answerSettingsCall } from './settings-call'
 import { SettingsStore } from './settings'
 import { Sharing, type SharingDeps } from './sharing'
@@ -43,7 +44,10 @@ vi.mock('@shared/yuyu/features', async (original) => ({
 }))
 
 /** The key store of a host whose test changes other settings. */
-const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
+const marketKeys = {
+  versions: new MarketKeyVersions(),
+  editedBy: <T>(_from: string, edit: () => T): T => edit(),
+}
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
