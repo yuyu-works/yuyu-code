@@ -53,6 +53,7 @@ import { markHidden } from '@shared/hidden-text'
 import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import { sendStepInput } from '@shared/workflow-step-answer'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { toast } from '@renderer/components/ui/toast'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -331,10 +332,8 @@ function ReviewDocumentPreview({
   onExcerptLoaded?: (excerpt: string | null) => void
 }) {
   const { t } = useTranslation('tasks')
-  const [preview, setPreview] = useState<{ excerpt: string | null; version: number | null }>({
-    excerpt: null,
-    version,
-  })
+  const [preview, setPreview] = useState<{ excerpt: string | null; version: number | null } | null>(null)
+  const openWhenReady = useRef(false)
 
   useEffect(() => {
     let live = true
@@ -372,13 +371,24 @@ function ReviewDocumentPreview({
   }, [artifactId, version, title, onExcerptLoaded])
 
   const versionLabel =
-    preview.version === version
+    !preview || preview.version === version
       ? t('review.versionOnly', { version })
       : preview.version === null
         ? t('review.openLatest', { version })
         : t('review.showingLatest', { version, latest: preview.version })
-  const open = () => onOpenArtifact?.(artifactId, { version: preview.version })
-  if (preview.excerpt) {
+  // Reuse the in-flight read if the user clicks before we know which version is available.
+  useEffect(() => {
+    if (preview && openWhenReady.current) {
+      openWhenReady.current = false
+      if (preview.version !== version) toast(versionLabel)
+      onOpenArtifact?.(artifactId, { version: preview.version })
+    }
+  }, [preview, version, versionLabel, artifactId, onOpenArtifact])
+  const open = () => {
+    if (!preview) openWhenReady.current = true
+    else onOpenArtifact?.(artifactId, { version: preview.version })
+  }
+  if (preview?.excerpt) {
     return (
       <div
         data-testid="review-document-preview"
