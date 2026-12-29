@@ -2,18 +2,36 @@
 // to the turn its report starts, since the server that is stopped for an idle session takes them
 // along. The recorded streams are those of OpenCode 2.3.2 (`background`) and 2.6.7 (`stopped`).
 
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
 import type { BackgroundTaskView } from '@shared/thread'
+import type { AgentManager } from '../agents'
+import { Diagnostics } from '../diagnostics'
 import type { HostedContext } from '../driver'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
+import { returnedFile, sessionsFile } from '../storage'
 import { OpenCodeConnection } from './connection'
 import type { ServerEvent, ShellInfo } from './protocol'
 import { ServerError } from './server'
 import { CWD, FakeServer, TestThread, recorded, rootOf } from './testing'
 
 const open: OpenCodeConnection[] = []
+const managers: SessionManager[] = []
+const dirs: string[] = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const manager of managers.splice(0)) {
+    manager.shutdown()
+    await manager.flush()
+  }
   for (const connection of open.splice(0)) connection.close()
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
 async function connect(
@@ -292,4 +310,198 @@ it('reads the end of what a command printed, and what came before it', async () 
     hasEarlier: false,
   })
   await expect(connection.taskOutput(id, 'sh_9')).rejects.toMatchObject({ kind: 'agent_error' })
+})
+
+async function startOpenCodeBotWork(handoffMs = 5_000) {
+  const { server, connection } = await connect(handoffMs)
+  const dir = await mkdtemp(path.join(tmpdir(), 'kettu-oc-bg-handoff-'))
+  dirs.push(dir)
+  const runtime = {
+    agentId: 'opencode' as const,
+    kettu: false,
+    init: { capabilities: { sessionList: true, loadSession: true, promptCapabilities: {} } },
+    connection,
+  }
+  const agents = {
+    has: () => true,
+    isDisabled: () => false,
+    assertEnabled: () => {},
+    name: () => 'OpenCode',
+    runningConfig: () => null,
+    sessionsChanged: () => {},
+    sessionActivityChanged: () => {},
+    restoreConfig: (_agentId: string, config: unknown[]) => config,
+    status: () => ({
+      id: 'opencode',
+      name: 'OpenCode',
+      capabilities: runtime.init.capabilities,
+      limits: [],
+    }),
+    whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+    runtime: () => runtime,
+    ensureReady: async () => runtime,
+    signedIn: () => {},
+    authRequired: () => {},
+    offersFullAccess: () => true,
+    hasContext: () => false,
+    refreshLimits: async () => {},
+  } as unknown as AgentManager
+  const summaries: SessionSummary[] = []
+  const events = new Proxy(
+    {
+      summary(summary: SessionSummary) {
+        summaries.push(summary)
+      },
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop as keyof typeof target]
+        return () => {}
+      },
+    },
+  ) as unknown as SessionEvents
+  const sessions = new SessionManager({
+    platform: 'darwin',
+    agents,
+    projects: {
+      list: () => [],
+      resolveDirectory: async (folder: string) => folder,
+      add: async () => {},
+    } as unknown as Projects,
+    scratch: { contains: () => false } as unknown as ScratchFolders,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => false,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events,
+    settings: () =>
+      ({
+        startModes: {},
+        startedSessions: { working: null, reports: null, unarchived: null },
+      }) as never,
+  })
+  managers.push(sessions)
+  await sessions.load()
+
+  const work = await sessions.createBotWorkSession({
+    projectPath: CWD,
+    agentId: 'opencode',
+    model: null,
+    prompt: 'Run build alongside preview server',
+    title: 'OpenCode persistent + handoff',
+    level: 'full',
+    worktree: false,
+    bot: {
+      botId: 'bot-1',
+      botName: 'Ops',
+      botHandle: 'ops',
+      role: 'work',
+      requestId: 'req-oc-1',
+    },
+  })
+  await vi.waitFor(() => {
+    expect(server.posts(/\/api\/session\/[^/]+\/prompt/).length).toBeGreaterThanOrEqual(1)
+  })
+  const acpId = /^\/api\/session\/([^/]+)\/prompt/.exec(
+    server.posts(/\/api\/session\/[^/]+\/prompt/)[0]!.path,
+  )![1]!
+  return { server, connection, sessions, work, acpId, summaries }
+}
+
+describe('persistent service alongside background handoff', () => {
+  it('keeps Bot work open between build exit and inbox report when a persistent service runs, then delivers after the report turn', async () => {
+    const { server, sessions, work, acpId } = await startOpenCodeBotWork()
+    const [before, after] = split('background', acpId, 'shell.exited')
+
+    server.push(
+      created(
+        shell('sh_svc', acpId, {
+          command: 'npm run dev',
+          metadata: { sessionID: acpId, background: true, persistent: true },
+        }),
+      ),
+    )
+    server.push(...before)
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+    // 1. Build finishes while persistent service stays up: handoff window keeps Bot work open.
+    server.push(after[0]!)
+    await vi.waitFor(async () => {
+      const bg = (await sessions.snapshot(work.sessionId)).session.background ?? []
+      expect(bg.some((task) => task.status === 'completed')).toBe(true)
+    })
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+    // 2. Inbox report arrives and runs its follow-up turn; once that ends, work can deliver.
+    server.push(after[1]!)
+    server.push(...after.slice(2))
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).workPending).toBeFalsy())
+    expect(sessions.sessionHoldReason(work.sessionId)).toBe('background')
+  })
+
+  it('releases Bot work after handoff timeout when a persistent service stays running and no report arrives', async () => {
+    const { server, sessions, work, acpId, summaries } = await startOpenCodeBotWork(25)
+
+    server.push(
+      about('session.execution.started', acpId),
+      created(
+        shell('sh_svc', acpId, {
+          command: 'npm run dev',
+          metadata: { sessionID: acpId, background: true, persistent: true },
+        }),
+      ),
+      created(
+        shell('sh_build', acpId, {
+          command: 'pnpm build',
+          metadata: { sessionID: acpId, background: true },
+        }),
+      ),
+      about('session.execution.succeeded', acpId),
+    )
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+    server.push(exited('sh_build', 0))
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+    const beforeTimeout = summaries.length
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).workPending).toBeFalsy())
+    expect(
+      summaries
+        .slice(beforeTimeout)
+        .some((item) => item.id === work.sessionId && !item.workPending),
+    ).toBe(true)
+    expect(sessions.sessionHoldReason(work.sessionId)).toBe('background')
+  })
+
+  it('keeps Bot work open when the last subagent ends before its report while a persistent service runs', async () => {
+    const { server, sessions, work, acpId } = await startOpenCodeBotWork(25)
+
+    server.push(
+      about('session.execution.started', acpId),
+      created(
+        shell('sh_svc', acpId, {
+          command: 'npm run dev',
+          metadata: { sessionID: acpId, background: true, persistent: true },
+        }),
+      ),
+      about('session.created', 'ses_sub', { parentID: acpId }),
+      about('session.execution.started', 'ses_sub'),
+      about('session.execution.succeeded', acpId),
+    )
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+    // Subagent finishes before its report reaches the root session: must stay open during handoff.
+    server.push(about('session.execution.succeeded', 'ses_sub'))
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+
+    // Once handoff settles without a report, only the persistent service remains and work delivers.
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).workPending).toBeFalsy())
+    expect(sessions.sessionHoldReason(work.sessionId)).toBe('background')
+  })
 })
