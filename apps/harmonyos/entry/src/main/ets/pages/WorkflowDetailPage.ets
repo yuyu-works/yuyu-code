@@ -315,7 +315,13 @@ export struct WorkflowDetailPage {
       this.removing = true;
       this.errorText = '';
       try {
-        const result = await removeBrokenWorkflowFile(this.store, this.hostId, target, current);
+        const result = await removeBrokenWorkflowFile(
+          () => this.store.requireHostClient(this.hostId),
+          target,
+          current,
+          (): string | undefined => this.store.hostById(this.hostId)?.version,
+          (): void => { void this.store.refreshWorkflows(this.hostId); },
+        );
         if (this.closed) return;
         if (result.outcome === 'removed') {
           this.onBack();

@@ -17,7 +17,6 @@ import type {
   WorkflowProblem,
   WorkflowStep,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
 import type { HostSessions } from '../state/HostSessions';
 
@@ -261,15 +260,16 @@ export function matchesBrokenWorkflowTarget(
 }
 
 export async function removeBrokenWorkflowFile(
-  store: AppStore,
-  hostId: string,
+  getClient: () => HostSessions,
   target: BrokenWorkflowTarget,
   current: () => boolean,
+  hostVersion: () => string | undefined,
+  refreshWorkflows: () => void,
 ): Promise<BrokenWorkflowRemovalResult> {
   if (!current()) return { outcome: 'cancelled' };
   let client: HostSessions;
   try {
-    client = store.requireHostClient(hostId);
+    client = getClient();
   } catch {
     return { outcome: current() ? 'failed' : 'cancelled' };
   }
@@ -283,7 +283,7 @@ export async function removeBrokenWorkflowFile(
   } catch (error) {
     if (!current()) return { outcome: 'cancelled' };
     if (error instanceof HostCallError && error.code === 'not_found') {
-      void store.refreshWorkflows(hostId);
+      refreshWorkflows();
       return { outcome: 'changed' };
     }
     if (error instanceof HostCallError && (error.code === 'unknown_method' || error.code === 'method_not_found')) {
@@ -296,8 +296,8 @@ export async function removeBrokenWorkflowFile(
 
   if (!current()) return { outcome: 'cancelled' };
   if (latestFile === undefined) return { outcome: 'failed' };
-  if (!matchesBrokenWorkflowTarget(latestFile.entry, target, store.hostById(hostId)?.version)) {
-    void store.refreshWorkflows(hostId);
+  if (!matchesBrokenWorkflowTarget(latestFile.entry, target, hostVersion())) {
+    refreshWorkflows();
     return { outcome: 'changed', latestFile };
   }
 

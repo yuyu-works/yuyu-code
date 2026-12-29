@@ -102,7 +102,13 @@ export struct WorkflowFileProblem {
     this.confirming = false;
     this.removing = true;
     try {
-      const result = await removeBrokenWorkflowFile(this.store, this.hostId, target, current);
+      const result = await removeBrokenWorkflowFile(
+        () => this.store.requireHostClient(this.hostId),
+        target,
+        current,
+        (): string | undefined => this.store.hostById(this.hostId)?.version,
+        (): void => { void this.store.refreshWorkflows(this.hostId); },
+      );
       if (this.closed) return;
       if (result.outcome === 'changed') {
         const message = brokenWorkflowChangedText(this.lang);
