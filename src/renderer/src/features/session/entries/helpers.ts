@@ -1,4 +1,4 @@
-import { ALREADY_ANSWERED } from '@shared/agent-host'
+import { ALREADY_ANSWERED, type HostParams } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
 import type { ToolDrawing } from '@shared/drawing'
 import { hookFailureSummary, parseHookFailureEntry } from '@shared/hook-failure'
@@ -21,6 +21,7 @@ import { basename, duration, relativePath } from '@renderer/lib/format'
 import { errorCode, host } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { noteOwnAnswer, pendingAnswer } from '@renderer/lib/own-answers'
 import { usePluginRefsStore } from '@renderer/stores/plugin-refs'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTerminalsStore } from '@renderer/stores/terminals'
@@ -195,6 +196,13 @@ export function labelText(label: ToolLabel): string {
   return `${label.verb}${separator}${target}`
 }
 
+// The same request can be open in a session, the request bar and the inbox at once.
+async function submitPermission(params: HostParams<'permissions.respond'>): Promise<void> {
+  const key = JSON.stringify(['permission', params.sessionId, params.requestId])
+  if (pendingAnswer(key)) throw new Error(i18n.t('session:agentStart.sending'))
+  return noteOwnAnswer(key, host('permissions.respond', params))
+}
+
 /** An option's answer; `note` goes with an option that takes one, such as keeping on planning. */
 export function respondToPermission(
   sessionId: string,
@@ -202,7 +210,7 @@ export function respondToPermission(
   optionId: string,
   note?: string,
 ) {
-  return host('permissions.respond', {
+  return submitPermission({
     sessionId,
     requestId,
     optionId,
@@ -212,7 +220,7 @@ export function respondToPermission(
 
 /** An MCP server's form, submitted with its values. */
 export function respondWithValues(sessionId: string, requestId: string, values: FormValues) {
-  return host('permissions.respond', { sessionId, requestId, values })
+  return submitPermission({ sessionId, requestId, values })
 }
 
 /** The answers to an ask's questions, only those given; none at all skips every one. */
@@ -221,7 +229,7 @@ export function respondToQuestions(
   requestId: string,
   answers: QuestionAnswer[],
 ) {
-  return host('permissions.respond', { sessionId, requestId, answers })
+  return submitPermission({ sessionId, requestId, answers })
 }
 
 /**

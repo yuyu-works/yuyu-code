@@ -47,6 +47,7 @@ import {
   type InboxWaitingPager,
 } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { replySource } from '@renderer/features/inbox/message-actions'
 import { EntryRequestBody } from '@renderer/features/inbox/request-card'
 import {
   undoRequest,
@@ -86,10 +87,10 @@ import {
   openSession,
   openTask,
   setInboxShownBot,
-  useViewStore,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
+import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
 import './overview-inbox.css'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
@@ -101,29 +102,6 @@ const INBOX_LIST_GLIDE = rowGlide(
 )
 const THIS_WORK_GLIDE = rowGlide('.k-ib-att')
 const REQUEST_UNDO_MS = 4_000
-
-function isWindowInForeground(): boolean {
-  if (typeof document === 'undefined') return true
-  if (document.visibilityState === 'hidden') return false
-  if (typeof document.hasFocus === 'function') return document.hasFocus()
-  return true
-}
-
-function useWindowForeground(): boolean {
-  const [foreground, setForeground] = useState(isWindowInForeground)
-  useEffect(() => {
-    const sync = () => setForeground(isWindowInForeground())
-    document.addEventListener('visibilitychange', sync)
-    window.addEventListener('focus', sync)
-    window.addEventListener('blur', sync)
-    return () => {
-      document.removeEventListener('visibilitychange', sync)
-      window.removeEventListener('focus', sync)
-      window.removeEventListener('blur', sync)
-    }
-  }, [])
-  return foreground
-}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -178,8 +156,7 @@ export function OverviewInboxView({
 }) {
   const { t, i18n } = useTranslation('overview')
   const now = useNow()
-  const overviewVisible = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
-  const inForeground = useWindowForeground() && overviewVisible
+  const inForeground = useOverviewForeground()
 
   const selectedInboxItemKey = useInboxUiStore((s) => s.selectedInboxItemKey)
   const pendingMessage = useInboxUiStore((s) => s.pendingMessage)
@@ -206,6 +183,7 @@ export function OverviewInboxView({
   })
   const [requestUndo, setRequestUndo] = useState<RequestUndoRecord | null>(null)
   const requestUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastSubmitted = useRef<string | null>(null)
 
   const clearRequestUndo = useCallback(() => {
     if (requestUndoTimerRef.current !== null) {
@@ -215,7 +193,13 @@ export function OverviewInboxView({
     setRequestUndo(null)
   }, [])
 
-  useEffect(() => () => clearRequestUndo(), [clearRequestUndo])
+  useEffect(
+    () => () => {
+      lastSubmitted.current = null
+      clearRequestUndo()
+    },
+    [clearRequestUndo],
+  )
 
   // Clear temporary manual-unread and news-hold state when leaving the Inbox tab.
   useEffect(
@@ -327,11 +311,19 @@ export function OverviewInboxView({
   // Report visible reading-pane sender key accurately so Back on narrow windows stops suppressing
   // toasts for that sender (#12868), and report visible Bot id to `view` store.
   const readingVisible = (!narrow || narrowOpened) && selectedItem !== null
+  const handOff =
+    readingVisible && selectedItem.readerKind === 'inbox' && selectedItem.sender?.hasHandOff
+      ? selectedItem.sender
+      : null
+  const message = useMemo(
+    () => (handOff ? { identity: replySource(handOff), title: handOff.headline } : undefined),
+    [handOff],
+  )
   const {
     ref: requestRef,
     pause,
     handlers,
-  } = useRequestPause(readingVisible ? (selectedItem?.primaryRequest ?? null) : null)
+  } = useRequestPause(readingVisible ? selectedItem.primaryRequest : null, message)
   const visibleSenderKey =
     readingVisible && selectedItem?.readerKind === 'inbox'
       ? (selectedItem?.senderKey ?? null)
@@ -384,8 +376,12 @@ export function OverviewInboxView({
 
     if (!sessionNeedsRead && unreadIds.length === 0) return
     const timer = setTimeout(() => {
-      const view = useViewStore.getState()
-      if (!isWindowInForeground() || view.main.kind !== 'overview' || view.settings.open) return
+      if (!canReadOverview()) return
+      const ui = useInboxUiStore.getState()
+      if (ui.readingPaneSenderKey !== sender.key || ui.heldUnreadSenderKey === sender.key) return
+      const { byId, hosts } = useAgentInboxStore.getState()
+      const item = sender.latest
+      if (item && (byId[item.id] !== item || (hosts[item.id] ?? null) !== sender.hostId)) return
       for (const id of unreadIds) {
         tried.add(id)
         void useAgentInboxStore.getState().markRead(id, false)
@@ -474,8 +470,20 @@ export function OverviewInboxView({
     )
   }, [selectedInboxItemKey, selectedSenderKey, pendingMessage])
 
+  // One row can receive another request while an answer is on its way.
+  const reading = useRef(selectedItem)
+  useLayoutEffect(() => {
+    reading.current = selectedItem
+    return () => {
+      reading.current = null
+    }
+  }, [selectedItem])
+
   const handleRequestAnswered = useCallback(
     (record: RequestUndoRecord, item: OverviewInboxItem) => {
+      // The host can advance the reader before its receipt arrives. Keep Undo for the
+      // last submission, but never replace a newer submission's Undo or move its reader.
+      if (lastSubmitted.current !== record.key) return
       if (requestUndoTimerRef.current !== null) clearTimeout(requestUndoTimerRef.current)
       setRequestUndo(record)
       requestUndoTimerRef.current = setTimeout(() => {
@@ -483,11 +491,19 @@ export function OverviewInboxView({
         setRequestUndo(null)
       }, REQUEST_UNDO_MS)
 
+      const visible = reading.current
+      if (
+        selectionChanged() ||
+        visible?.key !== item.key ||
+        visible.primaryRequest?.key !== record.key
+      )
+        return
+
       // Stay on the same target if it still has another blocking request or open hand-off;
       // otherwise advance to the next waiting item automatically.
-      const remainingReqs = item.allRequests.filter((r) => r.key !== record.key)
-      const hasOpenSenderTodo = Boolean(item.sender?.hasHandOff && !item.sender.isMuted)
-      if (!selectionChanged() && remainingReqs.length === 0 && !hasOpenSenderTodo) {
+      const remainingReqs = visible.allRequests.filter((r) => r.key !== record.key)
+      const hasOpenSenderTodo = Boolean(visible.sender?.hasHandOff && !visible.sender.isMuted)
+      if (remainingReqs.length === 0 && !hasOpenSenderTodo) {
         advanceWaitingFrom(item.key)
       }
     },
@@ -790,6 +806,9 @@ export function OverviewInboxView({
           pager={waitingPager}
           replyInputRef={replyInputRef}
           onBack={closeNarrowMessage}
+          onSending={(sending) => {
+            if (sending) lastSubmitted.current = selectedItem.primaryRequest!.key
+          }}
           onAnswered={(rec) => handleRequestAnswered(rec, selectedItem)}
           onAnswerFailed={handleRequestAnswerFailed}
           onEnlargeDecision={openDecisionCompare}
@@ -1010,6 +1029,7 @@ function WaitingRequestReader({
   pager,
   replyInputRef,
   onBack,
+  onSending,
   onAnswered,
   onAnswerFailed,
   onEnlargeDecision,
@@ -1019,6 +1039,7 @@ function WaitingRequestReader({
   pager: InboxWaitingPager | null
   replyInputRef: React.RefObject<HTMLInputElement | null>
   onBack: () => void
+  onSending: (sending: boolean) => void
   onAnswered: (record: RequestUndoRecord) => void
   onAnswerFailed: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
@@ -1151,6 +1172,7 @@ function WaitingRequestReader({
                 ts={ts}
                 omitQuestionHeading
                 preferToolNameHeading
+                onSending={onSending}
                 onAnswered={onAnswered}
                 onAnswerFailed={onAnswerFailed}
                 onEnlargeDecision={onEnlargeDecision}
@@ -1353,6 +1375,7 @@ function WaitingTaskReader({
             {taskView ? (
               <NeedCards
                 view={taskView}
+                pauseOnShow
                 inlineDocumentPreview
                 compactReviewHeader
                 onOpenArtifact={openArtifact}

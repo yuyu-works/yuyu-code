@@ -50,10 +50,12 @@ export function InboxSubItemsList({
       const trimmed = raw.trim()
       if (trimmed) {
         onPick(subId, { text: trimmed, label: trimmed })
+      } else if (picks[subId]?.text && picks[subId]?.choiceId === undefined) {
+        onPick(subId, null)
       }
       setEditing(null)
     },
-    [onPick],
+    [onPick, picks],
   )
 
   const cancelOwn = useCallback(() => {

@@ -18,10 +18,7 @@ import {
   useInboxSenders,
   type InboxSenderRow,
 } from '@renderer/features/inbox/senders-model'
-import {
-  optimisticallyClearedSessions,
-  useInboxRequestsStore,
-} from '@renderer/features/inbox/use-requests'
+import { useClearedInboxSessions } from '@renderer/features/inbox/use-requests'
 import { displayActivityText } from '@shared/yuyu/tool-labels'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { projectNameHints } from '@renderer/features/session/project-names'
@@ -781,8 +778,6 @@ export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
   const sessionsById = useSessionsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
   const projects = useProjectsStore((s) => s.projects)
-  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
-  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -796,10 +791,7 @@ export function useOverviewWaitingTargets(): OverviewWaitingTarget[] {
     () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
     [others],
   )
-  const clearedSessionIds = useMemo(
-    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
-    [answeredOptimistic, sessionsById, requestBuckets],
-  )
+  const clearedSessionIds = useClearedInboxSessions(sessionsById)
 
   return useMemo(
     () =>
@@ -876,8 +868,6 @@ export function useOverviewModel(
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
   const tasksById = useTasksStore((s) => s.summaries)
-  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
-  const requestBuckets = useInboxRequestsStore((s) => s.bySession)
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostOrder = useViewStore((s) => s.hostOrder)
@@ -891,10 +881,7 @@ export function useOverviewModel(
     () => new Set(others.filter((h) => isAway(h.connection)).map((h) => h.id)),
     [others],
   )
-  const clearedSessionIds = useMemo(
-    () => optimisticallyClearedSessions(answeredOptimistic, sessionsById, requestBuckets),
-    [answeredOptimistic, sessionsById, requestBuckets],
-  )
+  const clearedSessionIds = useClearedInboxSessions(sessionsById)
 
   return useMemo(() => {
     const ownership = getProjectOwnershipIndex(projects)

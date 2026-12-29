@@ -637,14 +637,15 @@ export const OverviewRow = memo(function OverviewRow({
         data-overview-row={item.key}
         data-flow={isFlow ? '' : undefined}
         data-menu={menuOpen ? '' : undefined}
-        aria-current={selected || picked ? 'true' : undefined}
+        aria-current={selected ? 'true' : undefined}
+        aria-pressed={pickMode ? picked : undefined}
         onClick={handleRowActivate}
         onKeyDown={(e) => {
           if (renaming) return
           if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
-            handleRowActivate()
+            if (!e.repeat) handleRowActivate()
           }
         }}
       >

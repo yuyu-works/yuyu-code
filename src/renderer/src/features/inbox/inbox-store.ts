@@ -107,6 +107,7 @@ export interface OptimisticInboxCommit {
 export interface ScheduleInboxCommitInput {
   senderKey: string
   messageKey: string
+  draftKey?: string
   bannerLabel: string
   bannerTitle?: string
   bannerDetail?: string
@@ -158,7 +159,7 @@ interface InboxUiStore {
   seenCollapsed: boolean
   /** Optimistic replies sent from Inbox keyed by senderKey, paired with the item id. */
   sentReplies: Record<string, { itemId: string; entries: OptimisticReplyEntry[] }>
-  /** Unsent reply drafts isolated per message key (`item.id` or `sender.key`). */
+  /** Unsent replies keyed by the question as displayed, including its owner and run. */
   drafts: Record<string, string>
   /** Unsent sub-item selections isolated per message key (`item.id`). */
   itemPicks: Record<string, Record<string, InboxSubItemPick>>
@@ -456,7 +457,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
         get().removeReply(senderKey, replyBubble.itemId, replyId)
       }
       if (savedDraft) {
-        get().restoreDraftIfEmpty(messageKey, savedDraft)
+        get().restoreDraftIfEmpty(input.draftKey ?? messageKey, savedDraft)
       }
       if (savedPicks && Object.keys(savedPicks).length > 0) {
         get().restoreItemPicksIfEmpty(messageKey, savedPicks)

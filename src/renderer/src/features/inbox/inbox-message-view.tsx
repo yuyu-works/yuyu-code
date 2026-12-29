@@ -84,7 +84,7 @@ import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
 import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
-import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
+import { inboxLaterPresets, laterPresetLabelKey } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
 import {
   localizeAutoFailedInboxItem,
@@ -312,6 +312,10 @@ export function InboxSenderTopBar({
   const canOpenSession =
     sender.sender.kind !== 'bot' &&
     Boolean(sender.sessionId || sender.sender.kind === 'routine' || sender.sender.kind === 'task')
+  const canRemove =
+    sender.supportsSenderControls ||
+    sender.latest?.status === 'open' ||
+    sender.earlier.some((item) => item.status === 'open')
 
   const handleMarkUnread = useCallback(async () => {
     useInboxUiStore.getState().holdSenderUnread(sender.key)
@@ -343,6 +347,7 @@ export function InboxSenderTopBar({
     try {
       const before = useInboxUiStore.getState()
       const result = await useAgentInboxStore.getState().removeSender(hostId, targetSender, itemIds)
+      if (result.usedFallback && !result.removedIds.length) return
       const after = useInboxUiStore.getState()
       if (
         before.selectedSenderKey === after.selectedSenderKey &&
@@ -471,11 +476,15 @@ export function InboxSenderTopBar({
                 {sender.isMuted ? t('inbox.menu.unmuteSender') : t('inbox.menu.muteSender')}
               </DropdownMenuItem>
             )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => void handleRemoveSender()}>
-              <MenuGlyph icon={Delete02Icon} />
-              {t('inbox.menu.removeFromInbox')}
-            </DropdownMenuItem>
+            {canRemove && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => void handleRemoveSender()}>
+                  <MenuGlyph icon={Delete02Icon} />
+                  {t('inbox.menu.removeFromInbox')}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </BarGroup>
@@ -504,25 +513,6 @@ interface AttachmentRowSpec {
 type SubmitReplyInput =
   | { kind: 'text'; text: string }
   | { kind: 'option'; optionId: string; optionLabel: string; noteText?: string }
-
-type InboxLaterLabelKey =
-  | 'inbox.later.oneHour'
-  | 'inbox.later.tonight'
-  | 'inbox.later.tomorrowMorning'
-  | 'inbox.later.nextMonday'
-
-function laterPresetLabelKey(id: InboxLaterPresetId): InboxLaterLabelKey {
-  switch (id) {
-    case 'oneHour':
-      return 'inbox.later.oneHour'
-    case 'tonight':
-      return 'inbox.later.tonight'
-    case 'tomorrowMorning':
-      return 'inbox.later.tomorrowMorning'
-    case 'nextMonday':
-      return 'inbox.later.nextMonday'
-  }
-}
 
 export function InboxMessageView({
   sender,
@@ -631,7 +621,11 @@ export function InboxMessageView({
     }
   }, [embedded, messageKey])
 
-  const draft = useInboxUiStore((s) => s.drafts[messageKey] ?? '')
+  const sendingItems = useInboxUiStore((s) =>
+    s.optimisticCommits.some(
+      ({ overlay }) => overlay.kind === 'partial' && overlay.itemId === itemId,
+    ),
+  )
   const rawPicks = useInboxUiStore((s) => s.itemPicks[messageKey] ?? EMPTY_PICKS)
   const busy = useInboxUiStore((s) => Boolean(s.busyBySender[sender.key]))
   const setDraft = useInboxUiStore((s) => s.setDraft)
@@ -642,7 +636,7 @@ export function InboxMessageView({
   const sentReplies = useInboxUiStore((s) => s.sentReplies)
   const recordReply = useInboxUiStore((s) => s.recordReply)
   const removeReply = useInboxUiStore((s) => s.removeReply)
-  const { canSend, scheduleCommit, selectionSource } = useMessageActions(sender, draft)
+  const { canSend, scheduleCommit, selectionSource, draft } = useMessageActions(sender)
   const selectSender = useInboxUiStore((s) => s.selectSender)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
 
@@ -1091,7 +1085,7 @@ export function InboxMessageView({
         expectsWork: willWakeSession,
         restored: wasArchived && willWakeSession,
       })
-      setDraft(targetMessageKey, '')
+      setDraft(selectionSource, '')
       try {
         if (latest && latest.status === 'open') {
           await useAgentInboxStore
@@ -1110,7 +1104,7 @@ export function InboxMessageView({
         }
       } catch (caught) {
         removeReply(targetSenderKey, targetMessageKey, replyId)
-        if (trimmedText) restoreDraftIfEmpty(targetMessageKey, trimmedText)
+        restoreDraftIfEmpty(selectionSource, draft || trimmedText)
         toast(sendErrorMessage(caught), undefined, { tone: 'warning' })
       } finally {
         setSenderBusy(targetSenderKey, false)
@@ -1121,6 +1115,8 @@ export function InboxMessageView({
       sender,
       messageKey,
       latest,
+      selectionSource,
+      draft,
       setSenderBusy,
       recordReply,
       setDraft,
@@ -1145,7 +1141,7 @@ export function InboxMessageView({
       const bannerLabel = t('inbox.undo.replied', { name: sender.name, text: shortReply })
       const bannerDetail = t('inbox.undo.actionReplied', { text: shortReply })
       const savedDraft = draft
-      setDraft(targetMessageKey, '')
+      setDraft(selectionSource, '')
 
       if (isReminderOnly && sender.dueReminder) {
         const rem = sender.dueReminder
@@ -1204,6 +1200,7 @@ export function InboxMessageView({
       sender,
       messageKey,
       draft,
+      selectionSource,
       isReminderOnly,
       latest,
       t,
@@ -1256,7 +1253,7 @@ export function InboxMessageView({
     const savedPicks = { ...activePicks }
     const isPartial = orderedAnswers.length > 0 && orderedAnswers.length < unansweredSubItems.length
 
-    setDraft(targetMessageKey, '')
+    setDraft(selectionSource, '')
     if (isPartial) {
       for (const entry of orderedAnswers) setItemPick(targetMessageKey, entry.itemId, null)
     } else {
@@ -1324,6 +1321,7 @@ export function InboxMessageView({
     sender.name,
     sender.sessionId,
     messageKey,
+    selectionSource,
     t,
     setDraft,
     setItemPick,
@@ -1478,7 +1476,7 @@ export function InboxMessageView({
     : ''
 
   const showLaterControl = hasUnansweredItems || isHandOffTodo || isFailedTodo || isReminderOnly
-  const itemsSendDisabled = pickedCount === 0 && draft.trim().length === 0
+  const itemsSendDisabled = sendingItems || (pickedCount === 0 && draft.trim().length === 0)
   const itemsSendLabel =
     pickedCount > 0 && pickedCount < unansweredSubItems.length
       ? t('inbox.items.sendPartial', { count: pickedCount })
@@ -1490,14 +1488,8 @@ export function InboxMessageView({
       onOpenChange={(open) => setLaterMenuFor(open ? messageKey : null)}
     >
       <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            className="k-ib-btn k-ib-later"
-            disabled={busy}
-            aria-haspopup="menu"
-          />
-        }
+        disabled={busy || sendingItems}
+        render={<button type="button" className="k-ib-btn k-ib-later" aria-haspopup="menu" />}
       >
         <Icon icon={Clock01Icon} size={15} stroke={1.8} />
         <span>{t('inbox.actions.snooze')}</span>
@@ -1595,7 +1587,7 @@ export function InboxMessageView({
                   placeholder={t('inbox.items.notePlaceholder')}
                   aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
                   dir="auto"
-                  onChange={(e) => setDraft(messageKey, e.target.value)}
+                  onChange={(e) => setDraft(selectionSource, e.target.value)}
                   onBlur={() => ime.reset()}
                   onCompositionStart={() => ime.onCompositionStart()}
                   onCompositionEnd={() => ime.onCompositionEnd()}
@@ -1638,7 +1630,7 @@ export function InboxMessageView({
                   }
                   aria-label={t('inbox.reply.ariaLabel', { name: sender.name })}
                   dir="auto"
-                  onChange={(e) => setDraft(messageKey, e.target.value)}
+                  onChange={(e) => setDraft(selectionSource, e.target.value)}
                   onBlur={() => ime.reset()}
                   onCompositionStart={() => ime.onCompositionStart()}
                   onCompositionEnd={() => ime.onCompositionEnd()}
@@ -1811,7 +1803,7 @@ export function InboxMessageView({
 
           {latest?.items && latest.items.length > 0 && (
             <InboxSubItemsList
-              messageKey={messageKey}
+              messageKey={selectionSource}
               items={latest.items}
               sessionId={latest.sessionId}
               picks={activePicks}
