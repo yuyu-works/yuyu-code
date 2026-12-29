@@ -146,11 +146,25 @@ extension HostClient {
       "artifacts.resolve", ["id": .string(id), "threadId": .string(threadId), "resolved": .bool(resolved)])
   }
 
-  /// The user sent the threads to a session.
-  public func markSent(_ id: String, threadIds: [String], sessionId: String) async throws {
-    try await send(
-      "artifacts.markSent",
-      ["id": .string(id), "threadIds": .array(threadIds.map(JSONValue.string)), "sessionId": .string(sessionId)])
+  /// yuyu: Scope marking to stored comment identities, even if a reply arrives after the last read.
+  func markSent(_ id: String, snapshots: [CommentThreadSnapshot], sessionId: String) async throws {
+    var params: JSONObject = [
+      "id": .string(id), "threadIds": .array(snapshots.map { .string($0.threadId) }), "sessionId": .string(sessionId),
+    ]
+    var scopes: [JSONValue] = []
+    for snapshot in snapshots where snapshot.hasIndices {
+      var refs: [JSONValue] = []
+      for comment in snapshot.userComments where comment.sentAt == nil {
+        guard let n = comment.n, n >= 0, let createdAt = Int(exactly: comment.createdAt), createdAt >= 0 else {
+          throw HostRequestError(code: "internal", message: t("The host sent a malformed answer."))
+        }
+        refs.append(["n": .int(n), "createdAt": .int(createdAt)])
+      }
+      scopes.append(["threadId": .string(snapshot.threadId), "comments": .array(refs)])
+    }
+    // A host without per-comment indices only supports marking a freshly rechecked whole thread.
+    if !scopes.isEmpty { params["sentComments"] = .array(scopes) }
+    try await send("artifacts.markSent", .object(params))
   }
 
   // MARK: Export

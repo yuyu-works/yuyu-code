@@ -110,9 +110,8 @@ private fun RequestPages(place: ErrandPlace, request: RequestView) {
         RequestStage.CHOSEN, RequestStage.COMPARING, RequestStage.MATCHED -> COMPARING_PAUSE_MS
         RequestStage.CONFIRMING, RequestStage.TIMED_OUT -> null
     }
-    if (pauseMs != null) {
-        LookAfterRequest(place.app, place.view.id, if (place.view.isRestoring) RESTORING_PAUSE_MS else pauseMs)
-    }
+    // The directory retries a restore even while this page is open.
+    if (pauseMs != null && !place.view.isRestoring) LookAfterRequest(place.app, place.view.id, pauseMs)
     when (request.stage) {
         RequestStage.SENDING, RequestStage.WAITING -> WaitingPages(place, request)
         RequestStage.READY, RequestStage.CHOSEN -> CheckPages(place, request)
@@ -691,7 +690,7 @@ private fun AskTroublePage(place: ErrandPlace, trouble: TeamTrouble) {
             },
         )
         TeamTrouble.RESTORING -> {
-            WhileShown(team) {
+            WhileShown(app, team) {
                 delay(RESTORING_PAUSE_MS)
                 retry()
             }
@@ -853,7 +852,7 @@ private val SMALLEST_CODE = 176.dp
 private val EASY_CODE = 210.dp
 private val LARGEST_CODE = 244.dp
 private const val COMPARING_CLOCK_MS = 5_000L
-private const val RESTORING_PAUSE_MS = 30_000L
+private const val RESTORING_PAUSE_MS = 10 * 60_000L
 private const val LISTING_PAUSE_MS = 10_000L
 private const val FRESH_MINUTES = 47 * 60L
 

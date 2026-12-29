@@ -825,6 +825,9 @@ sealed class GenUiNode {
                     val bind = obj.str("bind") ?: return Unknown(id, vis, type)
                     val min = obj.double("min")?.takeIf { it.isFinite() } ?: 0.0
                     val max = obj.double("max")?.takeIf { it.isFinite() && it > min } ?: (min + 100.0)
+                    // Compose computes the span in Float, including the subtraction.
+                    val span = max.toFloat() - min.toFloat()
+                    if (!span.isFinite() || span <= 0f) return Unknown(id, vis, type)
                     val marks = obj.arr("marks")?.mapNotNull { el ->
                         val mObj = el as? JsonObject ?: return@mapNotNull null
                         val v = mObj.double("value")?.takeIf { it.isFinite() } ?: return@mapNotNull null

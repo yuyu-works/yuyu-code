@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -727,6 +727,7 @@ test('Home owns one top bar and opens the exact computer, Bot and chat', () => {
   for (const [open, expected] of [
     [bar.onOpenSettings, { kind: 'you' }], [bar.onOpenOverview, { kind: 'need' }],
     [bar.onOpenSearch, { kind: 'search' }], [bar.onManageComputers, { kind: 'computers' }],
+    [() => home.onOpenHost('b'), { kind: 'computers', hostId: 'b' }],
     [usage.onTap, { kind: 'usage', hostId: 'a' }],
     [() => home.onOpenBot('b', 'same'), { kind: 'botAbout', hostId: 'b', botId: 'same' }],
     [() => home.onOpenBotChats('b', 'same', 'sent', 'a', '/work'),
@@ -826,7 +827,7 @@ test('new routes preserve source, computer and chat, even on the wide layout', (
     assert.equal(page.topRoute(), search);
   }
   nav.openBot('a', 'same');
-  assert.equal(page.topRoute().kind, 'bot_hub');
+  assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'a', botId: 'same' });
   page.onBackPress();
   assert.equal(page.topRoute(), search);
   nav.openPage({ kind: 'computers', hostId: 'b' });
@@ -1664,6 +1665,16 @@ function waitingRoutine(width = 1366) {
   return { page, store, run, securityLock, accountSession, sent, card, type, cover, back, read, ready, sheet };
 }
 
+test('a routine link belongs to the route after the waiting row goes away', () => {
+  const f = waitingRoutine();
+  const visible = f.sheet().linkPage();
+  f.run.status = 'running';
+  assert.equal(f.sheet(), undefined);
+  assert.equal(visible(), true);
+  f.page.popRoute();
+  assert.equal(visible(), false);
+});
+
 for (const via of ['requests', 'search']) {
   test('an unfinished routine answer survives ' + via + ' but the old sender and secret do not', async () => {
     const f = waitingRoutine();
@@ -1878,6 +1889,20 @@ function routedChat(width, enabled = true) {
   return { page, store, show, link };
 }
 
+test('opening a routine in a Bot chat returns to that chat on Back', () => {
+  for (const width of [390, 1366]) {
+    const { page, show } = routedChat(width);
+    page.openBotChat('b', 'helper', 'side');
+    const source = page.topRoute();
+    show().onOpenRoutine('b', 'weekly');
+    const detail = page.topRoute();
+    assert.deepEqual([detail.kind, detail.hostId, detail.routineId], ['routine_detail', 'b', 'weekly']);
+    page.onBackPress();
+    assert.equal(page.topRoute(), source);
+    assert.equal(show().resolvedFullSessionId(), 'b/sess-side');
+  }
+});
+
 const incomingNotice = { action: 'open', sessionId: 'b/incoming', entryId: 'target', requestId: '', replyText: '' };
 
 for (const width of [390, 1366]) {
@@ -1932,16 +1957,110 @@ for (const width of [390, 1366]) {
   });
 }
 
-test('a session notice for a known Bot main conversation still goes to its home', async () => {
+test('a session notice for a known Bot main conversation visits its profile above the original chat', async () => {
   const { page, store } = phone(true, { noticedRequest });
   page.openBotChat('a', 'assistant', 'side');
+  const source = page.topRoute();
   store.findSession = () => ({ hostId: 'b', origin: 'bot_main', bot: { botId: 'helper' }, projectPath: '' });
   store.resolveBotHomeHost = () => 'b';
   store.hasPairedHost = () => true;
   store.botById = () => ({ id: 'helper' });
-  await page.handleNoticePress(incomingNotice);
+  await page.handleNoticePress({ ...incomingNotice, entryId: '' });
   const home = page.topRoute();
-  assert.deepEqual([home.kind, home.hostId, home.botId], ['bot_hub', 'b', 'helper']);
+  assert.deepEqual(home.parity, { kind: 'botAbout', hostId: 'b', botId: 'helper' });
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+  // While the chat list is still loading, keep the exact message in the session.
+  await page.handleNoticePress(incomingNotice);
+  assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
+  assert.equal(page.topRoute().entryId, incomingNotice.entryId);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+});
+
+for (const [width, height] of [[390, 900], [1366, 900], [820, 920]]) {
+  test('Bot links keep the owning computer and their source at width ' + width, () => {
+    const { page, store, link } = phone(true, {
+      sessionCardFeed: { destination: () => ({ hostId: 'b', botId: 'same' }) },
+    });
+    Object.assign(page, { viewportWidth: width, viewportHeight: height, sidebarOpenWide: true });
+    page.build = () => page.ShellLayout();
+    page.pushShell({ kind: 'search' });
+    const search = page.topRoute();
+    link({ kind: 'bot', hostId: 'b', botId: 'same' });
+    const about = page.topRoute();
+    assert.deepEqual(about.parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
+    assert.equal(about.parityOwner, page.shellOwner);
+    const visible = mountedComponents(page, YuyuShellPage).filter(p => p.pageVisible);
+    assert.deepEqual(visible.map(p => p.route.kind), ['botAbout']);
+    page.openBot('a', 'same');
+    assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'a', botId: 'same' });
+    page.onBackPress();
+    assert.equal(page.topRoute(), about);
+    page.onBackPress();
+    assert.equal(page.topRoute(), search);
+    link({ kind: 'session', cardOwner: 'me' });
+    assert.equal(page.topRoute().chatId, 'main');
+    page.onBackPress();
+    assert.equal(page.topRoute(), search);
+    link({ kind: 'session', hostId: 'b', sessionId: 'job', entryId: 'hit' });
+    assert.equal(page.topRoute().entryId, 'hit');
+    page.onBackPress();
+    assert.equal(page.topRoute(), search);
+    page.onBackPress();
+    assert.equal(page.activeBotId, '');
+    assert.equal(store.activeSessionId, null);
+  });
+}
+
+test('an external Bot job has a new profile parent while a message opens its exact chat', () => {
+  const { page, store, link } = phone();
+  store.findSession = id => ({ hostId: 'a', origin: id === 'a/job' ? 'bot_work' : 'bot_main',
+    bot: { botId: 'same' }, projectPath: '' });
+  store.resolveBotHomeHost = () => 'b';
+  store.hasPairedHost = id => id === 'b';
+  store.botById = () => ({ id: 'same', chats: [{ id: 'side', kind: 'user', sessionId: 'source' }] });
+  link({ kind: 'session', hostId: 'a', sessionId: 'job', entryId: 'hit' });
+  assert.equal(page.topRoute().sessionId, 'a/job');
+  page.onBackPress();
+  const profile = page.topRoute();
+  assert.deepEqual(profile.parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
+  assert.equal(profile.parityOwner, page.shellOwner);
+  link({ kind: 'session', hostId: 'a', sessionId: 'source', entryId: 'target' });
+  const chat = page.topRoute();
+  assert.deepEqual([chat.hostId, chat.botId, chat.chatId, chat.entryId], ['b', 'same', 'side', 'target']);
+  page.onBackPress();
+  assert.equal(page.topRoute(), profile);
+  page.onBackPress();
+  assert.equal(page.topRoute(), undefined);
+  assert.equal(store.activeSessionId, null);
+});
+
+test('leaving a filtered Bot list for a chat keeps its selected tab and query mounted', () => {
+  const { page } = phone();
+  page.pushShell({ kind: 'botChats', hostId: 'b', botId: 'helper', chatTab: 'sent', workHostId: 'a', workPath: '/p' });
+  const list = page.topRoute();
+  page.openBotChat('b', 'helper', 'side');
+  assert.ok(page.shellDetails().includes(list));
+  page.onBackPress();
+  assert.equal(page.topRoute(), list);
+});
+
+test('cold session and task links leave classic tree choices intact for the Home import', () => {
+  for (const enabled of [true, false]) {
+    const { page, store } = phone(enabled);
+    const expanded = [];
+    store.homeProjectStyle = 'tree';
+    store.findSession = () => ({ hostId: 'b', origin: 'user', projectPath: '/code' });
+    store.projectFor = () => ({ path: '/code' });
+    store.ensureHomeProjectExpanded = (host, path) => expanded.push([host, path]);
+    page.openSessionWithExternalPlan('b/incoming');
+    assert.equal(page.topRoute().sessionId, 'b/incoming');
+    page.openNeedItem({ kind: 'task', hostId: 'b', task: { id: 'job', projectPath: '/work' } });
+    assert.equal(page.topRoute().taskId, 'job');
+    assert.deepEqual(expanded, enabled ? [] : [['b', '/code'], ['b', '/work']]);
+  }
 });
 
 test('a session notice without a source still fills in a known project in drilldown', async () => {

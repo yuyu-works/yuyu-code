@@ -125,6 +125,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.BotDraftRoute
@@ -134,7 +135,6 @@ import com.anzhiyu.yuyucode.android.app.sendBotDraft
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
-import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
@@ -579,8 +579,7 @@ fun BotChatScreen(
                 if (!seenSessions.add(key)) continue
                 val proj = st.projects.firstOrNull { it.path == s.projectPath }?.name
                     ?: s.projectPath.substringAfterLast('/')
-                val work = findBotWorkRequest(botRequests, s.id, s.bot?.requestId)
-                    ?.takeIf { it.targetHostId.isNullOrBlank() || it.targetHostId == h.id }
+                val work = findBotWorkRequest(botRequests, s.id, s.bot?.requestId, workHostId = h.id, botId = bot.id)
                 if (work != null && isAskedInAnotherBotsChat(work, hostState.bots)) continue
                 out.add(
                     BotWorkApprovalItem(
@@ -1475,12 +1474,27 @@ fun BotChatScreen(
         }
     }
 
-    // Scroll to and highlight the target delivery card when opened from a delivery notification.
+    // Focus the forwarded request or the delivery that brought the user to this chat.
     val deliveryMotionEnabled = botMotionEnabled()
     var focusedDeliveryConsumed by remember(host.id, bot.id, focusRequestId) { mutableStateOf(false) }
     LaunchedEffect(focusRequestId, timelineItems, botHeaderCount, hostState.botRequests, focusedDeliveryConsumed) {
         val targetReq = focusRequestId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (focusedDeliveryConsumed || timelineItems.isEmpty()) return@LaunchedEffect
+        val cardId = hostState.botRequests.singleOrNull {
+            it.id == targetReq && isBotRequestAwaitingApproval(it) &&
+                (it.escalatedSessionId.isNullOrBlank() || it.escalatedSessionId == mainSessionId)
+        }?.escalatedEntryId
+        if (!cardId.isNullOrBlank()) {
+            val index = findTimelineIndexForEntry(cardId)
+            if (index >= 0) {
+                val dockIndex = dockMainPendingRequests.indexOfFirst { it.id == cardId }
+                if (dockIndex >= 0) sessionModel?.setActiveRequestIndex(dockIndex)
+                focusedDeliveryConsumed = true
+                initialScrollDone = true
+                jumpToWaitingCard(index, cardId, animated = deliveryMotionEnabled)
+            }
+            return@LaunchedEffect
+        }
         val match = findDeliveryTimelineTarget(
             items = timelineItems,
             requestId = targetReq,
@@ -2886,7 +2900,7 @@ fun BotChatScreen(
                                 val ask = workAsks[item.key]
                                 "${item.key}/${ask?.hostId}/${ask?.sessionId}/${ask?.request?.answerKey.orEmpty()}"
                             },
-                            answers = askedHost.answers,
+                            askedHost = askedHost,
                             activeIndex = safeIdx,
                             mode = dockMode,
                             hostState = allHostPairs.firstOrNull { it.first.id == askedHost.id }?.second ?: hostState,
@@ -2914,6 +2928,12 @@ fun BotChatScreen(
                                         payload = payload,
                                         fallbackClient = fallback?.client,
                                         fallbackSessionId = route.fallbackSessionId,
+                                        botWork = botWorkReplyRoute(
+                                            askedHost, ask.sessionId, host, ask.request,
+                                            askedHost.state.value.session(ask.sessionId)?.bot,
+                                            currentItem.workRequest, route,
+                                            taskId = currentItem.workRequest?.id,
+                                        ),
                                         onRestrictedFailure = { refusedAnswers[currentItem.key to ask.request.answerKey] = true },
                                         onAnswered = {
                                             app.requests.rereadSession(target, route.targetSessionId)
@@ -3355,6 +3375,7 @@ fun BotChatScreen(
         val ceiling = bot.chatCeiling(currentChat)
         val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
+            agentId = composerAgentId,
             option = resolvedModeOption,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
@@ -3404,6 +3425,7 @@ fun BotChatScreen(
                 }
                 scope.pickMode(
                     host.app?.lock,
+                    composerAgentId,
                     choice,
                     (resolvedModeOption.value as? ConfigValue.Text)?.value,
                     apply,
@@ -4157,7 +4179,7 @@ private fun BotWorkApprovalDock(
     opening: Boolean,
     /** Tells each of [items] apart by the request it waits on as well. */
     waitingIds: List<String>,
-    answers: RequestAnswerer,
+    askedHost: HostModel,
     activeIndex: Int,
     mode: BotWorkDockMode,
     hostState: HostUiState,
@@ -4178,7 +4200,7 @@ private fun BotWorkApprovalDock(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
         item = AnswerableItem(id = waitingIds[activeIndex], group = item.key, loading = direct == null) {
-            direct != null && answers.answeredHere(direct.ask.sessionId, direct.ask.request)
+            direct != null && askedHost.answers.answeredHere(direct.ask.sessionId, direct.ask.request)
         },
         waiting = waitingIds,
         keyboardUp = imeBottomPx > 0,
@@ -4318,6 +4340,8 @@ private fun BotWorkApprovalDock(
                                 RequestInteractiveContent(
                                     request = mode.ask.request,
                                     compact = true,
+                                    host = askedHost,
+                                    sessionId = mode.ask.sessionId,
                                     onAnswer = { decision, payload -> onAnswer(mode.ask, decision, payload) },
                                     onOpenSession = onOpenWorkSession.takeIf {
                                         when (val request = mode.ask.request) {
@@ -4757,6 +4781,7 @@ private fun BotComposerBar(
         ) {
             if (pendingMode != null && modeOption != null) {
                 ModeSwitchBanner(
+                    agentId = agentId,
                     option = modeOption,
                     pending = pendingMode,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
@@ -5011,6 +5036,7 @@ private fun BotComposerBar(
                     mode = { showLabel ->
                         if (modeOption != null) {
                             ComposerModeIconButton(
+                                agentId = agentId,
                                 option = modeOption,
                                 open = modePickerOpen,
                                 enabled = isOnline && !switchTaken,

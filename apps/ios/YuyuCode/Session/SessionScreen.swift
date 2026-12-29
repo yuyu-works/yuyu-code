@@ -2717,6 +2717,12 @@ private struct SessionKeyboardShortcutsModifier: ViewModifier {
       guard let permission = tool.permission,
         let option = SessionEscapePolicy.declineOption(in: permission.options)
       else { return nil }
+      if case .url(_, _, let url) = permission.elicitation {
+        return {
+          let link = model.elicitationLinks.approval(for: tool, page: ElicitationSite.web(url))
+          answerer.answerLink(link, open: false, workHost: model.host) {}
+        }
+      }
       return { answerer.permission(permission.requestId, option) }
     case .publish(let entry):
       return { answerer.deferPublish(entry.id) }

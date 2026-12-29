@@ -104,9 +104,15 @@ now does not show as out of reach.
 What was checked stays in `TeamStore`, encrypted, so that a team can be read without its server. The keys are
 in a store of their own for each server. Neither is part of a backup (`CredentialBackupTest`). Both are cleared
 when the checked records say that this phone is out of the team, and when the server has no such team for this
-account. In the second case `TeamDirectory` first asks whether the server is being put back from a backup, and
-keeps everything while it is. It goes on waiting for the team for a week after that, or until this account has
-taken up another invitation to it. A request of this phone to be let in is kept as well until the server is back.
+account. A team record read that returns HTTP 409 with `restore_replay_mode` keeps that team's data intact.
+For older servers, a missing team still triggers the server-wide restore probe. The phone keeps the last
+restore date until the team's records catch up. Signed removals take effect immediately. For a missing
+member, the phone waits a week from the last restore reply. After a restart it corrects any future date
+and requires two checks at least ten minutes apart before acting on a continued absence.
+
+The week and the ten minutes between automatic retries use elapsed time, including sleep. Other teams
+keep their usual schedule. Automatic reads pause in the background or offline and resume immediately
+in the foreground with a connection. Manual refreshes and changes bypass the retry delay.
 
 What the user does in a team also begins at `TeamDirectory`: joining it, asking for this phone to be let in,
 comparing digits, letting in or revoking a device, changing a key. A call ends with null, or with the

@@ -42,6 +42,8 @@ struct NewSessionView: View {
   @State private var noProject = false
   @State private var agentId = "claude-code"
   @State private var choice: NewSessionChoice?
+  @State private var previousAutomatic: NewSessionChoice?
+  @State private var unverifiedShare: PendingShare?
   private var explicitAgent: String? { choice?.id }
   /// Suggestions stay local until creation. A manual pick retires only its own suggestion.
   @State private var role: YuyuRole?
@@ -145,9 +147,13 @@ struct NewSessionView: View {
   /// The agent the session starts with; nil while the computer has none.
   private var account: NewSessionAccount? {
     guard settled, let place, place.id == hostId else { return nil }
+    if choice == nil, place.needsSessionAccountPick {
+      guard place.hasLiveSessionAgents, openedAccount == app.account.signedInId.value else { return nil }
+    }
     return NewSessionAccount(
       agents: agents, settings: place.hostSettings, last: agentId, explicit: choice,
-      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick)
+      waiting: place.waitingForSettings || place.changingAccount, requiresChoice: place.needsSessionAccountPick,
+      previousAutomatic: previousAutomatic)
   }
   private var agent: String? { account?.id }
   /// The draft's attachments while their host is the one the session starts on.
@@ -471,6 +477,11 @@ struct NewSessionView: View {
   private func follow(_ page: some View) -> some View {
     follow2(page)
       .onChange(of: host?.id, initial: true) { followHost() }
+      .onChange(of: verifiedShareLogin) { _, login in
+        guard let login, let agent = explicitAgent else { return }
+        choice = NewSessionChoice(id: agent, accountID: login)
+        unverifiedShare = nil
+      }
       .onDisappear {
         guard app.waitingForNewSession else { return }
         Task {
@@ -677,6 +688,8 @@ struct NewSessionView: View {
     roleEffort = nil
     taskPins = [:]
     choice = nil
+    previousAutomatic = nil
+    unverifiedShare = nil
     hostId = next.id
     let theirs = next.agents.menuAgents
     if !theirs.contains(where: { $0.id == agentId }),
@@ -721,6 +734,7 @@ struct NewSessionView: View {
   }
 
   private func selectAccount(_ id: String) {
+    unverifiedShare = nil
     choice = agents.first { $0.id == id }.map(NewSessionChoice.init) ?? NewSessionChoice(id: id, accountID: nil)
   }
 
@@ -925,8 +939,11 @@ struct NewSessionView: View {
         .layoutPriority(3)
         .disabled(host == nil)
         .accessibilityLabel("Add")
-      if workflow == nil, let mode {
-        ModeButton(mode: mode) { ModeMenu.items(mode) { pick(mode.id, .string($0)) } }.layoutPriority(1)
+      if workflow == nil, let agent, let mode {
+        ModeButton(mode: mode, agentId: agent) {
+          ModeMenu.items(mode, agentId: agent) { pick(mode.id, .string($0)) }
+        }
+        .layoutPriority(1)
       }
       Spacer(minLength: 0)
       if let place, agent == nil, !place.waitingForSettings, !place.changingAccount,
@@ -1327,6 +1344,9 @@ struct NewSessionView: View {
 
   private func followPrepared() async {
     guard let host, let account else { return }
+    if choice == nil, let status = agents.first(where: { $0.id == account.id }) {
+      previousAutomatic = NewSessionChoice(status)
+    }
     let key = startKey
     let project = project
     setting = []
@@ -1506,6 +1526,16 @@ struct NewSessionView: View {
     return WorktreeChoice.shared.hold(host: host.id, project: project)
   }
 
+  /// The live agent list and the login for this registration can arrive separately.
+  private var verifiedShareLogin: String? {
+    guard let share = unverifiedShare, let place, place.hasLiveSessionAgents,
+      currentComposer, app.canPlace(share, on: place), choice?.accountID == nil, let agent = explicitAgent,
+      case .newSession(_, _, agent) = share.destination
+    else { return nil }
+    return share.restoredProjectLogin(
+      on: place.id, owner: openedAccount, previous: place.previousShareAgents, live: place.agents)
+  }
+
   /// Read the same share that opened this page. An unacknowledged write may be retried on re-entry.
   private func takeOver(share id: UUID) {
     guard currentComposer, keeping == .on, let place, place.id == target.hostId,
@@ -1520,6 +1550,7 @@ struct NewSessionView: View {
     }
     if let agent, choice?.accountID == nil, !appliedShares.contains(id) {
       choice = NewSessionChoice(id: agent, accountID: entry.share.agentAccountID)
+      if entry.share.agentAccountID == nil { unverifiedShare = entry.share }
     }
     awaitingPlacement = entry.share
     if drafts?.host === place { drafts?.addNewSessionShares(opening: id) }

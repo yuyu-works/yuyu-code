@@ -381,6 +381,7 @@ export struct YuyuNeedRoute {
       store: this.store, palette: this.palette, isDark: this.isDark, textSizeIndex: this.textSizeIndex,
       lang: this.language, initialItemId: item.id, scopeHostId: item.hostId, inlineCurrent: this.cardGuard(item),
       inlineVisible: this.pageVisible,
+      inlineLinkVisible: (): boolean => !!this.stop && this.pageVisible && this.isWide && !this.store.requestSheetOpen,
       onOpenItem: row => this.openSource(row), onOpenSession: this.onOpenSession, onOpenArtifactLink: this.onOpenArtifactLink,
       inlineTask: (row: NeedItem, view: TaskViewSummary): void => {
         NeedTask({

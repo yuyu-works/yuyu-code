@@ -1,13 +1,14 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 /** Which commits show their files, and whether a card is on screen, shared by every row. */
 export function useCommitCards() {
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set())
   // Once one commit's card shows, the next opens at once.
   const [warm, setWarm] = useState(false)
-  const cooling = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cooling = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(cooling.current), [])
   const onCard = (shown: boolean): void => {
-    if (cooling.current) clearTimeout(cooling.current)
+    clearTimeout(cooling.current)
     if (shown) setWarm(true)
     else cooling.current = setTimeout(() => setWarm(false), 300)
   }

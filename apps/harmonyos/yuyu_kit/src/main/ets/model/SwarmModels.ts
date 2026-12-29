@@ -1437,12 +1437,8 @@ export function deriveSwarmLanes(
       prevOwnTs = ts;
     }
 
-    const memberApprovals = approvalsByMember.get(memberKey);
-    const activeApproval = memberApprovals !== undefined && memberApprovals.length > 0
-      ? memberApprovals[0]
-      : undefined;
-
-    if (activeApproval !== undefined) {
+    const memberApprovals = approvalsByMember.get(memberKey) ?? [];
+    for (const activeApproval of memberApprovals) {
       const requestedAt = Number.isFinite(activeApproval.requestedAt)
         ? activeApproval.requestedAt
         : now - UNPROMPTED_FALLBACK_MS;
@@ -1450,11 +1446,12 @@ export function deriveSwarmLanes(
         const stallEnd = Math.max(openStall.task.start, Math.min(now, requestedAt));
         openStall.task.end = stallEnd;
         lastBlockEnd = stallEnd;
+        openStall = null;
       }
       const rawStart = lastBlockEnd !== null ? Math.max(lastBlockEnd, requestedAt) : requestedAt;
       const start = Math.min(now, rawStart);
       const waitTask: InternalTask = {
-        id: `ask-${activeApproval.sessionId}-${activeApproval.entryId}`,
+        id: `ask-${swarmApprovalId(activeApproval)}`,
         agentId: member.name,
         agentKey: memberKey,
         title: activeApproval.title.length > 0 ? activeApproval.title : member.name,
@@ -1467,6 +1464,8 @@ export function deriveSwarmLanes(
         waitTask.ask = activeApproval.ask;
       }
       tasks.push(waitTask);
+    }
+    if (memberApprovals.length > 0) {
       needsYouCount++;
     } else if (member.state === 'working') {
       const trigger = findTrigger(prevOwnSeq, null);
@@ -1755,6 +1754,11 @@ export function deriveSwarmBoardMessages(
     out.push(msg);
   }
   return out;
+}
+
+/** A member can have several requests, and session and entry IDs can both contain hyphens. */
+export function swarmApprovalId(approval: SwarmPendingApproval): string {
+  return JSON.stringify([approval.sessionId, approval.entryId, approval.requestId]);
 }
 
 /** List key for a Swarm pending approval row using raw title and UI language. */

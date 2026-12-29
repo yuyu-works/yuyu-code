@@ -516,8 +516,10 @@ export struct NewSessionPage {
     this.picks = new Map<string, string | boolean>(Object.entries(saved.picks ?? {}));
     this.draftEffortId = route?.draftEffortId ?? '';
     const provider = saved.provider;
+    // Do not erase a blocked draft's provider while the computer's list is still missing.
     if (provider === null || (provider !== undefined &&
-      this.store.providerForHost(this.hostId, provider.providerId) !== undefined)) {
+      (this.store.providerForHost(this.hostId, provider.providerId) !== undefined ||
+        (this.store.hostProvidersByHost?.[this.hostId] === undefined && this.accountUnavailable())))) {
       this.draftProviderSet = true;
       this.draftProvider = provider;
     }
@@ -604,8 +606,13 @@ export struct NewSessionPage {
     if (this.explicitAgent || this.accountId) {
       if (this.pickedAccount && this.pickedConnection === this.store.hostConnectionGeneration(this.hostId)) {
         if (!this.pickedAccount()) return true;
-      } else if (!this.accountId || this.store.sessionLoginId(this.hostId, this.agentId) !== this.accountId) {
-        return true;
+      } else if (this.accountId) {
+        if (this.store.sessionLoginId(this.hostId, this.agentId) !== this.accountId) return true;
+      } else {
+        // Legacy drafts have no login to compare. Recheck on every use instead of saving a name as proof.
+        if (this.shareId || this.pickedAccount) return true;
+        const only = this.store.soleSessionAgent(this.hostId);
+        if (!only?.accountFree || only.id !== this.agentId) return true;
       }
     }
     const live = this.store.hostAgentsByHost[this.hostId];
@@ -1269,7 +1276,7 @@ export struct NewSessionPage {
     const config = this.effectiveConfig();
     if (id === 'mode' && !this.draftModeReady(config)) return;
     const option = config.find((item: SessionConfig): boolean => item.id === id);
-    if (picksFullAccess(option, value)) {
+    if (picksFullAccess(option, value, option?.value, this.agentId)) {
       const generation = this.generation;
       const picks = this.picks;
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
@@ -1327,8 +1334,11 @@ export struct NewSessionPage {
       this.draftEffortId = '';
       this.resetPicksKeepingReadOnly();
     }
-    this.draftProviderSet = false;
-    this.draftProvider = null;
+    if (!sameAgent || (this.draftProvider !== null &&
+      this.store.providerForHost(this.hostId, this.draftProvider.providerId) === undefined)) {
+      this.draftProviderSet = false;
+      this.draftProvider = null;
+    }
     this.keepOptions();
     if (this.picks.get('mode') === 'read-only' && !this.knownAgentOptions()) {
       void this.store.refreshAgentOptions(this.hostId);

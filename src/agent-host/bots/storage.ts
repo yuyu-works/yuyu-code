@@ -123,6 +123,7 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { isTurnOrigin } from '@shared/turn-origin'
 import { cutText } from '@shared/whole-text'
 import { avatarFileName } from './avatar-files'
+import { restoreSetAsideDir } from './move-files'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type CommitWrite, type LogFn } from '../storage'
@@ -1176,7 +1177,7 @@ function parseBotJson(raw: unknown): Bot | null {
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
-    paused: syncMode === 'replica' && rawRelocatedTo ? false : o.paused === true,
+    paused: rawRelocatedTo && !relocatedTo ? false : o.paused === true,
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
@@ -1365,6 +1366,19 @@ function parseRequest(raw: unknown): BotRequest | null {
       ? { reportCeiling: isBotGrantLevel(o.reportCeiling) ? o.reportCeiling : ('read' as const) }
       : {}),
     ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
+    ...(o.remoteDispatchPending === true ? { remoteDispatchPending: true as const } : {}),
+    ...(o.status === 'cancelled' &&
+    typeof o.targetHostId === 'string' &&
+    isRecord(o.pendingRemoteStop) &&
+    (o.pendingRemoteStop.resumedAt === 0 || isTime(o.pendingRemoteStop.resumedAt)) &&
+    (o.pendingRemoteStop.turnEndedAt === null || isTime(o.pendingRemoteStop.turnEndedAt))
+      ? {
+          pendingRemoteStop: {
+            resumedAt: o.pendingRemoteStop.resumedAt,
+            turnEndedAt: o.pendingRemoteStop.turnEndedAt,
+          },
+        }
+      : {}),
     ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }
@@ -1497,6 +1511,30 @@ async function isLink(target: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error
   }
+}
+
+const MOVING_OUT = '.moving-out'
+
+/** A failed lookup is not permission to replace a folder or to clear a recovered copy. */
+async function movePathTaken(target: string): Promise<boolean> {
+  try {
+    await lstat(target)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
+/** A link left for the chats points at the user's folder. Never walk behind it. */
+async function onlyChatMedia(dir: string, root = true): Promise<boolean> {
+  for (const item of await readdir(dir, { withFileTypes: true })) {
+    if (root && item.name !== 'workspace') return false
+    if (root && item.isSymbolicLink()) continue
+    if (item.isDirectory()) {
+      if (!(await onlyChatMedia(path.join(dir, item.name), false))) return false
+    } else if (!item.isFile() || mediaKindOfName(item.name) === null) return false
+  }
+  return true
 }
 
 /** Removes every file under `dir` but media, and each folder that leaves empty. */
@@ -1922,9 +1960,11 @@ export class BotStorage {
   }
 
   /** Ensures the Bot's isolated workspace exists, with a folder for each part of its space. */
-  async ensureWorkspace(botId: string): Promise<string> {
+  async ensureWorkspace(botId: string, deleted?: AbortSignal): Promise<string> {
     const dir = this.workspaceDir(botId)
+    deleted?.throwIfAborted()
     await mkdir(dir, { recursive: true })
+    deleted?.throwIfAborted()
     await Promise.all(
       Object.values(BOT_SPACE_FOLDERS).map((folder) =>
         mkdir(path.join(dir, folder), { recursive: true }).catch(() => {}),
@@ -2089,12 +2129,13 @@ export class BotStorage {
     bytes: Uint8Array,
     platform: Platform,
     mimeType?: string | null,
+    deleted?: AbortSignal,
   ): Promise<BotWorkspaceEntry> {
     const clean = resolveSpaceFileName(name, bytes, mimeType)
     if (bytes.byteLength > BOT_SPACE_ADD_MAX_BYTES) {
       throw invalidParams('File is too large for the Bot space')
     }
-    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const rootReal = await realpath(await this.ensureWorkspace(botId, deleted))
     const inboxReal = await realpath(path.join(rootReal, BOT_SPACE_FOLDERS.inbox))
     if (!withinWorkspaceRoot(inboxReal, rootReal, platform)) {
       throw invalidParams('Path escapes Bot workspace via symlink')
@@ -2116,6 +2157,7 @@ export class BotStorage {
         continue
       }
       try {
+        deleted?.throwIfAborted()
         await writeFile(target, bytes, { flag: 'wx' })
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
@@ -2139,7 +2181,14 @@ export class BotStorage {
     options?: TempSweepOptions,
   ): Promise<TempSweep> {
     const nothing: TempSweep = { removed: [], kept: [] }
-    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    // A move may have packed or set aside this workspace. Sweeping must not recreate it.
+    let rootReal: string
+    try {
+      rootReal = await realpath(this.workspaceDir(botId))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return nothing
+      throw error
+    }
     const tempPath = path.join(rootReal, BOT_SPACE_FOLDERS.temp)
     const tempInfo = await lstat(tempPath).catch(() => null)
     // A temporary folder that is itself a link is left alone.
@@ -2326,8 +2375,9 @@ export class BotStorage {
     botId: string,
     relPath: string | undefined,
     platform: Platform,
+    deleted?: AbortSignal,
   ): Promise<{ removed: number }> {
-    const rootDir = await this.ensureWorkspace(botId)
+    const rootDir = await this.ensureWorkspace(botId, deleted)
     const rootReal = await realpath(rootDir)
     const segments = splitWorkspaceRelPath(relPath, platform)
 
@@ -2335,6 +2385,7 @@ export class BotStorage {
       const items = await readdir(rootReal, { withFileTypes: true })
       let removed = 0
       for (const item of items) {
+        deleted?.throwIfAborted()
         const full = path.join(rootReal, item.name)
         await rm(full, { recursive: !item.isSymbolicLink(), force: true })
         removed++
@@ -2371,6 +2422,7 @@ export class BotStorage {
       throw error
     }
     if (linkInfo.isSymbolicLink()) {
+      deleted?.throwIfAborted()
       await rm(safeTarget, { force: true })
       this.invalidateWorkspaceBytesCache(botId)
       return { removed: 1 }
@@ -2379,6 +2431,7 @@ export class BotStorage {
     if (!isInside(targetReal, rootReal, platform)) {
       throw invalidParams('Path escapes Bot workspace via symlink')
     }
+    deleted?.throwIfAborted()
     await rm(targetReal, { recursive: true, force: true })
     this.invalidateWorkspaceBytesCache(botId)
     return { removed: 1 }
@@ -2586,15 +2639,115 @@ export class BotStorage {
     await this.records.removeBot(botId)
   }
 
+  private async setAsideMove(dir: string): Promise<string | null> {
+    const backup = dir + MOVING_OUT
+    if (await movePathTaken(backup)) throw new Error(`An earlier move left files at ${backup}`)
+    if (!(await movePathTaken(dir))) return null
+    await this.renamePath(dir, backup)
+    return backup
+  }
+
+  private async restoreMove(dir: string): Promise<boolean> {
+    if (await movePathTaken(dir)) {
+      this.log('warn', `Kept files at ${dir + MOVING_OUT} because ${dir} is in use`)
+      return false
+    }
+    const move = (from: string, to: string) => this.renamePath(from, to)
+    return restoreSetAsideDir(dir + MOVING_OUT, dir, move, this.log)
+  }
+
+  /** The Bot folder is set aside first and put back last, so it also identifies its memory. */
+  async recoverMoves(memoryDir?: (botId: string) => string | null | undefined): Promise<void> {
+    const names = await readdir(this.botsRoot).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
+    for (const name of names) {
+      if (!name.endsWith(MOVING_OUT)) continue
+      const id = name.slice(0, -MOVING_OUT.length)
+      if (!BOT_ID_RE.test(id)) continue
+      const dir = this.botDir(id)
+      if (await movePathTaken(dir)) continue
+      try {
+        const text = await readText(path.join(this.botsRoot, name, 'bot.json'))
+        if (text !== null) {
+          const bot = parseMovedBot(JSON.parse(text))
+          if (bot?.id !== id || !bot.paused || !bot.relocatedTo?.leaving) continue
+        }
+        const memory = memoryDir?.(id)
+        if (memory && (await movePathTaken(memory + MOVING_OUT))) await this.restoreMove(memory)
+        await this.restoreMove(dir)
+      } catch (error) {
+        this.log('warn', `Could not restore files of Bot ${id} from ${name}: ${String(error)}`)
+      }
+    }
+  }
+
+  /** Check and clear only the directories taken out of circulation, never a later writer's. */
+  async finishMove(
+    botId: string,
+    memoryDir: string | null,
+    leftChats: boolean,
+    matches: ((dir: string, memory: string | null) => Promise<boolean>) | null,
+  ): Promise<string[]> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    let source: string | null = null
+    let memory: string | null = null
+    const keep = async (): Promise<string[]> => {
+      const kept: string[] = []
+      if (memoryDir && memory && !(await this.restoreMove(memoryDir))) kept.push(memory)
+      if (memoryDir && (await movePathTaken(memoryDir))) kept.push(memoryDir)
+      if (source && !(await this.restoreMove(dir))) {
+        await this.records.removeBot(botId)
+        if (await movePathTaken(dir)) kept.unshift(dir)
+        return [source, ...kept]
+      }
+      if (await isLink(dir)) {
+        const outside = await realpath(dir)
+        await this.keepLinkedWorkspace(dir, this.workspaceDir(botId))
+        await this.records.removeBot(botId)
+        return [outside, ...kept]
+      }
+      await this.retireBotKeepFiles(botId)
+      return [dir, ...kept]
+    }
+    if (!matches) return keep()
+    try {
+      source = await this.setAsideMove(dir)
+      if (source && memoryDir) memory = await this.setAsideMove(memoryDir)
+      if (
+        !source ||
+        !(await matches(source, memory)) ||
+        (await movePathTaken(dir)) ||
+        (memoryDir && (await movePathTaken(memoryDir)))
+      ) {
+        return keep()
+      }
+    } catch (error) {
+      this.log('warn', `Could not verify original files of Bot ${botId}: ${String(error)}`)
+      return keep()
+    }
+    if (memory) await rm(memory, { recursive: true, force: true })
+    if (leftChats) {
+      await this.keepOnlyMedia(source)
+      if (!(await this.restoreMove(dir))) {
+        return (await movePathTaken(dir)) ? [source, dir] : [source]
+      }
+    } else {
+      await rm(source, { recursive: true, force: true })
+      await this.records.removeBot(botId)
+    }
+    return []
+  }
+
   /**
    * Removes a moved Bot's directory but for the pictures, clips and sounds in its workspace, which
    * the chats it left on this computer show by their path. A workspace that is a link stays as it
    * is, whether or not its folder is there: what lies behind a link is the user's, not the Bot's.
    */
-  async keepOnlyMedia(botId: string): Promise<void> {
-    this.invalidateWorkspaceBytesCache(botId)
-    const dir = this.botDir(botId)
-    const workspace = this.workspaceDir(botId)
+  private async keepOnlyMedia(dir: string): Promise<void> {
+    const workspace = path.join(dir, 'workspace')
     if (await isLink(dir)) return this.keepLinkedWorkspace(dir, workspace)
     const linked = await isLink(workspace)
     if (!linked) await mkdir(workspace, { recursive: true })
@@ -2635,8 +2788,9 @@ export class BotStorage {
 
   /** Removes what `keepOnlyMedia` left, unless a Bot's own files are in the directory again. */
   async deleteLeftDir(botId: string): Promise<void> {
-    const hasConfig = (await readText(path.join(this.botDir(botId), 'bot.json'))) !== null
-    if (hasConfig || (await this.statRole(botId)).exists) return
+    const dir = this.botDir(botId)
+    if ((await movePathTaken(dir + MOVING_OUT)) || (await isLink(dir))) return
+    if ((await movePathTaken(dir)) && !(await onlyChatMedia(dir))) return
     await this.deleteBotDir(botId)
   }
 

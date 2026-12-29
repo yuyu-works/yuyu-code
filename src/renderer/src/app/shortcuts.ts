@@ -30,14 +30,16 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import {
   parseShownProjectBotIds,
   resolveShownBotChatSession,
+  shownBotChatSession,
   shownProjectBotIdsKey,
   useBotsStore,
+  waitsForNewChat,
 } from '@renderer/stores/bots'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
 import { toggleSide } from '@renderer/features/side-window/side-actions'
 import { openSideChat } from '@renderer/stores/side-chat'
-import { hasSideChats, sideWindowOf, useSidesStore } from '@renderer/stores/sides'
+import { canAskBotAside, hasSideChats, sideWindowOf, useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -535,9 +537,25 @@ export function useKeyboardShortcuts(): void {
       }
 
       // 12. 可自定义：侧聊小窗开关。
-      if (matchCustom('sideChat') && view.main.kind === 'session' && !view.settings.open) {
-        const { sessionId } = view.main
-        if (hasSideChats(useSessionsStore.getState().byId[sessionId])) {
+      if (matchCustom('sideChat') && !view.settings.open) {
+        let sessionId = view.main.kind === 'session' ? view.main.sessionId : null
+        if (view.main.kind === 'bot') {
+          const { botId } = view.main
+          const panel = useBotPanelStore.getState()
+          if (
+            view.botManage?.botId !== botId &&
+            panel.memoryDoc?.botId !== botId &&
+            panel.record !== botId &&
+            panel.diffPreview?.botId !== botId &&
+            !shown('.kbp-float-backdrop, .kbp-browser-backdrop, .kbp-browser--maximized') &&
+            !waitsForNewChat(useBotsStore.getState(), botId)
+          ) {
+            sessionId = shownBotChatSession(botId)
+          }
+        }
+        if (!sessionId) return
+        const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+        if (hasSideChats(useSessionsStore.getState().byId[sessionId], canAskBotAside(session))) {
           const side = sideWindowOf(sessionId)
           if (
             side.open &&

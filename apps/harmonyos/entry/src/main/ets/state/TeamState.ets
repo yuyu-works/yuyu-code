@@ -1,6 +1,7 @@
 // The app's teams: ties the kit's TeamDesk to the servers the app knows, to the sign-in and to what the device keeps.
 // With TEAM_INSTANCES off there is no desk, so nothing about teams is read, written or asked.
 
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AccountRequest, AccountResponse, OFFICIAL_INSTANCE_ID, SavedInstanceRecord, ServerSigner,
@@ -68,6 +69,7 @@ export function initializeTeams(filesDir: string): void {
     sender: (request: AccountRequest): Promise<AccountResponse> => accountSession.request(request),
     signer: (): Promise<ServerSigner> => accountSession.serverSigner(),
     now: (): number => Date.now(),
+    uptime: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     after: (delayMs: number, run: () => void): () => void => {
       const timer = setTimeout(run, delayMs);
       return (): void => clearTimeout(timer);
@@ -86,7 +88,7 @@ export function initializeTeams(filesDir: string): void {
   instanceStore.onServerLeaving = (scopeKey: string): Promise<void> => teams.leave(scopeKey);
   instanceStore.onServerRemoved = (scopeKey: string): Promise<void> => teams.forget(scopeKey);
   observeAccountState((): void => {
-    void teams.follow();
+    void teams.follow(false);
   });
 }
 

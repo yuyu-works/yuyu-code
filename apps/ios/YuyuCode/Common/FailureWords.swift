@@ -31,8 +31,9 @@ enum FailureWords {
         return error.localizedDescription
       }
       // A type of the app's own with no words, which iOS would show as "The operation couldn't be
-      // completed"; the log keeps which it was.
-      Logger.failures.error("A failure with no words of its own: \(String(reflecting: error), privacy: .public)")
+      // completed"; the log keeps only a diagnostic summary.
+      Logger.failures.error(
+        "A failure with no words of its own: \(DiagnosticRedaction.errorSummary(error), privacy: .public)")
       return String(localized: "Something went wrong on this iPhone. Try again.")
     }
   }

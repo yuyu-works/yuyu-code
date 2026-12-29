@@ -17,10 +17,22 @@ import { emitAppEvent } from '@renderer/app/events'
 import { askWhetherSent } from '@renderer/lib/send-once'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
 import { commentsOf, keepComments, removeComments } from '@renderer/stores/reply-comments'
-import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
-import { draftBrowserAnnotations, setDraftBrowserAnnotations } from './browser-annotations'
-import { draftDelegateTarget, setDraftDelegateTarget } from './delegation'
-import { setDraftQuotes } from './draft-quotes'
+import {
+  draftArtifactAttachments,
+  hydrateDraftArtifactAttachments,
+  setDraftArtifactAttachments,
+} from './artifact-attachments'
+import {
+  draftBrowserAnnotations,
+  hydrateDraftBrowserAnnotations,
+  setDraftBrowserAnnotations,
+} from './browser-annotations'
+import {
+  draftDelegateTarget,
+  hydrateDraftDelegateTarget,
+  setDraftDelegateTarget,
+} from './delegation'
+import { hydrateDraftQuotes, quoteFingerprint, setDraftQuotes } from './draft-quotes'
 import {
   clearDraft,
   type DraftPendingSend,
@@ -28,22 +40,24 @@ import {
   pendingForSend,
   readDraft,
   readDraftComments,
+  readDraftQuotes,
   writeDraft,
   writePendingSend,
 } from './drafts'
-import { setDraftModelMentions } from './model-mentions'
-import { setDraftMentions } from './plugin-mentions'
+import { hydrateDraftModelMentions, setDraftModelMentions } from './model-mentions'
+import { hydrateDraftMentions, setDraftMentions } from './plugin-mentions'
 import { normalizeLineBreaks } from './editor-selection'
-import { setDraftSessionMentions } from './session-mentions'
+import { hydrateDraftSessionMentions, setDraftSessionMentions } from './session-mentions'
 import type { Taken } from './use-prompt-box'
 
 type Message = Pick<
   Taken,
-  'prompt' | 'held' | 'artifacts' | 'browserAnnotations' | 'delegateTarget'
+  'prompt' | 'held' | 'quotes' | 'artifacts' | 'browserAnnotations' | 'delegateTarget'
 >
 
-/** What the user wrote and put in the box. Its mentions and quotes are named in the text. */
+/** Keep the original fingerprint for messages without side quotes, including saved pending sends. */
 function messageOf(draft: string, message: Message): string {
+  const quotes = quoteFingerprint(message.prompt, message.quotes)
   return fingerprint([
     normalizeLineBreaks(message.prompt),
     message.held.map((item) => item.attachment?.id ?? item.key),
@@ -51,6 +65,7 @@ function messageOf(draft: string, message: Message): string {
     message.artifacts,
     message.browserAnnotations,
     message.delegateTarget,
+    ...(quotes === null ? [] : [quotes]),
   ])
 }
 
@@ -80,11 +95,35 @@ export function showsDraft(draft: string, text: () => string): () => void {
   }
 }
 
+/** A box or a file being added can be ahead of the stored draft. */
+export function canRestoreDraft(draft: string): boolean {
+  return (
+    !readDraft(draft) &&
+    !draftAttachments(draft).length &&
+    ![...(boxes.get(draft) ?? [])].some((text) => text())
+  )
+}
+
+export function showRestoredDraft(draft: string, hostId: string): void {
+  if (!boxes.has(draft)) return
+  hydrateDraftMentions(draft)
+  hydrateDraftQuotes(draft)
+  hydrateDraftSessionMentions(draft)
+  hydrateDraftModelMentions(draft)
+  hydrateDraftArtifactAttachments(draft)
+  hydrateDraftBrowserAnnotations(draft)
+  hydrateDraftDelegateTarget(draft)
+  emitAppEvent({ kind: 'draft-written', draft })
+  emitAppEvent({ kind: 'send-state', draft, state: pendingSendStateOf(draft) })
+  watchDraftSend(draft, hostId)
+}
+
 function stillHolds(draft: string, message: string): boolean {
   const now = (prompt: string) =>
     messageOf(draft, {
       prompt,
       held: draftAttachments(draft),
+      quotes: readDraftQuotes(draft),
       artifacts: draftArtifactAttachments(draft),
       browserAnnotations: draftBrowserAnnotations(draft),
       delegateTarget: draftDelegateTarget(draft),
@@ -113,6 +152,9 @@ function withoutBlock(text: string, block: string): string | null {
  */
 function stripReturned(draft: string, taken: Message): boolean {
   const block = normalizeLineBreaks(taken.prompt)
+  if (quoteFingerprint(block, taken.quotes) !== quoteFingerprint(block, readDraftQuotes(draft))) {
+    return false
+  }
   const liveBoxes = [...(boxes.get(draft) ?? [])].map((text) => normalizeLineBreaks(text()))
   const stored = normalizeLineBreaks(readDraft(draft))
   const views = liveBoxes.length > 0 ? liveBoxes : [stored]
@@ -200,25 +242,23 @@ export interface DraftSend {
 export function draftSend(
   draft: string,
   scope: string,
-  taken: Message & Pick<Taken, 'pending'>,
+  taken: Omit<Message, 'quotes'> & Partial<Pick<Taken, 'quotes' | 'pending'>>,
   options: unknown,
 ): DraftSend {
+  const sent = {
+    prompt: taken.prompt,
+    held: taken.held,
+    quotes: taken.quotes ?? readDraftQuotes(draft),
+    artifacts: taken.artifacts,
+    browserAnnotations: taken.browserAnnotations,
+    delegateTarget: taken.delegateTarget,
+  }
   const pending = nextSend(
     pendingForSend(draft, taken.pending ?? null),
-    { scope, message: messageOf(draft, taken), options: fingerprint(options) },
+    { scope, message: messageOf(draft, sent), options: fingerprint(options) },
     randomId,
   )
-  return {
-    pending,
-    again: pending === taken.pending,
-    taken: {
-      prompt: taken.prompt,
-      held: taken.held,
-      artifacts: taken.artifacts,
-      browserAnnotations: taken.browserAnnotations,
-      delegateTarget: taken.delegateTarget,
-    },
-  }
+  return { pending, again: pending === taken.pending, taken: sent }
 }
 
 /** What was sent for each unanswered draft, by draft, while this window stays open. */

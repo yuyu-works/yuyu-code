@@ -24,6 +24,7 @@ import {
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
+  isKimiAuto,
   picksFullAccess,
   routableBots,
   modelNameOnly,
@@ -197,6 +198,7 @@ export struct BotChatPage {
 
   onBack: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenRoutine?: (hostId: string, routineId: string) => void;
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onAbout?: (hostId: string, botId: string) => void;
@@ -928,8 +930,11 @@ export struct BotChatPage {
     const ceiling = this.chatCeiling();
     if (this.pickedMode.length > 0 && ceiling !== '' && ceiling !== 'full' &&
       !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling)) {
-      this.pickedMode = '';
-      this.keepFirstOptions();
+      // A draft saved when Kimi auto was misclassified must not silently fall back on retry.
+      if (!isKimiAuto(this.effectiveAgentId(), this.pickedMode)) {
+        this.pickedMode = '';
+        this.keepFirstOptions();
+      }
       this.sendError = this.modeFooterNote();
       return;
     }
@@ -1173,9 +1178,9 @@ export struct BotChatPage {
   private async pickFirstMode(choice: ConfigChoice): Promise<void> {
     if (this.isModeChoiceLocked(choice)) return;
     const current = this.effectiveModeValue();
-    if (picksFullAccess(this.modeConfig(), choice.value, current)) {
+    const agent = this.effectiveAgentId();
+    if (picksFullAccess(this.modeConfig(), choice.value, current, agent)) {
       const draft = this.firstDraftId;
-      const agent = this.effectiveAgentId();
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
         this.closed || this.firstDraftId !== draft || this.effectiveAgentId() !== agent ||
         this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
@@ -1915,15 +1920,15 @@ export struct BotChatPage {
             if (this.modeConfig() !== undefined && this.modeConfig()!.choices.length > 0) {
               Row({ space: 4 }) {
                 YuyuIcon({
-                  icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName()),
+                  icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId()),
                   iconSize: 15,
-                  tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
+                  tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId())
                     ? this.palette.dangerStrong : this.palette.ink,
                 });
                 Text(this.effectiveModeLabel())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
+                  .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId())
                     ? this.palette.dangerStrong : this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2329,6 +2334,7 @@ export struct BotChatPage {
                     this.onOpenPanel(hId, bId, 'tasks', reqId),
                   onOpenNewBot: (hId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hId, prefill),
                   onOpenSession: (fid: string): void => this.onOpenSession(fid),
+                  onOpenRoutine: this.onOpenRoutine,
                   onOpenTask: this.onOpenTask,
                   onOpenTaskDocument: this.onOpenTaskDocument,
                   onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),

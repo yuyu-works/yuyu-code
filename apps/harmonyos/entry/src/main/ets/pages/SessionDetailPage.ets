@@ -1,3 +1,4 @@
+import type { LinkApproval } from '../components/ElicitationCards';
 import { text } from '@kit.ArkGraphics2D';
 import { transcriptHit } from '../components/TranscriptSearch';
 import type { TranscriptHit } from '../components/TranscriptSearch';
@@ -69,6 +70,7 @@ import {
   effectiveSessionPinScope,
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
+  findBotWorkRequest,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
   parseGitHubReference,
@@ -260,6 +262,7 @@ export struct SessionDetailPage {
   private restoreOffset?: number;
   private lastOffset?: number;
   private closed: boolean = false;
+  private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
@@ -592,6 +595,7 @@ export struct SessionDetailPage {
   }
 
   resetScroll(): void {
+    this.linkVisit++;
     // A closing detail can receive a final prop update before ArkUI removes it.
     if (!this.sessionId) return;
     this.recalled = undefined;
@@ -2489,22 +2493,16 @@ export struct SessionDetailPage {
     const homeHostId = this.activeBotHomeHostId();
     if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
-    let chatId = 'main';
+    let chatId: string | undefined;
     if (bot !== undefined) {
-      if (botRef.requestId !== undefined && botRef.requestId.length > 0) {
-        const req = this.store.requestsForBot(homeHostId, bot.id)
-          .find((r): boolean => r.id === botRef.requestId);
-        const sourceSid = req?.escalatedSessionId ?? req?.source.sessionId;
-        if (sourceSid !== undefined && sourceSid.length > 0) {
-          const matched = botChatForSessionId(bot, sourceSid);
-          if (matched !== undefined && !matched.archived) chatId = matched.id;
-        }
-      }
-      if (chatId === 'main') {
-        chatId = defaultBotChat(bot)?.id ?? 'main';
-      }
+      const jobs = this.store.requestsForBot(homeHostId, bot.id);
+      const req = this.store.isBotWorkDirectRestricted(this.sessionId)
+        ? findBotWorkRequest(jobs, rawSessionIdOf(this.sessionId), botRef.requestId, this.resolvedHostId())
+        : jobs.find(job => job.id === botRef.requestId && job.id.length > 0);
+      const matched = botChatForSessionId(bot, req?.escalatedSessionId ?? req?.source.sessionId);
+      chatId = matched !== undefined && !matched.archived ? matched.id : defaultBotChat(bot)?.id;
     }
-    this.onOpenBotChat(homeHostId, botRef.botId, chatId);
+    this.onOpenBotChat(homeHostId, botRef.botId, chatId ?? 'main');
   }
 
   private pendingDockRequests(): OpenRequest[] {
@@ -2927,15 +2925,37 @@ export struct SessionDetailPage {
       this.store.botJobContext(hostId, this.sessionId).chatBotId.length > 0;
   }
 
+  // A settled card can disappear while the same conversation stays on screen.
+  private linkPage(): () => boolean {
+    const sessionId = this.sessionId;
+    const visit = this.linkVisit;
+    return (): boolean => !this.closed && this.linkVisit === visit && this.sessionId === sessionId &&
+      this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId;
+  }
+
+  private threadLinkApproval(entry: ThreadEntry): LinkApproval {
+    const visible = this.linkPage();
+    const entryId = entry.id;
+    const requestId = entry.permission?.requestId;
+    const url = entry.permission?.elicitation?.url;
+    return { store: this.store, sessionId: this.sessionId, visible, check: this.threadAnswerCheck(entryId, url),
+      current: (): boolean => {
+        if (!visible() || !this.hostForeground || this.cardsWait || !url) return false;
+        const live = this.store.activeThread.entries.find(e => e.id === entryId)?.permission;
+        return live?.requestId === requestId && live?.elicitation?.url === url;
+      } };
+  }
+
   /** Recheck the visible request after identity verification, just before either route sends. */
-  private threadAnswerCheck(entryId: string): AnswerCheck {
+  private threadAnswerCheck(entryId: string, url?: string): AnswerCheck {
     const sessionId = this.sessionId;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && !this.cardsWait && this.sessionId === sessionId &&
         this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId) {
         const entry = this.store.activeThread.entries.find((row: ThreadEntry): boolean => row.id === entryId);
-        if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined) return;
-        if (entry?.question?.requestId === sentTo && !entry.question.submitted) return;
+        if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined &&
+          (url === undefined || entry.permission.elicitation?.url === url)) return;
+        if (url === undefined && entry?.question?.requestId === sentTo && !entry.question.submitted) return;
       }
       throw new AnswerNotShown(overviewStrings(this.strings.language).detailItemChanged);
     };
@@ -3269,6 +3289,8 @@ export struct SessionDetailPage {
                       await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
                         this.threadAnswerCheck(row.entries[0].id));
                     },
+                    linkVisible: this.linkPage(),
+                    linkApproval: (): LinkApproval => this.threadLinkApproval(row.entries[0]),
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,
                         this.threadAnswerCheck(row.entries[0].id));
@@ -3683,6 +3705,7 @@ export struct SessionDetailPage {
             this.BoardButton();
             RequestDock({
               store: this.store,
+              linkVisible: this.linkPage(),
               sessionId: this.sessionId,
               hostId: this.resolvedHostId(),
               hostName: this.resolvedHostName(),
@@ -3698,6 +3721,7 @@ export struct SessionDetailPage {
               inBotWorkSession: this.isBotWorkSession(),
               arrival: this.dockPlace.entry,
               onReplyInstead: (): void => {
+                this.linkVisit++;
                 this.suppressedDockSignature = this.dockSignature();
                 this.syncDockPlace();
               },
@@ -4049,6 +4073,11 @@ export struct SessionDetailPage {
           },
           onDelete: (): void => this.confirmDeleteSession(),
           onOpenBotChat: (botId: string): void => {
+            if (IOS_PARITY_UI) {
+              if (this.store.activeSummary?.id === this.sessionId &&
+                this.store.activeSummary?.bot?.botId === botId) this.openBotWorkFallbackChat();
+              return;
+            }
             const homeHostId = this.activeBotHomeHostId();
             if (this.store.hasPairedHost(homeHostId)) {
               this.onOpenBot(homeHostId, botId);
@@ -4085,7 +4114,7 @@ export struct SessionDetailPage {
           name: this.store.activeSummary.agentName,
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
-        agentId: this.store.activeSummary?.agentId ?? '',
+        agentId: this.resolvedAgentId(),
         config: this.store.activeThread.config ?? [],
         boundProviders: this.sessionBoundProviders(),
         hostProviders: this.store.providersForHost(this.resolvedHostId()),

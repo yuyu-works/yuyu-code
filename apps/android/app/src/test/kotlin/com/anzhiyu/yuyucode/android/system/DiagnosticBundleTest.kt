@@ -128,7 +128,49 @@ class DiagnosticBundleTest {
         val entries = unzipEntries(zip).mapValues { it.value.toString(Charsets.UTF_8) }
         val masked = "refused: Bearer yca_*** for refresh_token=ycr_***"
         assertEquals("12:00:00 [account] $masked\n", entries["android.log"])
-        assertEquals("IllegalStateException: $masked\n", entries["crash.txt"])
+        assertEquals("IllegalStateException\n", entries["crash.txt"])
+    }
+
+    @Test
+    fun `report keeps event times and stack frames with diagnostic details only`(@TempDir dir: Path) {
+        val log = dir.resolve("app.log").toFile().apply {
+            writeText(
+                "12:00:00.123 [relay] connected direct sample.example 51760 via workstation.local direct samplebox 51234\n" +
+                    "12:00:00.124 [relay] [fd00::51]:8000 fe80::42%wlan0 10.0.0.1 wss://relay.example/p?q=1\n" +
+                    "12:00:00.125 [relay] /home/demo/test C:\\Users\\Example\\test user@example.org\n" +
+                    "12:00:00.126 [notifications] Could not read the notification choices: sample details\n" +
+                    "another line of details\n",
+            )
+        }
+        val crash = dir.resolve("last_crash.txt").toFile().apply {
+            writeText(
+                "2026-12-01 12:00:01 [private thread name]\n" +
+                    "java.lang.IllegalArgumentException: custom message\nmore message text\n" +
+                    "\tat example.Screen.load(Screen.kt:42)\n" +
+                    "Caused by: java.io.IOException: sample cause\n",
+            )
+        }
+        val facts = mapOf("computers" to "0.2.17, mirror.local")
+        val entries = unzipEntries(packDiagnosticBundle(facts, log, crash, true, true))
+        val device = entries.getValue("device.json").decodeToString()
+        assertTrue(device.contains("0.2.17"))
+        assertFalse(device.contains("mirror.local"))
+        val events = entries.getValue("android.log").decodeToString()
+        assertTrue(events.contains("12:00:00.123 [relay] connected"))
+        val privateDetails = listOf(
+            "sample", "workstation", "fd00", "fe80", "wlan0", "10.0", "relay.example",
+            "/home", "demo", "Example", "user@", "details",
+        )
+        for (text in privateDetails) {
+            assertFalse(events.contains(text), text)
+        }
+        val stack = entries.getValue("crash.txt").decodeToString()
+        assertTrue(stack.contains("java.lang.IllegalArgumentException"))
+        assertTrue(stack.contains("at example.Screen.load(Screen.kt:42)"))
+        assertTrue(stack.contains("Caused by: java.io.IOException"))
+        for (text in listOf("message", "sample cause", "private thread")) {
+            assertFalse(stack.contains(text), text)
+        }
     }
 
     @Test

@@ -13,6 +13,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isWindows } from '@renderer/lib/platform'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostDefaultAgent, useHostScope } from '@renderer/stores/host-scope'
 import { isProjectArchived, useProjectsStore } from '@renderer/stores/projects'
@@ -39,12 +40,9 @@ const SHELLS: readonly Shell[] = isWindows
 
 /** Copies text, and names the copy that was last made for a moment. */
 function useCopied(): [string | null, (key: string, text: string) => void] {
-  const [copied, setCopied] = useState<string | null>(null)
+  const [copied, setCopied] = useTimedValue<string | null>(null, 1800)
   const copy = (key: string, text: string): void => {
-    void copyOrTell(text, () => {
-      setCopied(key)
-      window.setTimeout(() => setCopied((last) => (last === key ? null : last)), 1800)
-    })
+    void copyOrTell(text, () => setCopied(key))
   }
   return [copied, copy]
 }

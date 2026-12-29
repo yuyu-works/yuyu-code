@@ -35,6 +35,7 @@ import {
   type CheckNext,
   type CheckNextWait,
   type CircuitBreakerKind,
+  type PendingRemoteStop,
   type PickCheck,
   type PickedBy,
   type ReportCheck,
@@ -87,7 +88,9 @@ import {
   explicitTaskPermission,
   modeOptionIdFor,
   needsStepDefaultPermissionFallback,
+  normalizeStepPermissionPolicy,
   resolveStepEffectivePermission,
+  workflowPermissionRank,
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
@@ -97,7 +100,7 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { cutText } from '@shared/whole-text'
 import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound } from '../errors'
-import { t } from '../i18n'
+import { t, tYuyu } from '../i18n'
 import type { ResolveAgentInboxOptions } from '../inbox/store'
 import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -207,6 +210,7 @@ import {
   stepTargetSpecs,
 } from './remote'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
+import type { WorkflowStopsFile } from './remote-stop-store'
 import { noteRemoteTurn, RemoteStopManager, resetRemoteTurnForSend } from './remote-stops'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
@@ -278,6 +282,7 @@ export interface StepSendOptions {
 
 export interface TaskSessions {
   createStep(params: TaskStepStart): Promise<SessionSummary>
+  lowerStepMode?(sessionId: string, level: WorkflowPermissionMode): Promise<void>
   /**
    * Sends a message from Kettu, or queues it while the session works; a queued one goes out only
    * if `due`, asked when its turn comes, still says so. Returns how it was delivered when known.
@@ -406,6 +411,7 @@ export interface TaskAttachments {
 }
 
 export interface TaskEngineDeps {
+  remoteStopsFile?: WorkflowStopsFile
   store: {
     put(task: TaskRecord): Promise<null>
     all(): Promise<TaskRecord[]>
@@ -1086,6 +1092,7 @@ export class TaskEngine implements TaskSessionHooks {
       log: (level, message) => deps.log(level, message),
     })
     this.remoteStops = new RemoteStopManager({
+      file: deps.remoteStopsFile,
       tasks: this.tasks,
       isClosed: () => this.closed,
       hasRemote: () => Boolean(this.deps.remote),
@@ -1130,6 +1137,7 @@ export class TaskEngine implements TaskSessionHooks {
         hasRemoteWork = true
       }
     }
+    await this.remoteStops.load()
     this.remoteDeferred = options?.deferRemote === true
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
@@ -1766,7 +1774,11 @@ export class TaskEngine implements TaskSessionHooks {
     const ignorePlanLimits = params.ignorePlanLimits === true
 
     // Capture explicit permission intent from the caller's original params before any agent switch.
-    const rawModeKey = modeOptionIdFor(params.agentId)
+    // A Kimi adapter can expose an unrelated "mode" alongside its native permission select.
+    const rawModeKey =
+      harnessOf(params.agentId) === 'kimi' && typeof params.options[SYNTHETIC_MODE_ID] === 'string'
+        ? SYNTHETIC_MODE_ID
+        : modeOptionIdFor(params.agentId)
     const rawUnrankedModeKey =
       rawModeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
     const explicitModeValue =
@@ -4873,13 +4885,9 @@ export class TaskEngine implements TaskSessionHooks {
   private syncRemoteEvents(): void {
     const remote = this.deps.remote
     if (!remote) return
-    let needed = false
-    if (!this.closed) {
+    let needed = !this.closed && this.remoteStops.hasPending()
+    if (!this.closed && !needed) {
       for (const task of this.tasks.values()) {
-        if (task.pendingRemoteStops?.length) {
-          needed = true
-          break
-        }
         if (task.status !== 'running') continue
         if (task.rounds.some((r) => Boolean(r.hostId) && LIVE.has(r.state))) {
           needed = true
@@ -4973,6 +4981,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (event.kind === 'session_update') {
       void this.locked(() => {
         const found = this.roundOfRemoteSession(event.hostId, event.summary.id)
+        this.remoteStops.noteUserTurn(found?.task, event.hostId, event.summary)
         if (!found) return
         const { task, round } = found
         if (task.status !== 'running') return
@@ -5265,11 +5274,33 @@ export class TaskEngine implements TaskSessionHooks {
       }
 
       let inspectImmediately = false
-      await this.locked(() => {
+      await this.locked(async () => {
         delete round.launch
         const taskPresent = this.tasks.get(taskId) === task
         const active = this.isStartingRound(taskId, roundId, task, round)
         if (!active) {
+          if (
+            sessionId &&
+            createdSummary &&
+            task.status === 'cancelled' &&
+            round.state === 'stopped' &&
+            round.sessionId === null
+          ) {
+            // The create call was still in flight when the user cancelled this step.
+            round.sessionId = sessionId
+            noteRemoteTurn(round, createdSummary)
+            if (!taskPresent) {
+              await this.remoteStops.recordDeletedStep(task, round, hostId, sessionId)
+            } else {
+              const stop = this.remoteStops.prepare(task, round, hostId, sessionId)
+              this.byRemoteSession.set(remoteSessionKey(hostId, sessionId), { taskId, roundId })
+              this.save(task)
+              this.syncRemoteEvents()
+              await this.pendingSaves.get(taskId)
+              if (stop) void this.remoteStops.sendPrepared(taskId, stop)
+            }
+            return
+          }
           if (sessionId) {
             if (taskPresent && round.state === 'stopped' && round.sessionId === null) {
               round.sessionId = sessionId
@@ -7013,7 +7044,7 @@ export class TaskEngine implements TaskSessionHooks {
     else void this.deps.sessions.cancel(round.sessionId).catch(() => {})
   }
 
-  private stopRound(task: TaskRecord, round: RoundRecord): void {
+  private stopRound(task: TaskRecord, round: RoundRecord, stops?: PendingRemoteStop[]): void {
     round.state = 'stopped'
     round.endedAt ??= this.now()
     round.stuck = null
@@ -7021,7 +7052,12 @@ export class TaskEngine implements TaskSessionHooks {
     delete round.pausedByCircuitBreaker
     this.interruptedRemoteOnBoot.delete(round.id)
     this.leaveWorking(round)
-    this.stopRoundSession(task, round)
+    if (stops && round.hostId && round.sessionId) {
+      const entry = this.remoteStops.prepare(task, round, round.hostId, round.sessionId)
+      if (entry) stops.push(entry)
+    } else {
+      this.stopRoundSession(task, round)
+    }
   }
 
   /** Sticks a round whose session is not listed; one that only did not read stays the round's. */
@@ -8051,9 +8087,10 @@ export class TaskEngine implements TaskSessionHooks {
       const task = this.task(taskId)
       if (task.status !== 'running') return this.view(task)
       const now = this.now()
+      const stops: PendingRemoteStop[] = []
       for (const round of task.rounds) {
         delete round.pausedByCircuitBreaker
-        if (LIVE.has(round.state)) this.stopRound(task, round)
+        if (LIVE.has(round.state)) this.stopRound(task, round, stops)
       }
       task.waiting = []
       task.ending = null
@@ -8064,6 +8101,10 @@ export class TaskEngine implements TaskSessionHooks {
       task.status = 'cancelled'
       task.endedAt = now
       this.save(task)
+      // The same write records both cancellation and every stop still owed.
+      for (const stop of stops) {
+        void this.remoteStops.sendPrepared(taskId, stop, this.pendingSaves.get(taskId))
+      }
       void this.branches.clean(task)
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
         label: 'Cancelled',
@@ -8082,6 +8123,9 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(async () => {
       const task = this.task(taskId)
       if (task.status === 'running') throw new HostError('conflict', t('tasks.stillRunning'))
+      if (task.pendingRemoteStops?.length && !(await this.remoteStops.detach(task))) {
+        throw new HostError('conflict', tYuyu('remoteStopSaveFailed'))
+      }
       this.tasks.delete(taskId)
       const localSessions = new Set<string>()
       for (const round of task.rounds) {
@@ -8651,13 +8695,18 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   async update(taskId: string, change: TaskChange): Promise<TaskView> {
-    const view = await this.locked(() => this.updateUnlocked(taskId, change))
+    const { view, lower } = await this.locked(() => this.updateUnlocked(taskId, change))
+    const level = change.permissionMode
+    const apply = this.deps.sessions.lowerStepMode
+    if (level && apply && lower.length) {
+      await this.eachStep(taskId, lower, 'lower the mode of', (id) => apply(id, level))
+    }
     // yuyu: What went to the archive with it comes back with it.
     if (change.archived === false) await this.restoreSteps(taskId)
     return view
   }
 
-  private updateUnlocked(taskId: string, change: TaskChange): TaskView {
+  private updateUnlocked(taskId: string, change: TaskChange) {
     const task = this.task(taskId)
     if (change.title !== undefined && change.title.trim()) {
       task.title = cutText(change.title.trim(), 120)
@@ -8674,8 +8723,26 @@ export class TaskEngine implements TaskSessionHooks {
       task.unread = false
       delete task.manualUnread
     }
+    const lower: string[] = []
     if (change.permissionMode !== undefined) {
+      const before = normalizeStepPermissionPolicy(task.permission ?? null)?.level
       task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
+      if (
+        before &&
+        workflowPermissionRank(before) > workflowPermissionRank(change.permissionMode)
+      ) {
+        // Only the last local session for each step can be reused on send-back.
+        const pins = this.deps.library.pins(task.workflowId)
+        const seen = new Set<string>()
+        for (const { stepId, sessionId, hostId, state } of task.rounds.toReversed()) {
+          if (hostId || !sessionId || seen.has(stepId)) continue
+          seen.add(stepId)
+          const pin = task.pins[stepId]?.permissionMode
+          if (state === 'stopped' || (pin === undefined ? pins[stepId]?.permissionMode : pin))
+            continue
+          if (this.deps.sessions.has(sessionId)) lower.push(sessionId)
+        }
+      }
     }
     // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
     const touchUpdatedAt =
@@ -8689,7 +8756,7 @@ export class TaskEngine implements TaskSessionHooks {
         outcome: 'Task archived',
       })
     }
-    return this.view(task)
+    return { view: this.view(task), lower }
   }
 
   /** Writing in a task takes back the user's own unread mark, as opening it does. */
@@ -9266,7 +9333,7 @@ export class TaskEngine implements TaskSessionHooks {
   private async eachStep(
     taskId: string,
     sessionIds: readonly string[],
-    what: 'archive' | 'restore',
+    what: 'archive' | 'restore' | 'lower the mode of',
     run: (sessionId: string) => Promise<void>,
   ): Promise<string[]> {
     const results = await Promise.allSettled(sessionIds.map((id) => run(id)))

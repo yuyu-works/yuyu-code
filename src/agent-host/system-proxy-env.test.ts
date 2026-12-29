@@ -16,6 +16,13 @@ import { noProxyEntry, SystemProxyEnv } from './system-proxy-env'
 import { tempFolder } from './testing/temp'
 
 const PLATFORMS: Platform[] = ['darwin', 'win32', 'linux']
+const AGENT_HOSTS = ['api.anthropic.com', 'api.openai.com', 'chatgpt.com', 'claude.ai']
+const EXTRA_HOSTS = [
+  'auth.openai.com',
+  'cloudcode-pa.googleapis.com',
+  'oauth2.googleapis.com',
+  'generativelanguage.googleapis.com',
+]
 const PROXY = 'http://system.test:7890'
 const system: SystemProxyResolver = async () => 'PROXY system.test:7890; DIRECT'
 
@@ -129,13 +136,62 @@ describe.each(PLATFORMS)('the variables of what the host starts, on %s', (platfo
     expect(entries.filter((entry) => /[*<>\s]/.test(entry))).toEqual([])
   })
 
+  it('give Codex and Claude Code the PAC proxy and keep direct destinations in NO_PROXY', async () => {
+    const env = environment(platform, {}, async (url) => {
+      const host = new URL(url).hostname
+      if (host === 'github.com') throw new Error('no answer')
+      return AGENT_HOSTS.includes(host) ? 'PROXY system.test:7890; DIRECT' : 'DIRECT'
+    })
+    await env.ready()
+    for (const id of ['codex', 'claude-code'] as const) {
+      const given = env.agentEnv(id)
+      expect(given.HTTPS_PROXY).toBe(PROXY)
+      expect(given).not.toHaveProperty('HTTP_PROXY')
+      const direct = given.NO_PROXY!.split(',')
+      expect(direct).toEqual(expect.arrayContaining(['registry.npmjs.org', ...EXTRA_HOSTS]))
+      for (const host of AGENT_HOSTS) expect(direct).not.toContain(host)
+    }
+  })
+
+  it.each(AGENT_HOSTS)('prefer the proxy for %s over a private npm registry', async (host) => {
+    const env = environment(
+      platform,
+      { npm_config_registry: 'https://registry.corp.test/' },
+      async (url) => {
+        if (url === 'https://registry.corp.test/') return 'PROXY npm.test:8081'
+        return new URL(url).hostname === host ? 'PROXY system.test:7890' : 'DIRECT'
+      },
+    )
+    await env.ready()
+    const given = env.agentEnv('codex')
+    expect(given.HTTPS_PROXY).toBe(PROXY)
+    expect(given.NO_PROXY!.split(',')).not.toContain(host)
+  })
+
+  it('fall back to the registry proxy when all agent hosts are direct', async () => {
+    const env = environment(
+      platform,
+      { npm_config_registry: 'https://registry.corp.test/' },
+      async (url) => (url === 'https://registry.corp.test/' ? 'PROXY npm.test:8081' : 'DIRECT'),
+    )
+    await env.ready()
+    const given = env.agentEnv('codex')
+    expect(given.HTTPS_PROXY).toBe('http://npm.test:8081')
+    expect(given.NO_PROXY!.split(',')).toEqual(expect.arrayContaining(AGENT_HOSTS))
+  })
+
   it('start without a proxy when the system does not answer in time', async () => {
     let answer!: (pac: string) => void
     const late = new Promise<string>((resolve) => (answer = resolve))
-    const env = environment(platform, {}, () => late)
+    const asked: string[] = []
+    const env = environment(platform, {}, (url) => {
+      asked.push(new URL(url).hostname)
+      return late
+    })
     const started = Date.now()
     await env.ready()
     expect(Date.now() - started).toBeLessThan(1_000)
+    expect(asked).toEqual(expect.arrayContaining([...AGENT_HOSTS, ...EXTRA_HOSTS]))
     expect(proxies(env.agentEnv())).toEqual({})
     const changed = new Promise<void>((resolve) => env.onSystemProxy(resolve))
     answer('PROXY system.test:7890')
@@ -273,4 +329,78 @@ it.each([
   ['a*b.test', null],
 ])('writes the exception %s as %s', (entry, written) => {
   expect(noProxyEntry(entry)).toBe(written)
+})
+
+describe('Windows system PAC proxy handling and forced refresh', () => {
+  it('passes PAC routes to agents and picks up manual proxy changes on refresh', async () => {
+    let resolvedProxy = 'PROXY vpn-pac.test:8080; DIRECT'
+    const env = environment('win32', {}, async (url) =>
+      url.includes('chatgpt.com') ? 'DIRECT' : resolvedProxy,
+    )
+    await env.ready()
+    for (const id of ['codex', 'claude-code'] as const) {
+      const given = env.agentEnv(id)
+      expect(given).toMatchObject({
+        HTTP_PROXY: 'http://vpn-pac.test:8080',
+        HTTPS_PROXY: 'http://vpn-pac.test:8080',
+      })
+      expect(given.NO_PROXY!.split(',')).toContain('chatgpt.com')
+    }
+
+    resolvedProxy = 'PROXY 127.0.0.1:7890'
+    expect(await env.refreshSystemProxy({ force: true })).toBe(true)
+    expect(env.agentEnv('codex')).toMatchObject({
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+    })
+    expect(await env.refreshSystemProxy({ force: true })).toBe(false)
+
+    resolvedProxy = 'DIRECT'
+    expect(await env.refreshSystemProxy({ force: true })).toBe(true)
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+  })
+
+  it('keeps a static proxy when the system explicitly exempts a site', async () => {
+    const env = environment(
+      'win32',
+      {},
+      async (url) => (url.includes('github.com') ? 'DIRECT' : 'PROXY system.test:7890'),
+      { systemBypass: async () => ['github.com'] },
+    )
+    await env.ready()
+    const applied = env.agentEnv('codex')
+    expect(applied.HTTPS_PROXY).toBe(PROXY)
+    expect(applied.NO_PROXY!.split(',')).toContain('github.com')
+  })
+
+  it('lets a forced refresh overtake a stalled PAC lookup and ignores its late answer', async () => {
+    let finish!: (pac: string) => void
+    const stale = new Promise<string>((resolve) => (finish = resolve))
+    let changed = false
+    const proxy = new SystemProxyEnv({
+      platform: 'win32',
+      env: () => ({}),
+      resolve: async () => (changed ? 'PROXY system.test:7890' : stale),
+      waitMs: 30,
+    })
+    await proxy.refresh()
+    changed = true
+    expect(await proxy.refresh({ force: true })).toBe(true)
+    finish('PROXY old.test:1')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(proxy.apply({}, { socks: true }).HTTPS_PROXY).toBe(PROXY)
+  })
+
+  it('preserves explicit environment, global and per-agent settings under Windows PAC', async () => {
+    const env = environment('win32', { HTTPS_PROXY: 'http://variable.test:1' }, system)
+    await env.ready()
+    expect(env.agentEnv('codex').HTTPS_PROXY).toBe('http://variable.test:1')
+    expect(env.agentEnv('codex').HTTP_PROXY).toBe(PROXY)
+    env.setProxy({ mode: 'custom', url: 'http://custom.test:2', noProxy: 'corp.test' })
+    expect(env.agentEnv('codex').HTTPS_PROXY).toBe('http://custom.test:2')
+    env.setAgentProxies({ codex: { mode: 'custom', url: 'http://own.test:3', noProxy: '' } })
+    expect(env.agentEnv('codex').HTTPS_PROXY).toBe('http://own.test:3')
+    env.setAgentProxies({ codex: { mode: 'direct' } })
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+  })
 })

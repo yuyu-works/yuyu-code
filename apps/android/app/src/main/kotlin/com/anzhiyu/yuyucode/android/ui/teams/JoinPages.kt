@@ -554,7 +554,7 @@ private fun ReadsInvitation(place: JoinPlace, server: ServerInstance, invitation
     val teams = app.instanceManager.teamsOf(server) ?: return
     key(teams) {
         val directory by teams.directory.collectAsState()
-        WhileShown(invitation, directory, place.account) {
+        WhileShown(app, invitation, directory, place.account) {
             // The user may have signed in since.
             if (open.answer == InviteAnswer.Stuck(TeamTrouble.SIGN_IN)) open.forgetAnswer()
             snapshotFlow { open.answer }.collectLatest { answer ->

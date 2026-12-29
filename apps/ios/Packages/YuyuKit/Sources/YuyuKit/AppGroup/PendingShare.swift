@@ -95,7 +95,7 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   /// Effective delivery lifecycle state, defaulting to `.queued` for legacy shares.
   public var effectiveDeliveryStatus: DeliveryStatus { deliveryStatus ?? .queued }
 
-  /// Only explicitly queued sends are replayed. A legacy row with no status needs manual review.
+  /// Only queued sends may be dispatched automatically. The store recognizes untouched legacy shares.
   public var isAutoRetryable: Bool {
     effectiveAction == .sendNow && deliveryStatus == .queued && uncertainDelivery != true && lastError == nil
   }
@@ -429,7 +429,7 @@ public struct PendingShareStore: Sendable {
         continue
       }
       let item = PendingShareEntry(
-        share: share, progress: progress,
+        share: restoringOriginalHandoff(share, data: data, in: entry), progress: progress,
         fileURLs: share.files.indices.map { fileURL(for: share, index: $0) })
       if (item.isComplete && item.progress.opened) || now.timeIntervalSince(item.lastActivity) > retention {
         try? manager.removeItem(at: entry)
@@ -447,7 +447,27 @@ public struct PendingShareStore: Sendable {
       let share = try? JSONDecoder().decode(PendingShare.self, from: data), share.id == id
     else { return nil }
     guard let progress = readProgress(in: directory, fallback: share.sharedAt) else { return nil }
-    return PendingShareEntry(share: share, progress: progress, fileURLs: fileURLs(for: share))
+    return PendingShareEntry(
+      share: restoringOriginalHandoff(share, data: data, in: directory), progress: progress,
+      fileURLs: fileURLs(for: share))
+  }
+
+  /// The previous extension wrote no status. The app always persisted "sending" before dispatch.
+  /// Recognize only the original extension shape, including omitted (not null) optional fields.
+  private func restoringOriginalHandoff(_ share: PendingShare, data: Data, in directory: URL) -> PendingShare {
+    guard share.action == .sendNow, share.deliveryStatus == nil,
+      case .bot(let host, let bot, let name?) = share.destination, !host.isEmpty, !bot.isEmpty, !name.isEmpty,
+      share.lastError == nil, share.uncertainDelivery == nil, share.queuedOffline != false,
+      share.accountId != "", share.agentAccountID == nil, !share.text.isEmpty || !share.files.isEmpty,
+      !FileManager.default.fileExists(atPath: directory.appending(path: Self.progressRecord).path),
+      let raw = try? JSONDecoder().decode(JSONValue.self, from: data), raw == (try? JSONValue(encoding: share)),
+      share.files.allSatisfy({ $0 == PendingShare.File(name: $0.name, kind: $0.kind) }),
+      fileURLs(for: share).allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) })
+    else { return share }
+    // Normalize on read only. The inbox still checks the owner, live Bot and current record before sending.
+    var queued = share
+    queued.deliveryStatus = .queued
+    return queued
   }
 
   /// Restore only a still-pending index of the same share. A redirect invalidates the old tray.

@@ -132,7 +132,6 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { RequestPlanEdit } from '../state/RequestStore';
-import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError, ownAnswers } from '../state/HostSessions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { AnswerOutcome, AppStore } from '../state/AppStore';
@@ -178,6 +177,7 @@ import { TurnDots } from './TurnDots';
 import {
   permissionOptionLabel,
   planOptionLabel,
+  ReadOnlyStepScope,
   RequestCountdown,
 } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
@@ -252,6 +252,7 @@ export struct RequestDock {
   /** How these requests came to stand here; read once, when the dock comes up. */
   arrival: DockEntry = 'asked';
   private lastRequestId: string = '';
+  linkVisible: () => boolean = (): boolean => false;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -393,12 +394,16 @@ export struct RequestDock {
     send: () => Promise<AnswerOutcome | undefined>): Promise<void> {
     if (this.closed || !this.online || this.answersWait || !this.hostForeground || this.current()?.id !== reqId) return;
     const key = this.shownKey();
+    const shown = this.current();
+    const permission = shown?.kind === 'mcp_ask' ? shown.entry?.permission : undefined;
+    const option = permission?.options.find(o => o.optionId === actionId);
+    const url = option && permissionAllows(option.kind) ? permission?.elicitation?.url : undefined;
     this.dockError = '';
     let outcome: AnswerOutcome | undefined = undefined;
     const result = await this.pendingActions.run(
       `${this.pendingGroup(reqId)}:${actionId}`,
       async (): Promise<void> => { outcome = await send(); },
-      { groupKey: this.pendingGroup(reqId) },
+      { groupKey: this.pendingGroup(reqId), timeoutMs: url ? 15000 : undefined },
     );
     // A late answer must never dismiss another request or overwrite its draft.
     if (this.closed || key !== this.shownKey()) return;
@@ -775,6 +780,8 @@ export struct RequestDock {
   private stepPage(delta: number): void {
     // While requests come up by themselves, a tap on the arrows was meant for the message too.
     if (this.requests.length <= 1 || this.pause.comesUp) return;
+    const permission = this.current()?.entry?.permission;
+    if (permission?.elicitation?.url) this.store.cancelLinkOpening(this.sessionId, permission.requestId);
     const len = this.requests.length;
     this.activeIndex = (this.activeIndex + delta + len) % len;
     this.syncActiveRequestState();
@@ -1305,13 +1312,12 @@ export struct RequestDock {
           const perm = req.entry?.permission;
           if (perm !== undefined) {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
-            if (opt !== undefined && permissionAllows(opt.kind) && (perm.elicitation?.url?.length ?? 0) > 0) {
-              try {
-                const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
-              } catch { /* ignore */ }
-            }
-            outcome = await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
+            const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
+            outcome = url
+              ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck(), {
+                context: this.getUIContext().getHostContext() as common.UIAbilityContext, visible: this.linkVisible,
+              })
+              : await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
           break;
         }
@@ -3174,6 +3180,13 @@ export struct RequestDock {
             .padding({ top: 6, bottom: 6 });
           } else {
             Column({ space: 7 }) {
+              if (this.current()!.kind === 'permission' && this.allowStep(this.current()!) === 'now' &&
+                this.current()!.entry?.permission !== undefined && !isDestructivePermission(this.current()!.entry!.permission!)) {
+                ReadOnlyStepScope({
+                  options: this.current()!.entry!.permission!.options, lang: this.lang,
+                  palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex,
+                });
+              }
               if (this.mainAction(this.current()!) !== undefined) {
                 if (this.mainAction(this.current()!)!.destructiveOutline === true) {
                   Button() {
@@ -3284,7 +3297,7 @@ export struct RequestDock {
                     .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                     .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                     .onClick((): void => { void this.runAction(this.current()!, act.id); });
-                  }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}`);
+                  }, (act: DockActionSpec): string => `${this.current()!.id}-${act.id}-${act.label}`);
                 }
                 .width('100%');
               }
@@ -3329,7 +3342,7 @@ export struct RequestDock {
                 .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                 .onClick((): void => { void this.runAction(this.current()!, act.id); });
-              }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}`);
+              }, (act: DockActionSpec): string => `${this.current()!.id}-ex-${act.id}-${act.label}`);
             }
             .width('100%');
           }

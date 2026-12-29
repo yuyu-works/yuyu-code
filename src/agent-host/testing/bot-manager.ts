@@ -2,9 +2,8 @@ import { BotManager } from '../bots/manager'
 
 /**
  * A Bot manager that is quiet once disposed. It starts work nobody awaits, which `dispose` leaves
- * running: loading it sweeps its Bots' temporary folders, which makes those folders again, and a
- * session's events can open a main chat, which writes the session index. A test that removes the
- * data folder has to wait for all of it.
+ * running: loading it sweeps its Bots' temporary folders, and a session's events can open a main
+ * chat, which writes the session index. A test that removes the data folder has to wait for all of it.
  */
 export class QuietBotManager extends BotManager {
   private readonly running = new Set<Promise<unknown>>()

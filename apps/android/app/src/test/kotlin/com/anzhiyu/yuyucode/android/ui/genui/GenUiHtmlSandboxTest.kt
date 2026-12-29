@@ -25,6 +25,12 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 class GenUiHtmlSandboxTest {
 
     @Test
+    fun `GenUI accepts chart labels wider than the available space`() {
+        assertEquals(0f, chartTextLeft(80f, 320, 160f))
+        assertEquals(60f, chartTextLeft(80f, 40, 160f))
+    }
+
+    @Test
     fun `sandbox document injects strict CSP, theme CSS tokens, and window kettuGenUi bridge`() {
         val lightDoc = buildSandboxedGenUiDocument(
             rawHtml = "<div id='app'>Hi</div>",

@@ -124,18 +124,20 @@ internal fun registerMarketplaceDemo(channel: FixtureChannel, nowMs: Double) {
             marketPatch["mcp"]?.let { el ->
                 mcpServersJson = el.jsonArray.toMutableList()
             }
-            marketPatch["mcpEdit"]?.jsonObject?.let { edit ->
+            fun applyEdit(edit: JsonObject, items: MutableList<JsonElement>) {
                 val removeIds = edit["remove"]?.jsonArray?.mapNotNull { (it as? JsonPrimitive)?.content }?.toSet().orEmpty()
                 if (removeIds.isNotEmpty()) {
-                    mcpServersJson.removeAll { it.jsonObject.str("id") in removeIds }
+                    items.removeAll { it.jsonObject.str("id") in removeIds }
                 }
                 val putList = edit["put"]?.jsonArray.orEmpty()
                 for (item in putList) {
                     val id = item.jsonObject.str("id") ?: continue
-                    val idx = mcpServersJson.indexOfFirst { it.jsonObject.str("id") == id }
-                    if (idx >= 0) mcpServersJson[idx] = item else mcpServersJson.add(item)
+                    val idx = items.indexOfFirst { it.jsonObject.str("id") == id }
+                    if (idx >= 0) items[idx] = item else items.add(item)
                 }
             }
+            marketPatch["mcpEdit"]?.let { applyEdit(it.jsonObject, mcpServersJson) }
+            marketPatch["skillsEdit"]?.let { applyEdit(it.jsonObject, skillsJson) }
             marketPatch["skills"]?.let { el ->
                 skillsJson = el.jsonArray.toMutableList()
             }

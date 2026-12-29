@@ -895,7 +895,19 @@ fun YuyuButton(
     val press = rememberAskingPress()
     val busy = loading || press.shows
     val interactive = enabled && !busy && !answersPaused()
-    val effectiveAlpha = if (enabled) answerPauseAlpha() else 0.45f
+    val pauseAlpha = answerPauseAlpha()
+    val containerColor = if (enabled) {
+        bg.copy(alpha = bg.alpha * pauseAlpha)
+    } else when (style) {
+        YuyuButtonStyle.InkFill -> colors.subtle
+        YuyuButtonStyle.Ghost -> Color.Transparent
+        else -> bg.copy(alpha = bg.alpha * 0.45f)
+    }
+    val contentColor = if (enabled) {
+        fg.copy(alpha = pauseAlpha)
+    } else {
+        colors.ink3
+    }
     val labelLines = if (LocalWholeButtonLabels.current) Int.MAX_VALUE else maxLines
     val allowMultiLine = labelLines > 1
 
@@ -906,7 +918,7 @@ fun YuyuButton(
             .clip(shape)
             .clickable(enabled = interactive) { press.run(onClick) },
         shape = shape,
-        color = bg.copy(alpha = bg.alpha * effectiveAlpha),
+        color = containerColor,
         border = border,
     ) {
         Row(
@@ -920,7 +932,7 @@ fun YuyuButton(
             if (busy) {
                 DotMatrix(
                     size = if (compact) 13.dp else 15.dp,
-                    color = fg.copy(alpha = effectiveAlpha),
+                    color = contentColor,
                     animated = true,
                 )
                 Spacer(Modifier.width(6.dp))
@@ -928,14 +940,14 @@ fun YuyuButton(
                 YuyuIconView(
                     icon = icon,
                     size = if (compact) 15.dp else 18.dp,
-                    tint = fg.copy(alpha = effectiveAlpha),
+                    tint = contentColor,
                 )
                 Spacer(Modifier.width(6.dp))
             }
             Text(
                 text = text,
                 style = if (compact) YuyuType.buttonSmall else YuyuType.button,
-                color = fg.copy(alpha = effectiveAlpha),
+                color = contentColor,
                 textAlign = textAlign,
                 softWrap = allowMultiLine,
                 maxLines = labelLines,

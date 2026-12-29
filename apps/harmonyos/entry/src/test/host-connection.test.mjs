@@ -7,6 +7,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as pairingCopy from '../main/ets/yuyu/YuyuPairingText.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { GitHubReferenceWatch } from '../main/ets/state/GitHubReferences.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { rememberComputer, restoreComputer } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { parseDeviceActivityList } from '../main/ets/state/HostAdminProtocol.ts';
@@ -330,7 +331,7 @@ function storeFixture(parity = kit.IOS_PARITY_UI) {
   }
   f.LiveHost = LiveHost;
   class CompressionStub {}
-  const deps = { ...kit, ...languageSync, ...drafts, sameHostAccount, IOS_PARITY_UI: parity,
+  const deps = { ...kit, ...languageSync, ...drafts, sameHostAccount, GitHubReferenceWatch, IOS_PARITY_UI: parity,
     forgetHomeModes() {},
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => f.currentHostStorageScope?.() ?? 'official',
@@ -3404,4 +3405,58 @@ test('pending approvals clear with their owner and keep other pairings on the sa
     assert.deepEqual(Object.keys(store.pendingAsksBySession), kept, change);
     assert.deepEqual([...store.pendingAskInFlight.keys()], kept, change);
   }
+});
+
+test('a host list read across removal restores only the remaining pairings', async () => {
+  const f = pairedFixture(desk, travel);
+  await f.store.restoreHosts();
+  const original = f.LiveHost.loadPairedHosts;
+  const started = gate();
+  const finish = gate();
+  f.LiveHost.loadPairedHosts = async () => {
+    const snapshot = await original();
+    started.resolve();
+    await finish.promise;
+    return snapshot;
+  };
+  const loading = f.store.restoreHosts();
+  await started.promise;
+  await f.store.removeHost(desk.id);
+  finish.resolve();
+  await loading;
+  assert.deepEqual(f.names(), [travel.name]);
+  assert.equal(f.store.savedHosts.has(desk.id), false);
+  assert.deepEqual(f.store.personalHosts.map(h => h.id), [travel.id]);
+});
+
+test('forgetting a computer drops its open Git panel subscriptions only', async () => {
+  const f = pairedFixture(desk, travel);
+  await f.store.restoreHosts();
+  for (const id of [desk.id, travel.id]) await f.store.watchPanelGit(id, '/project');
+  await f.store.removeHost(desk.id);
+  assert.deepEqual([...f.store.gitPanelWatches.keys()], [travel.id + '\n/project']);
+  await f.store.watchPanelGit(desk.id, '/late');
+  assert.deepEqual([...f.store.gitPanelWatches.keys()], [travel.id + '\n/project']);
+});
+
+test('a late GitHub reference cannot restore a removed pairing subscription', async () => {
+  const f = pairedFixture(desk, travel);
+  await f.store.restoreHosts();
+  const watch = f.store.gitHubReferenceWatch(desk.id);
+  f.store.gitHubReferenceWatch(travel.id);
+  await f.store.removeHost(desk.id);
+  const late = f.store.gitHubReferenceWatch(desk.id);
+  assert.notEqual(late, watch);
+  assert.deepEqual([...f.store.gitHubWatches.keys()], [travel.id]);
+});
+
+test('account pairing applies the current official relay choice before confirmation', async () => {
+  const f = storeFixture();
+  await f.store.pairWithComputer(computer);
+  const pairing = f.pairings[0];
+  pairing.onStep({ kind: 'compare', code: '123456', matched: false });
+  f.regions.relayOn = false;
+  await f.store.confirmPairing();
+  assert.equal(pairing.matches, 0);
+  assert.equal(f.saved.length, 0);
 });

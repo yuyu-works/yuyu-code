@@ -6443,7 +6443,7 @@ class RemoteChannel private constructor(
     }
 
     private fun keepLocked() {
-        runCatching { store?.save(_host) }
+        if (!stopped) runCatching { store?.save(_host) }
     }
 
     private fun isTransientFailureLocked(): Boolean = when {
