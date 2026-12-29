@@ -912,3 +912,144 @@ test('a failed read separates the host heading from the regular reassurance', t 
     assert.equal(note.set.fontWeight, undefined);
   }
 });
+
+test('routine list repair passes the account identity into real NewSessionPage and falls back to automatic when unauthenticated or legacy', async t => {
+  const { HostSessions } = await import('../main/ets/state/HostSessions.ts');
+  const { attachmentsReady } = await import('../main/ets/state/AttachmentDraft.ts');
+  const { NewSessionPage } = load('pages/NewSessionPage.ets', {
+    ...kit, homeNewSessionStrings: () => ({}), attachmentsReady, ATTACHMENT_COUNT: 20, NEW_SESSION_DRAFT: 'new-session',
+  });
+  for (const mode of ['loggedIn', 'needsSignIn', 'needsSignInOnly', 'legacyNoLogin']) {
+    const { store } = openApp();
+    store.showToast = () => {};
+    store.refreshPendingAsks = () => {};
+    store.globalNeedItems = () => [];
+    const calls = [];
+    const codex = mode === 'loggedIn'
+      ? { id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-codex', signedIn: true, label: 'Work', email: 'codex@example.invalid' } }
+      : mode === 'needsSignIn' || mode === 'needsSignInOnly'
+        ? { id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true, signIn: 'required' }
+        : { id: 'codex', name: '', state: 'ready', registered: true, available: true, enabled: true };
+    const claude = { id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, available: true, enabled: true,
+      account: { id: 'acc-claude', signedIn: true, label: 'Work', email: 'claude@example.invalid' } };
+    const agents = mode === 'legacyNoLogin' || mode === 'needsSignInOnly' ? [codex] : [claude, codex];
+    const settings = { general: { defaultAgent: mode === 'legacyNoLogin' || mode === 'needsSignInOnly' ? null : 'claude-code' }, disabledAgents: [], agentOrder: agents.map(a => a.id) };
+    const client = new HostSessions('h1', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      calls.push([method, params]);
+      const reply = result => client.receive({ id, type: 'response', result: structuredClone(result) });
+      if (method === 'settings.get') return reply(settings);
+      if (method === 'agents.list') return reply(agents);
+      if (method === 'projects.list') return reply([{ path: '/work/app', name: 'app' }]);
+      if (method === 'sessions.prepare' || method === 'sessions.create') {
+        return reply({ id: 'sess-' + params.agentId, agentId: params.agentId, status: 'ready', projectPath: params.projectPath });
+      }
+      return reply(null);
+    }, update => store.receiveUpdate('h1', update));
+    store.clients.set('h1', client);
+    t.after(() => client.close());
+    await store.refreshHostSettings('h1');
+    await store.refreshHostAgents('h1');
+    if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
+    Object.assign(store, {
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
+    });
+
+    const routine = {
+      id: 'r1', hostId: 'h1', name: 'Nightly', enabled: true, state: 'on', prompt: 'Check build',
+      agentId: 'codex', projectPath: '/work/app', updatedAt: 10,
+      trigger: { schedule: kit.standardRoutineSchedule() }, unseen: { ended: 1, failed: 1 },
+      lastRun: { id: 'run1', routineId: 'r1', status: 'failed', error: { message: 'Tests failed' } },
+    };
+    store.routines = [routine];
+    store.routinesLoadedByHost.h1 = true;
+
+    const repaired = [];
+    const page = open(scope.RoutineChecklist, {
+      store, palette: LIGHT_PALETTE,
+      onRepair: (hostId, projectPath) => repaired.push([hostId, projectPath]),
+    });
+    t.after(() => page.aboutToDisappear());
+    controls(page).find(c => c.label.includes('to fix it')).press();
+    assert.deepEqual(repaired, [['h1', '/work/app']], mode);
+    assert.equal(page.repair, undefined, mode);
+
+    const managed = [];
+    const composer = Object.assign(new NewSessionPage.struct(), {
+      store, hosts: store.hosts, strings: scope.stringsFor('en'), palette: LIGHT_PALETTE,
+      initialHostId: 'h1', initialProjectPath: '/work/app', initialNoProject: false,
+      loadRoles() {}, refreshGitSummary() {}, onCreated() {},
+      onOpenManageAgents: (hostId, agentId) => managed.push([hostId, agentId]),
+    });
+    composer.visible = true;
+    composer.restoreDraft();
+    await tick();
+    await tick();
+    composer.syncAgentsFromStore();
+    assert.equal(composer.accountUnavailable(), false, mode);
+    if (mode === 'loggedIn') {
+      assert.equal(composer.agentId, 'codex');
+      assert.equal(composer.explicitAgent, true);
+    } else {
+      assert.equal(composer.explicitAgent, false);
+      if (mode === 'needsSignIn' || mode === 'needsSignInOnly') {
+        composer.openManageAgents('codex');
+        assert.deepEqual(managed, [['h1', 'codex']]);
+      }
+    }
+    await composer.start();
+    const created = calls.find(([m]) => m === 'sessions.create');
+    assert.ok(created, mode);
+    if (mode === 'loggedIn') assert.equal(created[1].agentId, 'codex');
+    assert.equal(created[1].projectPath, '/work/app');
+    const sentText = Array.isArray(created[1].prompt) ? created[1].prompt.map(p => p.text ?? '').join('') : created[1].prompt;
+    assert.match(sentText, /Nightly/);
+  }
+});
+
+test('the Bot routines page offers Retry on read failure and recovers when the retry succeeds', async t => {
+  const { store, routine } = fixture(t);
+  routine.botId = 'helper';
+  store.routines = [];
+  store.routinesLoadedByHost = { a: false };
+  store.routinesErrorByHost = { a: 'timeout' };
+  store.routinesUnsupportedByHost = {};
+  store.workflowOwner = () => 'account';
+  store.hostConnectionGeneration = () => 1;
+  store.botById = () => ({ name: 'Helper' });
+  const gate = Promise.withResolvers();
+  const attempts = [];
+  store.refreshRoutines = async (hostId, _onStart, current) => {
+    attempts.push([hostId, current]);
+    if (attempts.length === 1) return; // initial appear refresh still fails
+    await gate.promise;
+    if (current && !current()) return;
+    delete store.routinesErrorByHost[hostId];
+    store.routinesLoadedByHost[hostId] = true;
+    store.routines = [routine];
+  };
+  const page = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper' });
+  t.after(() => page.aboutToDisappear());
+  await tick();
+  const retry = controls(page).find(c => c.label === 'Retry');
+  assert.ok(retry, 'Retry button should appear when loading Bot routines failed');
+  retry.press();
+  retry.press();
+  assert.equal(attempts.length, 2, 'duplicate taps during retry must be ignored');
+  assert.equal(attempts[1][1](), true);
+  assert.match(textOn(page), /Reading/);
+  gate.resolve();
+  await tick();
+  assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+  assert.match(textOn(page), /Morning/);
+
+  // Offline and unsupported states must not offer Retry.
+  store.routinesErrorByHost = { a: 'timeout' };
+  store.isHostConnected = () => false;
+  assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+  store.isHostConnected = () => true;
+  store.routinesUnsupportedByHost = { a: true };
+  assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+});

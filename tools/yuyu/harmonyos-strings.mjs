@@ -341,6 +341,13 @@ for (const [table, key, zh] of [
   ['ProjectStrings', 'noImportableAgents', '此电脑上没有支持列出历史会话的智能体。'],
   ['ProjectStrings', 'selectedFromAgents', '已选 {count} 个会话（来自 {agents} 个智能体）'],
   ['ProjectStrings', 'firstMessageWaitsHint', '等文件复制和初始化命令完成后再启动智能体。'],
+  ['RequestStrings', 'useDeviceBody', '允许智能体查看屏幕并操作该设备。'],
+  ['RequestStrings', 'selfRunNote', '由智能体自行启动：{names}'],
+  ['RequestStrings', 'mcpAgentsLabel', '适用智能体'],
+  ['RequestStrings', 'mcpAllAgents', '所有智能体'],
+  ['RequestStrings', 'computerSetupBody', '请在 {host} 上完成以下步骤，以便智能体操作桌面应用。'],
+  ['RequestStrings', 'controlPaused', '你在 {app} 中点击，已暂停智能体操作'],
+  ['RequestStrings', 'surfaceReadWrite', '允许智能体读取并操作此窗口。'],
   [
     'RoutineStrings',
     'emptyDetail',
