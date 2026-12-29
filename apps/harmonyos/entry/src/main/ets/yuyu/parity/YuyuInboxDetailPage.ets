@@ -176,6 +176,9 @@ interface PendingDecisionNote extends PendingOverviewNote {
   onDelivered: () => void;
 }
 
+// A second visit to the same card shares the outstanding write until the computer replies.
+const inboxAnswers = new WeakMap<AppStore, Set<string>>();
+
 @Component
 export struct YuyuInboxDetailPage {
   private closed: boolean = false;
@@ -219,6 +222,7 @@ export struct YuyuInboxDetailPage {
   @State accessOpenedKey: string = '';
   @State diffOpenedKey: string = '';
   @State submitting: boolean = false;
+  private answerId: string = '';
   @State dockHeight: number = 0;
   @State dockRowWidth: number = 0;
   @State pendingNote: PendingDecisionNote | null = null;
@@ -428,9 +432,19 @@ export struct YuyuInboxDetailPage {
     return true;
   }
 
-  private async answerOnCard(item: UnifiedReviewItem, send: (check: AnswerCheck) => Promise<boolean>): Promise<void> {
-    if (this.submitting || !this.mayAnswer(item)) return;
+  private beginAnswer(item: UnifiedReviewItem): boolean {
+    const id = reviewItemAnswerId(item);
+    const pending = inboxAnswers.get(this.store) ?? new Set<string>();
+    if (pending.has(id)) return false;
+    pending.add(id);
+    inboxAnswers.set(this.store, pending);
+    this.answerId = id;
     this.submitting = true;
+    return true;
+  }
+
+  private async answerOnCard(item: UnifiedReviewItem, send: (check: AnswerCheck) => Promise<boolean>): Promise<void> {
+    if (this.submitting || !this.mayAnswer(item) || !this.beginAnswer(item)) return;
     try {
       if (!await send(this.checkFor(item))) return;
       // A new form can occupy the same row before the previous receipt arrives.
@@ -447,6 +461,8 @@ export struct YuyuInboxDetailPage {
   }
 
   private endSubmitting(): void {
+    if (this.answerId) inboxAnswers.get(this.store)?.delete(this.answerId);
+    this.answerId = '';
     this.submitting = false;
     this.refreshQueue();
   }
@@ -579,6 +595,7 @@ export struct YuyuInboxDetailPage {
   private advanceAfterResolve(resolvedKey: string): void {
     if (this.closed || this.desk.key !== resolvedKey) return;
     const live = this.queueItems();
+    if (this.answerId && live.some(row => row.key === resolvedKey && reviewItemAnswerId(row) !== this.answerId)) return;
     if (this.view.item?.kind === 'message' && live.some(row =>
       row.key === resolvedKey && row.inboxItem?.status === 'done')) {
       this.desk.refresh(live);
@@ -852,21 +869,19 @@ export struct YuyuInboxDetailPage {
     option: PermissionOption,
   ): Promise<void> {
     if (this.submitting || need.sessionId === undefined || !this.mayAnswer(item)) return;
-    this.submitting = true;
     const s = overviewStrings(this.lang);
     const note = this.noteText.trim();
     const isDeny = option.tone === 'danger' || option.kind === 'reject_once' || option.kind === 'reject_always';
     if (!isDeny && this.needsReview(perm) && option.optionId !== batchAllowOnceOption(perm)?.optionId) {
-      this.submitting = false;
       return;
     }
     if (option.optionId !== batchDenyOption(perm)?.optionId && this.allowStep(perm, need.folder, need) !== 'now') {
-      this.submitting = false;
       if (this.allowStep(perm, need.folder, need) === 'open') {
         this.setTargetOpen(perm, true);
       }
       return;
     }
+    if (!this.beginAnswer(item)) return;
     const inlineNote = permissionAnswerNote(note, option.takesNote);
     const onDelivered = this.submittedNote(item, note);
     const active = this.store.overviewBatchGuard(item.hostId);
@@ -976,7 +991,7 @@ export struct YuyuInboxDetailPage {
       return;
     }
 
-    this.submitting = true;
+    if (!this.beginAnswer(item)) return;
     const selectedOption: PermissionOption | undefined = perm.options.find(
       (option: PermissionOption): boolean => option.optionId === optionId,
     );
@@ -1073,8 +1088,7 @@ export struct YuyuInboxDetailPage {
     req: BotRequest,
     action: BotDeliveryAction,
   ): Promise<void> {
-    if (this.submitting || !this.mayAnswer(item)) return;
-    this.submitting = true;
+    if (this.submitting || !this.mayAnswer(item) || !this.beginAnswer(item)) return;
     try {
       // The Bot's own computer keeps the request, also when the work ran on another one.
       if (action === 'discard') {
@@ -1109,8 +1123,7 @@ export struct YuyuInboxDetailPage {
     req: BotRequest,
     action: BotDeliveryAction,
   ): Promise<void> {
-    if (this.submitting || !this.mayAnswer(item)) return;
-    this.submitting = true;
+    if (this.submitting || !this.mayAnswer(item) || !this.beginAnswer(item)) return;
     try {
       await this.store.botDeliveryAction(req.hostId, req.id, action, undefined, this.checkFor(item));
       this.finishBotDelivery(item, req, action, overviewStrings(this.lang).toastBotDeliveryDone);
@@ -1944,13 +1957,18 @@ export struct YuyuInboxDetailPage {
             this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
               const key = this.questionDraftKey;
               const submitted = key ? this.store.inboxNotes.get(key) : undefined;
+              const original = this.store.pendingAsksBySession[need.sessionId!];
               const outcome = await this.store.submitQuestion(need.sessionId!, requestId, answers, check);
               if (!this.store.isCurrentOverviewResolution(item) || !this.acceptCardAnswer(outcome)) return false;
               if (key && submitted && this.store.inboxNotes.get(key) === submitted &&
                 answers.find(answer => answer.question === 0)?.text?.trim() === submitted.text.trim()) {
                 this.store.inboxNotes.delete(key);
               }
-              this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+              // The entry ID can survive a new question. Only edit the list that was answered.
+              if (original === this.store.pendingAsksBySession[need.sessionId!] && original?.requests.some(row =>
+                row.id === req.id && (row.asks ?? row).entry?.question?.requestId === requestId)) {
+                this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+              }
               return true;
             }),
         });

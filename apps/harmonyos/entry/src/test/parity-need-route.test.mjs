@@ -2117,3 +2117,84 @@ test('a forwarded Bot question restores only the matching notification and keeps
     assert.equal(drafts.get(key)?.text, change === 'sent' ? undefined : 'Later');
   }
 });
+
+for (const kind of ['permission', 'question']) {
+  test('reopening a ' + kind + ' cannot send a second answer until the first write fails', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { store, review, sent, finish } = overviewBatch(t, 1);
+    if (kind === 'question') {
+      store.pendingAsksBySession['h1/s'].requests = kit.waitingOpenRequests([{
+        id: 'entry', kind: 'question', createdAt: 100,
+        question: { requestId: 'token1', prompt: 'Next?', choices: [] },
+      }]);
+    }
+    const visit = () => {
+      const [item] = review();
+      const page = open(YuyuInboxDetailPage, { store, rowId: item.key, lang: 'en' });
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+      page.drawn.id = page.desk.idOf(item);
+      return page;
+    };
+    const answer = (page, allow) => {
+      const item = page.view.item;
+      const need = item.needItem;
+      if (kind === 'permission') {
+        const perm = need.request.entry.permission;
+        page.openedKey = kit.permissionOpenKey(perm);
+        return page.submitPlainPermission(item, need, perm, perm.options[allow ? 0 : 1]);
+      }
+      questionCards.length = 0;
+      page.BlockingRequestView(item, need, need.request);
+      return questionCards[0].onSubmit('token1', [{ question: 0, choices: [], text: allow ? 'yes' : 'no' }]);
+    };
+    const first = visit();
+    const sending = answer(first, true);
+    assert.equal(sent[0].canSend(), true);
+    first.aboutToDisappear();
+    const next = visit();
+    t.after(() => next.aboutToDisappear());
+    const duplicate = answer(next, false);
+    await tick();
+    assert.equal(sent.length, 1);
+    finish(0, { code: 'internal', message: 'try again' });
+    await Promise.all([sending, duplicate]);
+    const retry = answer(next, false);
+    assert.deepEqual(sent.map(({ call }) => call.params.optionId ?? call.params.answers[0].text), ['yes', 'no']);
+    assert.equal(sent[1].canSend(), true);
+    finish(1);
+    await retry;
+  });
+}
+
+test('a receipt for an earlier question leaves its replacement on the same entry open and selected', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const question = requestId => kit.waitingOpenRequests([{
+    id: 'entry', kind: 'question', createdAt: 100,
+    question: { requestId, prompt: 'Next?', choices: [] },
+  }]);
+  for (const drawn of [false, true]) {
+    const { store, review, sent, finish } = overviewBatch(t, 1);
+    const original = store.pendingAsksBySession['h1/s'];
+    original.requests = question('first');
+    const [item] = review();
+    const navigation = [];
+    const page = open(YuyuInboxDetailPage, {
+      store, rowId: item.key, lang: 'en', getUIContext: () => ({}),
+      onSelectKey: key => navigation.push(key), onBack: () => navigation.push('back'),
+    });
+    t.after(() => page.aboutToDisappear());
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+    page.drawn.id = page.desk.idOf(item);
+    questionCards.length = 0;
+    page.BlockingRequestView(item, item.needItem, item.needItem.request);
+    const sending = questionCards[0].onSubmit('first', [{ question: 0, choices: [], text: 'yes' }]);
+    assert.equal(sent[0].canSend(), true);
+    store.pendingAsksBySession['h1/s'] = { ...original, requests: question('second') };
+    if (drawn) page.refreshQueue();
+    finish(0);
+    await sending;
+    assert.deepEqual(review().map(row => row.needItem.request.entry.question.requestId), ['second']);
+    assert.equal(page.view.item?.needItem.request.entry.question.requestId, 'second');
+    assert.deepEqual(navigation, []);
+  }
+});
