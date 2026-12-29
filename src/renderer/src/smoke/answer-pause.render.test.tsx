@@ -5,6 +5,7 @@ import { act, cleanup, createEvent, fireEvent, render } from '@testing-library/r
 import { MotionGlobalConfig } from 'motion/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ALREADY_ANSWERED } from '@shared/agent-host'
 import type { PermissionOption, ThreadEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
@@ -50,6 +51,7 @@ const asking = (id: string, target = id): ThreadEntry =>
   }) as ThreadEntry
 
 let answers: { requestId: string; optionId: string }[]
+let firstReceipt: Promise<void> | undefined
 let projectMcpAnswers: { sessionId: string; entryId: string; decision: string }[]
 let skipped: number
 /** Each test's requests have ids of their own, as every request has. */
@@ -113,6 +115,7 @@ const { kettu } = window
 beforeEach(async () => {
   await applyLanguage('en')
   answers = []
+  firstReceipt = undefined
   projectMcpAnswers = []
   skipped = 0
   round += 1
@@ -123,6 +126,7 @@ beforeEach(async () => {
   const request = (method: string, params: Record<string, string>) => {
     if (method === 'permissions.respond') {
       answers.push(params as { requestId: string; optionId: string })
+      if (answers.length === 1 && firstReceipt) return firstReceipt
       return Promise.resolve(undefined)
     }
     if (method === 'sessions.answerProjectMcp') {
@@ -350,12 +354,81 @@ describe('The session', () => {
     expect(asked()).toEqual(['ask-a'])
   })
 
+  it('protects the next card even when the thread had an empty frame', async () => {
+    await open()
+    elsewhere()
+    await settle()
+    later(80)
+    elsewhere('b', 'c')
+    press('Enter')
+    click(allow('b'))
+    expect(asked()).toEqual([])
+    later(650)
+    press('Enter')
+    await settle()
+    expect(asked()).toEqual(['ask-b'])
+  })
+
+  it.each([true, false])(
+    'protects the next card until the host accepts our answer (accepted=%s)',
+    async (accepted) => {
+      await open()
+      const receipt = Promise.withResolvers<void>()
+      firstReceipt = receipt.promise
+      press('Enter')
+      elsewhere('b', 'c')
+      later(80)
+      press('Enter')
+      click(allow('b'))
+      expect(asked()).toEqual(['ask-a'])
+      if (accepted) receipt.resolve()
+      else {
+        receipt.reject({
+          code: 'not_found',
+          message: 'Already answered',
+          data: { reason: ALREADY_ANSWERED },
+        })
+      }
+      await settle()
+      if (!accepted) {
+        press('Enter')
+        click(allow('b'))
+        expect(asked()).toEqual(['ask-a'])
+        later(650)
+      }
+      click(allow('b'))
+      await settle()
+      expect(asked()).toEqual(['ask-a', 'ask-b'])
+    },
+  )
+
+  it('keeps a newer pause when a previous answer succeeds late', async () => {
+    await open()
+    const receipt = Promise.withResolvers<void>()
+    firstReceipt = receipt.promise
+    press('Enter')
+    elsewhere('b', 'c')
+    elsewhere('c')
+    receipt.resolve()
+    await settle()
+    press('Enter')
+    click(allow('c'))
+    expect(asked()).toEqual(['ask-a'])
+    later(650)
+    press('Enter')
+    await settle()
+    expect(asked()).toEqual(['ask-a', 'ask-c'])
+  })
+
   it('never slows down answering one card after another', async () => {
     await open()
     press('Enter')
     elsewhere('b', 'c')
+    // yuyu: let the successful receipt land after each patch, without advancing the pause clock.
+    await settle()
     click(allow('b'))
     elsewhere('c')
+    await settle()
     press('Enter')
     await settle()
     expect(asked()).toEqual(['ask-a', 'ask-b', 'ask-c'])

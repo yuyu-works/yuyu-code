@@ -5,6 +5,7 @@
 const LANDS_WITHIN_MS = 10_000
 
 const answered = new Map<string, number>()
+const pending = new Map<string, Promise<unknown>>()
 
 export const requestKey = (requestId: string) => `request:${requestId}`
 export const entryKey = (sessionId: string, entryId: string) => `entry:${sessionId}:${entryId}`
@@ -59,11 +60,18 @@ function answeredKey(method: string, params: unknown): string | null {
 export function noteOwnAnswer<T>(key: string, request: Promise<T>): Promise<T> {
   const now = performance.now()
   for (const [other, until] of answered) if (until < now) answered.delete(other)
-  answered.set(key, Infinity)
+  answered.delete(key)
+  pending.set(key, request)
   request.then(
-    () => answered.set(key, performance.now() + LANDS_WITHIN_MS),
+    () => {
+      if (pending.get(key) !== request) return
+      pending.delete(key)
+      answered.set(key, performance.now() + LANDS_WITHIN_MS)
+    },
     // It failed, or somebody else had answered first.
-    () => answered.delete(key),
+    () => {
+      if (pending.get(key) === request) pending.delete(key)
+    },
   )
   return request
 }
@@ -79,5 +87,13 @@ export function noteHostRequest<T>(
 }
 
 export function isOwnAnswer(key: string): boolean {
-  return (answered.get(key) ?? 0) >= performance.now()
+  return pending.has(key) || acceptedAnswer(key)
+}
+
+export function acceptedAnswer(key: string): boolean {
+  return (answered.get(key) ?? -1) >= performance.now()
+}
+
+export function pendingAnswer(key: string): Promise<unknown> | undefined {
+  return pending.get(key)
 }
