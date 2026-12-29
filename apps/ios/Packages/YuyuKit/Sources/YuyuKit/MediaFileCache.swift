@@ -1288,10 +1288,10 @@ public enum MediaFileSafety {
   public static func sanitizeAttachmentName(_ raw: String?) -> String? {
     guard let raw else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isSafeSingleComponent(trimmed) else { return nil }
+    guard isSafeSingleComponent(trimmed), !trimmed.contains("..") else { return nil }
     if trimmed.contains("%"), let decoded = trimmed.removingPercentEncoding {
       let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard isSafeSingleComponent(decodedTrimmed) else { return nil }
+      guard isSafeSingleComponent(decodedTrimmed), !decodedTrimmed.contains("..") else { return nil }
     }
     return trimmed
   }
@@ -1304,12 +1304,11 @@ public enum MediaFileSafety {
     return "file"
   }
 
-  private static func isSafeSingleComponent(_ value: String) -> Bool {
+  fileprivate static func isSafeSingleComponent(_ value: String) -> Bool {
     guard !value.isEmpty,
       value.utf8.count <= maxFileNameBytes,
       value != ".",
       value != "..",
-      !value.contains(".."),
       !value.contains("/"),
       !value.contains("\\")
     else { return false }
@@ -1407,7 +1406,9 @@ public enum MediaTempStorage {
     _ staged: StagedTempMediaFile,
     in rootDirectory: URL = defaultRootDirectory
   ) -> Bool {
-    guard UUID(uuidString: staged.directory.lastPathComponent) != nil else { return false }
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(staged.file.lastPathComponent) != nil
+    else { return false }
     return removeValidatedEntry(
       file: staged.file,
       directory: staged.directory,
@@ -1488,8 +1489,9 @@ public enum MediaTempStorage {
     directory: URL,
     in rootDirectory: URL
   ) -> Bool {
-    guard MediaFileSafety.sanitizeAttachmentName(directory.lastPathComponent) != nil,
-      MediaFileSafety.sanitizeAttachmentName(file.lastPathComponent) != nil,
+    // yuyu: A download URL already names a file on disk. Its literal name can contain repeated dots.
+    guard file.isFileURL, MediaFileSafety.sanitizeAttachmentName(directory.lastPathComponent) != nil,
+      MediaFileSafety.isSafeSingleComponent(file.lastPathComponent),
       isNonSymlinkDirectory(at: rootDirectory),
       isNonSymlinkDirectory(at: directory)
     else { return false }

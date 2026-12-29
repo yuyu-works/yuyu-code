@@ -32,8 +32,10 @@ struct AudioSource: Hashable, Identifiable {
   /// A sound file a reply names.
   init(path: String, projectPath: String, sessionId: String) {
     origin = .file(projectPath: projectPath, path: path, sessionId: sessionId)
-    let fallback = String(localized: "Audio file name", defaultValue: "Sound") + ".m4a"
-    name = MediaFileSafety.safeFileName(MediaReferences.displayName(for: path), fallback: fallback)
+    let displayName = MediaReferences.displayName(for: path)
+    let ext = FilePath.mediaKind(displayName) == .audio ? (displayName as NSString).pathExtension : "m4a"
+    let fallback = String(localized: "Audio file name", defaultValue: "Sound") + "." + ext
+    name = MediaFileSafety.safeFileName(displayName, fallback: fallback)
   }
 }
 

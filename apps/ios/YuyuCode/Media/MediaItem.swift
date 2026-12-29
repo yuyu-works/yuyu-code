@@ -77,8 +77,13 @@ struct MediaItem: Identifiable, Hashable {
   }
 
   var name: String {
-    let fallback = kind == .video ? "video" : "image"
-    return MediaFileSafety.safeFileName(MediaReferences.displayName(for: label), fallback: fallback)
+    let name = MediaReferences.displayName(for: label)
+    var fallback = kind == .video ? "video" : "image"
+    // yuyu: Keep the format recognizable when sharing a file under a fallback name.
+    if FilePath.mediaKind(name) == kind {
+      fallback += "." + (name as NSString).pathExtension
+    }
+    return MediaFileSafety.safeFileName(name, fallback: fallback)
   }
 
   /// The project's file the Files screen can show, when it is one.

@@ -224,4 +224,16 @@ struct MediaTempStorageTests {
       }
     }
   }
+
+  @Test func removesDownloadsWithRepeatedDotsInTheOriginalName() throws {
+    let ws = try makeIsolatedWorkspace()
+    defer { try? FileManager.default.removeItem(at: ws.base) }
+    // yuyu: file.read keeps the original filename in its own download folder.
+    let directory = ws.base.appending(component: "kettu-dl-\(UUID())", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    let file = directory.appending(component: "take..2.mp4", directoryHint: .notDirectory)
+    try Data("mp4".utf8).write(to: file)
+    #expect(MediaTempStorage.removeVerifiedTempFile(file, expectedDirectoryPrefix: "kettu-dl-", in: ws.base))
+    #expect(!FileManager.default.fileExists(atPath: directory.path))
+  }
 }
