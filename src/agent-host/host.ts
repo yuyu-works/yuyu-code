@@ -4303,7 +4303,7 @@ export class AgentHost {
             : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
-        library: async (sessionId, record, connection, transports, taken, project, aside) => {
+        library: async (sessionId, record, connection, transports, taken, project, aside, pick) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
             this.mcpProblems.start(sessionId)
@@ -4315,8 +4315,7 @@ export class AgentHost {
               ? (record.worktree.cwd ?? record.worktree.path)
               : record.projectPath
           const declared = project.map((server) => this.projectServer(server, folder))
-          const library = [...this.settings.marketplace.mcp, ...declared]
-          if (library.length === 0) return []
+          if (!this.settings.marketplace.mcp.length && !declared.length) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
           const own = await sessionOwnMcp({
@@ -4331,6 +4330,8 @@ export class AgentHost {
             projects,
             getEnv: (name, agent) => this.env.get(name, agent),
           })
+          pick?.()
+          const library = [...this.settings.marketplace.mcp, ...declared]
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,

@@ -29,13 +29,16 @@ export interface LibraryChangesHost {
 export class LibraryChanges {
   constructor(private readonly host: LibraryChangesHost) {}
 
-  /** Keep the list this launch is about to hand to its agent, even while it connects. */
-  starting(live: Live, record: SessionRecord): void {
+  /** The library may be empty and skip discovery. Otherwise record it as keys are selected. */
+  starting(live: Live, record: SessionRecord): () => void {
     const mcp = this.host.deps.mcp
-    live.libraryPrint = mcp?.libraryPrint?.(record)
+    live.libraryPrint = {}
     live.extensionPrint = mcp?.extensionPrint?.(record)
     if (live.thread.session.mcpChanged?.length) this.host.update(live, { mcpChanged: [] })
     this.clearHint(live)
+    return () => {
+      live.libraryPrint = mcp?.libraryPrint?.(record)
+    }
   }
 
   /**

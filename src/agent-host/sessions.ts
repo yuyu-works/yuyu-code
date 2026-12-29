@@ -14045,7 +14045,7 @@ export class SessionManager {
   ): Promise<McpServer[]> {
     if (!this.deps.mcp || !runtime) return []
     const live = this.live.get(sessionId)
-    if (live && !aside) this.libraryChanges.starting(live, record)
+    const select = live && !aside ? this.libraryChanges.starting(live, record) : undefined
     const servers = await this.deps.mcp.library(
       sessionId,
       record,
@@ -14056,6 +14056,7 @@ export class SessionManager {
       own.map((server) => server.name),
       project,
       aside,
+      select,
     )
     // Remembered while they are in the library, to count what a restart takes away.
     this.deps.mcp.toolNames?.(sessionId)
