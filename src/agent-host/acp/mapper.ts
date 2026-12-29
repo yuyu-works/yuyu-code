@@ -559,6 +559,11 @@ function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk):
  * `run_in_background`, or its Monitor tool, which watches in the background. Claude Code reports
  * when such work ends only to clients it renders terminals or AIR's async tasks for.
  */
+function hasClaudeCodeMeta(update: acp.ToolCallUpdate): boolean {
+  const meta = update._meta as { claudeCode?: unknown } | null | undefined
+  return typeof meta?.claudeCode === 'object' && meta.claudeCode !== null
+}
+
 function startsBackgroundWork(update: acp.ToolCallUpdate, status?: string): boolean {
   const metaRecord = update._meta as Record<string, unknown> | null | undefined
   const effective =
@@ -732,7 +737,11 @@ function mapToolCall(
       changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
     }
   }
-  if (!ctx.replaying && startsBackgroundWork(update, effectiveStatus)) out.effects.push({ kind: 'background' })
+  if (!ctx.replaying && startsBackgroundWork(update, effectiveStatus)) {
+    out.effects.push(
+      hasClaudeCodeMeta(update) ? { kind: 'background' } : { kind: 'background', reportsBack: false },
+    )
+  }
 
   if (existing?.kind === 'tool') {
     if (Object.keys(changes).length > 0) {

@@ -233,4 +233,140 @@ describe('plain ACP v1 background command lifecycle (fake-agent)', () => {
       { timeout: 10_000 },
     )
   })
+
+  it('delivers Bot work and handoff immediately when a plain ACP background command is still alive, while holding the process until it exits', async () => {
+    let commandAlive = true
+    let rootPid: number | null = null
+    let rootStartedAt = Date.now()
+    let commandStartedAt: number | null = null
+    let listCalls = 0
+    const control: ProcessControl = {
+      platform: process.platform as ProcessControl['platform'],
+      list: async () => [],
+      listWithCommand: async () => {
+        listCalls++
+        if (rootPid === null) return []
+        const rows: ProcessRow[] = [
+          {
+            pid: rootPid,
+            ppid: process.pid,
+            pgid: rootPid,
+            startedAt: rootStartedAt,
+            command: 'fake-agent',
+          },
+        ]
+        if (commandAlive) {
+          commandStartedAt ??= Date.now()
+          rows.push({
+            pid: rootPid + 10_000,
+            ppid: rootPid,
+            pgid: rootPid + 10_000,
+            startedAt: commandStartedAt,
+            command: 'npm run dev',
+          })
+        }
+        return rows
+      },
+      kill: () => {},
+      taskkill: async () => {},
+      delay: async () => {},
+    }
+
+    const host = await startTestHost({
+      fakeAs: ['qoder'],
+      agentEnv: { FAKE_AGENT_SCENARIO: 'background' },
+      drivers: {
+        acp: plainAcpDriver(
+          control,
+          [40, 40],
+          { pid: 9003, startedAt: Date.now() - 10_000 },
+          (pid, startedAt) => {
+            rootPid = pid
+            rootStartedAt = startedAt
+          },
+        ),
+      },
+      settings: {
+        ...DEFAULT_SETTINGS,
+        checkAgentUpdates: false,
+        agents: { 'fake-agent': { enabled: true }, qoder: { enabled: true } },
+        idleSessions: { release: 'custom', outOfView: 0.002, inView: 0.002, limit: null },
+      },
+      agentTimings: { idleMs: 40 },
+      sessionTimings: { checkpointMs: 10 },
+    })
+    hosts.push(host)
+    const window = host.connect()
+    await window.request('projects.add', { path: host.project })
+
+    const { id: botId } = await window.request('bots.create', {
+      name: 'Plain ACP Worker',
+      handle: 'plain-worker',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: host.project, level: 'full' }],
+    })
+
+    // 1. Regular bot_work delivers as soon as the turn ends, even while npm run dev stays alive.
+    const { sessionId: chatId } = await window.request('bots.sendMain', {
+      botId,
+      text: 'Hello',
+    })
+    const dispatched = await host.host.bots.dispatch({
+      botId,
+      targetHostId: null,
+      projectPath: host.project,
+      title: 'Start dev server',
+      prompt: '/background',
+      source: { kind: 'main', sessionId: chatId, hostId: null },
+    })
+    expect(dispatched.error).toBeNull()
+    const workSessionId = dispatched.sessionId!
+
+    await vi.waitFor(
+      async () => {
+        const { requests } = await window.request('bots.requests', { botId })
+        const req = requests.find((r) => r.id === dispatched.id)
+        expect(req?.status).toBe('delivered')
+        expect(req?.summary).toContain('The dev server runs in the background.')
+      },
+      { timeout: 15_000 },
+    )
+    // Process hold stays active while the command is still in the process table.
+    await vi.waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2), { timeout: 10_000 })
+    expect(host.host.sessions.sessionHoldReason(workSessionId)).toBe('background')
+    expect(host.host.agents.runtime('fake-agent')).not.toBeNull()
+
+    // 2. Handoff to the Qoder Bot also returns complete right after turn end while holding process.
+    const { id: callerSessionId } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    const handoffRes = await host.host.bots.handoff({
+      botId,
+      sessionId: callerSessionId,
+      text: '/background',
+    })
+    await vi.waitFor(
+      async () => {
+        const { requests } = await window.request('bots.requests', { botId })
+        const req = requests.find((r) => r.id === handoffRes.requestId)
+        expect(req?.status).toBe('delivered')
+        expect(req?.summary).toContain('The dev server runs in the background.')
+      },
+      { timeout: 15_000 },
+    )
+    const { requests } = await window.request('bots.requests', { botId })
+    const handoffWorkSessionId = requests.find((r) => r.id === handoffRes.requestId)!.sessionId!
+    expect(host.host.sessions.sessionHoldReason(handoffWorkSessionId)).toBe('background')
+
+    // Once the background command exits, both holds clear.
+    commandAlive = false
+    await vi.waitFor(
+      () => {
+        expect(host.host.sessions.sessionHoldReason(workSessionId)).toBeNull()
+        expect(host.host.sessions.sessionHoldReason(handoffWorkSessionId)).toBeNull()
+      },
+      { timeout: 10_000 },
+    )
+  })
 })

@@ -967,6 +967,20 @@ describe('tool calls', () => {
         }),
       ]),
     ).not.toContain('background')
+    // Plain ACP background commands mark reportsBack: false; Claude Code ACP adapters do not.
+    expect(
+      run([background(command)]).effects.filter((e) => e.kind === 'background'),
+    ).toEqual([{ kind: 'background', reportsBack: false }])
+    expect(
+      run([
+        background({ ...command, _meta: { claudeCode: { toolName: 'Bash' } } }),
+      ]).effects.filter((e) => e.kind === 'background'),
+    ).toEqual([{ kind: 'background' }])
+    expect(
+      run([background({ _meta: { claudeCode: { toolName: 'Monitor' } } })]).effects.filter(
+        (e) => e.kind === 'background',
+      ),
+    ).toEqual([{ kind: 'background' }])
   })
 
   it("keeps a command's description", () => {
