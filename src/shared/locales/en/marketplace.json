@@ -3716,8 +3716,6 @@
     "notOnPlatform": "Not on {{system}}",
     "needYouCount_one": "{{count}} needs you",
     "needYouCount_other": "{{count}} need you",
-    "onComputerHeading_one": "{{count}} item on {{name}}",
-    "onComputerHeading_other": "{{count}} items on {{name}}",
     "otherNotHere": {
       "installItself": "Install on {{name}} itself"
     },

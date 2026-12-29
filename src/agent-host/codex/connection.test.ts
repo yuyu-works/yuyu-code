@@ -3194,7 +3194,7 @@ describe('approvals', () => {
 
   const special = (value: object, access: string) => ({ path: { type: 'special', value }, access })
   const unlisted =
-    'Part of this request can’t be listed. Ask the agent what it needs before you allow it.'
+    'Some permissions aren’t listed. Ask the agent what it needs before allowing this request.'
 
   it('lists every form of access Codex 0.179 asks for, each once', async () => {
     const permissions = {

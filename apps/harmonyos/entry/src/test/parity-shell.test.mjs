@@ -18,6 +18,7 @@ import * as needText from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuShellModel.ts';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
+import { routineCardsEnabled } from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 
 const { stringsFor } = load('theme/Strings.ets');
 const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
@@ -25,7 +26,7 @@ const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { Leng
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
 const ui = { palette: LIGHT_PALETTE, strings: stringsFor('zh-CN'), topInset: 17, bottomInset: 28 };
-const parts = { ...kit, ...load('theme/PullColors.ets'), ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -134,7 +135,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
     emptyOwnRelayComputers: () => ({}), ComputerActions: class {},
     emptyAccountComputers: () => ({ status: 'loading' }), emptyInstanceSnapshot: () => ({}),
     libraryOwner: () => 's', tabComputers: hosts => hosts, chosenComputer: () => '',
-    YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutinesPage(props) { shownRoot = props.root; },
+    YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutineCardsPage(props) { shownRoot = props.root; },
     YuyuComputersPage(props) { shownComputer = props.choice; } };
   for (const name of ['Library', 'Routines', 'Computers']) {
     Object.assign(scope, load(path + name + 'Route.ets', scope));
@@ -211,7 +212,7 @@ function render(route, events, props = {}) {
   let child;
   const scope = { ...parts };
   for (const name of ['YuyuLibraryRoute', 'YuyuSearchRoute', 'YuyuNeedRoute', 'YuyuRoutinesRoute',
-    'YuyuComputersRoute', 'YuyuBotChatsRoute', 'YuyuBotAboutRoute', 'YuyuUsageRoute', 'YuyuYouRoute',
+    'YuyuComputersRoute', 'YuyuBotChatsRoute', 'YuyuBotAboutRoute', 'YuyuBotRoutinesPage', 'YuyuUsageRoute', 'YuyuYouRoute',
     'UsageTabView', 'ArtifactsTabView', 'RecentlyDeletedArtifactsPage']) {
     scope[name] = args => { child = { name, args }; return { layoutWeight() {} }; };
   }
@@ -244,6 +245,7 @@ test('each pushed route uses the expected page, including existing detail screen
     [{ kind: 'botChats', hostId: 'a', botId: 'bot', workHostId: 'b', workPath: '/work', chatTab: 'sent' },
       'YuyuBotChatsRoute', { hostId: 'a', botId: 'bot', workHostId: 'b', workPath: '/work', initialTab: 'sent' }],
     [{ kind: 'botAbout', hostId: 'b', botId: 'bot' }, 'YuyuBotAboutRoute', { hostId: 'b', botId: 'bot' }],
+    [{ kind: 'botRoutines', hostId: 'b', botId: 'bot' }, 'YuyuBotRoutinesPage', { hostId: 'b', botId: 'bot' }],
   ];
   for (const [route, target, fields] of cases) {
     const { name, args } = render(route, events, { isWide: true, routeOwner: 'one', owner: 'one' });
@@ -252,6 +254,15 @@ test('each pushed route uses the expected page, including existing detail screen
     assert.equal(render(route, events, { owner: 'two', routeOwner: 'one' }), undefined);
   }
   assert.equal(render({ kind: 'botAbout', hostId: 'b' }, events), undefined);
+  assert.equal(render({ kind: 'botRoutines', hostId: 'b' }, events), undefined);
+  const about = render({ kind: 'botAbout', hostId: 'b', botId: 'bot' }, events);
+  about.args.onOpenSettings('b', 'bot', 'routines', 'routines');
+  assert.deepEqual(events.calls.pop(), ['openPage', { kind: 'botRoutines', hostId: 'b', botId: 'bot' }]);
+  about.args.onOpenSettings('b', 'bot', 'access', 'access');
+  assert.deepEqual(events.calls.pop(), ['openBotSettings', 'b', 'bot', 'access', 'access']);
+  const botRoutines = render({ kind: 'botRoutines', hostId: 'b', botId: 'bot' }, events);
+  botRoutines.args.onAllRoutines();
+  assert.deepEqual(events.calls.pop(), ['openPage', { kind: 'routines', hostId: 'b' }]);
 });
 
 // Follow the shell's callbacks through the inline cards, including the Markdown link in a plan.

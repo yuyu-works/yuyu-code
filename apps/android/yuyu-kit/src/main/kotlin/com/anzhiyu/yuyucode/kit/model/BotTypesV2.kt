@@ -28,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 
 // ============================================================================
@@ -241,7 +242,11 @@ sealed class BotGrant {
             is Folder -> name?.takeIf { it.isNotEmpty() } ?: lastPathComponent(path)
             is Computer -> hostName?.takeIf { it.isNotEmpty() } ?: hostId.orEmpty()
             is Ssh -> name?.takeIf { it.isNotEmpty() } ?: serverId
-            is McpTool -> if (server.isNotBlank()) "$server · $tool" else tool
+            is McpTool -> when {
+                server == YuyuBrand.MCP_SERVER -> YuyuBrand.builtinToolTitle(tool, HostMessage.showsChinese())
+                server.isNotBlank() -> "$server · $tool"
+                else -> tool
+            }
         }
 
     val isFullAccess: Boolean

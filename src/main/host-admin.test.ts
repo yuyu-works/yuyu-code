@@ -435,6 +435,20 @@ describe('host-admin-computer', () => {
       expect(events[0]?.event.type).toBe('settings.changed')
     })
 
+    it('refuses desktop device key recovery from another computer', async () => {
+      const { admin } = createAdmin(await SettingsStore.load(dir))
+      for (const method of [
+        'hosts:retry-device-key',
+        'hosts:answer-device-key-reset',
+        'hosts.retryDeviceKey',
+        'hosts.answerDeviceKeyReset',
+      ]) {
+        expect(await admin.answer(DEVICE_ID, method, true)).toMatchObject({
+          error: { code: 'unknown_method' },
+        })
+      }
+    })
+
     it('serves read-only computer.status on desktop host and rejects mutation RPCs', async () => {
       const settings = await SettingsStore.load(dir)
       let current: ComputerUseStatus = {

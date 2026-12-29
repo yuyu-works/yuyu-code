@@ -368,9 +368,9 @@ export struct YuyuRoutinesRoute {
 
   build() {
     Stack() {
-      if (BuildProfile.DEBUG &&
-        routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
+      if (routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
         YuyuRoutineCardsPage({
+          root: this.root, onlyHostId: this.scopeHostId,
           store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
           textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
           onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),

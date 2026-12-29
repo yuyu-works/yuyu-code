@@ -324,6 +324,55 @@ OWN_BY_KEY.set(
   '同一时间仅允许一个会话操作电脑。电脑主人可以在这里开关此项；系统权限仍需在电脑端授予。',
 )
 
+// Consistent Chinese wording: singular Bot and localized term for coding agents.
+for (const [table, key, zh] of [
+  ['BotStrings', 'bots', 'Bot'],
+  ['BotStrings', 'meetKettuBots', '认识鱼鱼 Code Bot'],
+  ['BotStrings', 'yourBots', '你的 Bot'],
+  ['BotStrings', 'harnessAndModel', '智能体与模型'],
+  ['BotStrings', 'agentAndModel', '智能体与模型'],
+  ['BotStrings', 'agentDefault', '智能体默认'],
+  ['HomeNewSessionStrings', 'showBots', '显示 Bot'],
+  ['HostAdminStrings', 'memoryScopeBots', 'Bot'],
+  ['MarketplaceStrings', 'secBotsTitle', 'Bot 与告警'],
+  ['MarketplaceStrings', 'secBotsSub', '在你常用的聊天应用里联系你的 Bot'],
+  ['ProjectStrings', 'botsTitle', 'Bot'],
+  ['ProjectStrings', 'importIntro', '智能体在此目录中已有的会话（例如在终端中启动的会话）。'],
+  ['ProjectStrings', 'noImportableAgents', '此电脑上没有支持列出历史会话的智能体。'],
+  ['ProjectStrings', 'selectedFromAgents', '已选 {count} 个会话（来自 {agents} 个智能体）'],
+  ['ProjectStrings', 'firstMessageWaitsHint', '等文件复制和初始化命令完成后再启动智能体。'],
+  [
+    'RoutineStrings',
+    'emptyDetail',
+    '按计划自动运行智能体 —— 每日汇总 PR、检查依赖更新或在后台定期巡检。',
+  ],
+  ['RoutineStrings', 'fieldPromptPlaceholder', '每次触发定时任务时，智能体应该做什么？'],
+  ['Strings', 'tabBots', 'Bot'],
+  [
+    'Strings',
+    'welcomeSubtitle',
+    '随时随地连接你电脑上的 Claude Code、Codex、OpenCode、Pi 等 48 款编码智能体，全程端到端加密。',
+  ],
+  ['Strings', 'composerPlaceholder', '给智能体发消息…'],
+  ['Strings', 'botsSubtitle', '跨电脑统筹的鱼鱼 Code Bot 与外部消息渠道。'],
+  ['Strings', 'homeShowBots', '显示 Bot'],
+  ['WorkflowStrings', 'statusPicking', '正在选派智能体…'],
+  ['WorkflowStrings', 'pickStepTitle', '选择执行智能体'],
+  ['WorkflowStrings', 'pickAutoDetail', '由鱼鱼 Code 为该步骤自动选择最合适的智能体与模型。'],
+  ['WorkflowStrings', 'pickConflictReviewer', '与被评审步骤使用同一智能体'],
+  [
+    'WorkflowStrings',
+    'workflowsEmptyDetail',
+    '通过 GitHub 链接或 YAML 文件添加工作流，编排多步骤智能体任务。',
+  ],
+  ['WorkflowStrings', 'workflowPickerChatDetail', '与单个智能体进行单线对话。'],
+  ['WorkflowStrings', 'agentGuideTitle', '在这台电脑上安装智能体'],
+  ['WorkflowStrings', 'agentGuideDetail', '安装任一受支持的智能体 CLI 后，即可在此电脑发起会话。'],
+  ['WorkflowStrings', 'agentGuideNoneFound', '暂未检测到可用智能体'],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)
+}
+
 function hash16(text) {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
@@ -553,6 +602,20 @@ function patchCode(source, path) {
       "const failed = entry.action === 'run' ? c.runStatusFailed : c.rcSettledFailed;\n" +
         '  return msg.length > 0 ? `${failed}: ${msg}` : failed;',
     )
+    return { text, changed: Number(text !== source) }
+  }
+  if (path.endsWith('/WorkflowStrings.ets')) {
+    let text = source
+    for (const [from, to] of [
+      ['当前没有可用于该步骤的 Agent。', '当前没有可用于该步骤的智能体。'],
+      ['Agent 额度已达上限', '智能体额度已达上限'],
+      ['，等待重置或切换 Agent。', '，等待重置或切换智能体。'],
+      ['选定的 Agent 当前不可用。', '选定的智能体当前不可用。'],
+      ['当前没有可用于分配步骤的 Agent。', '当前没有可用于分配步骤的智能体。'],
+      ['正在为该步骤选择 Agent…', '正在为该步骤选择智能体…'],
+    ]) {
+      text = text.replaceAll(from, to)
+    }
     return { text, changed: Number(text !== source) }
   }
   if (!path.endsWith('/ProvidersThemesStrings.ets')) return patchBotStrings(source, path)

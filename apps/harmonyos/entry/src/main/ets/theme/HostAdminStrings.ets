@@ -1207,7 +1207,7 @@ const ZH: HostAdminStrings = {
   memoryEnabledToggle: '启用鱼鱼 Code 记忆',
   memoryScopeGlobal: '全局',
   memoryScopeProjects: '项目',
-  memoryScopeBots: '机器人',
+  memoryScopeBots: 'Bot',
   memorySearchPlaceholder: '搜索记忆…',
   memoryEmpty: '当前范围暂无记忆条目。',
   memoryAddEntry: '新建记忆',

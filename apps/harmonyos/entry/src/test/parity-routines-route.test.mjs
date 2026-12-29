@@ -23,7 +23,7 @@ scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE } = load('theme/Palette.ets', scope);
 const { YuyuRoutinesPage } = load('yuyu/parity/YuyuRoutinesPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuRoutineActions.ets', scope));
-const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', { ...scope, YuyuRoutinesPage });
+const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', { ...scope, routineCardsEnabled: () => false, YuyuRoutinesPage });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const routine = (hostId, name, id = 'daily') => ({

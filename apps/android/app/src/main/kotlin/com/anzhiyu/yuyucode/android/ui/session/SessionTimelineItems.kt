@@ -5388,7 +5388,8 @@ private fun extractBuiltinKettuToolAndArgs(tool: ToolEntry): Pair<String, JsonOb
     val parsedName = KETTU_MCP_CLAUDE_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
         ?: KETTU_MCP_AGY_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
         ?: KETTU_MCP_COLON_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
-        ?: KETTU_MCP_OTHER_REGEX.matchEntire(rawTitle)?.groupValues?.get(1)
+        ?: KETTU_MCP_OTHER_REGEX.takeIf { McpCall.allowsAmbiguousToolTitle(tool.toolKind, tool.rawInput) }
+            ?.matchEntire(rawTitle)?.groupValues?.get(1)
         ?: rawTitle.takeIf { it in BUILTIN_SSH_TOOL_TITLE_KEYS }
         ?: return null
 
@@ -5453,9 +5454,13 @@ internal fun resolveBuiltinSshMcpTool(tool: ToolEntry): Pair<String, String?>? {
 internal fun humanizeToolTitle(tool: ToolEntry): String {
     ToolNames.ofMcp(tool)?.let { return it.name }
     resolveBuiltinSshMcpTool(tool)?.first?.let { return it }
-    (tool.label?.takeIf { it.isNotBlank() } ?: tool.titleTemplate?.text)?.let { return it }
+    (tool.label?.takeIf { it.isNotBlank() } ?: tool.titleTemplate?.text)?.let {
+        return McpCall.displayTitle(it, toolKind = tool.toolKind, rawInput = tool.rawInput)
+    }
     val raw = tool.title.trim()
     PluginToolName.parse(raw)?.let { return "${it.plugin} · ${it.tool}" }
+    val shown = McpCall.displayTitle(raw, toolKind = tool.toolKind, rawInput = tool.rawInput)
+    if (shown != raw) return shown
     return when {
         raw.startsWith("mcp__") -> raw.removePrefix("mcp__").replace("__", " · ").replace('_', ' ')
         else -> raw.ifEmpty { tool.toolKind.rawValue }

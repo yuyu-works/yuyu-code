@@ -6,6 +6,7 @@ import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
 import { RECORD_SINCE_KEY, RECORD_SINCE_UNSET } from '../main/ets/yuyu/YuyuWorkflowRecord.ts';
+import { routineCardsEnabled } from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 
 // Run both system entry points and their real Want parser. Stub only platform initialization.
 function abilityFor(page, parts) {
@@ -45,7 +46,7 @@ export function launch(parts = {}, abilityParts = {}) {
   };
   const { Index } = load('pages/Index.ets', {
     // This harness mounts the classic tab controller unless a shell is supplied.
-    ...kit, ...copy, IOS_PARITY_UI: false, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
+    ...kit, ...copy, routineCardsEnabled, IOS_PARITY_UI: false, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
     notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},

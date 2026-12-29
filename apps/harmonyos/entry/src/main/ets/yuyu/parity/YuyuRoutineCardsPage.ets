@@ -93,6 +93,7 @@ export struct RoutineChecklist {
 
   @StorageProp(INSTANCE_STATE_KEY) private instance: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageProp(ACCOUNT_STATE_KEY) private account: AccountViewState = initialAccountState();
+  @Prop root: boolean = true;
   @Prop @Watch('update') onlyHostId: string = '';
   @State private list: RoutineCardList = { on: 0, entries: [] };
   @State private searching: boolean = false;
@@ -714,7 +715,7 @@ export struct RoutineChecklist {
         Button(routineCopy(this.language).cancel).height(44).fontColor(this.palette.control)
           .backgroundColor(this.palette.desk).onClick((): void => this.search());
       } else {
-        if (this.onlyHostId) {
+        if (!this.root || this.onlyHostId) {
           GlassButton({ icon: 'back', label: stringsFor(this.language).back, buttonSize: 44,
             palette: this.palette, isDark: this.isDark, onTap: this.onLeave });
         } else {
@@ -986,6 +987,7 @@ export struct YuyuRoutineCardsPage {
   onConfirmDelete: (hostId: string, routineId: string) => void = () => {};
   @Prop actionGeneration: number = 0;
 
+  @Prop root: boolean = true;
   @Prop onlyHostId: string = '';
 
   build() {
@@ -999,7 +1001,7 @@ export struct YuyuRoutineCardsPage {
       RoutineChecklist({
         store: this.store, support: this.support, palette: this.palette, language: this.language, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, topInset: this.topInset, bottomInset: this.bottomInset,
-        actionGeneration: this.actionGeneration, onlyHostId: this.onlyHostId, onLeave: this.onLeave,
+        actionGeneration: this.actionGeneration, root: this.root, onlyHostId: this.onlyHostId, onLeave: this.onLeave,
         onRefresh: this.onRefresh, onScopeChange: this.onScopeChange, onReadHistory: this.onReadHistory,
         onAddComputer: this.onAddComputer, onNewRoutine: this.onNewRoutine, onOpenRoutine: this.onOpenRoutine,
         onOpenSession: this.onOpenSession, onOpenRequest: this.onOpenRequest, onRunNow: this.onRunNow,
