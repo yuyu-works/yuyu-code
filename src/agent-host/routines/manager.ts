@@ -1056,21 +1056,18 @@ export class RoutinesManager {
     }
     // Synchronously dequeue queued runs and abort pre-session starting runs for this Bot
     // before settling any of them, so `startNext()` cannot launch another run of the same Bot.
-    const queuedToCancel: LiveRun[] = []
+    const toCancel: LiveRun[] = []
     for (const [runId, live] of [...this.runs]) {
       if (!boundIds.has(live.run.routineId)) continue
       if (live.run.status === 'queued') {
         this.dequeue(runId)
-        queuedToCancel.push(live)
       } else if (live.run.status === 'starting' && !live.run.sessionId) {
         live.intent = 'cancelled'
         live.abort?.abort()
-        this.stopClock(live)
-      }
+      } else continue
+      toCancel.push(live)
     }
-    for (const live of queuedToCancel) {
-      this.finish(live, 'cancelled', {})
-    }
+    for (const live of toCancel) this.finish(live, 'cancelled', {})
     if (disabledIds.length > 0) {
       await this.deps.file.flush()
       await Promise.allSettled(disabledIds.map((id) => this.publish(id)))
@@ -1297,17 +1294,16 @@ export class RoutinesManager {
   async cancelRun(runId: string, routineAccessRevoked = false): Promise<void> {
     const live = this.runs.get(runId)
     if (!live) throw new HostError('not_found', t('routines.noRun'))
-    if (live.run.status === 'queued') {
-      this.dequeue(runId)
-      this.finish(live, 'cancelled', {})
-      return
-    }
+    if (live.run.status === 'queued') return this.finish(live, 'cancelled', {})
     const intent = live.intent ?? 'cancelled'
     live.intent = intent
     live.abort?.abort()
-    this.stopClock(live)
     const sessionId = live.run.sessionId
-    if (!sessionId) return // The start aborts and settles cleanly once its pending step finishes.
+    // Startup may never return, even after abort. Free the slot and Bot lock before waiting.
+    if (live.run.status === 'starting' && this.isPresent(live.run.routineId)) {
+      this.finish(live, intent, {})
+    } else this.stopClock(live)
+    if (!sessionId) return
     try {
       await this.deps.sessions.cancel(sessionId, routineAccessRevoked)
     } catch (error) {
@@ -2092,8 +2088,8 @@ export class RoutinesManager {
         }
         if (this.runs.get(live.run.id) !== live || this.stopped) {
           const sid = live.run.sessionId
-          if (live.timedOutWhileStarting && sid && !this.deps.sessions.has(sid)) {
-            void this.call('clearSession', { sessionId: sid }).catch(() => {})
+          if (live.ended && live.intent && sid && !this.deps.sessions.has(sid)) {
+            this.sessionGone(sid)
           }
           return
         }
@@ -2109,6 +2105,11 @@ export class RoutinesManager {
         return
       }
       live.creating = false
+      // A known session was already stopped and may be in use again. Only a late one is orphaned.
+      if (live.ended && live.intent === 'cancelled') {
+        if (!summary.id || summary.id === live.run.sessionId) return
+        return cleanupLateSession(this.deps.sessions, this.deps.log, summary.id, true)
+      }
       // The routine went or is being deleted while its session started: the session goes with it.
       if (!this.isPresent(routine.id)) {
         live.run.sessionId = summary.id
