@@ -621,14 +621,22 @@ fun ArtifactViewerScreen(
             threads = cmts as List<CommentThread>
             supportsSharing = pub as Boolean
             if (supportsSharing) {
-                shareSession.prefetch()
+                try {
+                    shareSession.prefetch()
+                } catch (e: HostRpcException) {
+                    if (e.code == "forbidden") supportsSharing = false
+                }
             }
         }
     }
 
     val isUnknownType = payload is ViewerPayload.UnknownType || summary?.isUnknownType == true
-    val canShare = supportsSharing && !isReadOnlyProxy && !isUnknownType &&
-        summary?.deletedAt == null && sharing?.canShare(artifactId) == true
+    // The sheet can retry a failed status read for a known page. Publishing still requires a fresh read.
+    fun canOpenShare(): Boolean {
+        if (!supportsSharing || isReadOnlyProxy || isUnknownType || summary?.deletedAt != null) return false
+        return shareSession.status?.canShare(artifactId) ?: (summary?.kind == ArtifactKind.WEB || payload is ViewerPayload.Page)
+    }
+    val canShare = canOpenShare()
     val canForward = canForwardArtifact(
         supportsPersonalAgent = hostUi.supportsPersonalAgent,
         isOpen = payload != null && payload !is ViewerPayload.Unreadable && !isUnknownType,
@@ -1200,7 +1208,7 @@ fun ArtifactViewerScreen(
             ShareSession.Input(
                 currentHead(), currentVersion().takeIf { currentHead() != null },
                 YuyuBrand.CLOUD_SHARING && ui.cloudEnabled, ui.onlineEpoch,
-                !isReadOnlyProxy && summary?.deletedAt == null && shareSession.status?.canShare(artifactId) != false,
+                canOpenShare(),
                 !app.currentInstancePolicy().allowPublicSharing,
             )
         },
@@ -1943,7 +1951,7 @@ private fun ArtifactViewerSheetsAndDialogs(
                 onDismiss = onDismissSheet,
             )
         }
-        ViewerSheetKind.SHARE -> if (!isReadOnlyProxy && shareSession.status?.canShare(artifactId) == true) ShareSheet(
+        ViewerSheetKind.SHARE -> ShareSheet(
             app = app,
             host = host,
             session = shareSession,

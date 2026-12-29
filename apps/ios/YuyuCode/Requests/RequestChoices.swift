@@ -430,7 +430,9 @@ extension OpenRequest {
 
   /// What is asked, short enough for one line: the dock's head, and a folded request on Home.
   /// `mono` is the size of a command or a path within it, which grows to `largest` times that.
-  func headline(computer: String, folder: String?, mono size: CGFloat, largest: CGFloat? = nil) -> Text {
+  func headline(
+    computer: String, folder: String?, mono size: CGFloat, largest: CGFloat? = nil, forApprovalLayout: Bool = false
+  ) -> Text {
     func mono(_ text: String) -> Text {
       Text(verbatim: text).font(Typography.mono(size, relativeTo: .subheadline, largest: largest, protected: true))
         .foregroundStyle(Palette.ink)
@@ -441,9 +443,10 @@ extension OpenRequest {
     switch self {
     case .permission(let tool):
       let request = AskedSubject(tool, folder: folder)
+      var title: String { forApprovalLayout ? tool.approvalTitleForLayout : tool.approvalTitle }
       guard let preview = request.preview else {
         // A tool with no input is told by its name; anything else says that nothing was sent.
-        return Text(verbatim: request.kind == .input ? tool.approvalTitle : request.missingWords)
+        return Text(verbatim: request.kind == .input ? title : request.missingWords)
       }
       let subject = mono(preview)
       switch tool.toolKind {
@@ -454,7 +457,7 @@ extension OpenRequest {
       case .read: return Text("Read file \(subject)")
       case .fetch: return Text("Fetch \(subject)")
       case .search: return Text("\(Text(tool.permissionTitle)) \(subject)")
-      default: return Text("\(Text(verbatim: tool.approvalTitle)) \(subject)")
+      default: return Text("\(Text(verbatim: title)) \(subject)")
       }
     case .botWorkUnshownEdit(let e):
       let request = AskedSubject(e.syntheticToolEntry, folder: folder)

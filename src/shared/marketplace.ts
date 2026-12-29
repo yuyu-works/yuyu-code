@@ -2,7 +2,7 @@
 // to agents when their sessions start. Keys never travel in these shapes; clients only learn that one
 // is set.
 
-import { isAppMcpName } from './yuyu/mcp-names' // yuyu: app names
+import { availableMcpName, mcpNameBase } from './yuyu/mcp-names' // yuyu: app names
 import type { AgentId } from './agents'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpConfigSource } from './mcp-discovery'
@@ -259,20 +259,14 @@ export function serverName(id: string, kept: readonly MarketServer[]): string {
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/-{2,}/g, '-')
       .replace(/^[^a-z0-9]+|[-_]+$/g, '')
-  const short = plain(last.replace(/^mcp[-_]?(server)?[-_]?|[-_]?mcp([-_]?server)?$/gi, ''))
-  const base = (short || plain(last)).slice(0, 40)
+  const short = last.replace(/^mcp[-_]?(server)?[-_]?|[-_]?mcp([-_]?server)?$/gi, '')
+  const base = (plain(short && mcpNameBase(short.toLowerCase())) || plain(last)).slice(0, 40)
   return uniqueName(MARKET_NAME.test(base) ? base : 'server', kept)
 }
 
 /** `base`, or `base-2`, `base-3`… when another server Kettu keeps or Kettu itself has it. */
 function uniqueName(base: string, kept: readonly MarketServer[]): string {
-  const taken = new Set(kept.map((s) => s.name))
-  if (isAppMcpName(base)) taken.add(base) // yuyu: reserve app names
-  if (!taken.has(base)) return base
-  for (let n = 2; ; n++) {
-    const name = `${base}-${n}`
-    if (!taken.has(name)) return name
-  }
+  return availableMcpName(base, new Set(kept.map((server) => server.name)))
 }
 
 /** A skill Kettu keeps, stored in the host settings' `marketplace.skills`; its files live on the host. */

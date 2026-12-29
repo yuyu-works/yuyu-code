@@ -495,6 +495,26 @@ describe('fresh onboarding network isolation in main process', () => {
     expect(await readAccount(accountFile(dir), () => {})).not.toBeNull()
   })
 
+  it('resumes local onboarding without contacting cloud services or the catalog', async () => {
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        version: 1,
+        initialSetup: { done: true },
+        onboarding: { done: false, step: 'agents' },
+        cloud: { enabled: false },
+      }),
+    )
+    rig = await bootMainServices(dir, { withOfflineExtension: true })
+    expect(rig.settings.get().onboarding).toEqual({ done: false, step: 'agents' })
+    await rig.account.check()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flushAsync()
+    expect(networkState.recorded.filter((req) => isYuyuServiceUrl(req.url))).toEqual([])
+    const urls = networkState.recorded.map((req) => req.url)
+    expect(urls.every((url) => url.startsWith('https://github.com/'))).toBe(true)
+  })
+
   it('checks updates only from GitHub immediately after selecting Local mode, without contacting cloud services', async () => {
     rig = await bootMainServices(dir, { withOfflineExtension: true })
     await vi.advanceTimersByTimeAsync(2 * 60_000)

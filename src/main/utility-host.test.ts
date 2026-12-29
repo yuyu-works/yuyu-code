@@ -593,6 +593,17 @@ describe('UtilityHost startup progress and total ceiling', () => {
     return { host, children }
   }
 
+  it('keeps a starting host alive across a wall clock jump', async () => {
+    const { host, children } = startWithProgress()
+    await vi.advanceTimersByTimeAsync(1_000)
+    vi.setSystemTime(Date.now() + 121_000)
+    children[0]!.emit('message', { type: 'progress', step: 'stores' })
+    children[0]!.emitReady()
+    expect(children[0]!.killed).toBe(false)
+    expect(host.state).toBe('ready')
+    expect(host.history().at(-1)).toMatchObject({ event: 'ready', at: Date.now() })
+  })
+
   it('extends the 20s startup timeout while progress keeps arriving and reaches ready', async () => {
     const { host, children } = startWithProgress()
     await vi.advanceTimersByTimeAsync(15_000)
@@ -626,6 +637,7 @@ describe('UtilityHost startup progress and total ceiling', () => {
 
   it('kills and restarts a process that emits progress indefinitely past the total ceiling', async () => {
     const { host, children } = startWithProgress({ readyTimeoutMs: 20_000, maxStartMs: 60_000 })
+    vi.setSystemTime(Date.now() - 121_000)
     for (let elapsed = 0; elapsed < 50_000; elapsed += 10_000) {
       await vi.advanceTimersByTimeAsync(10_000)
       children[0]!.emit('message', { type: 'progress', step: 'looping' })

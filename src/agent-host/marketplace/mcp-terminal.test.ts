@@ -817,3 +817,16 @@ describe('McpTerminal turnOn avoids creating empty config files when there are n
 it('reserves the app name when importing a terminal server', () => {
   expect(importName('Yuyu Code', new Set(['yuyu-code-2']))).toBe('yuyu-code-3')
 })
+
+it.each([
+  ['kettu_notes', 'notes'],
+  ['yuyu_x', 'x'],
+  ['kettu_', 'server'],
+  ['kettu_kettu_a', 'a'],
+  ['kettu_yuyu', 'yuyu-2'],
+])('suggests a free terminal import name for %s', { timeout: 1000 }, (name, expected) => {
+  expect(importName(name, new Set())).toBe(expected)
+  expect(importName(name, new Set([expected]))).toBe(
+    expected === 'yuyu-2' ? 'yuyu-3' : expected + '-2',
+  )
+})

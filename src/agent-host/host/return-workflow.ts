@@ -69,18 +69,24 @@ export async function returnWorkflow(
   }
   if (view.status !== 'done' && view.status !== 'dropped') return
   try {
-    const finalRounds = selectFinalTaskRounds(view)
-    const finalSteps: FinalStepOutcome[] = await Promise.all(
-      finalRounds.map(async (round) => {
-        let latestReply: string | null = null
-        if (round.sessionId) {
+    const finalSteps: FinalStepOutcome[] = selectFinalTaskRounds(view).map((round) => ({
+      round,
+      stepName: finalStepDisplayName(view, round),
+      agentName: round.by ? host.agents.name(round.by.agentId) || round.by.agentId : null,
+      latestReply: null,
+    }))
+    const readReplies = async () => {
+      await Promise.all(
+        finalSteps.map(async (step) => {
+          const { round } = step
+          if (!round.sessionId) return
           if (round.hostId) {
             try {
               const inspected = await host.dispatcher.inspectRemoteSession(
                 round.hostId,
                 round.sessionId,
               )
-              latestReply = inspected.lastReply
+              step.latestReply = inspected.lastReply
             } catch (error) {
               host.diagnostics.log(
                 'warn',
@@ -89,38 +95,38 @@ export async function returnWorkflow(
             }
           } else if (host.sessions.has(round.sessionId)) {
             await host.sessions.waitForTurnIdle(round.sessionId, 15_000).catch(() => {})
-            latestReply = await host.sessions.lastReply(round.sessionId).catch(() => null)
+            step.latestReply = await host.sessions.lastReply(round.sessionId).catch(() => null)
           }
-        }
-        const agentName = round.by ? host.agents.name(round.by.agentId) || round.by.agentId : null
-        return {
-          round,
-          stepName: finalStepDisplayName(view, round),
-          agentName,
-          latestReply,
-        }
-      }),
-    )
-    if (endedAgain(host, view)) return
-    const reportText = formatWorkflowCompletionReport(view, finalSteps, undefined, hold)
+        }),
+      )
+    }
+    const report = () => formatWorkflowCompletionReport(view, finalSteps, undefined, hold)
     if (hold) {
+      // The result and its attachments are already known. A late reply may fill in details
+      // only until the user takes this report with their next message.
       const conclusion = conclusionOf(finalSteps.at(-1))
       await host.sessions.taskDelivered(
         from.sessionId,
+        { ...delivery, heldForUser: true, ...(conclusion ? { conclusion } : {}) },
+        report(),
         {
-          ...delivery,
-          heldForUser: true,
-          ...(conclusion ? { conclusion } : {}),
+          current: () => !endedAgain(host, view),
+          read: async () => {
+            await readReplies()
+            if (!finalSteps.some((step) => step.latestReply)) return null
+            return { text: report(), conclusion: conclusionOf(finalSteps.at(-1)) }
+          },
         },
-        reportText,
       )
       return
     }
+    await readReplies()
+    if (endedAgain(host, view)) return
     const reportFrom: FromSession = {
       ...workflowCompletionFromSession(view, finalSteps, Date.now()),
       ...(host.tasks.fromOutside(view.id) ? { outside: true as const } : {}),
     }
-    await host.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
+    await host.sessions.deliverWorkflowReport(from.sessionId, report(), reportFrom)
   } catch (error) {
     host.diagnostics.log(
       'warn',

@@ -339,6 +339,16 @@ export function retryTail(thread: ThreadState, targeted: boolean) {
   })
 }
 
+/** Older hosts stored each report separately, even when several shared a turn. */
+function legacyReportBoundary(thread: ThreadState, prompt: Prompt): 'single' | 'ambiguous' | null {
+  for (let i = thread.order.indexOf(prompt.id) - 1; i >= 0; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind === 'turn_end') return 'single'
+    if (entry?.kind === 'user') return 'ambiguous'
+  }
+  return null
+}
+
 /** Do not infer a batch from adjacent reports or matching timestamps. */
 function reportPrompts(
   thread: ThreadState,
@@ -346,7 +356,10 @@ function reportPrompts(
   prompt: Prompt,
 ): Prompt[] | null {
   const batch = prompt.reportBatch
-  if (!batch) return prompt.from?.ended ? null : [prompt]
+  if (!batch) {
+    if (prompt.from?.ended && legacyReportBoundary(thread, prompt) !== 'single') return null
+    return [prompt]
+  }
   const end = thread.order.indexOf(prompt.id)
   if (batch.size < 1 || batch.size > end + 1 || batch.index !== batch.size - 1) return null
   const entries: Prompt[] = []
@@ -369,10 +382,13 @@ function reportPrompts(
   return entries
 }
 
-export function retryNeedsEarlierEntries(thread: ThreadState): boolean {
+export function retryNeedsEarlierEntries(thread: ThreadState, targeted: boolean): boolean {
   const prompt = retryableTurn(thread)?.prompt
-  if (!prompt) return trailingRetryableNotice(thread) !== null
-  return !!prompt.reportBatch && thread.order.indexOf(prompt.id) < prompt.reportBatch.index
+  if (!prompt) return targeted && trailingRetryableNotice(thread) !== null
+  if (!prompt.reportBatch) {
+    return !!prompt.from?.ended && legacyReportBoundary(thread, prompt) === null
+  }
+  return targeted && thread.order.indexOf(prompt.id) < prompt.reportBatch.index
 }
 
 /** Resolve a notice before entering either the resend or account handoff path. */
@@ -405,6 +421,9 @@ export function retrySource(
   // A completed handoff adds a takeover marker after the notice. Its caller checks the tail.
   const unchanged = (state: ThreadState) =>
     state.byId[failed.notice.id] === failed.notice &&
+    (failed.prompt.reportBatch ||
+      !failed.prompt.from?.ended ||
+      legacyReportBoundary(state, failed.prompt) === 'single') &&
     entries.every((entry) => state.byId[entry.id] === entry)
   return {
     failed: {

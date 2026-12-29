@@ -2,21 +2,24 @@
 // retry deduplication.
 
 import {
-  CommentSendError,
   createCommentSendCoordinator,
   type CommentSendArtifact,
-  type CommentSendOperation,
 } from '@shared/artifact-comment-send'
-import type { CommentThread } from '@shared/artifact-comments'
-import type { CommentBatchMessage } from '@shared/artifact-comments'
-import { host } from '@renderer/lib/host'
-import { hasArtifactRecordNow } from './artifact-host'
+import type { CommentBatchMessage, CommentThread } from '@shared/artifact-comments'
+import { mayHaveArrived } from '@shared/pending-send'
+import { artifactHost, host, hostAt, rawSessionId, sessionHost } from '@renderer/lib/host'
+import { askWhetherSent } from '@renderer/lib/send-once'
+import { hasArtifactRecordNow, whenArtifactHostConnected } from './artifact-host'
 import { anchorLabel, commentsPrompt } from './anchors'
 import { threadNumbers } from './comment-threads'
 import { NEW_SESSION, sendToSession } from './send-targets'
 
 export type CommentsArtifact = CommentSendArtifact
-export { CommentSendError, type CommentSendOperation }
+export {
+  CommentSendError,
+  matchesCommentSend,
+  type CommentSendOperation,
+} from '@shared/artifact-comment-send'
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
@@ -63,20 +66,36 @@ function buildBatchMessage(
   }
 }
 
-let activeAllThreads: readonly CommentThread[] | undefined
-
 const coordinator = createCommentSendCoordinator({
-  sendToSession: (project, target, text, requestId, commentBatch) =>
-    sendToSession(project, target, text, [], { requestId, commentBatch }),
+  sendToSession: (project, target, text, requestId, commentBatch, commentScopes) =>
+    sendToSession(project, target, text, [], { requestId, commentBatch, commentScopes }),
+  queuesBatch: (id) => hasArtifactRecordNow(id, 'queueCommentBatches'),
+  checkDelivery: (target, requestId) =>
+    hostAt(sessionHost(target), 'sessions.checkSend', { scope: rawSessionId(target), requestId }),
+  confirmDelivery: (target, requestId, current) =>
+    askWhetherSent(
+      sessionHost(target),
+      { scope: rawSessionId(target), requestId, message: '', options: '' },
+      current,
+    ),
   markSent: (params) => host('artifacts.markSent', params),
   startBatch: (params) => host('artifacts.startCommentBatch', params),
   stopBatch: (params) => host('artifacts.stopCommentBatch', params),
-  reconcileBatch: (params) => host('artifacts.reconcileCommentBatch', params),
+  reconcileBatch: async (params) => {
+    try {
+      return await host('artifacts.reconcileCommentBatch', params)
+    } catch (error) {
+      if (!mayHaveArrived(error)) throw error
+      await whenArtifactHostConnected(params.id)
+      return host('artifacts.reconcileCommentBatch', params)
+    }
+  },
   supportsBatches: (artifactId, target) =>
-    target !== NEW_SESSION && hasArtifactRecordNow(artifactId, 'commentBatches'),
+    target !== NEW_SESSION &&
+    artifactHost(artifactId) === sessionHost(target) &&
+    hasArtifactRecordNow(artifactId, 'commentBatches'),
   createBatchId: newBatchId,
-  formatBatchMessage: (artifact, threads, batchId, note) =>
-    buildBatchMessage(artifact, threads, batchId, note, activeAllThreads),
+  formatBatchMessage: buildBatchMessage,
   formatPrompt: commentsPrompt,
 })
 
@@ -85,39 +104,6 @@ const coordinator = createCommentSendCoordinator({
  * a comment batch on hosts that support it (or marks only the snapshotted comments sent on older
  * hosts). A new session gets the message drafted, and threads stay unsent until sent from there.
  */
-export function sendThreads(
-  artifact: CommentsArtifact,
-  threads: readonly CommentThread[],
-  target: string,
-  note?: string,
-  allThreads?: readonly CommentThread[],
-): Promise<'sent' | 'drafted'> {
-  activeAllThreads = allThreads
-  try {
-    return coordinator.send(artifact, threads, target, note)
-  } finally {
-    activeAllThreads = undefined
-  }
-}
+export const sendThreads = coordinator.send
 
-/**
- * Retries a failed comment send operation without re-enqueueing when Phase 1 already succeeded,
- * and reusing the original `requestId` / `batchId` when Phase 1 failed on the same target session.
- */
-export function retrySendOperation(
-  operation: CommentSendOperation,
-  options?: {
-    nextTarget?: string
-    artifact?: CommentsArtifact
-    threads?: readonly CommentThread[]
-    note?: string
-    allThreads?: readonly CommentThread[]
-  },
-): Promise<'sent' | 'drafted'> {
-  activeAllThreads = options?.allThreads
-  try {
-    return coordinator.retry(operation, options)
-  } finally {
-    activeAllThreads = undefined
-  }
-}
+export const retrySendOperation = coordinator.retry

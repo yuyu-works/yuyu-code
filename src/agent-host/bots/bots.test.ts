@@ -2835,6 +2835,61 @@ describe('BotManager & BotTools', () => {
     expect(manager.isMainServingHandoff(botSessionId)).toBe(false)
   })
 
+  it('settles a silent handoff when two work sessions overlap at the card update', async () => {
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'claude-code',
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    const { botSessionId, entryId } = await manager.handoff({
+      byUser: true,
+      botId: bot.id,
+      sessionId: 'caller',
+      text: 'Check both projects',
+    })
+    const launch = (title: string) =>
+      manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title,
+        prompt: title,
+        report: false,
+        source: { kind: 'main', sessionId: botSessionId, hostId: null },
+      })
+    const first = await launch('Check build')
+    const second = await launch('Check tests')
+    const end = (sessionId: string) =>
+      manager.onLocalSessionUpdate({ sessionId, status: 'ready', permissionCount: 0 })
+    sessions.repliesBySession.set(botSessionId, 'Dispatched both tasks.')
+    await end(botSessionId)
+    if (!first.sessionId || !second.sessionId) throw new Error('Expected two work sessions')
+    const card = () => sessions.handoffs.find((item) => item.entryId === entryId)
+    const updating = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const update = vi.mocked(sessions.bridge.updateHandoffEntry)
+    const write = update.getMockImplementation()
+    if (!write) throw new Error('Missing handoff update')
+    update.mockImplementationOnce(async (...args) => {
+      updating.resolve()
+      await resume.promise
+      await write(...args)
+    })
+    const finishing = end(first.sessionId)
+    try {
+      await updating.promise
+      await end(second.sessionId)
+      expect(card()?.status).toBe('sent')
+    } finally {
+      resume.resolve()
+      await finishing
+    }
+    expect(card()?.status).toBe('completed')
+    expect(card()?.dispatches?.map((item) => item.status)).toEqual(['delivered', 'delivered'])
+    expect(sessions.reports.filter((item) => item.sessionId === 'caller')).toHaveLength(1)
+  })
+
   it('keeps the handoff reply and its origin together when another turn ends first', async () => {
     let origin: TurnOrigin = 'owner'
     sessions.bridge.workOrigin = () => origin
@@ -6276,6 +6331,41 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     )
   })
 
+  it('keeps the unattended limit when the runtime review snapshot is damaged', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await makeBot(first, { maxUnattendedRounds: 1 })
+    const { sessionId } = await first.sendMain({ botId: bot.id, text: 'Go' })
+    const reports = () => sessions.sent.filter((item) => item.sessionId === sessionId && item.kettu)
+    const finish = async (manager: BotManager, title: string) => {
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title,
+        prompt: title,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: work.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+    }
+    await finish(first, 'Lint')
+    await vi.waitFor(() => expect(reports()).toHaveLength(1))
+    await first.dispose()
+
+    const review = path.join(tmpDir, 'state', 'bot-settings-review')
+    await mkdir(review, { recursive: true })
+    await writeFile(path.join(review, 'bots-runtime.saved'), '{')
+    const second = makeManager()
+    await second.load()
+    await finish(second, 'Build')
+    await vi.waitFor(() => expect(reports().length + sessions.notices.length).toBe(2))
+    expect(sessions.notices[0]).toMatchObject({ sessionId, cause: 'reports_paused' })
+    expect(reports()).toHaveLength(1)
+  })
+
   it('keeps unsent work reports and unattended rounds across a restart', async () => {
     const first = makeManager()
     await first.load()
@@ -7808,6 +7898,67 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       expect(await storedRequests(tmpDir)).toMatchObject([delivered])
     },
   )
+
+  it.each(['event', 'probe'])('settles legacy remote waits once from a fresh %s', async (via) => {
+    online = true
+    const first = makeManager()
+    await first.load()
+    const bot = await makeBot(first)
+    const req = await dispatchRemote(first, bot.id)
+    await first.dispose()
+    const storage = new BotStorage(tmpDir, () => {})
+    try {
+      await storage.saveRequests([
+        { ...req, status: 'waiting_user', interruptions: 4, remoteResumedAt: 100 },
+      ])
+    } finally {
+      await storage.close()
+    }
+
+    const state = (resumedAt: number, lastTurnEndedAt: number): BotWorkSessionState => ({
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      workPending: false,
+      resumedAt,
+      lastTurnEndedAt,
+    })
+    clock += 60_000
+    remoteState = state(100, 150)
+    let manager = makeManager()
+    await loadAndRecover(manager)
+    const replay = async (resume: number, end: number) => {
+      remoteState = state(resume, end)
+      if (via === 'probe') await manager.workOf(bot.id, req.id)
+      else
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'devbox',
+          sessionId: req.sessionId!,
+          ...remoteState,
+        })
+    }
+    await replay(100, 150)
+    await replay(400, 150)
+    expect(await storedRequests(tmpDir)).toMatchObject([
+      { status: 'waiting_user', remoteResumedAt: 400 },
+    ])
+    await manager.dispose()
+    manager = makeManager()
+    await loadAndRecover(manager)
+    await replay(300, 350)
+    expect(await storedRequests(tmpDir)).toMatchObject([{ status: 'waiting_user' }])
+    await replay(400, 500)
+    await replay(400, 500)
+    expect(await storedRequests(tmpDir)).toMatchObject([
+      { status: 'delivered', remoteResumedAt: 400 },
+    ])
+    await vi.waitFor(() =>
+      expect(sessions.sent.filter((s) => s.kettu && s.text.includes(req.id))).toHaveLength(1),
+    )
+    expect(remoteCalls.filter((c) => c.kind === 'dispatch_session')).toHaveLength(1)
+    expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+  })
 
   it('resumes work its computer cut off three times, then waits for the user', async () => {
     online = true

@@ -12,6 +12,21 @@ private func builtinApprovalTitle(_ name: String) -> String {
   YuyuBrand.builtinToolTitle(name)
 }
 
+/// Display hints for joined names and scripts. Resolve them in the language shown by the card.
+private enum ApprovalTitleHint: Sendable {
+  case joined(String)
+  case script(String)
+
+  var shown: String? {
+    switch self {
+    case .joined(let name): return builtinApprovalTitle(name)
+    case .script(let title):
+      let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+      return YuyuBrand.dottedToolTitle(parts, forApproval: true)
+    }
+  }
+}
+
 /// What a permission request asks about, as the computer sent it: the command to run, the file to
 /// change, the address to open or the input of a tool. Every place that shows a request takes it
 /// from here, so the agent's own words never stand where the command belongs, a cut is always
@@ -79,6 +94,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   // The host's tool kind is lost when several kinds become .input. Keep the display
   // hint out of both the encoded subject and the equality checks before answering.
   private var builtinName: String?
+  private var titleHint: ApprovalTitleHint?
 
   // Keep arguments out of previews, notifications and encoded subjects.
   public private(set) var commandPreview: String?
@@ -179,7 +195,10 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     agentNote = Self.filled(tool.description)?.trimmingCharacters(in: .whitespacesAndNewlines)
     let why = Self.filled(tool.permission?.reason)?.trimmingCharacters(in: .whitespacesAndNewlines)
     reason = why == agentNote ? nil : why
-    if agentTitle != nil { builtinName = tool.builtinApprovalTool }
+    if agentTitle != nil {
+      builtinName = tool.builtinApprovalTool
+      titleHint = tool.approvalTitleHint
+    }
   }
 
   /// A command that is no tool call, such as one over SSH.
@@ -436,10 +455,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  private var hasFormattedTitle: Bool { builtinName != nil || titleHint?.shown != nil }
+
   /// Whether one line shows all of it, so a place with no more room may offer to allow it. The rule
   /// is the desktop's for its notifications: a command of one step, no longer than the line.
   public var isWholeInLine: Bool {
-    originalFitsLine && (text != nil || builtinName == nil || Self.fitsLine(line))
+    originalFitsLine && (text != nil || !hasFormattedTitle || Self.fitsLine(line))
   }
 
   /// Batch membership follows the original request in every language.
@@ -463,12 +484,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Whether Allow on the line above the composer allows at once, rather than first opening all of
   /// it: when the user can see what it allows, on the line or on the request's card. The line shows a
   /// command by its name, and `lineFits` says that its width cuts none of that. `cardShown` is nil
-  /// when nobody can tell, which counts as not shown. A tool that takes no input has no more to show.
+  /// when nobody can tell, which counts as not shown. A tool with no input can show a formatted title.
   public func allowsInOneStep(lineFits: Bool, cardShown: Bool?) -> Bool {
     guard contextKey == nil, !isCut else { return false }
     guard let text else {
       if cardShown == true { return true }
-      if builtinName != nil && kind == .input { return lineFits && isWholeInLine }
+      if hasFormattedTitle && kind == .input { return lineFits && isWholeInLine }
       return !isMissing
     }
     if cardShown == true { return true }
@@ -545,7 +566,7 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   }
 
   /// Keep the original title in `told` for the single-line approval limit.
-  public var shownAgentTitle: String? { builtinName.map(builtinApprovalTitle) ?? agentTitle }
+  public var shownAgentTitle: String? { builtinName.map(builtinApprovalTitle) ?? titleHint?.shown ?? agentTitle }
 
   /// One line for a list: the preview, a tool's name, or that there is nothing to preview.
   public var line: String {
@@ -913,8 +934,23 @@ extension ToolEntry {
     return call.tool
   }
 
+  fileprivate var approvalTitleHint: ApprovalTitleHint? {
+    guard titleTemplate == nil, toolKind == .other || toolKind == .execute else { return nil }
+    if let ref = permission?.mcpTool ?? permission?.displayMcpTool {
+      guard ref.server == "kettu", YuyuBrand.joinedToolName(title) == ref.tool, PluginToolName(ref.tool) == nil
+      else { return nil }
+      return .joined(ref.tool)
+    }
+    return toolKind == .other && title.contains("kettu.") ? .script(title) : nil
+  }
+
   public var approvalTitle: String {
-    builtinApprovalTool.map(builtinApprovalTitle) ?? titleTemplate?.text ?? title
+    builtinApprovalTool.map(builtinApprovalTitle) ?? titleTemplate?.text ?? approvalTitleHint?.shown ?? title
+  }
+
+  /// The title the request dock measures for one-step approval.
+  public var approvalTitleForLayout: String {
+    builtinApprovalTool.map(builtinApprovalTitle) ?? titleTemplate?.approvalLayoutText ?? title
   }
 
   /// A plain request still shows its subject when the user has to open it to answer.
@@ -999,7 +1035,9 @@ extension SwarmPendingApproval {
     }
     func heading(_ title: String) -> String {
       if let name = tool.builtinApprovalTool { return builtinName(name) ?? tool.approvalTitle }
-      if tool.toolKind == .other, title.hasPrefix("mcp__"), let call = SafeTextParsers.parseMcpToolTitle(title),
+      if let shown = tool.approvalTitleHint?.shown { return shown }
+      if tool.toolKind == .other, title.hasPrefix("mcp__"),
+        let call = SafeTextParsers.parseMcpToolTitle(title),
         call.server != "kettu"
       {
         return "\(call.server): \(call.tool)"

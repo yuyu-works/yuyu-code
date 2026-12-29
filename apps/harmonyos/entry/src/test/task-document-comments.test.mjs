@@ -81,6 +81,8 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.', 
       f.checks.push(p);
       f.checkGuard = current;
       f.checkMode = mode;
+      if (f.checkError) return client.receive({ type: 'error', id: req.id,
+        error: { code: await f.checkError, message: 'Could not check delivery' } });
       if (f.onCheck) return reply(await f.onCheck(p));
       return reply({ sent: f.arrived === p.requestId });
     }
@@ -90,7 +92,7 @@ async function fixture(review = false, markdown = '# Plan\n\nA short passage.', 
     if (current && !current()) throw new host.HostRequestNotStarted('offline');
     f.writes.push({ method, p, mode });
     if (f.reject === method) return client.receive({ type: 'error', id: req.id, error: { code: 'internal', message: 'Disk full' } });
-    if (f.lost === method) throw new Error('host_restarted');
+    if (f.lost === method) throw new Error(f.lostReason ?? 'host_restarted');
     const row = f.threads.find(t => t.id === p.threadId);
     if (method === 'artifacts.comment') {
       const added = { ...thread('new', p.body), anchor: p.anchor };
@@ -439,6 +441,92 @@ test('retrying an artifact send reuses the original request id even with a new p
   assert.equal(retry.requestId, first.requestId);
   assert.notEqual(first.content[0].text, retry.content[0].text);
   for (const request of [first, retry]) assert.match(request.content[0].text, /First note[\s\S]*Second note/);
+});
+
+for (const change of ['none', 'reply', 'target']) {
+  test('an older computer allows a manual comment retry after a timeout: ' + change, async () => {
+    const f = await fixture();
+    f.lost = 'sessions.queue';
+    f.lostReason = 'timeout';
+    f.checkError = change === 'reply' ? 'method_not_found' : 'unknown_method';
+    await (await artifactSheet(f)).sendPendingToAgent();
+    await tick();
+    assert.equal(queues(f).length, 1);
+    assert.equal(f.writes.length, 1);
+    const first = queues(f)[0];
+    const next = await fixture(false, undefined, f);
+    next.checkError = f.checkError;
+    if (change === 'reply') next.threads[0].comments.push(note('New reply', 1));
+    const target = change === 'target' ? 'original' : 'unrelated';
+    const sheet = await artifactSheet(next, target);
+    assert.equal(queues(next).length, 1);
+    await sheet.sendPendingToAgent();
+    assert.equal(queues(next).length, 2);
+    const retry = queues(next)[1];
+    assert.ok(retry.requestId);
+    assert.equal(retry.requestId === first.requestId, change === 'none');
+    assert.equal(retry.sessionId, target);
+    if (change === 'reply') assert.match(retry.content[0].text, /New reply/);
+    assert.deepEqual(next.checks, [{ scope: first.sessionId, requestId: first.requestId }]);
+    assert.equal(next.writes.at(-1).method, 'artifacts.markSent');
+    assert.equal(next.writes.at(-1).p.sessionId, target);
+    assert.equal(next.disk.size, 0);
+  });
+}
+
+test('a different selection gets a new request when the computer cannot check the original batch', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.lost = 'sessions.queue';
+  f.lostReason = 'timeout';
+  await press(page, sendBoth);
+  f.lost = '';
+  f.checkError = 'unknown_method';
+  await press(page, 'Send to session');
+  assert.equal(queues(f).length, 2);
+  const [first, retry] = queues(f);
+  assert.notEqual(retry.requestId, first.requestId);
+  assert.match(retry.content[0].text, /First note/);
+  assert.doesNotMatch(retry.content[0].text, /Second note/);
+  assert.deepEqual(f.writes.at(-1).p.threadIds, ['first']);
+  assert.equal(f.threads[1].sentAt, null);
+});
+
+test('a malformed receipt does not authorize retrying even an unchanged comment batch', async () => {
+  const f = await fixture();
+  const page = await comments(f);
+  f.lost = 'sessions.queue';
+  await press(page, sendBoth);
+  f.lost = '';
+  f.onCheck = () => ({});
+  await press(page, sendBoth);
+  assert.equal(f.checks.length, 1);
+  assert.equal(f.writes.length, 1);
+  assert.match(textOn(page), /check.*session/i);
+  assert.ok(f.disk.size > 0);
+});
+
+test('an unsupported check cannot replace a batch confirmed while checking a new target', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  const background = Promise.withResolvers();
+  f.lost = 'sessions.queue';
+  f.onCheck = () => background.promise;
+  await sheet.sendPendingToAgent();
+  const retry = Promise.withResolvers();
+  f.lost = '';
+  f.checkError = retry.promise;
+  sheet.selectedSessionId = 'h1/original';
+  const send = sheet.sendPendingToAgent();
+  await tick();
+  assert.equal(f.checks.length, 2);
+  background.resolve({ sent: true });
+  await tick();
+  retry.resolve('unknown_method');
+  await send;
+  assert.deepEqual(f.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'unrelated'], ['artifacts.markSent', 'unrelated'],
+  ]);
 });
 
 test('the artifact sheet reconciles a missing receipt before sending more comments', async () => {

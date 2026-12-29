@@ -11,8 +11,9 @@ import {
 
 type WebkitAudioWindow = Window & { webkitAudioContext?: typeof AudioContext }
 
-/** How long to wait for a suspended or interrupted AudioContext to resume before skipping playback. */
-const RESUME_TIMEOUT_MS = 100
+/** Waking a suspended tab can take longer than recovering from a brief interruption. */
+const SUSPENDED_RESUME_MS = 500
+const INTERRUPTED_RESUME_MS = 100
 
 /** Margin added beyond buffer duration before settling an interrupted playback whose onended never fires. */
 const PLAYBACK_TIMEOUT_BUFFER_MS = 500
@@ -26,6 +27,7 @@ interface ActivePlayback {
 
 let sharedContext: AudioContext | null = null
 let activePlayback: ActivePlayback | null = null
+let playbackRequest = 0
 const bufferCache = new Map<PlayableNotificationSoundPreset, AudioBuffer>()
 
 function getAudioContext(): AudioContext | null {
@@ -67,6 +69,7 @@ function isContextRunning(context: AudioContext): boolean {
 async function ensureContextRunning(context: AudioContext): Promise<boolean> {
   if (isContextRunning(context)) return true
   if (context.state === 'closed') return false
+  const timeout = context.state === 'suspended' ? SUSPENDED_RESUME_MS : INTERRUPTED_RESUME_MS
   let resumePromise: Promise<void>
   try {
     resumePromise = context.resume()
@@ -78,7 +81,7 @@ async function ensureContextRunning(context: AudioContext): Promise<boolean> {
     await Promise.race([
       resumePromise.catch(() => {}),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, RESUME_TIMEOUT_MS)
+        timer = setTimeout(resolve, timeout)
       }),
     ])
   } finally {
@@ -96,7 +99,7 @@ function playbackTimeoutMs(buffer: AudioBuffer): number {
 }
 
 function playAudioBuffer(context: AudioContext, buffer: AudioBuffer): Promise<boolean> {
-  stopWebNotificationSound()
+  activePlayback?.stop()
 
   const source = context.createBufferSource()
   source.buffer = buffer
@@ -164,6 +167,7 @@ function playAudioBuffer(context: AudioContext, buffer: AudioBuffer): Promise<bo
 
 /** Stops any currently playing Web Audio notification preview. */
 export function stopWebNotificationSound(): void {
+  playbackRequest++
   const prev = activePlayback
   activePlayback = null
   prev?.stop()
@@ -180,7 +184,10 @@ export async function playWebNotificationSound(preset: NotificationSoundPreset):
   }
   const context = getAudioContext()
   if (!context) return false
-  if (!(await ensureContextRunning(context))) return false
+  const request = ++playbackRequest
+  const ready = await ensureContextRunning(context)
+  if (request !== playbackRequest) return true
+  if (!ready) return false
   return playAudioBuffer(context, getAudioBuffer(context, preset))
 }
 
@@ -191,13 +198,18 @@ export async function playWebNotificationSound(preset: NotificationSoundPreset):
 export async function playWebAudioBytes(bytes: Uint8Array): Promise<boolean> {
   const context = getAudioContext()
   if (!context) return false
-  if (!(await ensureContextRunning(context))) return false
+  const request = ++playbackRequest
+  const ready = await ensureContextRunning(context)
+  // A superseded theme sound must not trigger its built-in fallback either.
+  if (request !== playbackRequest) return true
+  if (!ready) return false
   let decoded: AudioBuffer
   try {
     decoded = await context.decodeAudioData(bytes.slice().buffer)
   } catch {
-    return false
+    return request !== playbackRequest
   }
+  if (request !== playbackRequest) return true
   if (context.state !== 'running') return false
   return playAudioBuffer(context, decoded)
 }

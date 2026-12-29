@@ -1010,6 +1010,27 @@ describe('stopping and steering', () => {
     expect(pi.sent('prompt')[1]).toMatchObject({ message: 'What did I say?' })
   })
 
+  it('keeps the comment batch ID when returning plain text steers with identical text', async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn = connection.prompt(sessionId, text('Work'))
+    await tick()
+    await connection.steer(sessionId, text('Review'), { commentBatchId: 'batch' })
+    await connection.steer(sessionId, text('Review'))
+    pi.handlers.clear_queue = () => {
+      const steering = pi.queue.splice(0)
+      pi.send({ type: 'queue_update', steering: [], followUp: [] })
+      return { steering, followUp: [] }
+    }
+    await connection.cancel(sessionId)
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(seen.requeued).toEqual([[{ text: 'Review', commentBatchId: 'batch' }, 'Review']])
+  })
+
   it("gives a quiet note back to no queue, neither the session's nor as a turn of its own", async () => {
     const { connection, spawned, cwd } = await connect()
     const { sessionId } = await connection.newSession(cwd)

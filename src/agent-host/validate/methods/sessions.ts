@@ -75,6 +75,7 @@ import {
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { inspection, worktreeRequest } from '../git'
+import { sentCommentsList } from '../artifacts'
 import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
@@ -1306,6 +1307,17 @@ export function sessionsValidators(
         if (!parsed) throw invalidParams('commentBatch must be a valid artifact comment batch')
         commentBatch = parsed
       }
+      let commentScopes
+      if (o.commentScopes !== undefined) {
+        if (!commentBatch || o.requestId === undefined) {
+          throw invalidParams('commentScopes requires a comment batch and request id')
+        }
+        const ids = commentBatch.items.map((item) => item.threadId)
+        commentScopes = sentCommentsList(o.commentScopes, ids)
+        if (commentScopes.length !== ids.length) {
+          throw invalidParams('commentScopes must cover the batch exactly')
+        }
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
@@ -1314,6 +1326,7 @@ export function sessionsValidators(
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
         ...(commentBatch !== undefined ? { commentBatch } : {}),
+        ...(commentScopes !== undefined ? { commentScopes } : {}),
         ...(language !== undefined ? { language } : {}),
         ...optionalRequestId(o),
       }

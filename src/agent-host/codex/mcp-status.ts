@@ -12,6 +12,13 @@ import type {
 
 type Status = McpServerConnectionStatus | null
 
+export const MCP_STATUS_PAGINATION = {
+  source: 'Codex',
+  itemLabel: 'MCP servers',
+  maxPages: 100,
+  maxStalledPages: 1,
+}
+
 const SUMMARY_ORDER: Status[] = [
   'connected',
   'starting',

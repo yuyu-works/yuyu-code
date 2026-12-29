@@ -4,7 +4,8 @@
 
 import type session from '@shared/locales/en/session.json'
 import { displayMcpCallsOf, KETTU_SERVER, mcpToolSummaryOf, type McpCall } from '@shared/mcp-call'
-import { builtinToolName } from '@shared/yuyu/tool-labels'
+import { joinedToolName, KETTU_TOOLS } from '@shared/yuyu/joined-tools'
+import { builtinToolName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isPluginToolName } from '@shared/plugins'
 import type { ToolEntry } from '@shared/thread'
 import { relativePath } from '@renderer/lib/format'
@@ -277,7 +278,20 @@ export function mcpLabel(
   projectPath: string,
   names?: CallNames,
 ): { verb: string | null; target: string | null; kind: 'tool' | 'title' } | null {
-  const resolved = displayMcpCallsOf(entry.title, entry.rawInput)
+  let title = entry.title
+  if (title.includes('kettu_')) {
+    const parts = title.split(',')
+    for (const [index, part] of parts.entries()) {
+      const joined = joinedToolName(part.trim().replace(/^run\s+/i, ''))
+      if (!joined || KETTU_TOOLS.has(joined)) continue
+      if (!isPluginToolName(joined)) {
+        return { verb: displayToolTitle(title, i18n.language), target: null, kind: 'tool' }
+      }
+      parts[index] = `mcp__kettu__${joined}`
+    }
+    title = parts.join(',')
+  }
+  const resolved = displayMcpCallsOf(title, entry.rawInput)
   if (!resolved) return null
   const { calls, allowKettuLookup, unwrappedArgs } = resolved
   const [call] = calls

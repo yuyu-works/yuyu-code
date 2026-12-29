@@ -457,6 +457,9 @@ struct ApprovalLockGuardTests {
     let source = try read("YuyuCode/AppGroup/SharedInbox.swift")
     let body = try slice(source, from: "func \(entry)(", to: "let store = PendingShareStore.appGroup")
     #expect(body.contains("guard lock.canProcessShares"))
+    if let read = body.range(of: "PendingShareStore.appGroup") {
+      #expect(body[..<read.lowerBound].contains("canPlace(share, on: host)"))
+    }
     if entry == "performBotShareSend" {
       let reconnect = try slice(body, from: "defer {", to: "PendingShareStore.appGroup?.entry")
       #expect(reconnect.contains("canPlace(share, on: host)"))

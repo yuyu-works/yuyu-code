@@ -515,3 +515,45 @@ describe('built-in brand and template edge cases (#2227)', () => {
     }
   })
 })
+
+describe.each(LOCALES)('joined tool titles in %s', (locale) => {
+  const prefix = locale === 'en' ? 'Wants to use ' : '想使用 '
+  it.each([...samples.flatOthers, 'kettu_tidy__sort', 'mcp_kettu_tidy__sort'])(
+    'keeps %s in full',
+    (title) => {
+      expect(displayToolTitle(title, locale)).toBe(title)
+      expect(displayActivityText(activityOf(title), locale)).toBe(title)
+      expect(normalizeBuiltInToolTitle(title, {})).toBe(title)
+      expect(permissionBody(prefix + title, locale)).toBe(prefix + title)
+      expect(displayContextTool(title, null, locale)).toBeNull()
+    },
+  )
+  it.each(['mcp__kettu_notes__add', 'mcp__kettu_notes__list_sessions', 'mcp__kettu_tidy__sort'])(
+    'uses the explicit server of %s',
+    (title) => {
+      const [, server, tool] = title.split('__')
+      expect(displayToolTitle(title, locale)).toBe(title)
+      expect(displayActivityText(activityOf(title), locale)).toBe(`${server}: ${tool}`)
+      expect(normalizeBuiltInToolTitle(title, {})).toBe(title)
+      expect(permissionBody(prefix + title, locale)).toBe(prefix + title)
+    },
+  )
+  it.each(['kettu_', 'mcp_kettu_', 'mcp__kettu_'])('names listed tools with %s', (start) => {
+    const title = start + 'find_tools'
+    const expected = builtinToolTitle('find_tools', locale)
+    expect(displayToolTitle(title, locale)).toBe(expected)
+    expect(displayActivityText(activityOf(title), locale)).toBe(expected)
+    expect(normalizeBuiltInToolTitle(title, {})).toBe('kettu: find_tools')
+    expect(permissionBody(prefix + title, locale)).toBe(prefix + expected)
+  })
+  it('uses an explicit server for tools added later', () => {
+    const expected = builtinToolTitle('notes_add', locale)
+    for (const start of ['mcp__kettu__', 'kettu: ', 'kettu：', 'kettu.', 'kettu/']) {
+      const title = start + 'notes_add'
+      expect(displayToolTitle(title, locale)).toBe(expected)
+      expect(displayActivityText(activityOf(title), locale)).toBe(expected)
+      expect(permissionBody(prefix + title, locale)).toBe(prefix + expected)
+    }
+    expect(displayContextTool('kettu_notes_add', 'kettu', locale)).toBe(expected)
+  })
+})

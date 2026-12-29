@@ -227,4 +227,15 @@ describe('safeName', () => {
     expect(isSegmentTooLong('\u6f22'.repeat(86), 'darwin')).toBe(false)
     expect(isSegmentTooLong('\u6f22'.repeat(86), 'win32')).toBe(false)
   })
+
+  it('uses local segment limits only for archives unpacked for this computer', () => {
+    const name = `${'图'.repeat(84)}.png`
+    expect(archiveSegmentIssue(name, 'linux', 'local')).toBe('tooLong')
+    for (const platform of ['darwin', 'win32'] as const) {
+      expect(archiveSegmentIssue(name, platform)).toBe('tooLong')
+      expect(archiveSegmentIssue(name, platform, 'local')).toBeNull()
+      expect(archiveSegmentIssue('图'.repeat(256), platform, 'local')).toBe('tooLong')
+    }
+    expect(archiveSegmentIssue('aux.js', 'win32', 'local')).toBe('windowsReserved')
+  })
 })
