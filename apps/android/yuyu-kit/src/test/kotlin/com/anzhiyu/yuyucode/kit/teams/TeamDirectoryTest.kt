@@ -626,6 +626,13 @@ class TeamDirectoryTest {
         for ((name, records) in ledgers) assertTrue(records.contentEquals(phone.store.read(tang.account, team.id, name)))
         assertEquals("Round half up.", phone.text(team, view.resources.single { it.id == rules }))
 
+        // A list that briefly includes the team cannot settle membership without its records.
+        team.people[tang.account] = tang
+        once("/teams/${team.id}/chain/", TeamWorld.foreign(502))
+        phone.app.refresh()
+        assertEquals(waiting, view)
+        team.people.remove(tang.account)
+        phone.restart()
         world.now = last + 7 * day - 1
         phone.app.refresh()
         assertEquals(waiting, view)

@@ -1448,7 +1448,7 @@ class AppModel(val context: Context) {
                 launch {
                     while (true) {
                         delay(TEAMS_PAUSE_MS)
-                        if (foregroundState.isInForeground()) teams.read()
+                        if (foregroundState.isInForeground()) teams.read(timed = true)
                     }
                 }
             }
@@ -1696,13 +1696,13 @@ class AppModel(val context: Context) {
     }
 
     /** Follows what the company server in use said about itself, and returns how long its sign-in still lasts. */
-    private suspend fun onCompanyServerAnswered(): Long? {
+    private suspend fun onCompanyServerAnswered(timed: Boolean): Long? {
         val answering = activeScope
         if (_state.value.pendingCertificateChange?.instanceKey == answering.instance.key) clearPendingCertificateChange()
         applyCurrentPolicy()
         if (activeScope !== answering) return null
         val signedIn = answering.account.check() as? AccountStatus.SignedIn
-        teams.readSoon()
+        scope.launch { teams.read(timed) }
         return signedIn?.account?.accessExpiresAtMs?.let { it - System.currentTimeMillis() }
     }
 

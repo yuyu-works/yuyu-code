@@ -207,9 +207,9 @@ internal class AppTeams(
     }
 
     /** Reads the teams of the server in use again, and has this phone do its share about their keys after that. */
-    suspend fun read() {
+    suspend fun read(timed: Boolean = false) {
         val directory = directory ?: return
-        directory.refresh()
+        directory.refresh(timed)
         if (changingKeys?.isActive != true) changingKeys = scope.launch { directory.changeKeys() }
     }
 

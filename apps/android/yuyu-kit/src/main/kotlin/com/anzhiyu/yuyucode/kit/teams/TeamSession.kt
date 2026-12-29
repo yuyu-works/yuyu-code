@@ -205,6 +205,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** The number of the reading that it had its last turn in. */
     var lastReading = 0L
 
+    /** Only automatic reads wait. A new app session always checks the team right away. */
+    var restoreCheckedAtMs: Long? = null
+
     /** The server had fewer of its records than this phone when they were read last, so nothing can follow them. */
     var isBehind = false
 

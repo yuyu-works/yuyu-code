@@ -50,6 +50,8 @@ sealed class TeamCallException(message: String, cause: Throwable? = null) : Exce
         val isNotThere: Boolean
             get() = (status == 403 || status == 404) && code != DEVICE_NOT_ALLOWED && code != REAUTH_REQUIRED
 
+        val isRestoring: Boolean get() = status == 409 && code == RESTORING
+
         /** The same can be asked for again later. */
         val isTooOften: Boolean get() = status == 429
     }

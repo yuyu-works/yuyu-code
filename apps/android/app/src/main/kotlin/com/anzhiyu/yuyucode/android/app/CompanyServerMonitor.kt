@@ -62,7 +62,7 @@ internal class CompanyServerMonitor(
     /** Makes up for a sign-in there that could not be renewed, now that the server answers. */
     private val renewSignIn: suspend (isAskedFor: Boolean) -> Unit,
     /** Asks about the sign-in there too, and says how long until the next look, or null for the usual time. */
-    private val onAnswered: suspend () -> Long?,
+    private val onAnswered: suspend (timed: Boolean) -> Long?,
 ) {
     private val _watch = MutableStateFlow(CompanyServerWatch())
     val watch: StateFlow<CompanyServerWatch> = _watch.asStateFlow()
@@ -103,6 +103,7 @@ internal class CompanyServerMonitor(
         _watch.update { it.copy(isChecking = true) }
         job = scope.launch {
             var failures = 0
+            var timed = false
             var isAsked = isAskedFor
             val shown = launch { if (isAskedFor) delay(SHOWN_AT_LEAST_MS) }
             while (true) {
@@ -113,7 +114,9 @@ internal class CompanyServerMonitor(
                 _watch.update { it.copy(reach = reach, isChecking = false) }
                 if (reach == ServerReach.Answered) {
                     failures = 0
-                    delay((onAnswered() ?: USUAL_PAUSE_MS).coerceIn(MIN_PAUSE_MS, USUAL_PAUSE_MS))
+                    val pause = onAnswered(timed) ?: USUAL_PAUSE_MS
+                    timed = true
+                    delay(pause.coerceIn(MIN_PAUSE_MS, USUAL_PAUSE_MS))
                 } else {
                     delay(PAUSES_AFTER_FAILURE_MS[failures.coerceAtMost(PAUSES_AFTER_FAILURE_MS.lastIndex)])
                     failures++
