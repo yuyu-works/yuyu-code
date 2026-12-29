@@ -80,23 +80,58 @@ class NotificationActionIdentityTest {
         assertEquals("first", shadowOf(reply).savedIntent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
     }
 
-    @Test
-    fun unresolvedQuestionsStayInTheirOwnSessionUntilTheRequestArrives() {
-        val attention = HostAttention(HostAttention.Kind.PERMISSION, "chat", "Chat", "Asks: Which color?", denyRequestId = "q")
+    private fun postPending(body: String, id: String? = null): YuyuNotificationManager.PendingQuestionNotice {
+        val attention = HostAttention(HostAttention.Kind.PERMISSION, "chat", "Chat", body, denyRequestId = id)
         val pending = YuyuNotificationManager.PendingQuestionNotice(
             attention, "Studio", "Chat", attention.body, true, null, YuyuNotificationSoundScenario.APPROVAL,
         )
         notices.showApprovalNotification(
             "host", "Studio", "chat", "Chat", attention.body, null,
-            denyRequestId = "q", pendingQuestion = pending,
+            denyRequestId = id, pendingQuestion = pending,
         )
+        return pending
+    }
+
+    @Test
+    fun numberedQuestionWithAnIdOffersChoicesAndReplyBeforeLoadingTheRequest() {
+        val pending = postPending("Asks: Which color?\n1. Red  2. Blue", "q")
+        val buttons = manager.activeNotifications.single().notification.actions
+        assertEquals(listOf("Red", "Blue"), buttons.take(2).map { it.title.toString() })
+        val intents = actions().map { shadowOf(it).savedIntent }
+        assertEquals(
+            listOf(
+                YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+                YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+                YuyuNotificationManager.ACTION_QUESTION_REPLY,
+            ),
+            intents.map { it.action },
+        )
+        assertTrue(intents.all { it.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID) == "q" })
+        assertTrue(requireNotNull(buttons.last().remoteInputs).single().allowFreeFormInput)
+        assertEquals(pending, notices.pendingQuestionNotice("host", "chat"))
+    }
+
+    @Test
+    fun pendingPermissionWithAnIdKeepsDenyAndOpen() {
+        postPending("Permission requested", "perm")
+        val intents = actions().map { shadowOf(it).savedIntent }
+        assertEquals(2, intents.size)
+        val (deny, open) = intents
+        assertEquals(YuyuNotificationManager.ACTION_DENY, deny.action)
+        assertEquals("perm", deny.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
+        assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, open.component)
+    }
+
+    @Test
+    fun unresolvedQuestionsStayInTheirOwnSessionUntilTheRequestArrives() {
+        val pending = postPending("Which color?")
         assertEquals(pending, notices.pendingQuestionNotice("host", "chat"))
         assertEquals(null, notices.pendingQuestionNotice("host", "other"))
         assertEquals(null, notices.pendingQuestionNotice("other", "chat"))
         assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, shadowOf(actions().single()).savedIntent.component)
         val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
         notices.showApprovalNotification(
-            "host", "Studio", "chat", "Chat", attention.body, null,
+            "host", "Studio", "chat", "Chat", pending.summary, null,
             denyRequestId = "q", questionSpec = spec, silent = true,
         )
         assertEquals(null, notices.pendingQuestionNotice("host", "chat"))
