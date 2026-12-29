@@ -1469,15 +1469,13 @@ export async function handleBotRemoteCall(params: {
     }
     if (!openHostIds.has(call.hostId)) {
       const known = hosts.find((host) => host.id === call.hostId)
-      const mayWake =
-        call.kind !== 'session_state' &&
-        call.kind !== 'find_request_session' &&
-        !(call.kind === 'stop_session' && call.guard === 'checked')
+      const mayWake = call.kind !== 'session_state' && call.kind !== 'find_request_session'
       let woke = false
       if (
         mayWake &&
         known &&
         ensureHostOnline &&
+        !(call.kind === 'stop_session' && call.guard === 'checked') &&
         (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
       ) {
         woke = await ensureHostOnline(call.hostId)
