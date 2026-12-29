@@ -106,6 +106,7 @@ import { isValidForwardPort } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog, type PendingActivity } from './activity'
 import { HostClient } from './client'
+import { onNetworkChange } from './network-print'
 import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import {
   bridgeRemoteDesktopDataLane,
@@ -449,6 +450,9 @@ export function startRemoteHost(
   let relayRegions: string[] | null = null
   let relayPreference = 'auto'
   let relayToken: string | null = null
+  const stopNetworkChanges = onNetworkChange(() => {
+    if (relayToken) send({ type: 'remote-host:network-changed' })
+  })
   let relayOnlyToken: string | null = null
   let nodeTokens: NodeTokens = {}
   let officialOnly = false
@@ -3141,6 +3145,7 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:shutdown': {
+        stopNetworkChanges()
         daemonEpoch = null
         for (const grant of grants.values()) grant.finish({ ok: false, reason: 'failed' })
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'

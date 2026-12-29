@@ -2776,6 +2776,7 @@ async function start(): Promise<void> {
     },
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
+    relayReconnect: () => relayToken.reconnect(),
     nodeTokensMissing: () => relayToken.nodeTokensMissing(),
     ...deviceKeyStore(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
@@ -3860,7 +3861,7 @@ async function start(): Promise<void> {
       accountAvatars.resetRetryState()
       void accountProxy.then(() => {
         account.onProxyChanged()
-        relayToken.resume()
+        relayToken.reconnect()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
       const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
@@ -3976,7 +3977,6 @@ async function start(): Promise<void> {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
       account.onProxyChanged()
-      relayToken.resume()
     },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
 import { HostClient } from './client'
-import { networkPrint, observeNetwork } from './network-print'
+import { networkPrint, observeNetwork, onNetworkChange } from './network-print'
 import { HostStore } from './hosts'
 
 function v4(address: string, internal = false): NetworkInterfaceInfo {
@@ -65,6 +65,27 @@ describe('networkPrint (#6520)', () => {
       'utun5 2001:db8:1234::2',
       'utun6 198.18.0.1',
     ])
+  })
+
+  it('reports a routable change once across observers and waits for a network to return', () => {
+    const first = { en0: [v4('192.168.1.10')] }
+    const second = { en0: [v4('192.168.2.10')] }
+    observeNetwork(first)
+    const changed = vi.fn()
+    const stop = onNetworkChange(changed)
+    try {
+      observeNetwork(first)
+      observeNetwork({})
+      expect(changed).not.toHaveBeenCalled()
+      observeNetwork(first)
+      observeNetwork(second)
+      observeNetwork(second)
+      expect(changed).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+    }
+    observeNetwork(first)
+    expect(changed).toHaveBeenCalledTimes(2)
   })
 
   it('ignores flapping awdl/llw/anpi/link-local addresses in HostClient polling but triggers on routable utun VPN changes', async () => {

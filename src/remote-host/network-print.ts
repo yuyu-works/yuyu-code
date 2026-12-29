@@ -40,11 +40,24 @@ export interface NetworkSnapshot {
 
 // A return to the same addresses starts a new snapshot. Both ends of a relay
 // lane share the observations already made by the client and direct listener.
-let current: NetworkSnapshot = { print: '' }
+let current: NetworkSnapshot | undefined
+const listeners = new Set<() => void>()
+
+/** Share the client's and listener's existing observations, without another polling timer. */
+export function onNetworkChange(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 
 export function observeNetwork(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>): NetworkSnapshot {
   const print = networkPrint(interfaces)
-  if (current.print !== print) current = { print }
+  if (!current || current.print !== print) {
+    const previous = current
+    current = { print }
+    if (previous && print) {
+      for (const notify of listeners) notify()
+    }
+  }
   return current
 }
 
