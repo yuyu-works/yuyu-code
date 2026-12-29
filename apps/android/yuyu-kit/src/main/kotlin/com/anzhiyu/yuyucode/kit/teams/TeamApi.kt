@@ -333,6 +333,7 @@ internal class TeamApi(
     /** How many requests may still go out. Null for as many as it takes. */
     private val left: AtomicInteger? = null,
     private val window: TeamRequestWindow = TeamRequestWindow(),
+    private val departureLogin: YuyuAccount.Session? = null,
 ) {
     private val base = origin.trimEnd('/') + "/api/v1"
 
@@ -349,6 +350,9 @@ internal class TeamApi(
      * minute for all parts of the app, and ends with [TeamCallException.Spent] from there on.
      */
     fun forOneReading() = TeamApi(origin, fetcher, signIn, AtomicInteger(ONE_READING), window)
+
+    /** Include every page of the departure checks in the remaining login budget. */
+    fun forDeparture(login: YuyuAccount.Session) = TeamApi(origin, fetcher, signIn, window = window, departureLogin = login)
 
     /** The teams this account is an active member of. */
     suspend fun teams(): List<TeamRow> = get("/teams") { answer ->
@@ -889,7 +893,7 @@ internal class TeamApi(
         method: String,
         body: JsonObject?,
         headers: Map<String, String> = emptyMap(),
-        login: YuyuAccount.Session? = null,
+        login: YuyuAccount.Session? = departureLogin,
         scope: String = "",
         read: (JsonObject) -> T,
     ): T {

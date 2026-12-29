@@ -62,26 +62,32 @@ internal class TeamUpkeep(
     /** Only an explicit departure retries a full slot. Rebuild each item from the current chains. */
     suspend fun retryDeferred(progress: DepartureProgress, readProject: suspend (String) -> Unit) {
         val state = session.ledger!!.state!!
-        val read = mutableSetOf<String?>()
-        for (slot in TeamKeyDelivery.deferredSlots(session.saved, progress.project)) {
-            if (slot in progress.full) continue
+        val read = mutableSetOf<String>()
+        val fetched = mutableSetOf<String?>()
+        val slots = TeamKeyDelivery.deferredSlots(session.saved, progress.project)
+        val resumed = slots.intersect(progress.full)
+        for (slot in slots) {
+            if (slot in resumed || slot in progress.obsolete) continue
             val project = slot.substringBefore('/').takeUnless { it == WHOLE_TEAM }
             if (project in session.saved.leavingProjects) throw TeamTroubleException(TeamTrouble.CHANGED)
             val id = slot.substringAfter('/').substringBefore('/')
             val epoch = slot.substringAfterLast('/').toLongOrNull() ?: throw TeamTroubleException(TeamTrouble.STORAGE)
             val device = state.devices[TeamIds.hex(id)] ?: continue
             if (device.revoked || device.kind > TeamLedger.MAX_PERSONAL_KIND) continue
-            if (read.add(project)) {
-                if (project != null) readProject(project)
-                sync.takeKeys(project)
-            }
+            if (project != null && read.add(project)) readProject(project)
             val ledger = session.ledgerOf(project) ?: throw TeamTroubleException(TeamTrouble.STOPPED)
             val scope = ledger.state ?: throw TeamTroubleException(TeamTrouble.STOPPED)
-            if (!TeamChain.active(scope, state, device.account) || !TeamChain.active(scope, state, TeamIds.hex(account))) continue
-            if (epoch !in scope.members.getValue(device.account).epoch..ledger.epochBefore(device.added)) continue
+            if (!TeamChain.active(scope, state, device.account) || !TeamChain.active(scope, state, TeamIds.hex(account)) ||
+                epoch !in scope.members.getValue(device.account).epoch..ledger.epochBefore(device.added)
+            ) {
+                // Rejoining later cannot restore a grant to these older generations.
+                progress.obsolete.add(slot)
+                continue
+            }
             if (isStopped(project) || (project != null && sync.writesPaused(project))) {
                 throw TeamTroubleException(TeamTrouble.STOPPED)
             }
+            if (fetched.add(project)) sync.takeKeys(project)
             // Reserve both sets of checks, the post, and one free request after a full slot.
             val retry = TeamKeyDelivery.TEAM_RETRY + if (project == null) 0 else 1
             api.beforeDelivery(progress.login, requests = 2 * retry)
@@ -91,6 +97,44 @@ internal class TeamUpkeep(
             // Keep that slot deferred. A failed check, rate limit or lost reply still throws.
             val delivery = TeamKeyDelivery(account, session, api, store, progress.login, TeamPlace(team, project), null)
             if (!delivery.send(listOf(key))) progress.full.add(slot)
+        }
+        if (resumed.isNotEmpty()) {
+            // A new rotation can pause a previously checked project while the budget refills.
+            val places = resumed.mapTo(mutableSetOf()) { it.substringBefore('/') }
+            if (session.saved.stops.any { it.project in places }) throw TeamTroubleException(TeamTrouble.STOPPED)
+            if (api.keyTasks(team).any { it.project == null || it.project in places }) {
+                throw TeamCallException.Refused(409, TeamCallException.REKEY_PENDING)
+            }
+        }
+        if (progress.revoking) prepareApprovals(progress, read, fetched, readProject)
+    }
+
+    /** A separate, ordinary approval may still need keys granted since this phone last read a project. */
+    private suspend fun prepareApprovals(
+        progress: DepartureProgress,
+        read: Set<String>,
+        fetched: Set<String?>,
+        readProject: suspend (String) -> Unit,
+    ) {
+        val devices = letIn
+        val last = devices.values.maxOfOrNull { it.added } ?: return
+        if (null !in fetched) sync.takeKeys(null)
+        for (row in api.projects(team)) {
+            val project = row.id
+            if (project in session.saved.leavingProjects || isStopped(project)) continue
+            if ((progress.checkedApprovals[project] ?: -1L) >= last) continue
+            // The backfill cursor already covers approvals seen by a verified refresh.
+            val checked = session.saved.backfill[project]?.nextCommit ?: 0
+            if (project !in read && checked <= last) {
+                try {
+                    readProject(project)
+                } catch (e: TeamCallException.Refused) {
+                    if (e.code != TeamCallException.NOT_INITIALIZED || project in session.projects) throw e
+                }
+            }
+            val state = session.projects[project]?.state
+            if (project !in fetched && state != null && devices.values.any { it.account in state.members }) sync.takeKeys(project)
+            progress.checkedApprovals[project] = last
         }
     }
 

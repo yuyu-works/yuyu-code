@@ -207,6 +207,60 @@ class TeamProjectBackfillTest {
     }
 
     @Test
+    fun retryingFullSlotsKeepsReadsInsideTheWindowAndRechecksTasksBeforeLeaving() = runTest {
+        replace()
+        holder.app.refresh()
+        val before = stored()
+        val waiting = before.copy(conflicts = mapOf("$recipient/4" to 3), handed = before.handed - recipient)
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, waiting.encoded())
+        holder.restart()
+        holder.app.load()
+        world.asked.clear()
+        suspend fun leave() = holder.app.confirmLeave(holder.app.checkLeave(team.id) as TeamLeave.Confirmation)
+        repeat(118) { holder.app.checkLeave(team.id) }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        assertTrue(world.asked.size <= 120)
+
+        world.now += 61_000
+        world.instead = { path ->
+            when {
+                path.endsWith("/envelopes") -> TeamWorld.refusal(409, TeamCallException.CONFLICT)
+                path.endsWith("/leave/confirm") -> TeamWorld.tooMany()
+                else -> null
+            }
+        }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.TOO_OFTEN), leave())
+        assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
+        world.now += 61_000
+        team.demand("restore", project)
+        world.instead = { null }
+        assertEquals(TeamLeave.Blocked(TeamTrouble.REKEYING), leave())
+        assertEquals(1, world.asked.count { it.endsWith("/leave/confirm") })
+        assertEquals(1, world.asked.count { it.endsWith("/envelopes") })
+    }
+
+    @Test
+    fun retryingAFullSlotDoesNotSkipOrdinaryApprovalsInNewProjects() = runTest {
+        replace(approvedHere = true)
+        holder.app.refresh()
+        val before = stored()
+        val waiting = before.copy(conflicts = mapOf("$recipient/4" to 3), handed = before.handed - recipient)
+        holder.store.write(holder.person.account, team.id, TeamSession.STATE, waiting.encoded())
+        // An ordinary approval also needs keys from a project first granted since the last reading.
+        val recent = team.project("Recent")
+        recent.place(holder.person)
+        val newPhone = Gear(holder.person)
+        team.add(newPhone, by = holder.gear, withKeys = false)
+        holder.restart()
+        holder.app.load()
+        world.asked.clear()
+        assertEquals(null, holder.app.revoke(team.id, TeamIds.text(holder.gear.id)))
+        assertTrue(team.handedOver.any { it.first == recent.id && it.third == newPhone.hex })
+        assertTrue(team.isRevoked(holder.gear))
+        assertTrue(world.asked.none { it.endsWith("/resources") })
+    }
+
+    @Test
     fun aSplitBatchSavesTheAcceptedPartBeforeTheNextRequest() = runTest {
         replace()
         var calls = 0
