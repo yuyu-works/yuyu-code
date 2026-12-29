@@ -29,6 +29,7 @@ import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { isMac } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -1093,13 +1094,29 @@ it.each([
   expect(button('Open session')).toBeDefined()
 })
 
+it('distinguishes projects on the same computer and keeps the full path on hover', async () => {
+  const ask = item()
+  const project = useProjectsStore.getState().projects[0]!
+  const path = '/client/a/team/app'
+  useProjectsStore.setState({
+    projects: [path, '/client/b/team/app'].map((path) => ({ ...project, path })),
+  })
+  await show({ ...ask, projectPath: path, summary: { ...ask.summary, scratch: false } })
+  const sub = dialog().querySelector<HTMLElement>('.k-ib-pop__sub')!
+  expect(sub.textContent).toContain('a/team/app')
+  expect(sub.title).toContain(path)
+  expect(sub.title).not.toBe(path)
+  expect(button('Allow once')).toBeDefined()
+})
+
 it('puts the remote computer before a long project and exposes both in the tooltip', async () => {
   const ask = item({}, {}, 'studio')
   const project = 'long-project'.repeat(30)
   await show({ ...ask, projectPath: '/' + project, summary: { ...ask.summary, scratch: false } })
   const sub = dialog().querySelector<HTMLElement>('.k-ib-pop__sub')!
   expect(sub.textContent).toBe('On Studio, ' + project)
-  expect(sub.title).toBe(sub.textContent)
+  // yuyu: The tooltip includes the full path, even for unique project names.
+  expect(sub.title).toBe('On Studio, /' + project)
 })
 
 it.each(['channel', 'webhook', 'routine'] as const)(

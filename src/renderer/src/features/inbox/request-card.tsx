@@ -74,7 +74,8 @@ import {
 } from '@renderer/lib/protected-surface'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { hostPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -172,6 +173,23 @@ function toolIconOf(kind: ToolKind): IconSvgElement {
   }
 }
 
+function useRequestProject(current: InboxRequestItem | null, requests: readonly InboxRequestItem[]) {
+  const projects = useProjectsStore((s) => s.projects)
+  if (!current || (current.source !== 'task' && current.summary.scratch)) return ''
+  const path = hostPath(current.projectPath)
+  const siblings = [
+    ...projects.filter((p) => hostOfPath(p.path) === current.hostId).map((p) => hostPath(p.path)),
+    ...requests.filter((r) => r.hostId === current.hostId).map((r) => hostPath(r.projectPath)),
+  ].filter((p) => p !== path && basename(p) === basename(path))
+  if (!siblings.length) return basename(path)
+  const parts = path.split(/[\\/]/)
+  for (let n = 2; n < parts.length; n++) {
+    const suffix = parts.slice(-n).join('/')
+    if (!siblings.some((p) => p.split(/[\\/]/).slice(-n).join('/') === suffix)) return suffix
+  }
+  return path
+}
+
 export function RequestCard({
   requests,
   anchorRef,
@@ -225,6 +243,7 @@ export function RequestCard({
   }, [currentIndex, requests, target, open, setActiveKey, closeCard])
 
   const current = currentIndex >= 0 ? requests[currentIndex]! : null
+  const project = useRequestProject(current, requests)
 
   const { ref: popRef, pause, handlers } = useRequestPause(current)
   const [lastAnswered, setLastAnswered] = useState<UndoRecord | null>(null)
@@ -414,12 +433,6 @@ export function RequestCard({
     )
   }
 
-  const project =
-    current.source === 'task'
-      ? basename(hostPath(current.projectPath))
-      : current.summary.scratch
-        ? ''
-        : basename(hostPath(current.projectPath))
   const sourceHost = current.source === 'task' ? current.hostId : hostOfSession(current.summary)
   const remoteIds = [...new Set([current.hostId, sourceHost])].filter(
     (id): id is string => id !== null,
@@ -435,6 +448,9 @@ export function RequestCard({
       ? hostName(null)
       : null
   const contextLine = [hostLabel, project].filter(Boolean).join(', ')
+  const contextTitle = [hostLabel ?? hostName(null), project && hostPath(current.projectPath)]
+    .filter(Boolean)
+    .join(', ')
   const bot =
     current.source !== 'task' && current.summary.bot?.botId
       ? (botsById[current.summary.bot.botId] ?? null)
@@ -477,7 +493,7 @@ export function RequestCard({
             {current.subtitleSession}
           </span>
           {contextLine && (
-            <span className="k-ib-pop__sub" title={contextLine} dir="auto">
+            <span className="k-ib-pop__sub" title={contextTitle} dir="auto">
               {contextLine}
             </span>
           )}
