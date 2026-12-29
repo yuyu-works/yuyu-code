@@ -1,0 +1,58 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct VoiceDraftEditingTests {
+  @Test(arguments: [false, true], [false, true])
+  func ordinaryTypingDoesNotReadOrWriteUntilTheScheduledSave(signedIn: Bool, existing: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    if existing {
+      let seed = DraftStore(folder: folder, inbox: nil)
+      seed.save(SessionDraft(text: "original"), for: "thread", on: "host")
+      seed.saveNewSession(SessionDraft(text: "original"), on: "host")
+      try #require(await seed.flushAndWait())
+    }
+    let reads = Mutex(0)
+    let writes = Mutex(0)
+    let scheduled = Mutex(0)
+    let store = DraftStore(
+      folder: folder, beforeRead: { _ in reads.withLock { $0 += 1 } },
+      beforeWrite: { _ in writes.withLock { $0 += 1 } },
+      schedule: { _, _ in scheduled.withLock { $0 += 1 } },
+      voiceAccount: { signedIn ? "account-a" : nil })
+    let expected = existing ? "original" : nil
+    #expect(store.draft("thread", on: "host", opening: true)?.text == expected)
+    #expect(store.newSessionDraft(opening: true)?.draft.text == expected)
+    #expect(reads.withLock { $0 } == 2)
+    for text in ["first", "continued"] {
+      store.save(SessionDraft(text: text), for: "thread", on: "host")
+      store.saveNewSession(SessionDraft(text: text), on: "host")
+      #expect(reads.withLock { $0 } == 2)
+      #expect(writes.withLock { $0 } == 0)
+    }
+    #expect(scheduled.withLock { $0 } == 1)
+    #expect(await store.flushAndWait())
+    // The serial writer checks each existing file before replacing it.
+    #expect(reads.withLock { $0 } == (existing ? 4 : 2))
+    #expect(writes.withLock { $0 } == 2)
+    let cold = DraftStore(folder: folder, inbox: nil)
+    #expect(cold.draft("thread", on: "host")?.text == "continued")
+    #expect(cold.newSessionDraft()?.draft.text == "continued")
+  }
+
+  @Test func aDamagedDraftIsNeverRememberedAsAnEmptyEditor() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appending(path: "new-session.json")
+    let bytes = Data("damaged".utf8)
+    try bytes.write(to: file)
+    let store = DraftStore(folder: folder, inbox: nil, voiceAccount: { nil })
+    #expect(store.newSessionDraft(opening: true) == nil)
+    #expect(await !store.saveNewSessionAndFlush(SessionDraft(text: "other"), on: "host"))
+    #expect(try Data(contentsOf: file) == bytes)
+  }
+}

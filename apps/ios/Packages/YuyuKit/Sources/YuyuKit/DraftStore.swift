@@ -403,6 +403,7 @@ public final class DraftStore: Sendable {
   private let voiceAccount: (@Sendable () -> String?)?
   private let inbox: PendingShareStore?
   private let delay: TimeInterval
+  private let beforeRead: (@Sendable (URL) -> Void)?
   private let beforeWrite: (@Sendable (URL) -> Void)?
   private let schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
   private final class Writer: Sendable {
@@ -431,6 +432,7 @@ public final class DraftStore: Sendable {
     self.inbox = inbox
     self.folder = folder
     self.delay = delay
+    self.beforeRead = nil
     self.beforeWrite = nil
     self.schedule = nil
     // Re-entering a server before the previous write finishes needs the queued draft now.
@@ -455,7 +457,7 @@ public final class DraftStore: Sendable {
 
   init(
     folder: URL, delay: TimeInterval = 1,
-    beforeWrite: (@Sendable (URL) -> Void)?,
+    beforeRead: (@Sendable (URL) -> Void)? = nil, beforeWrite: (@Sendable (URL) -> Void)?,
     schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?,
     voiceAccount: (@Sendable () -> String?)? = nil
   ) {
@@ -463,6 +465,7 @@ public final class DraftStore: Sendable {
     self.delay = delay
     self.inbox = nil
     self.voiceAccount = voiceAccount
+    self.beforeRead = beforeRead
     self.beforeWrite = beforeWrite
     self.schedule = schedule
     self.writer = Writer()
@@ -498,7 +501,7 @@ public final class DraftStore: Sendable {
   public func draft(_ sessionId: String, on hostId: String, opening: Bool = false) -> SessionDraft? {
     let file = draftFile(sessionId, on: hostId)
     let pending = writer.state.withLock { $0.pending[file] ?? $0.writing[file] }
-    let saved = pending == nil ? readDraft(file) : pending?.draft
+    let saved = pending == nil ? readDraft(file, opening: opening) : pending?.draft
     return saved.map { editor($0, host: hostId, in: file, opening: opening).draft }
   }
 
@@ -507,9 +510,30 @@ public final class DraftStore: Sendable {
     readDraft(unattributedFile(for: draftFile(sessionId, on: hostId), on: hostId))
   }
 
-  private func readDraft(_ file: URL) -> SessionDraft? {
-    // Missing, or unreadable while the phone is locked.
-    guard let data = try? Data(contentsOf: file) else { return nil }
+  /// An editor already checked this file on open. Its first keystroke only queues the edit.
+  /// Never replace the ownership of a voice draft staged while the read was in flight.
+  private func openedOrdinary(_ file: URL) {
+    guard voiceAccount != nil else { return }
+    writer.state.withLock { state in
+      guard active(state), state.voiceEditors[file] == nil, state.rejectedSpeech[file] == nil else { return }
+      state.voiceEditors[file] = .ordinary
+    }
+  }
+
+  private func readData(_ file: URL, opening: Bool) -> Data? {
+    beforeRead?(file)
+    do {
+      return try Data(contentsOf: file)
+    } catch CocoaError.fileReadNoSuchFile {
+      if opening { openedOrdinary(file) }
+    } catch {
+      // The phone may be locked. A later save must still check the file.
+    }
+    return nil
+  }
+
+  private func readDraft(_ file: URL, opening: Bool = false) -> SessionDraft? {
+    guard let data = readData(file, opening: opening) else { return nil }
     do {
       let saved = try JSONValue(parsing: data).decode(as: File.self)
       return saved.version == 1 ? saved.content : nil
@@ -636,7 +660,10 @@ public final class DraftStore: Sendable {
 
   /// Inbox probes must not give a disappearing page permission to replace an interrupted draft.
   private func editor(_ saved: SessionDraft, host: String?, in file: URL, opening: Bool) -> SessionDraft.VoiceCopy {
-    guard let voices = saved.interruptedVoice else { return .init(hostId: host, draft: saved) }
+    guard let voices = saved.interruptedVoice else {
+      if opening { openedOrdinary(file) }
+      return .init(hostId: host, draft: saved)
+    }
     let empty = SessionDraft.VoiceCopy(hostId: nil, draft: SessionDraft(text: ""))
     guard let voiceAccount else { return empty }
     let key = Self.voiceKey(voiceAccount())
@@ -781,7 +808,8 @@ public final class DraftStore: Sendable {
       let previous = prior?.voiceReceipts.isEmpty == false ? prior?.voiceReceipts.last?.previous : prior
       let receipt = VoiceReceipt(
         account: key, previous: previous,
-        original: voices[key] ?? (voices.isEmpty ? target.original.map { .init(hostId: target.hostId, draft: $0) } : nil))
+        original: voices[key]
+          ?? (voices.isEmpty ? target.original.map { .init(hostId: target.hostId, draft: $0) } : nil))
       var copy = voices[key]?.draft ?? (voices.isEmpty ? target.original : nil) ?? SessionDraft(text: "")
       copy.text = inserted.text
       voices[key] = .init(hostId: target.hostId, draft: copy)
@@ -833,7 +861,7 @@ public final class DraftStore: Sendable {
       guard let draft = pending.draft else { return nil }
       saved = (draft, pending.hostId)
     } else {
-      guard let stored = readNewSession() else { return nil }
+      guard let stored = readNewSession(opening: opening) else { return nil }
       saved = stored
     }
     let opened = editor(saved.draft, host: saved.hostId, in: newSessionFile, opening: opening)
@@ -1295,9 +1323,8 @@ public final class DraftStore: Sendable {
 
   private var newSessionFile: URL { folder.appending(path: "new-session.json") }
 
-  private func readNewSession() -> (draft: SessionDraft, hostId: String?)? {
-    // Missing, or unreadable while the phone is locked.
-    guard let data = try? Data(contentsOf: newSessionFile) else { return nil }
+  private func readNewSession(opening: Bool = false) -> (draft: SessionDraft, hostId: String?)? {
+    guard let data = readData(newSessionFile, opening: opening) else { return nil }
     do {
       let saved = try JSONValue(parsing: data).decode(as: NewSessionFile.self)
       return saved.version == 1 ? (saved.content, saved.hostId) : nil
