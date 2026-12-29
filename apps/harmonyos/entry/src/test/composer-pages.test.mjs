@@ -6,7 +6,6 @@ import * as kit from '@yuyu/kit';
 import { all, load, controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
-import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
 import { openApp } from './app-store.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
@@ -29,10 +28,10 @@ function pageWithMethods(path, names, deps = {}) {
 function detail(store) {
   const page = pageWithMethods('SessionDetailPage', [
     'toggleCard', 'refreshModels', 'onExternalActionChanged', 'canAttach', 'pickAttachment', 'closeCard',
-    'hasSideCommand', 'showSideChat', 'submitSideQuestion', 'openSheet', 'composerText', 'isBotWorkSession',
+    'hasSideCommand', 'canOpenBotSideChat', 'submitSideQuestion', 'openSheet', 'composerText', 'isBotWorkSession',
     'historyRows', 'pickHistory', 'leaveHistory', 'recalledText', 'editComposer', 'composerCommands', 'resolvedHostId',
   ], { formatAppActionFailure: () => 'failed', showAppToast: () => {} });
-  return Object.assign(page, { store, pending: new PendingActionTracker(() => {}), sessionId: 'h1/s', card: 'none', modelRequest: 0, strings,
+  return Object.assign(page, { store, sessionId: 'h1/s', card: 'none', modelRequest: 0, strings,
     getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }), getHostContext: () => ({}),
       getPromptAction: () => ({ showToast() {} }) }) });
 }
@@ -247,6 +246,11 @@ test('the plus menu shows files and pages through history without sending or rep
   });
   const rows = () => controls(menu);
   assert.ok(rows().some(c => c.label.includes(parts.sessionStrings('en').files)));
+  assert.equal(rows().some(c => c.label.includes('Side chat')), false);
+  menu.showSideChat = true;
+  menu.onOpenSideChat = () => { chosen = 'side'; };
+  rows().findLast(c => c.label.includes('Side chat')).press();
+  assert.equal(chosen, 'side');
   rows().findLast(c => c.label.includes('Sent messages')).press();
   assert.equal(menu.card, 'history');
   rows().findLast(c => c.label.includes('Load older messages')).press();
@@ -2097,7 +2101,6 @@ test('a folder session keeps its project and the computer browser on a split scr
   assert.deepEqual(disk.get(store.newSessionDraftId), draft);
 });
 
-
 function botDetail(text = '') {
   const { store, calls } = openApp();
   store.activeSessionId = 'h1/s';
@@ -2167,4 +2170,32 @@ test('Bot /btw leaves the draft on refusal or while choosing another agent and p
   };
   await page.submitSideQuestion(text);
   assert.equal(store.draftText('h1/s'), 'new text');
+});
+
+test('Bot side answers notify once if the sheet was closed, never on initial load or while reading', () => {
+  const { store } = botDetail();
+  const shown = [];
+  const page = Object.assign(pageWithMethods('SessionDetailPage', ['noticeSideAnswer', 'canOpenBotSideChat',
+    'isBotWorkSession'], { showAppToast: (...args) => shown.push(args) }),
+    { store, sessionId: 'h1/s', botSideChat: true, strings, sheetOpen: false });
+  const entries = store.activeThread.sideChat.entries;
+  entries.push({ id: 'old', status: 'answered' });
+  page.noticeSideAnswer();
+  entries.push({ id: 'new', status: 'answering' });
+  page.noticeSideAnswer();
+  assert.equal(shown.length, 0);
+  entries[1].status = 'answered';
+  page.noticeSideAnswer();
+  page.noticeSideAnswer();
+  assert.equal(shown.length, 1);
+  page.sheetOpen = true;
+  page.activeSheetKind = 'sideChat';
+  entries.push({ id: 'visible', status: 'answered' });
+  page.noticeSideAnswer();
+  page.sheetOpen = false;
+  page.noticeSideAnswer();
+  assert.equal(shown.length, 1);
+  store.activeSessionId = 'h1/other';
+  page.openSheet = () => assert.fail('stale action');
+  shown[0][2]();
 });

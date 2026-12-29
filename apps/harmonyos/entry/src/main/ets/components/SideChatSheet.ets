@@ -44,6 +44,7 @@ export struct SideChatSheet {
     this.pendingRev++;
   });
   onClose: () => void = () => {};
+  onAgentPicked: (agentId: string) => void = () => {};
   onQuoteToComposer: (text: string) => void = () => {};
   onOpenArtifactLink?: (rawUrl: string) => void;
 
@@ -466,6 +467,7 @@ export struct SideChatSheet {
               this.pickedAgentId = this.agents[0].agentId;
             }
             this.choseAgent = true;
+            this.onAgentPicked(this.pickedAgentId);
           });
       }
     }
