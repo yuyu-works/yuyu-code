@@ -3605,8 +3605,8 @@ export type BotWorkDeliveryOp =
       why: 'merged' | 'discarded'
       /** When the turn to clean up after ended, by the other computer's clock; older hosts ignore it. */
       turnEndedAt?: number
-      /** Says in the session why the worktree stays. */
-      explain?: true
+      fresh?: true // Read current remote refs before a manual merge.
+      explain?: true // Tell the session why the worktree stays.
       /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
       expected?: WorktreeInspection
     }

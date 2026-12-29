@@ -20955,6 +20955,7 @@ export class BotManager {
      */
     options: {
       explain?: boolean
+      fresh?: boolean
       turnEndedAt?: number
       onUnread?: () => void
       expected?: WorktreeInspection
@@ -20992,6 +20993,7 @@ export class BotManager {
       op: 'clean',
       why,
       ...(why === 'merged' && turnEndedAt !== undefined ? { turnEndedAt } : {}),
+      ...(options.fresh ? { fresh: true } : {}),
       ...(options.explain ? { explain: true as const } : {}),
       ...(options.expected ? { expected: options.expected } : {}),
     })

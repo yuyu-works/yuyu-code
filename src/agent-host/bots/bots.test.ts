@@ -2434,6 +2434,71 @@ describe('BotManager & BotTools', () => {
     )
   })
 
+  it('rechecks the remote on Merge without prompting again for an already merged change', async () => {
+    remoteTargets[0]!.online = true
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'commands' }],
+    })
+    const work = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: 'host-linux',
+      projectPath: '/srv/api',
+      title: 'Fix the API',
+      prompt: 'Fix the API',
+      agentId: 'codex',
+    })
+    const reported = {
+      summary: 'Fixed the retry',
+      checks: [{ name: 'Tests', ok: true }],
+      checksMs: null,
+      rule: null,
+      steps: [],
+      base: 'dev',
+      added: 3,
+      removed: 1,
+      files: 1,
+      reportedAt: 123,
+    }
+    let merged = false
+    remoteHook = (call) => {
+      if (call.kind === 'work_delivery' && call.op === 'read') {
+        return { ok: true, data: { delivery: reported } }
+      }
+      if (call.kind === 'work_delivery' && call.op === 'clean') {
+        const fresh = 'fresh' in call && call.fresh === true
+        return { ok: true, data: { result: merged && fresh ? 'removed' : 'kept' } }
+      }
+      if (call.kind === 'work_delivery' && call.op === 'sync') return { ok: true, data: {} }
+      if (call.kind === 'send_session') return { ok: true, data: { delivered: 'queued' } }
+      return undefined
+    }
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-linux',
+      sessionId: work.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      deliveryAt: 123,
+    })
+    await vi.waitFor(() =>
+      expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(true),
+    )
+    const before = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(botDeliveryWaits(before.delivery)).toBe(true)
+
+    // The PR lands while the remote host still has the earlier fetch cached.
+    merged = true
+    remoteCalls.length = 0
+    const done = await manager.deliveryAction(work.id, 'merge')
+    expect(remoteCalls.some((call) => call.kind === 'send_session')).toBe(false)
+    expect(botDeliveryMerged(done.delivery)).toBe(true)
+    expect(botDeliveryWaits(done.delivery)).toBe(false)
+    expect(done.delivery?.cleanedAt).toBeDefined()
+  })
+
   it('rethrows conflict when discarding a remote worktree that changed since inspection', async () => {
     remoteTargets[0]!.online = true
     const bot = await manager.create({
