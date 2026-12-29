@@ -119,6 +119,11 @@ test('Inbox scrolls the actions with the request when the dock would hide the co
   assert.equal(resize(360, 260, 206), 1, 'opening the keyboard must not move the focused input out of its dock');
   input.onBlur?.[0]();
   assert.equal(resize(360, 260, 206), 0, 'after focus leaves, use the measured height again');
+  const scrollingInput = all(page, 'TextInput')[0];
+  scrollingInput.onFocus[0]();
+  assert.equal(resize(360, 640, 206), 0);
+  scrollingInput.onDisAppear[0]();
+  assert.equal(resize(360, 640, 206), 1, 'a removed input cannot pin the next request to the previous layout');
   assert.equal(resize(740, 192, 206), 0);
   await press(page, 'Allow once');
   assert.deepEqual(store.allowed, ['r2']);

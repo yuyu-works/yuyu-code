@@ -2765,7 +2765,7 @@ export struct YuyuInboxDetailPage {
             .padding({ left: 12, right: 12 })
             .onFocus((): void => { this.scrollWhileFocused = this.scrollActions(); })
             .onBlur((): void => { this.scrollWhileFocused = null; })
-            .onDisappear((): void => { this.scrollWhileFocused = null; })
+            .onDisAppear((): void => { this.scrollWhileFocused = null; })
             .onChange((val: string): void => { this.editNote(val); });
         }
 
