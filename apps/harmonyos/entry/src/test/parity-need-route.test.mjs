@@ -143,13 +143,15 @@ test('phone and split layouts open a single exact request, ignore the second tap
   }
 });
 
-function detailFor(t, page, row) {
-  page.targetHostId = row.hostId;
-  page.targetId = row.id;
+function detailFor(t, page, need) {
+  page.targetHostId = need.hostId;
+  page.targetId = need.id;
   page.sync();
+  assert.deepEqual(page.selected, { hostId: need.hostId, key: need.id });
   const version = page.detailVersion();
   const detail = open(YuyuInboxDetailPage, {
-    store: page.store, hostId: row.hostId, rowId: row.id, hostScope: row.hostId,
+    store: page.store, hostId: page.selected.hostId, rowId: page.selected.key, hostScope: page.selected.hostId,
+    palette: page.palette, getUIContext: page.getUIContext,
     visitCurrent: () => !!page.stop && page.pageVisible && version === page.detailVersion(),
   });
   t.after(() => detail.aboutToDisappear());
@@ -1913,7 +1915,7 @@ test('a late decision note cannot create an undo toast in a replacement account'
     showToast: (...args) => notices.push(args),
     deliverOverviewDecisionNote(...args) { sent.push(args); return gate.promise; },
   });
-  const detail = detailFor(t, page, child.view.waiting[0]);
+  const detail = detailFor(t, page, child.view.waiting[0].need);
   const permission = need.request.entry.permission;
   detail.openedKey = kit.permissionOpenKey(permission);
   detail.editNote('Please follow up');
@@ -1951,7 +1953,7 @@ function noticeQuestion(t, secret = false, forwarded = false) {
     globalNeedItems: () => [need], inboxNotes: drafts,
     markRequestAnsweredOptimistically() {}, submitQuestion: async () => ({}),
   });
-  const detail = detailFor(t, page, child.view.waiting[0]);
+  const detail = detailFor(t, page, child.view.waiting[0].need);
   const card = () => {
     questionCards.length = 0;
     detail.BlockingRequestView(detail.view.item, need, need.request);
