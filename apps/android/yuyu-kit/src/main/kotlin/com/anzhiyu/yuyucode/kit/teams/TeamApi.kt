@@ -308,9 +308,9 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
         Unit
     }
 
-    fun beforeWrite() = synchronized(recent) {
+    fun beforeWrite(requests: Int = 1) = synchronized(recent) {
         val now = nowMs()
-        if (recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
+        if (recent.count { now - it < 60_000L } + requests > REQUESTS_PER_MINUTE) {
             throw TeamCallException.Spent()
         }
     }
@@ -338,8 +338,8 @@ internal class TeamApi(
     val currentLogin get() = signIn.session
     val requestsLeft: Int? get() = left?.get()
 
-    fun beforeDelivery(login: YuyuAccount.Session) {
-        window.beforeWrite()
+    fun beforeDelivery(login: YuyuAccount.Session, requests: Int = 1) {
+        window.beforeWrite(requests)
         if (!isCurrent(login)) throw TeamCallException.Spent()
     }
 

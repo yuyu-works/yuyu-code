@@ -222,6 +222,9 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** Elapsed time, including sleep. Only automatic reads wait. */
     var restoreCheckedAtMs: Long? = null
 
+    /** A rate-limited departure can resume in this login. Never persist these as receipts. */
+    var departure: DepartureProgress? = null
+
     /** The deadline on this run's elapsed clock, valid while saved.missingAtMs is set. */
     var restoreUntilMs = 0L
     var needsAbsenceCheck = false
@@ -380,6 +383,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         saved = left.copy(isClearing = true, lost = lost)
         leaveConfirmation?.discard()
         leaveConfirmation = null
+        departure = null
         leftToOthers.clear()
         reported.clear()
         keys = TeamKeys()

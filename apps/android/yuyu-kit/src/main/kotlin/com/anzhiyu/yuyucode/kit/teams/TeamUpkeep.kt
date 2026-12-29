@@ -60,15 +60,21 @@ internal class TeamUpkeep(
     }
 
     /** Only an explicit departure retries a full slot. Rebuild each item from the current chains. */
-    suspend fun retryDeferred(onlyProject: String? = null) {
+    suspend fun retryDeferred(progress: DepartureProgress, readProject: suspend (String) -> Unit) {
         val state = session.ledger!!.state!!
-        for (slot in TeamKeyDelivery.deferredSlots(session.saved, onlyProject)) {
+        val read = mutableSetOf<String?>()
+        for (slot in TeamKeyDelivery.deferredSlots(session.saved, progress.project)) {
+            if (slot in progress.full) continue
             val project = slot.substringBefore('/').takeUnless { it == WHOLE_TEAM }
             if (project in session.saved.leavingProjects) throw TeamTroubleException(TeamTrouble.CHANGED)
             val id = slot.substringAfter('/').substringBefore('/')
             val epoch = slot.substringAfterLast('/').toLongOrNull() ?: throw TeamTroubleException(TeamTrouble.STORAGE)
             val device = state.devices[TeamIds.hex(id)] ?: continue
             if (device.revoked || device.kind > TeamLedger.MAX_PERSONAL_KIND) continue
+            if (read.add(project)) {
+                if (project != null) readProject(project)
+                sync.takeKeys(project)
+            }
             val ledger = session.ledgerOf(project) ?: throw TeamTroubleException(TeamTrouble.STOPPED)
             val scope = ledger.state ?: throw TeamTroubleException(TeamTrouble.STOPPED)
             if (!TeamChain.active(scope, state, device.account) || !TeamChain.active(scope, state, TeamIds.hex(account))) continue
@@ -76,12 +82,15 @@ internal class TeamUpkeep(
             if (isStopped(project) || (project != null && sync.writesPaused(project))) {
                 throw TeamTroubleException(TeamTrouble.STOPPED)
             }
+            // Reserve both sets of checks, the post, and one free request after a full slot.
+            val retry = TeamKeyDelivery.TEAM_RETRY + if (project == null) 0 else 1
+            api.beforeDelivery(progress.login, requests = 2 * retry)
             val key = seal(ledger, session.keys.of(project), id, device.keys(), epoch)
                 ?: throw TeamTroubleException(TeamTrouble.FAILED)
-            val login = loginAtStart ?: throw TeamCallException.SignInNeeded()
             // False here means a single-slot conflict with eligibility verified again after the reply.
             // Keep that slot deferred. A failed check, rate limit or lost reply still throws.
-            TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project), null).send(listOf(key))
+            val delivery = TeamKeyDelivery(account, session, api, store, progress.login, TeamPlace(team, project), null)
+            if (!delivery.send(listOf(key))) progress.full.add(slot)
         }
     }
 
