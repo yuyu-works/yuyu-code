@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -9,14 +10,15 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.str
@@ -120,24 +122,22 @@ enum class AgentInboxListStatus(val rawValue: String) {
     ALL("all"),
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AgentInboxOptionPreview(
-    val kind: String,
+    val kind: String = "unknown",
     val artifactId: String? = null,
-    val artifactVersion: Int? = null,
+    @JsonNames("version") val artifactVersion: Int? = null,
     val frame: String? = null,
-    val blob: String? = null,
-    val mimeType: String? = null,
+    @JsonNames("blobId") val blob: String? = null,
+    @JsonNames("mime") val mimeType: String? = null,
     val htmlBlob: String? = null,
     val pngBlob: String? = null,
     val width: Int? = null,
     val height: Int? = null,
+    val html: String? = null,
 ) {
-    val preferredImageBlob: String? get() = when (kind) {
-        "image" -> blob
-        "html" -> pngBlob
-        else -> null
-    }
+    val preferredImageBlob: String? get() = pngBlob?.takeIf { it.isNotEmpty() } ?: blob?.takeIf { it.isNotEmpty() }
 }
 
 @Serializable
@@ -343,7 +343,7 @@ data class AgentInboxItem(
     val effectiveSender: AgentInboxSender get() = resolvedSender
     val isArchivedInInbox: Boolean get() = status == AgentInboxStatus.DONE &&
         done != null && done.answer == AgentInboxAnswer.Archive &&
-        (done.label?.trim() == "Archived" || done.outcome?.lines()?.contains("Archived") == true)
+        (done.label?.trim() == "Archived" || done.outcomeText?.lines()?.contains("Archived") == true)
     val recommendedOption: AgentInboxOption? get() = options?.firstOrNull { it.recommended == true } ?: options?.firstOrNull()
     val hasVisualPreviews: Boolean get() = options?.any { it.preview != null } == true
     val createdAtMs: Long get() = createdAt.toLong()

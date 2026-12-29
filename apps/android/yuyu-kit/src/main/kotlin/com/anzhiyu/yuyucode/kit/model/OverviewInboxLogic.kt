@@ -3,7 +3,17 @@ package com.anzhiyu.yuyucode.kit.model
 import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import java.net.URI
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
+
+sealed interface InboxDoneDayBucket {
+    data object Today : InboxDoneDayBucket
+    data object Yesterday : InboxDoneDayBucket
+    data class Day(val date: LocalDate) : InboxDoneDayBucket
+}
+
+data class InboxDoneDaySection<T>(val bucket: InboxDoneDayBucket, val items: List<T>)
 
 object InboxOrdering {
     fun <T> sortRunningNow(
@@ -19,9 +29,21 @@ object InboxOrdering {
         id: (T) -> String,
         now: Long,
         zoneId: ZoneId = ZoneId.systemDefault(),
-    ): List<ResolvedDayGroup<T>> = groupResolvedByDay(
-        items.sortedWith(compareByDescending<T> { doneAt(it) }.thenBy { id(it) }), now, zoneId, doneAt,
-    )
+    ): List<InboxDoneDaySection<T>> {
+        fun day(at: Long): LocalDate = Instant.ofEpochMilli(at).atZone(zoneId).toLocalDate()
+        val today = day(now)
+        val yesterday = today.minusDays(1)
+        return items.sortedWith(compareByDescending<T> { doneAt(it) }.thenByDescending { id(it) })
+            .groupBy { day(doneAt(it)) }
+            .map { (date, entries) ->
+                val bucket = when (date) {
+                    today -> InboxDoneDayBucket.Today
+                    yesterday -> InboxDoneDayBucket.Yesterday
+                    else -> InboxDoneDayBucket.Day(date)
+                }
+                InboxDoneDaySection(bucket, entries)
+            }
+    }
 }
 
 data class ScopedInboxSender(val hostId: String, val sender: AgentInboxSender) {

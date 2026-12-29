@@ -39,16 +39,42 @@ class AgentInboxTest {
                 "link":{"label":"Store","url":"https://example.com"},"suggestions":["OK","Later"],
                 "artifacts":[{"id":"art","title":"Notes","version":2}]}""",
         )
+        assertEquals("m", item.id)
+        assertEquals("s", item.sessionId)
+        assertEquals("t", item.taskId)
         assertEquals(AgentInboxKind.DEFAULT_CHOSEN, item.kind)
+        assertEquals(AgentInboxTone.INFO, agentInboxToneOf(item.kind))
+        assertEquals(AgentInboxRenderKind.PICK, item.renderKind)
+        assertEquals(AgentInboxStatus.OPEN, item.status)
+        assertTrue(item.unread)
         assertEquals("b", item.recommendedOption?.id)
         assertTrue(item.hasVisualPreviews)
         val options = requireNotNull(item.options)
+        assertEquals(listOf("image", "artifact", "html"), options.map { it.preview?.kind })
         assertEquals("source", options[0].preview?.preferredImageBlob)
+        assertEquals("art", options[1].preview?.artifactId)
         assertEquals(2, options[1].preview?.artifactVersion)
+        assertEquals("b", options[1].preview?.frame)
         assertEquals(listOf("Higher contrast"), options[1].pros)
+        assertEquals(listOf("Heavier"), options[1].cons)
         assertEquals("preview", options[2].preview?.preferredImageBlob)
+        assertEquals(true, item.facts?.single()?.mono)
+        assertEquals("Store", item.link?.label)
+        assertEquals(listOf("OK", "Later"), item.suggestions)
         assertEquals(2, item.artifacts?.first()?.version)
         assertEquals(item, ModelJson.decodeFromString<AgentInboxItem>(ModelJson.encodeToString(item)))
+    }
+
+    @Test
+    fun olderPreviewsKeepBlobReferencesAndPreferRenderedPng() {
+        val preview = ModelJson.decodeFromString<AgentInboxOptionPreview>(
+            """{"blobId":"image","mime":"image/jpeg","version":2,"pngBlob":"png","html":"<p>Hello</p>"}""",
+        )
+        assertEquals("png", preview.preferredImageBlob)
+        assertEquals("image", preview.copy(pngBlob = "").preferredImageBlob)
+        assertEquals("image/jpeg", preview.mimeType)
+        assertEquals(2, preview.artifactVersion)
+        assertEquals("<p>Hello</p>", preview.html)
     }
 
     @Test
@@ -134,10 +160,13 @@ class AgentInboxTest {
         assertEquals(AgentInboxAnswer.Decline, refused.answer)
         assertEquals("Declined", refused.label)
         assertFalse(refused.consumesNote)
+        assertEquals(refused, AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.DECLINE, ""))
+        assertEquals(refused, AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.DECLINE, " \n"))
         val approved = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, " ")
         assertEquals(AgentInboxAnswer.Approve, approved.answer)
         assertEquals("Approved", approved.label)
         assertFalse(approved.consumesNote)
+        assertEquals(approved, AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, ""))
         val reply = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, " Send me ")
         assertEquals(AgentInboxAnswer.Response(text = "Send me"), reply.answer)
         assertTrue(reply.consumesNote)
@@ -146,26 +175,44 @@ class AgentInboxTest {
 
     @Test
     fun approvalRPCSubmitsExactWirePayloadForDeclineWithNoteVsApproveAndSend() = runTest {
-        val channel = FixtureChannel().respondJson("agentInbox.answer", """{"item":$details}""")
+        val channel = FixtureChannel().respondJson(
+            "agentInbox.answer",
+            """{"item":{"id":"m","sessionId":"s","kind":"report","renderKind":"approval","title":"Review",
+                "status":"done","done":{"answer":"decline","at":200,"label":"Declined"}}}""",
+        )
         val client = HostClient(channel)
-        for (action in listOf(AgentInboxApprovalAction.DECLINE, AgentInboxApprovalAction.PRIMARY)) {
-            val submission = AgentInboxApprovalSubmission.resolve(action, " Review ")
-            client.agentInboxAnswer("m", submission.answer, submission.label)
-        }
+        val decline = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.DECLINE, " Review ")
+        val declined = client.agentInboxAnswer("m", decline.answer, decline.label)
+        assertEquals(AgentInboxAnswer.Decline, declined.done?.answer)
+        assertEquals("Declined", declined.done?.label)
         assertEquals(ModelJson.parseToJsonElement("""{"id":"m","answer":"decline","label":"Declined"}"""), channel.recorded.first().params)
+        channel.respondJson("agentInbox.answer", """{"item":$details}""")
+        val approve = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, "")
+        client.agentInboxAnswer("m", approve.answer, approve.label)
+        assertEquals(ModelJson.parseToJsonElement("""{"id":"m","answer":"approve","label":"Approved"}"""), channel.lastRequest!!.params)
+        val reply = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, " Review ")
+        client.agentInboxAnswer("m", reply.answer, reply.label)
         assertEquals(ModelJson.parseToJsonElement("""{"id":"m","answer":{"text":"Review"}}"""), channel.lastRequest!!.params)
     }
 
     @Test
     fun groupsBySenderAcrossComputersNewestFirstWithEarlierHistory() {
-        val first = applyAgentInboxList(AgentInboxStoreState(), "a", listOf(notice("old", 10.0), notice("latest", 20.0)), emptyList())
-        val second = applyAgentInboxList(first, "b", listOf(notice("old", 30.0)), emptyList())
+        val first = applyAgentInboxList(AgentInboxStoreState(), "a", listOf(
+            notice("old", 10.0).copy(routineId = "night"),
+            notice("latest", 20.0).copy(routineId = "night", kind = AgentInboxKind.FAILED),
+            notice("task", 15.0, waiting = true).copy(taskId = "check"),
+            notice("session", 5.0),
+        ), emptyList())
+        val second = applyAgentInboxList(first, "b", listOf(notice("old", 30.0).copy(routineId = "night")), emptyList())
         val threads = second.senderThreads()
-        assertEquals(listOf("b", "a"), threads.map { it.hostId })
-        assertEquals("latest", threads.last().latest.id)
-        assertEquals("old", threads.last().earlier.single().id)
+        assertEquals(listOf("b", "a", "a", "a"), threads.map { it.hostId })
+        assertEquals(listOf("old", "latest", "task", "session"), threads.map { it.latest.id })
+        assertEquals("old", threads[1].earlier.single().id)
+        assertTrue(threads[1].isUnreadFailure)
+        assertTrue(threads[2].hasWaitingHandOff)
+        assertFalse(threads[2].hasUnread)
         assertTrue(threads.all { it.supportsSenderActions })
-        assertEquals(2, threads.map { it.id }.distinct().size)
+        assertEquals(4, threads.map { it.id }.distinct().size)
         assertFalse("a" in removeAgentInboxHost(second, "a").mutedByHost)
     }
 
@@ -198,10 +245,17 @@ class AgentInboxTest {
         val archived = notice("archive").copy(
             status = AgentInboxStatus.DONE, done = AgentInboxDone(AgentInboxAnswer.Archive, 1.0, label = "Archived"),
         )
-        val keep = archived.copy(done = archived.done!!.copy(label = "Handled in session"))
-        assertFalse(keep.isArchivedInInbox)
+        val done = requireNotNull(archived.done)
+        val byOutcome = archived.copy(id = "outcome", done = done.copy(label = null, outcome = " Archived "))
+        for (reason in listOf("Handled in session", "Superseded", "Resolved", "Retried", "Cancelled")) {
+            val keep = archived.copy(id = "keep", done = done.copy(label = reason))
+            assertFalse(keep.isArchivedInInbox)
+            val mixed = applyAgentInboxList(AgentInboxStoreState(), "h", listOf(archived, byOutcome, keep))
+            assertEquals("keep", mixed.senderThreads().single().allItems.single().id)
+            assertEquals(InboxTabDot.UNREAD, mixed.tabDot())
+        }
         val state = applyAgentInboxList(AgentInboxStoreState(), "h", listOf(
-            archived, notice("in-task").copy(taskId = "t"), notice("via-step").copy(sessionId = "step"),
+            archived, byOutcome, notice("in-task").copy(taskId = "t"), notice("via-step").copy(sessionId = "step"),
             notice("in-session").copy(sessionId = "closed"), notice("in-thread").copy(
                 sender = AgentInboxSender(AgentInboxSenderKind.SESSION, "closed"),
             ),
@@ -229,6 +283,11 @@ class AgentInboxTest {
         assertFalse(tracker.shouldAutoMarkSenderRead(next, true, false))
         assertTrue(tracker.shouldAutoMarkSenderRead(next, true, true))
         assertFalse(tracker.shouldAutoMarkSenderRead(next, true, true))
+        val read = next.copy(latest = next.latest.copy(unread = false))
+        assertFalse(tracker.shouldAutoMarkSenderRead(read, true, true))
+        assertTrue(tracker.shouldAutoMarkSenderRead(next, true, true))
+        tracker.didMarkUnread(next.scopedSender, next.latest.id)
+        assertTrue(tracker.shouldAutoMarkSenderRead(next.copy(hostId = "other"), true, true))
         tracker.reset()
         assertTrue(tracker.shouldAutoMarkSenderRead(next, true, true))
     }
@@ -243,8 +302,14 @@ class AgentInboxTest {
         choice.select("a", "m")
         assertEquals(a, choice.activeOption(item))
         assertEquals(AgentInboxAnswer.Response(option = "a"), AgentInboxHandOffSubmission.resolve(item, choice.activeOption(item)).answer)
+        val plain = item.copy(id = "plain", options = null)
+        assertNull(choice.activeOption(plain))
+        assertEquals(AgentInboxHandOffSubmission(AgentInboxAnswer.Approve, "Done"), AgentInboxHandOffSubmission.resolve(plain, a))
+        val c = AgentInboxOption("c", "Third", recommended = true)
+        assertEquals(c, choice.activeOption(item.copy(id = "another", options = listOf(a, c))))
         assertNull(choice.activeOption(item.copy(status = AgentInboxStatus.DONE)))
         choice.sync("another")
+        assertEquals("another", choice.itemId)
         assertNull(choice.optionId)
         assertEquals(b, choice.activeOption(item))
         assertEquals(AgentInboxAnswer.Approve, AgentInboxHandOffSubmission.resolve(item, null).answer)
@@ -284,8 +349,12 @@ class AgentInboxTest {
         val prs = rows.filterIsInstance<ResolvedInboxAttachmentItem.PullRequest>()
         assertEquals(listOf(218, 219), prs.map { it.pr.number })
         assertTrue(prs.all { it.pr.isMerged })
-        assertEquals("preview.example.com", rows.filterIsInstance<ResolvedInboxAttachmentItem.Link>().single().subtitle)
+        val link = rows.filterIsInstance<ResolvedInboxAttachmentItem.Link>().single()
+        assertEquals("Preview", link.title)
+        assertEquals("preview.example.com", link.subtitle)
+        assertEquals("https://preview.example.com/login", link.url)
         val facts = rows.filterIsInstance<ResolvedInboxAttachmentItem.Fact>()
+        assertEquals(listOf("Changed 3 files", "Build ready"), facts.map { it.label })
         assertEquals(listOf("+24 -9", ""), facts.map { it.value })
         assertTrue(facts.all { it.opensSession })
         assertTrue(InboxArchiveState.isSessionArchived(summary, item))
@@ -337,9 +406,20 @@ class AgentInboxTest {
     @Test
     fun bucketsDoneItemsByCalendarDay() {
         val day = 86_400_000L
-        val list = listOf("older" to day, "t2" to day * 4 + 10L, "y1" to day * 3, "t1" to day * 4 + 20L)
+        val list = listOf(
+            "older" to day, "t2" to day * 4 + 10L, "y1" to day * 3, "t1" to day * 4 + 20L,
+            "oldest" to 0L, "t3" to day * 4 + 10L,
+        )
         val sections = InboxOrdering.groupDoneByDay(list, { it.second }, { it.first }, day * 4 + 30L, java.time.ZoneOffset.UTC)
-        assertEquals(listOf(ResolvedDayBucket.TODAY, ResolvedDayBucket.YESTERDAY, ResolvedDayBucket.EARLIER), sections.map { it.bucket })
-        assertEquals(listOf("t1", "t2", "y1", "older"), sections.flatMap { it.items }.map { it.first })
+        assertEquals(
+            listOf(
+                InboxDoneDayBucket.Today,
+                InboxDoneDayBucket.Yesterday,
+                InboxDoneDayBucket.Day(java.time.LocalDate.ofEpochDay(1)),
+                InboxDoneDayBucket.Day(java.time.LocalDate.ofEpochDay(0)),
+            ),
+            sections.map { it.bucket },
+        )
+        assertEquals(listOf("t1", "t3", "t2", "y1", "older", "oldest"), sections.flatMap { it.items }.map { it.first })
     }
 }
