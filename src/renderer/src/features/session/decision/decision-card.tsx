@@ -68,8 +68,9 @@ function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
     const until = revision.current.version === undefined ? 0 : performance.now() + ANSWER_PAUSE_MS
     revision.current = { version, until }
   }, [version])
+  const canAnswer = useCallback(() => performance.now() >= revision.current.until, [])
   const answer = useAnswering(sessionId, undefined, identity)
-  return { ...answer, revision, identity }
+  return { ...answer, canAnswer, identity }
 }
 
 function primaryPickLabel(
@@ -147,7 +148,7 @@ export function DecisionFullCard({
     error,
     away,
     send,
-    revision,
+    canAnswer,
     identity: editorKey,
   } = useDecisionAnswer(sessionId, entry)
 
@@ -231,7 +232,7 @@ export function DecisionFullCard({
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
       if (pendingAnswer(entryKey(sessionId, entry.id), entry.version)) return
       // The enlarged reader owns the pause from the moment it opens.
-      if (canRespond ? !canRespond() : performance.now() < revision.current.until) return
+      if (!(canRespond ?? canAnswer)()) return
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
@@ -259,13 +260,13 @@ export function DecisionFullCard({
     [
       answering,
       away,
+      canAnswer,
       canRespond,
       editorKey,
       entry,
       interactive,
       note,
       noteDraftKey,
-      revision,
       selectedOption,
       send,
       sessionId,
@@ -676,8 +677,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
   })
-  const { answering, error, away, send, revision } = useDecisionAnswer(sessionId, entry)
-  const canPick = useCallback(() => performance.now() >= revision.current.until, [revision])
+  const { answering, error, away, send, canAnswer } = useDecisionAnswer(sessionId, entry)
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
@@ -702,7 +702,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     if (
       pageIsKept(sessionId) ||
       pendingAnswer(entryKey(sessionId, entry.id), entry.version) ||
-      !canPick() ||
+      !canAnswer() ||
       !selectedOption ||
       away ||
       answering !== null ||
