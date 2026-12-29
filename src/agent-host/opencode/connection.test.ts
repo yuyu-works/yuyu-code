@@ -3954,4 +3954,116 @@ describe('OpenCode folder tools', () => {
     expect(setup.thread.asked).toEqual([])
     expect(setup.server.posts(/\/permission\//)).toEqual([])
   })
+
+  const permission = { id: 'ask', sessionID: SES, action: 'kettu_list_sessions', resources: ['*'] }
+
+  async function failedLoad() {
+    const { server: api, connection } = await connect()
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const first = new TestThread(SES)
+    const next = new TestThread(SES)
+    first.answer = () => ({ optionId: 'allow-once' })
+    next.answer = first.answer
+    const load = () => connection.loadSession(SES, CWD, { mcpServers: own.map(server) })
+    const lookups = () => api.sent.filter(({ path }) => path.startsWith('/api/mcp?'))
+    api.on('GET', /^\/api\/mcp\?/, () => pending.promise)
+    api.on('GET', /\/permission$/, () => ({ data: [permission] }))
+    api.on('GET', /\/message\?/, () => {
+      api.push({ type: 'permission.asked', data: permission })
+      throw new ServerError(500, null, 'Could not load messages')
+    })
+    connection.register(SES, first)
+    await expect(load()).rejects.toThrow('Could not load messages')
+    expect(lookups()).toHaveLength(1)
+    expect(first.asked).toEqual([])
+    api.on('GET', /\/message\?/, () => ({ data: [] }))
+    const replace = (thread: TestThread) => {
+      connection.unregister(SES, first)
+      connection.register(SES, thread)
+    }
+    const replied = () => {
+      api.on('GET', /\/permission$/, () => ({ data: [] }))
+      api.push({
+        type: 'permission.replied',
+        data: { sessionID: SES, requestID: permission.id, reply: 'once' },
+      })
+    }
+    return { api, first, next, pending, load, replace, replied, lookups }
+  }
+
+  it.each(['before', 'after'])(
+    'asks the new thread when folder servers arrive %s the new load',
+    async (when) => {
+      const { api, first, next, pending, load, replace, lookups } = await failedLoad()
+      replace(next)
+      if (when === 'before') {
+        pending.resolve(list(own))
+        await settle()
+        expect(next.asked).toEqual([])
+      }
+      await load()
+      await settle()
+      expect(lookups()).toHaveLength(2)
+      if (when === 'after') {
+        expect(next.asked).toEqual([])
+        pending.resolve(list(own))
+        await settle()
+      }
+      expect(first.asked).toEqual([])
+      expect(next.asked).toHaveLength(1)
+      expect(api.posts(/\/permission\//)).toEqual([
+        {
+          method: 'POST',
+          path: '/api/session/ses_1/permission/ask/reply',
+          body: { decision: 'once' },
+        },
+      ])
+    },
+  )
+
+  it.each(['before', 'after'])(
+    'honors an answer received %s changing threads during the folder lookup',
+    async (when) => {
+      const { api, first, next, pending, load, replace, replied } = await failedLoad()
+      if (when === 'before') replied()
+      replace(next)
+      await load()
+      await settle()
+      if (when === 'after') replied()
+      pending.resolve(list(own))
+      await settle()
+      expect(first.asked).toEqual([])
+      expect(next.asked).toEqual([])
+      expect(api.posts(/\/permission\//)).toEqual([])
+    },
+  )
+
+  it('keeps the folder lookup when the same thread registers again', async () => {
+    const { api, first, pending, load, replace, lookups } = await failedLoad()
+    replace(first)
+    await load()
+    await settle()
+    expect(lookups()).toHaveLength(1)
+    pending.resolve(list(own))
+    await settle()
+    expect(first.asked).toHaveLength(1)
+    expect(api.posts(/\/permission\//)).toHaveLength(1)
+  })
+
+  it('keeps an open permission card when another thread loads the same request', async () => {
+    const { api, first, next, pending, load, replace, lookups } = await failedLoad()
+    const answer = Promise.withResolvers<PermissionAnswer>()
+    first.answer = () => answer.promise
+    pending.resolve(list(own))
+    await settle()
+    expect(first.asked).toHaveLength(1)
+    replace(next)
+    await load()
+    await settle()
+    expect(lookups()).toHaveLength(1)
+    expect(next.asked).toEqual([])
+    answer.resolve({ optionId: 'allow-once' })
+    await settle()
+    expect(api.posts(/\/permission\//)).toHaveLength(1)
+  })
 })

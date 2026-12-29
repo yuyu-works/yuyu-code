@@ -186,6 +186,8 @@ interface Session {
   listed: boolean
   /** The cards that wait for the user, by OpenCode's id of the request. */
   requests: Map<string, AbortController>
+  /** The thread awaiting a folder lookup, only until the request can be shown. */
+  lookups: Map<AbortController, SessionTarget>
   /** The replies of a turn Kettu collects instead of showing. */
   collected: string[] | null
   /** Activity callback for an in-flight `collect` turn. */
@@ -1205,6 +1207,7 @@ export class OpenCodeConnection implements AgentConnection {
       hidden: options.hidden !== undefined,
       listed: false,
       requests: new Map(),
+      lookups: new Map(),
       collected: null,
       collectActivity: null,
       stepModel: null,
@@ -2479,7 +2482,15 @@ export class OpenCodeConnection implements AgentConnection {
       ])
       if (this.done || this.sessions.get(session.id) !== session) return
       for (const request of permissions?.data ?? []) {
-        if (!session.requests.has(request.id)) this.detached(this.ask(session, request))
+        const pending = session.requests.get(request.id)
+        if (pending) {
+          const previous = session.lookups.get(pending)
+          const current = this.targets.get(session.id)
+          if (!previous || !current || previous === current) continue
+          pending.abort()
+          session.requests.delete(request.id)
+        }
+        this.detached(this.ask(session, request))
       }
       for (const form of forms?.data ?? []) {
         if (!session.requests.has(form.id)) this.detached(this.fill(session, form))
@@ -2979,8 +2990,11 @@ export class OpenCodeConnection implements AgentConnection {
     let callId: string
     let answer: PermissionAnswer
     try {
-      const ownTool = request.action.startsWith(`${SERVICE_NAME}_`)
-        ? await ownToolAction(
+      let ownTool: boolean | null = false
+      if (request.action.startsWith(`${SERVICE_NAME}_`)) {
+        session.lookups.set(abort, target)
+        try {
+          ownTool = await ownToolAction(
             this.api,
             session.cwd,
             request.action,
@@ -2988,7 +3002,10 @@ export class OpenCodeConnection implements AgentConnection {
             abort.signal,
             () => this.hooks.log('warn', 'OpenCode MCP list unavailable, using mounted servers'),
           )
-        : false
+        } finally {
+          session.lookups.delete(abort)
+        }
+      }
       if (abort.signal.aborted || this.done || this.targets.get(session.id) !== target) return
       // Replay may have supplied the call while the folder's servers were loading.
       const ctx = target.context()
