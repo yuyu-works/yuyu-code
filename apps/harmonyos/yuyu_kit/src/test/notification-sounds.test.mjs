@@ -417,6 +417,43 @@ test('a newer snapshot can withdraw one member while the mixed alert is waiting'
   assert.deepEqual(phone.published, ['yuyu_sound_glass.wav', 'yuyu_sound_basso.wav']);
 });
 
+test('renewing one account retires an already shown mixed alert without sounding again', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('turnEnded', 'glass');
+  const soon = { key: 'second', agentId: 'other', soon: { days: 3 } };
+  const batch = { kind: expired.kind, level: 'stopped', key: 'batch', keys: ['first', 'second'],
+    items: [expired.items[0], soon] };
+  const remaining = { kind: expired.kind, level: 'soon', key: soon.key, agentId: soon.agentId, items: [soon] };
+  const send = async (raw, host = expiryHost) => {
+    app.handleHostSoundEvent('host:attention', raw, host);
+    await new Promise(setImmediate);
+    phone.runTimers();
+  };
+  await send(batch);
+  const original = phone.notices[0];
+  assert.equal(original.content.normal.title, '2 accounts need your attention');
+  assert.deepEqual(phone.published, ['yuyu_sound_basso.wav']);
+  await send(batch);
+  await send(remaining, { ...expiryHost, hostId: 'two' });
+  assert.ok(!phone.cancelled.includes(original.id));
+  assert.equal(phone.notices.length, 1);
+
+  await send(remaining);
+  if (phone.notices.length === 1) {
+    assert.ok(phone.cancelled.includes(original.id), 'the two-account alert is no longer accurate');
+  } else {
+    assert.equal(phone.notices.length, 2);
+    const replacement = phone.notices[1];
+    assert.equal(replacement.id, original.id);
+    assert.notEqual(replacement.content.normal.title, original.content.normal.title);
+    assert.equal(replacement.isAlertOnce, true);
+    assert.ok(!phone.cancelled.includes(original.id));
+  }
+  assert.deepEqual(phone.played, []);
+});
+
 test('withdrawal waits for a publish in flight and runs before a fresh alert', async () => {
   const phone = controller({ dates: true });
   const app = phone.start();
