@@ -706,7 +706,7 @@ final class NotificationsModel {
           }
           continue
         }
-        guard host.isLive, let sessionId = notice.sessionId else { continue }
+        guard !notice.keepsAnswerFeedback, host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
         let applies =
           switch notice.kind {
@@ -795,7 +795,7 @@ final class NotificationsModel {
   }
 
   /// Removes the notification of a tag: APNs gives it the tag as its identifier, and the extension
-  /// leaves the tag in the notice too. One that keeps what was typed stays.
+  /// leaves the tag in the notice too. Keep local drafts and final answer feedback.
   @discardableResult
   func removeDelivered(tag: String) async -> Bool {
     let center = UNUserNotificationCenter.current()
@@ -803,7 +803,7 @@ final class NotificationsModel {
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
         let notice = Self.notice(of: request.content, opener: opener)
-        return notice?.typed == nil && (request.identifier == tag || notice?.tag == tag)
+        return notice?.keepsAnswerFeedback != true && (request.identifier == tag || notice?.tag == tag)
       }
       .map(\.identifier)
     center.removeDeliveredNotifications(withIdentifiers: ids)
@@ -833,15 +833,14 @@ final class NotificationsModel {
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
   }
 
-  /// 清理同一主机、同一会话下已处理的锁屏通知（例如从灵动岛或桌面小组件审批后同步清除旧锁屏推送）。
-  func removeDelivered(host signingHostId: String, sessionId: String, kind: PushNotice.Kind? = nil) async {
+  /// A request can be answered from a widget or Live Activity whose tag differs from the push.
+  func removeDelivered(host signingHostId: String, sessionId: String, answeredRequestId: String? = nil) async {
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications().map(\.request)
       .filter { request in
         guard let notice = Self.notice(of: request.content, opener: opener) else { return false }
-        guard notice.host == signingHostId, notice.sessionId == sessionId, notice.typed == nil else { return false }
-        return kind == nil || notice.kind == kind
+        return notice.shouldRemove(host: signingHostId, sessionId: sessionId, answeredRequestId: answeredRequestId)
       }
       .map(\.identifier)
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }

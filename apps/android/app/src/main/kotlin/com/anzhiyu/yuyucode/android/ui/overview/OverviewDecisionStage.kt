@@ -1392,8 +1392,8 @@ private fun BlockingStageBody(
                             request = req,
                             compact = false,
                             hostState = item.hostState,
-                            host = targetHost,
-                            sessionId = directRoute.targetSessionId,
+                            host = item.host,
+                            sessionId = sid,
                             onOpenSession = onOpenSource,
                             onOpenRoutine = { rid -> onNavigate(AppRoute.RoutineDetail(item.host.id, rid)) },
                             onAnswer = { decision, payload ->

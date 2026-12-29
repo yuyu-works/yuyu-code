@@ -679,6 +679,33 @@ test('P1: Workbook (sheet) parser, cell formatting, sheetPaper, and Slides blank
   assert.equal(listUpd?.artifacts?.[0]?.kind, 'sheet');
 });
 
+test('artifacts.list distinguishes synced and pending project files across host versions', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const req = wire.listArtifacts();
+  const hash = 'a'.repeat(64);
+  const changed = { path: 'b.md', reason: 'changed', currentHash: hash };
+  const unverified = { path: 'c.md', reason: 'unverified' };
+  const update = wire.receive({
+    type: 'response',
+    id: req.id,
+    result: [
+      { id: 'a', title: 'A', project: '/p', version: 1, updatedAt: 10, projectFile: 'a.md' },
+      { id: 'b', title: 'B', project: '/p', version: 2, updatedAt: 20, projectFile: null, projectFilePending: changed },
+      { id: 'c', title: 'C', project: '/p', version: 3, updatedAt: 30, projectFile: null, projectFilePending: unverified },
+      { id: 'd', title: 'D', project: '/p', version: 1, updatedAt: 40 },
+    ],
+  });
+  const summaries = update.artifacts;
+  assert.equal(summaries.length, 4);
+  assert.equal(summaries[0].projectFile, 'a.md');
+  assert.equal(summaries[0].projectFilePending, undefined);
+  assert.equal(summaries[1].projectFile, undefined);
+  assert.deepEqual(summaries[1].projectFilePending, changed);
+  assert.equal(summaries[2].projectFilePending.reason, 'unverified');
+  assert.equal(summaries[2].projectFilePending.currentHash, undefined);
+  assert.equal(summaries[3].projectFilePending, undefined);
+});
+
 test('P1: bot_work_request permissionResult, multi-hunk diff, surface_access upload, carriedRefs, elicitation, and Swarm patches', () => {
   // 1. bot_work_request real permissionResult.kind
   const allowedWork = parseBotWorkRequestEntry({

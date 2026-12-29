@@ -343,6 +343,109 @@ private func sampleInboxItemJSON(
     #expect(declineWithNote != sendWithNote)
   }
 
+  @Test func approvalConsumesNoteAndDraftReconciliationPreservesUserText() {
+    var draft = InboxReplyDraft()
+    draft.text = "  Hold off on merging  "
+    let decline = AgentInboxApprovalSubmission.resolve(action: .decline, note: draft.text)
+    #expect(decline.answer.json == .string("decline"))
+    #expect(!decline.consumesNote)
+    let original = draft
+    draft.didSend(decline.answer, snapshot: original)
+    #expect(draft.text == "  Hold off on merging  ")
+
+    let approveEmpty = AgentInboxApprovalSubmission.resolve(action: .primary, note: "   ")
+    #expect(!approveEmpty.consumesNote)
+    draft.didSend(.reply(option: "a"), snapshot: original)
+    #expect(draft == original)
+
+    let send = AgentInboxApprovalSubmission.resolve(action: .primary, note: original.text)
+    #expect(send.consumesNote)
+    draft.text = "Message 2"
+    draft.didSend(send.answer, snapshot: original)
+    #expect(draft.text == "Message 2")
+
+    draft = original
+    draft.didSend(send.answer, snapshot: original)
+    #expect(draft.text == "")
+  }
+
+  @Test func suggestionsLeaveTheHandwrittenNoteIntact() {
+    var draft = InboxReplyDraft()
+    draft.text = "My own note"
+    draft.toggleSuggestion("Wait")
+    draft.toggleSuggestion("Check again")
+    #expect(draft.reply == "Check again")
+    draft.toggleSuggestion("Check again")
+    #expect(draft.reply == "My own note")
+
+    draft.toggleSuggestion("Wait")
+    let snapshot = draft
+    draft.didSend(.reply(text: "Wait"), snapshot: snapshot)
+    #expect(draft.reply == "My own note")
+
+    draft.toggleSuggestion("My own note")
+    let identical = draft
+    draft.didSend(.reply(text: "My own note"), snapshot: identical)
+    #expect(draft.reply == "My own note")
+    #expect(draft.suggestion == nil)
+  }
+
+  @Test func openingAMessageRestoresItsSelectedOptionAlongsideItsNote() throws {
+    var item = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var draft = InboxReplyDraft()
+    #expect(draft.activeOption(for: item)?.id == "b")
+    draft.selectedOptionId = "a"
+    draft.text = "Use the outline"
+    #expect(draft.activeOption(for: item)?.id == "a")
+    #expect(InboxReplyDraft().activeOption(for: item)?.id == "b")
+
+    item.options = item.options?.filter { $0.id != "a" }
+    #expect(draft.activeOption(for: item)?.id == "b")
+    item.options = nil
+    #expect(draft.activeOption(for: item) == nil)
+  }
+
+  @Test func aWhitespaceOnlyNoteDoesNotKeepAnEmptyDetailOpen() {
+    var draft = InboxReplyDraft()
+    draft.text = "  \n\t "
+    #expect(!draft.hasNote)
+    draft.text = "  Wait for me  "
+    #expect(draft.hasNote)
+  }
+
+  @Test func aLateConfirmationCannotConsumeTheSameNoteTypedAgain() {
+    var draft = InboxReplyDraft()
+    draft.text = "Ready"
+    let sent = draft
+    draft.text = ""
+    draft.text = "Ready"
+    draft.didSend(.reply(text: "Ready"), snapshot: sent)
+    #expect(draft.text == "Ready")
+  }
+
+  @Test func aLateAnswerCannotCloseAReopenedMessageOrRestoreARemovedOne() throws {
+    var state = AgentInboxReducerState()
+    let open = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var optimistic = open
+    optimistic.status = .done
+    optimistic.done = AgentInboxDone(answer: .decline, at: 101)
+    var confirmed = optimistic
+    confirmed.updatedAt = 102
+    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: optimistic))
+    let accepted = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    #expect(accepted)
+    let eventAlreadyArrived = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    #expect(eventAlreadyArrived)
+    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: open))
+    let afterReopen = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    #expect(!afterReopen)
+    #expect(state.items["host/msg-1"]?.item.status == .open)
+    state.removeHost("host")
+    let afterRemoval = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    #expect(!afterRemoval)
+    #expect(state.items.isEmpty)
+  }
+
   @Test func approvalRPCSubmitsExactWirePayloadForDeclineWithNoteVsApproveAndSend() async throws {
     let declinedDone = sampleInboxItemJSON(
       id: "apr-1",

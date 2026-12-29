@@ -414,6 +414,7 @@ export class RpcPeer {
   private readonly served = new Map<RequestId, AbortController>()
   private readonly channel: RpcChannel
   private nextId = 1
+  private received = 0
   private ended = false
   private readonly done: Promise<void>
   private markDone!: () => void
@@ -438,6 +439,10 @@ export class RpcPeer {
 
   get isClosed(): boolean {
     return this.ended
+  }
+
+  get receivedCount(): number {
+    return this.received
   }
 
   /** A config read exposes native routes. Thread overrides can also contain credentials. */
@@ -573,6 +578,7 @@ export class RpcPeer {
       error?: { code?: unknown; message?: unknown; data?: unknown }
     }
     if (typeof method === 'string') {
+      this.received++
       if (
         (method === 'configWarning' || method === 'warning' || method === 'deprecationNotice') &&
         this.isPrivateWarning(method, params)
@@ -600,6 +606,7 @@ export class RpcPeer {
     }
     const pending = this.pending.get(id)
     if (!pending) return
+    this.received++
     this.handlers.traffic('in', pending.privateConfig ? { id } : message)
     this.pending.delete(id)
     pending.cleanup?.()

@@ -1109,7 +1109,9 @@ fun NewSubSessionScreen(
                                         RoundedCornerShape(9.dp),
                                     )
                                     .clickable {
-                                        scope.pickMode(app.lock, choice, currentModeVal) { selectedModeValue = choice.value }
+                                        scope.pickMode(app.lock, selectedAgentId, choice, currentModeVal) {
+                                            selectedModeValue = choice.value
+                                        }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {

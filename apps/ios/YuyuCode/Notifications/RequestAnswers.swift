@@ -96,15 +96,10 @@ extension NotificationsModel {
         display: LiveActivityAnswerDisplay.display(for: action, phase: .gone),
         previousWaitingCount: hadActiveLiveActivity ? previousCount : nil)
       let goneShownAt = ContinuousClock.now
-      if LiveActivityAnswerDisplay.shouldNotifyGone(
-        fromNotification: fromNotification, hadActiveLiveActivity: hadActiveLiveActivity)
-      {
-        await couldNotAnswer(
-          notice, title: String(localized: "Already answered or withdrawn"),
-          because: String(localized: "This request was already answered or withdrawn."))
-      }
       await finishAnswered(
-        notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount)
+        notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount,
+        notifyGone: LiveActivityAnswerDisplay.shouldNotifyGone(
+          fromNotification: fromNotification, hadActiveLiveActivity: hadActiveLiveActivity))
     } catch {
       Logger.notifications.error("Could not answer a request from its notification: \(error.localizedDescription)")
       syncLiveActivitiesNow(force: true)
@@ -169,15 +164,10 @@ extension NotificationsModel {
         display: LiveActivityAnswerDisplay.display(for: action, phase: .gone),
         previousWaitingCount: hadActiveLiveActivity ? previousCount : nil)
       let goneShownAt = ContinuousClock.now
-      if LiveActivityAnswerDisplay.shouldNotifyGone(
-        fromNotification: fromNotification, hadActiveLiveActivity: hadActiveLiveActivity)
-      {
-        await couldNotAnswer(
-          notice, title: String(localized: "Already answered or withdrawn"),
-          because: String(localized: "This request was already answered or withdrawn."))
-      }
       await finishAnswered(
-        notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount)
+        notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount,
+        notifyGone: LiveActivityAnswerDisplay.shouldNotifyGone(
+          fromNotification: fromNotification, hadActiveLiveActivity: hadActiveLiveActivity))
     } catch {
       Logger.notifications.error("Could not answer a quick option: \(error.localizedDescription)")
       syncLiveActivitiesNow(force: true)
@@ -238,16 +228,13 @@ extension NotificationsModel {
         display: LiveActivityAnswerDisplay.display(for: .questionText, phase: .gone),
         previousWaitingCount: hadActiveLiveActivity ? previousCount : nil)
       let goneShownAt = ContinuousClock.now
-      await couldNotAnswer(
-        notice, title: String(localized: "Already answered or withdrawn"),
-        because: String(localized: "This request was already answered or withdrawn."),
-        typed: typed, owner: owner)
       await finishAnswered(
-        notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount)
+        notice, sessionId: sessionId, feedbackShownAt: goneShownAt, previousWaitingCount: previousCount,
+        notifyGone: true, typed: typed, owner: owner)
     } catch {
       Logger.notifications.error("Could not send inline question reply: \(error.localizedDescription)")
       syncLiveActivitiesNow(force: true)
-      await removeDelivered(tag: notice.tag)
+      await removeDelivered(host: notice.host, sessionId: sessionId, answeredRequestId: requestId)
       if PendingSend.mayHaveArrived(error) {
         return await couldNotAnswer(
           notice, title: String(localized: "Your answer may have arrived"),
@@ -401,10 +388,20 @@ extension NotificationsModel {
     _ notice: PushNotice,
     sessionId: String,
     feedbackShownAt: ContinuousClock.Instant,
-    previousWaitingCount: Int
+    previousWaitingCount: Int,
+    notifyGone: Bool = false,
+    typed: String? = nil,
+    owner: PushNotice.ReplyOwner? = nil
   ) async {
-    await removeDelivered(tag: notice.tag)
-    await removeDelivered(host: notice.host, sessionId: sessionId, kind: .permission)
+    if let requestId = notice.requestId {
+      await removeDelivered(host: notice.host, sessionId: sessionId, answeredRequestId: requestId)
+    }
+    if notifyGone {
+      await couldNotAnswer(
+        notice, title: String(localized: "Already answered or withdrawn"),
+        because: String(localized: "This request was already answered or withdrawn."),
+        typed: typed, owner: owner, gone: true)
+    }
     for kind in AppModel.sessionWidgets { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
     ControlCenter.shared.reloadControls(ofKind: "sh.kettu.ios.control.requests")
 
@@ -427,10 +424,10 @@ extension NotificationsModel {
 
   private func couldNotAnswer(
     _ notice: PushNotice, title: String = String(localized: "Your answer wasn't sent"), because text: String,
-    typed: String? = nil, owner: PushNotice.ReplyOwner? = nil
+    typed: String? = nil, owner: PushNotice.ReplyOwner? = nil, gone: Bool = false
   ) async {
     // Tapping it opens the request; it offers no answers itself.
-    let opened = notice.unanswered(typed: owner == nil ? nil : typed, owner: owner)
+    let opened = notice.unanswered(typed: owner == nil ? nil : typed, owner: owner, gone: gone)
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = text

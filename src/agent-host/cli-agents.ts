@@ -612,7 +612,7 @@ export class CliAgentsService {
               `Permission mode "${req.mode}" exceeds the CLI permission ceiling (Full access is not allowed). Run \`${CLI_NAME} agents list\` to see allowed modes.`,
             )
           }
-        } else if (isUnrankedFullAccessMode(req.mode)) {
+        } else if (isUnrankedFullAccessMode(req.mode, req.agent)) {
           throw new CliAgentsError(
             'not_allowed',
             `Permission mode "${req.mode}" exceeds the CLI permission ceiling (Full access is not allowed). Run \`${CLI_NAME} agents list\` to see allowed modes.`,

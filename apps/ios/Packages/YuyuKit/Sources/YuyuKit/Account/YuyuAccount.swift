@@ -644,11 +644,14 @@ public actor YuyuAccount {
     let checking = generation
     do {
       var token = try await accessToken(refusing: nil)
+      guard checking == generation else { return status }
       let reading: AccountReading
       do {
         reading = try await service.me(token, language: language())
       } catch let error as AccountServiceError where error.code == "invalid_token" && canRefresh {
+        guard checking == generation else { return status }
         token = try await accessToken(refusing: token)
+        guard checking == generation else { return status }
         reading = try await service.me(token, language: language())
       }
       guard checking == generation, var kept = stored else { return status }
@@ -670,7 +673,7 @@ public actor YuyuAccount {
       }
       if canRefresh { await syncClientMetadata(using: token, generation: checking) }
     } catch {
-      failed(error)
+      if checking == generation { failed(error) }
     }
     return status
   }
@@ -990,14 +993,20 @@ public actor YuyuAccount {
     let signing = generation
     do {
       let token = try await accessToken(refusing: nil)
+      guard signing == generation else { throw SignedOut() }
+      let result: T
       do {
-        return try await request(token)
+        result = try await request(token)
       } catch let error as AccountServiceError
         where error.code == "invalid_token" || (retryUnauthorized && error.code == "unauthorized")
       {
         guard signing == generation else { throw SignedOut() }
-        return try await request(try await accessToken(refusing: token))
+        let refreshed = try await accessToken(refusing: token)
+        guard signing == generation else { throw SignedOut() }
+        result = try await request(refreshed)
       }
+      guard signing == generation else { throw SignedOut() }
+      return result
     } catch is SignedOut {
       throw AccountNotSignedIn()
     } catch {
@@ -1012,10 +1021,12 @@ public actor YuyuAccount {
   /// network. A sign-in the service ended signs out here, which `status` says.
   public func accessToken(refused: String? = nil) async -> String? {
     guard stored != nil, case .signedIn = status else { return nil }
+    let signing = generation
     do {
-      return try await accessToken(refusing: refused)
+      let token = try await accessToken(refusing: refused)
+      return signing == generation ? token : nil
     } catch {
-      failed(error)
+      if signing == generation { failed(error) }
       return nil
     }
   }
@@ -1033,15 +1044,15 @@ public actor YuyuAccount {
     }
     // Join this account's refresh. Other instances join through the shared store.
     if let refreshing { return try await refreshing.value }
-    let task = Task { try await refresh() }
+    let signing = generation
+    let task = Task { try await refresh(for: signing) }
     refreshing = task
-    defer { refreshing = nil }
+    defer { if signing == generation { refreshing = nil } }
     return try await task.value
   }
 
-  private func refresh() async throws -> String {
-    guard let id = stored?.account.profile.id else { throw SignedOut() }
-    let refreshing = generation
+  private func refresh(for refreshing: Int) async throws -> String {
+    guard refreshing == generation, let id = stored?.account.profile.id else { throw SignedOut() }
     let tokens = try await store.rotation.rotate(
       store: store, service: service, generation: storedGeneration, account: id)
     guard refreshing == generation, storedGeneration == store.rotation.generation, stored != nil else {
@@ -1267,7 +1278,11 @@ public actor YuyuAccount {
   private func set(_ next: AccountStatus, newGeneration: Bool = false) -> AccountStatus {
     // A company sign-in can replace a live one with the same profile. End its work and notify
     // followers even when the visible status is identical. An ordinary refresh keeps its owner.
-    if newGeneration { generation += 1 }
+    if newGeneration {
+      generation += 1
+      // yuyu: Only the actor's waiters change here. The shared store still owns rotation.
+      refreshing = nil
+    }
     if newGeneration || next != status {
       if newGeneration || next.account?.profile.id != status.account?.profile.id {
         pairing.withLock { current in

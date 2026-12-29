@@ -251,14 +251,20 @@ function BrowserCallback({
 
 function SignInValue({ value, code = false }: { value: string; code?: boolean }) {
   const { t } = useTranslation(['session', 'common'])
-  const [result, setResult] = useState<'copied' | 'failed' | null>(null)
+  const [result, setResult] = useState<{ copied: boolean } | null>(null)
+  useEffect(() => {
+    if (!result?.copied) return
+    const timer = setTimeout(() => {
+      setResult((current) => (current === result ? null : current))
+    }, 1600)
+    return () => clearTimeout(timer)
+  }, [result])
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value)
-      setResult('copied')
-      setTimeout(() => setResult(null), 1600)
+      setResult({ copied: true })
     } catch {
-      setResult('failed')
+      setResult({ copied: false })
     }
   }
   return (
@@ -279,7 +285,7 @@ function SignInValue({ value, code = false }: { value: string; code?: boolean })
         </code>
         <div className="flex flex-wrap gap-1.5">
           <Button size="compact" variant="outline" onClick={() => void copy()}>
-            {result === 'copied'
+            {result?.copied
               ? t('common:actions.copied')
               : t(code ? 'signIn.codex.copyCode' : 'signIn.codex.copyLink')}
           </Button>
@@ -290,7 +296,7 @@ function SignInValue({ value, code = false }: { value: string; code?: boolean })
           )}
         </div>
       </div>
-      {result === 'failed' && (
+      {result?.copied === false && (
         <p role="alert" className="text-xs text-danger">
           {t('signIn.codex.fallback')}
         </p>

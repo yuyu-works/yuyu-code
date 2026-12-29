@@ -77,7 +77,7 @@ import {
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -1430,14 +1430,9 @@ const LOG_TITLE = {
 function LogView({ projectPath }: { projectPath: string }) {
   const { t } = useTranslation(['git', 'common'])
   const failed = useGitStore((s) => s.failed[projectPath] ?? null)
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied()
   const log = gitFailureText(failed, t('failure.busy'))
-  const copy = (): void => {
-    void copyOrTell(log, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
-  }
+  const copy = (): void => copyText(log)
   return (
     <>
       <DialogHeader>

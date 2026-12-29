@@ -50,6 +50,7 @@ import {
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
 import {
+  cancelDraftCopy,
   ensureSessionStorageMigrated,
   isUnassignedSessionSend,
 } from '@renderer/lib/session-storage-migration'
@@ -473,6 +474,7 @@ function restoreMissingRefs<T extends { id: string }>(
 }
 
 function write(sessionId: string, draft: Draft): void {
+  cancelDraftCopy(sessionId)
   store.write(sessionId, draft)
 }
 
@@ -709,6 +711,7 @@ export function pruneCardDrafts(sessionId: string, activeKeys: ReadonlySet<strin
 
 /** Clears both composer and interactive card drafts (including secrets) when a session is deleted. */
 export function clearSessionDrafts(sessionId: string): void {
+  cancelDraftCopy(sessionId)
   noteDraftText(sessionId, '')
   undoInlineRefs.delete(sessionId)
   secretCardTexts.delete(sessionId)
@@ -734,6 +737,7 @@ export function draftedSessions(): string[] {
 }
 
 export function clearDraft(sessionId: string): void {
+  cancelDraftCopy(sessionId)
   noteDraftText(sessionId, '')
   undoInlineRefs.delete(sessionId)
   const current = read(sessionId)
@@ -756,6 +760,12 @@ export function draftedIds(): ReadonlySet<string> {
 }
 
 let listeningStorage = false
+
+/** A migration in this window does not emit a storage event here. */
+export function refreshMigratedDraft(from: string, to: string): void {
+  store.handleStorageChange(PREFIX + from)
+  store.handleStorageChange(PREFIX + to)
+}
 
 function onStorageEvent(event: StorageEvent): void {
   store.handleStorageChange(event.key)

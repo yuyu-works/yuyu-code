@@ -9838,6 +9838,42 @@ describe('unranked harness permission ceiling on local and remote start_session 
     observedAt: 1,
   }
 
+  const kimiModes = ['default', 'auto', 'yolo'].map((id) => ({ id, name: id, description: '' }))
+
+  it.each(['auto', 'yolo'])(
+    'starts Kimi in an offered asking mode above the caller limit (%s)',
+    async (mode) => {
+      const { tools, start } = starting({
+        agent: { id: 'claude-code', name: 'Claude Code' },
+        others: [{ id: 'kimi', name: 'Kimi' }],
+        cached: {
+          kimi: {
+            ...GEMINI_MODES,
+            agentId: 'kimi',
+            config: [
+              {
+                ...GEMINI_MODES.config[0]!,
+                choices: kimiModes.map(({ id, name }) => ({ value: id, name })),
+              },
+            ],
+          },
+        },
+        starterRank: 3,
+        inheritanceScope: 'same-scope',
+      })
+      const response = await tools.call(caller, 'start_session', {
+        agent: 'kimi',
+        mode,
+        prompt: 'Check',
+      })
+      expect(response.isError).toBeUndefined()
+      expect(start).toHaveBeenCalledWith(
+        'starter',
+        expect.objectContaining({ agentId: 'kimi', options: { mode: 'default' } }),
+      )
+    },
+  )
+
   it('blocks restricted and cross-scope local callers from requesting yolo/act/build while allowing same-scope full-access parents', async () => {
     const makeLocal = (
       starterRank: 1 | 2 | 3 | 4,
@@ -9984,6 +10020,17 @@ describe('unranked harness permission ceiling on local and remote start_session 
         listRemoteAgents: vi.fn(async () => ({
           agents: [
             {
+              id: 'kimi' as const,
+              name: 'Kimi',
+              harnessId: 'kimi' as const,
+              harnessName: 'Kimi',
+              status: 'ready' as const,
+              offersFullAccess: false,
+              modes: kimiModes,
+              models: null,
+              efforts: null,
+            },
+            {
               id: 'gemini' as const,
               name: 'Gemini CLI',
               harnessId: 'gemini' as const,
@@ -10071,6 +10118,25 @@ describe('unranked harness permission ceiling on local and remote start_session 
     expect(remoteAct.isError).toBe(true)
     expect(remoteAct.structuredContent).toMatchObject({ code: 'not_allowed' })
     expect(restricted.startRemoteFromTool).not.toHaveBeenCalled()
+
+    for (const mode of ['auto', 'yolo']) {
+      const limited = makeRemote(1, 'same-scope')
+      const result = await limited.tools.call(caller, 'start_session', {
+        host: 'Remote Box',
+        project: 'app',
+        agent: 'kimi',
+        mode,
+        prompt: 'Check',
+      })
+      expect(result.isError).toBeUndefined()
+      expect(limited.startRemoteFromTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: 'kimi',
+          permissionMode: 'ask',
+          options: { mode: 'default' },
+        }),
+      )
+    }
 
     const remotePiRestricted = await restricted.tools.call(caller, 'start_session', {
       host: 'Remote Box',

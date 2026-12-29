@@ -108,7 +108,8 @@ import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
-import { inputHistory, mergeComposerCommands } from '../state/ComposerInput';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import { inputHistory, mergeComposerCommands, sideQuestion } from '../state/ComposerInput';
 import type { SentText } from '../state/ComposerInput';
 import { ThreadPlace, type ReadingPlace } from '../state/ThreadPlace';
 import { ownAnswers } from '../state/HostSessions';
@@ -145,7 +146,7 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
-import { connectionDroppedUnansweredText, denyBlockedText, hostAppIssueText } from '../yuyu/YuyuSessionText';
+import { connectionDroppedUnansweredText, denyBlockedText, hostAppIssueText, sideAnswerReadyText } from '../yuyu/YuyuSessionText';
 import { PanelCover } from '../components/BackStep';
 import { EmptyReplyNotice } from '../components/EmptyReplyNotice';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
@@ -284,6 +285,9 @@ export struct SessionDetailPage {
   @Prop topInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @StorageProp(KEYBOARD_UP_KEY) @Watch('onKeyboardChanged') keyboardUp: boolean = false;
+  @Prop botSideChat: boolean = false;
+  @State private sideDraftForAgent: string = '';
+  private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
@@ -509,6 +513,7 @@ export struct SessionDetailPage {
       if (!this.holdSearch() && paused) this.scheduleSearch();
     }
     if (this.store.activeThread.sessionId !== this.sessionId) return;
+    if (this.botSideChat) this.noticeSideAnswer();
     this.cardsPause.showCards(waitingOpenRequests(
       this.store.activeThread.entries,
       this.store.workflowSuggestionsFor(this.sessionId),
@@ -617,6 +622,8 @@ export struct SessionDetailPage {
     this.jobSheetOpen = false;
     this.sheetOpen = false;
     this.activeSheetKind = 'none';
+    this.sideDraftForAgent = '';
+    this.lastSideAnswer = undefined;
     this.seenChangesKey = '';
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
@@ -1834,7 +1841,68 @@ export struct SessionDetailPage {
     if (this.store.activeSessionId !== this.sessionId || thread.sessionId !== this.sessionId) return [];
     const host = this.resolvedHostId();
     if (!host || !this.sessionId.startsWith(host + '/')) return [];
-    return mergeComposerCommands(thread.commands ?? [], this.store.commandsByHost[host] ?? []);
+    return mergeComposerCommands(thread.commands ?? [], this.store.commandsByHost[host] ?? [],
+      this.hasSideCommand() ? sessionStrings(this.strings.language).sideChat : undefined);
+  }
+
+  private canOpenBotSideChat(): boolean {
+    const thread = this.store.activeThread;
+    return this.botSideChat && !this.closed && this.store.activeSessionId === this.sessionId &&
+      thread.sessionId === this.sessionId && thread.sideChat !== undefined && !this.isBotWorkSession();
+  }
+
+  private noticeSideAnswer(): void {
+    if (!this.canOpenBotSideChat()) return;
+    const entries = this.store.activeThread.sideChat?.entries ?? [];
+    const last = entries[entries.length - 1];
+    const previous = this.lastSideAnswer;
+    if (previous === undefined) this.lastSideAnswer = '';
+    if (last?.status !== 'answered' || last.id === previous) return;
+    this.lastSideAnswer = last.id;
+    if (previous === undefined || (this.sheetOpen && this.activeSheetKind === 'sideChat')) return;
+    const id = this.sessionId;
+    const language = this.strings.language;
+    showAppToast(sideAnswerReadyText(language), sessionStrings(language).sideChat, (): void => {
+      if (!this.sheetOpen && this.sessionId === id && this.canOpenBotSideChat()) this.openSheet('sideChat');
+    }, 'side-chat');
+  }
+
+  private hasSideCommand(): boolean {
+    return this.canOpenBotSideChat() &&
+      !this.store.activeThread.commands?.some((command: SessionCommand): boolean => command.name === 'btw');
+  }
+
+  private async submitSideQuestion(text: string, agentId?: string): Promise<void> {
+    const id = this.sessionId;
+    const question = sideQuestion(text);
+    if (question === undefined || !this.hasSideCommand() || this.composerText() !== text) return;
+    const chat = this.store.activeThread.sideChat;
+    if (agentId === undefined) {
+      this.openSheet('sideChat');
+      if (question && chat?.route === 'none' && !chat.answerAgent) {
+        this.sideDraftForAgent = text;
+        return;
+      }
+    }
+    const recalled = this.recalled;
+    const unchanged = this.store.draftGuard(id);
+    if (question.length > 0) {
+      const current = this.store.hostWriteGuard(this.resolvedHostId());
+      if (!current()) return;
+      const result = await this.store.sideAskResult(id, question, undefined, agentId);
+      if (!current()) return;
+      if (!result.ok) {
+        if (this.closed || this.sessionId !== id || this.store.activeSessionId !== id) return;
+        showAppToast(formatAppActionFailure('side_chat_ask', result.error, this.strings.language), '', undefined, 'alert', 4.5);
+        return;
+      }
+    }
+    // History previews and pending attachments do not belong to the side question.
+    if (recalled !== undefined) {
+      if (!this.closed && this.sessionId === id && this.recalled === recalled) this.recalled = undefined;
+    } else if (unchanged() && this.store.draftText(id) === text) {
+      this.store.setDraft(id, '');
+    }
   }
 
   private historyRows(): SentText[] {
@@ -1984,6 +2052,7 @@ export struct SessionDetailPage {
     this.getUIContext().getFocusController().clearFocus();
     this.barMenu = 'none';
     this.card = 'none';
+    this.sideDraftForAgent = '';
     this.activeSheetKind = kind;
     this.sheetOpen = true;
   }
@@ -2422,7 +2491,7 @@ export struct SessionDetailPage {
     const homeHostId = this.activeBotHomeHostId();
     if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
-    let chatId = 'main';
+    let chatId: string | undefined;
     if (bot !== undefined) {
       if (botRef.requestId !== undefined && botRef.requestId.length > 0) {
         const req = this.store.requestsForBot(homeHostId, bot.id)
@@ -2433,11 +2502,9 @@ export struct SessionDetailPage {
           if (matched !== undefined && !matched.archived) chatId = matched.id;
         }
       }
-      if (chatId === 'main') {
-        chatId = defaultBotChat(bot)?.id ?? 'main';
-      }
+      if (chatId === undefined) chatId = defaultBotChat(bot)?.id;
     }
-    this.onOpenBotChat(homeHostId, botRef.botId, chatId);
+    this.onOpenBotChat(homeHostId, botRef.botId, chatId ?? 'main');
   }
 
   private pendingDockRequests(): OpenRequest[] {
@@ -3863,6 +3930,8 @@ export struct SessionDetailPage {
             onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,
               this.store.activeSummary?.hostId ?? '', text, this.strings.language),
             commands: this.composerCommands(),
+            sideCommand: this.hasSideCommand(),
+            onSideQuestion: (text: string): void => { void this.submitSideQuestion(text); },
             recalledText: this.recalledText(),
             onLeaveHistory: (): void => this.leaveHistory(),
             draft: this.store.activeDraft, queuedSend: this.store.queuedSend,
@@ -4044,6 +4113,11 @@ export struct SessionDetailPage {
           },
           onDelete: (): void => this.confirmDeleteSession(),
           onOpenBotChat: (botId: string): void => {
+            if (IOS_PARITY_UI) {
+              if (this.store.activeSummary?.id === this.sessionId &&
+                this.store.activeSummary?.bot?.botId === botId) this.openBotWorkFallbackChat();
+              return;
+            }
             const homeHostId = this.activeBotHomeHostId();
             if (this.store.hasPairedHost(homeHostId)) {
               this.onOpenBot(homeHostId, botId);
@@ -4080,7 +4154,7 @@ export struct SessionDetailPage {
           name: this.store.activeSummary.agentName,
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
-        agentId: this.store.activeSummary?.agentId ?? '',
+        agentId: this.resolvedAgentId(),
         config: this.store.activeThread.config ?? [],
         boundProviders: this.sessionBoundProviders(),
         hostProviders: this.store.providersForHost(this.resolvedHostId()),
@@ -4090,6 +4164,8 @@ export struct SessionDetailPage {
         hasTurns: this.sessionHasTurns(),
         commands: this.composerCommands(),
         modelRefreshFailed: this.modelRefreshFailed,
+        showSideChat: this.canOpenBotSideChat(),
+        onOpenSideChat: (): void => { if (this.canOpenBotSideChat()) this.openSheet('sideChat'); },
         onHistory: (): void => this.toggleCard('history'),
         historyRows: this.card === 'history' ? this.historyRows() : [],
         hasOlder: this.store.activeThread.older !== undefined && this.store.isLive(this.sessionId),
@@ -4274,11 +4350,18 @@ export struct SessionDetailPage {
     } else if (this.activeSheetKind === 'sideChat') {
       SideChatSheet({
         store: this.store,
+        botSideChat: this.botSideChat,
+        pendingQuestion: this.sideDraftForAgent.length > 0,
         sessionId: this.sessionId,
         palette: this.palette,
         strings: this.strings,
         isDark: this.isDark,
         onClose: (): void => { this.sheetOpen = false; },
+        onAgentPicked: (agentId: string): void => {
+          const text = this.sideDraftForAgent;
+          this.sideDraftForAgent = '';
+          if (text && this.sheetOpen) void this.submitSideQuestion(text, agentId);
+        },
         onQuoteToComposer: (answer: string): void => this.quoteIntoComposer(answer),
         onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });

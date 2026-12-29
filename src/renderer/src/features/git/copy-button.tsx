@@ -1,8 +1,8 @@
-import { useState, type ComponentProps } from 'react'
+import type { ComponentProps } from 'react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -20,7 +20,7 @@ export function CopyButton({
   iconClassName?: string
   size?: ComponentProps<typeof Button>['size']
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   // A message's row takes the button's own 16 px icon; every other Copy keeps 14 px.
   const iconSize = iconClassName ?? (size === 'icon-message' ? undefined : 'size-3.5')
   return (
@@ -31,12 +31,7 @@ export function CopyButton({
             variant="quiet"
             size={size}
             aria-label={label}
-            onClick={() => {
-              void copyOrTell(typeof text === 'function' ? text() : text, () => {
-                setCopied(true)
-                setTimeout(() => setCopied(false), 1500)
-              })
-            }}
+            onClick={() => copy(typeof text === 'function' ? text() : text)}
             className={cn('shrink-0', className)}
           />
         }

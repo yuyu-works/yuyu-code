@@ -602,6 +602,12 @@ export class RemoteHost {
     return this.hostList ?? []
   }
 
+  /** Only the visible hosts are callable. Keep the full list for checking lost pairings. */
+  get bridgeHosts(): { hosts: HostStatus[]; knownHosts: HostStatus[] | null } {
+    const hosts = this.hosts
+    return { hosts: hosts ?? [], knownHosts: hosts === null ? null : this.knownHosts }
+  }
+
   /** How many known hosts belong to another account than the one signed in to now. */
   get otherAccountHosts(): number {
     return this.hostList?.filter(folded).length ?? 0

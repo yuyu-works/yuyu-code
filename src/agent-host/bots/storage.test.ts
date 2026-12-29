@@ -8,6 +8,7 @@ import { blockFileWrites, clearBlockedFileWrites } from '../../main/testing/bloc
 import { tempFolder } from '../testing/temp'
 import { UnreadableEntries } from '../unreadable'
 import { localBotRecords } from './bot-records'
+import { collectMoveFiles } from './move-files'
 import type { BotRecordStore } from './records/calls'
 import { BOT_RECORDS_FILE, BOT_RECORDS_VERSION, BotRecordsError } from './records/db'
 import { noteInterruptedWait, noteTurnEnd, requestTimes } from './request-times'
@@ -111,6 +112,15 @@ function writeOlderRequests(dir: string, requests: readonly unknown[]): void {
 
 const fileChats = (dir: string): string[] =>
   (JSON.parse(readFileSync(botFile(dir), 'utf8')) as { chats: BotChat[] }).chats.map(({ id }) => id)
+
+it('rejects a file over the remaining move budget before opening it', async () => {
+  const dir = await tempFolder('yuyu-bot-storage-')
+  writeFileSync(path.join(dir, 'a.txt'), 'ab')
+  writeFileSync(path.join(dir, 'b.txt'), 'cd', { mode: 0 })
+  const budget = { left: 3 }
+  await expect(collectMoveFiles(dir, budget)).rejects.toThrow(/larger than/)
+  expect(budget.left).toBe(1)
+})
 
 describe('chats of a Bot saved before the database', () => {
   const many = Array.from({ length: 600 }, (_, n) => chat(n + 1))

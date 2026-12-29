@@ -1433,11 +1433,11 @@ async function start(): Promise<void> {
     cipher: identityCipher,
     changed: (secrets) => {
       hostRef.current?.pushSshSecrets(secrets)
-      configSyncRef?.localChanged()
+      sshVault.secretsChanged()
     },
     log: createLogger('ssh-secrets'),
   })
-  const sshVault = await SshVault.load({
+  const sshVault: SshVault = await SshVault.load({
     file: sshVaultFile(userDataPath),
     secrets: sshSecrets,
     changed: (snapshot) => {
@@ -2479,7 +2479,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s, remoteHost.deviceId))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -2535,10 +2535,11 @@ async function start(): Promise<void> {
       warn: (message) => log.warn(message),
     })
   }
-  botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    return handleBotRemoteCall({
+  botRemoteHandler = (call) =>
+    handleBotRemoteCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      deviceId: remoteHost.deviceId,
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
@@ -2584,11 +2585,10 @@ async function start(): Promise<void> {
       hostOfDevice: (id) => hostOfDevice(remoteHost.devices, id),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
     })
-  }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),

@@ -51,8 +51,8 @@ export const DEFAULT_EXTEND_DURATION_MINUTES = 30
 export const MAX_TASK_STEPS = 3
 /** Upper bound for optional per-task `limits.parallel` in workflow definitions. */
 export const MAX_WORKFLOW_PARALLEL = 12
-/** First Kettu version whose workflow parser accepts `limits.parallel`. */
-export const WORKFLOW_PARALLEL_SINCE = '0.1.109'
+/** First Yuyu Code version whose workflow parser accepts `limits.parallel`. */
+export const WORKFLOW_PARALLEL_SINCE = SINCE_KETTU_0_1_109
 /** Step sessions working at once across every task of the host, as the user may set it. */
 export const WORKING_STEP_LIMITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
 export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
@@ -60,8 +60,8 @@ export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
 
 /** Whether a host reporting `version` accepts `limits.parallel` in workflow YAML. */
 export function hostSupportsWorkflowParallel(version: string | null | undefined): boolean {
-  // A local editor has no host version. Published manifests use Kettu's version separately.
-  return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
+  // A local editor has no host version.
+  return version === null || hostKnownSince(version, WORKFLOW_PARALLEL_SINCE)
 }
 
 /** Effective concurrent step cap for one task: workflow `limits.parallel` (default 3) capped by host limit. */
@@ -72,7 +72,7 @@ export function effectiveTaskParallelLimit(
   return Math.min(workflow.parallel ?? MAX_TASK_STEPS, globalLimit)
 }
 
-/** Minimum Kettu version required by `workflow`'s `limits.parallel`, or null when not set. */
+/** Minimum Yuyu Code version required by `workflow`'s `limits.parallel`, or null when not set. */
 export function workflowParallelMinKettuVersion(
   workflow: Pick<Workflow, 'parallel'> | null | undefined,
 ): string | null {

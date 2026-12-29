@@ -404,7 +404,7 @@ export struct HostAgentDetailPage {
       (mode === '' || this.modes().some((choice: ConfigChoice): boolean => choice.value === mode));
     if (!current() || mode === this.startMode()) return;
     void this.change(async (): Promise<void> => {
-      if (mode.length > 0 && picksFullAccess(this.startModeOption(), mode, this.startMode()) &&
+      if (mode.length > 0 && picksFullAccess(this.startModeOption(), mode, this.startMode(), agentId) &&
         !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.strings.language))) return;
       if (!current()) return;
       const startModes: Record<string, string | null> = {};

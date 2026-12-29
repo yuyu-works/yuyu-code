@@ -21,10 +21,12 @@ import {
   isDestructivePermission,
   isQuietTurnNotice,
   parseArtifactLink,
+  botChatForSessionId,
   botWorkEditMissing,
   permissionNotice,
   permissionRiskOf,
   planExternalSession,
+  rawSessionIdOf,
   resolveAdaptiveLayout,
   resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
@@ -740,7 +742,8 @@ struct Index {
       return true;
     }
     if (top.kind === 'settings') {
-      return this.showsDockedSidebarNow() &&
+      return !this.useShellTabs() &&
+        this.showsDockedSidebarNow() &&
         this.settingsSubPage !== 'themeLibrary' &&
         this.settingsSubPage !== 'report' &&
         this.settingsSubPage !== 'hostNotifications' &&
@@ -1068,6 +1071,11 @@ struct Index {
     this.navStack = this.navStack.concat([route]);
   }
 
+  private shellRoute(page: ParityRoute): NavRoute {
+    return { id: this.nextRouteId(), kind: 'parity', hostId: page.hostId, botId: page.botId,
+      agentId: page.agentId, parity: page, parityOwner: this.shellOwner };
+  }
+
   private pushShell(page: ParityRoute): void {
     if (!IOS_PARITY_UI || this.security.locked || securityLock.isLocked || this.isGated()) return;
     if (page.kind === 'youDetail' && page.setting) {
@@ -1075,8 +1083,7 @@ struct Index {
     } else if (page.kind === 'search' || page.kind === 'need') {
       this.pushRoute({ id: this.nextRouteId(), kind: page.kind === 'need' ? 'overview' : 'search' });
     } else {
-      this.pushRoute({ id: this.nextRouteId(), kind: 'parity', hostId: page.hostId,
-        botId: page.botId, agentId: page.agentId, parity: page });
+      this.pushRoute(this.shellRoute(page));
     }
   }
 
@@ -1107,7 +1114,7 @@ struct Index {
     nav.selectTab = index => run(() => this.selectShellTab(index));
     nav.openPage = page => run(() => this.pushShell(page));
     nav.back = () => run(() => { this.popRoute(); });
-    nav.newSession = host => run(() => this.openNewSession(host));
+    nav.newSession = (host, projectPath) => run(() => this.openNewSession(host, projectPath));
     nav.openSession = (host, fullId, entry) => run(() => {
       if (fullId.startsWith(host + '/')) {
         this.openSessionInStack(fullId, entry ?? '', !!entry && this.topRoute()?.parity?.kind === 'search');
@@ -1170,8 +1177,7 @@ struct Index {
         this.openNewSession(host, undefined, undefined, undefined, undefined, undefined, action === 'commands');
       }
       else if (action === 'workflows') this.openWorkflowLibrary(host);
-      else if (action === 'details') this.openHostView(host);
-      else if (action === 'network') this.openHostView(host, action);
+      else if (action === 'details' || action === 'network') this.openHostDetails(host, action);
       else if (action === 'sessions' || action === 'saved') {
         this.pushRoute({ id: this.nextRouteId(), kind: 'host_sessions', hostId: host, computerList: action });
       } else if (action === 'permissions' || action === 'developerTools') {
@@ -1424,7 +1430,7 @@ struct Index {
           return true;
         }
       }
-      const place = settingsBack<YouSubPage>(this.settingsTrail, this.showsDockedSidebarNow(),
+      const place = settingsBack<YouSubPage>(this.settingsTrail, !this.useShellTabs() && this.showsDockedSidebarNow(),
         IOS_PARITY_UI ? 'none' : undefined);
       if (place !== undefined) {
         this.settingsTrail = place.trail;
@@ -1970,8 +1976,15 @@ struct Index {
     });
   }
 
-  private openHostView(hostId: string, computerSection?: 'network'): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId, computerSection });
+  private openHostView(hostId: string): void {
+    if (IOS_PARITY_UI && this.store.hostById(hostId)?.connectionReason !== 'other_account') {
+      this.pushShell({ kind: 'computers', hostId });
+    } else this.openHostDetails(hostId);
+  }
+
+  private openHostDetails(hostId: string, action?: 'details' | 'network'): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId,
+      computerSection: action === 'network' ? action : undefined });
   }
 
   private openArtifactViewer(
@@ -2112,6 +2125,11 @@ struct Index {
   }
 
   private openBot(hostId: string, botId: string, botAction?: 'dispatch' | 'pausedCalls'): void {
+    // Dispatch and paused calls still live in the original hub.
+    if (IOS_PARITY_UI && !botAction) {
+      this.pushShell({ kind: 'botAbout', hostId, botId });
+      return;
+    }
     this.activeBotHostId = hostId;
     this.activeBotId = botId;
     this.sidebarOpenCompact = false;
@@ -2335,7 +2353,9 @@ struct Index {
       } else if (r.kind === 'no_project') {
         routes.push({ id: this.nextRouteId(), kind: 'noProject', hostId: r.hostId, projectPath: null });
       } else if (r.kind === 'bot' && r.hostId !== undefined && r.botId !== undefined) {
-        routes.push({ id: this.nextRouteId(), kind: 'bot_hub', hostId: r.hostId, botId: r.botId });
+        if (IOS_PARITY_UI) {
+          routes.push(this.shellRoute({ kind: 'botAbout', hostId: r.hostId, botId: r.botId }));
+        } else routes.push({ id: this.nextRouteId(), kind: 'bot_hub', hostId: r.hostId, botId: r.botId });
       } else if (r.kind === 'session' || r.kind === 'routine_run') {
         routes.push({ id: this.nextRouteId(), kind: 'session', hostId: r.hostId, sessionId: r.sessionId ?? fallbackSessionId, entryId });
       }
@@ -2346,20 +2366,27 @@ struct Index {
     this.replaceRoutes(routes);
   }
 
-  /** Uses ExternalNavigationPlan so jumping to a session from Search/Overview/RequestSheet pushes its project below it. */
+  /** Keep the source page when possible. Only a cold jump needs synthetic parents. */
   private openSessionWithExternalPlan(fullSessionId: string, entryId: string = ''): void {
     const summary = this.store.findSession(fullSessionId);
-    if (IOS_PARITY_UI) {
-      // Rebuilding parents loses the selected Bot chat and the routine's in-memory answers.
-      // A Bot's main conversation still needs the external plan to resolve its home.
-      const source = this.topRoute()?.kind;
-      const keepSource = source === 'session' ||
-        ((source === 'bot_chat' || source === 'routine_detail') && summary?.origin !== 'bot_main');
-      if (keepSource || this.navStack.some((r: NavRoute): boolean =>
-        r.kind === 'session' && r.sessionId === fullSessionId)) {
-        this.openSessionInStack(fullSessionId, entryId);
+    const resolvedBotHomeHostId = summary?.bot !== undefined
+      ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
+      : undefined;
+    if (IOS_PARITY_UI && summary?.origin === 'bot_main' && summary.bot?.botId &&
+      resolvedBotHomeHostId && this.store.hasPairedHost(resolvedBotHomeHostId)) {
+      const bot = this.store.botById(resolvedBotHomeHostId, summary.bot.botId);
+      if (bot) {
+        // A Bot profile must not leave a hidden active session behind on Back.
+        const chat = entryId ? botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId)) : undefined;
+        if (chat) this.openBotChat(resolvedBotHomeHostId, summary.bot.botId, chat.id, '', entryId);
+        else if (entryId) this.openSessionInStack(fullSessionId, entryId);
+        else this.openBot(resolvedBotHomeHostId, summary.bot.botId);
         return;
       }
+    }
+    if (IOS_PARITY_UI && this.topRoute()) {
+      this.openSessionInStack(fullSessionId, entryId);
+      return;
     }
     void this.store.openSession(fullSessionId);
     if (!this.useShellTabs() && this.isSplitLayout()) {
@@ -2371,9 +2398,6 @@ struct Index {
     const stacks: Record<string, ExternalNavRoute[]> = {};
     stacks[tab] = this.currentExternalStack();
     const hostId = summary?.hostId ?? fullSessionId.split('/')[0];
-    const resolvedBotHomeHostId = summary?.bot !== undefined
-      ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
-      : undefined;
     const ctx: ExternalSessionContext | undefined = summary !== undefined ? {
       hostId: summary.hostId,
       sessionId: fullSessionId,
@@ -2397,7 +2421,7 @@ struct Index {
       false,
       this.store.homeProjectStyle,
     );
-    if (this.store.homeProjectStyle === 'tree' && summary !== undefined) {
+    if (!IOS_PARITY_UI && this.store.homeProjectStyle === 'tree' && summary !== undefined) {
       const origin = summary.origin ?? 'user';
       if (origin === 'user' || origin === 'subagent' || origin === 'task') {
         const targetPath: string | null =
@@ -2423,7 +2447,7 @@ struct Index {
       return;
     }
     if (item.kind === 'task' && item.task !== undefined) {
-      if (this.store.homeProjectStyle === 'tree') {
+      if (!IOS_PARITY_UI && this.store.homeProjectStyle === 'tree') {
         const taskPath: string | null = item.task.projectPath.length > 0 ? item.task.projectPath : null;
         this.store.ensureHomeProjectExpanded(item.hostId, taskPath);
       }
@@ -3392,7 +3416,9 @@ struct Index {
       // A market trial owns its unsent files until the user leaves its route.
       const keepTrial = IOS_PARITY_UI && this.navStack.some((r: NavRoute): boolean =>
         !!r.roleDraft?.trial && !r.roleDraft.trial.closed);
-      if (!keepTrial) {
+      const keepSource = IOS_PARITY_UI && !retryHost && !target.notice &&
+        !!(target.sessionId || target.projectPath || target.botId);
+      if (!keepTrial && !keepSource) {
         this.clearRoutes();
         this.switchToTab(0);
       }
@@ -3410,7 +3436,6 @@ struct Index {
       else if (target.overview) this.pushRoute({ id: this.nextRouteId(), kind: 'overview' });
       else if (target.projectPath && target.hostId) this.openProject(target.hostId, target.projectPath);
       else if (target.botId && target.hostId) this.openBotChat(target.hostId, target.botId);
-      else if (target.sessionId && keepTrial) this.openSessionInStack(target.sessionId);
       else if (target.sessionId) this.openSessionWithExternalPlan(target.sessionId);
       else if (target.notice) this.store.showToast(target.notice);
       return;
@@ -3925,7 +3950,7 @@ struct Index {
       trail: $settingsTrail,
       notifHostId: $settingsNotifHostId,
       scroll: this.settingsScroll,
-      splitRole: this.showsDockedSidebarNow() ? 'detail' : 'full',
+      splitRole: !this.useShellTabs() && this.showsDockedSidebarNow() ? 'detail' : 'full',
       onBack: (): void => { this.popRoute(); },
       onOpenHosts: (): void => this.openHosts(),
       onOpenHost: (hId: string): void => this.openHostView(hId),
@@ -4659,6 +4684,9 @@ struct Index {
           isDark: this.isDark(),
           onBack: (): void => { this.popRoute(); },
           onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+          onRepair: (host: string, projectPath: string | null): void => {
+            if (!IOS_PARITY_UI || this.topRoute()?.id === route.id) this.openNewSession(host, projectPath);
+          },
           onDuplicate: (rt: Routine): void => this.openNewRoutine(undefined, rt),
           onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
           onOpenBot: (host: string, bot: string): void => this.openBot(host, bot),
@@ -5960,10 +5988,15 @@ struct Index {
         return next?.kind === 'session' ||
           (next?.parity?.kind === 'artifacts' && next.parity.destination === 'all');
       }
+      if (route.kind === 'routine_detail' &&
+        routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
+        // Keep the routine detail scroll offset and expanded run cards under its repair composer.
+        return this.navStack[index + 1]?.kind === 'create';
+      }
       const kind = route.parity?.kind;
       return route.kind === 'project' || route.kind === 'noProject' ||
         route.kind === 'host_sessions' || route.kind === 'archived' || kind === 'search' || kind === 'computers' ||
-        kind === 'library' || kind === 'tasks' || kind === 'routines';
+        kind === 'library' || kind === 'tasks' || kind === 'routines' || kind === 'botChats';
     });
   }
 
@@ -6018,6 +6051,7 @@ struct Index {
           onNewRoutine: (host: string, example?: RoutineExample): void => this.openNewRoutine(example, undefined, host),
           onOpenRoutine: (host: string, id: string): void => this.openRoutine(host, id),
           onOpenSession: (_host: string, sid: string): void => this.openSessionInStack(sid),
+          onRepair: (host: string, projectPath: string | null): void => this.openNewSession(host, projectPath),
         });
       } else {
         Stack({ alignContent: Alignment.TopEnd }) {
@@ -6633,6 +6667,7 @@ struct Index {
                   onNewRoutine: (host: string, example?: RoutineExample): void => this.openNewRoutine(example, undefined, host),
                   onOpenRoutine: (host: string, id: string): void => this.openRoutine(host, id),
                   onOpenSession: (_host: string, sid: string): void => this.openSessionInStack(sid),
+                  onRepair: (host: string, projectPath: string | null): void => this.openNewSession(host, projectPath),
                 });
               } else {
                 RoutinesTabView({

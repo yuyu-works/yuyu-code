@@ -149,7 +149,13 @@ struct ComposerArea: View {
 
   /// The agent's commands with Kettu's, those of plugins and of the user's own folder.
   private var commands: [SlashCommand] {
-    session.commands.merged(withKettu: HostPlugins.of(model.host).commands)
+    session.commands.merged(
+      withKettu: HostPlugins.of(model.host).commands,
+      sideChatTitle: model.offersBotSideChat ? String(localized: "Side chat") : nil)
+  }
+
+  private var isBotSideQuestion: Bool {
+    isBotMainComposer && model.sideQuestion != nil && model.offersBotSideChat
   }
 
   /// Active `/word` slash completion query at the caret while focused.
@@ -167,7 +173,7 @@ struct ComposerArea: View {
   /// Commands matching the active slash word at the caret, prefix matches first.
   private var slashMatches: [SlashCommand] {
     guard let slash = activeSlash else { return [] }
-    return SlashQuery.matching(commands, query: slash.query)
+    return slash.matching(commands, in: model.draft)
   }
 
   /// Whether project files can be listed and attached via `@`.
@@ -274,7 +280,7 @@ struct ComposerArea: View {
 
   private var stack: some View {
     let slash = activeSlash
-    let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
+    let matches = slash?.matching(commands, in: model.draft) ?? []
     let mention = matches.isEmpty ? self.mention : nil
     let queueVisible =
       matches.isEmpty && mention == nil && !(model.replyingInstead && model.dockRequest != nil)
@@ -412,6 +418,7 @@ struct ComposerArea: View {
         }
         if let pendingSwitch = pendingModeSwitch {
           ModeSwitchTab(
+            agentId: session.agentId,
             option: pendingSwitch.option,
             pending: pendingSwitch.pending,
             online: connected,
@@ -610,13 +617,13 @@ struct ComposerArea: View {
           // A hardware keyboard moves through the slash menu, picks with Return or Tab, and accepts
           // an empty-box next-message suggestion on Tab.
           let slash = activeSlash
-          let matches = slash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
+          let matches = slash?.matching(commands, in: model.draft) ?? []
           PlainTextEditor(
             placeholder: placeholder, text: $model.draft, lines: compactHeight ? 1...4 : 2...6, isFocused: $focused,
             onKey: { key in
               if key == .keyboardEscape { return dismissForEscape() }
               let currentSlash = activeSlash
-              let currentMatches = currentSlash.map { SlashQuery.matching(commands, query: $0.query) } ?? []
+              let currentMatches = currentSlash?.matching(commands, in: model.draft) ?? []
               if !currentMatches.isEmpty {
                 switch key {
                 case .keyboardUpArrow: highlighted = max(0, min(highlighted, currentMatches.count - 1) - 1)
@@ -689,7 +696,7 @@ struct ComposerArea: View {
       .layoutPriority(3)
       .offline(!connected)
       if let mode {
-        ModeButton(mode: mode) { modeItems }
+        ModeButton(mode: mode, agentId: agentId) { modeItems }
           .layoutPriority(1)
           .offline(!connected || model.handover != nil)
       }
@@ -737,7 +744,7 @@ struct ComposerArea: View {
   /// `now` as its Send now does: into the running turn where the agent can steer, else queued.
   private func submitFromReturn(now: Bool = false) {
     guard connected || reconnecting else { return }
-    if let waiting, model.canSend {
+    if let waiting, model.canSend, !isBotSideQuestion {
       model.deny(waiting)
       return
     }
@@ -752,7 +759,13 @@ struct ComposerArea: View {
 
   /// Resolved state for the primary action button and separate Stop button.
   private var controlsState: ComposerControlsState {
-    ComposerControlsState.resolve(
+    // A side question must neither answer a permission request nor offer to interrupt the turn.
+    if isBotSideQuestion, model.canSend {
+      return ComposerControlsState(
+        primary: .sendDraft(enabled: true), primaryEnabled: true,
+        showsSeparateStop: session.isActivelyRunning, stopEnabled: connected)
+    }
+    return ComposerControlsState.resolve(
       ComposerControlsInput(
         status: session.status,
         waitingBackground: session.waitingBackground == true,
@@ -1080,7 +1093,7 @@ struct ComposerArea: View {
         : (String(localized: "Settings › Access"), context.onOpenProjects)
     }
     return ModeMenu.items(
-      mode, running: running,
+      mode, agentId: agentId, running: running,
       isDisabled: ceiling == .full
         ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
       limits: limits
@@ -1314,6 +1327,7 @@ struct ComposerArea: View {
 
 /// Notice banner shown over the composer while a permission mode switch waits to apply.
 private struct ModeSwitchTab: View {
+  let agentId: String
   let option: ConfigOption
   let pending: ConfigOption.Pending
   let online: Bool
@@ -1322,10 +1336,10 @@ private struct ModeSwitchTab: View {
   var body: some View {
     let rawModeName = option.choiceName(for: pending.value)
     let shownModeName = option.shownChoiceName(for: pending.value)
-    let dangerous = ModeIcon.isFullAccess(pending.value, name: rawModeName)
+    let dangerous = BotPermissionMode.isFullAccess(pending.value, agentId: agentId, name: rawModeName)
     let message = ModeSwitchCopy.bannerMessage(pending: pending, modeName: shownModeName)
     HStack(alignment: .center, spacing: 9) {
-      Image(icon: ModeIcon.icon(pending.value, name: rawModeName))
+      Image(icon: ModeIcon.icon(pending.value, name: rawModeName, agentId: agentId))
         .font(Typography.icon(16))
         .foregroundStyle(dangerous ? Palette.dangerStrong : Palette.iconInk)
         .accessibilityHidden(true)

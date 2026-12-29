@@ -12,6 +12,8 @@ struct ProjectPage: View {
   @Environment(AppModel.self) private var app
   @Environment(\.isSplitRoot) private var isSplitRoot
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
+  // yuyu: A route can switch computers in place, even when the project path stays the same.
+  @State private var activeHostId: String
   /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
   @State private var activePath: String?
   @State private var runs = RunLines()
@@ -26,7 +28,7 @@ struct ProjectPage: View {
   @State private var status: GitStatus?
   @State private var importing = false
   @State private var editingProject = false
-  @State private var askingArchive = false
+  @State private var archiveTarget: Project?
   @State private var askingRemove = false
   @State private var removing = false
   @State private var failure: String?
@@ -37,6 +39,7 @@ struct ProjectPage: View {
   init(host: HostModel, path: String?) {
     self.host = host
     self.path = path
+    _activeHostId = State(initialValue: host.id)
     _activePath = State(initialValue: path)
   }
 
@@ -82,6 +85,7 @@ struct ProjectPage: View {
       }
     }
     .onChange(of: activePath) { expandedDates = [] }
+    .onChange(of: host.id) { _, _ in switchProject(to: path) }
     .onChange(of: path) { _, next in
       switchProject(to: next)
     }
@@ -138,14 +142,17 @@ struct ProjectPage: View {
     .sheet(isPresented: $editingProject) {
       if let project { EditProjectSheet(host: host, project: project) { app.goBack() }.popHost() }
     }
-    .removeProjectConfirmation($askingRemove, host: host, project: project, remove: remove)
+    .removeProjectConfirmation($askingRemove, host: host, project: project) { target in
+      remove(target)
+    }
     .alert(
-      Text("Archive \u{201C}\(project?.name ?? "")\u{201D}?"),
-      isPresented: $askingArchive
-    ) {
-      Button("Archive", role: .destructive) { archive() }
+      Text("Archive \u{201C}\(archiveTarget?.name ?? "")\u{201D}?"),
+      isPresented: Binding(get: { archiveTarget != nil }, set: { if !$0 { archiveTarget = nil } }),
+      presenting: archiveTarget
+    ) { target in
+      Button("Archive", role: .destructive) { archive(target) }
       Button("Cancel", role: .cancel) {}
-    } message: {
+    } message: { _ in
       Text("Its sessions are archived and hidden from Home. The folder on \(host.displayName) stays.")
     }
     .onAppear {
@@ -207,13 +214,17 @@ struct ProjectPage: View {
     }
   }
 
-  /// 原地切换到同电脑的另一个项目（或无项目页），清空临时搜索词并触发新项目 Git 状态刷新。
+  /// Switches in place to another project (or No project), clearing transient
+  /// search/confirmation state and cancelling any pending removal check for the previous project.
   private func switchProject(to nextPath: String?) {
-    guard nextPath != activePath else { return }
+    guard nextPath != activePath || activeHostId != host.id else { return }
+    activeHostId = host.id
     activePath = nextPath
     query = ""
     status = nil
     covered = nil
+    askingRemove = false
+    archiveTarget = nil
   }
 
   private var emptyNote: Text {
@@ -419,8 +430,10 @@ struct ProjectPage: View {
       .row(String(localized: "Edit project…"), icon: .edit, disabled: !online) { editingProject = true },
       .row(String(localized: "Import sessions…"), icon: .download, disabled: !ready) { importing = true },
       .line,
-      .row(String(localized: "Archive project…"), icon: .archive, disabled: !online) { askingArchive = true },
-      .row(String(localized: "Remove project…"), icon: .trash, danger: true, disabled: !online || removing) {
+      .row(String(localized: "Archive project…"), icon: .archive, disabled: !online) { archiveTarget = project },
+      .row(
+        String(localized: "Remove project…"), icon: .trash, danger: true, disabled: !online || removing || askingRemove
+      ) {
         askingRemove = true
       },
     ]
@@ -537,26 +550,31 @@ struct ProjectPage: View {
     return Dictionary(grouping: live.compactMap(\.worktree), by: \.path)
   }
 
-  private func archive() {
-    guard let project else { return }
+  private func archive(_ target: Project) {
+    let archivedPath = target.path
     Task {
       do {
-        _ = try await host.client.archiveProject(project.path)
-        app.goBack()
+        _ = try await host.client.archiveProject(archivedPath)
+        if activeHostId == host.id, activePath == archivedPath {
+          app.goBack()
+        }
       } catch {
         failure = error.localizedDescription
       }
     }
   }
 
-  private func remove() {
-    guard let project else { return }
+  private func remove(_ target: Project) {
+    guard !removing else { return }
     removing = true
+    let removedPath = target.path
     Task {
       defer { removing = false }
       do {
-        try await host.client.removeProject(project.path)
-        app.goBack()
+        try await host.client.removeProject(removedPath)
+        if activeHostId == host.id, activePath == removedPath {
+          app.goBack()
+        }
       } catch {
         failure = error.localizedDescription
       }

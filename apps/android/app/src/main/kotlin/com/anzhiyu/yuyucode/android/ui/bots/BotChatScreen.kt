@@ -127,10 +127,13 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
+import com.anzhiyu.yuyucode.android.app.BotDraftRoute
+import com.anzhiyu.yuyucode.android.app.agentBtw
+import com.anzhiyu.yuyucode.android.app.botSideChat
+import com.anzhiyu.yuyucode.android.app.sendBotDraft
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
-import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
@@ -192,6 +195,7 @@ import com.anzhiyu.yuyucode.kit.model.ComposerTrayFoldPolicy
 import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import java.util.UUID
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -299,6 +303,7 @@ import com.anzhiyu.yuyucode.android.ui.session.distanceToEnd
 import com.anzhiyu.yuyucode.android.ui.session.findFirstWaitingCardTarget
 import com.anzhiyu.yuyucode.android.ui.session.LocalSessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionFindBar
+import com.anzhiyu.yuyucode.android.ui.session.SideChatSheet
 import com.anzhiyu.yuyucode.android.ui.session.entryMatchesQuery
 import com.anzhiyu.yuyucode.android.ui.session.findTranscriptIndexForEntry
 import com.anzhiyu.yuyucode.android.ui.session.resolveLocalFindRefreshIndex
@@ -481,6 +486,14 @@ fun BotChatScreen(
         onDispose(retainBotChatFindCleanup(sessionModel))
     }
     val sessionState = sessionModel?.state?.collectAsState()?.value
+    val sideChat = sessionState?.botSideChat(currentChat)
+    var showSideChat by remember(sessionModel) { mutableStateOf(false) }
+    var sideQuote by remember(sessionModel) { mutableStateOf<String?>(null) }
+    fun showSideQuestion(quote: String? = null) {
+        sideQuote = quote
+        showSideChat = true
+    }
+    val openSideChat: (() -> Unit)? = if (sideChat == null) null else ({ showSideQuestion() })
 
     // Resolve all paired hosts so cross-computer dispatches and approvals can target remote hosts.
     val allHostPairs = collectKeyedHostStates(appState.hosts)
@@ -1366,13 +1379,15 @@ fun BotChatScreen(
         sessionModel?.toggleFind(false)
     }
     val sessionActionBridge = LocalSessionActionBridge.current
-    DisposableEffect(sessionActionBridge, sessionModel) {
+    DisposableEffect(sessionActionBridge, sessionModel, sideChat != null) {
         if (sessionActionBridge != null && sessionModel != null) {
             sessionActionBridge.openFind = { sessionModel.toggleFind(true) }
+            sessionActionBridge.openSideChat = openSideChat
         }
         onDispose {
             if (sessionActionBridge != null) {
                 sessionActionBridge.openFind = null
+                sessionActionBridge.openSideChat = null
             }
         }
     }
@@ -1514,8 +1529,10 @@ fun BotChatScreen(
         if (!hasPayload || activeUploading > 0 || preSessionState.sending) return
         if (sessionModel != null) {
             haptics.confirm()
-            sessionModel.send(steerNow = steerNow)
-            jumpToBottom(animated = true)
+            when (sessionModel.sendBotDraft(currentChat, steerNow)) {
+                BotDraftRoute.MAIN -> jumpToBottom(animated = true)
+                BotDraftRoute.SIDE -> showSideQuestion()
+            }
         } else {
             botComposer.sendFirstChatMessage(
                 bot = bot,
@@ -2129,8 +2146,7 @@ fun BotChatScreen(
                                             onOpenFile = {},
                                             onOpenImage = openImage,
                                             onAnnotated = { app.showToast(YuyuStrings.t("Added to composer")) },
-                                            // A Bot chat has no side chat, as on the desktop.
-                                            onAskSideChat = null,
+                                            onAskSideChat = if (sideChat == null) null else ::showSideQuestion,
                                             showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
                                             projectPath = botMediaProjectPath,
                                         )
@@ -2878,7 +2894,7 @@ fun BotChatScreen(
                                 val ask = workAsks[item.key]
                                 "${item.key}/${ask?.hostId}/${ask?.sessionId}/${ask?.request?.answerKey.orEmpty()}"
                             },
-                            answers = askedHost.answers,
+                            askedHost = askedHost,
                             activeIndex = safeIdx,
                             mode = dockMode,
                             hostState = allHostPairs.firstOrNull { it.first.id == askedHost.id }?.second ?: hostState,
@@ -3043,6 +3059,10 @@ fun BotChatScreen(
                         effortLabel = effortLabel,
                         ultracodeOn = ultracodeOn,
                         text = activeDraft,
+                        btwCommand = if (sideChat == null) null else sessionState?.agentBtw ?: SlashCommand(
+                            "btw",
+                            YuyuStrings.t("Ask a quick /btw question without interrupting"),
+                        ),
                         latestModelDraft = {
                             if (sessionModel != null) {
                                 sessionModel.state.value.draft
@@ -3248,7 +3268,25 @@ fun BotChatScreen(
     }
     }
 
-    // Attachment plus sheet (Photos, Files, Quick dispatch)
+    if (showSideChat && sideChat != null && sessionModel != null) {
+        SideChatSheet(
+            sessionModel = sessionModel,
+            host = host,
+            sessionId = sessionModel.ref.sessionId,
+            sideChat = sideChat,
+            initialQuote = sideQuote,
+            projectPath = sessionState?.sessionView?.projectPath.orEmpty(),
+            projectRoots = emptyList(),
+            isOnline = isOnline,
+            onOpenGallery = { viewingImages = it },
+            onLinkClick = { url ->
+                showSideChat = false
+                handleBotLink(url)
+            },
+            onDismiss = { showSideChat = false },
+        )
+    }
+
     if (showPlusSheet) {
         BotAttachmentPlusSheet(
             onPickImages = {
@@ -3259,6 +3297,7 @@ fun BotChatScreen(
                 showPlusSheet = false
                 attachmentPickers.pickFiles()
             },
+            onOpenSideChat = openSideChat,
             onQuickDispatch = {
                 showPlusSheet = false
                 showQuickDispatch = true
@@ -3328,6 +3367,7 @@ fun BotChatScreen(
         val ceiling = bot.chatCeiling(currentChat)
         val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
+            agentId = composerAgentId,
             option = resolvedModeOption,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
@@ -3377,6 +3417,7 @@ fun BotChatScreen(
                 }
                 scope.pickMode(
                     host.app?.lock,
+                    composerAgentId,
                     choice,
                     (resolvedModeOption.value as? ConfigValue.Text)?.value,
                     apply,
@@ -3552,6 +3593,7 @@ fun BotChatScreen(
                         }
                 }
             },
+            onOpenSideChat = openSideChat,
             onFindInChat = if (sessionModel != null) {
                 { sessionModel.toggleFind(true) }
             } else {
@@ -4129,7 +4171,7 @@ private fun BotWorkApprovalDock(
     opening: Boolean,
     /** Tells each of [items] apart by the request it waits on as well. */
     waitingIds: List<String>,
-    answers: RequestAnswerer,
+    askedHost: HostModel,
     activeIndex: Int,
     mode: BotWorkDockMode,
     hostState: HostUiState,
@@ -4150,7 +4192,7 @@ private fun BotWorkApprovalDock(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
         item = AnswerableItem(id = waitingIds[activeIndex], group = item.key, loading = direct == null) {
-            direct != null && answers.answeredHere(direct.ask.sessionId, direct.ask.request)
+            direct != null && askedHost.answers.answeredHere(direct.ask.sessionId, direct.ask.request)
         },
         waiting = waitingIds,
         keyboardUp = imeBottomPx > 0,
@@ -4290,6 +4332,8 @@ private fun BotWorkApprovalDock(
                                 RequestInteractiveContent(
                                     request = mode.ask.request,
                                     compact = true,
+                                    host = askedHost,
+                                    sessionId = mode.ask.sessionId,
                                     onAnswer = { decision, payload -> onAnswer(mode.ask, decision, payload) },
                                     onOpenSession = onOpenWorkSession.takeIf {
                                         when (val request = mode.ask.request) {
@@ -4473,6 +4517,7 @@ private fun BotComposerBar(
     effortLabel: String?,
     ultracodeOn: Boolean,
     text: String,
+    btwCommand: SlashCommand?,
     latestModelDraft: () -> String,
     onTextChange: (String) -> Unit,
     activeSuggestion: String?,
@@ -4728,6 +4773,7 @@ private fun BotComposerBar(
         ) {
             if (pendingMode != null && modeOption != null) {
                 ModeSwitchBanner(
+                    agentId = agentId,
                     option = modeOption,
                     pending = pendingMode,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
@@ -4743,6 +4789,11 @@ private fun BotComposerBar(
         }
 
         topStrip?.invoke()
+
+        BotSlashCommands(effectiveTextFieldValue, btwCommand) { next ->
+            textFieldValue = next
+            onTextChange(next.text)
+        }
 
         // 4. Concentric 30dp / 25dp Liquid Glass composer tray with Bot bottom tray row
         YuyuGlassComposerTray(
@@ -4977,6 +5028,7 @@ private fun BotComposerBar(
                     mode = { showLabel ->
                         if (modeOption != null) {
                             ComposerModeIconButton(
+                                agentId = agentId,
                                 option = modeOption,
                                 open = modePickerOpen,
                                 enabled = isOnline && !switchTaken,
@@ -5264,6 +5316,7 @@ private fun BotAttachmentPlusSheet(
     onPickImages: () -> Unit,
     onPickFiles: () -> Unit,
     onQuickDispatch: () -> Unit,
+    onOpenSideChat: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -5277,6 +5330,7 @@ private fun BotAttachmentPlusSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -5310,6 +5364,18 @@ private fun BotAttachmentPlusSheet(
                 subtitle = YuyuStrings.t("Run a task on a project or computer"),
                 onClick = onQuickDispatch,
             )
+            if (onOpenSideChat != null) {
+                PlusSheetActionRow(
+                    icon = YuyuIcon.SideChat,
+                    title = YuyuStrings.t("Ask in side chat"),
+                    subtitle = YuyuStrings.t("Ask a quick /btw question without interrupting"),
+                    tint = colors.control,
+                    onClick = {
+                        onDismiss()
+                        onOpenSideChat()
+                    },
+                )
+            }
         }
     }
 }

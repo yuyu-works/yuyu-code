@@ -15,7 +15,7 @@ import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/Yu
 import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
-import { answerPageClock, waiting } from './asking-store.mjs';
+import { answerPageClock, run, waiting } from './asking-store.mjs';
 import { controls, load, textOn } from './ets-page.mjs';
 import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
 
@@ -212,6 +212,49 @@ test('the approval card translates the tool alone and sends the original answer'
   await press(card, 'Allow once');
   assert.deepEqual(sent, [['r-mcp', 'once']]);
 });
+
+for (const surface of ['ApprovalCard', 'RequestDock', 'OverviewDetailPage']) {
+  test(`${surface} shows the scope of read-only access before answering a step`, t => {
+    const request = { ...run('git status').permission, requestId: 'read-step', sessionId: 's1', actionKind: 'execute' };
+    const labelMessage = kit.hostMessage('permission.allowReadOnly');
+    const descriptionMessage = kit.hostMessage('permission.allowReadOnlyDescription');
+    const description = kit.hostMessageText(descriptionMessage, 'en');
+    request.options.splice(1, 0, {
+      optionId: '__kettu_allow_read_only__', kind: 'allow_always', tone: 'secondary',
+      label: kit.hostMessageText(labelMessage, 'en'), labelMessage, description, descriptionMessage,
+    });
+    const store = waiting();
+    store.sessions.length = 0;
+    store.pendingAsksBySession = {};
+    store.ask(request.sessionId, request.requestId, 10, { kind: 'permission', permission: request });
+    const need = store.globalNeedItems()[0];
+    let page;
+    if (surface === 'ApprovalCard') {
+      page = open(ApprovalCard, { request, agentName: 'Codex', palette, strings: { language: 'en' }, online: true });
+    } else if (surface === 'RequestDock') {
+      page = open(RequestDock, {
+        store, sessionId: need.sessionId, hostId: need.hostId, hostName: need.hostName, online: true, palette, lang: 'en',
+        requests: [need.request],
+      });
+    } else {
+      page = open(OverviewDetailPage, { store, rowId: need.id, palette, lang: 'en' });
+    }
+    const original = textOn(page);
+    assert.doesNotMatch(original, /Always allow/);
+    assert.ok(original.includes(description), 'show the full scope including files outside the working folder');
+    if (surface === 'ApprovalCard') page.strings = { language: 'zh-CN' };
+    else page.lang = 'zh-CN';
+    const words = textOn(page);
+    assert.ok(words.includes(kit.hostMessageText(descriptionMessage, 'zh-CN')));
+    assert.ok(!words.includes(description));
+    const label = kit.hostMessageText(labelMessage, 'zh-CN');
+    const afterPause = Date.now() + kit.SECOND_TAP_MS + 1;
+    t.mock.method(Date, 'now', () => afterPause);
+    settled(page);
+    assert.ok(controls(page).some(button => button.label.includes(label)), 'the button follows the app language');
+    page.aboutToDisappear();
+  });
+}
 
 test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, OverviewDetailPage, and BotWorkRequestCard until expanded', async () => {
   // 1. ApprovalCard

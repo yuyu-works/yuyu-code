@@ -10,6 +10,7 @@ import type { TeamLeaveProject, TeamSender } from './TeamHttp';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
 import type { LeaveWait } from './TeamLeave';
 import { asTeamObstacle, TeamObstacle } from './TeamObstacle';
+import { TeamRestore } from './TeamRestore';
 import { TeamStore } from './TeamStore';
 import type { TeamFiles, TeamLastUse, TeamSafe } from './TeamStore';
 import { TeamSync } from './TeamSync';
@@ -62,6 +63,8 @@ export interface TeamDeskOptions {
   signer: () => Promise<ServerSigner>;
   /** In milliseconds. */
   now: () => number;
+  /** Milliseconds since startup, including sleep. */
+  uptime: () => number;
   /** Runs something later, unless the result is called first. */
   after: (delayMs: number, run: () => void) => () => void;
   /** Told once for everything that changes together. */
@@ -128,6 +131,8 @@ export class TeamDesk {
   private cancelTeamLeave: (() => void) | null = null;
   /** By the server's scope, like everything here. */
   private readonly held = new Map<string, Held>();
+  /** Only times, scoped to the same server, account and team across sign-ins. */
+  private readonly restores = new Map<string, TeamRestore>();
   private readonly uses = new Map<string, TeamLastUse>();
   /** Where the last use is not saved yet. */
   private readonly unsaved = new Set<string>();
@@ -137,6 +142,8 @@ export class TeamDesk {
   private readonly ending = new Map<string, Promise<void>>();
   private tail: Promise<void> = Promise.resolve();
   private isInFront = false;
+  private isOnline = true;
+  private refreshGeneration = 0;
   private stopTimer: (() => void) | null = null;
   private isTelling = false;
   /** Whether what was saved for the server in use is open by now, or could not be opened. */
@@ -166,32 +173,50 @@ export class TeamDesk {
     return { servers, openTeam: isThere ? chosen : '', answer };
   }
 
-  /** The servers, or who is signed in, may be different now. */
-  follow(): Promise<void> {
+  /** Account status updates alone do not call for another read in the same session. */
+  follow(serversChanged: boolean = true): Promise<void> {
     const before = this.seat;
     const seat = this.options.seat();
-    if (!seat || before?.scope !== seat.scope || before.accountId !== seat.accountId ||
-      before.sessionGeneration !== seat.sessionGeneration) {
+    const sameSession = seat !== null && before?.scope === seat.scope && before.accountId === seat.accountId &&
+      before.sessionGeneration === seat.sessionGeneration;
+    if (!sameSession) {
       this.cancelTeamLeave?.();
+      this.stopRefreshing();
     }
     this.seat = seat;
     this.servers = this.options.servers();
     if (seat === null) {
       return Promise.resolve();
     }
-    const isSame = before?.scope === seat.scope && before.accountId === seat.accountId;
-    this.isSettled = this.isSettled && isSame;
+    this.isSettled = this.isSettled && sameSession;
     this.tell();
+    // A policy update just before the app comes to the foreground shares the upcoming foreground read.
+    const active = this.isInFront && this.isOnline;
+    const generation = this.refreshGeneration;
     return this.inOrder('opening', (): Promise<void> => this.settle())
-      .then((): Promise<void> => isSame ? Promise.resolve() : this.update(true));
+      .then((): Promise<void> => {
+        const pending = serversChanged && this.shown(seat.scope)?.sync.hasPendingRestore();
+        return active && generation === this.refreshGeneration && (!sameSession || pending)
+          ? this.update(true) : Promise.resolve();
+      });
   }
 
   setInFront(isInFront: boolean): Promise<void> {
     this.isInFront = isInFront;
+    if (!isInFront) {
+      this.stopRefreshing();
+      return Promise.resolve();
+    }
     return this.update(true);
   }
 
+  networkIsDown(): void {
+    this.isOnline = false;
+    this.stopRefreshing();
+  }
+
   networkIsBack(): Promise<void> {
+    this.isOnline = true;
     return this.update(true);
   }
 
@@ -510,14 +535,20 @@ export class TeamDesk {
       return;
     }
     await this.ending.get(scope);
-    const { after, files, safe, now } = this.options;
+    const { after, files, safe, now, uptime } = this.options;
     const sync = new TeamSync({
       place: { isHosted: server.isHosted, origin: server.origin, accountId },
       store: new TeamStore(files, safe, scope, accountId),
       sender: (request: AccountRequest): Promise<AccountResponse> =>
         this.as(scope, accountId, (): Promise<AccountResponse> => this.options.sender(request)),
       signer: (): Promise<ServerSigner> => this.as(scope, accountId, this.options.signer),
-      now, after,
+      now, uptime, after,
+      restoreFor: (teamId: string): TeamRestore => {
+        const id = JSON.stringify([scope, accountId, teamId]);
+        const restore = this.restores.get(id) ?? new TeamRestore(now, uptime);
+        this.restores.set(id, restore);
+        return restore;
+      },
       first: (): string => this.chosen.get(scope) ?? '',
       changed: (): void => this.tell(),
     });
@@ -623,26 +654,43 @@ export class TeamDesk {
     }
   }
 
-  /** Brings the teams on the server in use up to date, and again after a while. */
-  private async update(isQuiet: boolean): Promise<void> {
+  /** Keep a late response from starting more reads even after the app resumes. */
+  private stopRefreshing(): void {
+    this.refreshGeneration++;
     this.stopTimer?.();
     this.stopTimer = null;
-    if (this.seat === null || !this.isInFront) {
+  }
+
+  /** Brings the teams on the server in use up to date, and again after a while. */
+  private async update(isQuiet: boolean, timed: boolean = false): Promise<void> {
+    this.stopTimer?.();
+    this.stopTimer = null;
+    const generation = this.refreshGeneration;
+    const current = (): boolean => generation === this.refreshGeneration && this.isInFront && this.isOnline;
+    if (this.seat === null || !current()) {
       return;
     }
     if (!this.held.has(this.seat.scope)) {
       // What could not be opened before may open now.
       await this.inOrder('opening', (): Promise<void> => this.settle());
+      if (!current()) {
+        return;
+      }
     }
     const held = this.held.get(this.seat.scope);
     if (held !== undefined) {
-      await this.attempt('a refresh', held.sync.refresh(isQuiet));
+      await this.attempt('a refresh', held.sync.refresh(isQuiet, timed, current));
+    }
+    if (!current()) {
+      return;
     }
     const { answer, servers } = this.state();
     const isWorthAsking = answer === 'failed' || servers.some(({ isInUse }: TeamServerTeams): boolean => isInUse);
     if (isWorthAsking && this.stopTimer === null) {
       this.stopTimer = this.options.after(REFRESH_MS, (): void => {
-        void this.update(true);
+        if (current()) {
+          void this.update(true, true);
+        }
       });
     }
   }

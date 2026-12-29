@@ -83,7 +83,7 @@ private struct TeamHome: View {
     .plainList()
     .contentMargins(.bottom, 24, for: .scrollContent)
     .refreshable {
-      app.companyWatch.restart()
+      app.companyWatch.restart(refreshingTeams: true)
       await app.teams.refresh()
     }
   }

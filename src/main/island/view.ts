@@ -668,6 +668,12 @@ export function mayStillAnswer(
 interface BuiltRequest {
   request: IslandRequest
   answers: Map<string, HostAnswer>
+  /** Extra characters the unbranded title would have deducted from the scrollable view budget. */
+  unbrandedDelta?: number
+}
+
+function wholeLineBudget(lines: readonly string[]): number {
+  return lines.reduce((sum, line) => sum + line.length + 1, 0)
 }
 
 /**
@@ -970,7 +976,13 @@ function buildRequest(
           const merged =
             cardTitle.length + 1 + formatted.text.length <= room ? cardTitle : mergeTitle
           const text = merged + '\n' + formatted.text
-          return permit(islandT('request.tool.other'), text, shortLines(text), true, null)
+          const built = permit(islandT('request.tool.other'), text, shortLines(text), true, null)
+          if (built.request.whole) {
+            const unbrandedCost = wholeLineBudget(wholeLines(mergeTitle + '\n' + formatted.text))
+            const extra = unbrandedCost - wholeLineBudget(built.request.lines)
+            if (extra > 0) built.unbrandedDelta = extra
+          }
+          return built
         }
         return permit(cardTitle, formatted.text, formatted.lines, true, 'part', false)
       }
@@ -1480,7 +1492,7 @@ export function buildView(
         Math.min(room, MAX_WHOLE_CHARS),
       )
       if (built.request.whole) {
-        room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
+        room -= wholeLineBudget(built.request.lines) + (built.unbrandedDelta ?? 0)
       }
       const granting = new Set<string>()
       for (const [id, answer] of built.answers) {

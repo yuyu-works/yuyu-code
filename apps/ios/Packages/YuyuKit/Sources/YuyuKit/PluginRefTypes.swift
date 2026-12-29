@@ -112,9 +112,13 @@ extension [SlashCommand] {
   /// folder hold, then the agent's. A name two of them share is listed for each, the agent's own as
   /// it is and a file command with its source before it, as `plugin:command`, which is what the
   /// host runs.
-  public func merged(withKettu kettu: [YuyuCommand]) -> [SlashCommand] {
+  public func merged(withKettu kettu: [YuyuCommand], sideChatTitle: String? = nil) -> [SlashCommand] {
     var seenAgent: Set<String> = []
-    let uniqueAgent = filter { seenAgent.insert($0.name).inserted }
+    var commands = filter { seenAgent.insert($0.name).inserted }
+    // Reserve the bare name before qualifying file commands. The agent always gets first choice.
+    if let sideChatTitle, seenAgent.insert("btw").inserted {
+      commands.append(SlashCommand(name: "btw", description: sideChatTitle, source: .kettu))
+    }
     var counts: [String: Int] = [:]
     for command in kettu { counts[command.name, default: 0] += 1 }
     let files = kettu.map { command in
@@ -123,7 +127,7 @@ extension [SlashCommand] {
         name: clash ? "\(command.origin.qualifier):\(command.name)" : command.name,
         description: command.description, inputHint: command.inputHint, source: CommandSource(command.origin))
     }
-    return files + uniqueAgent
+    return files + commands
   }
 }
 

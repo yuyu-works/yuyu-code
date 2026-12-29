@@ -1225,6 +1225,11 @@ struct BotWorkRequestCard: View {
         Text(verbatim: label)
           .font(Typography.scaled(12, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
+        if case .answered(_, let kind, _) = res, kind.allows,
+          let link = model.elicitationLinks.attemptedLink(for: entry.id)
+        {
+          ApprovedElicitationLink(link: link, model: model)
+        }
       }
     }
     .padding(13)
@@ -1261,6 +1266,108 @@ struct BotWorkRequestCard: View {
 
 // MARK: - 8b. Direct In-Place Bot Work Approval & Legacy Restricted Fallback
 
+/// Binds a link on a work computer to the matching request on the Bot's home computer.
+/// Keep this instance with an uncertain answer so a retry can check the exact chat card.
+final class BotWorkLinkApproval {
+  struct Mismatch: Error {}
+
+  private weak var model: SessionModel?
+  private weak var workHost: HostModel?
+  private weak var homeHost: HostModel?
+  private let workRequestId: String?
+  private let chatSessionId: String?
+  private let entryId: String?
+  private var matched: [String: (entryId: String, requestId: String)] = [:]
+
+  init(model: SessionModel, homeHost: HostModel?, request: BotRequest?, chatSessionId: String?) {
+    self.model = model
+    workHost = model.host
+    self.homeHost = homeHost
+    workRequestId = request?.id
+    self.chatSessionId = chatSessionId
+    entryId = request?.escalatedEntryId
+  }
+
+  func isChat(_ host: HostModel, sessionId: String) -> Bool {
+    host !== workHost || sessionId != model?.id
+  }
+
+  private func paired(_ host: HostModel, sessionId: String) -> Bool {
+    guard host === homeHost, sessionId == chatSessionId, let workHost, let app = workHost.app,
+      app.pairedBotHomeHost(workHost.id) === workHost, app.pairedBotHomeHost(host.id) === host,
+      let model, let ref = model.summary?.bot ?? workHost.summary(model.id)?.bot,
+      app.resolveBotHomeHost(for: ref, on: workHost.id) == host.id
+    else { return false }
+    if let workRequestId {
+      if let id = ref.requestId, !id.isEmpty, workRequestId != id { return false }
+      // A completed job can leave the list before its recorded answer is reopened.
+      if let request = host.botRequest(workRequestId) {
+        guard request.botId == ref.botId, request.sessionId == model.id,
+          (request.targetHostId ?? host.id) == workHost.id
+        else { return false }
+      }
+    }
+    return true
+  }
+
+  func requestId(for tool: ToolEntry, on host: HostModel, sessionId: String) async throws -> String? {
+    guard let model, let workHost else { throw Mismatch() }
+    if !isChat(host, sessionId: sessionId) { return tool.permission?.requestId }
+    guard paired(host, sessionId: sessionId) else { throw Mismatch() }
+    let snapshot = try await host.client.requests(sessionId)
+    try Task.checkCancellation()
+    guard paired(host, sessionId: sessionId) else { throw Mismatch() }
+    let entries = snapshot.entries.map { ThreadEntry(json: $0) }
+    let key = tool.permissionReviewKey
+    let previous = matched[key]
+    let expected = previous?.entryId ?? entryId
+    if let expected, !expected.isEmpty, !entries.contains(where: { $0.id == expected }) { return nil }
+    let request = workRequestId.flatMap { host.botRequest($0) }
+    guard workRequestId == nil || request != nil,
+      let card = BotWorkApprovalRouting.chatLinkRequest(
+        for: tool, workHostId: workHost.id, workSessionId: model.id, homeHostId: host.id,
+        chatSessionId: sessionId, request: request, entries: entries),
+      let permission = card.permission, expected?.isEmpty != false || card.id == expected,
+      previous == nil || previous?.requestId == permission.requestId
+    else { throw Mismatch() }
+    matched[key] = (card.id, permission.requestId)
+    return permission.requestId
+  }
+
+  func ownAnswer(for tool: ToolEntry, on host: HostModel, sessionId: String) async throws -> Bool {
+    guard let model, let workHost, let cardId = matched[tool.permissionReviewKey]?.entryId,
+      paired(host, sessionId: sessionId)
+    else { return false }
+    let receipt = try await host.client.entry(sessionId, entryId: cardId)
+    try Task.checkCancellation()
+    guard paired(host, sessionId: sessionId), case .botWorkRequest(let card) = ThreadEntry(json: receipt)
+    else { return false }
+    let result = try await workHost.client.entry(model.id, entryId: tool.id)
+    try Task.checkCancellation()
+    guard paired(host, sessionId: sessionId), let deviceId = workHost.app?.deviceId,
+      case .tool(let work) = ThreadEntry(json: result)
+    else { return false }
+    return BotWorkApprovalRouting.ownsChatLinkAnswer(
+      for: tool, workHostId: workHost.id, workSessionId: model.id, homeHostId: host.id, cardId: cardId,
+      deviceId: deviceId, card: card, work: work)
+  }
+
+  func openChat() {
+    guard let homeHost, let chatSessionId, let app = homeHost.app, paired(homeHost, sessionId: chatSessionId)
+    else {
+      model?.botWorkDirectRestricted = true
+      return
+    }
+    if let id = entryId ?? (matched.count == 1 ? matched.values.first?.entryId : nil), !id.isEmpty {
+      let session = homeHost.session(chatSessionId)
+      session.dockPage = id
+      session.returnToDock()
+      session.reveal(entryId: id)
+    }
+    app.open(SessionRef(hostId: homeHost.id, sessionId: chatSessionId))
+  }
+}
+
 /// Resolves the live `BotWorkApprovalRoute` and fallback-capable `RequestAnswerer` for a `bot_work` session.
 struct BotWorkApprovalContext {
   let route: BotWorkApprovalRoute
@@ -1295,7 +1402,7 @@ struct BotWorkApprovalContext {
       directRestrictedByHost: model.botWorkDirectRestricted
     )
 
-    let answerer: RequestAnswerer
+    var answerer: RequestAnswerer
     if case .direct(let targetHostId, let targetSessionId, let fallbackHostId, let fallbackSessionId) = route {
       let targetHost = app.host(targetHostId) ?? model.host
       let fallbackHost = fallbackHostId.flatMap { app.pairedBotHomeHost($0) }
@@ -1309,6 +1416,9 @@ struct BotWorkApprovalContext {
         isOpenRequest: { [weak model] in model?.isOpenRequest(requestId: $0) ?? false },
         currentRequest: { [weak model] id in model?.requests.first { $0.id == id } }
       )
+      answerer.botWorkLink = BotWorkLinkApproval(
+        model: model, homeHost: homeHost, request: workRequest,
+        chatSessionId: fallbackSessionId ?? workRequest?.escalatedSessionId ?? botMainSessionId)
     } else {
       answerer = model.answerer
     }

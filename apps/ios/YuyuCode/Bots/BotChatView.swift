@@ -800,6 +800,10 @@ struct BotChatView: View {
         })
     }
     if let sessionId = resolvedSessionId {
+      let model = host.session(sessionId)
+      if model.offersBotSideChat {
+        items.append(.row(String(localized: "Side chat"), icon: .sideChat) { model.sideChatOpen = true })
+      }
       items.append(
         .row(String(localized: "Copy session ID"), icon: .copy) {
           app.copySessionID(host.summary(sessionId)?.copyableID ?? sessionId)
@@ -1397,7 +1401,7 @@ struct BotChatView: View {
             .opacity(connected ? 1 : 0.38)
 
             if let modeOption {
-              ModeButton(mode: modeOption) { firstModeItems(for: bot, header: header) }
+              ModeButton(mode: modeOption, agentId: agentId) { firstModeItems(for: bot, header: header) }
                 .layoutPriority(1)
                 .disabled(!connected)
                 .opacity(connected ? 1 : 0.38)
@@ -1475,7 +1479,7 @@ struct BotChatView: View {
     let agentId = firstAgentId(for: bot)
     let capped = header.isOutsideGroup && ceiling != .full
     return ModeMenu.items(
-      mode,
+      mode, agentId: agentId,
       isDisabled: ceiling == .full
         ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
       limits: capped
@@ -1520,7 +1524,8 @@ struct BotChatView: View {
         {
           return m
         }
-        return BotPermissionMode.defaultMode(choices: choices, level: bot.effectiveChatLevel(for: chat))
+        return BotPermissionMode.defaultMode(
+          choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: active.agentId)
       }()
       if let pickedMode {
         picks[modeOption.id] = .string(pickedMode)

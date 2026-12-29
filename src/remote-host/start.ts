@@ -456,7 +456,7 @@ export function startRemoteHost(
   let pendingNodeRefresh: Promise<void> | undefined
   const refreshRdGrant = (): Promise<void> => {
     if (pendingNodeRefresh) return pendingNodeRefresh
-    if (!relayOnlyToken || Date.now() - nodeTokensAskedAt < NODE_TOKENS_GAP_MS)
+    if (!relayOnlyToken || performance.now() - nodeTokensAskedAt < NODE_TOKENS_GAP_MS)
       return Promise.resolve()
     pendingNodeRefresh = new Promise<void>((resolve) => {
       const timer = setTimeout(() => finishNodeRefresh?.(), 6_000)
@@ -467,7 +467,7 @@ export function startRemoteHost(
         resolve()
       }
     })
-    nodeTokensAskedAt = Date.now()
+    nodeTokensAskedAt = performance.now()
     send({ type: 'remote-host:node-tokens-missing' })
     return pendingNodeRefresh
   }
@@ -1985,7 +1985,7 @@ export function startRemoteHost(
       const relayOnly = message.relay.relayToken
       relayOnlyToken =
         relayToken && typeof relayOnly === 'string' && relayOnly.length > 0 ? relayOnly : null
-      nodeTokens = relayOnlyToken ? parseNodeTokens(message.relay.nodeTokens) : {}
+      nodeTokens = relayOnlyToken ? parseNodeTokens(message.relay.nodeTokens, 'ipc') : {}
       officialOnly = message.relay.officialOnly === true
       regions = await loadRegions(message, relayUrl)
       if (regions && SPONSOR_NODES) rdRelay = new RdRelay(regions)
@@ -2315,7 +2315,7 @@ export function startRemoteHost(
           relayToken && typeof message.relay === 'string' && message.relay.length > 0
             ? message.relay
             : null
-        nodeTokens = relayOnlyToken ? parseNodeTokens(message.nodes) : {}
+        nodeTokens = relayOnlyToken ? parseNodeTokens(message.nodes, 'ipc') : {}
         finishNodeRefresh?.()
         rdRelay?.changed()
         if (relayToken === null) relayGroupsFromMain = null

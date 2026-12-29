@@ -11,7 +11,7 @@ export function leavingFullAccess(live: Live | undefined): boolean {
         option.category === 'mode' &&
         option.pending &&
         typeof option.pending.value === 'string' &&
-        !isFullAccessMode(option.pending.value),
+        !isFullAccessMode(option.pending.value, live.record.agentId),
     ) ?? false
   )
 }

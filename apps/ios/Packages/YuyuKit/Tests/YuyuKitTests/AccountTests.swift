@@ -688,6 +688,114 @@ private final class LockedSecrets: SecretStore {
     #expect(await setup.account().status.account?.profile.name == nil)
   }
 
+  @Test(arguments: ["account_disabled", "invalid_token"])
+  func checkBelongsToTheSignInThatStartedIt(_ code: String) async throws {
+    let setup = AccountSetup()
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    let reads = Mutex(0)
+    let service = AccountService(fetch: { request in
+      if request.url?.path() == "/api/v1/me" {
+        let count = reads.withLock { value in
+          value += 1
+          return value
+        }
+        // The first read belongs to sign-in. Hold the next one until the replacement is ready.
+        if count == 2 {
+          await gate.pass()
+          let status = code == "account_disabled" ? 403 : 401
+          return (
+            Data(#"{"error":"\#(code)"}"#.utf8),
+            HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+          )
+        }
+      }
+      return try setup.service.answer(request)
+    })
+    let store = AccountStore(store: setup.secrets)
+    let account = YuyuAccount(service: service, store: store, client: client, language: { "en" })
+    _ = await account.signIn { setup.service.approve($0) }
+    let checking = Task { await account.check() }
+    try await waitFor { gate.held == 1 }
+    await account.signOut()
+    setup.service.state.withLock { $0.id = "account-b" }
+    let replacement = await account.signIn { setup.service.approve($0) }
+    try #require(replacement.account?.profile.id == "account-b")
+    gate.open()
+    #expect(await checking.value == replacement)
+    #expect(try store.signedInId() == "account-b")
+    #expect(reads.withLock { $0 } == 3)
+  }
+
+  @Test func clientsBelongToTheSignInThatRequestedThem() async throws {
+    let setup = AccountSetup()
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    let service = AccountService(fetch: { request in
+      let response = try setup.service.answer(request)
+      if request.url?.path() == "/api/v1/me/clients" { await gate.pass() }
+      return response
+    })
+    let account = YuyuAccount(
+      service: service, store: AccountStore(store: setup.secrets), client: client, language: { "en" })
+    _ = await account.signIn { setup.service.approve($0) }
+    let clients = Task { try await account.clients() }
+    try await waitFor { gate.held == 1 }
+    await account.signOut()
+    _ = await account.signIn { setup.service.approve($0) }
+    gate.open()
+    await #expect(throws: AccountNotSignedIn.self) { try await clients.value }
+  }
+
+  @Test(arguments: [false, true])
+  func aPendingAccessRequestBelongsToOneSignIn(refreshAgain: Bool) async throws {
+    let setup = AccountSetup()
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    let service = AccountService(fetch: { request in
+      if setup.service.state.withLock({ $0.families == 1 }) {
+        if request.url?.path() == "/api/oauth/token", gate.held == 0 {
+          await gate.pass()
+          return (
+            Data(#"{"error":"invalid_grant"}"#.utf8),
+            HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+          )
+        }
+        if request.url?.path() == "/api/v1/me", gate.held == 1 {
+          return (
+            Data(#"{"error":"account_disabled"}"#.utf8),
+            HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!
+          )
+        }
+      }
+      return try setup.service.answer(request)
+    })
+    let store = AccountStore(store: setup.secrets)
+    let account = YuyuAccount(service: service, store: store, client: client, language: { "en" })
+    _ = await account.signIn { setup.service.approve($0) }
+    let first = try #require(await account.accessToken())
+    let pending = Task { await account.accessToken(refused: first) }
+    try await waitFor { gate.held == 1 }
+    _ = await account.check()
+    setup.service.state.withLock { $0.id = "account-b" }
+    let replacement = await account.signIn { setup.service.approve($0) }
+    try #require(replacement.account?.profile.id == "account-b")
+    if refreshAgain {
+      let second = try #require(await account.accessToken())
+      let fresh = Task { await account.accessToken(refused: second) }
+      try await waitFor { setup.service.state.withLock { $0.refreshes == 1 } }
+      gate.open()
+      #expect(await fresh.value != nil)
+    }
+    gate.open()
+    #expect(await pending.value == nil)
+    #expect(await account.status == replacement)
+    #expect(try store.signedInId() == "account-b")
+  }
+
   @Test func signOutClearsOnlyVoiceCredentialsAndEngine() async throws {
     for revoked in [false, true] {
       let setup = AccountSetup()

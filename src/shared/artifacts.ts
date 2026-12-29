@@ -1,6 +1,7 @@
 // Artifacts, as the agent host serves them to the interface.
 
 import type { ArtifactOfficeFile } from './artifact-office-file'
+import type { ProjectFilePending } from './artifact-project-file'
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
 import { isDiagramId } from './diagram/format'
 import type { ArtifactPlace } from './artifact-links'
@@ -115,6 +116,8 @@ export interface ArtifactSummary {
    * none, absent from hosts that keep no such record.
    */
   projectFile?: string | null
+  /** yuyu: The paused target is separate so older clients never show it as syncing. */
+  projectFilePending?: ProjectFilePending
   /**
    * The Office file of its project the artifact was opened from; null when none, absent from
    * hosts that keep no such record.

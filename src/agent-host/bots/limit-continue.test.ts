@@ -20,6 +20,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   botRemoteSessionUpdateEvent,
+  findRemoteBotRequestSession,
   readRemoteBotSessionState,
 } from '../../main/bot-remote-dispatch'
 import type { AgentManager } from '../agents'
@@ -87,7 +88,7 @@ interface HostOptions {
   continueAfterLimit?: boolean
   now?: () => number
   limits?: PlanLimit[]
-  maxConcurrent?: number
+  maxConcurrent?: number | null
   remoteHandler?: (call: BotRemoteCall) => Promise<unknown>
 }
 
@@ -228,6 +229,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
     }) as unknown as SessionEvents,
     settings: () => ({ ...DEFAULT_SETTINGS, continueAfterLimit }) as never,
     botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
+    reserveBotLimitSlot: (id, wake) => bots.reserveLimitSlot(id, wake),
     botWorkHasUnfinishedRequest: (sessionId) => bots.hasUnfinishedRequestForWorkSession(sessionId),
     botWorkSuperseded: (sessionId) => bots.isWorkSessionSuperseded(sessionId),
   } as ConstructorParameters<typeof SessionManager>[0])
@@ -313,7 +315,7 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
       ({
         ...DEFAULT_SETTINGS,
         continueAfterLimit,
-        bots: { maxConcurrent: opts.maxConcurrent ?? 6 },
+        bots: { maxConcurrent: opts.maxConcurrent === undefined ? 6 : opts.maxConcurrent },
       }) as never,
     projects: () => projects.list(),
     projectsScanned: () => projects.listScanned(),
@@ -446,11 +448,16 @@ async function startHost(dir: string, repo: string, opts: HostOptions = {}) {
   }
 }
 
-async function createBot(h: Awaited<ReturnType<typeof startHost>>, repo: string) {
+async function createBot(
+  h: Awaited<ReturnType<typeof startHost>>,
+  repo: string,
+  maxConcurrent: number | null = null,
+) {
   const bot = await h.bots.create({
     name: 'IssueBot',
     handle: 'issuebot',
     agentId: 'codex',
+    limits: { maxConcurrent },
     grants: [
       { kind: 'project', hostId: null, path: repo, level: 'commands' },
       { kind: 'project', hostId: 'far', path: '/srv/api', level: 'commands' },
@@ -461,7 +468,7 @@ async function createBot(h: Awaited<ReturnType<typeof startHost>>, repo: string)
 }
 
 describe('Bot work plan-limit automatic continuation (#11759)', () => {
-  it('keeps clean worktree, branch, and after-waiter while waiting for limit reset, continues after reset, and cleans up after completion', async () => {
+  it('waits for a free slot after reset and keeps the worktree, branch, and after-waiter', async () => {
     const { dir, repo } = await makeRepo()
     let clock = 1_800_000_000_000
     const resetsAt = clock + 2 * 3_600_000
@@ -553,19 +560,9 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect(existsSync(wtPath)).toBe(true)
     expect(branchExists(repo, branch)).toBe(true)
 
-    // Finish the independent job and wait for its worktree cleanup before resuming the first job.
+    // The limit resets while the independent job still holds the only slot.
     await h.waitForPendingTurn()
     expect(h.pendingTurns.length).toBe(1)
-    h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
-    const doneIndependent = await h.waitForRequest(
-      bot.id,
-      independent.id,
-      (req) => req.status === 'delivered',
-    )
-    expect(doneIndependent.status).toBe('delivered')
-    await h.waitForWorktreeRemoved(doneIndependent.sessionId!)
-
-    // The 5-hour limit resets and automatic continuation resumes the same session & worktree.
     clock = resetsAt + 60_000
     h.setLimits([
       {
@@ -578,6 +575,20 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       },
     ])
     await h.triggerContinue(first.sessionId!)
+    const work = await h.bots.workOf(bot.id)
+    expect(work.filter(holdsBotSlot).map((req) => req.id)).toEqual([independent.id])
+    expect(h.pendingTurns).toHaveLength(1)
+    expect(h.sessions.summary(first.sessionId!).lastTurn?.continuesAt).toBe(resetsAt)
+    expect(work.find((req) => req.id === dependent.id)?.waitsFor).toBe(first.id)
+
+    h.pendingTurns.shift()!.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    const doneIndependent = await h.waitForRequest(
+      bot.id,
+      independent.id,
+      (req) => req.status === 'delivered',
+    )
+    expect(doneIndependent.status).toBe('delivered')
+    await h.waitForWorktreeRemoved(doneIndependent.sessionId!)
 
     await h.waitForPendingTurn()
     expect(h.pendingTurns.length).toBe(1)
@@ -600,6 +611,81 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       (req) => req.status === 'running',
     )
     expect(runningDependent.status).toBe('running')
+  })
+
+  it.each([1, null])('honors a per-Bot cap of %s for simultaneous resets', async (cap) => {
+    const { dir, repo } = await makeRepo()
+    let clock = 1_800_000_000_000
+    const resetsAt = clock + 2 * 3_600_000
+    const h = await startHost(dir, repo, {
+      now: () => clock,
+      maxConcurrent: null,
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 100,
+          resetsAt,
+          state: 'reached',
+          observedAt: clock,
+        },
+      ],
+    })
+    const bot = await createBot(h, repo, cap)
+    const sessions: string[] = []
+    for (const title of ['A', 'B']) {
+      const req = await h.bots.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: repo,
+        title,
+        prompt: title,
+        worktree: true,
+      })
+      await h.waitForPendingTurn()
+      sessions.push(req.sessionId!)
+      h.pendingTurns
+        .shift()!
+        .reject(
+          new AgentRequestError(
+            'agent_error',
+            'You have reached your usage limit for the 5-hour window.',
+          ),
+        )
+      await h.waitForRequest(bot.id, req.id, isBotRequestWaitingLimit)
+    }
+
+    clock = resetsAt + 60_000
+    h.setLimits([])
+    if (cap === 1) {
+      // A transition must not leave a prompt behind that can start without its slot.
+      const switching = (h.sessions as unknown as { branchSwitches: Map<string, Promise<void>> })
+        .branchSwitches
+      const id = sessions[0]!
+      switching.set(id, Promise.resolve())
+      try {
+        await h.triggerContinue(id)
+        expect((await h.sessions.snapshot(id)).session.queue).toEqual([])
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(resetsAt)
+      } finally {
+        switching.delete(id)
+      }
+    }
+    await Promise.all(sessions.map(h.triggerContinue))
+    const work = await h.bots.workOf(bot.id)
+    expect(work.filter(holdsBotSlot)).toHaveLength(cap ?? 2)
+    await vi.waitFor(() => expect(h.pendingTurns).toHaveLength(cap ?? 2))
+    const waiting = work.filter(isBotRequestWaitingLimit)
+    expect(waiting).toHaveLength(cap === null ? 0 : 1)
+    for (const req of waiting) await h.sessions.cancelContinue(req.sessionId!)
+    for (const turn of h.pendingTurns.splice(0)) {
+      turn.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    }
+    for (const req of work) {
+      const status = waiting.includes(req) ? 'failed' : 'delivered'
+      await h.waitForRequest(bot.id, req.id, (item) => item.status === status)
+    }
+    expect(h.getPromptCount()).toBe(2 + (cap ?? 2))
   })
 
   it('marks request failed, removes clean worktree, and fails after-waiter once user cancels continue', async () => {
@@ -823,6 +909,179 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect((await h.requestOf(bot.id, dependent.id)).status).toBe('queued')
   })
 
+  it.each([
+    { action: 'cancel', stop: true },
+    { action: 'replace', stop: true },
+    { action: 'restart', stop: true },
+    { action: 'delete with unavailable storage', stop: true },
+    { action: 'stop and clean up', stop: true },
+    { action: 'offline follow-up', stop: true },
+    { action: 'tool follow-up', stop: true },
+    { action: 'takeover during replacement', stop: false },
+    { action: 'online', stop: true },
+    { action: 'automatic continuation', stop: true },
+    { action: 'takeover', stop: false },
+    { action: 'detached', stop: false },
+    { action: 'another bot', stop: false },
+    { action: 'another request', stop: false },
+    { action: 'a newer turn', stop: false },
+  ])(
+    'stops only the original remote limit wait after $action on reconnect',
+    async ({ action, stop }) => {
+      const { dir, repo } = await makeRepo()
+      const clock = 1_800_000_000_000
+      const resetsAt = clock + 2 * 3_600_000
+      const session = { sessionId: 'far-1', branch: 'kettu/far-1', worktree: true }
+      const target = { hostId: 'far', name: 'Far', platform: 'linux', self: false }
+      const projects = [{ path: '/srv/api', name: 'api' }]
+      let online = true
+      const summary = {
+        id: session.sessionId,
+        agentId: 'codex',
+        origin: 'bot_work',
+        branch: session.branch,
+        createdAt: clock,
+        archivedAt: null,
+        pinnedAt: null,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurn: {
+          reason: 'limit',
+          error: 'Rate limit reached.',
+          endedAt: clock,
+          continuesAt: resetsAt,
+        },
+      } as unknown as SessionSummary
+      const callHost = async () => [summary]
+      const attempts: string[] = []
+      const delivered: string[] = []
+      const inspecting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const options: HostOptions = {
+        now: () => clock,
+        remoteHandler: async (call) => {
+          if (call.kind === 'list_targets') {
+            return { ok: true, data: [{ ...target, online, projects, agents: [], load: null }] }
+          }
+          if (call.kind === 'stop_session') attempts.push(call.sessionId)
+          if (!online) return { ok: false, code: 'offline', message: 'Offline' }
+          if (call.kind === 'dispatch_session') {
+            summary.bot = call.bot
+            return { ok: true, data: session }
+          }
+          if (call.kind === 'session_state') {
+            const answer = await readRemoteBotSessionState({ call, callHost })
+            if (action === 'takeover during replacement' && attempts.length > 0) {
+              inspecting.resolve()
+              await release.promise
+            }
+            return answer
+          }
+          if (call.kind === 'find_request_session') {
+            return findRemoteBotRequestSession({ call, callHost })
+          }
+          if (call.kind === 'stop_session') delivered.push(call.sessionId)
+          return { ok: true, data: null }
+        },
+      }
+      let h = await startHost(dir, repo, options)
+      const bot = await createBot(h, repo)
+      const work = await h.bots.dispatch({
+        botId: bot.id,
+        targetHostId: 'far',
+        projectPath: '/srv/api',
+        title: 'Remote work',
+        prompt: 'Remote work',
+        worktree: true,
+      })
+      await h.bots.onRemoteEvent(botRemoteSessionUpdateEvent('far', summary))
+      expect((await h.requestOf(bot.id, work.id)).continuesAt).toBe(resetsAt)
+      if (action !== 'online') {
+        online = false
+        await h.bots.onRemoteEvent({ kind: 'host_offline', hostId: 'far' })
+      }
+      if (action === 'replace' || action === 'takeover during replacement') {
+        const next = await h.bots.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: repo,
+          title: 'Retry here',
+          prompt: 'Retry here',
+          worktree: true,
+          retryOf: work.id,
+        })
+        expect(next.status).toBe('running')
+      } else if (action === 'stop and clean up') {
+        await h.bots.cleanupRequests([work.id])
+      } else {
+        await h.bots.cancelRequest(work.id)
+      }
+      await vi.waitFor(() => expect(attempts).toEqual([session.sessionId]))
+      expect((await h.requestOf(bot.id, work.id)).status).toBe('cancelled')
+      if (action === 'delete with unavailable storage') {
+        // Without a durable copy, removing the last record would lose the stop on restart.
+        const file = path.join(dir, 'state', 'bot-remote-stops.json')
+        await rm(file, { force: true })
+        await mkdir(file)
+        await expect(h.bots.deleteRequests([work.id])).rejects.toMatchObject({ code: 'conflict' })
+        await rm(file, { recursive: true })
+      }
+      if (action === 'offline follow-up') {
+        await expect(h.bots.sendToWorkSession(work.id, 'Follow up')).rejects.toThrow()
+      }
+      if (action === 'tool follow-up') {
+        await expect(
+          h.bots.rearmForRework('far', session.sessionId, {
+            sentBy: { origin: undefined, ceiling: undefined },
+          }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+      }
+      if (action === 'restart') {
+        await h.dispose()
+        h = await startHost(dir, repo, options)
+      }
+      if (action === 'automatic continuation' || action === 'takeover') {
+        summary.status = 'running'
+        summary.lastTurn = null
+        if (action === 'takeover') summary.botResumedAt = clock + 1
+      }
+      if (action === 'detached') summary.bot = null
+      if (action === 'another bot') summary.bot = { ...summary.bot!, botId: 'other' }
+      if (action === 'another request') summary.bot = { ...summary.bot!, requestId: 'other' }
+      if (action === 'a newer turn') summary.lastTurn!.endedAt = clock + 1
+      online = true
+      const beforeReconnect = h.remoteCalls.length
+      const reconnect = () =>
+        h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
+      const first = reconnect()
+      if (action === 'takeover during replacement') {
+        try {
+          await inspecting.promise
+          summary.botResumedAt = clock + 1
+          summary.status = 'running'
+          summary.lastTurn = null
+          await h.bots.onRemoteEvent(botRemoteSessionUpdateEvent('far', summary))
+        } finally {
+          release.resolve()
+        }
+      }
+      await first
+      await reconnect()
+      if (action !== 'online') {
+        expect(h.remoteCalls.slice(beforeReconnect)).toContainEqual({
+          kind: 'session_state',
+          hostId: 'far',
+          sessionId: session.sessionId,
+          owner: { botId: bot.id, requestId: work.id },
+        })
+      }
+      expect(delivered).toEqual(stop ? [session.sessionId] : [])
+      if (stop) {
+        expect((await h.requestOf(bot.id, work.id)).status).toBe('cancelled')
+      }
+    },
+  )
+
   it('survives Kettu restart while waiting for limit reset, and settles cleanly if setting is off on restart', async () => {
     const { dir, repo } = await makeRepo()
     let clock = 1_800_000_000_000
@@ -908,7 +1167,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect(branchExists(repo, branch)).toBe(false)
   })
 
-  it('handles remote host limit continuation, reconnect, cancel, and older peers without continuesAt', async () => {
+  it.each(['event', 'lookup'])('handles remote limit waits via %s', async (via) => {
     const { dir, repo } = await makeRepo()
     const clock = 1_800_000_000_000
     const resetsAt = clock + 2 * 3_600_000
@@ -956,14 +1215,20 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
             ],
           }
         }
-        if (call.kind === 'dispatch_session') {
-          remoteSessionNum += 1
+        if (call.kind === 'dispatch_session' || call.kind === 'find_request_session') {
+          if (call.kind === 'dispatch_session') {
+            remoteSessionNum += 1
+            if (via === 'lookup') return { ok: false, code: 'timeout', message: 'timeout' }
+          }
           return {
             ok: true,
             data: {
               sessionId: `far-${remoteSessionNum}`,
               branch: `kettu/far-${remoteSessionNum}`,
               worktree: true,
+              ...(call.kind === 'find_request_session'
+                ? { createdAt: clock, state: remoteState }
+                : {}),
             },
           }
         }
@@ -1024,6 +1289,13 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       prompt: 'Remote A',
       worktree: true,
     })
+    if (via === 'lookup') {
+      expect(remoteWork).toMatchObject({
+        sessionId: 'far-1',
+        status: 'running',
+        continuesAt: resetsAt,
+      })
+    }
     const remoteWaiter = await h.bots.dispatch({
       botId: bot.id,
       targetHostId: 'far',
@@ -1034,7 +1306,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       after: remoteWork.id,
     })
 
-    await h.bots.onRemoteEvent(updateEvent)
+    if (via === 'event') await h.bots.onRemoteEvent(updateEvent)
     const waitingRemote = await h.requestOf(bot.id, remoteWork.id)
     expect(waitingRemote.status).toBe('running')
     expect(waitingRemote.continuesAt).toBe(resetsAt)
@@ -1085,17 +1357,15 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       prompt: 'Legacy peer work',
       worktree: true,
     })
-    await h.bots.onRemoteEvent({
-      kind: 'session_update',
-      hostId: 'far',
-      sessionId: legacyWork.sessionId!,
-      status: 'ready',
-      permissionCount: 0,
-      error: 'Plan limit reached.',
-      lastTurnEndedAt: clock + 200,
-      lastTurnReason: 'limit',
-      workPending: false,
-    })
+    if (via === 'event') {
+      await h.bots.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'far',
+        sessionId: legacyWork.sessionId!,
+        ...remoteState,
+        lastTurnEndedAt: clock + 200,
+      })
+    }
     const failedLegacy = await h.waitForRequest(
       bot.id,
       legacyWork.id,

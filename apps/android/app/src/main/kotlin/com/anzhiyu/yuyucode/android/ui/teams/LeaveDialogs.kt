@@ -86,7 +86,7 @@ internal fun rememberLeaveButton(
                     }
                     request.answer = result
                     if (project == null && result is TeamLeave.Blocked && result.reason == TeamTrouble.UNREACHABLE) {
-                        directory.refresh()
+                        app.teams.reads.whileActive { directory.refresh() }
                     }
                 } finally {
                     request.busy = false

@@ -4,7 +4,7 @@ import type { PluginLinkDecl } from './PluginPanelProtocol';
 import { parseBrowserTabsRpcResult } from './MobileDeviceProtocol';
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
-  AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord,
+  AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactProjectFilePending, ArtifactSummary, AttachmentRecord,
   AgentDotColor,
   BackgroundTask, BackgroundTaskStatus,
   BotAvatarCrop, BotChangeDecision, BotChanges, BotChannelBindingPatch, BotChannelConfigPatch, BotChannelTestResult,
@@ -6165,6 +6165,14 @@ export class LiveSessions {
           kind: row.type === 'document' || row.type === 'slides' || row.type === 'sheet' ? row.type :
             row.canvas === true || number(row.pages) >= 2 ? 'canvas' : 'page',
         };
+        if (typeof row.projectFile === 'string') summary.projectFile = row.projectFile;
+        const pending = optionalObject(row.projectFilePending);
+        if (pending && typeof pending.path === 'string' &&
+          (pending.reason === 'changed' || pending.reason === 'unverified')) {
+          const file: ArtifactProjectFilePending = { path: pending.path, reason: pending.reason };
+          if (typeof pending.currentHash === 'string') file.currentHash = pending.currentHash;
+          summary.projectFilePending = file;
+        }
         artifacts.push(summary);
       }
       return { artifacts };

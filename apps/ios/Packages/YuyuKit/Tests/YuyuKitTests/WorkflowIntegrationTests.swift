@@ -29,6 +29,59 @@ import Testing
     #expect(body.contains("cache.load(noProject: value)"))
   }
 
+  @Test func quietWelcomeReplacesOnlyTheOutdatedListReplies() async throws {
+    let before = CallRecorder([
+      "sessions.list": [], "projects.list": [], "agents.list": [], "agents.options": [],
+      "tasks.list": [], "bots.list": ["bots": [], "order": ["before"]],
+    ])
+    let first = HostClient(channel: before)
+    var lists = await first.lists(since: nil)
+    var work = await first.work()
+    let current = CallRecorder([
+      "agents.list": [["id": "codex", "name": "Codex", "state": "available", "limits": []]],
+      "bots.list": ["bots": [], "order": ["after"]],
+    ])
+    let client = HostClient(channel: current)
+    lists.agents = await client.agentListResult()
+    work.bots = await client.botListResult()
+    #expect(current.requests.map { $0.method } == ["agents.list", "bots.list"])
+    var cache = HostCache()
+    cache.load(lists)
+    let bots = try work.bots.get()
+    cache.load(bots: bots)
+    #expect(cache.agents.map(\.id) == ["codex"])
+    #expect(cache.botOrder == ["after"])
+    #expect(bots.hasSnapshot)
+    #expect(lists.gaps.isEmpty && work.gaps.isEmpty)
+
+    // A real failure remains retryable. A host without Bots has no live snapshot to reconcile.
+    let unavailable = CallRecorder(
+      errors: [
+        "agents.list": HostRequestError(code: "internal", message: ""),
+        "bots.list": HostRequestError(code: "unknown_method", message: ""),
+      ])
+    let failed = HostClient(channel: unavailable)
+    lists.agents = await failed.agentListResult()
+    work.bots = await failed.botListResult()
+    #expect(lists.gaps == [.agents: .whole])
+    #expect(work.gaps.isEmpty)
+    let fallback = try work.bots.get()
+    #expect(!fallback.hasSnapshot)
+
+    let host = try appSource("App/HostModel.swift")
+    let reload = try #require(host.range(of: "private func readLists("))
+    let body = host[reload.upperBound...]
+    for (connection, field, read, publish) in [
+      ("accountConnection", "lists.agents", "agentListResult", "note(lists.gaps"),
+      ("botsConnection", "work.bots", "botListResult", "note(work.gaps"),
+    ] {
+      let end = try #require(body.range(of: publish))
+      let batch = body[..<end.lowerBound]
+      let retry = try #require(batch.range(of: "while \(connection) != welcomeGeneration"))
+      #expect(batch[retry.upperBound...].contains("\(field) = await client.\(read)()"))
+    }
+  }
+
   @Test func carriedDocumentAndShareSurviveReopeningTheSameDraft() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

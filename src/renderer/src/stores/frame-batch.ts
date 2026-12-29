@@ -15,6 +15,7 @@ type TurnEndedFn = (summary: SessionSummary) => void
 const HIDDEN_SUMMARY_FLUSH_MS = 100
 
 let frameId = 0
+let pendingHiddenFrame = false
 /** The shortest time from one visible flush to the next; 0 is every frame (`setFlushGap`). */
 let flushGap = 0
 let flushedAt = 0
@@ -77,15 +78,25 @@ function ensureVisibilityFlush(): void {
   subscribePageVisibility((hidden) => {
     if (!hidden) {
       if (
+        pendingHiddenFrame ||
         frameId !== 0 ||
         gapTimer !== null ||
         hiddenSummaryTimer !== null ||
         pendingSummaries.size > 0 ||
         pendingTurnEnded.size > 0
       ) {
+        pendingHiddenFrame = false
         flushFrame('all')
       }
       return
+    }
+    if (frameId !== 0) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
+      frameId = 0
+      pendingHiddenFrame = true
+    }
+    if (clearGapTimer()) {
+      pendingHiddenFrame = true
     }
     if (pendingSummaries.size > 0 || pendingTurnEnded.size > 0) {
       scheduleHiddenSummaryFlush()
@@ -127,8 +138,13 @@ function clearGapTimer(): boolean {
 /** Schedules a unified animation-frame flush (visible/pinned/urgent patches plus summaries). */
 export function scheduleFrameFlush(): void {
   ensureVisibilityFlush()
+  if (isPageHidden()) {
+    pendingHiddenFrame = true
+    return
+  }
   if (frameId !== 0 || gapTimer !== null) return
-  const wait = flushGap > 0 && !isPageHidden() ? flushedAt + flushGap - performance.now() : 0
+  // yuyu: Keep the chosen stream pacing, including every frame when the gap is zero.
+  const wait = flushGap > 0 ? flushedAt + flushGap - performance.now() : 0
   if (wait > 0) {
     gapTimer = setTimeout(() => {
       gapTimer = null
@@ -238,6 +254,7 @@ function flushSummaries(fallbackCommit?: (summary: SessionSummary) => void): voi
  * batches stay on their timer; `'all'` drains every queued thread batch.
  */
 export function flushFrame(mode: ThreadFlushMode = 'all'): void {
+  pendingHiddenFrame = false
   if (frameId !== 0) {
     if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
     frameId = 0

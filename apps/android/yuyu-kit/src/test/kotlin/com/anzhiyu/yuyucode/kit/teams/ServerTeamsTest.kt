@@ -142,6 +142,7 @@ class ServerTeamsTest {
         directory = File(folder, "teams"),
         secrets = secrets,
         nowMs = { world.now },
+        elapsedMs = { world.now },
         dispatcher = disk,
     )
 

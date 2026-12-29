@@ -12063,6 +12063,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   draftText(id: string): string { return this.loadDraft(id).text; }
 
+  /** An identical retyped message is a new draft, even if the receipt arrives on another page. */
+  draftGuard(id: string): () => boolean {
+    const submitted = this.loadDraft(id);
+    return (): boolean => this.loadDraft(id) === submitted;
+  }
+
   /** The attachments of a draft that belongs to no session yet, for the page that shows them. */
   openDraftBox(id: string, hostId: string, changed: (recoveredText?: string) => void): AttachmentDraft {
     this.tileWatchers.set(id, changed);
@@ -12756,7 +12762,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (option === undefined || (option.idleOnly === true && this.running(id) && !cancellingPending)) return;
     if (matchesPendingConfig(option, value)) return;
     const localPick = this.configOverrides.get(id)?.get(optionId);
-    if (picksFullAccess(option, value) || (localPick !== undefined && picksFullAccess(option, value, localPick.value))) {
+    const agentId = this.findSession(id)?.agentId ?? thread.agentId;
+    if (picksFullAccess(option, value, option.value, agentId) ||
+      (localPick !== undefined && picksFullAccess(option, value, localPick.value, agentId))) {
       const connection = this.target(id);
       if (connection === undefined || !this.isLive(id) || this.activeSessionId !== id) return;
       // A text patch rebuilds every config object even if no mode changed.
@@ -12764,8 +12772,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const pending = option.pending?.value;
       const wait = option.pending?.wait;
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.effectiveAppLanguage()))) return;
-      const current = this.getThread(id).config?.find((item: SessionConfig): boolean => item.id === optionId);
+      const live = this.getThread(id);
+      const current = live.config?.find((item: SessionConfig): boolean => item.id === optionId);
       if (this.activeSessionId !== id || !this.sameSessionConnection(id, connection) || current?.category !== 'mode' ||
+        (this.findSession(id)?.agentId ?? live.agentId) !== agentId ||
         this.configOverrides.get(id)?.get(optionId) !== localPick ||
         current.value !== previous || current.pending?.value !== pending || current.pending?.wait !== wait ||
         !current.choices.some((choice: ConfigChoice): boolean => choice.value === value) ||

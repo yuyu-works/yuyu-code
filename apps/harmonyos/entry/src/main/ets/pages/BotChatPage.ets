@@ -24,6 +24,7 @@ import {
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
+  isKimiAuto,
   picksFullAccess,
   routableBots,
   modelNameOnly,
@@ -160,7 +161,7 @@ export struct BotChatPage {
   @State terminalOf: string = '';
   @State renameOpen: boolean = false;
   @State renameDraft: string = '';
-  @State findActionSignal: string = '';
+  @State sessionActionSignal: string = '';
 
   // Blank-chat native start overrides (passed as BotChatStart on first message)
   @State pickedAgentId: string = '';
@@ -173,7 +174,7 @@ export struct BotChatPage {
   private shownChat: string = '';
   private lastTrackedSessionId: string = '';
   private appliedDraftQuote: string = '';
-  private findActionSeq: number = 0;
+  private sessionActionSeq: number = 0;
   private firstBox: AttachmentDraft | null = null;
   private firstFilesChecked: boolean = false;
   private waitingForFirstUpload: boolean = false;
@@ -323,7 +324,7 @@ export struct BotChatPage {
     this.messageInstead = false;
     this.activeSessionId = '';
     this.appliedDraftQuote = '';
-    this.findActionSignal = '';
+    this.sessionActionSignal = '';
     this.seedDefaultsFromBot();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
@@ -411,10 +412,19 @@ export struct BotChatPage {
     this.resetForChatSwitch();
   }
 
-  private openFindInChat(): void {
-    if (this.resolvedFullSessionId().length === 0) return;
-    this.findActionSeq += 1;
-    this.findActionSignal = `${this.findActionSeq}:findInSession`;
+  private canOpenSideChat(): boolean {
+    const kind = this.liveChat()?.kind;
+    if (kind !== 'main' && kind !== 'user') return false;
+    const id = this.resolvedFullSessionId();
+    const thread = this.store.activeThread;
+    return id.length > 0 && this.store.activeSessionId === id && thread.sessionId === id &&
+      thread.origin !== 'bot_work' && this.store.activeSummary?.origin !== 'bot_work' && thread.sideChat !== undefined;
+  }
+
+  private openChatAction(action: 'findInSession' | 'sideChat'): void {
+    if (this.resolvedFullSessionId().length === 0 || (action === 'sideChat' && !this.canOpenSideChat())) return;
+    this.sessionActionSeq += 1;
+    this.sessionActionSignal = `${this.sessionActionSeq}:${action}`;
   }
 
   private async startAndSwitchNewChat(): Promise<void> {
@@ -919,8 +929,11 @@ export struct BotChatPage {
     const ceiling = this.chatCeiling();
     if (this.pickedMode.length > 0 && ceiling !== '' && ceiling !== 'full' &&
       !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling)) {
-      this.pickedMode = '';
-      this.keepFirstOptions();
+      // A draft saved when Kimi auto was misclassified must not silently fall back on retry.
+      if (!isKimiAuto(this.effectiveAgentId(), this.pickedMode)) {
+        this.pickedMode = '';
+        this.keepFirstOptions();
+      }
       this.sendError = this.modeFooterNote();
       return;
     }
@@ -1164,9 +1177,9 @@ export struct BotChatPage {
   private async pickFirstMode(choice: ConfigChoice): Promise<void> {
     if (this.isModeChoiceLocked(choice)) return;
     const current = this.effectiveModeValue();
-    if (picksFullAccess(this.modeConfig(), choice.value, current)) {
+    const agent = this.effectiveAgentId();
+    if (picksFullAccess(this.modeConfig(), choice.value, current, agent)) {
       const draft = this.firstDraftId;
-      const agent = this.effectiveAgentId();
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
         this.closed || this.firstDraftId !== draft || this.effectiveAgentId() !== agent ||
         this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
@@ -1906,15 +1919,15 @@ export struct BotChatPage {
             if (this.modeConfig() !== undefined && this.modeConfig()!.choices.length > 0) {
               Row({ space: 4 }) {
                 YuyuIcon({
-                  icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName()),
+                  icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId()),
                   iconSize: 15,
-                  tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
+                  tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId())
                     ? this.palette.dangerStrong : this.palette.ink,
                 });
                 Text(this.effectiveModeLabel())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
+                  .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId())
                     ? this.palette.dangerStrong : this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2131,8 +2144,10 @@ export struct BotChatPage {
         onSelectChat: (cId: string): void => this.switchToChat(cId),
         onNewChat: (): void => { void this.startAndSwitchNewChat(); },
         canFindCurrent: this.resolvedFullSessionId().length > 0,
+        canOpenSideChat: this.canOpenSideChat(),
         onOpenArchived: (): void => { this.archivedOpen = true; },
-        onFindCurrent: (): void => this.openFindInChat(),
+        onFindCurrent: (): void => this.openChatAction('findInSession'),
+        onOpenSideChat: (): void => this.openChatAction('sideChat'),
         onRenameCurrent: (): void => {
           const current = this.liveBot();
           if (current !== undefined) {
@@ -2295,7 +2310,8 @@ export struct BotChatPage {
                   showBackButton: false,
                   hideHeader: true,
                   hideComposer: this.shouldShowApprovalDock(),
-                  externalActionSignal: this.findActionSignal,
+                  botSideChat: this.canOpenSideChat(),
+                  externalActionSignal: this.sessionActionSignal,
                   botWork: this.shouldShowApprovalDock() ? undefined : this.activeWorkRequest(),
                   botWorkCount: this.activeWorkRequests().length,
                   onOpenBotWork: (): void => this.openActiveWork(),

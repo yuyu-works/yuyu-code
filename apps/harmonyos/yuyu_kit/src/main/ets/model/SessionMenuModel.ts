@@ -13,6 +13,7 @@ import type {
 import { isWindowsPath, quoteForFolder } from './ShellQuote';
 import { isSessionAtWork } from './SessionWork';
 import { ReplyCard } from './ReplyCard';
+import { isKimiAuto } from './BotModelsV2';
 
 export type SessionMenuLanguage = 'en' | 'zh-CN';
 
@@ -667,7 +668,9 @@ export function shortPermissionModeLabel(
   name: string,
   language: SessionMenuLanguage,
   shownName: string = name,
+  agentId: string = '',
 ): string {
+  if (isKimiAuto(agentId, value)) return shownName;
   const val = value.trim().toLowerCase();
   const label = name.trim().toLowerCase();
   const zh = language === 'zh-CN';

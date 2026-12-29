@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Render context threaded through all Tier-1 GenUI node views.
 struct GenUiRenderContext {
@@ -185,6 +185,7 @@ enum GenUiStyle {
     case .number(let number):
       guard number.isFinite else { return "—" }
       let formatter = NumberFormatter()
+      // yuyu: Keep metric formatting in the language selected in the app.
       formatter.locale = ShownLanguage.locale
       formatter.numberStyle = .decimal
       formatter.usesGroupingSeparator = true
@@ -1065,14 +1066,13 @@ private struct GenUiSliderView: View {
   let ctx: GenUiRenderContext
 
   var body: some View {
-    let raw = ctx.state[node.bind]?.numberValue ?? node.min
-    let clamped = min(node.max, max(node.min, raw))
-    let step = (node.step ?? 1) > 0 ? (node.step ?? 1) : 1
+    let slider = GenUiInputSafety.sliderBounds(min: node.min, max: node.max, step: node.step)
+    let clamped = slider.clamp(ctx.state[node.bind]?.numberValue)
     let binding = Binding<Double>(
       get: { clamped },
       set: { next in
-        guard !ctx.readOnly, !ctx.busy else { return }
-        ctx.onChange(node.bind, .number(next))
+        guard !ctx.readOnly, !ctx.busy, slider.isInteractive, next.isFinite else { return }
+        ctx.onChange(node.bind, .number(slider.clamp(next)))
       }
     )
 
@@ -1088,9 +1088,15 @@ private struct GenUiSliderView: View {
           .monospacedDigit()
           .foregroundStyle(Palette.ink)
       }
-      Slider(value: binding, in: node.min...node.max, step: step)
-        .tint(Palette.control)
-        .disabled(ctx.readOnly || ctx.busy)
+      if slider.isInteractive {
+        Slider(value: binding, in: slider.range, step: slider.step)
+          .tint(Palette.control)
+          .disabled(ctx.readOnly || ctx.busy)
+      } else {
+        Slider(value: .constant(0), in: 0...1)
+          .tint(Palette.control)
+          .disabled(true)
+      }
       if let marks = node.marks, !marks.isEmpty {
         HStack {
           ForEach(Array(marks.enumerated()), id: \.offset) { idx, mark in
@@ -1109,26 +1115,23 @@ private struct GenUiNumberInputView: View {
   let node: GenUiNumberInputNode
   let ctx: GenUiRenderContext
 
-  private var current: Double {
-    ctx.state[node.bind]?.numberValue ?? node.min ?? 0
+  private var bounds: GenUiInputSafety.NumberInputBounds {
+    GenUiInputSafety.numberInputBounds(min: node.min, max: node.max, step: node.step)
   }
 
-  private var step: Double { (node.step ?? 1) > 0 ? (node.step ?? 1) : 1 }
-
-  private func clamp(_ value: Double) -> Double {
-    var out = value
-    if let lo = node.min { out = max(lo, out) }
-    if let hi = node.max { out = min(hi, out) }
-    return out
+  private var current: Double {
+    let raw = ctx.state[node.bind]?.numberValue ?? bounds.min ?? 0
+    return GeometrySafety.finite(raw, fallback: bounds.min ?? 0)
   }
 
   var body: some View {
+    let bounds = self.bounds
     let textBinding = Binding<String>(
       get: { GenUiValue.formatNumber(current) },
       set: { raw in
         guard !ctx.readOnly, !ctx.busy else { return }
         if let parsed = Double(raw.trimmingCharacters(in: .whitespaces)), parsed.isFinite {
-          ctx.onChange(node.bind, .number(clamp(parsed)))
+          ctx.onChange(node.bind, .number(bounds.clamp(parsed)))
         }
       }
     )
@@ -1138,8 +1141,10 @@ private struct GenUiNumberInputView: View {
         .threadFont(13, .medium, relativeTo: .footnote)
         .foregroundStyle(Palette.ink)
       HStack(spacing: 6) {
-        stepButton(icon: .minus, disabled: ctx.readOnly || ctx.busy || (node.min.map { current <= $0 } ?? false)) {
-          ctx.onChange(node.bind, .number(clamp(current - step)))
+        stepButton(icon: .minus, disabled: ctx.readOnly || ctx.busy || (bounds.min.map { current <= $0 } ?? false)) {
+          let next = current - bounds.step
+          guard next.isFinite else { return }
+          ctx.onChange(node.bind, .number(bounds.clamp(next)))
         }
         TextField(node.placeholder ?? "", text: textBinding)
           .keyboardType(.decimalPad)
@@ -1152,8 +1157,10 @@ private struct GenUiNumberInputView: View {
           .frame(height: 34)
           .background(Palette.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
           .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
-        stepButton(icon: .plus, disabled: ctx.readOnly || ctx.busy || (node.max.map { current >= $0 } ?? false)) {
-          ctx.onChange(node.bind, .number(clamp(current + step)))
+        stepButton(icon: .plus, disabled: ctx.readOnly || ctx.busy || (bounds.max.map { current >= $0 } ?? false)) {
+          let next = current + bounds.step
+          guard next.isFinite else { return }
+          ctx.onChange(node.bind, .number(bounds.clamp(next)))
         }
         if let unit = node.unit, !unit.isEmpty {
           Text(verbatim: unit)
@@ -1186,12 +1193,7 @@ private struct GenUiTextInputView: View {
       get: { ctx.state[node.bind]?.stringValue ?? "" },
       set: { next in
         guard !ctx.readOnly, !ctx.busy else { return }
-        let limited: String
-        if let maxLen = node.maxLength, next.count > maxLen {
-          limited = String(next.prefix(maxLen))
-        } else {
-          limited = next
-        }
+        let limited = GenUiInputSafety.limitText(next, maxLength: node.maxLength)
         ctx.onChange(node.bind, .string(limited))
       }
     )

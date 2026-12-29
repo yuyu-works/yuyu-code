@@ -1328,7 +1328,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28732).apply {
+        HashMap<String, String>(28734).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -14164,6 +14164,7 @@ object YuyuStrings {
         m["This name can't be used here."] = "这里不能用这个名字。"
         m["This name is already used above."] = "上面已经用过这个名字。"
         m["This name is already used or needs to be changed."] = "这个名字已在使用或需要更改。"
+        m["This name is reserved for the app. Choose another."] = "这个名字留给应用自带的服务器，请换一个。"
         m["This network"] = "当前网络"
         m["This network gives each connection another address, so no direct way gets through."] = "当前网络会为每个连接分配不同地址，无法直连。"
         m["This network or %@"] = "当前网络或 %@"
@@ -14290,10 +14291,10 @@ object YuyuStrings {
         m["This switch only controls the Kettu relay. Computers on your own relay stay connected."] = "此开关只控制鱼鱼 Code 中继。使用自己中继的电脑不受影响。"
         m["This system has no keyring, so the token is stored without the system’s encryption."] = "这台电脑没有系统安全存储，token 会以不加密的方式保存。"
         m["This task"] = "本需求"
-        m["This task is gone"] = "这条需求不在了"
     }
 
     private fun fillChunk51(m: MutableMap<String, String>) {
+        m["This task is gone"] = "这条需求不在了"
         m["this terminal"] = "这个终端"
         m["This theme contains an invalid color value."] = "此主题包含无效的颜色值。"
         m["This theme contains an invalid field."] = "此主题包含无效字段。"
@@ -14543,10 +14544,10 @@ object YuyuStrings {
         m["Turn off direct connections?"] = "关闭直连？"
         m["Turn off for %@"] = "为 %@ 关闭托管"
         m["Turn off for all"] = "全部关闭"
-        m["Turn off for this session"] = "在这个会话里关掉"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["Turn off for this session"] = "在这个会话里关掉"
         m["Turn off last active relay?"] = "关闭最后一个启用的中继？"
         m["Turn off MCP server"] = "关闭 MCP 服务器"
         m["Turn off official Kettu relay?"] = "关闭官方中继？"
@@ -14796,10 +14797,10 @@ object YuyuStrings {
         m["Update check failed"] = "检查更新失败"
         m["Update CLI (%@)"] = "更新 CLI（%@）"
         m["Update credential"] = "更新凭证"
-        m["Update credentials"] = "更新凭据"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Update credentials"] = "更新凭据"
         m["Update credentials…"] = "更新凭据…"
         m["Update failed"] = "更新失败"
         m["Update failed."] = "更新失败。"
@@ -15049,10 +15050,10 @@ object YuyuStrings {
         m["Vendors"] = "厂商"
         m["Verbose runtime logs"] = "详细运行日志"
         m["Verification code"] = "验证码"
-        m["Verification code: %@"] = "验证码：%@"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Verification code: %@"] = "验证码：%@"
         m["Verification failed. Try again."] = "身份验证未通过，请重试。"
         m["Verified"] = "已验证"
         m["Verifier"] = "校验者"
@@ -15302,10 +15303,10 @@ object YuyuStrings {
         m["Web"] = "网页"
         m["Web access"] = "联网访问"
         m["Web access off"] = "禁用联网"
-        m["Web access on"] = "允许联网"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Web access on"] = "允许联网"
         m["Web client"] = "网页客户端"
         m["Web client on the local network"] = "本地网络网页端"
         m["Web page"] = "网页"
@@ -15555,10 +15556,10 @@ object YuyuStrings {
         m["With no relays enabled, %@ can only be reached on your local network or VPN."] = "关闭全部中继后，仅能在局域网或 VPN 下访问 %@。"
         m["With the headers below"] = "用下面的 header"
         m["Withdraw"] = "撤回"
-        m["Withdraw %@"] = "撤回 %@"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["Withdraw %@"] = "撤回 %@"
         m["Withdraw %@?"] = "撤回 %@？"
         m["Withdraw %@…"] = "撤回 %@…"
         m["Withdraw version %@?"] = "撤回版本 %@？"
@@ -15808,10 +15809,10 @@ object YuyuStrings {
         m["Your “%@” workflow"] = "用你装的「%@」工作流"
         m["Your %@ account"] = "你的 %@ 账号"
         m["Your %@ in a terminal on it uses this key too."] = "它终端里的 %@ 也会用这个密钥。"
-        m["Your %@ is offline"] = "你的 %@ 没有网络"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Your %@ is offline"] = "你的 %@ 没有网络"
         m["Your %lld comments on the document go back with a send back"] = "你在文档上的 %lld 条批注将随打回一并发送"
         m["Your 1 comment on the document goes back with a send back"] = "你在文档上的 1 条批注将随打回一并发送"
         m["Your account"] = "你的账号"

@@ -205,6 +205,13 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
     /** The number of the reading that it had its last turn in. */
     var lastReading = 0L
 
+    /** Elapsed time, including sleep. Only automatic reads wait. */
+    var restoreCheckedAtMs: Long? = null
+
+    /** The deadline on this run's elapsed clock, valid while saved.missingAtMs is set. */
+    var restoreUntilMs = 0L
+    var needsAbsenceCheck = false
+
     /** The server had fewer of its records than this phone when they were read last, so nothing can follow them. */
     var isBehind = false
 

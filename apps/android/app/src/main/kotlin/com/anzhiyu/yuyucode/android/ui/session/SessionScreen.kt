@@ -3473,47 +3473,23 @@ fun SessionScreen(
     }
 
     if (showSideChat) {
-        val threadRefs = LocalThreadRefs.current
-        val sideChatRefs = remember(threadRefs) {
-            threadRefs?.opening {
+        val sideDefaultMediaProject = sessionProjectRoots.firstOrNull() ?: projectFolder
+        SideChatSheet(
+            sessionModel = sessionModel,
+            host = host,
+            sessionId = sessionRef.sessionId,
+            sideChat = sessionState.sideChat,
+            initialQuote = sideChatInitialQuote,
+            projectPath = sideDefaultMediaProject,
+            projectRoots = sessionProjectRoots,
+            isOnline = isOnline,
+            onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
+            onOpenGallery = { viewingImages = it },
+            onDismiss = {
                 showSideChat = false
                 sideChatInitialQuote = null
-            }
-        }
-        CompositionLocalProvider(LocalThreadRefs provides sideChatRefs) {
-            val sideDefaultMediaProject = sessionProjectRoots.firstOrNull() ?: projectFolder
-            SideChatSheet(
-                sessionModel = sessionModel,
-                host = host,
-                sessionId = sessionRef.sessionId,
-                sideChat = sessionState.sideChat,
-                initialQuote = sideChatInitialQuote,
-                projectPath = sideDefaultMediaProject,
-                projectRoots = sessionProjectRoots,
-                isOnline = isOnline,
-                onLinkClick = { url -> handleMarkdownLink(url, closeSideChat = true) },
-                onOpenImage = { picked, preloadedBytes ->
-                    viewingImages = buildSideChatViewerGallery(
-                        entries = sessionModel.state.value.sideChat?.entries.orEmpty(),
-                        picked = picked,
-                        preloadedFullBytes = preloadedBytes,
-                        loadBytes = { item ->
-                            loadConversationImageBytes(
-                                host = host,
-                                sessionId = sessionRef.sessionId,
-                                image = item,
-                                projectPath = sideDefaultMediaProject,
-                                projectRoots = sessionProjectRoots,
-                            )
-                        },
-                    )
-                },
-                onDismiss = {
-                    showSideChat = false
-                    sideChatInitialQuote = null
-                },
-            )
-        }
+            },
+        )
     }
 
     val gallery = viewingImages
@@ -4227,7 +4203,7 @@ private data class SideChatScrollSnapshot(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SideChatSheet(
+internal fun SideChatSheet(
     sessionModel: SessionModel,
     host: HostModel,
     sessionId: String,
@@ -4237,20 +4213,36 @@ private fun SideChatSheet(
     projectRoots: List<String>,
     isOnline: Boolean,
     onLinkClick: (String) -> Unit,
-    onOpenImage: (ConversationImage, ByteArray?) -> Unit,
+    onOpenGallery: (Pair<List<ViewerImage>, Int>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val latestOnOpenImage by rememberUpdatedState(onOpenImage)
-    val galleryMedia = remember(host.id, sessionId, projectPath, projectRoots, isOnline) {
+    val latestOnOpenGallery by rememberUpdatedState(onOpenGallery)
+    val galleryMedia = remember(host.id, sessionModel, sessionId, projectPath, projectRoots, isOnline) {
         createSessionGalleryMedia(
             host = host,
             sessionId = sessionId,
             projectPath = projectPath,
             projectRoots = projectRoots,
             isOnline = isOnline,
-            onOpenImage = { image, preloadedBytes -> latestOnOpenImage(image, preloadedBytes) },
+            onOpenImage = { picked, preloadedBytes ->
+                val gallery = buildSideChatViewerGallery(
+                    entries = sessionModel.state.value.sideChat?.entries.orEmpty(),
+                    picked = picked,
+                    preloadedFullBytes = preloadedBytes,
+                    loadBytes = { item ->
+                        loadConversationImageBytes(
+                            host = host,
+                            sessionId = sessionId,
+                            image = item,
+                            projectPath = projectPath,
+                            projectRoots = projectRoots,
+                        )
+                    },
+                )
+                latestOnOpenGallery(gallery)
+            },
         )
     }
 
@@ -4412,12 +4404,17 @@ private fun SideChatSheet(
                         )
                     }
                 } else {
-                    entries.forEach { item ->
-                        SideChatTurnCard(
-                            entry = item,
-                            galleryMedia = galleryMedia,
-                            onLinkClick = onLinkClick,
-                        )
+                    val threadRefs = LocalThreadRefs.current
+                    val dismiss by rememberUpdatedState(onDismiss)
+                    val sideRefs = remember(threadRefs) { threadRefs?.opening { dismiss() } }
+                    CompositionLocalProvider(LocalThreadRefs provides sideRefs) {
+                        entries.forEach { item ->
+                            SideChatTurnCard(
+                                entry = item,
+                                galleryMedia = galleryMedia,
+                                onLinkClick = onLinkClick,
+                            )
+                        }
                     }
                 }
             }

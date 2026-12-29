@@ -8969,7 +8969,7 @@ fun AgentDetailScreen(
                                         Unit
                                     }
                                     val choice = modeChoices.firstOrNull { it.value == value }
-                                    if (choice == null) save() else scope.pickMode(app.lock, choice, currentMode, save)
+                                    if (choice == null) save() else scope.pickMode(app.lock, a.id, choice, currentMode, save)
                                 }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,

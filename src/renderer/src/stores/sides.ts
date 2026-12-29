@@ -3,11 +3,14 @@
 
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
+import { isExternalBotSource } from '@shared/bots'
 import type { SideSessions, SideWay } from '@shared/side-sessions'
+import type { SessionView } from '@shared/thread'
 import { isSummaryBotWorkReadOnly } from './bots'
 import { useSessionsStore } from './sessions'
+import { useThreadsStore } from './threads'
 
-/** How a new side chat of a session would answer; `old` when its host knows no side chats yet. */
+/** How a side chat would answer. `old` keeps questions on the parent session. */
 export interface SideSetup extends Pick<SideSessions, 'readOnly' | 'rereads'> {
   way: SideWay | 'old'
 }
@@ -104,14 +107,29 @@ export function clearSideWindow(sessionId: string): void {
   })
 }
 
-/** Whether a session's page has side chats; a Bot's chat and a subagent have none. */
-export function hasSideChats(summary: SessionSummary | undefined): boolean {
+/** Personal Bot chats keep questions on the thread, if the host provides them. */
+export function canAskBotAside(session: SessionView | undefined): boolean {
+  return (
+    session?.origin === 'bot_main' &&
+    !isExternalBotSource(session.bot?.sourceKind) &&
+    session.sideChat != null
+  )
+}
+
+export function useBotSideQuestions(sessionId: string | null): boolean {
+  return useThreadsStore(
+    (s) => sessionId !== null && canAskBotAside(s.replicas[sessionId]?.state?.session),
+  )
+}
+
+/** Whether the session's page can show the side window. */
+export function hasSideChats(summary: SessionSummary | undefined, botQuestions: boolean): boolean {
   return (
     summary !== undefined &&
     !summary.side &&
     !summary.archivedAt &&
     summary.origin !== 'subagent' &&
-    summary.origin !== 'bot_main' &&
+    (summary.origin !== 'bot_main' || botQuestions) &&
     !isSummaryBotWorkReadOnly(summary)
   )
 }

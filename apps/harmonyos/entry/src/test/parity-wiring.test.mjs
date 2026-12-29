@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -727,6 +727,7 @@ test('Home owns one top bar and opens the exact computer, Bot and chat', () => {
   for (const [open, expected] of [
     [bar.onOpenSettings, { kind: 'you' }], [bar.onOpenOverview, { kind: 'need' }],
     [bar.onOpenSearch, { kind: 'search' }], [bar.onManageComputers, { kind: 'computers' }],
+    [() => home.onOpenHost('b'), { kind: 'computers', hostId: 'b' }],
     [usage.onTap, { kind: 'usage', hostId: 'a' }],
     [() => home.onOpenBot('b', 'same'), { kind: 'botAbout', hostId: 'b', botId: 'same' }],
     [() => home.onOpenBotChats('b', 'same', 'sent', 'a', '/work'),
@@ -826,7 +827,7 @@ test('new routes preserve source, computer and chat, even on the wide layout', (
     assert.equal(page.topRoute(), search);
   }
   nav.openBot('a', 'same');
-  assert.equal(page.topRoute().kind, 'bot_hub');
+  assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'a', botId: 'same' });
   page.onBackPress();
   assert.equal(page.topRoute(), search);
   nav.openPage({ kind: 'computers', hostId: 'b' });
@@ -1932,16 +1933,110 @@ for (const width of [390, 1366]) {
   });
 }
 
-test('a session notice for a known Bot main conversation still goes to its home', async () => {
+test('a session notice for a known Bot main conversation visits its profile above the original chat', async () => {
   const { page, store } = phone(true, { noticedRequest });
   page.openBotChat('a', 'assistant', 'side');
+  const source = page.topRoute();
   store.findSession = () => ({ hostId: 'b', origin: 'bot_main', bot: { botId: 'helper' }, projectPath: '' });
   store.resolveBotHomeHost = () => 'b';
   store.hasPairedHost = () => true;
   store.botById = () => ({ id: 'helper' });
-  await page.handleNoticePress(incomingNotice);
+  await page.handleNoticePress({ ...incomingNotice, entryId: '' });
   const home = page.topRoute();
-  assert.deepEqual([home.kind, home.hostId, home.botId], ['bot_hub', 'b', 'helper']);
+  assert.deepEqual(home.parity, { kind: 'botAbout', hostId: 'b', botId: 'helper' });
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+  // While the chat list is still loading, keep the exact message in the session.
+  await page.handleNoticePress(incomingNotice);
+  assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
+  assert.equal(page.topRoute().entryId, incomingNotice.entryId);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+});
+
+for (const [width, height] of [[390, 900], [1366, 900], [820, 920]]) {
+  test('Bot links keep the owning computer and their source at width ' + width, () => {
+    const { page, store, link } = phone(true, {
+      sessionCardFeed: { destination: () => ({ hostId: 'b', botId: 'same' }) },
+    });
+    Object.assign(page, { viewportWidth: width, viewportHeight: height, sidebarOpenWide: true });
+    page.build = () => page.ShellLayout();
+    page.pushShell({ kind: 'search' });
+    const search = page.topRoute();
+    link({ kind: 'bot', hostId: 'b', botId: 'same' });
+    const about = page.topRoute();
+    assert.deepEqual(about.parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
+    assert.equal(about.parityOwner, page.shellOwner);
+    const visible = mountedComponents(page, YuyuShellPage).filter(p => p.pageVisible);
+    assert.deepEqual(visible.map(p => p.route.kind), ['botAbout']);
+    page.openBot('a', 'same');
+    assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'a', botId: 'same' });
+    page.onBackPress();
+    assert.equal(page.topRoute(), about);
+    page.onBackPress();
+    assert.equal(page.topRoute(), search);
+    link({ kind: 'session', cardOwner: 'me' });
+    assert.equal(page.topRoute().chatId, 'main');
+    page.onBackPress();
+    assert.equal(page.topRoute(), search);
+    link({ kind: 'session', hostId: 'b', sessionId: 'job', entryId: 'hit' });
+    assert.equal(page.topRoute().entryId, 'hit');
+    page.onBackPress();
+    assert.equal(page.topRoute(), search);
+    page.onBackPress();
+    assert.equal(page.activeBotId, '');
+    assert.equal(store.activeSessionId, null);
+  });
+}
+
+test('an external Bot job has a new profile parent while a message opens its exact chat', () => {
+  const { page, store, link } = phone();
+  store.findSession = id => ({ hostId: 'a', origin: id === 'a/job' ? 'bot_work' : 'bot_main',
+    bot: { botId: 'same' }, projectPath: '' });
+  store.resolveBotHomeHost = () => 'b';
+  store.hasPairedHost = id => id === 'b';
+  store.botById = () => ({ id: 'same', chats: [{ id: 'side', kind: 'user', sessionId: 'source' }] });
+  link({ kind: 'session', hostId: 'a', sessionId: 'job', entryId: 'hit' });
+  assert.equal(page.topRoute().sessionId, 'a/job');
+  page.onBackPress();
+  const profile = page.topRoute();
+  assert.deepEqual(profile.parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
+  assert.equal(profile.parityOwner, page.shellOwner);
+  link({ kind: 'session', hostId: 'a', sessionId: 'source', entryId: 'target' });
+  const chat = page.topRoute();
+  assert.deepEqual([chat.hostId, chat.botId, chat.chatId, chat.entryId], ['b', 'same', 'side', 'target']);
+  page.onBackPress();
+  assert.equal(page.topRoute(), profile);
+  page.onBackPress();
+  assert.equal(page.topRoute(), undefined);
+  assert.equal(store.activeSessionId, null);
+});
+
+test('leaving a filtered Bot list for a chat keeps its selected tab and query mounted', () => {
+  const { page } = phone();
+  page.pushShell({ kind: 'botChats', hostId: 'b', botId: 'helper', chatTab: 'sent', workHostId: 'a', workPath: '/p' });
+  const list = page.topRoute();
+  page.openBotChat('b', 'helper', 'side');
+  assert.ok(page.shellDetails().includes(list));
+  page.onBackPress();
+  assert.equal(page.topRoute(), list);
+});
+
+test('cold session and task links leave classic tree choices intact for the Home import', () => {
+  for (const enabled of [true, false]) {
+    const { page, store } = phone(enabled);
+    const expanded = [];
+    store.homeProjectStyle = 'tree';
+    store.findSession = () => ({ hostId: 'b', origin: 'user', projectPath: '/code' });
+    store.projectFor = () => ({ path: '/code' });
+    store.ensureHomeProjectExpanded = (host, path) => expanded.push([host, path]);
+    page.openSessionWithExternalPlan('b/incoming');
+    assert.equal(page.topRoute().sessionId, 'b/incoming');
+    page.openNeedItem({ kind: 'task', hostId: 'b', task: { id: 'job', projectPath: '/work' } });
+    assert.equal(page.topRoute().taskId, 'job');
+    assert.deepEqual(expanded, enabled ? [] : [['b', '/code'], ['b', '/work']]);
+  }
 });
 
 test('a session notice without a source still fills in a known project in drilldown', async () => {
@@ -2608,7 +2703,7 @@ function notificationSettings(width, enabled = true) {
   page.build = () => page.ShellSettings(first);
   textOn(page);
   assert.equal(host.hostId, 'a');
-  assert.equal(settings.splitRole, width === 1366 ? 'detail' : 'full');
+  assert.equal(settings.splitRole, !enabled && width === 1366 ? 'detail' : 'full');
   return { page, settings, first, host };
 }
 
@@ -2635,14 +2730,21 @@ test('system back keeps the actual notification parent even beside the settings 
   }
 });
 
-test('only an explicit settings root hides the detail arrow and shows the sidebar toggle', () => {
-  const { settings, page } = notificationSettings(1366);
+test('wide shell tabs keep the detail arrow and hide the legacy settings sidebar toggle', () => {
+  const { settings, page } = notificationSettings(1366, true);
   page.settingsSubPage = settings.subPage = 'appearance';
   assert.equal(settings.showDetailBackButton(), true);
   assert.equal(page.showsDetailSidebarToggleOverlay(), false);
   page.settingsTrail = settings.trail = ['none'];
-  assert.equal(settings.showDetailBackButton(), false);
-  assert.equal(page.showsDetailSidebarToggleOverlay(), true);
+  assert.equal(settings.showDetailBackButton(), true);
+  assert.equal(page.showsDetailSidebarToggleOverlay(), false);
+  const legacy = notificationSettings(1366, false);
+  legacy.page.settingsSubPage = legacy.settings.subPage = 'appearance';
+  assert.equal(legacy.settings.showDetailBackButton(), false);
+  assert.equal(legacy.page.showsDetailSidebarToggleOverlay(), true);
+  legacy.page.settingsTrail = legacy.settings.trail = ['none', 'appearance'];
+  assert.equal(legacy.settings.showDetailBackButton(), true);
+  assert.equal(legacy.page.showsDetailSidebarToggleOverlay(), false);
 });
 
 test('legacy settings still treat the single step beside the list as its root', () => {
@@ -2886,4 +2988,131 @@ test('a library artifact closes only its own route before opening the owner sess
   assert.equal(page.topRoute()?.sessionId, 'b/job');
   page.popRoute();
   assert.equal(page.topRoute()?.id, list.id);
+});
+
+test('wide settings opened from You or Search keep the top back arrow while legacy split stays unchanged', () => {
+  const { SettingsPage } = load('pages/SettingsPage.ets', {
+    ...kit, ...trail, IOS_PARITY_UI: true, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
+  });
+  for (const source of ['you', 'search']) {
+    const settings = Object.assign(Object.create(SettingsPage.struct.prototype), { livePalette: () => ({}) });
+    const { page } = phone(true, {
+      $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
+      SettingsPage(props) {
+        Object.assign(settings, props);
+        settings.subPage = page.settingsSubPage;
+        settings.trail = page.settingsTrail;
+      },
+    });
+    page.viewportWidth = 1366;
+    page.sidebarOpenWide = true;
+    page.pushShell({ kind: source });
+    const origin = page.topRoute();
+    page.openSettings('appearance');
+    const route = page.topRoute();
+    page.build = () => page.ShellSettings(route);
+    textOn(page);
+    assert.equal(settings.splitRole, 'full', source);
+    assert.deepEqual(page.settingsTrail, []);
+    assert.equal(settings.showDetailBackButton(), true, source);
+    assert.equal(page.showsDetailSidebarToggleOverlay(), false, source);
+    settings.openSub('appIcon');
+    page.settingsSubPage = settings.subPage;
+    page.settingsTrail = settings.trail;
+    assert.equal(settings.showDetailBackButton(), true, source);
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.topRoute(), route);
+    assert.equal(page.settingsSubPage, 'appearance');
+    assert.deepEqual(page.settingsTrail, []);
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.topRoute(), origin);
+  }
+  const legacySettings = Object.assign(Object.create(load('pages/SettingsPage.ets', {
+    ...kit, ...trail, IOS_PARITY_UI: false, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
+  }).SettingsPage.struct.prototype), { livePalette: () => ({}) });
+  const { page: legacy } = phone(false, {
+    $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
+    SettingsPage(props) {
+      Object.assign(legacySettings, props);
+      legacySettings.subPage = legacy.settingsSubPage;
+      legacySettings.trail = legacy.settingsTrail;
+    },
+  });
+  legacy.viewportWidth = 1366;
+  legacy.sidebarOpenWide = true;
+  legacy.openSettings('appearance');
+  legacy.build = () => legacy.ShellSettings(legacy.topRoute());
+  textOn(legacy);
+  assert.equal(legacySettings.splitRole, 'detail');
+  assert.equal(legacySettings.showDetailBackButton(), false);
+  assert.equal(legacy.showsDetailSidebarToggleOverlay(), true);
+});
+
+test('routine repair pushes the global create route with full callbacks and keeps detail scroll and expanded cards on Back', async () => {
+  let composerProps;
+  const { page, store } = phone(true, {
+    NewSessionPage(props) { composerProps = props; },
+    YuyuRoutineCardPage(props) { return props; },
+  });
+  store.workflowOwner = () => 'account';
+  page.build = () => page.ShellLayout();
+
+  // From the Routines tab root on both phone and wide tablet, nav.newSession pushes kind: 'create' with projectPath.
+  for (const width of [390, 1366]) {
+    composerProps = undefined;
+    page.viewportWidth = width;
+    page.sidebarOpenWide = true;
+    page.selectShellTab(2);
+    textOn(page);
+    page.shellNav().newSession('a', '/work/app');
+    textOn(page);
+    assert.equal(page.topRoute()?.kind, 'create');
+    assert.equal(page.topRoute()?.hostId, 'a');
+    assert.equal(page.topRoute()?.projectPath, '/work/app');
+    assert.equal(page.topRoute()?.noProject, false);
+    assert.ok(composerProps, 'NewSessionPage must mount in the detail slot');
+    for (const cb of ['onBack', 'onCreated', 'onCreatedTask', 'onOpenWorkflowLibrary', 'onOpenSession',
+      'onOpenWorktreeSettings', 'onOpenManageAgents', 'onOpenArtifact', 'onOpenArtifactsTab', 'onAddComputer']) {
+      assert.equal(typeof composerProps[cb], 'function', cb);
+    }
+    const rootSlot = all(page, 'Column').find(node => node.id?.[0] === 'shell-root');
+    const detailSlot = all(page, 'Column').find(node => node.id?.[0] === 'shell-detail');
+    assert.equal(detailSlot.visibility[0], 'Visibility.Visible');
+    assert.equal(rootSlot.visibility[0], width === 1366 ? 'Visibility.Visible' : 'Visibility.None');
+    composerProps.onOpenManageAgents('a', 'codex');
+    assert.equal(page.topRoute()?.kind, 'host_agent_detail');
+    assert.equal(page.topRoute()?.agentId, 'codex');
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.topRoute()?.kind, 'create');
+    composerProps.onCreatedTask('a', 'task-1');
+    assert.equal(page.topRoute()?.kind, 'task_detail');
+    assert.equal(page.topRoute()?.taskId, 'task-1');
+    page.clearRoutes();
+  }
+
+  // From routine_detail, pushing create via repair keeps routine_detail mounted underneath so Back preserves state.
+  let detailProps;
+  const { page: detailHost, store: detailStore } = phone(true, {
+    NewSessionPage(props) { composerProps = props; },
+    YuyuRoutineCardPage(props) { detailProps = props; },
+  });
+  detailStore.workflowOwner = () => 'account';
+  detailHost.build = () => detailHost.ShellLayout();
+  detailHost.openRoutine('a', 'daily');
+  const detailRoute = detailHost.topRoute();
+  textOn(detailHost);
+  assert.equal(typeof detailProps.onRepair, 'function');
+  detailProps.onRepair('a', null);
+  const createRoute = detailHost.topRoute();
+  textOn(detailHost);
+  assert.equal(createRoute.kind, 'create');
+  assert.equal(createRoute.hostId, 'a');
+  assert.equal(createRoute.noProject, true);
+  assert.equal(createRoute.projectPath, undefined);
+  assert.deepEqual(detailHost.shellDetails(), [detailRoute, createRoute]);
+  composerProps.onOpenManageAgents('a', 'codex');
+  assert.deepEqual(detailHost.shellDetails(), [detailRoute, detailHost.topRoute()]);
+  assert.equal(detailHost.onBackPress(), true);
+  assert.equal(detailHost.onBackPress(), true);
+  assert.equal(detailHost.topRoute(), detailRoute);
 });

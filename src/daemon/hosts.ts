@@ -305,6 +305,7 @@ export interface HostsOptions {
   privateKey: string
   /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
   deviceKey?: string | null
+  deviceId?: string | null
   /** daemon 出向连接在握手里声明的系统平台文本，缺省为 process.platform。 */
   devicePlatform?: string
   /** 获取当前账号访问令牌，供 Bot 远端桥 account_context 使用。 */
@@ -389,7 +390,7 @@ export class Hosts {
   private readonly pluginHost: PluginHost
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
-  private remoteHostsReady = false
+  private remoteHostsComplete: boolean | null = null // No report yet, partial, or complete.
   private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
@@ -735,7 +736,7 @@ export class Hosts {
           if (this.wantsBotRemoteEvents) {
             this.agent.post({
               type: 'host:bot-remote-event',
-              event: botRemoteSessionUpdateEvent(hostId, summary),
+              event: botRemoteSessionUpdateEvent(hostId, summary, options.deviceId),
             })
           }
           if (this.wantsHostBridgeEvents) {
@@ -833,7 +834,7 @@ export class Hosts {
             own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
           }
         }
-        this.remoteHostsReady = false
+        this.remoteHostsComplete = null
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -1929,7 +1930,7 @@ export class Hosts {
 
   /** Known hosts snapshot once reported by the remote host, or null while not ready yet. */
   knownHostsSnapshot(): KnownHostStatus[] | null {
-    return this.remoteHostsReady ? [...this.remoteHosts] : null
+    return this.remoteHostsComplete === null ? null : this.knownHosts()
   }
 
   /** Sets the local display alias for a known outbound host; false when unknown. */
@@ -2365,6 +2366,7 @@ export class Hosts {
       answer = await handleHostBridgeCall({
         call,
         hosts: this.remoteHosts,
+        knownHosts: this.remoteHostsComplete ? this.knownHostsSnapshot() : null,
         openHostIds: new Set(this.hostPool.openHosts()),
         callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
       })
@@ -2397,7 +2399,9 @@ export class Hosts {
   runBotRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     return handleBotRemoteCall({
       call,
+      deviceId: this.options.deviceId,
       hosts: this.remoteHosts,
+      knownHosts: this.remoteHostsComplete ? this.knownHostsSnapshot() : null,
       openHostIds: new Set(this.hostPool.openHosts()),
       getAccountContext: async () => {
         const accessToken = this.options.accessToken
@@ -2645,7 +2649,9 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
-        this.remoteHostsReady = true
+        // Aliases can use readable entries, but an incomplete report cannot prove unpairing.
+        this.remoteHostsComplete =
+          Array.isArray(message.hosts) && parsed.length === message.hosts.length
         this.setRemoteHosts(parsed)
         break
       }

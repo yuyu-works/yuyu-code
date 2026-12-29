@@ -1,5 +1,7 @@
 import type { Routine } from '@yuyu/kit';
 import type { AppStore } from '../../state/AppStore';
+import type { DraftOptions } from '../../state/ComposerDrafts';
+import type { LiveAgent } from '../../state/LiveSessions';
 import { routineCopy } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import type { RoutineAction } from './YuyuRoutinesModel';
@@ -15,6 +17,28 @@ export function routineRevision(row: Routine): string {
 
 export function routineChanged(language: AppLanguage): string {
   return language === 'zh-CN' ? '定时任务已变化，请重新查看。' : 'This routine has changed. Check it again.';
+}
+
+export function routineRepairDraftOptions(store: AppStore, routine: Routine): DraftOptions {
+  const options: DraftOptions = {
+    hostId: routine.hostId,
+    projectPath: routine.projectPath || undefined,
+    noProject: !routine.projectPath,
+  };
+  const accountId = store.sessionLoginId(routine.hostId, routine.agentId);
+  if (!accountId || store.sessionAgentUnavailable(routine.hostId, routine.agentId)) return options;
+  const live = store.hostAgentsByHost[routine.hostId];
+  if (live !== undefined && !live.some((agent: LiveAgent): boolean => agent.id === routine.agentId)) return options;
+  const rich = store.hostRichAgent(routine.hostId, routine.agentId);
+  if (rich !== undefined && (!rich.available || rich.outdated || rich.state === 'failed' ||
+    rich.signIn === 'required' || rich.signIn === 'expired' || rich.credentialExpired === true ||
+    rich.subscription?.stoppedAt !== undefined || (rich.officialDisabled === true && rich.hasUsableProvider !== true) ||
+    (rich.account !== undefined && !rich.account.signedIn && rich.apiKey?.set !== true))) {
+    return options;
+  }
+  options.agentId = routine.agentId;
+  options.accountId = accountId;
+  return options;
 }
 
 export function openRoutineRequest(store: AppStore, hostId: string, requestId: string): void {

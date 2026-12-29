@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 struct InboxDetailPage: View {
   let initialRoute: InboxDetailRoute
@@ -32,8 +32,6 @@ private struct InboxSenderPage: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @State private var current: InboxDetailRoute
-  @State private var replyText = ""
-  @State private var selectedOptionId: String?
   @State private var busy = false
   @State private var inlineError: String?
   @State private var isPageVisible = false
@@ -103,9 +101,6 @@ private struct InboxSenderPage: View {
     .onChange(of: initialRoute) { _, next in
       selectRoute(next)
     }
-    .onChange(of: current, initial: true) { _, route in
-      prepareDraft(for: route)
-    }
     .onChange(of: autoReadTrigger) { _, _ in
       syncAutoRead()
     }
@@ -121,29 +116,8 @@ private struct InboxSenderPage: View {
       readTracker.reset()
     }
     current = route
-    replyText = ""
     inlineError = nil
-    prepareDraft(for: route)
     syncAutoRead()
-  }
-
-  private func prepareDraft(for route: InboxDetailRoute) {
-    replyText = ""
-    inlineError = nil
-    switch route {
-    case .sender(let hostId, let sender):
-      selectedOptionId = app.agentInbox.senderThread(hostId: hostId, sender: sender)?.latest.recommendedOption?.id
-    case .message(let hostId, let itemId):
-      if let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId),
-        let thread = app.agentInbox.senderThread(hostId: hostId, sender: scoped.item.resolvedSender)
-      {
-        selectedOptionId = thread.latest.recommendedOption?.id
-      } else {
-        selectedOptionId = nil
-      }
-    case .doneBlocking:
-      selectedOptionId = nil
-    }
   }
 
   private func syncAutoRead() {
@@ -175,6 +149,8 @@ private struct InboxSenderPage: View {
   private func senderPage(thread: InboxSenderThread) -> some View {
     let info = InboxSenderInfo.resolve(thread: thread, in: app)
     let item = thread.latest
+    let route = InboxDetailRoute.message(hostId: thread.hostId, itemId: item.id)
+    let draft = app.agentInbox[draft: route]
     let host = info.host
     let replies = app.agentInbox.replies(for: thread)
     let errMsg =
@@ -208,7 +184,7 @@ private struct InboxSenderPage: View {
         }
 
         if let options = item.options, !options.isEmpty {
-          messageOptionsView(item: item, options: options, host: host)
+          messageOptionsView(item: item, options: options, host: host, route: route)
             .padding(.top, 18)
         } else {
           firstVisualPreview(item: item, host: host)
@@ -251,25 +227,28 @@ private struct InboxSenderPage: View {
         showApprovalRow: item.renderKind == .approval && item.status == .open && replies.isEmpty,
         connected: host?.state.isConnected == true,
         busy: busy,
-        text: $replyText,
-        onSend: { text in
+        draft: Binding(
+          get: { app.agentInbox[draft: route] },
+          set: { app.agentInbox[draft: route] = $0 }
+        ),
+        onSend: {
           guard let host else { return }
-          sendReply(host: host, thread: thread, text: text)
+          sendReply(host: host, thread: thread, draft: draft)
         },
         onDone: {
           guard let host else { return }
-          markHandOffDone(host: host, item: item)
+          submitAnswer(host: host, item: item, draft: draft, answer: .approve, label: String(localized: "Done"))
         },
         onApprove: {
           guard let host else { return }
-          submitApproval(host: host, item: item, action: .primary)
+          submitApproval(host: host, item: item, draft: draft, action: .primary)
         },
         onDecline: {
           guard let host else { return }
-          submitApproval(host: host, item: item, action: .decline)
+          submitApproval(host: host, item: item, draft: draft, action: .decline)
         }
       )
-      .id(thread.id)
+      .id(route)
     }
     .yuyuNavigationTitle(
       Text(verbatim: info.name),
@@ -628,14 +607,16 @@ private struct InboxSenderPage: View {
   }
 
   @ViewBuilder
-  private func messageOptionsView(item: AgentInboxItem, options: [AgentInboxOption], host: HostModel?) -> some View {
+  private func messageOptionsView(
+    item: AgentInboxItem, options: [AgentInboxOption], host: HostModel?, route: InboxDetailRoute
+  ) -> some View {
     let isDone = item.status == .done
     let doneOptionId: String? = {
       if case .reply(let opt, _)? = item.done?.answer { return opt }
       return nil
     }()
     let activeId =
-      isDone ? (doneOptionId ?? item.recommendedOption?.id) : (selectedOptionId ?? item.recommendedOption?.id)
+      isDone ? (doneOptionId ?? item.recommendedOption?.id) : app.agentInbox[draft: route].activeOption(for: item)?.id
     let useGrid =
       (item.renderKind == .pick || item.kind == .defaultChosen || item.hasVisualPreviews)
       && options.count <= 3
@@ -648,7 +629,7 @@ private struct InboxSenderPage: View {
           let isOn = option.id == activeId
           Button {
             guard !isDone else { return }
-            withAnimation(.snappy(duration: 0.16)) { selectedOptionId = option.id }
+            withAnimation(.snappy(duration: 0.16)) { app.agentInbox[draft: route].selectedOptionId = option.id }
           } label: {
             VStack(alignment: .leading, spacing: 0) {
               ZStack(alignment: .topTrailing) {
@@ -703,7 +684,7 @@ private struct InboxSenderPage: View {
           let isOn = option.id == activeId
           Button {
             guard !isDone else { return }
-            withAnimation(.snappy(duration: 0.16)) { selectedOptionId = option.id }
+            withAnimation(.snappy(duration: 0.16)) { app.agentInbox[draft: route].selectedOptionId = option.id }
           } label: {
             HStack(alignment: .top, spacing: 10) {
               Text(verbatim: "\(idx + 1)")
@@ -845,53 +826,46 @@ private struct InboxSenderPage: View {
 
   // MARK: - Actions
 
-  private func sendReply(host: HostModel, thread: InboxSenderThread, text: String) {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !busy else { return }
-    busy = true
-    inlineError = nil
-    replyText = ""
-    let optionId = selectedOptionId
-    Task { @MainActor in
-      defer { busy = false }
-      let ok = await app.agentInbox.sendReply(host: host, thread: thread, text: trimmed, optionId: optionId)
-      if !ok {
-        replyText = trimmed
-      }
+  private func canSubmit(host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft) -> Bool {
+    guard !busy, let thread = resolvedThread, thread.hostId == host.id, thread.latest.id == item.id else {
+      return false
     }
+    return app.agentInbox[draft: .message(hostId: host.id, itemId: item.id)] == draft
   }
 
-  private func markHandOffDone(host: HostModel, item: AgentInboxItem) {
-    guard !busy else { return }
+  private func sendReply(host: HostModel, thread: InboxSenderThread, draft: InboxReplyDraft) {
+    guard canSubmit(host: host, item: thread.latest, draft: draft) else { return }
     busy = true
     inlineError = nil
     Task { @MainActor in
       defer { busy = false }
-      _ = await app.agentInbox.answer(
-        host: host,
-        item: item,
-        answer: .approve,
-        label: String(localized: "Done")
-      )
+      _ = await app.agentInbox.sendReply(host: host, thread: thread, draft: draft)
     }
   }
 
-  private func submitApproval(host: HostModel, item: AgentInboxItem, action: AgentInboxApprovalAction) {
-    guard !busy else { return }
+  private func submitAnswer(
+    host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft, answer: AgentInboxAnswer, label: String?
+  ) {
+    guard canSubmit(host: host, item: item, draft: draft) else { return }
     busy = true
     inlineError = nil
-    let submission = AgentInboxApprovalSubmission.resolve(action: action, note: replyText)
+    Task { @MainActor in
+      defer { busy = false }
+      _ = await app.agentInbox.answer(host: host, item: item, answer: answer, draft: draft, label: label)
+    }
+  }
+
+  private func submitApproval(
+    host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft, action: AgentInboxApprovalAction
+  ) {
+    let submission = AgentInboxApprovalSubmission.resolve(action: action, note: draft.reply)
     let label: String? =
       switch submission.label {
       case .approved: String(localized: "Approved")
       case .declined: String(localized: "Declined")
       case nil: nil
       }
-    Task { @MainActor in
-      defer { busy = false }
-      let ok = await app.agentInbox.answer(host: host, item: item, answer: submission.answer, label: label)
-      if ok { replyText = "" }
-    }
+    submitAnswer(host: host, item: item, draft: draft, answer: submission.answer, label: label)
   }
 
   // MARK: - Legacy Done Blocking Record Page
@@ -983,8 +957,8 @@ private struct InboxReplyFooter: View {
   let showApprovalRow: Bool
   let connected: Bool
   let busy: Bool
-  @Binding var text: String
-  let onSend: (String) -> Void
+  @Binding var draft: InboxReplyDraft
+  let onSend: () -> Void
   let onDone: () -> Void
   let onApprove: () -> Void
   let onDecline: () -> Void
@@ -992,7 +966,7 @@ private struct InboxReplyFooter: View {
   @FocusState private var isFocused: Bool
 
   private var trimmed: String {
-    text.trimmingCharacters(in: .whitespacesAndNewlines)
+    draft.reply.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private var canSend: Bool {
@@ -1006,7 +980,7 @@ private struct InboxReplyFooter: View {
           HStack(spacing: 8) {
             ForEach(suggestions.prefix(6), id: \.self) { chip in
               Button {
-                onSend(chip)
+                draft.toggleSuggestion(chip)
               } label: {
                 Text(verbatim: chip)
                   .font(Typography.scaled(16, .medium, relativeTo: .callout))
@@ -1044,7 +1018,8 @@ private struct InboxReplyFooter: View {
           Button(action: onApprove) {
             HStack(spacing: 5) {
               Image(icon: .check).font(Typography.icon(15, .semibold))
-              Text(trimmed.isEmpty ? "Approve" : "Send")
+              let submission = AgentInboxApprovalSubmission.resolve(action: .primary, note: draft.reply)
+              Text(submission.consumesNote ? "Send" : "Approve")
             }
             .font(Typography.scaled(16, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.primaryInk)
@@ -1060,20 +1035,37 @@ private struct InboxReplyFooter: View {
 
       HStack(spacing: 8) {
         HStack(spacing: 8) {
-          TextField("Reply", text: $text)
-            .font(Typography.scaled(17, relativeTo: .body))
-            .tracking(-0.25)
-            .foregroundStyle(Palette.ink)
-            .focused($isFocused)
-            .submitLabel(.send)
-            .onSubmit {
-              if canSend { onSend(trimmed) }
+          Group {
+            if let suggestion = draft.suggestion, !draft.text.isEmpty {
+              Button {
+                draft.toggleSuggestion(suggestion)
+              } label: {
+                HStack {
+                  Text(verbatim: suggestion)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                  Image(icon: .close)
+                }
+              }
+              .buttonStyle(.plain)
+              .accessibilityHint("Cancel")
+            } else {
+              TextField("Reply", text: Binding(get: { draft.reply }, set: { draft.text = $0 }))
+                .focused($isFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                  if canSend { onSend() }
+                }
+                .accessibilityLabel(Text("Reply to \(senderName)"))
             }
-            .accessibilityLabel(Text("Reply to \(senderName)"))
+          }
+          .font(Typography.scaled(17, relativeTo: .body))
+          .tracking(-0.25)
+          .foregroundStyle(Palette.ink)
 
           Button {
             if canSend {
-              onSend(trimmed)
+              onSend()
             } else {
               isFocused = true
             }

@@ -504,6 +504,34 @@ struct BotTypesV2Tests {
     #expect(empty.resolvedTitle(summaryTitle: nil) == nil)
   }
 
+  @Test func kimiPermissionModesRespectEntryCeilingsAndReportedAccess() {
+    let agent = "kimi~work"
+    for level in [BotGrantLevel.read, .write, .commands, .full] {
+      #expect(BotPermissionMode.isAllowed(agentId: agent, mode: "auto", ceiling: level) == (level == .full))
+      #expect(BotPermissionMode.isAllowed(agentId: agent, mode: "yolo", ceiling: level) == (level == .full))
+    }
+    #expect(BotPermissionMode.isAllowed(agentId: "claude-code", mode: "auto", ceiling: .commands))
+    #expect(!BotPermissionMode.isAllowed(agentId: "zcode", mode: "yolo", ceiling: .commands))
+    #expect(BotPermissionMode.isFullAccess("auto", agentId: agent, name: "Auto"))
+    #expect(BotPermissionMode.isFullAccess("yolo", agentId: agent, name: "YOLO"))
+    let choices = ["default", "yolo", "auto"].map { ConfigOption.Choice(value: $0, name: $0) }
+    #expect(BotPermissionMode.defaultMode(choices: choices, level: .commands, agentId: agent) == nil)
+    #expect(BotPermissionMode.defaultMode(choices: choices, level: .full, agentId: agent) == nil)
+
+    func reportedAccess(_ mode: String, ceiling: BotGrantLevel? = nil) -> BotGrantLevel? {
+      let option = ConfigOption(
+        id: "mode", name: "Mode", description: nil, category: .mode, type: "select",
+        value: .string(mode), choices: nil
+      )
+      let request = ceiling.map { BotRequest(id: "r", botId: "b", title: "Test", agentId: agent, level: $0) }
+      return BotWorkApprovalRouting.executionLevel(agentId: agent, request: request, config: [option])
+    }
+    #expect(reportedAccess("auto") == .full)
+    #expect(reportedAccess("yolo") == .full)
+    #expect(reportedAccess("yolo", ceiling: .full) == .full)
+    #expect(reportedAccess("auto", ceiling: .write) == .write)
+  }
+
   @Test func validatesNativePermissionModesAgainstEntryCeilingsAndEncodesStartMode() throws {
     #expect(BotPermissionMode.isAllowed(agentId: "antigravity", mode: "full-access", ceiling: .full))
     #expect(!BotPermissionMode.isAllowed(agentId: "antigravity", mode: "full-access", ceiling: .commands))

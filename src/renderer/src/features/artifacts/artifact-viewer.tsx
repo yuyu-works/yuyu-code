@@ -2433,6 +2433,7 @@ function Viewer(place: ViewerPlace) {
             canvas: shown.canvas !== null,
             project: summary && !summary.scratch ? summary.project : null,
             projectFile: summary?.projectFile ?? null,
+            projectFilePending: summary?.projectFilePending,
             officeFile: summary?.officeFile ?? null,
             sheet: isBook ? bookSheet : isDiagram ? diagramPage : undefined,
             proxy,

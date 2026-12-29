@@ -1,7 +1,7 @@
 import Foundation
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// Outcome tone for completed rows on the Done tab.
 enum InboxDoneOutcomeTone: Hashable, Sendable {
@@ -85,6 +85,17 @@ final class AgentInboxStore {
 
   /// Owning app model used to resolve archived sessions and workflow tasks for Inbox visibility.
   @ObservationIgnored weak var app: AppModel?
+
+  /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
+  private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+
+  subscript(draft route: InboxDetailRoute) -> InboxReplyDraft {
+    get { drafts[route] ?? InboxReplyDraft() }
+    set {
+      let empty = newValue.text.isEmpty && newValue.suggestion == nil && newValue.selectedOptionId == nil
+      drafts[route] = empty ? nil : newValue
+    }
+  }
 
   /// Hosts currently syncing `agentInbox.list`, avoiding redundant duplicate calls.
   @ObservationIgnored private var loadingHosts: Set<String> = []
@@ -195,6 +206,9 @@ final class AgentInboxStore {
     } else if event.allRead == true {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil) }
     }
+    if let itemId = event.removedId {
+      drafts[.message(hostId: hostId, itemId: itemId)] = nil
+    }
   }
 
   func removeHost(_ hostId: String) {
@@ -202,6 +216,10 @@ final class AgentInboxStore {
     doneBlocking.removeAll { $0.hostId == hostId }
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
     sentReplies = sentReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
+    drafts = drafts.filter { route, _ in
+      guard case .message(let owner, _) = route else { return false }
+      return owner != hostId
+    }
   }
 
   /// Refreshes `agentInbox.list` across all connected hosts concurrently (with `finished: true`).
@@ -258,12 +276,14 @@ final class AgentInboxStore {
     Task { @MainActor in
       do {
         let updated = try await host.client.agentInboxMarkRead(id: item.id, unread: unread)
+        guard state.items[key]?.item == optimistic else { return }
         state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
         if !unread {
           await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
         }
       } catch let err as HostRequestError where err.isUnsupportedMethod || err.code == "not_found" {
       } catch {
+        guard state.items[key]?.item == optimistic else { return }
         state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
         errors[key] = host.words(for: error)
       }
@@ -407,10 +427,9 @@ final class AgentInboxStore {
   func sendReply(
     host: HostModel,
     thread: InboxSenderThread,
-    text: String,
-    optionId: String? = nil
+    draft: InboxReplyDraft
   ) async -> Bool {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = draft.reply.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return false }
     let key = "\(host.id)/\(thread.latest.id)"
     errors[key] = nil
@@ -420,8 +439,8 @@ final class AgentInboxStore {
       let ok = await answer(
         host: host,
         item: thread.latest,
-        answer: .reply(option: optionId, text: trimmed),
-        label: nil
+        answer: .reply(option: draft.activeOption(for: thread.latest)?.id, text: trimmed),
+        draft: draft
       )
       if !ok {
         sentReplies[thread.id]?.removeAll { $0.id == entry.id }
@@ -439,6 +458,9 @@ final class AgentInboxStore {
         content: [.text(trimmed)],
         requestId: UUID().uuidString
       )
+      self[draft: .message(hostId: host.id, itemId: thread.latest.id)].didSend(
+        .reply(option: nil, text: trimmed), snapshot: draft
+      )
       return true
     } catch {
       sentReplies[thread.id]?.removeAll { $0.id == entry.id }
@@ -453,12 +475,15 @@ final class AgentInboxStore {
     host: HostModel,
     item: AgentInboxItem,
     answer: AgentInboxAnswer,
+    draft: InboxReplyDraft,
     label: String? = nil
   ) async -> Bool {
     let key = "\(host.id)/\(item.id)"
+    guard let previous = state.items[key]?.item, previous.status == .open, previous.options == item.options else {
+      return false
+    }
     errors[key] = nil
-    let previous = item
-    var optimistic = item
+    var optimistic = previous
     optimistic.status = .done
     optimistic.unread = false
     optimistic.laterAt = nil
@@ -470,13 +495,16 @@ final class AgentInboxStore {
     state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
     do {
       let updated = try await host.client.agentInboxAnswer(id: item.id, answer: answer, label: label)
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
+      guard state.settleAnswer(hostId: host.id, optimistic: optimistic, result: updated) else { return false }
+      if updated.done?.answer == answer {
+        self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
+      }
       await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
       return true
     } catch let err as HostRequestError where err.answeredAlready || err.code == "not_found" {
-      return true
+      return state.items[key]?.item.status == .done
     } catch {
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
+      guard state.settleAnswer(hostId: host.id, optimistic: optimistic, result: previous) else { return false }
       errors[key] = host.words(for: error)
       return false
     }

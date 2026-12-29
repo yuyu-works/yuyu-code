@@ -24,6 +24,7 @@ import type { TeamSummary } from '@shared/teams'
 import { mediumAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useTimedValue } from '@renderer/lib/use-timed-value'
 import {
   applyInstancesSnapshot,
   cancelInstanceSignIn,
@@ -137,7 +138,7 @@ export default function CompanyHomePage() {
   const [certProbe, setCertProbe] = useState<ServerProbeResult | null>(null)
   const [savingCert, setSavingCert] = useState(false)
   const [certError, setCertError] = useState<string | null>(null)
-  const [copiedDetails, setCopiedDetails] = useState(false)
+  const [copiedDetails, setCopiedDetails] = useTimedValue(false, 1800)
 
   useEffect(() => {
     const onOnline = () => setOffline(false)
@@ -259,7 +260,6 @@ export default function CompanyHomePage() {
     try {
       await navigator.clipboard.writeText(markPageFingerprint(lines.join('\n')))
       setCopiedDetails(true)
-      window.setTimeout(() => setCopiedDetails(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }

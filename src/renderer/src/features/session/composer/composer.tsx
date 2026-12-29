@@ -126,6 +126,7 @@ import { runningWorkOf, workItems, type WorkItem } from '@renderer/features/side
 import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
+import { useBotSideQuestions } from '@renderer/stores/sides'
 import { pageIsKept, useKeptPage, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
 import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
@@ -738,6 +739,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
           <ModeSwitchStrip
             key="mode-switch"
             pending={mode.pending}
+            agentId={currentAgentId}
             modeName={choiceWords(mode, mode.pending.value) ?? mode.pending.value}
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
@@ -1326,20 +1328,28 @@ function ComposerInner({
   const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
   const queueKey = steerDefault ? secondaryKey : primaryKey
   const steerKey = steerDefault ? primaryKey : secondaryKey
-  // `/btw` side chat only exists where SidePanelArea is mounted (not Bot chats), while Swarm
-  // mounts in both SidePanelArea and BotWorkbench's Swarm drawer.
+  // Bot chats have a Swarm drawer and can ask questions without a session side panel.
   const sidePanelAvailable = useViewStore(
     (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
   const swarmPaneAvailable = sidePanelAvailable || isBotMain
-  const sideOn = sidePanelAvailable && !side && !isSwarmWorker && session.origin !== 'subagent'
+  const botQuestions = useBotSideQuestions(sessionId)
+  const sideOn =
+    (sidePanelAvailable || botQuestions) && !side && !isSwarmWorker && session.origin !== 'subagent'
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(
     () => builtinCommands(sideOn, t, { hasSwarm: swarmPaneAvailable && swarm.hasSwarm }),
     [sideOn, t, swarmPaneAvailable, swarm.hasSwarm],
   )
-  const commands = useSlashCommands(hostId, builtin, session.commands)
+  const reportedCommands = useSlashCommands(hostId, builtin, session.commands)
+  const commands = useMemo(
+    () =>
+      isBotMain && !sideOn
+        ? reportedCommands.filter((command) => command.name !== 'btw')
+        : reportedCommands,
+    [isBotMain, sideOn, reportedCommands],
+  )
   // Intercept `/swarm board` locally to open the Swarm pane without sending it to the model.
   const openSwarmBoardLocally = (): boolean => {
     if (!swarmPaneAvailable) return false
@@ -1633,6 +1643,7 @@ function ComposerInner({
     ...(botModeOptions ?? {}),
     isDisabled: (choice) => Boolean(keptPage || handover || botModeOptions?.isDisabled?.(choice)),
     scopeKey: optionScopeKey,
+    agentId: modeAgentId,
   })
   const modeControl = side?.mode ?? ownModeControl
 
@@ -2729,6 +2740,7 @@ function ComposerInner({
   }
   const sendHeld = useStableCallback(() => {
     if (!continueHeld.current) {
+      if (botQuestions && !activeDelegate && askBeside()) return
       sendToAgent(live())
       return
     }
@@ -3085,6 +3097,7 @@ function ComposerInner({
         queueKey={queueKey}
         steerKey={steerKey}
         onQueue={() => {
+          if (botQuestions && askBeside()) return
           if (providerSwitch?.mode === 'handoff') {
             showStagedHandoffBlocked(providerSwitch)
             return
@@ -3092,6 +3105,7 @@ function ComposerInner({
           if (!openSwarmBoardLocally()) queue(false)
         }}
         onSteer={() => {
+          if (botQuestions && askBeside()) return
           if (providerSwitch?.mode === 'handoff') {
             showStagedHandoffBlocked(providerSwitch)
             return
@@ -3749,7 +3763,7 @@ function ComposerInner({
           isScratch={isScratch}
           sessionTitleText={session.title}
           agentId={session.agentId}
-          originFullAccess={typeof mode?.value === 'string' && isFullAccessMode(mode.value)}
+          originFullAccess={isFullAccessMode(mode?.value, modeAgentId)}
           initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.

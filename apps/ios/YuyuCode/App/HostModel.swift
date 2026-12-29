@@ -3291,9 +3291,9 @@ final class HostModel: Identifiable {
       supportsDelta: supportsDelta,
       forceFull: !hasLiveSessionSync || !cache.loaded
     )
-    let accountsAt = cache.accountRevision
-    let accountConnection = welcomeGeneration
-    let lists = await client.lists(since: syncToken.since)
+    var accountsAt = cache.accountRevision
+    var accountConnection = welcomeGeneration
+    var lists = await client.lists(since: syncToken.since)
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
       cache.cancelSessionsSync(syncToken)
       return
@@ -3331,15 +3331,27 @@ final class HostModel: Identifiable {
       metadataLists.agents = .failure(CancellationError())
     }
     cache.load(metadataLists, agentsAskedAt: accountsAt)
+    // A quiet resume changes the welcome without starting a new reload. Keep the other
+    // replies and catch up once per outstanding read, even if several welcomes arrived.
+    while accountConnection != welcomeGeneration {
+      accountConnection = welcomeGeneration
+      accountsAt = cache.accountRevision
+      lists.agents = await client.agentListResult()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+      if accountConnection == welcomeGeneration, case .success(let items) = lists.agents {
+        let current = items.filled { id in cache.agents.first { $0.id == id } }
+        cache.loadAgents(current, askedAt: accountsAt)
+      }
+    }
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
     note(lists.gaps, of: [.sessions, .projects, .agents, .agentOptions])
 
     // Apart, since older hosts have no tasks, Bots, or cloud setting fields.
-    let botsConnection = welcomeGeneration
-    let botsAskedAt = cache.botChatsTaken
+    var botsConnection = welcomeGeneration
+    var botsAskedAt = cache.botChatsTaken
     let tasksAskEpoch = cache.listAsked(.tasks, reset: !inPlace)
-    let botsAskEpoch = cache.listAsked(.bots, reset: !inPlace)
+    var botsAskEpoch = cache.listAsked(.bots, reset: !inPlace)
     var tasksAnswered = false
     var botsAnswered = false
     defer {
@@ -3357,11 +3369,12 @@ final class HostModel: Identifiable {
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-    let (work, targets, settings, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
+    let (batch, targets, settings, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
       workRead, targetsList, hostSettings, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
       rdStatusTask
     )
     guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    var work = batch
     if case .success(let tasks) = work.tasks {
       tasksAnswered = true
       let beforeTasks = cache.summaries
@@ -3369,18 +3382,6 @@ final class HostModel: Identifiable {
       let deletedByTasks = cache.deletedSessions(since: beforeTasks)
       client.pictures.forget(sessions: deletedByTasks)
       deletedSessions.formUnion(deletedByTasks)
-    }
-    var botsLoaded = false
-    if case .success(let bots) = work.bots, botsConnection == welcomeGeneration,
-      cache.isPendingList(.bots, epoch: botsAskEpoch)
-    {
-      botsAnswered = true
-      cache.load(bots: bots, askedAt: botsAskedAt)
-      clearUnreadForVisibleBots()
-      botsLoaded = bots.hasSnapshot
-      if !botsLoaded { hasLiveBotsSync = false }
-    } else {
-      hasLiveBotsSync = false
     }
     if let targets { botTargets = targets }
     if settingsAskedAt == settingsRevision {
@@ -3407,12 +3408,27 @@ final class HostModel: Identifiable {
     if let loadedProviders { providers = loadedProviders }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
+    // A welcome can also arrive while waiting for Bot pins. End the old event buffer
+    // before asking again, without dropping events for any overlapping refresh.
+    while botsConnection != welcomeGeneration {
+      cache.listFailed(.bots, epoch: botsAskEpoch)
+      botsConnection = welcomeGeneration
+      botsAskedAt = cache.botChatsTaken
+      botsAskEpoch = cache.listAsked(.bots, reset: false)
+      work.bots = await client.botListResult()
+      guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
+    }
+    if case .success(let bots) = work.bots, cache.isPendingList(.bots, epoch: botsAskEpoch) {
+      botsAnswered = true
+      cache.load(bots: bots, askedAt: botsAskedAt)
+      clearUnreadForVisibleBots()
+      hasLiveBotsSync = bots.hasSnapshot
+    } else {
+      hasLiveBotsSync = false
+    }
     guard !work.isInterrupted else { return }
     note(work.gaps, of: [.tasks, .bots])
-    if botsLoaded, botsConnection == welcomeGeneration {
-      hasLiveBotsSync = true
-      reconcileBotShares()
-    }
+    if botsAnswered { reconcileBotShares() }
     if gaps.isEmpty {
       connectionRecovery.reloadSucceeded(generation: generation)
     } else {

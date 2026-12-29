@@ -412,7 +412,9 @@ export function PermissionEntry({
     () => (permission ? approvalInputOf(entry) : undefined),
     [entry, permission],
   )
-  const inputTruncated = isHostTruncatedInput(approvalInput) || detailsClipped
+  // Clipped command arguments can be a short digest, even for a one-word command.
+  const inputTruncated =
+    isHostClippedText(entry.commandInput) || isHostTruncatedInput(approvalInput) || detailsClipped
   const disallowAlways = risk === 'destructive' || inputTruncated
 
   const sessionAllowTarget = useMemo(() => {
@@ -443,7 +445,7 @@ export function PermissionEntry({
       const rawName = choiceWords(modeOpt, resolved.value) ?? resolved.value
       return {
         buttonLabel: t('permission.card.allowSessionMode', { mode: optionNames.choice(rawName) }),
-        fullAccess: isFullAccessMode(resolved.value),
+        fullAccess: isFullAccessMode(resolved.value, agentId),
       }
     }
     // Gate-only Pi task sessions keep the plain label when loaded without mode choices.
