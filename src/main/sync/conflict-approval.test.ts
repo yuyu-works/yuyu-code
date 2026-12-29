@@ -75,6 +75,75 @@ async function clash(domain: 'mcp' | 'workflows', pendingPull = false) {
   return { gateway, a, b, syncA, syncB, start, conflict, refreshes: () => refreshes }
 }
 
+async function pendingCommand() {
+  const gateway = new FakeSyncGateway()
+  const a = await device()
+  const b = await device()
+  const syncA = manager(a, gateway, 'dev-a', {
+    enabledDomains: ['mcp'],
+    requireExecutableGate: true,
+  })
+  const syncB = manager(b, gateway, 'dev-b', { enabledDomains: ['mcp'] })
+  await syncA.initializeNewKey()
+  await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+  setCommand(a, 'first')
+  await syncA.sync()
+  await syncB.sync()
+  setCommand(b, 'theirs')
+  await syncB.sync()
+  const { pendingApprovals, conflicts } = await syncA.sync()
+  expect(conflicts).toEqual([])
+  expect(pendingApprovals).toMatchObject([{ command: 'theirs' }])
+  return { a, b, syncA, syncB, id: pendingApprovals[0]!.id }
+}
+
+describe('approval of an incoming MCP command', () => {
+  it('keeps a server turned off while the command awaited approval', async () => {
+    const { a, b, syncA, syncB, id } = await pendingCommand()
+    const current = a.settings.get().marketplace.mcp[0]!
+    a.settings.update({ marketplace: { mcpEdit: { put: [{ ...current, on: false }] } } })
+    await syncA.approveExecutables([id])
+    const expected = [{ on: false, spec: { command: 'theirs' } }]
+    expect(a.settings.get().marketplace.mcp).toMatchObject(expected)
+    expect((await syncA.sync()).conflicts).toEqual([])
+    await syncB.sync()
+    expect(b.settings.get().marketplace.mcp).toMatchObject(expected)
+  })
+
+  it('asks again when both commands changed', async () => {
+    const { a, syncA, id } = await pendingCommand()
+    setCommand(a, 'mine')
+    await syncA.approveExecutables([id])
+    expect(a.settings.get().marketplace.mcp).toMatchObject([{ spec: { command: 'mine' } }])
+    const conflicts = await syncA.listConflicts()
+    expect(conflicts).toHaveLength(1)
+    expect(await syncA.listPendingApprovals()).toEqual([])
+    await syncA.resolveConflict(conflicts[0]!.id, 'remote')
+    const pending = await syncA.listPendingApprovals()
+    expect(pending).toMatchObject([{ command: 'theirs' }])
+    await syncA.approveExecutables([pending[0]!.id])
+    expect(a.settings.get().marketplace.mcp).toMatchObject([{ spec: { command: 'theirs' } }])
+  })
+
+  it('retries the merged command without losing independent edits', async () => {
+    const { a, syncA, id } = await pendingCommand()
+    const current = a.settings.get().marketplace.mcp[0]!
+    const edited = { ...current, on: false, title: 'Renamed' }
+    a.settings.update({ marketplace: { mcpEdit: { put: [edited] } } })
+    const apply = a.adapter.applyRemoteChanges.bind(a.adapter)
+    a.adapter.applyRemoteChanges = async ({ upserts }) => ({
+      upserts: upserts.map(({ domain, itemId }) => ({ domain, itemId, status: 'failed' as const })),
+    })
+    await syncA.approveExecutables([id])
+    a.adapter.applyRemoteChanges = apply
+    expect(a.settings.get().marketplace.mcp[0]).toMatchObject({ spec: { command: 'first' } })
+    expect((await syncA.sync()).conflicts).toEqual([])
+    expect(a.settings.get().marketplace.mcp).toMatchObject([
+      { on: false, title: 'Renamed', spec: { command: 'theirs' } },
+    ])
+  })
+})
+
 describe('approval of executable conflict choices', () => {
   it.each(['remote', 'both'] as const)(
     'waits for approval before writing or reloading a workflow (%s)',

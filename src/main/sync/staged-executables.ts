@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { PersistedSyncState } from './manager'
-import type { CollectionItemRecord } from './merge'
+import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems, PortableMcpItem } from './provider'
 import { itemKey } from './rollback-keys'
 
@@ -12,6 +13,64 @@ export interface StagedExecutableEntry {
   record: CollectionItemRecord
   /** Null for a new server, absent on older versions. */
   localMcp?: PortableMcpItem | null
+}
+
+/** Keep independent edits made since staging. The command and its environment
+ * are one field: never assemble a command that neither side approved. */
+export function approvalValue(
+  { domain, localMcp, value }: StagedExecutableEntry,
+  current: PortableMcpItem | undefined,
+): unknown {
+  if (domain !== 'mcp' || localMcp === undefined || isDeepStrictEqual(localMcp, current ?? null))
+    return value
+  if (!localMcp || !current) return isDeepStrictEqual(value, current) ? value : null
+  const before: Record<string, unknown> = localMcp
+  const here: Record<string, unknown> = current
+  const merged: Record<string, unknown> = { ...(value as object) }
+  for (const key of new Set([...Object.keys(before), ...Object.keys(here)])) {
+    if (isDeepStrictEqual(here[key], before[key]) || isDeepStrictEqual(here[key], merged[key]))
+      continue
+    if (!isDeepStrictEqual(before[key], merged[key])) return null
+    if (Object.hasOwn(here, key)) merged[key] = here[key]
+    else delete merged[key]
+  }
+  return merged
+}
+
+/** Retry the merged value if the write fails, keeping the cloud version as the base. */
+export function recordApprovals(
+  state: PersistedSyncState,
+  applied: StagedExecutableEntry[],
+  { mcp }: ExportedSyncItems,
+  deviceId: string,
+  updatedAt: number,
+): void {
+  for (const { approvalId, domain, itemId, record, value } of applied) {
+    const key = itemKey(domain, itemId)
+    const prev = state.items[key]
+    const current = domain === 'mcp' ? mcp[itemId] : undefined
+    const baseChecksum = record.checksum
+    const edited = domain === 'mcp' && !isDeepStrictEqual(record.value, value)
+    state.items[key] = {
+      etag: prev?.etag ?? null,
+      revision: prev?.revision ?? 0,
+      ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
+      gated: false,
+      ...(current ? { pendingLocalChecksum: computeSyncChecksum(current) } : {}),
+      record: edited
+        ? createActiveRecord({
+            domain,
+            itemId,
+            value,
+            deviceId,
+            updatedAt,
+            lamport: ++state.lamport,
+            baseChecksum,
+          })
+        : { ...record, baseChecksum },
+    }
+    delete state.stagedExecutables[approvalId]
+  }
 }
 
 /** A previous run may have pruned the inputs before the server could be installed.

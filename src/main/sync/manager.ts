@@ -100,7 +100,12 @@ import {
 } from './pending-apply'
 import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
-import { recoverPendingInputs, type StagedExecutableEntry } from './staged-executables'
+import {
+  approvalValue,
+  recordApprovals,
+  recoverPendingInputs,
+  type StagedExecutableEntry,
+} from './staged-executables'
 import {
   noteLocalChoices,
   settleLocalChoices,
@@ -2066,24 +2071,34 @@ export class ConfigSyncManager {
         }
       }
       if (pulls.length === 0) return settled
-      const approved = await this.gate.approve(pulls)
+      const rawBefore = await this.options.adapter.readLocalInput()
+      const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
+      const gaps = new SyncGaps(snapshotBefore)
       const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       const stagedList: StagedExecutableEntry[] = []
-      for (const item of approved) {
-        const staged = this.state.stagedExecutables[item.id]
-        if (!staged) continue
-        stagedList.push(staged)
-        batch.upserts.push({
-          domain: staged.domain,
-          itemId: staged.itemId,
-          value: structuredClone(staged.value),
-          approved: true,
-        })
-      }
+      const ready = pulls.filter((id) => {
+        const staged = this.state.stagedExecutables[id]
+        if (!staged) return true
+        const { domain, itemId, record } = staged
+        if (domain === 'mcp' && gaps.has(domain, itemId)) return false
+        const current = snapshotBefore.mcp[itemId]
+        const value = approvalValue(staged, current)
+        if (value === null) {
+          const prev = this.state.items[itemKey(domain, itemId)]!
+          this.keepConcurrentChange(
+            { state: this.state, now: this.now(), conflicts: [] },
+            { ...prev, gated: false, record },
+            current,
+          )
+          return false
+        }
+        stagedList.push({ ...staged, value })
+        batch.upserts.push({ domain, itemId, value: structuredClone(value), approved: true })
+        return true
+      })
+      const approved = await this.gate.approve(ready)
 
       if (batch.upserts.length > 0) {
-        const rawBefore = await this.options.adapter.readLocalInput()
-        const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
         recoverPendingInputs(this.state, snapshotBefore)
         await this.backupStore.createBackup({
           reason: 'pre-approval-apply',
@@ -2096,24 +2111,10 @@ export class ConfigSyncManager {
         })
         const applyResult = await this.applyLocally(batch)
 
-        for (const staged of stagedList) {
-          const key = itemKey(staged.domain, staged.itemId)
-          const prev = this.state.items[key]
-          this.state.items[key] = {
-            etag: prev?.etag ?? null,
-            revision: prev?.revision ?? 0,
-            ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-            gated: false,
-            record: {
-              ...structuredClone(staged.record),
-              baseChecksum: staged.record.checksum,
-            },
-          }
-          delete this.state.stagedExecutables[staged.approvalId]
-        }
+        recordApprovals(this.state, stagedList, snapshotBefore, this.options.deviceId, this.now())
         this.recordApplyOutcomes(batch.upserts, applyResult)
-        await this.saveState()
       }
+      await this.saveState()
 
       return [...settled, ...approved]
     })
@@ -4904,7 +4905,7 @@ export class ConfigSyncManager {
   }
 
   private keepConcurrentChange(
-    round: SyncRound,
+    round: Pick<SyncRound, 'state' | 'now' | 'conflicts'>,
     entry: PersistedItemState,
     current: unknown,
   ): void {
@@ -5268,7 +5269,7 @@ export class ConfigSyncManager {
 
   /** Keeps `mine` here and asks the user between it and the cloud's record in `entry`. */
   private holdConflict(
-    round: SyncRound,
+    round: Pick<SyncRound, 'state' | 'now' | 'conflicts'>,
     entry: PersistedItemState,
     mine: CollectionItemRecord,
   ): void {
