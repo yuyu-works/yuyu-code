@@ -42,8 +42,8 @@ export const RELAY_TOKEN_RENEW_MS = 10 * 60 * 1000;
 export const SELF_HOSTED_MAX_TOKEN_LIFETIME_S = 15 * 60;
 
 export interface AccountInstanceConfig {
-  /** Received on the pinned connection, only after checking the installation identity. */
-  onDiscovery?: (document: InstanceDiscoveryDocument) => void;
+  /** Reserve the order before sending. Deliver only a verified document from this installation. */
+  beginDiscovery?: () => (document: InstanceDiscoveryDocument) => void;
   /** Recheck existing routes before observers reconnect with the new account. */
   onAccountChanged?: () => void;
   instanceId: string;
@@ -603,8 +603,6 @@ function boundedClientInfo(client: ClientInfo): ClientInfo {
 }
 
 export class AccountService {
-  private discoveryRequest: number = 0;
-  private appliedDiscovery: number = 0;
   private transport: AccountTransport;
   private now: () => number;
   private instance: AccountInstanceConfig;
@@ -674,7 +672,7 @@ export class AccountService {
   }
 
   private async discover(): Promise<InstanceDiscoveryDocument> {
-    const request = ++this.discoveryRequest;
+    const accept = this.instance.beginDiscovery?.();
     const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
     const discovery = parseInstanceDiscovery(answer, this.instance.origin);
     if (!discovery.ok) {
@@ -683,11 +681,7 @@ export class AccountService {
     // The official service is known by its address. The ID this app has for it is not its own.
     if (this.instance.mode === 'self-hosted') {
       if (discovery.document.instanceId !== this.instance.instanceId) throw new AccountError('instance_mismatch');
-      // Sign-in and team receipt verification share discovery. An older response can arrive last.
-      if (request > this.appliedDiscovery) {
-        this.instance.onDiscovery?.(discovery.document);
-        this.appliedDiscovery = request;
-      }
+      accept?.(discovery.document);
     }
     return discovery.document;
   }

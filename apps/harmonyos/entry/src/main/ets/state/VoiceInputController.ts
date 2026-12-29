@@ -41,6 +41,7 @@ interface VoiceInputPort {
   canCapture(): boolean;
   draft(): VoiceDraft;
   insert(text: string, caret: number): void;
+  suspended?(original: VoiceDraft, text: string): void;
   interrupted?(original: VoiceDraft, text: string, owner: string): void;
   changed(): void;
 }
@@ -79,7 +80,11 @@ export class VoiceInputController {
   private current(id: number, original: VoiceDraft): boolean {
     if (id !== this.generation) return false;
     const draft = this.port.draft();
-    if (!this.port.canCapture() || draft.target !== original.target || draft.text !== original.text) {
+    if (!this.port.canCapture()) {
+      this.stopForAccount();
+      return false;
+    }
+    if (draft.target !== original.target || draft.text !== original.text) {
       this.cancel();
       return false;
     }
@@ -183,7 +188,7 @@ export class VoiceInputController {
   interrupt(reason: 'inactive' | 'background' | 'locked'): void {
     // The system permission dialog takes focus before there is a recording.
     if (reason === 'inactive' && this.phase === 'permission') return;
-    this.cancel();
+    this.stopForAccount();
   }
 
   cancel(): void {
@@ -192,13 +197,19 @@ export class VoiceInputController {
 
   /** Even during finish-and-send, recover only words already received and never use the new editor. */
   accountChanged(owner: string): void {
+    this.stopForAccount(owner);
+  }
+
+  private stopForAccount(owner?: string): void {
     const original = this.original;
     if (!this.active || !original) return;
     const words = this.words + this.preview;
     const at = this.insertionPoint(original);
     const text = original.text.slice(0, at) + words + original.text.slice(at);
     this.end('idle', true, (): void => {
-      if (words.length > 0) this.port.interrupted?.(original, text, owner);
+      if (!words.length) return;
+      if (owner === undefined) this.port.suspended?.(original, text);
+      else this.port.interrupted?.(original, text, owner);
     });
   }
 

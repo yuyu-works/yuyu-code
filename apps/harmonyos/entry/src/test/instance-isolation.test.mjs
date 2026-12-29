@@ -1083,17 +1083,23 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     Date: clock,
     TEAM_INSTANCES,
     preferences: {
+      removePreferencesFromCacheSync: () => {},
       getPreferencesSync: () => {
         if (wired.prefsUnreadable) throw new Error('unreadable');
         return {
-          hasSync: (k) => wired.prefs.has(k),
-          getSync: (k, def) => (wired.prefs.has(k) ? wired.prefs.get(k) : def),
+          hasSync: k => !wired.missingRegistry && wired.prefs.has(k),
+          getSync: (k, def) => !wired.missingRegistry && wired.prefs.has(k) ? wired.prefs.get(k) : def,
           putSync: (k, v) => { wired.prefs.set(k, v); },
           flush: async () => {},
         };
       },
     },
-    fileIo: { accessSync: fs.existsSync },
+    fileIo: {
+      accessSync: fs.existsSync,
+      listFileSync: fs.readdirSync,
+      statSync: fs.statSync,
+      readTextSync: path => fs.readFileSync(path, 'utf8'),
+    },
     pinnedInstanceHttpRequest: async (origin, cert, method, path, headers, body) => {
       const request = { origin, fp: cert.fingerprintSha256, method, path, headers, body };
       wired.pinnedRequests.push(request);
@@ -1116,6 +1122,10 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     getAppVersionName: () => '0.1.21',
     botAvatarImageStore: { clearMemory() {}, async pendingDiskWrites() {} },
     purgeInstanceCache: () => {},
+    purgeInstanceShares: async (scope, clear) => {
+      await wired.purgeShares?.(scope);
+      await clear(scope, []);
+    },
     purgeInstanceDrafts: scope => wired.purgeDrafts?.(scope),
     setDeviceCacheScope: () => {},
     LiveHost: { purgeScopeHosts: async () => {} },
@@ -1210,7 +1220,7 @@ async function wiredWithCompany(t, prefix) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const wired = createWiredInstances();
   const store = new wired.InstanceStore();
-  store.initialize({}, dir, null);
+  store.initialize({ preferencesDir: dir }, dir, null);
   wired.account.initializeAccount(dir);
   const probe = await companyProbe(dir, prefix, COMPANY_A_ORIGIN, COMPANY_A_ID);
   const company = await addCompany(wired, store, probe, COMPANY_A_ORIGIN);
@@ -1413,6 +1423,170 @@ test('a sign-in is settled by the server it began at, whichever is in use when t
   assert.equal(wired.logged.length, 1);
 });
 
+test('a relay update during device revocation preserves the pending removal across restart', async t => {
+  const { wired, dir, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-remove-policy-');
+  const server = renewingServer(wired);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  const check = heldReply();
+  wired.probeQueue.push(() => check.reply);
+  const checking = store.recheckActiveCompanyServer();
+  const late = heldReply();
+  const companyRequest = wired.company;
+  wired.company = () => late.reply;
+  const signed = session.service.signer().catch(error => error.code);
+  await settle();
+  wired.company = companyRequest;
+  const relay = 'https://new.corp.example';
+  const discovery = kit.parseInstanceDiscovery(discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, {
+    policy: { version: 2, allowedRelayOrigins: [relay] },
+  }), COMPANY_A_ORIGIN).document;
+  const saved = () => JSON.parse(wired.prefs.get('registryJson'));
+  let answer;
+  store.onServerLeaving = async () => {
+    late.send({ status: 200, body: discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, {
+      policy: { version: 2, allowedRelayOrigins: [relay] },
+    }) });
+    answer = await signed;
+    check.send({ ...probe, discovery });
+    await checking;
+  };
+  store.onServerRemoved = async () => { throw new Error('locked'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(saved().pendingRemovals, [company.id]);
+  assert.equal(answer.instanceId, COMPANY_A_ID, 'the device can still check its revocation receipt');
+  const again = restart(wired, dir);
+  assert.equal(again.switchInstance(company.id).ok, false);
+  const cleared = [];
+  again.onServerRemoved = async scope => { cleared.push(scope); };
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+});
+
+test('relay changes on the active server cannot undo removal of a different installation', async t => {
+  const { wired, store, company, session, dir } = await wiredWithCompany(t, 'yuyu-remove-other-');
+  const probe = await companyProbe(dir, 'unrelated', COMPANY_B_ORIGIN, COMPANY_B_ID);
+  const other = await addCompany(wired, store, probe, COMPANY_B_ORIGIN);
+  const server = renewingServer(wired);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  const relay = 'https://removed.example';
+  server.says = { policy: { version: 1, allowedRelayOrigins: [relay] } };
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  assert.ok(wired.gates.ownRelay(relay));
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const flush = store.prefs.flush;
+  store.prefs.flush = async () => {
+    store.prefs.flush = flush;
+    entered.resolve();
+    await resume.promise;
+  };
+  const removing = store.removeCompanyServer(other.id);
+  await entered.promise;
+  server.says = { policy: { version: 1, allowedRelayOrigins: [] } };
+  await session.service.signer();
+  assert.equal(wired.gates.ownRelay(relay), false);
+  resume.resolve();
+  assert.equal(await removing, true);
+  const disk = wired.prefs.get('registryJson');
+  assert.ok(!disk.includes(COMPANY_B_ORIGIN));
+  assert.ok(!disk.includes(relay));
+});
+
+test('account discovery and manual rechecks order relay lists by request, even when the list is empty', async t => {
+  const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-ordered-relays-');
+  const server = renewingServer(wired);
+  const a = 'https://a.corp.example';
+  const b = 'https://b.corp.example';
+  const list = (...origins) => ({ policy: { version: 1, allowedRelayOrigins: origins } });
+  const answer = (...origins) => discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, list(...origins));
+  const checkResult = (...origins) => ({
+    ...probe, discovery: kit.parseInstanceDiscovery(answer(...origins), COMPANY_A_ORIGIN).document,
+  });
+  server.says = list(a, b);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  const companyRequest = wired.company;
+  for (const allowed of [[a], [], []]) {
+    const early = heldReply();
+    wired.company = () => early.reply;
+    const signing = session.service.signer();
+    await settle();
+    wired.company = companyRequest;
+    wired.probeQueue.push(() => checkResult(...allowed));
+    await store.recheckActiveCompanyServer();
+    assert.equal(wired.gates.ownRelay(b), false);
+    early.send({ status: 200, body: answer(a, b) });
+    await signing;
+    assert.equal(wired.gates.ownRelay(b), false);
+    assert.equal(wired.gates.ownRelay(a), allowed.includes(a));
+  }
+  // An earlier answer landing first must not invalidate the newer check in flight.
+  const first = heldReply();
+  wired.company = () => first.reply;
+  const signing = session.service.signer();
+  await settle();
+  wired.company = companyRequest;
+  const second = heldReply();
+  wired.probeQueue.push(() => second.reply);
+  const checking = store.recheckActiveCompanyServer();
+  first.send({ status: 200, body: answer(b) });
+  await signing;
+  assert.equal(wired.gates.ownRelay(b), true);
+  second.send(checkResult(a));
+  await checking;
+  assert.equal(wired.gates.ownRelay(b), false);
+  assert.equal(wired.gates.ownRelay(a), true);
+});
+
+test('certificate confirmation participates in the same request order as account discovery', async t => {
+  const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-cert-relays-');
+  const server = renewingServer(wired);
+  const a = 'https://a.corp.example';
+  const b = 'https://b.corp.example';
+  const list = (...origins) => ({ policy: { version: 1, allowedRelayOrigins: origins } });
+  const body = (...origins) => discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, list(...origins));
+  const check = (...origins) => {
+    wired.probeQueue.push(() => ({ ...probe, discovery: kit.parseInstanceDiscovery(body(...origins), COMPANY_A_ORIGIN).document }));
+    return store.probeCompanyServer(COMPANY_A_ORIGIN);
+  };
+  server.says = list(a, b);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  const pending = await check(a, b);
+  server.says = list(a);
+  await session.service.signer();
+  assert.equal(wired.gates.ownRelay(b), false);
+  store.acknowledgeUnchangedCertificate(pending);
+  assert.equal(wired.gates.ownRelay(b), false);
+
+  const late = heldReply();
+  const companyRequest = wired.company;
+  wired.company = () => late.reply;
+  const signing = session.service.signer();
+  await settle();
+  wired.company = companyRequest;
+  assert.ok(store.acknowledgeUnchangedCertificate(await check()));
+  late.send({ status: 200, body: body(a, b) });
+  await signing;
+  assert.equal(wired.gates.ownRelay(a), false);
+  assert.equal(wired.gates.ownRelay(b), false);
+
+  const earlier = await check(a, b);
+  server.says = list(a);
+  await session.service.signer();
+  store.confirmAndSelectCompanyServer(earlier, probe.certificate.fingerprintSha256);
+  assert.equal(wired.gates.ownRelay(b), false);
+});
+
 test('company relay policy precedes the first signed-in reconnect and takes back only withdrawn sockets', async (t) => {
   const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-relay-rules-');
   const server = renewingServer(wired);
@@ -1564,7 +1738,7 @@ test('a changed certificate holds up a renewed sign-in, which goes on once the c
 /** Starts the app again over the same stored data. */
 function restart(wired, dir, managed = null) {
   const store = new wired.InstanceStore();
-  store.initialize({}, dir, managed);
+  store.initialize({ preferencesDir: dir }, dir, managed);
   return store;
 }
 
@@ -1806,6 +1980,46 @@ test('re-adding a server waits for its cleanup and cannot reopen it after a fail
   assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
 });
 
+test('a cold preferences miss cannot replace a pending removal with an empty registry', async t => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-cold-miss-');
+  store.onServerRemoved = async () => { throw new Error('locked'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  const saved = wired.prefs.get('registryJson');
+  fs.writeFileSync(join(dir, 'yuyu-instances'),
+    '<preferences version="1.0"><string key="registryJson">' + saved + '</string></preferences>');
+  wired.missingRegistry = true;
+  const again = restart(wired, dir);
+  assert.equal(again.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+  assert.equal(wired.prefs.get('registryJson'), saved);
+  wired.missingRegistry = false;
+  assert.equal(again.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals, [company.id]);
+  const cleared = [];
+  again.onServerRemoved = async scope => { cleared.push(scope); };
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+});
+
+test('only an empty store or the legacy choice can start without a registry, including after retry', t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-first-choice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wired = createWiredInstances();
+  wired.prefsUnreadable = true;
+  const fresh = restart(wired, dir);
+  wired.prefsUnreadable = false;
+  assert.equal(fresh.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  wired.prefs.clear();
+  const path = join(dir, 'yuyu-instances');
+  fs.writeFileSync(path, '<?xml version="1.0" encoding="UTF-8"?>\n<preferences version="1.0"/>');
+  assert.equal(restart(wired, dir).isOnboardingPending(), true);
+  wired.prefs.set('serverChosen', true);
+  fs.writeFileSync(path, '<preferences version="1.0"><boolean key="serverChosen" value="true"/></preferences>');
+  assert.equal(restart(wired, dir).isOnboardingPending(), false);
+  fs.writeFileSync(path + '.bak', 'unreadable');
+  assert.equal(restart(wired, dir).switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+  assert.equal(wired.prefs.has('registryJson'), false);
+});
+
 test('a failed registry flush does not discard a server or start deleting its files', async (t) => {
   const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-remove-flush-');
   assert.equal(store.switchInstance(company.id).ok, true);
@@ -1931,6 +2145,22 @@ test('removing one installation clears all its addresses before reuse while keep
   assert.equal((await addCompany(wired, again, probe, COMPANY_A_ORIGIN)).id, company.id);
   assert.deepEqual(removed.slice(2), [company.id, company.id]);
   assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
+});
+
+test('unavailable offline shares keep the company pending until cleanup can finish', async t => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-remove-shares-');
+  store.onServerRemoved = async () => {};
+  wired.purgeShares = async () => { throw new Error('unreadable'); };
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  const saved = () => JSON.parse(wired.prefs.get('registryJson'));
+  assert.deepEqual(saved().pendingRemovals, [company.id]);
+  const again = restart(wired, dir);
+  const cleared = [];
+  wired.purgeShares = async scope => { cleared.push(scope); };
+  again.onServerRemoved = async () => {};
+  await again.retryRemovals();
+  assert.deepEqual(cleared, [company.id]);
+  assert.deepEqual(saved().pendingRemovals ?? [], []);
 });
 
 test('a failed company draft cleanup stays pending before the same installation can return', async t => {
@@ -2059,7 +2289,7 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   const old = '{"version":1,"pendingRemovals":["inst_aaaaaaaaaaaaaaaaaaaaaaaa"]}';
   wired.prefs.set('registryJson', old);
   const store = new wired.InstanceStore();
-  store.initialize({}, dir, null);
+  store.initialize({ preferencesDir: dir }, dir, null);
   wired.account.initializeAccount(dir);
   wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1));
   const teams = wireTeams(wired, store, { TEAM_INSTANCES: false });
@@ -2379,7 +2609,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
 
   const store = new InstanceStore();
   // Initialize InstanceStore BEFORE initializeAccount (mirroring EntryAbility order) — must NOT emit transient 'storage' error!
-  store.initialize({}, dir, null);
+  store.initialize({ preferencesDir: dir }, dir, null);
   assert.notEqual(acctMod.accountSession.state.error, 'storage', 'init before initializeAccount must not emit transient storage error');
   acctMod.initializeAccount(dir);
 
@@ -2491,7 +2721,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   // 5. Cold-start managed lock on fresh device + legacy official vault -> stays locked out of Official (zero public egress)
   fs.writeFileSync(join(dir, 'account-v1.sealed'), 'legacy-official-vault');
   const managedStore = new InstanceStore();
-  managedStore.initialize({}, dir, {
+  managedStore.initialize({ preferencesDir: dir }, dir, {
     kind: 'valid',
     policy: { policyVersion: 1, lockedInstanceOrigin: COMPANY_A_ORIGIN },
     reason: '',
@@ -2504,7 +2734,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
 
   // 6. Corrupted read-only managed config fails closed on cold start (zero public egress, blocks probe/switch)
   const corruptedStore = new InstanceStore();
-  corruptedStore.initialize({}, dir, { kind: 'corrupted', policy: null, reason: 'invalid_managed_policy' });
+  corruptedStore.initialize({ preferencesDir: dir }, dir, { kind: 'corrupted', policy: null, reason: 'invalid_managed_policy' });
   assert.equal(corruptedStore.isManagedCorrupted(), true);
   assert.equal(corruptedStore.activePolicy().policyBlocked, true);
   assert.equal(corruptedStore.activePolicy().allowOfficialAccount, false);
@@ -2514,7 +2744,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   // 7. Corrupted stored registry on cold start with legacy official vault -> enters recovery lock (zero public egress)
   wired.prefs = new Map([['registryJson', '{"version":1,"activeId":"inst_missing","instances":[]}'], ['serverChosen', true]]);
   const recoveryStore = new InstanceStore();
-  recoveryStore.initialize({}, dir, null);
+  recoveryStore.initialize({ preferencesDir: dir }, dir, null);
   assert.equal(recoveryStore.isRegistryRecoveryPending(), true);
   assert.equal(recoveryStore.activePolicy().policyBlocked, true);
   assert.equal(recoveryStore.activePolicy().allowOfficialRelay, false);

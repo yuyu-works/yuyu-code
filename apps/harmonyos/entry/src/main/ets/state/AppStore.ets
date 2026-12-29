@@ -846,6 +846,7 @@ import {
 } from './OfflineShareStore';
 import {
   boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
+  workflowNoteOnServer,
 } from './ComposerDrafts';
 import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
@@ -7928,6 +7929,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   loadOfflineBotShares(): void {
     const reader = beginOfflineShareLoad();
+    reader.forgetScope = (scope: string): void => {
+      this.botShareClaims.forEach((claim: BotShareClaim, id: string): void => {
+        if (claim.item.scope === scope) this.botShareClaims.delete(id);
+      });
+      this.botShares?.forgetScope(scope);
+    };
     this.shareReader = reader;
     if (!reader.pending) {
       this.restoreOfflineBotShares();
@@ -8292,6 +8299,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         for (let i = 0; i < records.length; i++) ids[indexes[i]] = records[i].id;
         const next: SessionDraft = { text: previous ? draft.text : text, held: [], sharedFileIds: ids,
           shareSends: draft.shareSends, attachments: records, attachmentHost: hostId, options };
+        if (share.owner.startsWith('["inst_')) next.shareOwner = NEW_SESSION_DRAFT_PREFIX + share.owner;
         this.updateDraft(key, next);
         if (moving) this.attachmentDrafts.delete(key);
         this.attachmentBox(key, hostId).replaceRecords(records);
@@ -12770,12 +12778,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  forgetCompanyDrafts(scope: string): void {
+  forgetCompanyDrafts(scope: string, shareIds: string[] = []): void {
+    this.workflowNotes.forEach((note: WorkflowNote, id: string): void => {
+      if (!workflowNoteOnServer(id, scope)) return;
+      note.retire();
+      this.workflowNotes.delete(id);
+      this.tileWatchers.delete(id);
+    });
     this.drafts.forgetCompany(scope, (id: string): void => {
       this.tileWatchers.delete(id);
       // The current server can have pictures under the same host and attachment ids.
       this.discardSessionDraft(id, true, false);
-    });
+    }, shareIds);
   }
 
   private discardSessionDraft(fullSessionId: string, removingHost: boolean = false, clearPictures: boolean = true): void {

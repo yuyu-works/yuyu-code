@@ -6,6 +6,7 @@ import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts'
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as kit from '@yuyu/kit';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { launch } from './external-arrival.mjs';
 
 const secret = 'fake-voice-canary-Q4TR9';
 const spoken = 'dictation-canary-7359';
@@ -82,16 +83,57 @@ test('losing the active server also stops speech while the server list needs rec
   assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice')]);
 });
 
-test('the personal account still uses its original voice reset without draft recovery', () => {
-  const { vault } = vaultFixture();
-  const old = [];
+for (const [event, state] of [['profile change', account('bob')], ['sign out', { status: 'signedOut' }]]) {
+  test('personal dictation is recovered before publishing a ' + event + ' with teams off', () => {
+    const { vault } = vaultFixture();
+    vault.bind('', account('alice'));
+    const events = [];
+    let publish;
+    const { ability } = launch({}, {
+      TEAM_INSTANCES: false, voiceVault: vault, accountScopeKey: () => '',
+      accountAvatarStore: { ensureStorageInitialized() {}, onAccountState() {} },
+      observeCardAccount() {},
+      observeAccountState(after, before) {
+        publish = state => { before(state); events.push('published'); after(state); };
+      },
+    });
+    ability.onCreate({});
+    vault.watch(() => events.push('revoked'));
+    vault.watchAccount(owner => events.push(owner));
+    publish(state);
+    assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice'), 'published', 'revoked']);
+  });
+}
+
+test('personal dictation and credentials are untouched by a same-account refresh', () => {
+  for (const scope of ['', 'official']) {
+    const { vault } = vaultFixture();
+    vault.bind(scope, account('alice'));
+    vault.save(grant(), true);
+    const before = vault.revision;
+    const events = [];
+    vault.watch(() => events.push('revoked'));
+    vault.watchAccount(owner => events.push(owner));
+    vault.bind(scope, { status: 'loading' });
+    vault.bind(scope, { ...account('alice'), busy: true });
+    vault.bind(scope, account('alice'));
+    assert.deepEqual(events, []);
+    assert.equal(vault.revision, before);
+    assert.equal(vault.load().selected, true);
+    vault.bind(scope, account('bob'));
+    assert.deepEqual(events, [kit.newSessionDraftKey('official', 'alice'), 'revoked']);
+  }
+});
+
+test('the first personal sign-in never offers to restore guest dictation', () => {
+  const { restart } = vaultFixture();
+  const vault = restart();
   const interrupted = [];
-  vault.watch(() => old.push('cancel'));
   vault.watchAccount(owner => interrupted.push(owner));
-  vault.bind('official', account('bob'));
-  vault.bind('official', { status: 'signedOut' });
+  vault.bind('', { status: 'signedOut' });
+  vault.bind('', { status: 'signingIn' });
+  vault.bind('', account('alice'));
   assert.deepEqual(interrupted, []);
-  assert.deepEqual(old, ['cancel', 'cancel']);
 });
 
 test('the unlocked, device-only asset keeps the selected login and consent, never UI storage', () => {

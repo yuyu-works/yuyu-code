@@ -119,3 +119,121 @@ test('cached, pending and queued company drafts cannot reappear after removal', 
   assert.equal(disk.has(first), false);
   assert.ok(!disk.get('h1/s').includes('private'));
 });
+
+test('server removal retires workflow notes and exclusive share drafts, including older pairings', async () => {
+  const suffix = JSON.stringify([scope, 'alice']);
+  const id = 'h1/workflow/task/' + suffix;
+  const share = 'new-session:share-one';
+  const keep = new Map([
+    ['h1/workflow/task/' + JSON.stringify(['official', 'alice']), record('personal')],
+    ['h1/workflow/task/' + JSON.stringify(['inst_1123456789abcdef01234567', 'alice']), record('other')],
+    ['h1/session/' + suffix, record('not a workflow')],
+    ['new-session:share-two', record('shared')],
+    ['/h1/', JSON.stringify({ current: 3, pending: false })],
+  ]);
+  const disk = new Map([...keep, [id, record('company')], [id + '.unreadable', '{'],
+    ['/h1/3/workflow/task/' + suffix, record('paired')],
+    ['/h1/2/workflow/another/' + JSON.stringify([scope, 'bob']) + '.unreadable', '{'],
+    [share, record('share')], [share + '.unreadable', '{']]);
+  const storage = device(disk);
+  const { store } = openApp(new Map(), {
+    PreferencesDraftStorage: storage.PreferencesDraftStorage, currentHostStorageScope: () => scope,
+  });
+  store.signedInAccount = 'alice';
+  store.draftStorage.watchRemoval((scope, ids) => store.forgetCompanyDrafts(scope, ids));
+  const note = store.workflowNote('h1', 'task');
+  assert.equal(note.text(), 'paired');
+  note.write('pending');
+  store.drafts.change(share, { text: 'editing' });
+  const waiting = Promise.withResolvers();
+  const sent = [];
+  const sending = note.send(() => waiting.promise, async words => sent.push(words));
+  await storage.purgeInstanceDrafts(scope, ['share-one']);
+  assert.deepEqual(disk, keep);
+  waiting.resolve('step');
+  await sending;
+  note.write('late');
+  assert.deepEqual(sent, []);
+  assert.notEqual(store.workflowNote('h1', 'task'), note);
+  assert.equal(store.workflowNote('h1', 'task').text(), '');
+  assert.equal(store.drafts.load(share).text, '');
+  assert.deepEqual(disk, keep);
+});
+
+for (const before of ['', 'already typed']) {
+  test('a failed voice flush restores the ' + (before ? 'previous' : 'missing') + ' key before a different account saves', async () => {
+    const disk = new Map(before ? [['h1/s', record(before)]] : []);
+    const prior = disk.get('h1/s');
+    const storage = device(disk);
+    const cache = new drafts.ComposerDrafts(new storage.PreferencesDraftStorage(), () => {});
+    cache.selectVoiceOwner(owner);
+    cache.open('h1/s');
+    storage.prefs.writeError = true;
+    const saving = cache.keepVoice(owner, 'h1/s', before, before + 'private');
+    cache.selectVoiceOwner(other);
+    assert.equal(await saving, false);
+    assert.equal(disk.get('h1/s'), prior);
+    storage.prefs.writeError = false;
+    cache.change(other, { text: 'other account' });
+    assert.ok(await cache.save(other));
+    assert.equal(JSON.parse(disk.get(other)).text, 'other account');
+    assert.equal(disk.get('h1/s'), prior);
+    cache.selectVoiceOwner(owner);
+    assert.equal(cache.load('h1/s').text, before);
+  });
+}
+
+test('a failed legacy voice flush restores both records before the next queued write', async () => {
+  const original = new Map([['new-session', record('legacy')], ['new-session.owner', owner], [owner, record('second')]]);
+  const disk = new Map(original);
+  const storage = device(disk);
+  const draftsOnDisk = new storage.PreferencesDraftStorage();
+  const flush = storage.prefs.flush;
+  storage.prefs.flush = async () => {
+    storage.prefs.flush = flush;
+    throw new Error('full');
+  };
+  const failed = draftsOnDisk.write(owner, record('private'), true);
+  const next = draftsOnDisk.write(other, record('saved'));
+  await assert.rejects(failed, /full/);
+  await next;
+  assert.deepEqual(disk, new Map([...original, [other, record('saved')]]));
+});
+
+test('a draft flush queued during an account change does not retry failed dictation', async () => {
+  const disk = new Map([[owner, record('before')]]);
+  const storage = device(disk);
+  const cache = new drafts.ComposerDrafts(new storage.PreferencesDraftStorage(), () => {});
+  const flush = storage.prefs.flush;
+  storage.prefs.flush = async () => {
+    storage.prefs.flush = flush;
+    throw new Error('full');
+  };
+  cache.selectVoiceOwner(owner);
+  cache.open(owner);
+  const saving = cache.keepVoice(owner, owner, 'before', 'before private');
+  cache.selectVoiceOwner(other);
+  const leaving = cache.save(owner);
+  assert.equal(await saving, false);
+  await leaving;
+  assert.equal(JSON.parse(disk.get(owner)).text, 'before');
+});
+
+test('a company share draft still belongs to its sender after its inbox item has gone', async () => {
+  const id = 'new-session:share-closed';
+  const keep = new Map([
+    ['new-session:share-personal', record('personal', { sharedFileIds: [], shareOwner: personal })],
+    ['new-session:share-unlabelled', record('unsure', { sharedFileIds: [] })],
+    ['h1/session', record('typed', { shareOwner: owner })],
+  ]);
+  const disk = new Map([...keep, [id, record('private', { sharedFileIds: [], shareOwner: owner })],
+    [id + '.unreadable', '{']]);
+  const storage = device(disk);
+  const backend = new storage.PreferencesDraftStorage();
+  const cache = new drafts.ComposerDrafts(backend, () => {});
+  backend.watchRemoval((scope, ids) => cache.forgetCompany(scope, () => {}, ids));
+  assert.equal(cache.load(id).text, 'private');
+  await storage.purgeInstanceDrafts(scope);
+  assert.deepEqual(disk, keep);
+  assert.equal(cache.load(id).text, '');
+});

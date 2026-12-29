@@ -30,6 +30,7 @@ interface ShareSnapshot {
 
 export interface OfflineShareReader extends BotShareWriter {
   pending?: Promise<void>;
+  forgetScope?: (scope: string) => void;
 }
 
 let sharePrefs: preferences.Preferences | undefined;
@@ -51,6 +52,11 @@ let arrivalSequence: number = 0;
 let persistTail: Promise<void> = Promise.resolve();
 let queueWrites: number = 0;
 let queueReader: OfflineShareReader | undefined;
+// A second visit to the same server can have exactly the same owner string.
+const removals = new Map<string, number>();
+const copying = new Map<string, Set<Promise<StagedShareFileResult | null>>>();
+// A Want can have several copies on disk before any of them have an inbox entry.
+const unfiled = new Map<string, string>();
 
 export function nextShareSequence(): number { return ++arrivalSequence; }
 
@@ -59,15 +65,26 @@ export function shareOwner(): string {
   return account.known ? JSON.stringify([currentHostStorageScope(), account.id]) : '';
 }
 
+function shareIdentity(raw: string, length: number): string[] {
+  try {
+    const parts = JSON.parse(raw) as string[];
+    if (Array.isArray(parts) && parts.length === length && parts.every(part => typeof part === 'string')) return parts;
+  } catch {
+    // An opaque id does not identify a company.
+  }
+  return [];
+}
+
+export function beginShareIntake(owner: string): () => boolean {
+  const scope = shareIdentity(owner, 2)[0];
+  const started = removals.get(scope);
+  return (): boolean => removals.get(scope) === started;
+}
+
 // The queue ID includes the original server and phone account, even after a sign-in change.
 function claimId(share: PendingSystemShare): string {
-  try {
-    const owner = JSON.parse(share.owner) as string[];
-    if (Array.isArray(owner) && owner.length === 2) return JSON.stringify([owner[0], owner[1], share.payload.id]);
-  } catch {
-    // An unknown owner cannot match a Bot handoff.
-  }
-  return '';
+  const owner = shareIdentity(share.owner, 2);
+  return owner.length ? JSON.stringify([owner[0], owner[1], share.payload.id]) : '';
 }
 
 function keepInboxClaims(items: ReadonlyArray<QueuedBotShare>): void {
@@ -134,9 +151,9 @@ function validShare(share: PendingSystemShare): boolean {
       item.uri === listed[i].uri && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
 }
 
-function readInbox(): PendingSystemShare[] | undefined {
+function readInbox(path: string = inboxPath): PendingSystemShare[] | undefined {
   try {
-    const saved = JSON.parse(fileIo.readTextSync(inboxPath)) as PendingSystemShare[];
+    const saved = JSON.parse(fileIo.readTextSync(path)) as PendingSystemShare[];
     return Array.isArray(saved) && saved.every(validShare) ? saved : undefined;
   } catch (error) {
     return (error as BusinessError).code === 13900002 ? [] : undefined;
@@ -240,7 +257,9 @@ export function savePendingShare(share: PendingSystemShare): boolean {
     const next = inbox.filter((item: PendingSystemShare): boolean =>
       item.owner !== share.owner || item.payload.id !== share.payload.id);
     next.push(share);
-    return writeInbox(next);
+    if (!writeInbox(next)) return false;
+    for (const file of share.payload.fileItems) unfiled.delete(file.uri ?? '');
+    return true;
   } catch {
     return false;
   }
@@ -334,6 +353,7 @@ function sweepStagedFiles(queued: QueuedBotShare[]): void {
   try {
     if (inbox === undefined) return;
     const kept = new Set<string>();
+    for (const uri of unfiled.keys()) kept.add(stagedPath(uri));
     for (const share of inbox) {
       for (const item of share.payload.fileItems) kept.add(stagedPath(item.uri ?? ''));
     }
@@ -374,6 +394,26 @@ function sanitizeFileName(raw: string): string {
 export async function stageSharedFileUri(
   sourceUri: string,
   preferredName: string,
+  owner?: string,
+): Promise<StagedShareFileResult | null> {
+  const scope = owner ? shareIdentity(owner, 2)[0] : '';
+  if (!scope || scope === 'official') return copySharedFile('official', sourceUri, preferredName);
+  const work = copySharedFile(scope, sourceUri, preferredName);
+  const pending = copying.get(scope) ?? new Set<Promise<StagedShareFileResult | null>>();
+  copying.set(scope, pending);
+  pending.add(work);
+  try {
+    return await work;
+  } finally {
+    pending.delete(work);
+    if (!pending.size) copying.delete(scope);
+  }
+}
+
+async function copySharedFile(
+  scope: string,
+  sourceUri: string,
+  preferredName: string,
 ): Promise<StagedShareFileResult | null> {
   if (stageDir.length === 0 || sourceUri.trim().length === 0) {
     return null;
@@ -392,6 +432,7 @@ export async function stageSharedFileUri(
     const safeName = sanitizeFileName(preferredName);
     const token = util.generateRandomUUID().replace(/-/g, '').slice(0, 12);
     destPath = `${stageDir}/${token}-${safeName}`;
+    if (scope) unfiled.set(fileUri.getUriFromPath(destPath), scope);
     dstFile = await fileIo.open(
       destPath,
       fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE,
@@ -406,7 +447,7 @@ export async function stageSharedFileUri(
       if (copied > SHARED_ATTACHMENT_MAX_BYTES) {
         await fileIo.close(dstFile);
         dstFile = undefined;
-        try { fileIo.unlinkSync(destPath); } catch { /* ignore */ }
+        discardIncompleteCopy(destPath);
         return { stagedUri: '', sizeBytes: copied, oversized: true };
       }
       readLen = await fileIo.read(srcFile.fd, buf);
@@ -420,9 +461,7 @@ export async function stageSharedFileUri(
       oversized: false,
     };
   } catch {
-    if (destPath.length > 0) {
-      try { fileIo.unlinkSync(destPath); } catch { /* ignore */ }
-    }
+    if (destPath.length > 0) discardIncompleteCopy(destPath);
     return null;
   } finally {
     if (srcFile !== undefined) {
@@ -431,6 +470,15 @@ export async function stageSharedFileUri(
     if (dstFile !== undefined) {
       try { await fileIo.close(dstFile); } catch { /* ignore */ }
     }
+  }
+}
+
+function discardIncompleteCopy(path: string): void {
+  try {
+    fileIo.unlinkSync(path);
+    unfiled.delete(fileUri.getUriFromPath(path));
+  } catch {
+    // Keep the path for a later attempt.
   }
 }
 
@@ -444,6 +492,7 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
       const resolvedPath = stagedPath(uri);
       if (resolvedPath) {
         fileIo.unlinkSync(resolvedPath);
+        unfiled.delete(uri);
       }
     } catch {
       // Ignore already-deleted or external URIs.
@@ -532,6 +581,137 @@ export function beginOfflineShareLoad(): OfflineShareReader {
   const pending = queueReader?.writeTail ?? queueReader?.pending ?? (queueWrites ? persistTail : undefined);
   queueReader = { current: true, pending, stopSaved: (id: string): boolean => savedStops.has(id) };
   return queueReader;
+}
+
+/** A removal occupies a slot in the page writer first. Even a cancellation's second write
+ * must have settled before we join the preferences writer and read the committed receipts. */
+export async function purgeInstanceShares(
+  scope: string,
+  clearDrafts: (scope: string, shareIds: string[]) => Promise<void>,
+): Promise<void> {
+  if (!/^inst_[0-9a-f]{24}$/.test(scope)) throw new Error('Invalid share scope.');
+  removals.set(scope, (removals.get(scope) ?? 0) + 1);
+  const pending = copying.get(scope);
+  if (pending) await Promise.all(Array.from(pending));
+  const reader = queueReader ?? beginOfflineShareLoad();
+  const previous = reader.writeTail ?? reader.pending ?? Promise.resolve();
+  const work = previous.then((): Promise<void> => {
+    const next = persistTail.then(async (): Promise<void> => {
+      await clearShares(scope, clearDrafts);
+      reader.forgetScope?.(scope);
+    });
+    persistTail = next.catch((): void => {});
+    return next;
+  });
+  const tail = work.catch((): void => {});
+  reader.writeTail = tail;
+  try {
+    await work;
+  } finally {
+    if (reader.writeTail === tail) reader.writeTail = undefined;
+  }
+}
+
+/** The stop file and its temporary replacement can each hold the only copy of a cancellation. */
+function clearShareStops(scope: string, removed: Set<string>, stops: CancellationFiles): void {
+  const belongs = (id: string): boolean => removed.has(id) || shareIdentity(id, 3)[0] === scope;
+  if (stops.saved.some(belongs) || stops.staged.some(belongs)) {
+    const keep = Array.from(pendingStops).filter((id: string): boolean => !belongs(id));
+    if (keep.length) {
+      const temp = cancellationsPath + '.keep';
+      if (!writeShareFile(temp, keep)) throw new Error('Could not keep other share cancellations.');
+      fileIo.renameSync(temp, cancellationsPath);
+      for (const id of keep) savedStops.add(id);
+    } else if (stops.saved.length) {
+      fileIo.unlinkSync(cancellationsPath);
+    }
+    if (stops.staged.length) fileIo.unlinkSync(cancellationsPath + '.tmp');
+  }
+  for (const id of pendingStops) if (belongs(id)) pendingStops.delete(id);
+  for (const id of savedStops) if (belongs(id)) savedStops.delete(id);
+}
+
+async function clearShares(
+  scope: string,
+  clearDrafts: (scope: string, shareIds: string[]) => Promise<void>,
+): Promise<void> {
+  if (!snapshot) restoreShareQueue();
+  const queue = snapshot && parseStoredBotShares(snapshot.queue);
+  const claims = snapshot && parseStoredBotShares(snapshot.claims);
+  const stops = readCancellations();
+  if (inbox === undefined) inbox = readInbox();
+  const staged = readInbox(inboxPath + '.tmp');
+  if (!inbox || !queue || !claims || !stops || !staged) throw new Error('Share storage is unavailable.');
+  const removed = new Set<string>();
+  const ids = new Set<string>();
+  const keptIds = new Set<string>();
+  const copies = new Set<string>();
+  const keptCopies = new Set<string>();
+  const belongs = (item: PendingSystemShare): boolean => shareIdentity(item.owner, 2)[0] === scope;
+  // A complete temporary file can outlive the process between fsync and rename.
+  for (const share of inbox.concat(staged)) {
+    if (belongs(share)) {
+      ids.add(share.payload.id);
+      removed.add(claimId(share));
+      for (const file of share.payload.fileItems) copies.add(file.uri ?? '');
+    } else {
+      keptIds.add(share.payload.id);
+    }
+  }
+  for (const item of queue.concat(claims)) {
+    const id = shareIdentity(item.id, 3)[2];
+    if (item.scope === scope) {
+      removed.add(item.id);
+      if (id && /^share-[a-z0-9-]+$/i.test(id)) ids.add(id);
+      for (const uri of item.fileUris) copies.add(uri);
+    } else {
+      if (id) keptIds.add(id);
+      for (const uri of item.fileUris) keptCopies.add(uri);
+    }
+  }
+  // The draft key only has the share id. Keep its ownership evidence until deletion succeeds.
+  await clearDrafts(scope, Array.from(ids).filter((id: string): boolean => !keptIds.has(id)));
+  // Another server can receive a Want during the draft flush. Keep its latest inbox.
+  const keptInbox = inbox.filter((item: PendingSystemShare): boolean => !belongs(item));
+  const keptStaged = staged.filter((item: PendingSystemShare): boolean => !belongs(item));
+  for (const share of keptInbox.concat(keptStaged)) {
+    for (const file of share.payload.fileItems) keptCopies.add(file.uri ?? '');
+  }
+  unfiled.forEach((owner: string, uri: string): void => {
+    if (owner === scope) copies.add(uri);
+    else keptCopies.add(uri);
+  });
+  // A discard may already have committed its inbox change when deleting the copy failed.
+  // Cover the same private copies as the startup sweep, including a copy interrupted by restart.
+  for (const name of fileIo.listFileSync(stageDir)) {
+    if (/^[a-f0-9]{12}-[^/\\]+$/i.test(name)) copies.add(fileUri.getUriFromPath(stageDir + '/' + name));
+  }
+  for (const uri of copies) {
+    if (!keptCopies.has(uri)) {
+      const path = stagedPath(uri);
+      if (path) {
+        try {
+          fileIo.unlinkSync(path);
+        } catch (error) {
+          if ((error as BusinessError).code !== 13900002) throw error as Error;
+        }
+      }
+    }
+    if (unfiled.get(uri) === scope) unfiled.delete(uri);
+  }
+  clearShareStops(scope, removed, stops);
+  if ((keptInbox.length !== inbox.length || keptStaged.length !== staged.length) && !writeInbox(keptInbox)) {
+    throw new Error('Could not clear shared inbox.');
+  }
+  const keptQueue = queue.filter((item: QueuedBotShare): boolean => item.scope !== scope);
+  const keptClaims = claims.filter((item: QueuedBotShare): boolean => item.scope !== scope);
+  if (keptQueue.length !== queue.length || keptClaims.length !== claims.length) {
+    await persistSnapshot(JSON.stringify(keptQueue), keptClaims, keptQueue);
+  }
+  for (const id of removed) {
+    unverified.delete(id);
+    botClaims.delete(id);
+  }
 }
 
 /** The stored queue; undefined when it could not be read, which is not the same as empty. */

@@ -67,6 +67,7 @@ import { appUpdateStore } from './AppUpdateStore';
 import { getAppVersionName } from './AppVersion';
 import { botAvatarImageStore } from './BotAvatarImageStore';
 import { purgeInstanceCache, setDeviceCacheScope } from './DeviceCacheStore';
+import { purgeInstanceShares } from './OfflineShareStore';
 import { purgeInstanceDrafts } from './DraftStore';
 import { LiveHost, setHostStorageScope } from './LiveHost';
 import { ManagedPolicyLoadResult, unmanagedPolicyResult } from './ManagedPolicySource';
@@ -187,6 +188,8 @@ export type CompanyProbeErrorCode =
   | 'instance_id_changed';
 
 export interface CompanyServerProbeOutcome {
+  /** Assigned before contacting the server, including when confirmation waits for the user. */
+  relayOrder?: number;
   ok: boolean;
   error: CompanyProbeErrorCode;
   httpStatus: number;
@@ -267,6 +270,23 @@ function fileExistsSync(path: string): boolean {
   }
 }
 
+// Preferences can return an empty cache after failing to load an existing file.
+// Only a new file, an empty store or the old choice marker alone proves absence.
+function registryAbsent(dir: string, prefs: preferences.Preferences): boolean {
+  if (!dir) return false;
+  const files = fileIo.listFileSync(dir);
+  if (files.some((name: string): boolean => name.startsWith(PREFS_NAME + '.') && name !== PREFS_NAME + '.lock')) {
+    return false;
+  }
+  if (!files.includes(PREFS_NAME)) return true;
+  const path = dir + '/' + PREFS_NAME;
+  if (fileIo.statSync(path).size > 256) return false;
+  const xml = fileIo.readTextSync(path).trim().replace(/^<\?xml version="1\.0" encoding="UTF-8"\?>\s*/, '');
+  if (/^<preferences version="1\.0"\s*\/>$/.test(xml)) return true;
+  const marker = /^<preferences version="1\.0">\s*<boolean key="serverChosen" value="(true|false)"\s*\/>\s*<\/preferences>$/.exec(xml);
+  return marker !== null && prefs.getSync(KEY_SERVER_CHOSEN, '') === (marker[1] === 'true');
+}
+
 export class InstanceStore {
   /** Hook attached by AppStore to tear down old hosts/UI state and restore the newly active instance. */
   onInstanceSwitched: ((nextScopeKey: string) => void) | null = null;
@@ -291,7 +311,11 @@ export class InstanceStore {
   private certAlert: RuntimeCertificateAlert | null = null;
   private leavingId: string = '';
   private readonly clearing = new Map<string, Promise<void>>();
+  private relaySaveDeferred: boolean = false;
   private removalWrites: Promise<void> = Promise.resolve();
+  // The account service and manual rechecks share the order in which they started.
+  private relayRequest: number = 0;
+  private readonly acceptedRelays = new Map<string, number>();
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
@@ -427,10 +451,13 @@ export class InstanceStore {
     if (this.registryContext === undefined) return false;
     const recovering = this.registry.isRecoveryPending();
     try {
+      if (recovering && this.prefs !== undefined) {
+        preferences.removePreferencesFromCacheSync(this.registryContext, PREFS_NAME);
+      }
       const prefs = preferences.getPreferencesSync(this.registryContext, { name: PREFS_NAME });
       this.prefs = prefs;
       if (!prefs.hasSync(KEY_REGISTRY_JSON)) {
-        this.registryReadable = !recovering;
+        this.registryReadable = registryAbsent(this.registryContext.preferencesDir, prefs);
       } else {
         const saved = prefs.getSync(KEY_REGISTRY_JSON, '');
         if (typeof saved === 'string') {
@@ -554,9 +581,10 @@ export class InstanceStore {
     const access = relayRegions.companyRelays;
     const generation = accountSession.sessionGeneration;
     const outcome = await this.probeCompanyServer(active.origin, nowMs);
+    const order = outcome.relayOrder ?? 0;
     const current = this.registry.activeInstance();
-    if (current.id !== active.id || access !== relayRegions.companyRelays ||
-      generation !== accountSession.sessionGeneration || JSON.stringify(current.policy) !== JSON.stringify(active.policy)) {
+    if (this.isLeaving(active.id) || current.id !== active.id || access !== relayRegions.companyRelays ||
+      generation !== accountSession.sessionGeneration || order <= (this.acceptedRelays.get(active.id) ?? 0)) {
       return outcome;
     }
     if (outcome.ok) {
@@ -566,7 +594,7 @@ export class InstanceStore {
         if (accountSession.state.status === 'signedIn' && outcome.trust?.changeStatus === 'unchanged' &&
           !outcome.trust.hardBlocked && outcome.discovery !== null && outcome.discovery.instanceId === active.instanceId &&
           outcome.discovery.mode === 'self-hosted' && outcome.discovery.endpoints.account === active.origin) {
-          this.updateRelayOrigins(current, outcome.discovery);
+          this.updateRelayOrigins(current, outcome.discovery, order);
         }
         this.serverReachability = 'reachable';
         this.publish();
@@ -633,6 +661,13 @@ export class InstanceStore {
 
   /** Probes a candidate company server (TLS leaf inspection + unauthenticated GET /api/v1/instance). */
   async probeCompanyServer(rawInput: string, nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome> {
+    const order = ++this.relayRequest;
+    const outcome = await this.checkCompanyServer(rawInput, nowMs);
+    outcome.relayOrder = order;
+    return outcome;
+  }
+
+  private async checkCompanyServer(rawInput: string, nowMs: number): Promise<CompanyServerProbeOutcome> {
     if (!this.ensureRegistry()) return refusedProbe('cleanup_pending', '', '');
     if (this.managedCorrupted) {
       return refusedProbe('managed_locked', '', '');
@@ -784,6 +819,17 @@ export class InstanceStore {
     };
   }
 
+  /** A certificate can still be accepted without restoring a superseded relay list. */
+  private keepNewerRelays(record: SavedInstanceRecord, existing: SavedInstanceRecord | null,
+    probe: CompanyServerProbeOutcome): number {
+    const accepted = this.acceptedRelays.get(record.id) ?? 0;
+    const order = probe.relayOrder ?? 0;
+    if (existing && order <= accepted) {
+      record.policy.allowedRelayOrigins = existing.policy.allowedRelayOrigins.slice();
+    }
+    return Math.max(accepted, order);
+  }
+
   /**
    * Commits an explicitly user-verified company server, saves its pinned certificate record,
    * and switches the app into its isolated storage scope.
@@ -827,6 +873,7 @@ export class InstanceStore {
       nowMs,
     );
     const record = buildCompanyInstanceRecord(probe.discovery, trustedCert, nowMs, existing?.addedAtMs);
+    const order = this.keepNewerRelays(record, existing, probe);
     const policy = evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
       managedPolicy: this.managedPolicy ?? undefined,
@@ -847,6 +894,7 @@ export class InstanceStore {
       const fail = upsert as UpsertInstanceFail;
       return { ok: false, error: fail.error, record: null, policy };
     }
+    this.acceptedRelays.set(record.id, order);
     const okUpsert = upsert as UpsertInstanceOk;
     const prevVersion = this.observedPolicyVersions.get(okUpsert.record.id) ?? 0;
     if (okUpsert.record.policy.policyVersion > prevVersion) {
@@ -911,10 +959,12 @@ export class InstanceStore {
     };
     const updated = buildCompanyInstanceRecord(probe.discovery, refreshedCert, nowMs, existing.addedAtMs);
     if (updated.policy.policyVersion < existing.policy.policyVersion) return false;
+    const order = this.keepNewerRelays(updated, existing, probe);
     const upsert = this.registry.upsertCompanyInstance(updated);
     if (!upsert.ok) {
       return false;
     }
+    this.acceptedRelays.set(updated.id, order);
     this.observedPolicyVersions.set(updated.id, updated.policy.policyVersion);
     if (this.certAlert !== null && this.certAlert.recordId === existing.id) {
       this.certAlert = null;
@@ -983,6 +1033,10 @@ export class InstanceStore {
       if (!await this.recordRemoval(id, true)) return false;
     } finally {
       this.leavingId = '';
+      if (this.relaySaveDeferred) {
+        this.relaySaveDeferred = false;
+        this.persistRegistry();
+      }
       this.publish();
     }
     for (const scope of scopes) await this.retryRemoval(scope);
@@ -1015,7 +1069,7 @@ export class InstanceStore {
     try { await accountAvatarStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
     try { await botAvatarImageStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
     try { await purgeInstanceCache(scope); } catch { done = false; }
-    try { await purgeInstanceDrafts(scope); } catch { done = false; }
+    try { await purgeInstanceShares(scope, purgeInstanceDrafts); } catch { done = false; }
     if (this.onServerRemoved === null) return;
     try { await this.onServerRemoved(scope); } catch { done = false; }
     if (done) await this.recordRemoval(scope, false);
@@ -1045,8 +1099,9 @@ export class InstanceStore {
       prefs.putSync(KEY_REGISTRY_JSON, updated);
       await prefs.flush();
       // A switch while finishing cleanup can write the old retry list even if it picked the same server.
-      saved = prefs.getSync(KEY_REGISTRY_JSON, '') === updated && this.registry.serialize() === before &&
-        (!starting || this.mayRemove(scope));
+      // While leaving, only the relay list of a different installation can change in memory.
+      const unchanged = this.registry.serialize() === before || (starting && this.relaySaveDeferred);
+      saved = prefs.getSync(KEY_REGISTRY_JSON, '') === updated && unchanged && (!starting || this.mayRemove(scope));
     } catch {
       // getSync can still see an unflushed value. Replace it before another preference is written.
     }
@@ -1073,7 +1128,10 @@ export class InstanceStore {
     }
     const removed = this.registry.remove(scope);
     if (this.certAlert !== null && scopes.includes(this.certAlert.recordId)) this.certAlert = null;
-    for (const removedScope of scopes) this.observedPolicyVersions.delete(removedScope);
+    for (const removedScope of scopes) {
+      this.acceptedRelays.delete(removedScope);
+      this.observedPolicyVersions.delete(removedScope);
+    }
     // Retire writers before deleting data, including those attached to the selected server.
     if (removed.transition !== null) this.applyActiveScope(true);
     return removed.removed;
@@ -1116,17 +1174,32 @@ export class InstanceStore {
     };
   }
 
+  // The durable removal already includes every address of this installation. Its old
+  // account is still bound while revoking the device, but can no longer save policy.
+  private isLeaving(id: string): boolean {
+    return this.leavingId !== '' && this.registry.installationScopes(this.leavingId).includes(id);
+  }
+
   /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
-  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument): 'changed' | 'same' | 'blocked' {
+  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number): 'changed' | 'same' | 'blocked' {
+    if (order <= (this.acceptedRelays.get(active.id) ?? 0)) return 'same';
     const policy = document.policy;
     if (policy.policyVersion < active.policy.policyVersion) return 'blocked';
     if (active.policy.policyVersion === policy.policyVersion &&
-      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) return 'same';
+      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) {
+      // An unchanged answer still supersedes every earlier request.
+      this.acceptedRelays.set(active.id, order);
+      return 'same';
+    }
     active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
     active.policy.policyVersion = policy.policyVersion;
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
+    this.acceptedRelays.set(active.id, order);
     this.observedPolicyVersions.set(active.id, policy.policyVersion);
-    this.persistRegistry();
+    // Another installation can be moving to pending removal in this same registry. Apply the
+    // active list immediately but only persist it together with the result of that transaction.
+    if (this.leavingId !== '') this.relaySaveDeferred = true;
+    else this.persistRegistry();
     return 'changed';
   }
 
@@ -1147,19 +1220,31 @@ export class InstanceStore {
     };
     if (boundRecord.mode === 'self-hosted') {
       const access = relayRegions.companyRelays;
-      config.onAccountChanged = (): void => access?.refresh();
-      config.onDiscovery = (document: InstanceDiscoveryDocument): void => {
-        // Only a pinned request from this binding may update it. A late answer after a switch
-        // must not repopulate an old registry entry or change who may use an already-open socket.
-        if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
-        const active = this.registry.activeInstance();
-        if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
-          active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
-          throw new AccountError('instance_mismatch');
-        }
-        const result = this.updateRelayOrigins(active, document);
-        if (result === 'blocked') throw new AccountError('policy_blocked');
-        if (result === 'changed') this.publish();
+      config.onAccountChanged = (): void => {
+        if (access !== relayRegions.companyRelays) return;
+        this.acceptedRelays.set(boundRecord.id, ++this.relayRequest);
+        access?.refresh();
+      };
+      config.beginDiscovery = (): (document: InstanceDiscoveryDocument) => void => {
+        const generation = accountSession.sessionGeneration;
+        const order = ++this.relayRequest;
+        return (document: InstanceDiscoveryDocument): void => {
+          // Only a pinned request from this binding may update it. A late answer after a switch
+          // must not repopulate an old registry entry or change who may use an already-open socket.
+          if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
+          if (generation !== accountSession.sessionGeneration) return;
+          const active = this.registry.activeInstance();
+          if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
+            active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
+            throw new AccountError('instance_mismatch');
+          }
+          // Device revocation can still need the server's receipt keys. Only the old registry
+          // write has to stop while leaving this installation.
+          if (this.isLeaving(boundRecord.id)) return;
+          const result = this.updateRelayOrigins(active, document, order);
+          if (result === 'blocked') throw new AccountError('policy_blocked');
+          if (result === 'changed') this.publish();
+        };
       };
       binding.pinnedRequest = async (
         path: string,
