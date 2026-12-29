@@ -120,6 +120,7 @@ export * from './model/WorktreeBranch';
 export * from './model/WorktreeRemoval';
 export * from './model/OverviewModels';
 export * from './model/OverviewLogic';
+export * from './model/OverviewFlowSummaryLayout';
 export * from './model/OverviewInboxModel';
 export * from './model/AgentInboxModels';
 export * from './model/OverviewInboxLogic';
