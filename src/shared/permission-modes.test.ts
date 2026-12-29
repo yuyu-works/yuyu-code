@@ -1305,6 +1305,15 @@ it('keeps Kimi auto and yolo at Full access across helpers', () => {
     targetAgentId: 'kimi~work' as const,
     targetConfig: kimiConfig,
   }
+  expect(
+    resolveInheritedParentMode({
+      ...inherited,
+      targetConfig: [
+        { ...modeSelect('plain', ['plain', 'auto']), category: 'other' },
+        modeSelect('default', ['default', 'auto'], '__mode'),
+      ],
+    }),
+  ).toEqual({ optionId: '__mode', value: 'auto' })
   expect(resolveInheritedParentMode({ ...inherited, allowFullAccess: false })).toBeNull()
   expect(resolveInheritedParentMode({ ...inherited, allowFullAccess: true })).toEqual({
     optionId: 'mode',
