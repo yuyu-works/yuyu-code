@@ -196,7 +196,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
 }
 
 @Suite struct PushNotifications {
-  @Test func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
+  @Test(ShownLanguageScope()) func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
     let file = try #require(PushVectors.file)
     var data: JSONObject = [
       "v": 1, "host": .string(file.keys.hostId), "hostName": "Studio", "at": 100, "tag": "test",

@@ -6,7 +6,7 @@ import Testing
 /// Verifies in-app language switching across `ShownLanguage`, shared App Group sync for
 /// extensions, custom-table and defaultValue lookups, `LocalizedStringResource.shown`,
 /// locale-aware formatters, `PushPresentation`, and `SampleChannel` re-localization.
-@Suite(.serialized) struct ShownLanguageTests {
+@Suite(.serialized, ShownLanguageScope()) struct ShownLanguageTests {
   /// Restores `ShownLanguage` to the launch localization when a test finishes.
   private func resetShownLanguage() {
     ShownLanguage.show(Bundle.main.preferredLocalizations.first ?? "en")
