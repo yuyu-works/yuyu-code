@@ -366,7 +366,11 @@ class OverviewWorkflowCancelTest {
             assertTrue(branchCandidate.hasBranch)
             assertTrue(plainCandidate.isCancellableWorkflow)
             assertFalse(plainCandidate.hasBranch)
-            assertEquals(OverviewLiveJobRowAction.CancelWorkflow, resolveOverviewLiveJobRowAction(jobs.first { it.taskId == "task-branch" }))
+            val job = jobs.first { it.taskId == "task-branch" }
+            assertEquals(
+                OverviewLiveJobRowAction.CancelWorkflow,
+                resolveOverviewLiveJobRowAction(job.kind, job.canResume, job.canStop),
+            )
         } finally {
             host.stop()
         }
@@ -375,16 +379,11 @@ class OverviewWorkflowCancelTest {
     @Test
     fun `workflow cancel confirmation strings have bilingual English and Simplified Chinese translations`() {
         val keys = listOf(
-            "Cancel",
-            "Cancel %@",
-            "Cancel “%@”?",
-            "Cancelling permanently ends this workflow task and can't be resumed.",
-            "The steps at work stop. Their sessions stay, so you can read what was done.",
-            "The steps at work stop. Their sessions, the task's worktree and its branch stay.",
-            "Cancel task",
+            "Stop",
+            "Stop %lld items?",
+            "Stopped workflows cannot be resumed. Sessions, worktrees and branches are kept.",
             "Keep running",
-            "Cancelled \"%@\"",
-            "Failed to cancel",
+            "Stopped · %lld",
         )
 
         YuyuStrings.currentLocale = "en"
