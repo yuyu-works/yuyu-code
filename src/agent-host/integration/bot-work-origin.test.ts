@@ -1883,14 +1883,15 @@ describe('the grant for app confirmations on another computer', () => {
     )
   })
 
+  const upload = {
+    id: 'upload-1',
+    site: 'example.com',
+    url: 'https://example.com/upload',
+    files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
+  }
+
   it('records a browser upload after refreshing a check that expired during preparation', async () => {
     const h = await remoteWork()
-    const upload = {
-      id: 'upload-1',
-      site: 'example.com',
-      url: 'https://example.com/upload',
-      files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
-    }
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
     const browser = vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
       if (request.allowUpload === upload.id) {
@@ -1909,6 +1910,46 @@ describe('the grant for app confirmations on another computer', () => {
         expect.objectContaining({ kind: 'control_note', surface: 'browser', event: 'used' }),
       )
     } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('returns a completed upload before checking an expired grant for the next tool', async () => {
+    const h = await remoteWork()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const started = Promise.withResolvers<void>()
+    const selected = vi.fn()
+    vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
+      if (request.allowUpload !== upload.id) {
+        clock.mockReturnValue(9_100)
+        return { error: { code: 'needs_allow', message: 'Confirm upload', upload } }
+      }
+      started.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 7_000))
+      selected()
+      clock.mockReturnValue(16_100)
+      h.answer.mockImplementationOnce((...args) => {
+        setTimeout(() => h.sessions.botWorkFullAccess(...args), 4_000)
+      })
+      const value = { files: upload.files, url: upload.url, title: 'Example', snapshot: '' }
+      return { result: { text: 'Selected', value } }
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const input = { ref: 'e1', paths: [upload.files[0]!.path] }
+      const [result] = await Promise.all([
+        callTool(h.far, h.id, 'browser_upload_file', input),
+        started.promise.then(() => vi.advanceTimersByTimeAsync(11_000)),
+      ])
+      expect(result.files).toEqual(upload.files)
+      expect(selected).toHaveBeenCalledOnce()
+      expect(h.answer).toHaveBeenCalledOnce()
+      h.answer.mockReset()
+      vi.useRealTimers()
+      expect(await h.write('Next')).toMatchObject({ status: 'written' })
+      expect(h.answer).toHaveBeenCalledOnce()
+    } finally {
+      if (vi.isFakeTimers()) vi.useRealTimers()
       clock.mockRestore()
     }
   })
