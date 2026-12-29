@@ -12,7 +12,7 @@ import Testing
     func delete(account: String) throws { throw CocoaError(.fileWriteNoPermission) }
   }
 
-  private final class Fixture: Sendable {
+  final class Fixture: Sendable {
     let login = FakeAccountService()
     let secrets = MemorySecrets()
     let clock = Mutex(Date(timeIntervalSince1970: 1_763_200_000))
@@ -22,6 +22,7 @@ import Testing
     let calls = Mutex(0)
     let file = RegionVectors.file!
     var now: Date { clock.withLock { $0 } }
+    func advance(_ seconds: TimeInterval) { clock.withLock { $0 += seconds } }
     var main: String { file.regions.main }
     var node: RelayEndpoint { RelayEndpoint(origin: file.regions.list.regions.first { $0.id == "hk-1" }!.url) }
 
@@ -34,6 +35,12 @@ import Testing
     func signedIn() async -> YuyuAccount {
       let account = account()
       _ = await account.signIn { [self] in login.approve($0) }
+      return account
+    }
+
+    func restored(_ storage: MemorySecrets? = nil) async throws -> YuyuAccount {
+      let account = account(storage ?? restart())
+      try await waitFor { !account.pairingAccount.grants.restoring }
       return account
     }
 
@@ -106,6 +113,85 @@ import Testing
     }
   }
 
+  private final class Intermittent: SecretStore {
+    let storage = MemorySecrets()
+    let locked = Mutex(false)
+    let reads = Mutex(0)
+    let instant = Mutex(ContinuousClock.now)
+    let gate = DispatchSemaphore(value: 0)
+    let paused = Mutex(false)
+    func read(account: String) throws -> Data? {
+      reads.withLock { $0 += 1 }
+      let result = try storage.read(account: account)
+      if paused.withLock({ $0 }) { _ = gate.wait(timeout: .now() + 3) }
+      if locked.withLock({ $0 }) { throw CocoaError(.fileReadNoPermission) }
+      return result
+    }
+    func write(_ secret: Data, account: String) throws {
+      if locked.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
+      try storage.write(secret, account: account)
+    }
+    func add(_ secret: Data, account: String) throws -> Data { try storage.add(secret, account: account) }
+    func delete(account: String) throws {
+      if locked.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
+      try storage.delete(account: account)
+    }
+
+    func cache(_ f: Fixture) -> RelayCredentials {
+      RelayCredentials(vault: .init(secrets: self, item: "test"),
+        binding: .init(instance: f.login.service.instance, account: "a", refresh: "fixture"),
+        readClock: { [self] in instant.withLock { $0 } })
+    }
+  }
+
+  @Test func unavailableRelayItemIsRetriedAfterUnlock() async throws {
+    let f = Fixture()
+    let store = Intermittent()
+    let first = store.cache(f)
+    first.accept(try await f.answer("kr1.kept"), main: f.main, now: f.now, revision: first.revision)
+    store.locked.withLock { $0 = true }
+    try await waitFor { !first.restoring }
+    let before = store.reads.withLock { $0 }
+    let cache = store.cache(f)
+    #expect(cache.current(main: f.main, now: f.now) == nil)
+    try await waitFor { store.reads.withLock { $0 } > before }
+    for _ in 0..<10 { #expect(cache.current(main: f.main, now: f.now) == nil) }
+    #expect(store.reads.withLock { $0 } == before + 1)
+    #expect(try store.storage.read(account: "test") != nil)
+    try await waitFor { !cache.restoring }
+    store.instant.withLock { $0 += .seconds(4) }
+    #expect(cache.current(main: f.main, now: f.now) == nil)
+    #expect(store.reads.withLock { $0 } == before + 1)
+    store.instant.withLock { $0 += .seconds(1) }
+    store.locked.withLock { $0 = false }
+    try await waitFor(within: .seconds(1)) { cache.current(main: f.main, now: f.now)?.token == "kr1.kept" }
+    #expect(store.reads.withLock { $0 } == before + 2)
+  }
+
+  @Test func aSlowReadDoesNotBlockTheFirstLookupOrReplaceANewerGrant() async throws {
+    let f = Fixture()
+    let store = Intermittent()
+    let first = store.cache(f)
+    first.accept(try await f.answer("kr1.kept"), main: f.main, now: f.now, revision: first.revision)
+    try await waitFor { !first.restoring }
+    let before = store.reads.withLock { $0 }
+    store.paused.withLock { $0 = true }
+    defer { store.gate.signal() }
+    let returned = Mutex(false)
+    let cache = store.cache(f)
+    let lookup = Task.detached {
+      _ = cache.current(main: f.main, now: f.now)
+      returned.withLock { $0 = true }
+    }
+    try await waitFor { store.reads.withLock { $0 } > before }
+    try await waitFor(within: .seconds(1)) { returned.withLock { $0 } }
+    cache.accept(try await f.answer("kr1.new"), main: f.main, now: f.now, revision: cache.revision)
+    store.gate.signal()
+    await lookup.value
+    try await waitFor { !cache.restoring }
+    #expect(cache.current(main: f.main, now: f.now)?.token == "kr1.new")
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service()
@@ -148,7 +234,7 @@ import Testing
     await first.setActive(false)
     f.available.withLock { $0 = false }
     f.clock.withLock { $0 += 3700 }
-    let restarted = f.service(f.account(f.restart()))
+    let restarted = f.service(try await f.restored())
     #expect(await restarted.token(refused: nil) == "kr1.1")
     f.clock.withLock { $0 += 43_200 - 3700 }
     #expect(await restarted.token(refused: nil) == nil)
@@ -161,7 +247,7 @@ import Testing
     cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
     f.available.withLock { $0 = false }
     f.clock.withLock { $0 += 3700 }
-    let service = f.service(f.account(f.restart()))
+    let service = f.service(try await f.restored())
     try await f.loadList(service)
     #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.short"))
     let (main, endpoints) = await service.discoveryCredentials()
@@ -227,7 +313,8 @@ import Testing
     #expect(await service.token(refused: nil) == nil)
     f.clock.withLock { $0 += 7200 }
     #expect(await service.token(refused: nil) == nil)
-    #expect(await f.service(f.account(f.restart())).token(refused: nil) == nil)
+    let restored = try await f.restored()
+    #expect(await f.service(restored).token(refused: nil) == nil)
   }
 
   @Test func unavailableSecureStorageStillAllowsInMemoryRenewal() async throws {
@@ -265,7 +352,8 @@ import Testing
         return (401, Data())
       })
     #expect(result == .listed([]))
-    let kept = try #require(f.account(f.restart()).pairingAccount.grants.current(main: f.main, now: f.now))
+    let reopened = try await f.restored()
+    let kept = try #require(reopened.pairingAccount.grants.current(main: f.main, now: f.now))
     #expect(kept.token == "kr1.1")
     #expect(kept.nodeTokens["hk-1"] == nil)
   }
@@ -288,7 +376,8 @@ import Testing
     f.blocked.open()
     #expect(await service.token(refused: nil) == "kr1.3")
     f.available.withLock { $0 = false }
-    #expect(await f.service(f.account(f.restart())).token(refused: nil) == "kr1.3")
+    let restored = try await f.restored()
+    #expect(await f.service(restored).token(refused: nil) == "kr1.3")
   }
 
   @Test func aRefusedMainCannotReturnAfterARestartOrAnOverlappingExchange() async throws {
@@ -303,7 +392,8 @@ import Testing
     try await waitFor { f.blocked.held == 1 }
     f.available.withLock { $0 = false }
     #expect(await service.token(refused: "kr1.1") == nil)
-    #expect(await f.service(f.account(f.restart())).token(refused: nil) == nil)
+    let restored = try await f.restored()
+    #expect(await f.service(restored).token(refused: nil) == nil)
     f.available.withLock { $0 = true }
     f.blocked.open()
     #expect(await service.token(refused: nil) == "kr1.3")
@@ -322,7 +412,8 @@ import Testing
     _ = await newLogin.signedIn()
     let different = try #require(try newLogin.secrets.read(account: "kettu-account"))
     try copy.write(different, account: "kettu-account")
-    #expect(await f.service(f.account(copy)).token(refused: nil) == nil)
+    let restored = try await f.restored(copy)
+    #expect(await f.service(restored).token(refused: nil) == nil)
     let damaged = f.restart()
     try damaged.write(Data([1]), account: "kettu-account.relay-v1")
     #expect(await f.service(f.account(damaged)).token(refused: nil) == nil)
@@ -357,7 +448,8 @@ import Testing
     let data = try #require(try f.secrets.read(account: "kettu-account.relay-v1"))
     #expect(data.range(of: Data(stored.utf8)) == nil)
     f.available.withLock { $0 = false }
-    #expect(await f.service(f.account(f.restart())).token(refused: nil) == "kr1.1")
+    let restored = try await f.restored()
+    #expect(await f.service(restored).token(refused: nil) == "kr1.1")
   }
 
   @Test func aRefusedNodeDisappearsFromOtherDialsAndTheKeychainButItsNeighborsStay() async throws {
@@ -376,9 +468,10 @@ import Testing
     guard case .offline = result else { Issue.record("Expected a refusal from one node"); return }
     #expect(await concurrent.token(refused: nil) == "kr1.1")
     let copy = f.restart()
-    let restarted = f.service(f.account(copy))
+    let restarted = f.service(try await f.restored(copy))
     #expect(await restarted.token(refused: nil) == "kr1.1")
-    let grant = try #require(f.account(copy).pairingAccount.grants.current(main: f.main, now: f.now))
+    let reopened = try await f.restored(copy)
+    let grant = try #require(reopened.pairingAccount.grants.current(main: f.main, now: f.now))
     #expect(grant.nodeTokens["hk-1"] == nil)
     #expect(grant.nodeTokens["sh-1"]?.token == nodeToken("sh-1"))
   }

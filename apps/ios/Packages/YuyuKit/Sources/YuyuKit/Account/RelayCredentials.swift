@@ -61,24 +61,28 @@ final class RelayCredentials: Sendable {
     var binding: Binding?
     var record: Record?
     var loaded = false
+    var reading = false
+    var readBinding: Binding?
+    var retryReadAt: ContinuousClock.Instant?
     var ended = false
     var revision = UUID()
     var rejected: [Data: Date] = [:]
     var checked: Date?
     var checkedAt: ContinuousClock.Instant?
 
-    mutating func load() {
-      guard !loaded, !ended, let vault, let binding else { return }
+    mutating func restore(_ data: Data?, from original: Binding) {
       loaded = true
-      guard let data = try? vault.secrets.read(account: vault.item) else { return }
+      readBinding = nil
+      guard let data else { return }
       guard var decoded = try? JSONDecoder().decode(Record.self, from: data),
-        decoded.binding == binding, decoded.lostMain || decoded.grant.token.hasPrefix(Relay.relayTokenPrefix),
+        decoded.binding == original, decoded.lostMain || decoded.grant.token.hasPrefix(Relay.relayTokenPrefix),
         decoded.grant.nodeTokens.count <= RelayRegions.maxListed
-      else { return vault.remove() }
+      else { vault?.remove(); return }
       let count = decoded.grant.nodeTokens.count
-      guard decoded.prune(at: decoded.received, refused: [:]) else { return vault.remove() }
+      guard decoded.prune(at: decoded.received, refused: rejected) else { vault?.remove(); return }
+      decoded.binding = binding
       record = decoded
-      if count != decoded.grant.nodeTokens.count { save() }
+      if original != binding || count != decoded.grant.nodeTokens.count { save() }
     }
 
     mutating func save() {
@@ -104,7 +108,6 @@ final class RelayCredentials: Sendable {
 
     /// Do not let a clock correction extend a grant. A large rollback requires a new exchange.
     mutating func current(main: String, now: Date) -> RelayToken? {
-      load()
       guard var held = record, held.main == main else { return nil }
       let instant = ContinuousClock.now
       let elapsed = checkedAt.map { $0.duration(to: instant) } ?? .zero
@@ -137,9 +140,44 @@ final class RelayCredentials: Sendable {
 
   private let state: Mutex<State>
 
-  init(vault: Vault? = nil, binding: Binding? = nil) {
+  private let readClock: @Sendable () -> ContinuousClock.Instant
+
+  init(vault: Vault? = nil, binding: Binding? = nil,
+       readClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+    self.readClock = readClock
     state = Mutex(State(vault: vault, binding: binding))
+    restoreIfNeeded()
   }
+
+  /// The optional Keychain item must not hold up startup, a dial or a replacement.
+  private func restoreIfNeeded() {
+    let read = state.withLock { state -> (Vault, Binding, UUID)? in
+      guard !state.loaded, !state.ended, !state.reading, let vault = state.vault,
+        let binding = state.readBinding ?? state.binding,
+        state.retryReadAt.map({ $0 <= readClock() }) ?? true else { return nil }
+      state.reading = true
+      state.readBinding = binding
+      return (vault, binding, state.revision)
+    }
+    guard let (vault, binding, revision) = read else { return }
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let result = Result { try vault.secrets.read(account: vault.item) }
+      guard let self else { return }
+      self.state.withLock { state in
+        state.reading = false
+        guard !state.loaded, !state.ended, state.revision == revision,
+          state.readBinding == binding, state.record == nil else { return }
+        switch result {
+        case .success(let data):
+          state.restore(data, from: binding)
+        case .failure:
+          state.retryReadAt = self.readClock().advanced(by: .seconds(5))
+        }
+      }
+    }
+  }
+
+  var restoring: Bool { state.withLock { $0.reading } }
 
   var revision: UUID { state.withLock { $0.revision } }
 
@@ -148,7 +186,8 @@ final class RelayCredentials: Sendable {
   }
 
   func current(main: String, now: Date) -> RelayToken? {
-    state.withLock { $0.current(main: main, now: now) }
+    restoreIfNeeded()
+    return state.withLock { $0.current(main: main, now: now) }
   }
 
   /// A result that predates a refusal, replacement or explicit reset cannot restore it.
@@ -192,7 +231,6 @@ final class RelayCredentials: Sendable {
   func rotate(to refresh: String) {
     state.withLock { state in
       guard !state.ended else { return }
-      state.load()
       state.binding?.login = Self.fingerprint(refresh)
       if state.record != nil {
         let binding = state.binding

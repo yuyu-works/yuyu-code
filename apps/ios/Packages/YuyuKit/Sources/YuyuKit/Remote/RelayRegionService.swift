@@ -808,9 +808,10 @@ public actor RelayRegionService {
     }
     let owner = rdAccount?.pairingAccount
     let epoch = tokenEpoch
-    guard let access = await accessToken(refusedRelay ? nil : refused), active, epoch == tokenEpoch,
-      isOfThisSignIn(owner)
-    else { return nil }
+    let access = await accessToken(refusedRelay ? nil : refused)
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+    // The optional Keychain read may have finished while asking for access.
+    guard let access else { return relayTokenInHand()?.token }
     let reading = askFeatures()
     // Only a device that knows nothing of the main relay yet waits for what it takes.
     if features == nil && list == nil && verifiedForwarded.isEmpty { await reading?.value }
