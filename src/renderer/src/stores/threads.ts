@@ -76,7 +76,7 @@ import {
   type ThreadFlushMode,
 } from './frame-batch'
 import { useSessionsStore } from './sessions'
-import { gapAfter, joinLatestPage, MAX_REREADS } from './thread-refresh'
+import { gapAfter, joinLatestPage, MAX_REREADS, rereads, startRereads } from './thread-refresh'
 import { reconcilePendingSwitch } from './agent-switch'
 import {
   KEEP_OBSERVED_DESKTOP,
@@ -252,8 +252,6 @@ interface SnapshotInFlight {
 const snapshotsInFlight = new Map<string, SnapshotInFlight>()
 /** Sessions from before their host connected again, whose snapshots are asked for in turn. */
 const awaitingTurn = new Set<string>()
-/** The entries each session's last snapshot kept and left to read again, less those read since. */
-const rereads = new Map<string, string[]>()
 /** Sessions whose next snapshot must replace the replica whole rather than keeping prior entries. */
 const replaceOnSnapshot = new Set<string>()
 const pagesInFlight = new Map<string, Promise<boolean>>()
@@ -570,11 +568,12 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
   const previous = held?.kept ? undefined : held
   noteEpoch(sessionId, previous?.epoch, snapshot.epoch)
   bumpWindowEpoch(sessionId)
-  const joined = joinLatestPage(replace ? undefined : previous, snapshot, rereads.get(sessionId))
+  const unread = rereads.get(sessionId)?.pending
+  const joined = joinLatestPage(replace ? undefined : previous, snapshot, unread)
   let { state, older, gap } = joined
   const { unsure, page } = joined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
-  if (unsure.length > 0) rereads.set(sessionId, unsure)
+  if (unsure.size > 0) rereads.set(sessionId, { pending: unsure })
   else rereads.delete(sessionId)
   if (page && !gap) pageBoundaries.set(sessionId, [page])
   else pageBoundaries.delete(sessionId)
@@ -598,6 +597,7 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
       break
     }
     if (batch.patches.some((patch) => patch.op === 'thread.reset')) {
+      rereads.delete(sessionId)
       older = null
       gap = null
     } else if (gap && !(gap.beforeEntryId in state.byId)) {
@@ -649,7 +649,7 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
       }
     })
   } else if (page) {
-    void rereadKept(sessionId, gen, unsure, page)
+    startRereads(sessionId, (batch) => rereadKept(sessionId, gen, unsure, page, batch))
     if (gap && sending.has(sessionId)) void findSendInGap(sessionId)
   }
 }
@@ -664,17 +664,18 @@ const MAX_REREAD_RETRIES = 3
 async function rereadKept(
   sessionId: string,
   gen: number,
-  unsure: string[],
+  unsure: Set<string>,
   page: PageBoundary,
+  batch: string[],
 ): Promise<void> {
   const current = (): boolean =>
-    isCurrentReplicaGen(sessionId, gen) && rereads.get(sessionId) === unsure
+    isCurrentReplicaGen(sessionId, gen) && rereads.get(sessionId)?.pending === unsure
   let retries = 0
-  for (let left = MAX_REREADS; left > 0 && unsure.length > 0; left--) {
-    const entryId = unsure[0]!
+  for (let left = MAX_REREADS; left > 0 && batch.length && current(); left--) {
+    const entryId = batch[0]!
     const before = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
     if (!before) {
-      unsure.shift()
+      unsure.delete(batch.shift()!)
       retries = 0
       continue
     }
@@ -690,7 +691,7 @@ async function rereadKept(
         retries++
         continue
       }
-      unsure.shift()
+      unsure.delete(batch.shift()!)
       retries = 0
       if (action !== 'apply' || !replica?.state) continue
       const byId = { ...replica.state.byId, [entryId]: entry }
@@ -714,7 +715,7 @@ async function rereadKept(
         return
       }
       // It was taken back just now, which its patch told; those before it are still to be read.
-      unsure.shift()
+      unsure.delete(batch.shift()!)
       retries = 0
     }
   }
@@ -868,6 +869,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
       let nextOlder = replica.older
       let nextGap = replica.gap
       if (resets) {
+        rereads.delete(batch.sessionId)
         pageBoundaries.delete(batch.sessionId)
         bumpWindowEpoch(batch.sessionId)
         nextOlder = null
@@ -1528,6 +1530,7 @@ function dropBefore(sessionId: string, { entryId, older }: PageBoundary): void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || !(entryId in replica.state.byId)) return
   const nextState = replacePrefixBefore(replica.state, entryId, [])
+  rereads.delete(sessionId)
   bumpWindowEpoch(sessionId)
   // A jump under way read what comes before an entry that may be dropped here.
   jumpTokens.delete(sessionId)

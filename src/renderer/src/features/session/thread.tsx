@@ -1214,17 +1214,16 @@ export const Thread = memo(function Thread({
       }),
     [keyToIndex, shownFrom, items.length, heightAt],
   )
-  useLayoutEffect(
-    () =>
-      registerThreadViewport(sessionId, () => {
-        const view = viewport.current
-        const column = content.current
-        if (!view || !column || view.clientHeight <= 0) return []
-        const range = visibleRange(view, column)
-        return range ? items.slice(range.start, range.end + 1) : []
-      }),
-    [sessionId, items, visibleRange],
-  )
+  useLayoutEffect(() => {
+    const read = () => {
+      const view = viewport.current
+      const column = content.current
+      if (!view || !column || view.clientHeight <= 0) return []
+      const range = visibleRange(view, column)
+      return range ? items.slice(range.start, range.end + 1) : []
+    }
+    return registerThreadViewport(sessionId, read, viewport.current)
+  }, [sessionId, items, visibleRange])
   useLayoutEffect(() => {
     itemsRef.current = items
     shownFromRef.current = shownFrom

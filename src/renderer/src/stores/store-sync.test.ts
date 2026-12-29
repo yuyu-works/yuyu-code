@@ -8766,8 +8766,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.held()).toEqual(host.entries('S'))
     })
 
-    it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
-      const host = farHost()
+    function mutableCards() {
       const setting: ThreadEntry = {
         kind: 'settings_change',
         id: 'setting',
@@ -8793,6 +8792,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         stopReason: 'end_turn',
         durationMs: 10,
       }
+      const changed: ThreadEntry[] = [
+        { ...setting, outcome: { kind: 'changed', undone: true } },
+        { ...artifact, writes: 2, version: 2 },
+        { ...end, usage: { models: [], costUsd: null } },
+      ]
+      return { setting, artifact, end, changed }
+    }
+
+    it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
+      const host = farHost()
+      const { setting, artifact, end, changed } = mutableCards()
       const applied = {
         action: 'switch' as const,
         items: [],
@@ -8811,9 +8821,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const cards = [setting, artifact, end, mcp, extension]
       host.add('S', [...cards, ...texts('later', 0, 10)])
       const view = await shown('S', 1)
-      host.set('S', { ...setting, outcome: { kind: 'changed', undone: true } })
-      host.set('S', { ...artifact, writes: 2, version: 2 })
-      host.set('S', { ...end, usage: { models: [], costUsd: null } })
+      for (const entry of changed) host.set('S', entry)
       host.set('S', { ...mcp, outcome: { kind: 'done', stale: true } })
       host.set('S', { ...extension, outcome: { kind: 'done', undone: true } })
       host.add('S', texts('new', 0, PAGE + 1))
@@ -8842,6 +8850,108 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(reads).toHaveLength(16)
       expect(reads.slice(0, 4).map((q) => q.entryId)).toEqual(['run59', 'run3', 'run2', 'run1'])
       expect(view.held()[1]).toEqual(tool('run1', 'completed'))
+    })
+
+    it('rereads deferred settings, artifacts and usage when scrolled into view', async () => {
+      const host = farHost()
+      const { setting, artifact, end, changed } = mutableCards()
+      const later = Array.from({ length: 20 }, (_, i) => ({ ...setting, id: `setting${i}` }))
+      host.add('S', [setting, artifact, end, ...later])
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const viewport = new EventTarget()
+      let scrolled = false
+      const release = registerThreadViewport(
+        'S',
+        () =>
+          scrolled
+            ? [
+                { type: 'entry', key: 'setting', id: 'setting', char: 'o', turnStart: false },
+                { type: 'entry', key: 'card', id: 'card', char: 'o', turnStart: false },
+                {
+                  type: 'reply',
+                  key: 'footer',
+                  endId: 'end',
+                  agentIds: [],
+                  toolIds: [],
+                  latest: false,
+                },
+              ]
+            : [],
+        viewport,
+      )
+      for (const entry of changed) host.set('S', entry)
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      await view.readAll('before')
+      const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+      expect(reads()).toHaveLength(16)
+      scrolled = true
+      viewport.dispatchEvent(new Event('scroll'))
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      release()
+      expect(view.held().slice(0, 3)).toEqual(changed)
+      expect(reads()).toHaveLength(19)
+    })
+
+    it('rereads deferred running tools only once when scrolled into view', async () => {
+      const host = farHost()
+      host.add(
+        'S',
+        Array.from({ length: PAGE }, (_, i) => tool(`run${i}`, 'in_progress')),
+      )
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const viewport = new EventTarget()
+      const ids: string[] = []
+      const release = registerThreadViewport(
+        'S',
+        () => [{ type: 'group', key: 'group', ids }],
+        viewport,
+      )
+      host.set('S', tool('run0', 'completed'))
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      await view.readAll('before')
+      expect(view.held()[0]).toEqual(tool('run0', 'in_progress'))
+      ids.push('run0', 'run59')
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      release()
+      expect(view.held()[0]).toEqual(tool('run0', 'completed'))
+      expect(host.asked.filter((q) => q.method === 'sessions.entry')).toHaveLength(17)
+    })
+
+    it('splits a visible group of deferred tools into bounded batches', async () => {
+      const host = farHost()
+      const ids = Array.from({ length: PAGE }, (_, i) => `run${i}`)
+      host.add('S', ids.map((id) => tool(id, 'in_progress')))
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const viewport = new EventTarget()
+      const visible: string[] = []
+      const release = registerThreadViewport(
+        'S',
+        () => [{ type: 'group', key: 'group', ids: visible }],
+        viewport,
+      )
+      for (const id of ids) host.set('S', tool(id, 'completed'))
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+      expect(reads()).toHaveLength(16)
+      visible.push(...ids.slice(0, 17))
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(reads()).toHaveLength(32)
+      await vi.advanceTimersByTimeAsync(500)
+      release()
+      expect(reads()).toHaveLength(33)
+      expect(new Set(reads().map((q) => q.entryId)).size).toBe(33)
+      expect(view.held().slice(0, 17)).toEqual(host.entries('S').slice(0, 17))
     })
 
     it('drops pages the other computer took back while the connection was gone', async () => {
