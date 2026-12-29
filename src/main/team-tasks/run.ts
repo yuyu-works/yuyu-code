@@ -189,6 +189,7 @@ export class TaskRun {
       )
     }
     this.snapshot = run
+    if (run.resultSaveFailed) this.options.stored.resultSaveFailed = true
     const { status } = run
     if (this.ending) return this.show()
     if (status === 'completed' || status === 'failed') {

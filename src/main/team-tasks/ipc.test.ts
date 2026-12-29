@@ -138,7 +138,7 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
   ],
   localResult: [
     { ...ref, attemptId: id(), myAccountId: id() },
-    { ...ref, attemptId: id(), myAccountId: id() },
+    { ...ref, attemptId: id(), myAccountId: id(), retrySave: true },
   ],
   recoveryCopies: [
     { ...project, myAccountId: id() },

@@ -48,6 +48,7 @@ import { ProtectedPortalContext } from '@renderer/components/ui/protected-surfac
 import { useTeamsStore } from '@renderer/stores/teams'
 import * as view from '@renderer/stores/view'
 import { TaskBoard } from './board'
+import { LocalResult } from './local-result'
 import { ConfirmCard } from './confirm-card'
 import { codeNow, commandText, type ResultCode } from './model'
 import {
@@ -699,6 +700,16 @@ describe('the code that is sent with a result', () => {
 })
 
 describe('a run on this computer', () => {
+  it('offers a retry only when a new result could not be saved', () => {
+    const props = { run: null, attemptNo: 1, again: vi.fn(), steps: undefined }
+    const old = draw(createElement(LocalResult, { ...props, result: { ok: true, data: null } }))
+    expect(old).toBe('')
+    const data = { reply: null, changedFiles: null, saveFailed: true } as const
+    const message = draw(createElement(LocalResult, { ...props, result: { ok: true, data } }))
+    expect(message).toContain('teamTasks.run.resultUnsaved')
+    expect(message).toContain('teamTasks.board.retry')
+  })
+
   it('reads the missing description of an answered question after reopening the window', () => {
     const localResult = vi.fn(async () => ({ ok: true as const, data: null }))
     tasks.api.localResult = localResult

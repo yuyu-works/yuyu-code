@@ -68,7 +68,7 @@ import {
   type LinuxSandboxProbeResult,
   type LinuxSandboxProcess,
 } from './linux-sandbox'
-import { LocalRunResult, redactSecrets } from './local-result'
+import { LocalRunResult, redactSecrets, writeLocalResult } from './local-result'
 import { TeamPermissionGate } from './permission-gate'
 import { TEAM_PI_EXTENSION_FILENAME, writeTeamPiExtension } from './team-pi-extension'
 
@@ -150,6 +150,10 @@ interface LiveTeamRun {
   hold: TeamRunHold
   endWhenDone: boolean
   result: LocalRunResult | null
+  /** A private, already redacted answer waiting for a local write. Never part of a snapshot. */
+  unsavedResult?: string
+  savingResult?: Promise<void>
+  removing?: boolean
   /** How the agent's last message failed, or null when it did not. */
   agentError: string | null
   preparingPromise: Promise<void> | null
@@ -1026,6 +1030,28 @@ export class TeamIsolationExecutor {
     return live ? this.snapshotOf(live) : null
   }
 
+  async retryResultSave(runId: string): Promise<void> {
+    const live = this.runs.get(runId)
+    if (!live?.unsavedResult || live.revoked || live.removing || !live.worktreePreserved) return
+    if (live.savingResult) return live.savingResult
+    const contents = live.unsavedResult
+    // The atomic writer creates parent directories. Never restore a removed copy on retry.
+    live.savingResult = (async () => {
+      try {
+        if (!(await lstat(live.runDir)).isDirectory()) return
+        await writeLocalResult(live.runDir, contents)
+        delete live.unsavedResult
+        live.error = null
+        this.emitRunChanged(live)
+      } catch {
+        // Keep the same answer for the next retry without exposing any filesystem diagnostics.
+      } finally {
+        delete live.savingResult
+      }
+    })()
+    return live.savingResult
+  }
+
   listRuns(): TeamIsolatedRunSnapshot[] {
     return [...this.runs.values()].map((live) => this.snapshotOf(live))
   }
@@ -1104,26 +1130,34 @@ export class TeamIsolationExecutor {
     if (live && !live.processesGone) {
       throw new HostError('conflict', 'Stop the isolated run before cleaning up its worktree.')
     }
-    const runDir = live?.runDir ?? this.runDirOf(runId)
-    if (expectedDigest !== undefined) {
-      if (!this.deps.trash) return { removed: false, reason: 'trash_failed' }
-      const current = await this.inspectWorktree(runId).catch(() => null)
-      if (!current?.exists || current.contentDigest !== expectedDigest) return { removed: false }
-      // A writer that opened a file before the lock can still save after its last read.
-      // Move the original tree into the trash so those writes remain recoverable.
-      try {
-        await this.deps.trash([runDir])
-      } catch {
-        return { removed: false, reason: 'trash_failed' }
+    if (live?.removing) throw new HostError('conflict', 'The copy is being removed.')
+    if (live) live.removing = true
+    try {
+      if (live?.savingResult) await live.savingResult
+      const runDir = live?.runDir ?? this.runDirOf(runId)
+      if (expectedDigest !== undefined) {
+        if (!this.deps.trash) return { removed: false, reason: 'trash_failed' }
+        const current = await this.inspectWorktree(runId).catch(() => null)
+        if (!current?.exists || current.contentDigest !== expectedDigest) return { removed: false }
+        // A writer that opened a file before the lock can still save after its last read.
+        // Move the original tree into the trash so those writes remain recoverable.
+        try {
+          await this.deps.trash([runDir])
+        } catch {
+          return { removed: false, reason: 'trash_failed' }
+        }
+      } else {
+        await removeIsolatedDirectory(runDir)
       }
-    } else {
-      await removeIsolatedDirectory(runDir)
+      if (!live) return { removed: true }
+      delete live.unsavedResult
+      live.worktreePreserved = false
+      live.updatedAt = this.now()
+      this.emitRunChanged(live)
+      return { removed: true }
+    } finally {
+      if (live) delete live.removing
     }
-    if (!live) return { removed: true }
-    live.worktreePreserved = false
-    live.updatedAt = this.now()
-    this.emitRunChanged(live)
-    return { removed: true }
   }
 
   /** Makes what a run left read-only, once its member may no longer work on the task. */
@@ -1283,9 +1317,13 @@ export class TeamIsolationExecutor {
         gitConfigSha256
       ) {
         const scope = live.manifest.scope
-        await result.save({ runDir, runId, gitConfigSha256, scope }).catch(() => {
+        try {
+          await result.save({ runDir, runId, gitConfigSha256, scope }, (contents) => {
+            live.unsavedResult = contents
+          })
+        } catch {
           live.error = 'The local result could not be saved.'
-        })
+        }
       }
 
       const endedAt = this.now()
@@ -1342,6 +1380,7 @@ export class TeamIsolationExecutor {
       stopReason: live.stopReason,
       revocationReason: live.revocationReason,
       error: live.error,
+      ...(live.unsavedResult ? { resultSaveFailed: true } : {}),
     }
   }
 }

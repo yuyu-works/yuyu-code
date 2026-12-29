@@ -201,7 +201,7 @@ export const TEAM_TASK_INPUTS: {
     decision: oneOf<TeamToolConfirmationDecision>(['allow_once', 'reject_once']),
   }),
   stop: record({ ...ref, attemptId: newId }),
-  localResult: record({ ...ref, attemptId: newId, myAccountId: id }),
+  localResult: record({ ...ref, attemptId: newId, myAccountId: id, retrySave: optional(flag) }),
   recoveryCopies: record({ ...project, myAccountId: id }),
   inspectWorktree: record(run),
   openWorktree: record(run),

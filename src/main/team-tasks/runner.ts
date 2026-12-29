@@ -238,13 +238,27 @@ export class TeamTaskRunner {
       ) {
         return fail('not_found')
       }
-      const result = await readLocalResult(userDataPath, input)
-      // The final result is not written until the host has stopped the entire run.
-      if (result.ok && !result.data) {
-        const known = this.known.get(input.attemptId)
-        const steps = known?.store.teamDir === store.teamDir && known.live?.localSteps()
-        if (steps && steps.length) return ok({ reply: null, changedFiles: null, steps })
+      const known = this.known.get(input.attemptId)
+      const live = known?.store.teamDir === store.teamDir ? known.live : null
+      // The same full disk may also have kept the last journal update from reaching disk.
+      const unsaved = run.resultSaveFailed || live?.view.run?.resultSaveFailed
+      if (unsaved && input.retrySave) {
+        if (!this.visible({ stored: run, store })) return fail('account_changed')
+        try {
+          await this.host.request('teamIsolation.getRun', {
+            runId: input.attemptId,
+            retryResultSave: true,
+          })
+        } catch {
+          // A disconnected host can still have the answer. Check the file again below.
+        }
       }
+      const result = await readLocalResult(userDataPath, input)
+      if (result.ok && result.data) return result
+      const steps = live?.localSteps()
+      if (unsaved) return ok({ reply: null, changedFiles: null, saveFailed: true, steps })
+      // The final result is not written until the host has stopped the entire run.
+      if (result.ok && steps?.length) return ok({ reply: null, changedFiles: null, steps })
       return result
     })
   }
@@ -592,7 +606,7 @@ export class TeamTaskRunner {
 
   // Keep earlier members' pending runs alive, but never send them to the current window.
   // The account can change before the team snapshot and again while the files are read.
-  private visible({ stored, store }: Known): boolean {
+  private visible({ stored, store }: Pick<Known, 'stored' | 'store'>): boolean {
     const owner = taskMember(this.options, stored)
     if (!owner.ok) return false
     const { instanceId, accountId: myAccountId } = owner.data

@@ -86,6 +86,8 @@ export interface StoredRun extends Omit<TeamTaskRun, 'runId' | 'lease' | 'run'> 
    * nothing of the run can be left, whatever happened to the app.
    */
   launched: boolean
+  /** Only the failure is journaled. The answer stays with the isolated run. */
+  resultSaveFailed?: true
   /** Its worktree was made read-only, as the member may no longer work on the task. */
   locked?: boolean
 }

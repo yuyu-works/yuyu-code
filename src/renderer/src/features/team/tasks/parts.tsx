@@ -382,12 +382,12 @@ export function ReadFailed({
   onRetry,
 }: {
   title: string
-  failure: Pick<TeamTaskFailure, 'code'>
+  failure?: Pick<TeamTaskFailure, 'code'>
   onRetry: () => void
 }) {
   const t = useTaskText()
   // The notice about the connection already says these, and what to do.
-  const said = failure.code === 'offline' || failure.code === 'signed_out'
+  const said = !failure || failure.code === 'offline' || failure.code === 'signed_out'
   return (
     <div className="yy-task-empty" role="alert">
       <b>{title}</b>

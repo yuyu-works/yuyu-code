@@ -241,6 +241,8 @@ export interface LocalTaskProject {
 
 /** A local attempt, addressed through the member's own run record. */
 export interface LocalTaskAttempt extends LocalTaskProject {
+  /** Retry only the local write, and only when the member asks. */
+  retrySave?: boolean
   taskId: string
   attemptId: string
 }
@@ -265,6 +267,8 @@ export interface TeamTaskRecoveryList {
 
 /** Only the running member can request this. It is never a task event or a delivery. */
 export interface TeamTaskLocalResult {
+  /** A new run tried to save an answer. Earlier runs simply have no file. */
+  saveFailed?: true
   reply: string | null
   /** Paths relative to the isolated copy at the end of the run. Null if unreadable. */
   changedFiles: string[] | null

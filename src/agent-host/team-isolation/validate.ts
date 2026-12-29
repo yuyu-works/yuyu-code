@@ -410,6 +410,14 @@ export function validateTeamRunId(params: unknown): { runId: string } {
   return { runId: reqString(o, 'runId', MAX_ID) }
 }
 
+export function validateTeamGetRun(params: unknown) {
+  const o = asObject(params, 'params')
+  const run = validateTeamRunId(o)
+  return o.retryResultSave === undefined
+    ? run
+    : { ...run, retryResultSave: reqBool(o, 'retryResultSave') }
+}
+
 export function validateTeamSendPrompt(params: unknown): { runId: string; text: string } {
   const o = asObject(params, 'params')
   return {

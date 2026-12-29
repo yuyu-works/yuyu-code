@@ -376,20 +376,36 @@ export function useLocalResult(
     key: string
     result: TeamTaskResult<TeamTaskLocalResult | null>
   } | null>(null)
-  const [retry, setRetry] = useState(0)
-  const key = JSON.stringify([myAccountId, teamId, projectId, taskId, attemptId, after, retry])
+  const [retry, setRetry] = useState({ attempt: null as string | null, count: 0 })
+  const retrySave = attemptId !== null && retry.attempt === attemptId
+  const key = JSON.stringify([
+    myAccountId,
+    teamId,
+    projectId,
+    taskId,
+    attemptId,
+    after,
+    retry.count,
+  ])
   useEffect(() => {
     if (!attemptId) return
     let over = false
     void ask((client) =>
-      client.localResult({ teamId, projectId, taskId, attemptId, myAccountId }),
+      client.localResult({
+        teamId,
+        projectId,
+        taskId,
+        attemptId,
+        myAccountId,
+        ...(retrySave ? { retrySave: true } : {}),
+      }),
     ).then((result) => {
       if (!over) setAnswer({ key, result })
     })
     return () => {
       over = true
     }
-  }, [teamId, projectId, taskId, attemptId, myAccountId, key])
+  }, [teamId, projectId, taskId, attemptId, myAccountId, key, retrySave])
 
   const result = answer?.key === key ? answer.result : null
   return {
@@ -397,7 +413,7 @@ export function useLocalResult(
     steps: result?.ok ? result.data?.steps : undefined,
     attemptNo: attemptId ? run?.attemptNo : undefined,
     result,
-    again: () => setRetry((n) => n + 1),
+    again: () => setRetry(({ count }) => ({ attempt: attemptId, count: count + 1 })),
   }
 }
 

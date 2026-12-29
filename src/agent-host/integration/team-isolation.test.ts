@@ -27,7 +27,7 @@
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
@@ -989,6 +989,36 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     })
     expect(await h.executor.cleanupWorktree(runId, true)).toEqual({ removed: true })
     await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30_000)
+
+  it('retries saving the original private result without running the task again', async () => {
+    const h = await setupHarness({ userChoice: 'read' })
+    const runId = randomUUID()
+    await h.executor.startRun({ ...h.startParams, runId, endWhenDone: true })
+    const workspace = h.executor.workspacePathOf(runId)!
+    const file = path.join(path.dirname(workspace), 'result.json')
+    await mkdir(file)
+    await h.executor.sendPrompt(runId, JSON.stringify({ op: 'analysis' }))
+    const run = () => h.executor.getRun(runId)!
+    await expect.poll(() => run().status, { timeout: 20_000 }).toBe('completed')
+    expect(run().resultSaveFailed).toBe(true)
+    expect(JSON.stringify(run())).not.toContain('Read-only answer')
+    await h.executor.retryResultSave(runId)
+    expect((await stat(file)).isDirectory()).toBe(true)
+    expect(run().resultSaveFailed).toBe(true)
+    await rm(file, { recursive: true })
+    await writeFile(path.join(workspace, 'later'), 'after completion')
+    await Promise.all([h.executor.retryResultSave(runId), h.executor.retryResultSave(runId)])
+    expect(run().resultSaveFailed).toBeUndefined()
+    expect(run().error).toBeNull()
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+      runId,
+      reply: 'Read-only answer',
+      changedFiles: [],
+    })
+    await h.executor.cleanupWorktree(runId, true)
+    await h.executor.retryResultSave(runId)
+    await expect(stat(path.dirname(workspace))).rejects.toMatchObject({ code: 'ENOENT' })
   }, 30_000)
 
   it('keeps an approved test command and its outcome outside the audit', async () => {

@@ -955,6 +955,35 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('distinguishes an unsaved result from an older run and only retries for its member', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    Object.assign(ann.host.run, { resultSaveFailed: true })
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const folder = join(ann.dir, 'team-isolation', 'runs', attemptId)
+    mkdirSync(folder, { recursive: true })
+    expect(done(await ann.runner.localResult(input))).toMatchObject({ saveFailed: true })
+    expect(done(await desk('ann', ann.dir).runner.localResult(input))).toMatchObject({
+      saveFailed: true,
+    })
+    const retry = { ...input, retrySave: true }
+    const other = { ...retry, myAccountId: world.account('bo').accountId }
+    expect(failed(await ann.runner.localResult(other)).code).toBe('account_changed')
+    expect(ann.host.did('getRun')).toEqual([])
+    const saved = { reply: 'Private answer', changedFiles: [] }
+    ann.host.before = async (method) => {
+      if (method !== 'teamIsolation.getRun') return
+      const data = { version: 1, ...refTo(task), runId: attemptId, ...saved }
+      writeFileSync(join(folder, 'result.json'), JSON.stringify(data))
+    }
+    expect(done(await ann.runner.localResult(retry))).toEqual(saved)
+    expect(ann.host.did('getRun')).toEqual([{ runId: attemptId, retryResultSave: true }])
+    expect(JSON.stringify(ann.shown)).not.toContain(saved.reply)
+  })
+
   it('reads a saved reply only for the member and attempt that ran here', async () => {
     const ann = desk()
     const task = await given()

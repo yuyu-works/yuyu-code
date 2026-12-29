@@ -2074,6 +2074,7 @@
       "workingBody": "不保存完整会话。项目组只看到你选好发出去的内容。",
       "result": "结果",
       "resultNote": "第 {{n}} 次 · 仅你在这台电脑上可见。删掉代码副本时会一起删除。",
+      "resultUnsaved": "没能把结果保存到这台电脑上",
       "resultUnread": "没能读出这台电脑上的结果",
       "changedFiles": "改动的文件",
       "noChanges": "没有改动文件。",

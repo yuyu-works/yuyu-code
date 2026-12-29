@@ -142,12 +142,15 @@ export class LocalRunResult {
     if (text.trim()) this.reply = this.mask(text)
   }
 
-  async save(input: {
-    runDir: string
-    runId: string
-    gitConfigSha256: string
-    scope: { teamId: string; taskId: string }
-  }): Promise<void> {
+  async save(
+    input: {
+      runDir: string
+      runId: string
+      gitConfigSha256: string
+      scope: { teamId: string; taskId: string }
+    },
+    onFailure?: (contents: string) => void,
+  ): Promise<void> {
     const { runDir, runId, gitConfigSha256, scope } = input
     const { teamId, taskId } = scope
     const workspace = path.join(runDir, 'workspace')
@@ -163,6 +166,17 @@ export class LocalRunResult {
       ...(this.steps.length ? { steps: this.steps } : {}),
       ...(this.tests.length ? { tests: this.tests } : {}),
     }
-    await writeFileAtomicExclusive(path.join(runDir, 'result.json'), JSON.stringify(result), 0o600)
+    const contents = JSON.stringify(result)
+    try {
+      await writeLocalResult(runDir, contents)
+    } catch (error) {
+      // A retry uses this redacted snapshot, never a fresh scan of a copy the member can edit.
+      onFailure?.(contents)
+      throw error
+    }
   }
+}
+
+export function writeLocalResult(runDir: string, contents: string): Promise<void> {
+  return writeFileAtomicExclusive(path.join(runDir, 'result.json'), contents, 0o600)
 }
