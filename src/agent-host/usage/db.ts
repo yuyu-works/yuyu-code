@@ -1108,28 +1108,20 @@ function prepareAll(db: DatabaseSync) {
     closeTotals: sql('UPDATE totals SET until = ? WHERE session_id = ? AND until IS NULL'),
     dropTotals: sql('DELETE FROM totals WHERE session_id = ?'),
     deleteTotals: sql('DELETE FROM totals WHERE agent_id = ?'),
-    deleteTotalsLike: sql('DELETE FROM totals WHERE agent_id LIKE ?'),
     unsettleRecord: sql(`
       INSERT OR IGNORE INTO unsettled (session_id, agent_id)
       SELECT DISTINCT session_id, agent_id FROM usage
       WHERE source = 'kettu' AND agent_id = ? AND session_id IS NOT NULL`),
-    unsettleRecordLike: sql(`
-      INSERT OR IGNORE INTO unsettled (session_id, agent_id)
-      SELECT DISTINCT session_id, agent_id FROM usage
-      WHERE source = 'kettu' AND agent_id LIKE ? AND session_id IS NOT NULL`),
     unsettleGaps: sql(`
       INSERT OR IGNORE INTO unsettled (session_id, agent_id)
       SELECT DISTINCT session_id, agent_id FROM usage
       WHERE ${CLAUDE_KEYS} AND key GLOB '${GAP_PREFIX}*'`),
     deleteRows: sql('DELETE FROM usage WHERE source = ? AND agent_id = ?'),
-    deleteRowsLike: sql('DELETE FROM usage WHERE source = ? AND agent_id LIKE ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
-    deleteBucketsLike: sql('DELETE FROM buckets WHERE source = ? AND agent_id LIKE ?'),
     deleteRow: sql('DELETE FROM usage WHERE key = ?'),
     deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
     harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
-    deleteCursorsLike: sql('DELETE FROM cursors WHERE agent_id LIKE ?'),
     deleteSourceRows: sql('DELETE FROM usage WHERE source = ?'),
     deleteSourceBuckets: sql('DELETE FROM buckets WHERE source = ?'),
   }
@@ -2009,24 +2001,17 @@ export class UsageDb {
     }, 0)
   }
 
-  /** Forgets an agent's imported rows and cursors, so the next scan reads its logs afresh. */
-  removeLogs(agentId: AgentId, includeAdded = !agentId.includes('~')): void {
+  /** Forget only accounts the reader still covers. Removed accounts keep their history. */
+  removeLogs(agentId: AgentId, addedAgents: readonly AgentId[] = []): void {
     this.guard((sql, db) => {
       let deleted = 0
       this.transaction(db, () => {
-        deleted += Number(sql.deleteRows.run('log', agentId).changes ?? 0)
-        deleted += Number(sql.deleteBuckets.run('log', agentId).changes ?? 0)
-        deleted += Number(sql.deleteCursors.run(agentId).changes ?? 0)
-        sql.deleteTotals.run(agentId)
-        if (harnessOf(agentId) === 'claude-code') sql.unsettleRecord.run(agentId)
-        // Shared base readers (e.g. antigravity) also clear their added instances' rows and cursors.
-        if (includeAdded && !agentId.includes('~')) {
-          const prefix = `${agentId}~%`
-          deleted += Number(sql.deleteRowsLike.run('log', prefix).changes ?? 0)
-          deleted += Number(sql.deleteBucketsLike.run('log', prefix).changes ?? 0)
-          deleted += Number(sql.deleteCursorsLike.run(prefix).changes ?? 0)
-          sql.deleteTotalsLike.run(prefix)
-          if (agentId === 'claude-code') sql.unsettleRecordLike.run(prefix)
+        for (const id of [agentId, ...addedAgents]) {
+          deleted += Number(sql.deleteRows.run('log', id).changes ?? 0)
+          deleted += Number(sql.deleteBuckets.run('log', id).changes ?? 0)
+          deleted += Number(sql.deleteCursors.run(id).changes ?? 0)
+          sql.deleteTotals.run(id)
+          if (harnessOf(id) === 'claude-code') sql.unsettleRecord.run(id)
         }
       })
       if (deleted > 0) this.reclaimDb(db)

@@ -139,6 +139,8 @@ export class UsageManager {
   private progress: ScanProgress | null = null
   private activeReaders: LogReader[] = []
   private readonly readerById = new Map<AgentId, LogReader>()
+  /** Added accounts read by a single base reader, such as Antigravity. */
+  private readonly accountsByReader = new Map<AgentId, AgentId[]>()
   private readonly logs = new Map<AgentId, LogState>()
   private stats: SourceStats[] = []
   private unavailable = false
@@ -202,7 +204,18 @@ export class UsageManager {
         nextReaders.push(base)
         nextById.set(base.agentId, base)
       }
-      if (!base.forAgent) continue
+      if (!base.forAgent) {
+        const accounts = addedAgents.filter(
+          (id) => id !== base.agentId && harnessOf(id) === base.agentId,
+        )
+        const previous = this.accountsByReader.get(base.agentId)
+        if (previous?.some((id) => !accounts.includes(id))) {
+          // A queued reimport still names the account that just left the group.
+          void this.deps.store?.cancel([base.agentId]).catch(() => {})
+        }
+        this.accountsByReader.set(base.agentId, accounts)
+        continue
+      }
       for (const id of addedAgents) {
         if (id === base.agentId || harnessOf(id) !== base.agentId || seen.has(id)) continue
         seen.add(id)
@@ -888,18 +901,15 @@ export class UsageManager {
     }
   }
 
-  private canReimport(agentId: AgentId): LogReader | null {
-    if (
-      !this.deps.store ||
-      !this.fromComputer ||
-      this.stopped ||
-      this.unavailable ||
-      this.sharedWith.has(agentId) ||
-      this.disabledLogAgents.has(agentId)
-    ) {
-      return null
-    }
-    return this.readerById.get(agentId) ?? null
+  private canReimport(agentId: AgentId): boolean {
+    return (
+      this.fromComputer &&
+      !this.stopped &&
+      !this.unavailable &&
+      !this.sharedWith.has(agentId) &&
+      !this.disabledLogAgents.has(agentId) &&
+      this.readerById.has(agentId)
+    )
   }
 
   /** Forgets an agent's imported history and reads its logs again. */
@@ -910,12 +920,7 @@ export class UsageManager {
       await this.scanning
       if (!this.canReimport(agentId)) return
     }
-    const reader = this.canReimport(agentId)
-    if (!reader) return
-    // Harnesses without per-instance readers (e.g. antigravity) scan added instances in the base
-    // reader, so reimporting the base reader also clears its added instances' logs.
-    const includeAdded = !agentId.includes('~') && !reader.forAgent
-    const removed = await store.removeLogs(agentId, includeAdded)
+    const removed = await store.removeLogs(agentId, this.accountsByReader.get(agentId))
     if (removed === false || this.stopped || !this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()

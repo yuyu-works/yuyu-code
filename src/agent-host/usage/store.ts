@@ -252,12 +252,8 @@ export class UsageStore {
     })
   }
 
-  removeLogs(agentId: AgentId, includeAdded?: boolean): Promise<boolean> {
-    return this.request({
-      op: 'removeLogs',
-      agentId,
-      ...(includeAdded !== undefined ? { includeAdded } : {}),
-    })
+  removeLogs(agentId: AgentId, addedAgents: readonly AgentId[] = []): Promise<boolean> {
+    return this.request({ op: 'removeLogs', agentId, addedAgents })
   }
 
   clearRecord(): Promise<void> {

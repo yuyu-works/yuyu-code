@@ -1132,7 +1132,7 @@ describe('reimport guards', () => {
         platform: process.platform,
       })
       await scanStarted.promise
-      const removing = store.removeLogs('claude-code', false)
+      const removing = store.removeLogs('claude-code')
       await store.cancel()
       const [outcome] = await Promise.all([scanning, removing])
       expect(outcome.cancelled).toBe(true)
