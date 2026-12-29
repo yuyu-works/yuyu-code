@@ -26,6 +26,7 @@ function setup(session) {
     now: 1_000_000, wall: 1_700_000_000_000, requests: [], pings: [], pinnedGets: [], httpRequests: [], snapshots: [], files: new Map(), prefs: new Map(), lists: new Map(),
     account: { state: { status: 'signedOut' }, scoped: true, sessionGeneration: 1,
       get hasRelayToken() { return this.state.status === 'signedIn' && this.scoped; },
+      discardRelayToken() { this.scoped = false; },
       async relayToken(refused = '') {
         f.relayTokenCalls.push(refused);
         return this.state.status === 'signedIn' && this.scoped
@@ -3295,7 +3296,7 @@ test('a token wait cannot move to another sign-in while the cached list loads', 
   assert.equal(f.credentials.length, 0);
 });
 
-test('a feature downgrade invalidates the cached token and confines access to main', async () => {
+test('missing relay features suspend the cached token until support returns and confine access to main', async () => {
   const f = await coldStore();
   const ready = f.store.token();
   await turn();
@@ -3304,13 +3305,20 @@ test('a feature downgrade invalidates the cached token and confines access to ma
   assert.ok(await ready === 'held', 'discovery delayed the cached token');
   f.renewal.resolve({ status: 200, body: JSON.stringify({ token: 'late', expiresAt: f.wall + 3600000 }) });
   await turn();
-  assert.equal(f.account.hasRelayToken, false, 'downgraded relay token remained cached');
+  assert.equal(f.account.hasRelayToken, true, 'missing features must not erase a grant');
+  assert.equal(f.account.usableRelayToken, null);
   const access = await f.store.mainCredential();
   assert.ok(access === 'access');
   const check = f.store.relayCredentialCheck(access);
   assert.ok(check.canSend(main));
   assert.ok(!check.canSend(region('hk').origin));
   assert.ok(!f.store.relayCredentialCheck('held').canSend(main));
+  f.now += kit.REGION_TIMING.check;
+  f.respond = async () => ({ responseCode: 200, result: JSON.stringify({
+    relay: 'kettu', protocol: 1, features: ['relay-tokens'],
+  }) });
+  await f.store.refreshRelayFeatures();
+  assert.equal(f.account.usableRelayToken?.token, 'held', 'a late renewal replaced the suspended grant');
 });
 
 test('renewal cannot authorize another group or interrupt a valid regional handshake', async () => {
@@ -3329,17 +3337,18 @@ test('renewal cannot authorize another group or interrupt a valid regional hands
   assert.equal(permitted(origin), false);
 });
 
-test('disabling official relays discards a background exchange', async () => {
+test('manually disabling official relays discards both the cached token and a background exchange', async () => {
   const f = await coldStore();
   let held;
   void f.store.token().then(token => { held = token; });
   await turn();
   assert.ok(held, 'renewal blocked the dial before switch-off');
   f.store.setRelayOn(false);
+  assert.equal(f.account.hasRelayToken, false, 'manual switch-off kept the cached grant');
+  f.store.setRelayOn(true);
   f.renewal.resolve({ status: 200, body: JSON.stringify({ token: 'late', expiresAt: f.wall + 3600000 }) });
   await turn();
-  f.store.setRelayOn(true);
-  assert.ok(f.account.usableRelayToken?.token === held, 'disabled relay kept a late renewal');
+  assert.equal(f.account.usableRelayToken, null, 'disabled relay kept a late renewal');
 });
 
 test('a previous login cannot initiate a retry or redial with the next login after a refusal', async () => {

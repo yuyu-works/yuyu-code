@@ -677,6 +677,11 @@ class RelayRegionStore {
     if (this.relayOn === on) {
       return;
     }
+    if (!on && this.officialActive()) {
+      accountSession.discardRelayToken();
+      this.etag = null;
+      this.needsSponsorPoolRefresh = true;
+    }
     this.relayOn = on;
     if (!on) {
       this.cancelOfficialMeasurements();
@@ -2676,8 +2681,8 @@ class RelayRegionStore {
           const previous = this.relayTokensFeature;
           this.relayTokensFeature = info.features.includes(RELAY_TOKENS_FEATURE);
           this.regionsFeature = info.features.includes(REGIONS_FEATURE);
-          if (!this.relayTokensFeature && accountSession.hasRelayToken) {
-            accountSession.discardRelayToken();
+          // A missing capability suspends its use, but does not reject a credential.
+          if (!this.relayTokensFeature && previous !== false) {
             this.etag = null;
             this.needsSponsorPoolRefresh = true;
           }
