@@ -351,7 +351,7 @@ export struct BotDeliveryCard {
   }
 
   private needsAttention(): boolean {
-    return botDeliveryAwaitsAction(this.liveDelivery());
+    return !this.workActive() && botDeliveryAwaitsAction(this.liveDelivery());
   }
 
   private cardPalette(): ThemePalette {

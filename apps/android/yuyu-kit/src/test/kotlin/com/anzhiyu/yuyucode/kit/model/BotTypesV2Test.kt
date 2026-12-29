@@ -380,7 +380,7 @@ class BotTypesV2Test {
     }
 
     @Test
-    fun `a recorded PR still allows push without merge after a failed merge`() {
+    fun `a recorded PR does not decide how to recover a delivery`() {
         val failed = BotDelivery(
             summary = "Merge failed",
             choice = BotDeliveryChoice.MERGE,
@@ -392,10 +392,18 @@ class BotTypesV2Test {
         )
         assertTrue(failed.hasPr)
         assertTrue(failed.canPushPr)
-        assertFalse(failed.copy(choice = null).canPushPr)
-        assertFalse(failed.copy(held = true).canPushPr)
+        // yuyu: the host reuses an open PR or replaces a closed one, even for an automatic delivery.
+        assertTrue(failed.copy(choice = null).canPushPr)
+        assertTrue(failed.copy(held = true).canPushPr)
         val running = BotDeliveryStep(kind = BotDeliveryStepKind.CI, state = BotDeliveryStepState.RUNNING)
-        assertFalse(failed.copy(steps = failed.steps + running).canPushPr)
+        val ciFailed = failed.copy(
+            choice = null,
+            steps = failed.steps.dropLast(1) + running.copy(state = BotDeliveryStepState.FAILED),
+        )
+        assertTrue(ciFailed.hasPr && ciFailed.waits && ciFailed.canPushPr)
+        assertTrue(ciFailed.copy(choice = BotDeliveryChoice.PUSH_PR).canPushPr)
+        assertTrue(ciFailed.copy(steps = listOf(failed.steps[1].copy(state = BotDeliveryStepState.FAILED))).canPushPr)
+        assertFalse(ciFailed.copy(steps = ciFailed.steps.dropLast(1)).canPushPr)
         for (state in listOf(BotDeliveryStepState.DONE, BotDeliveryStepState.RUNNING, BotDeliveryStepState.TODO)) {
             val steps = failed.steps.dropLast(1) + failed.steps.last().copy(state = state)
             assertFalse(failed.copy(steps = steps).canPushPr)
@@ -405,11 +413,40 @@ class BotTypesV2Test {
         assertFalse(failed.copy(cleanedAt = 950.0).canPushPr)
         assertFalse(failed.copy(choice = BotDeliveryChoice.DISCARD).canPushPr)
 
-        val quiet = failed.copy(passedAt = 950.0, passedInChat = true)
-        assertTrue(quiet.canPushPr)
-        assertFalse(quiet.isPendingDecision)
-        assertFalse(quiet.copy(steps = quiet.steps + running).canPushPr)
-        assertFalse(quiet.copy(held = true).canPushPr)
+        for (passedAt in listOf(null, 950.0)) {
+            val quiet = ciFailed.copy(passedAt = passedAt, passedInChat = true)
+            assertTrue(quiet.isPassed && quiet.canActAfterChat && quiet.canPushPr)
+            assertFalse(quiet.waits || quiet.isPendingDecision || quiet.canHold)
+            val inFlight = quiet.copy(steps = quiet.steps.dropLast(1) + running)
+            assertFalse(inFlight.canPushPr)
+            val stopped = inFlight.copy(stoppedAt = 960.0)
+            assertTrue(stopped.canPushPr)
+            assertFalse(stopped.waits || stopped.isPendingDecision || stopped.canHold)
+            val reworked = stopped.copy(passedInChat = null, passedAt = 970.0)
+            assertFalse(reworked.canPushPr || reworked.waits)
+        }
+    }
+
+    @Test
+    fun `a chat-only report can be retried without putting a stale delivery back in the dock`() {
+        val raw = parseObj(
+            """{"kind":"bot_delivery","id":"bd","botId":"b","requestId":"r",
+                "delivery":{"summary":"Checking","passedInChat":true,"stoppedAt":960,"reportedAt":900,
+                "steps":[{"kind":"pr","state":"done","pr":42},{"kind":"ci","state":"running"}]}}""",
+        )
+        val card = ThreadEntry.fromJson(raw) as ThreadEntry.BotDelivery
+        val quiet = card.entry.delivery
+        assertNull(quiet.passedAt)
+        assertTrue(quiet.isPassed && quiet.canActAfterChat && quiet.canPushPr)
+        assertNull(card.toPendingRequest())
+        val stale = ThreadEntry.BotDelivery(card.entry.copy(delivery = quiet.copy(passedInChat = null)))
+        assertNotNull(stale.toPendingRequest())
+        assertNull(stale.toPendingRequest { quiet })
+        assertFalse(quiet.copy(stoppedAt = null).canPushPr)
+        assertTrue(quiet.copy(steps = emptyList()).canPushPr)
+        val request = BotRequest(id = "r", botId = "b", status = BotRequestStatus.Delivered, delivery = quiet)
+        assertFalse(isPendingBotWorktreeDelivery(request))
+        assertFalse(request.awaitsDeliveryAction)
     }
 
     /** The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule. */
@@ -421,9 +458,13 @@ class BotTypesV2Test {
             val name = case.str("name")
             val waits = case.bool("waits")!!
             val delivery = YuyuJson.decodeFromJsonElement(BotDelivery.serializer(), case.obj("delivery")!!)
-            assertEquals(case.bool("canActAfterChat") == true, delivery.canActAfterChat, name)
+            val afterChat = case.bool("canActAfterChat") == true
+            assertEquals(afterChat, delivery.canActAfterChat, name)
+            assertEquals(waits || afterChat, delivery.canPushPr, name)
             if (delivery.canActAfterChat) {
-                assertFalse(delivery.copy(passedAt = null).canActAfterChat)
+                // yuyu: current hosts send only passedInChat. Transitional hosts also sent passedAt.
+                assertTrue(delivery.copy(passedAt = null).canActAfterChat)
+                assertTrue(delivery.copy(passedAt = 1000.0).canActAfterChat)
                 assertFalse(delivery.copy(passedInChat = false).canActAfterChat)
                 assertFalse(delivery.copy(empty = true).canActAfterChat)
                 assertFalse(delivery.copy(choice = BotDeliveryChoice.DISCARD).canActAfterChat)
@@ -967,6 +1008,7 @@ class BotTypesV2Test {
         }
         val held = BotDelivery(rule = "Merge", steps = listOf(push), held = true, reportedAt = 1.0)
         assertTrue(held.isHeld && held.isPendingDecision)
+        assertFalse(held.canPushPr)
         assertFalse(held.copy(passedAt = 3.0).run { isHeld || isPendingDecision })
         // Steps under way deliver it by themselves.
         assertFalse(BotDelivery(steps = listOf(push), reportedAt = 1.0).waits)

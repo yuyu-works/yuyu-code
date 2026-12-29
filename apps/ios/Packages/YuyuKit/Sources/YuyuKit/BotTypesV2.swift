@@ -1338,18 +1338,24 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   /// Whether something may still be decided on it: the user has not gone on in the chat, the Bot
   /// chat is not triaging it, and it is not merged, discarded or cleaned up.
   private var isOpen: Bool {
-    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && triaging != true && !isMerged
+    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && passedInChat != true
+      && triaging != true && !isMerged
   }
 
   /// The delivery is no longer waiting for the user.
   public var isPassed: Bool {
-    passedAt != nil && choice != .discard && cleanedAt == nil && !isMerged
+    (passedAt != nil || passedInChat == true) && choice != .discard && cleanedAt == nil && !isMerged
   }
 
   /// Only an explicit chat handoff leaves the card actionable without restoring the reminder.
   public var canActAfterChat: Bool {
     isPassed && passedInChat == true && empty != true && triaging != true
-      && !steps.contains { $0.state == .running }
+      && (stoppedAt != nil || !steps.contains { $0.state == .running })
+  }
+
+  /// A recorded PR may be closed. The work session checks it when the user chooses Push & PR.
+  public func canAct(workActive: Bool) -> Bool {
+    !workActive && (waits || canActAfterChat)
   }
 
   /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.

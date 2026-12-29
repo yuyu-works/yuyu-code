@@ -115,7 +115,7 @@ extension View {
   func deliveryAnswer(_ answer: BotDeliveryAnswer, delivery: BotDelivery?, workActive: Bool) -> some View {
     @Bindable var answer = answer
     let settled = delivery.map {
-      $0.isMerged || $0.cleanedAt != nil || $0.choice == .discard || ($0.isPassed && (workActive || !$0.canActAfterChat))
+      workActive || $0.isMerged || $0.cleanedAt != nil || $0.choice == .discard || ($0.isPassed && !$0.canActAfterChat)
     } ?? false
     return
       self

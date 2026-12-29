@@ -162,6 +162,31 @@ test('Overview shows the delivery its buttons answer when a Bot reports it again
   assert.equal(answers(), 'smoke tests,Continue');
 });
 
+test('a failed CI after an old PR offers push without merge alongside Continue on both surfaces', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const store = waiting();
+  const sent = [];
+  store.botDeliveryAction = async (_, id, action) => { sent.push(action); };
+  const delivery = {
+    summary: 'CI failed', base: 'dev', checks: [], reportedAt: 1, stoppedAt: 2,
+    steps: [{ kind: 'pr', state: 'done', pr: 42 }, { kind: 'ci', state: 'failed' }],
+  };
+  store.deliveries = [{ id: 'd1', hostId: 'mac', botId: 'b1', title: 'Site', projectName: 'repo', delivery }];
+  const detail = (report, workActive = false) => open(BotDeliveryDetailBlock, {
+    delivery: report, workActive, palette: {}, lang: 'en', onAction: action => sent.push(action),
+  });
+  const card = detail(delivery);
+  assert.equal(shows(card, ['Continue delivery', 'Push & PR', 'Discard']), 'Continue delivery,Push & PR,Discard');
+  await press(card, 'Push & PR');
+  await press(open(OverviewDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' }), 'Push & open PR');
+  const quiet = { ...delivery, passedInChat: true };
+  await press(detail(quiet), 'Push & PR');
+  assert.deepEqual(sent, ['push_pr', 'push_pr', 'push_pr']);
+  for (const report of [delivery, quiet]) {
+    assert.equal(shows(detail(report, true), ['Continue delivery', 'Push & PR', 'Discard']), '');
+  }
+});
+
 test('a change is thrown away only once the user confirms it', async () => {
   const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
   const store = waiting();

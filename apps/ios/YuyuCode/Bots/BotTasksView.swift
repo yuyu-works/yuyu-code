@@ -1495,7 +1495,7 @@ struct BotDeliveryDetailBlock: View {
   let onAction: (BotDeliveryAction) -> Void
 
   var body: some View {
-    let afterChat = delivery.canActAfterChat && !workActive
+    let canAct = delivery.canAct(workActive: workActive)
     VStack(alignment: .leading, spacing: 10) {
       if !delivery.summary.isEmpty {
         Text(verbatim: delivery.summary)
@@ -1559,15 +1559,18 @@ struct BotDeliveryDetailBlock: View {
         Text("Worktree cleaned up.")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-      } else if delivery.isPassed && !afterChat {
+      } else if delivery.isPassed && !canAct {
         Text("Continued in chat")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-      } else if delivery.isUnfinished || (afterChat && delivery.hasSteps) {
+      } else if canAct && delivery.hasSteps {
         VStack(alignment: .leading, spacing: 8) {
           Text("Turn ended with delivery steps left unfinished.")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.warning)
+          Button("Push & PR") { onAction(.pushPr) }
+            .buttonStyle(.secondary(.regular, fill: true))
+            .disabled(busy || disabled)
           HStack(spacing: 8) {
             Button("Continue delivery") { onAction(.continue) }
               .buttonStyle(.secondary(.regular, fill: true))
@@ -1577,13 +1580,11 @@ struct BotDeliveryDetailBlock: View {
               .disabled(busy || disabled)
           }
         }
-      } else if delivery.awaitsChoice || afterChat {
+      } else if canAct {
         HStack(spacing: 8) {
-          if !delivery.hasPr {
-            Button("Push & PR") { onAction(.pushPr) }
-              .buttonStyle(.secondary(.regular, fill: true))
-              .disabled(busy || disabled)
-          }
+          Button("Push & PR") { onAction(.pushPr) }
+            .buttonStyle(.secondary(.regular, fill: true))
+            .disabled(busy || disabled)
           Button("Merge") { onAction(.merge) }
             .buttonStyle(.secondary(.regular, fill: true))
             .disabled(busy || disabled)
@@ -1607,7 +1608,7 @@ struct BotDeliveryDetailBlock: View {
             .buttonStyle(.plain)
             .disabled(busy || disabled)
         }
-      } else if let choice = delivery.choice {
+      } else if !workActive, let choice = delivery.choice {
         let fallbackBase = String(
           localized: "base branch", table: "Yuyu",
           bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)

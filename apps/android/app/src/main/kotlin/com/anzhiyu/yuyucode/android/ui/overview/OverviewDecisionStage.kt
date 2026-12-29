@@ -2118,10 +2118,10 @@ private fun BotWorktreeDeliveryStickyDock(
     onAction: (BotDeliveryAction, String) -> Unit,
 ) {
     val colors = Palette.colors
-    val delivery = item.request.delivery
-    val isHeld = delivery?.held == true
-    var confirmDiscard by remember(item.key) { mutableStateOf(false) }
-    val mergeLabel = delivery?.base?.takeIf { it.isNotBlank() }?.let {
+    val delivery = item.request.delivery ?: return
+    if (!delivery.isPendingDecision) return
+    var confirmDiscard by remember(item.key, delivery) { mutableStateOf(false) }
+    val mergeLabel = delivery.base?.takeIf { it.isNotBlank() }?.let {
         YuyuStrings.tf("Merge into %@", it)
     } ?: YuyuStrings.t("Direct merge")
 
@@ -2152,7 +2152,7 @@ private fun BotWorktreeDeliveryStickyDock(
                 enabled = connected && !busy,
                 onClick = { confirmDiscard = true },
             )
-            if (delivery?.canPushPr == true) {
+            if (delivery.canPushPr) {
                 YuyuButton(
                     text = YuyuStrings.t("Push & open PR"),
                     style = YuyuButtonStyle.Subtle,
@@ -2161,7 +2161,7 @@ private fun BotWorktreeDeliveryStickyDock(
                     onClick = { onAction(BotDeliveryAction.PUSH_PR, YuyuStrings.t("Push & open PR")) },
                 )
             }
-            if (isHeld) {
+            if (delivery.isHeld) {
                 YuyuButton(
                     text = YuyuStrings.t("Continue merge"),
                     style = YuyuButtonStyle.Primary,

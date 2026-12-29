@@ -4588,7 +4588,8 @@ internal fun BotDeliveryRequestBody(
     val colors = Palette.colors
     val entry = request.entry
     val delivery = entry.delivery
-    var confirmDiscard by remember(entry.id) { mutableStateOf(false) }
+    if (!delivery.waits) return
+    var confirmDiscard by remember(entry.id, delivery) { mutableStateOf(false) }
     if (confirmDiscard) {
         BotDiscardDialog(
             onDismiss = { confirmDiscard = false },
@@ -4658,29 +4659,30 @@ internal fun BotDeliveryRequestBody(
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
-            if (delivery.isUnfinished) {
+            val resume = delivery.isUnfinished
+            if (delivery.canPushPr) {
+                YuyuButton(
+                    text = YuyuStrings.t("Push PR"),
+                    onClick = { onAnswer("push_pr", emptyMap()) },
+                    style = if (resume) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
+                    modifier = if (resume) Modifier.weight(1f) else Modifier.mainAnswer().weight(1f),
+                    compact = compact,
+                )
+            }
+            if (resume) {
                 YuyuButton(
                     text = YuyuStrings.t("Continue"),
                     onClick = { onAnswer("continue", emptyMap()) },
                     style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.weight(1.2f),
+                    modifier = Modifier.mainAnswer().weight(1.2f),
                     compact = compact,
                 )
             } else {
-                if (!delivery.hasPr) {
-                    YuyuButton(
-                        text = YuyuStrings.t("Push PR"),
-                        onClick = { onAnswer("push_pr", emptyMap()) },
-                        style = YuyuButtonStyle.Primary,
-                        modifier = Modifier.mainAnswer().weight(1f),
-                        compact = compact,
-                    )
-                }
                 YuyuButton(
                     text = YuyuStrings.t("Merge"),
                     onClick = { onAnswer("merge", emptyMap()) },
-                    style = if (delivery.hasPr) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
-                    modifier = if (delivery.hasPr) Modifier.mainAnswer().weight(1f) else Modifier.weight(1f),
+                    style = YuyuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
                     compact = compact,
                 )
             }
