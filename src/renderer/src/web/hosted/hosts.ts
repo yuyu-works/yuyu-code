@@ -180,11 +180,12 @@ export function relayDial(
   token: () => Promise<string | null>,
   missed: (problem: RelayProblem | null) => void,
   regions: DialRegions,
-  signal?: AbortSignal,
+  pairingSignal?: AbortSignal,
   additional?: Promise<unknown>,
 ): Dial {
   const named = namedRelays(relay)
-  return async () => {
+  return async (attemptSignal) => {
+    const signal = pairingSignal ?? attemptSignal
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     const access = await token()
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')

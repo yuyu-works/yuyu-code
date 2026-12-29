@@ -1183,6 +1183,119 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     }
   })
 
+  it('lets a lone WebSocket open after eleven seconds and bounds a hung one', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const slow = makeHungWebSocket()
+    const openSocket = vi.fn(() => slow.socket)
+    vi.useFakeTimers()
+    const retryDelay = vi.fn(() => 60_000)
+    const link = new HostLink({
+      dial: dialWebSocket('wss://slow.test/channel', undefined, { openSocket }),
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay,
+    })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(slow.closeCalls()).toBe(0)
+      slow.fireOpen()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(retryDelay).not.toHaveBeenCalled()
+      expect(openSocket).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(retryDelay).toHaveBeenCalledTimes(1)
+      expect(slow.closeCalls()).toBeGreaterThan(0)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it.each([
+    { relay: false, dialMs: 8_000, handshakeMs: 3_000 },
+    { relay: true, dialMs: 15_000, handshakeMs: 1_000 },
+  ])(
+    'keeps a lone route through a slow dial and handshake (relay=$relay)',
+    async ({ relay, dialMs, handshakeMs }) => {
+      const hostKey = await generateKeyPair()
+      const key = await generateKeyPair()
+      const transport = await makeWorkingTransport(hostKey)
+      let release!: () => void
+      let sent!: () => void
+      const firstFrame = new Promise<void>((resolve) => {
+        sent = resolve
+      })
+      const dial = vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, dialMs))
+        let first = true
+        return {
+          ...transport,
+          send: (frame: Uint8Array) => {
+            if (!first) return transport.send(frame)
+            first = false
+            release = () => transport.send(frame)
+            sent()
+          },
+        }
+      })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const retryDelay = vi.fn(() => 60_000)
+      const link = new HostLink({
+        dial,
+        routes: () => [{ key: 'only', relay, dial }],
+        hostKey: hostKey.publicKey,
+        key,
+        hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+        retryDelay,
+      })
+      try {
+        link.start()
+        await vi.advanceTimersByTimeAsync(dialMs)
+        expect(retryDelay).not.toHaveBeenCalled()
+        await firstFrame
+        await vi.advanceTimersByTimeAsync(handshakeMs)
+        expect(retryDelay).not.toHaveBeenCalled()
+        vi.useRealTimers()
+        release()
+        await expect.poll(() => link.state.kind).toBe('connected')
+        expect(dial).toHaveBeenCalledTimes(1)
+      } finally {
+        link.stop()
+      }
+    },
+  )
+
+  it('keeps the quick relay deadline when another route is on standby', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const primary = vi.fn(() => new Promise<Transport>(() => {}))
+    const fallback = vi.fn(() => new Promise<Transport>(() => {}))
+    vi.useFakeTimers()
+    const link = new HostLink({
+      dial: primary,
+      routes: () => [
+        { key: 'first', relay: true, dial: primary },
+        { key: 'other', relay: true, dial: fallback },
+      ],
+      preferredRelay: () => 'first',
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+    })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(primary).toHaveBeenCalledTimes(1)
+      expect(fallback).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fallback).toHaveBeenCalledTimes(1)
+    } finally {
+      link.stop()
+    }
+  })
+
   it('times out a hung dial in HostLink.race(), retries with backoff, and closes late transports', async () => {
     const hostKey = await generateKeyPair()
     const key = await generateKeyPair()

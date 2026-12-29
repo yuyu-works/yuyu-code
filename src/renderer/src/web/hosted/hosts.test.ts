@@ -144,6 +144,22 @@ describe('prioritizeRelays for discovery and code pairing', () => {
     expect(opened).toEqual(['relay.kettu.sh', 'sg.relay.kettu.sh'])
   })
 
+  it('does not join after a pending ticket outlives the connection attempt', async () => {
+    const ticket = Promise.withResolvers<string>()
+    const attempt = new AbortController()
+    const endpoints = vi.fn(() => [{ url: MAIN }])
+    const dial = relayDial({ id: 'host-1', urls: [MAIN] }, () => ticket.promise, vi.fn(), {
+      endpoints,
+      dialed: vi.fn(),
+      drained: vi.fn(),
+    })
+    const result = dial(attempt.signal)
+    attempt.abort()
+    ticket.resolve('token')
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(endpoints).not.toHaveBeenCalled()
+  })
+
   it('places confirmed host relays before speculative cold-start regions while preserving relative order', () => {
     const COLD_A = 'https://la-1.o.relay.kettu.sh:24443'
     const COLD_B = 'https://hk-1.o.relay.kettu.sh:24443'
