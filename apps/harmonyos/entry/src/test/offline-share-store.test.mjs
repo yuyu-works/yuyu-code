@@ -1423,6 +1423,29 @@ test('company share removal invalidates a late system copy even on return to the
   assert.ok(personal());
 });
 
+test('company share removal retries a discarded file and clears an interrupted inbox write', async t => {
+  const { restart, switchScope, deps, filesDir } = inbox(t);
+  switchScope(removedScope);
+  const disk = restart();
+  const { path, item } = fileShare(disk, deps);
+  const unlink = deps.fileIo.unlinkSync;
+  deps.fileIo.unlinkSync = file => {
+    if (file === path) throw new Error('busy');
+    unlink(file);
+  };
+  assert.ok(disk.removePendingShare(item.payload.id, true));
+  const temp = join(filesDir, 'shared-inbox.json.tmp');
+  switchScope('official');
+  const personal = incoming(disk);
+  fs.writeFileSync(temp, JSON.stringify([item]));
+  await assert.rejects(disk.purgeInstanceShares(removedScope, async () => {}), /busy/);
+  deps.fileIo.unlinkSync = unlink;
+  await disk.purgeInstanceShares(removedScope, async () => {});
+  assert.equal(fs.existsSync(path), false);
+  assert.equal(fs.existsSync(temp), false);
+  assert.deepEqual(disk.pendingShares(), [personal]);
+});
+
 test('company share removal waits for the original owner’s copy and retries an unfiled deletion', async (t) => {
   const { restart, switchScope, deps, filesDir } = inbox(t);
   const disk = restart();

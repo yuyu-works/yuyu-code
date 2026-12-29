@@ -282,8 +282,10 @@ export async function purgeInstanceDrafts(scope: string, shareIds: string[] = []
       if (key === LEGACY_DRAFT || key === LEGACY_OWNER) continue;
       const encoded = prefs.getSync(key, '');
       const next = withoutServerDraft(key, typeof encoded === 'string' ? encoded : '', scope, shareIds);
-      if (next === null) prefs.deleteSync(key);
-      else if (typeof encoded === 'string' && next !== encoded) prefs.putSync(key, next);
+      if (next === null) {
+        if (/^new-session:share-[a-z0-9-]+$/i.test(key)) prefs.deleteSync(key + '.unreadable');
+        prefs.deleteSync(key);
+      } else if (typeof encoded === 'string' && next !== encoded) prefs.putSync(key, next);
     }
     // An earlier attempt can have changed the in-memory preferences and failed its flush.
     await prefs.flush();

@@ -8299,6 +8299,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         for (let i = 0; i < records.length; i++) ids[indexes[i]] = records[i].id;
         const next: SessionDraft = { text: previous ? draft.text : text, held: [], sharedFileIds: ids,
           shareSends: draft.shareSends, attachments: records, attachmentHost: hostId, options };
+        if (share.owner.startsWith('["inst_')) next.shareOwner = NEW_SESSION_DRAFT_PREFIX + share.owner;
         this.updateDraft(key, next);
         if (moving) this.attachmentDrafts.delete(key);
         this.attachmentBox(key, hostId).replaceRecords(records);

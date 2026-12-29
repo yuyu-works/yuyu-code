@@ -75,6 +75,8 @@ export interface SessionDraft {
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
+  /** The inbox entry can be retired before the draft deletion reaches disk. */
+  shareOwner?: string;
   /** Still in the draft, but the host no longer holds these attachments. */
   expiredFileIds?: string[];
   /** Unanswered starts for this inbox item, including destinations the user left. */
@@ -335,9 +337,10 @@ function draftOnServer(key: string, scope: string, shareIds: string[], firstOwne
 export function withoutServerDraft(key: string, encoded: string, scope: string,
   shareIds: string[] = []): string | null {
   let draft: StoredDraft | undefined;
-  if (key.includes('/bot-chat/') || encoded.includes('"voiceTexts"')) {
+  if (key.includes('/bot-chat/') || key.startsWith('new-session:share-') || encoded.includes('"voiceTexts"')) {
     try { draft = JSON.parse(encoded) as StoredDraft; } catch { /* A scoped backup still has its own key. */ }
   }
+  if (key.startsWith('new-session:share-') && draftOwnerOnServer(draft?.shareOwner, scope)) return null;
   if (draftOnServer(key, scope, shareIds, draft?.firstOwner)) return null;
   if (!draft || !Array.isArray(draft.voiceTexts)) return encoded;
   const kept = draft.voiceTexts.filter((voice: VoiceText): boolean => !draftOwnerOnServer(voice?.owner, scope));
@@ -841,7 +844,8 @@ export class ComposerDrafts {
   forgetCompany(scope: string, release: (id: string) => void, shareIds: string[] = []): void {
     if (!/^inst_[0-9a-f]{24}$/.test(scope)) return;
     this.drafts.forEach((draft: SessionDraft, id: string): void => {
-      if (draftOnServer(id, scope, shareIds, draft.firstOwner)) {
+      if (draftOnServer(id, scope, shareIds, draft.firstOwner) ||
+        (id.startsWith('new-session:share-') && draftOwnerOnServer(draft.shareOwner, scope))) {
         release(id);
         this.clear(id);
         this.deleting.delete(id);

@@ -218,3 +218,22 @@ test('a draft flush queued during an account change does not retry failed dictat
   await leaving;
   assert.equal(JSON.parse(disk.get(owner)).text, 'before');
 });
+
+test('a company share draft still belongs to its sender after its inbox item has gone', async () => {
+  const id = 'new-session:share-closed';
+  const keep = new Map([
+    ['new-session:share-personal', record('personal', { sharedFileIds: [], shareOwner: personal })],
+    ['new-session:share-unlabelled', record('unsure', { sharedFileIds: [] })],
+    ['h1/session', record('typed', { shareOwner: owner })],
+  ]);
+  const disk = new Map([...keep, [id, record('private', { sharedFileIds: [], shareOwner: owner })],
+    [id + '.unreadable', '{']]);
+  const storage = device(disk);
+  const backend = new storage.PreferencesDraftStorage();
+  const cache = new drafts.ComposerDrafts(backend, () => {});
+  backend.watchRemoval((scope, ids) => cache.forgetCompany(scope, () => {}, ids));
+  assert.equal(cache.load(id).text, 'private');
+  await storage.purgeInstanceDrafts(scope);
+  assert.deepEqual(disk, keep);
+  assert.equal(cache.load(id).text, '');
+});

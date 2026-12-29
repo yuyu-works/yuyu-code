@@ -151,9 +151,9 @@ function validShare(share: PendingSystemShare): boolean {
       item.uri === listed[i].uri && typeof item.title === 'string' && !!stagedPath(item.uri ?? ''));
 }
 
-function readInbox(): PendingSystemShare[] | undefined {
+function readInbox(path: string = inboxPath): PendingSystemShare[] | undefined {
   try {
-    const saved = JSON.parse(fileIo.readTextSync(inboxPath)) as PendingSystemShare[];
+    const saved = JSON.parse(fileIo.readTextSync(path)) as PendingSystemShare[];
     return Array.isArray(saved) && saved.every(validShare) ? saved : undefined;
   } catch (error) {
     return (error as BusinessError).code === 13900002 ? [] : undefined;
@@ -397,7 +397,7 @@ export async function stageSharedFileUri(
   owner?: string,
 ): Promise<StagedShareFileResult | null> {
   const scope = owner ? shareIdentity(owner, 2)[0] : '';
-  if (!scope || scope === 'official') return copySharedFile('', sourceUri, preferredName);
+  if (!scope || scope === 'official') return copySharedFile('official', sourceUri, preferredName);
   const work = copySharedFile(scope, sourceUri, preferredName);
   const pending = copying.get(scope) ?? new Set<Promise<StagedShareFileResult | null>>();
   copying.set(scope, pending);
@@ -640,14 +640,16 @@ async function clearShares(
   const claims = snapshot && parseStoredBotShares(snapshot.claims);
   const stops = readCancellations();
   if (inbox === undefined) inbox = readInbox();
-  if (!inbox || !queue || !claims || !stops) throw new Error('Share storage is unavailable.');
+  const staged = readInbox(inboxPath + '.tmp');
+  if (!inbox || !queue || !claims || !stops || !staged) throw new Error('Share storage is unavailable.');
   const removed = new Set<string>();
   const ids = new Set<string>();
   const keptIds = new Set<string>();
   const copies = new Set<string>();
   const keptCopies = new Set<string>();
   const belongs = (item: PendingSystemShare): boolean => shareIdentity(item.owner, 2)[0] === scope;
-  for (const share of inbox) {
+  // A complete temporary file can outlive the process between fsync and rename.
+  for (const share of inbox.concat(staged)) {
     if (belongs(share)) {
       ids.add(share.payload.id);
       removed.add(claimId(share));
@@ -671,13 +673,19 @@ async function clearShares(
   await clearDrafts(scope, Array.from(ids).filter((id: string): boolean => !keptIds.has(id)));
   // Another server can receive a Want during the draft flush. Keep its latest inbox.
   const keptInbox = inbox.filter((item: PendingSystemShare): boolean => !belongs(item));
-  for (const share of keptInbox) {
+  const keptStaged = staged.filter((item: PendingSystemShare): boolean => !belongs(item));
+  for (const share of keptInbox.concat(keptStaged)) {
     for (const file of share.payload.fileItems) keptCopies.add(file.uri ?? '');
   }
   unfiled.forEach((owner: string, uri: string): void => {
     if (owner === scope) copies.add(uri);
     else keptCopies.add(uri);
   });
+  // A discard may already have committed its inbox change when deleting the copy failed.
+  // Cover the same private copies as the startup sweep, including a copy interrupted by restart.
+  for (const name of fileIo.listFileSync(stageDir)) {
+    if (/^[a-f0-9]{12}-[^/\\]+$/i.test(name)) copies.add(fileUri.getUriFromPath(stageDir + '/' + name));
+  }
   for (const uri of copies) {
     if (!keptCopies.has(uri)) {
       const path = stagedPath(uri);
@@ -692,7 +700,9 @@ async function clearShares(
     if (unfiled.get(uri) === scope) unfiled.delete(uri);
   }
   clearShareStops(scope, removed, stops);
-  if (keptInbox.length !== inbox.length && !writeInbox(keptInbox)) throw new Error('Could not clear shared inbox.');
+  if ((keptInbox.length !== inbox.length || keptStaged.length !== staged.length) && !writeInbox(keptInbox)) {
+    throw new Error('Could not clear shared inbox.');
+  }
   const keptQueue = queue.filter((item: QueuedBotShare): boolean => item.scope !== scope);
   const keptClaims = claims.filter((item: QueuedBotShare): boolean => item.scope !== scope);
   if (keptQueue.length !== queue.length || keptClaims.length !== claims.length) {
