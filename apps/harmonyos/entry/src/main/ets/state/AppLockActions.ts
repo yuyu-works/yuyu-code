@@ -3,7 +3,8 @@
 const INTERACTIVE_ACTIONS = new Set<string>([
   'account.attach',
   'agentInbox.answer', 'agentInbox.archive', 'agentInbox.archiveReports', 'agentInbox.later',
-  'agentInbox.markAllRead', 'agentInbox.markRead', 'agentInbox.reopen',
+  'agentInbox.markAllRead', 'agentInbox.markRead', 'agentInbox.mute', 'agentInbox.removeSender',
+  'agentInbox.reopen', 'agentInbox.restoreSender',
   'agentProviders.disconnect', 'agentProviders.setDefault', 'agentProviders.setOfficialDisabled',
   'agentProviders.setSelected',
   'agents.authenticate', 'agents.cancelSignIn', 'agents.cancelTask', 'agents.clearApiKey',
