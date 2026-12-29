@@ -847,7 +847,8 @@ public actor RelayRegionService {
   }
 
   private func requestToken(_ declined: String?, owner: PairingAccount?, epoch: UInt64) async -> String? {
-    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+    // Keep the access provider's signed-out lookup, but never start one for a superseded login.
+    guard active, epoch == tokenEpoch, owner === relayOwner, owner?.isCurrent != false else { return nil }
     let access = await accessToken(declined)
     guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
     // The optional Keychain read may have finished while asking for access.
