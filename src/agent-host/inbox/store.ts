@@ -167,8 +167,13 @@ function isPlainReport(
   )
 }
 
-function canUpdateSummary(item: AgentInboxItem): boolean {
+function canUpdateSummary(item: AgentInboxItem, input: CreateAgentInboxItemInput): boolean {
   return (
+    item.sessionId === input.sessionId &&
+    item.turnId === input.turnId &&
+    item.botId === input.botId &&
+    item.routineId === input.routineId &&
+    item.taskId === input.taskId &&
     isPlainReport(item) &&
     item.status === 'open' &&
     item.done === undefined &&
@@ -734,10 +739,8 @@ export class AgentInboxStore {
       input.turnId && isPlainReport({ ...input, renderKind })
         ? [...this.items.values()].find(
             (existing) =>
-              existing.sessionId === input.sessionId &&
-              existing.turnId === input.turnId &&
               (input.autoArchiveSummary === true || existing.autoArchiveSummary === true) &&
-              canUpdateSummary(existing),
+              canUpdateSummary(existing, input),
           )
         : undefined
     const match =
@@ -862,18 +865,12 @@ export class AgentInboxStore {
     const renderKind = input.renderKind ?? defaultAgentInboxRenderKind(input.kind, input.options)
     const sender = resolveAgentInboxSender(input)
     const reports = [...this.items.values()]
-      .filter((item) => item.sessionId === input.sessionId && canUpdateSummary(item))
+      .filter((item) => canUpdateSummary(item, input))
       .sort(compareItems)
-    const sameTurn = input.turnId
-      ? reports.find((item) => item.turnId === input.turnId)
-      : undefined
-    const reusable =
-      sameTurn ??
-      reports.find((item) => item.autoArchiveSummary === true) ??
-      (options?.reuseOpenSessionItem && !input.turnId
-        ? reports.find((item) => !item.turnId)
-        : undefined)
-    const inheritOptional = sameTurn !== undefined || (reusable && !reusable.autoArchiveSummary)
+    const summary = reports.find((item) => item.autoArchiveSummary)
+    const sameTurn = input.turnId ? (summary ?? reports[0]) : undefined
+    const reusable = sameTurn ?? (options?.reuseOpenSessionItem === false ? undefined : summary)
+    const inheritOptional = sameTurn !== undefined
     const id = reusable?.id ?? `ibx-${this.random()}`
     const first = reusable && this.firstPostedAt(id)
     const laterAt = (reusable?.laterAt ?? 0) > at ? reusable?.laterAt : undefined

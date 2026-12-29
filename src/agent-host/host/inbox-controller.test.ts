@@ -21,6 +21,7 @@ function makeController(overrides: Partial<HostInboxSessions> = {}) {
   const deliverInboxAnswer = vi.fn<HostInboxSessions['deliverInboxAnswer']>(async () => true)
   const sessions: HostInboxSessions = {
     has: () => true,
+    watchBotWork: () => () => true,
     inboxSessionMeta: () => null,
     storeSessionBlobs: () => true,
     deliverInboxAnswer,
@@ -61,6 +62,40 @@ it('keeps unpaged legacy Inbox responses free of sender metadata without changin
       muted: [sender],
     })
   }
+})
+
+describe('Bot work summary delivery', () => {
+  const sessionId = 'work'
+  const payload = { title: 'Finished', context: 'Report' }
+  const inboxSessionMeta = () => ({ sessionId, botId: 'bot', taskTitle: 'Work' })
+
+  it('keeps a reply received during the summary write and does not archive', async () => {
+    const { store, controller } = makeController({ inboxSessionMeta })
+    const write = store.upsertAutoArchiveSummary.bind(store)
+    vi.spyOn(store, 'upsertAutoArchiveSummary').mockImplementationOnce(async (input) => {
+      const item = await write(input)
+      store.markAnswered(item.id, { text: 'Continue' })
+      return item
+    })
+    const archive = vi.fn(async () => {})
+    const pending = controller.archiveWithBotWorkSummary(sessionId, payload, archive)
+    await expect(pending).rejects.toMatchObject({ code: 'conflict' })
+    expect(archive).not.toHaveBeenCalled()
+    expect(store.list()[0]?.done?.answer).toEqual({ text: 'Continue' })
+  })
+
+  it('checks for a takeover again after waiting for the session to settle', async () => {
+    let current = true
+    const { controller } = makeController({ inboxSessionMeta, watchBotWork: () => () => current })
+    const archive = vi.fn()
+    const pending = controller.archiveWithBotWorkSummary(sessionId, payload, async (_, check) => {
+      current = false
+      check()
+      archive()
+    })
+    await expect(pending).rejects.toMatchObject({ code: 'conflict' })
+    expect(archive).not.toHaveBeenCalled()
+  })
 })
 
 describe('HostInboxController.answer delivery rollback', () => {

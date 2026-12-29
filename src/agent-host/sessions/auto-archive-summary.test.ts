@@ -15,7 +15,7 @@ import type { AgentManager } from '../agents'
 import { buildBotWorkAutoArchiveSummary } from '../bots/work-auto-archive-summary'
 import type { AgentConnection, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
-import { HostInboxController } from '../host/inbox-controller'
+import { HostInboxController, watchBotWork } from '../host/inbox-controller'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from '../inbox/store'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -165,6 +165,10 @@ async function createAutoArchiveHarness(options?: {
     hub: () => ({ broadcast: () => {}, send: () => {} }),
     sessions: () => ({
       has: (id) => holder.sessions!.has(id),
+      watchBotWork: (id) => {
+        if (!holder.sessions) throw new Error('Session manager is not ready')
+        return watchBotWork(holder.sessions, id)
+      },
       inboxSessionMeta: (id) => holder.sessions!.inboxSessionMeta(id),
       buildAutoArchiveFinished: (id, fallbackMs) =>
         holder.sessions!.buildAutoArchiveFinished(id, fallbackMs),
@@ -926,10 +930,14 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     })
 
     const archiveCalls: string[] = []
-    await fx.inboxController.archiveWithBotWorkSummary(created.id, payload, async (inboxItemId) => {
-      archiveCalls.push(inboxItemId)
-      await fx.sessions.archive(created.id, true, { autoArchive: { inboxItemId } })
-    })
+    await fx.inboxController.archiveWithBotWorkSummary(
+      created.id,
+      payload,
+      async (inboxItemId, assertCurrent) => {
+        archiveCalls.push(inboxItemId)
+        await fx.sessions.archive(created.id, true, { autoArchive: { inboxItemId, assertCurrent } })
+      },
+    )
 
     expect(archiveCalls).toEqual([existing.id])
     expect(fx.inboxStore.list().filter((item) => item.autoArchiveSummary)).toHaveLength(1)

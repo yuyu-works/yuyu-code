@@ -2115,6 +2115,34 @@ describe('AgentInboxStore', () => {
     expect(store.get(report.id)).toEqual(answered)
   })
 
+  it('keeps other Bot work, other turns and unrelated reports separate from summaries', async () => {
+    const store = new AgentInboxStore({ file: memoryInboxFile() })
+    const input = { sessionId: 's', taskTitle: 'T', kind: 'report' as const, botId: 'bot' }
+    const previous = await store.upsertAutoArchiveSummary({
+      ...input,
+      title: 'Previous',
+      turnId: 'previous',
+    })
+    const other = await store.upsertAutoArchiveSummary({
+      ...input,
+      title: 'Other',
+      botId: 'other',
+      turnId: 'next',
+    })
+    const ordinary = store.add({ ...input, title: 'Ordinary report' })
+    const next = await store.upsertAutoArchiveSummary({ ...input, title: 'Next', turnId: 'next' })
+    const outsideTurn = await store.upsertAutoArchiveSummary(
+      { ...input, title: 'No active turn' },
+      { reuseOpenSessionItem: true },
+    )
+    expect(store.get(previous.id)).toEqual(previous)
+    expect(store.get(other.id)).toEqual(other)
+    expect(store.get(ordinary.id)).toEqual(ordinary)
+    expect(store.get(next.id)).toEqual(next)
+    expect(store.get(outsideTurn.id)).toEqual(outsideTurn)
+    expect(store.list()).toHaveLength(5)
+  })
+
   it('rolls back a failed summary without undoing other Inbox changes', async () => {
     const file = memoryInboxFile()
     file.flushWritten = async () => false

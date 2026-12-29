@@ -23,6 +23,7 @@ import type { InboxSessionMeta } from '../inbox/auto-report'
 import type { AgentInboxChangedEvent, AgentInboxChangedMeta, AgentInboxStore } from '../inbox/store'
 import type { PostInboxRequest, PostInboxResult } from '../inbox/tools'
 import type { PortHub } from '../rpc'
+import type { SessionManager } from '../sessions'
 import type { StoredBlob } from '../threads/model'
 
 export interface AutoArchiveSummaryInput {
@@ -38,6 +39,7 @@ export interface AutoArchiveSummaryInput {
 
 export interface HostInboxSessions {
   has(sessionId: string): boolean
+  watchBotWork(sessionId: string): () => boolean
   inboxSessionMeta(sessionId: string): InboxSessionMeta | null
   buildAutoArchiveFinished?(
     sessionId: string,
@@ -65,6 +67,30 @@ export interface HostInboxControllerDeps {
   sessions: () => HostInboxSessions
   bots: () => { clearUnread(botId: string): void }
   routines: () => { markSeen(routineId: string, sessionId?: string): Promise<void> }
+}
+
+/** A Bot may finish a report while the user takes its work back or starts another turn. */
+export function watchBotWork(
+  sessions: Pick<SessionManager, 'has' | 'summary' | 'turnMark' | 'wentOnSince' | 'restoredAt'>,
+  sessionId: string,
+): () => boolean {
+  const mark = sessions.turnMark(sessionId)
+  const { bot, botResumedAt } = sessions.summary(sessionId)
+  const requestId = bot?.requestId
+  const restored = sessions.restoredAt(sessionId)
+  return () => {
+    if (!sessions.has(sessionId) || sessions.wentOnSince(sessionId, mark)) return false
+    const current = sessions.summary(sessionId)
+    return (
+      current.bot?.role === 'work' &&
+      current.bot.botId === bot?.botId &&
+      current.bot.requestId === requestId &&
+      current.archivedAt === null &&
+      current.botResumedAt === botResumedAt &&
+      current.pinnedAt === null &&
+      sessions.restoredAt(sessionId) === restored
+    )
+  }
 }
 
 export class HostInboxController {
@@ -255,11 +281,12 @@ export class HostInboxController {
   async archiveWithBotWorkSummary(
     sessionId: string,
     summary: AutoArchiveSummaryPayload,
-    doArchive: (inboxItemId: string) => Promise<void>,
+    doArchive: (inboxItemId: string, assertCurrent: () => void) => Promise<void>,
   ): Promise<void> {
-    const finished = await this.deps
-      .sessions()
-      .buildAutoArchiveFinished?.(sessionId, summary.durationMs)
+    const sessions = this.deps.sessions()
+    const current = sessions.watchBotWork(sessionId)
+    const finished = await sessions.buildAutoArchiveFinished?.(sessionId, summary.durationMs)
+    if (!current()) throw new HostError('conflict', 'Someone may still go on with this session.')
     const posted = await this.postAutoArchiveSummary(
       sessionId,
       {
@@ -273,7 +300,24 @@ export class HostInboxController {
       },
       { botWork: true },
     )
-    await doArchive(posted.id)
+    const assertCurrent = (): void => {
+      const item = this.deps.store.get(posted.id)
+      if (
+        !current() ||
+        !item ||
+        item.sessionId !== sessionId ||
+        item.turnId !== posted.turnId ||
+        item.botId !== posted.botId ||
+        !item.autoArchiveSummary ||
+        item.status !== 'open' ||
+        item.done !== undefined ||
+        item.wasArchived
+      ) {
+        throw new HostError('conflict', 'Someone may still go on with this session.')
+      }
+    }
+    assertCurrent()
+    await doArchive(posted.id, assertCurrent)
   }
 
   async answer(

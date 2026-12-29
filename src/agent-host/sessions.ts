@@ -42636,7 +42636,10 @@ export class SessionManager {
   async archive(
     sessionId: string,
     subSessions = true,
-    options?: { withoutAgent?: boolean; autoArchive?: { inboxItemId?: string } },
+    options?: {
+      withoutAgent?: boolean
+      autoArchive?: { inboxItemId?: string; assertCurrent?: () => void }
+    },
   ): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
@@ -42648,6 +42651,7 @@ export class SessionManager {
     try {
       await this.settled(sessionId)
       if (!this.has(sessionId) || record.archivedAt !== undefined) return
+      options?.autoArchive?.assertCurrent?.()
       const left = subSessions ? [] : this.listedSubSessions(sessionId)
       const staying = new Set(
         left.flatMap((child) => [child.id, ...this.descendants(child.id).map((item) => item.id)]),
@@ -44171,7 +44175,7 @@ export class SessionManager {
     sessionId: string,
     subSessions = true,
     ifUnused = false,
-    options?: { autoArchive?: { inboxItemId?: string } },
+    options?: { autoArchive?: { inboxItemId?: string; assertCurrent?: () => void } },
   ): Promise<void> {
     const policy = this.checkAgentArchiveAllowed(sessionId)
     if (!policy.allowed) {

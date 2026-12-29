@@ -247,7 +247,7 @@ import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbo
 import { ReminderService } from './reminders/service'
 import { remindersFile } from './reminders/store'
 import { InboxTools } from './inbox/tools'
-import { HostInboxController } from './host/inbox-controller'
+import { HostInboxController, watchBotWork } from './host/inbox-controller'
 import {
   runSessionPromptRpc,
   runSessionQueueRpc,
@@ -1987,6 +1987,7 @@ export class AgentHost {
       hub: () => this.hub,
       sessions: () => ({
         has: (id) => this.sessions.has(id),
+        watchBotWork: (id) => watchBotWork(this.sessions, id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
         buildAutoArchiveFinished: (id, fallbackMs) =>
           this.sessions.buildAutoArchiveFinished(id, fallbackMs),
@@ -5213,8 +5214,10 @@ export class AgentHost {
             ? this.inboxController.archiveWithBotWorkSummary(
                 sessionId,
                 opts.summary,
-                (inboxItemId) =>
-                  this.sessions.archive(sessionId, true, { autoArchive: { inboxItemId } }),
+                (inboxItemId, assertCurrent) =>
+                  this.sessions.archive(sessionId, true, {
+                    autoArchive: { inboxItemId, assertCurrent },
+                  }),
               )
             : this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
@@ -13097,10 +13100,13 @@ export class AgentHost {
       },
       'sessions.toolArchive': ({ sessionId, subSessions, ifUnused, summary }) =>
         summary
-          ? this.inboxController.archiveWithBotWorkSummary(sessionId, summary, (inboxItemId) =>
-              sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused, {
-                autoArchive: { inboxItemId },
-              }),
+          ? this.inboxController.archiveWithBotWorkSummary(
+              sessionId,
+              summary,
+              (inboxItemId, assertCurrent) =>
+                sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused, {
+                  autoArchive: { inboxItemId, assertCurrent },
+                }),
             )
           : sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) =>
