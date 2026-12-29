@@ -147,6 +147,7 @@ import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.installAndRegisterAgent as rpcInstallAndRegisterAgent
 import com.anzhiyu.yuyucode.kit.client.retryFailed as rpcRetryFailed
 import com.anzhiyu.yuyucode.kit.client.issue
+import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.kettuCommands
 import com.anzhiyu.yuyucode.kit.client.moveProject as rpcMoveProject
 import com.anzhiyu.yuyucode.kit.client.noProject as rpcNoProject
@@ -1361,6 +1362,8 @@ class HostModel(
     private var lastLiveSignalAtMs = 0L
     private var stayedOnlineSinceSync = false
     private var resuming = false
+    private val sidebarPinsRead = AtomicLong()
+    private var localBotPins = false
     private var loadWatchCount = 0
     private var loadRenewJob: Job? = null
     private data class PendingSessionDeleteDrafts(
@@ -1932,6 +1935,10 @@ class HostModel(
     }
 
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
+        if (st !is ConnectionState.Online || shouldRefreshIfOnline) {
+            sidebarPinsRead.incrementAndGet()
+            localBotPins = false
+        }
         val visual = when (st) {
             is ConnectionState.Online -> HostLinkVisual.Online
             is ConnectionState.Connecting -> HostLinkVisual.Connecting
@@ -2049,6 +2056,7 @@ class HostModel(
                 scheduleRefresh()
                 scheduleUpdateAdminRefresh()
             } else {
+                refreshResumedPins()
                 botScreens.resumed()
                 deviceListWatcher.resumed()
                 clearUnreadForVisibleBots()
@@ -2248,7 +2256,10 @@ class HostModel(
         when (msg) {
             is ChannelMessage.Resumed -> {
                 resuming = !isOnline
-                if (isOnline) syncShownSessions(force = true)
+                if (isOnline) {
+                    refreshResumedPins()
+                    syncShownSessions(force = true)
+                }
             }
             is ChannelMessage.State -> {
                 val shouldRefresh = msg.state is ConnectionState.Online && !resuming
@@ -2859,6 +2870,39 @@ class HostModel(
         }
     }
 
+    private suspend fun readNoProject(): NoProject = try {
+        client.rpcNoProject()
+    } catch (error: HostRpcException) {
+        if (!error.isMethodUnavailable) throw error
+        (hostCache.noProject ?: NoProject()).copy(sidebarPins = false)
+    }
+
+    private fun applyNoProject(value: NoProject) {
+        hostCache.loadNoProject(value)
+        val transportPins = remote?.supportsSidebarPins
+        localBotPins = !value.sidebarPins && transportPins != true
+        val advertised = value.sidebarPins && transportPins != false
+        _state.update { it.copy(noProject = value, sidebarPinsEpoch = it.onlineEpoch.takeIf { advertised }) }
+    }
+
+    // A resume keeps connectionEpoch but the transport must see the capability on its new socket.
+    private fun refreshResumedPins() {
+        val read = sidebarPinsRead.incrementAndGet()
+        localBotPins = false
+        _state.update { it.copy(sidebarPinsEpoch = null) }
+        scope.launch {
+            for (attempt in 0..CONFLICT_RETRY_BACKOFF_MS.size) {
+                if (attempt > 0) delay(CONFLICT_RETRY_BACKOFF_MS[attempt - 1])
+                if (!isOnline || sidebarPinsRead.get() != read) return@launch
+                val value = runCatching { readNoProject() }.getOrNull() ?: continue
+                if (!isActive || !isOnline || sidebarPinsRead.get() != read) return@launch
+                // A project event may have changed the sort order while the probe was away.
+                applyNoProject((hostCache.noProject ?: value).copy(sidebarPins = value.sidebarPins))
+                return@launch
+            }
+        }
+    }
+
     /** Fetches all host base lists with partial-failure tolerance and per-domain live-event conflict protection. */
     suspend fun refreshAll() {
         refreshMutex.withLock {
@@ -2889,6 +2933,7 @@ class HostModel(
         var startProvidersRev = 0L
         var startAgentProvidersRev = 0L
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
+        val pinsRead = if (ListDomain.PROJECTS in domains) sidebarPinsRead.incrementAndGet() else null
         val botsAskedAt = hostCache.botChatsTaken
         // Always buffer concurrent session events so high-frequency session.summary updates from active
         // sessions merge cleanly over the baseline snapshot on round 1 instead of discarding sessions.list.
@@ -2936,7 +2981,7 @@ class HostModel(
                     null
                 }
                 val noProjectDeferred = if (ListDomain.PROJECTS in domains) {
-                    async { runCatching { client.rpcNoProject() } }
+                    async { runCatching { readNoProject() } }
                 } else {
                     null
                 }
@@ -3093,11 +3138,8 @@ class HostModel(
                 }
             }
             fetched.noProject?.onSuccess {
-                hostCache.loadNoProject(it)
-                val advertised = it.sidebarPins && remote?.supportsSidebarPins != false
-                _state.update { state ->
-                    state.copy(sidebarPinsEpoch = state.onlineEpoch.takeIf { advertised })
-                }
+                if (sidebarPinsRead.get() != pinsRead) return@onSuccess
+                applyNoProject(it)
                 projectsUpdated = true
                 anyDataApplied = true
             }
@@ -4917,6 +4959,12 @@ class HostModel(
         return prev
     }
 
+    private fun canUseLocalBotPins(state: HostUiState): Boolean {
+        if (state.noProject?.sidebarPins == false && (state.onlineEpoch == null || localBotPins)) return true
+        reportActionError(YuyuStrings.tf("Couldn't read %@. Try again.", YuyuStrings.t("Pinned")))
+        return false
+    }
+
     /**
      * Pins [botId] at [scope] (`PinScope.GLOBAL` or `PinScope.SIDEBAR`) or unpins when [scope] is null.
      * - With `sidebarPins`: sends `bots.pin` optimistically (with rollback on failure) and drops
@@ -4932,7 +4980,7 @@ class HostModel(
         val hadLocalPin = app?.isBotLocallyPinned(id, botId) == true
 
         if (!supportsSidebar) {
-            if (scope == PinScope.SIDEBAR) return null
+            if (scope == PinScope.SIDEBAR || !canUseLocalBotPins(stateNow)) return null
             app?.setBotPinned(id, botId, pinned = scope != null)
             return prevHostPin to hadLocalPin
         }
@@ -4975,8 +5023,9 @@ class HostModel(
 
     /** Restores a Bot's previous pin state after an Undo action. */
     fun restoreBotPin(botId: String, previousHostPin: BotPin?, hadLocalPin: Boolean) {
-        val supportsSidebar = _state.value.supportsSidebarPins
-        if (!supportsSidebar) {
+        val stateNow = _state.value
+        if (!stateNow.supportsSidebarPins) {
+            if (!canUseLocalBotPins(stateNow)) return
             app?.setBotPinned(id, botId, pinned = hadLocalPin)
             return
         }
