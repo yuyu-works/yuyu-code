@@ -144,6 +144,68 @@ test('an ordinary exchange cannot put a desktop node into either the main or reg
   assert.equal(f.session.usableRelayToken?.token, first.token);
 });
 
+test('automatic renewals share elapsed backoff across dials, node probes, and a wall clock change', async () => {
+  const first = batch(start);
+  first.validUntil = start + 12 * hour;
+  const f = await signedIn(first);
+  let elapsed = start + 50 * 60_000;
+  f.session.renewal = { uptime: () => elapsed };
+  let count = 1;
+  const dial = async () => {
+    assert.equal((await f.session.relayToken())?.token, first.token);
+    await turn();
+  };
+  for (const minutes of [1, 2, 4, 8, 10, 10]) {
+    await dial();
+    assert.equal(f.exchanges, ++count);
+    f.now += hour;
+    elapsed += minutes * 60_000 - 1;
+    await f.session.renewRelayToken(false);
+    await dial();
+    assert.equal(f.exchanges, count);
+    elapsed++;
+  }
+  f.session.resetRelayRenewal();
+  await dial();
+  assert.equal(f.exchanges, ++count);
+  f.session.resetRelayRenewal();
+  await dial();
+  assert.equal(f.exchanges, ++count);
+  await f.session.renewRelayToken();
+  assert.equal(f.exchanges, ++count);
+});
+
+test('a successful renewal cannot immediately retrigger and a 429 controls the next elapsed retry', async () => {
+  for (const header of ['900', new Date(start + 15 * 60_000).toUTCString()]) {
+    const first = batch(start);
+    first.expiresAt = start + 60_000;
+    const f = await signedIn(first);
+    f.renew = () => ({ status: 429, headers: { 'retry-after': header, date: new Date(start).toUTCString() }, body: '{}' });
+    const dial = async () => { await f.session.relayToken(); await turn(); };
+    await dial();
+    assert.equal(f.exchanges, 1);
+    f.now += 60_000;
+    await dial();
+    assert.equal(f.exchanges, 2);
+    f.session.resetRelayRenewal();
+    f.now += 900_000 - 1;
+    await dial();
+    assert.equal(f.exchanges, 2);
+    f.now++;
+    await dial();
+    assert.equal(f.exchanges, 3);
+  }
+});
+
+test('no usable grant bypasses renewal pacing but overlapping calls share the same attempt', async () => {
+  const f = await signedIn(batch(start));
+  f.now += 13 * hour;
+  await Promise.all([f.session.relayToken(), f.session.relayToken()]);
+  assert.equal(f.exchanges, 2);
+  await f.session.relayToken();
+  assert.equal(f.exchanges, 3);
+});
+
 test('the separate desktop exchange still grants only one hour', async () => {
   const first = batch(start);
   const f = await signedIn(first);

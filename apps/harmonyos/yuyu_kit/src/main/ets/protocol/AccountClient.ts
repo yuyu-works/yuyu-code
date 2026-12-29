@@ -419,6 +419,7 @@ export class AccountError extends Error {
   status: number;
   devices?: number;
   maxDevices?: number;
+  retryAfterMs?: number;
 
   constructor(code: string, reason: string = '', status: number = 0) {
     // Only stable local codes may reach the UI or diagnostics.
@@ -986,7 +987,17 @@ export class AccountService {
     }
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     const response = await this.request('/api/v1/relay/token', 'POST', headers, '');
-    if (response.status < 200 || response.status >= 300) throw accountFailure(response);
+    if (response.status < 200 || response.status >= 300) {
+      const failure = accountFailure(response);
+      if (response.status === 429) {
+        const delay = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'] ?? '';
+        const server = Date.parse(response.headers?.['date'] ?? response.headers?.['Date'] ?? '');
+        const ms = /^\d+$/.test(delay) ? Number(delay) * 1000 :
+          Date.parse(delay) - (count(server) ? server : this.now());
+        if (count(ms) && ms > 0) failure.retryAfterMs = ms;
+      }
+      throw failure;
+    }
     const raw = JSON.parse(response.body) as RelayTokenResponse;
     const wall = this.now();
     const date = Date.parse(response.headers?.['date'] ?? response.headers?.['Date'] ?? '');
@@ -1308,6 +1319,9 @@ export class AccountSession {
   relayVault?: RelayVault;
   private relayReadId: number = 0;
   private relayRetryAt: number | null = null;
+  private relayNextAttempt: number = 0;
+  private relayServerWait: number = 0;
+  private relayBackoff: number = 60000;
   private refusedCredentials: Map<string, number> = new Map();
   relayTokenAllowed?: () => boolean;
   onRelayTokenChanged?: () => void;
@@ -2170,6 +2184,8 @@ export class AccountSession {
   }
 
   discardRelayToken(): void {
+    this.resetRelayRenewal();
+    this.relayServerWait = 0;
     this.exchanging = null;
     this.forgetRelay();
   }
@@ -2247,8 +2263,23 @@ export class AccountSession {
   }
 
   /** Exchanges for new relay tokens, keeping those in hand until then and when it fails. */
-  async renewRelayToken(): Promise<void> {
+  async renewRelayToken(manual: boolean = true): Promise<void> {
+    if (manual) this.resetRelayRenewal();
     await this.relayToken('', true);
+  }
+
+  /** A new network or an explicit retry can skip a local delay, never a server hold. */
+  resetRelayRenewal(): void {
+    this.relayNextAttempt = 0;
+    this.relayBackoff = 60000;
+  }
+
+  private paceRelayRenewal(success: boolean, serverDelay: number): void {
+    if (this.relayReceipt?.server === undefined || !this.hasRelayToken) return;
+    const now = this.receipt().uptime;
+    this.relayServerWait = serverDelay ? now + serverDelay : 0;
+    this.relayNextAttempt = now + (success || serverDelay ? 60000 : this.relayBackoff);
+    this.relayBackoff = success ? 60000 : Math.min(600000, this.relayBackoff * 2);
   }
 
   /** Effective relay pool groups for the signed-in account (defaults to `['community']`). */
@@ -2316,7 +2347,7 @@ export class AccountSession {
       const held = this.usableRelayToken;
       if (!renew && held !== null) {
         if (held.expiresAt - RELAY_TOKEN_RENEW_MS <= this.relayNow() && this.exchanging === null) {
-          void this.renewRelayToken();
+          void this.renewRelayToken(false);
         }
         return held;
       }
@@ -2324,8 +2355,17 @@ export class AccountSession {
         await this.exchanging;
         return generation === this.generation ? this.usableRelayToken : null;
       }
-      const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> =>
-        this.service.relayToken(token));
+      if (!refused && this.relayReceipt?.server !== undefined && this.hasRelayToken &&
+        this.receipt().uptime < Math.max(this.relayNextAttempt, this.relayServerWait)) return held;
+      let serverDelay = 0;
+      const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> => {
+        try {
+          return await this.service.relayToken(token);
+        } catch (error) {
+          if (error instanceof AccountError) serverDelay = error.retryAfterMs ?? 0;
+          throw error;
+        }
+      });
       this.exchanging = exchanging;
       try {
         const result = await exchanging;
@@ -2346,6 +2386,7 @@ export class AccountSession {
           this.relayReceipt = scoped || this.renewal !== null ? this.receipt(result.serverTime) : null;
           this.keepRelay();
         }
+        this.paceRelayRenewal(result !== null && result === this.relay, serverDelay);
         if (previous?.token !== this.relay?.token) this.onRelayTokenChanged?.();
         return generation === this.generation ? this.usableRelayToken : null;
       } finally {
@@ -2793,6 +2834,8 @@ export class AccountSession {
     if (!keepStoredRelay) this.removeKeptRelay();
     this.relay = null;
     this.relayReceipt = null;
+    this.resetRelayRenewal();
+    this.relayServerWait = 0;
     this.refusedCredentials.clear();
     this.refreshing = null;
     this.exchanging = null;

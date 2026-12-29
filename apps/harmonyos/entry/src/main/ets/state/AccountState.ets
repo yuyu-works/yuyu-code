@@ -98,7 +98,8 @@ class HarmonyAccountTransport implements AccountTransport {
       if (path === '/api/v1/relay/token') {
         const received = response.header as Record<string, string>;
         const date = received?.['date'] ?? received?.['Date'] ?? '';
-        return { status: response.responseCode, body: response.result as string, headers: { date } };
+        const retry = received?.['retry-after'] ?? received?.['Retry-After'] ?? '';
+        return { status: response.responseCode, body: response.result as string, headers: { date, 'retry-after': retry } };
       }
       if (response.responseCode === 429 && isTeamLeaveStep(path)) {
         const received = response.header as Record<string, string>;

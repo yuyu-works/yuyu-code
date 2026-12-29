@@ -603,6 +603,10 @@ class RelayRegionStore {
   networkChanged(cellularOnly?: boolean | null, changed: boolean = true): void {
     this.cellularOnly = cellularOnly ?? null;
     this.waitingForNetwork = cellularOnly === null;
+    if (changed) {
+      this.nodeTokensAskedAt = null;
+      accountSession.resetRelayRenewal?.();
+    }
     if (changed && Object.keys(this.history).length > 0) this.retryOnReturn = true;
     this.scheduleRetries();
     const cleared = this.failureTracker.clearFailures() || this.waits.size > 0;
@@ -978,7 +982,7 @@ class RelayRegionStore {
       (this.nodeTokensAskedAt !== null && now - this.nodeTokensAskedAt < NODE_TOKENS_RETRY_MS)) return;
     this.nodeTokensAskedAt = now;
     const generation = accountSession.sessionGeneration;
-    void accountSession.renewRelayToken().then((): void => {
+    void accountSession.renewRelayToken(false).then((): void => {
       if (generation !== accountSession.sessionGeneration || !this.officialActive()) return;
       if (!nodes.some((id: string): boolean => accountSession.nodeToken(id) !== null)) return;
       this.nodeTokensRevision++;
@@ -2712,6 +2716,8 @@ class RelayRegionStore {
     if (this.manualMeasurement !== null) {
       return this.manualMeasurement;
     }
+    this.nodeTokensAskedAt = null;
+    accountSession.resetRelayRenewal?.();
     const manualToken = ++this.manualMeasurementToken;
     const epoch = this.measureScheduler.currentEpoch;
     let cancelResolve: (() => void) | null = null;
