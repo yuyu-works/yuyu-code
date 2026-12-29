@@ -44,6 +44,28 @@ class SwarmAnswerPauseTest {
     }
 
     @Test
+    fun `approval opens the requested member and entry`() {
+        val current = approval("one")
+        val request = SwarmApprovalOpenRequest("swarm", current.sessionId, current.entryId, 1L)
+        fun task(approval: SwarmPendingApproval) = SwarmLaneTask(
+            id = "ask-${approval.sessionId}-${approval.entryId}",
+            agentId = approval.memberName,
+            title = approval.title,
+            status = SwarmLaneTaskStatus.WAITING,
+            start = 0L,
+            approval = approval,
+        )
+        val other = task(current.copy(sessionId = "other"))
+        val next = task(current.copy(entryId = "next"))
+        val placeholder = task(current.copy(entryId = "pending"))
+        assertEquals(null, request.target(listOf(other)))
+        assertEquals(null, request.target(listOf(other, next)))
+        assertEquals(null, request.target(listOf(placeholder)))
+        assertEquals(task(current), request.target(listOf(other, next, task(current))))
+        assertEquals(next, request.copy(entryId = "pending").target(listOf(other, next)))
+    }
+
+    @Test
     fun `opening the dialog and replacing its request both hold answers for a moment`() {
         show(approval("first"))
         assertTrue(pause.active)

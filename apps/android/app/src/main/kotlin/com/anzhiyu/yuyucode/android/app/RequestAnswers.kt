@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import com.anzhiyu.yuyucode.kit.account.AccountNetworkException
@@ -67,6 +68,7 @@ import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
 import com.anzhiyu.yuyucode.kit.model.McpChangeEntry
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.ProblemReportEntry
@@ -150,7 +152,7 @@ class RequestAnswerer(
     private val mayAuthorize: suspend (allows: Boolean, grantsFullAccess: Boolean) -> Boolean,
     private val computerName: () -> String,
     /** Once the computer took an answer in the session. */
-    private val answered: (sessionId: String) -> Unit = {},
+    private val answered: (sessionId: String, requestId: String) -> Unit = { _, _ -> },
     /** Whenever what the session's requests look like changes. */
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
     private val now: () -> Long = System::currentTimeMillis,
@@ -158,6 +160,7 @@ class RequestAnswerer(
     private val gone: (sessionId: String) -> Unit = {},
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
     private val currentHost: () -> HostUiState? = { null },
+    private val openLink: (String) -> Unit = {},
 ) {
     constructor(
         client: HostClient,
@@ -187,7 +190,7 @@ class RequestAnswerer(
             }
         },
         computerName = computerName,
-        answered = answered,
+        answered = { sessionId, _ -> answered(sessionId) },
         changed = changed,
         now = now,
         gone = gone,
@@ -416,8 +419,18 @@ class RequestAnswerer(
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
         val subject = if (checkAllow || grantsFullAccess || batchAllow) request?.approvalSubject() else null
+        val link = when (subject) {
+            is ThreadRequest.Elicitation -> subject.elicitation
+            is ThreadRequest.BotWorkRequest -> subject.entry.permission?.elicitation
+            else -> null
+        } as? PendingElicitation.Url
         onAccepted()
         scope.launch {
+            fun completed(result: Any?) {
+                answered(sessionId, requestId)
+                if (isActive && link != null && payload["openUrl"] == link.url) openLink(link.url)
+                onAnswered(result)
+            }
             try {
                 var waited = false
                 if (checkAllow || grantsFullAccess) {
@@ -439,7 +452,7 @@ class RequestAnswerer(
                         is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
                         else -> false
                     }
-                    val mustMatch = waited || batchAllow || subject is ThreadRequest.BotTargetAccess
+                    val mustMatch = waited || batchAllow || subject is ThreadRequest.BotTargetAccess || link != null
                     if (mustMatch || subject is ThreadRequest.Permission || subject is ThreadRequest.BotWorkRequest) {
                         // A read or search can gain commandInput when its working directory changes.
                         val current = currentRequest(sessionId, requestId)
@@ -460,7 +473,7 @@ class RequestAnswerer(
                 val changed = changedWhileWaiting()
                 if (beforeSend?.invoke() == false || changed) {
                     // A side chat can still show a card fetched outside the main session cache.
-                    if (beforeSend != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
+                    if (beforeSend != null || link != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
                         (!batchAllow && request is ThreadRequest.Permission)
                     ) {
                         val words = YuyuStrings.t("Couldn't send your answer")
@@ -493,8 +506,7 @@ class RequestAnswerer(
                                     return@launch
                                 }
                                 val fallbackResult = fallbackOnRestricted()
-                                answered(sessionId)
-                                onAnswered(fallbackResult)
+                                completed(fallbackResult)
                                 onAnsweredSuspend(fallbackResult)
                                 return@launch
                             } catch (fe: CancellationException) {
@@ -532,8 +544,7 @@ class RequestAnswerer(
                     onFailed(words)
                     return@launch
                 }
-                answered(sessionId)
-                onAnswered(result)
+                completed(result)
                 onAnsweredSuspend(result)
             } finally {
                 sending.remove(key)

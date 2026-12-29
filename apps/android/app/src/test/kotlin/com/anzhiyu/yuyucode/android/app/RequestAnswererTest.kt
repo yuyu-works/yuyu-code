@@ -48,6 +48,7 @@ import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PendingQuestion
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -92,6 +93,70 @@ class RequestAnswererTest {
     fun restore() {
         YuyuStrings.currentLocale = locale
         scope.cancel()
+    }
+
+    private fun linkCard(url: String): ThreadRequest.Elicitation {
+        val link = PendingElicitation.Url("Demo", "Sign in", url)
+        val pending = permission.copy(elicitation = link)
+        return ThreadRequest.Elicitation(request.tool.copy(permission = pending), pending, link)
+    }
+
+    @Test
+    fun `link approval verifies the reviewed address even with instant authorization`() {
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val card = linkCard("https://example.org/start")
+        val answers = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, _ -> linkCard("https://example.org/other") },
+        )
+        assertTrue(answers.answer("s", card, "allow_once"))
+        assertTrue(channel.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(card))
+    }
+
+    @Test
+    fun `links open once on the acknowledging route after the response`() {
+        val url = "https://example.org/start"
+        val card = linkCard(url)
+        for (scenario in listOf("denied", "gone", "fallback", "direct")) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("permissions.respond") {
+                gate.await()
+                when (scenario) {
+                    "gone" -> throw HostRpcException("not_found", "Gone")
+                    "fallback" -> throw HostRpcException("restricted", "Restricted")
+                    else -> JsonNull
+                }
+            }
+            val opened = mutableListOf<String>()
+            val accepted = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = scope,
+                mayAuthorize = { _, _ -> scenario != "denied" },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                openLink = { opened += it },
+                answered = { sid, rid -> accepted += "$sid/$rid" },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "s",
+                request = card,
+                decision = "allow_once",
+                payload = mapOf("optionId" to "allow-once", "openUrl" to url),
+                fallbackClient = HostClient(FixtureChannel().respondOk("permissions.respond")),
+                fallbackSessionId = "home",
+            ))
+            assertTrue(opened.isEmpty())
+            gate.complete(Unit)
+            val success = scenario == "direct" || scenario == "fallback"
+            assertEquals(if (success) listOf(url) else emptyList<String>(), opened)
+            assertEquals(if (success) listOf("s/p1-7") else emptyList<String>(), accepted)
+        }
     }
 
     @Test

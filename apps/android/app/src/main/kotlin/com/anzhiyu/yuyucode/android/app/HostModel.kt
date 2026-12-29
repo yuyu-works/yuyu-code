@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.android.ui.common.botAvatarVersionKey
 import com.anzhiyu.yuyucode.android.ui.common.extractBotAvatarDataUrlBytes
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketRouteCache
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
@@ -1592,7 +1593,13 @@ class HostModel(
             }
         },
         computerName = { _state.value.name },
-        answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
+        answered = { sessionId, requestId -> app?.notifications?.cancelAnswered(id, sessionId, requestId) },
+        openLink = { url ->
+            val owner = app
+            if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {
+                openExternalUrl(owner.context, url) { owner.showToast(YuyuStrings.t("Cannot open link")) }
+            }
+        },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
         currentHost = { _state.value },
