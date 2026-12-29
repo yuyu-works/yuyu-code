@@ -687,6 +687,31 @@ private final class FakeVolcengineWebSocketServer: Sendable {
     #expect(!server.captured.frames.contains { $0.readBigEndianInt32(at: 4) < 0 })
   }
 
+  @Test func personalRenewalKeepsRecordingAndTheCredentialEditorOwner() async throws {
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let owner = account.pairingAccount
+    let first = try #require(await account.accessToken())
+    let server = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "partial", finalText: "continued", logId: "test-renewal"))
+    defer { server.stop() }
+    let client = VolcengineAsrClient(
+      credentials: VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only"), endpointURL: server.url)
+    let pcm = VolcengineTestAudio.generateSamplePcm(durationMs: 240)
+    try await client.start(account: owner) { _ in }
+    try await client.appendPcm(pcm)
+    try await waitFor { server.captured.frames.count >= 2 }
+    let fresh = try #require(await account.accessToken(refused: first))
+    #expect(fresh != first)
+    _ = await account.check()
+    // The form and the microphone both use this exact identity for their lifetime.
+    #expect(owner === account.pairingAccount)
+    #expect(owner.isCurrent)
+    #expect(owner.allowsCloudVoice)
+    try await client.appendPcm(pcm)
+    #expect(try await client.finish() == "continued")
+  }
+
   @Test func aProfileChangeStopsBothVoiceStreamsEvenWhenTheOriginalIdReturns() async throws {
     let setup = AccountSetup()
     let account = await setup.signedIn()
