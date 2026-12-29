@@ -771,7 +771,8 @@ function repeatsFileDetails(entry: Tool): boolean {
     nonNull.length === 1 &&
     nonNull.every(
       ([key, value]) =>
-        (key === 'path' || key === 'file_path') && entry.locations.some(({ path }) => path === value),
+        (key === 'path' || key === 'file_path') &&
+        entry.locations.some(({ path }) => path === value),
     ) &&
     JSON.stringify(fields) === entry.rawInput
   )
@@ -821,7 +822,8 @@ function permissionDetails(entry: Tool, folder: string, inPopover = false, inclu
   const full = [title, ...new Set(lines)].join('\n')
   // The host preserves the entire command and directory even when extras are clipped.
   const tooLong =
-    full.length > 64 * 1024 && (inPopover || namedCall || entry.toolKind !== 'execute' || !hasCommand)
+    full.length > 64 * 1024 &&
+    (inPopover || namedCall || entry.toolKind !== 'execute' || !hasCommand)
   const hidden =
     !tooLong &&
     (hasMarkedHiddenLines(full) ||
@@ -992,18 +994,25 @@ function RequestContent(props: EntryRequestProps) {
   return <AnswerBody key={requestInstance(item)} {...props} onClose={open} tool={entry} />
 }
 
-function RequestContext({item}: {item: InboxEntryItem}) {
-  const {t} = useTranslation('overview')
-  const previous = useThreadsStore((s) =>
-    lastAgentMessageBefore(s.replicas[item.sessionId]?.state, item.entryId) ??
-    (item.workSummary && lastAgentMessageBefore(s.replicas[item.workSummary.id]?.state, item.entryId)),
+function RequestContext({ item }: { item: InboxEntryItem }) {
+  const { t } = useTranslation('overview')
+  const previous = useThreadsStore(
+    (s) =>
+      lastAgentMessageBefore(s.replicas[item.sessionId]?.state, item.entryId) ??
+      (item.workSummary &&
+        lastAgentMessageBefore(s.replicas[item.workSummary.id]?.state, item.entryId)),
   )
-  const text = useMemo(() => previous && messagePreview(previous, t('inbox.codeBlock')), [previous,t])
+  const text = useMemo(
+    () => previous && messagePreview(previous, t('inbox.codeBlock')),
+    [previous, t],
+  )
   if (!text) return null
   return (
     <blockquote className="k-ib-note">
       <span>{t('inbox.itJustSaid')}</span>
-      <p className="line-clamp-3 wrap-anywhere" dir="auto">{markHiddenLines(text)}</p>
+      <p className="line-clamp-3 wrap-anywhere" dir="auto">
+        {markHiddenLines(text)}
+      </p>
     </blockquote>
   )
 }
@@ -1086,7 +1095,12 @@ function AnswerBody({
   const instance = requestInstance(item)
   const pendingElsewhere = useAnswerSubmissions((s) => s.has(instance)) && !busy
   const submit = async (send: () => Promise<unknown>, label: string, optionId?: string) => {
-    if (busy || settled || useAnswerSubmissions.getState().has(instance) || pageIsKept(item.sessionId))
+    if (
+      busy ||
+      settled ||
+      useAnswerSubmissions.getState().has(instance) ||
+      pageIsKept(item.sessionId)
+    )
       return
     if (
       decisionEntry &&

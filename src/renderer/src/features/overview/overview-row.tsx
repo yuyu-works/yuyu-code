@@ -381,7 +381,11 @@ function RowMoreMenu({
               </DropdownMenuItem>
             )}
             {item.canStop ? (
-              <DropdownMenuItem variant="destructive" disabled={stopping} onClick={() => void handleStopDirect()}>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={stopping}
+                onClick={() => void handleStopDirect()}
+              >
                 <Glyph icon={StopCircleIcon} size={15} />
                 {item.kind === 'flow' ? t('overview.menu.stopFlow') : t('overview.actions.stop')}
               </DropdownMenuItem>
@@ -634,7 +638,15 @@ export const OverviewRow = memo(function OverviewRow({
         <span className="k-ov-acts" data-on={menuOpen ? '' : undefined}>
           {item.routine && <RoutineAction routine={item.routine} />}
           {showQuickStop && (
-            <button type="button" className="k-ov-act" disabled={stopping} aria-label={isFlow ? t('overview.stopDialog.singleFlowTitle', {title: item.title}) : undefined} onClick={(e) => void handleQuickStop(e)}>
+            <button
+              type="button"
+              className="k-ov-act"
+              disabled={stopping}
+              aria-label={
+                isFlow ? t('overview.stopDialog.singleFlowTitle', { title: item.title }) : undefined
+              }
+              onClick={(e) => void handleQuickStop(e)}
+            >
               {t('overview.actions.stop')}
             </button>
           )}

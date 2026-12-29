@@ -16,7 +16,9 @@ export async function stopOverviewItem(item: OverviewWorkItem): Promise<boolean>
   stopping.setState((keys) => new Set(keys).add(item.key), true)
   try {
     if (item.kind === 'flow') {
-      await useTasksStore.getState().request(taskHost(item.id), () => host('tasks.cancel', { taskId: item.id }))
+      await useTasksStore
+        .getState()
+        .request(taskHost(item.id), () => host('tasks.cancel', { taskId: item.id }))
     } else {
       await host('sessions.cancel', { sessionId: item.id })
     }

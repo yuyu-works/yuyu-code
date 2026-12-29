@@ -130,9 +130,11 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(container.textContent).not.toContain(entry.delivery.summary)
     expect(container.querySelector('.ks-botcard')).toBeNull()
     expect(protectedText()).toContain(entry.delivery.summary)
-    expect(queryInProtected('.ks-botcard[data-attn] button').some((el) =>
-      el.textContent?.includes('Merge'),
-    )).toBe(true)
+    expect(
+      queryInProtected('.ks-botcard[data-attn] button').some((el) =>
+        el.textContent?.includes('Merge'),
+      ),
+    ).toBe(true)
   })
 
   it('keeps the inline permission details and grant inside ProtectedSurface', async () => {

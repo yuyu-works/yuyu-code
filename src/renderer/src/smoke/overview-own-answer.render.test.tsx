@@ -31,6 +31,7 @@ import {
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { respondToPermission } from '@renderer/features/session/entries/helpers'
+import { SettingsChangeEntry } from '@renderer/features/session/entries/settings-change-entry'
 import { SuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { firstWaiting, pressWaitingCard } from '@renderer/features/session/waiting-card'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
@@ -433,12 +434,22 @@ beforeEach(async () => {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(notifications, 'toast').mockImplementation(() => {})
   const request = (method: string, params: Record<string, unknown>) =>
-    new Promise((resolve, reject) => {
-      pendingRpcs.push({ method, params, resolve, reject })
-    })
+    method === 'plugins.list'
+      ? Promise.resolve({ plugins: [] })
+      : new Promise((resolve, reject) => {
+          pendingRpcs.push({ method, params, resolve, reject })
+        })
   Object.defineProperty(window, 'kettu', {
     configurable: true,
-    value: { ...api, agents: { ...api.agents, request } },
+    value: {
+      ...api,
+      agents: { ...api.agents, request },
+      hosts: {
+        ...api.hosts,
+        request: (_id: string, method: string, params: Record<string, unknown>) =>
+          request(method, params),
+      },
+    },
   })
   seedStores()
   useInboxUiStore.setState({ requestCardOpen: true, activeRequestKey: null, drafts: {} })
@@ -586,7 +597,9 @@ describe('Workflow suggestions', () => {
         const calls = rpcsOf('workflows.answerSuggestion')
         expect(calls).toHaveLength(1)
         expect(calls[0]?.params).toMatchObject({ id: suggestion.id, answer: 'start' })
-        await act(async () => calls[0]!.resolve({ ...suggestion, answer: { kind: 'starting', items: [] } }))
+        await act(async () =>
+          calls[0]!.resolve({ ...suggestion, answer: { kind: 'starting', items: [] } }),
+        )
       } finally {
         if (original) Object.defineProperty(navigator, 'userAgentData', original)
         else Reflect.deleteProperty(navigator, 'userAgentData')
@@ -599,53 +612,60 @@ describe('Workflow suggestions', () => {
     { label: 'Mod+Enter', key: 'Enter', answer: 'start' },
     { label: 'Escape', key: 'Escape', answer: 'decline' },
     { label: 'conflict', key: 'Escape', answer: 'decline' },
-  ])('answers a workflow suggestion once across tab changes ($label)', async ({ label, key, answer }) => {
-    const suggestion = makeSuggestion()
-    useSuggestionsStore.getState().receive(suggestion)
-    useInboxRequestsStore.getState().setBucket(SESSION_ID, {
-      entries: [],
-      suggestions: [suggestion],
-      askedAt: {},
-      loaded: true,
-      error: null,
-      signature: '',
-    })
-    const { reopen } = await renderInbox()
-    const approve = control<HTMLButtonElement>('.ui-apc__approve')!
-    expect(approve.getAttribute('aria-keyshortcuts')).toBe('Enter')
-    expect(approve.hasAttribute('data-confirm-key')).toBe(false)
-    expect(approve.querySelector('kbd')?.textContent).toBe('↵')
-    expect(control('.ui-apc__deny')?.getAttribute('aria-keyshortcuts')).toBe('Escape')
-    act(() => approve.focus())
-    const native = fireEvent.keyDown(approve, { key, ctrlKey: label === 'Mod+Enter', composed: true })
-    // happy-dom does not fire the native click of an Enter-activated button.
-    if (label === 'Enter' && native) fireEvent.click(approve, { detail: 0 })
-    await settle()
-    const calls = rpcsOf('workflows.answerSuggestion')
-    expect(calls).toHaveLength(1)
-    expect(calls[0]?.params).toMatchObject({ id: suggestion.id, answer })
-    act(() => useOverviewUiStore.getState().setTab('overview'))
-    await settle()
-    act(reopen)
-    await settle()
-    expect(control('.ui-apc__approve, .ui-apc__deny')).toBeUndefined()
-    const resolved: WorkflowSuggestion = {
-      ...suggestion,
-      answer: answer === 'start' ? { kind: 'starting', items: [] } : { kind: 'declined' },
-      device: { id: 'mac', name: 'MacBook Pro' },
-    }
-    await act(async () => {
-      if (label === 'conflict') {
-        useSuggestionsStore.getState().receive(resolved)
-        calls[0]!.reject(new PortRequestError({ code: 'conflict', message: 'Already answered' }))
-      } else calls[0]!.resolve(resolved)
-    })
-    await settle()
-    expect(control('.ui-apc__approve, .ui-apc__deny')).toBeUndefined()
-    expect(button('Undo')).toBeUndefined()
-    expect(notifications.toast).not.toHaveBeenCalled()
-    expect(rpcsOf('workflows.answerSuggestion')).toHaveLength(1)
-  })
+  ])(
+    'answers a workflow suggestion once across tab changes ($label)',
+    async ({ label, key, answer }) => {
+      const suggestion = makeSuggestion()
+      useSuggestionsStore.getState().receive(suggestion)
+      useInboxRequestsStore.getState().setBucket(SESSION_ID, {
+        entries: [],
+        suggestions: [suggestion],
+        askedAt: {},
+        loaded: true,
+        error: null,
+        signature: '',
+      })
+      const { reopen } = await renderInbox()
+      const approve = control<HTMLButtonElement>('.ui-apc__approve')!
+      expect(approve.getAttribute('aria-keyshortcuts')).toBe('Enter')
+      expect(approve.hasAttribute('data-confirm-key')).toBe(false)
+      expect(approve.querySelector('kbd')?.textContent).toBe('↵')
+      expect(control('.ui-apc__deny')?.getAttribute('aria-keyshortcuts')).toBe('Escape')
+      act(() => approve.focus())
+      const native = fireEvent.keyDown(approve, {
+        key,
+        ctrlKey: label === 'Mod+Enter',
+        composed: true,
+      })
+      // happy-dom does not fire the native click of an Enter-activated button.
+      if (label === 'Enter' && native) fireEvent.click(approve, { detail: 0 })
+      await settle()
+      const calls = rpcsOf('workflows.answerSuggestion')
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.params).toMatchObject({ id: suggestion.id, answer })
+      act(() => useOverviewUiStore.getState().setTab('overview'))
+      await settle()
+      act(reopen)
+      await settle()
+      expect(control('.ui-apc__approve, .ui-apc__deny')).toBeUndefined()
+      const resolved: WorkflowSuggestion = {
+        ...suggestion,
+        answer: answer === 'start' ? { kind: 'starting', items: [] } : { kind: 'declined' },
+        device: { id: 'mac', name: 'MacBook Pro' },
+      }
+      await act(async () => {
+        if (label === 'conflict') {
+          useSuggestionsStore.getState().receive(resolved)
+          calls[0]!.reject(new PortRequestError({ code: 'conflict', message: 'Already answered' }))
+        } else calls[0]!.resolve(resolved)
+      })
+      await settle()
+      expect(control('.ui-apc__approve, .ui-apc__deny')).toBeUndefined()
+      expect(button('Undo')).toBeUndefined()
+      expect(notifications.toast).not.toHaveBeenCalled()
+      expect(rpcsOf('workflows.answerSuggestion')).toHaveLength(1)
+    },
+  )
 })
 
 describe('Overview request receipts', () => {
@@ -727,44 +747,45 @@ describe('Overview request receipts', () => {
     { entry: makePermissionEntry(), label: 'Deny', method: 'permissions.respond' },
     { entry: makeQuestion(), label: 'Staging', method: 'permissions.respond' },
     { entry: makeDecisionEntry(), label: 'Binary', method: 'decisions.answer' },
-  ])('never reoffers $label across tab changes before or after receipt', async ({
-    entry,
-    label,
-    method,
-  }) => {
-    const { now, reopen } = await renderInbox(entry)
-    fireEvent.click(button(label)!)
-    if (entry.kind === 'decision') fireEvent.click(button('Pick Binary and go')!)
-    expect(rpcsOf(method)).toHaveLength(1)
-    act(() => useOverviewUiStore.getState().setTab('overview'))
-    await settle()
-    act(reopen)
-    await settle()
-    now.mockReturnValue(2600)
-    expect(button(label)).toBeUndefined()
-    fireEvent.keyDown(window, { key: 'Enter' })
-    fireEvent.keyDown(window, { key: '1' })
-    expect(rpcsOf(method)).toHaveLength(1)
+  ])(
+    'never reoffers $label across tab changes before or after receipt',
+    async ({ entry, label, method }) => {
+      const { now, reopen } = await renderInbox(entry)
+      fireEvent.click(button(label)!)
+      if (entry.kind === 'decision') fireEvent.click(button('Pick Binary and go')!)
+      expect(rpcsOf(method)).toHaveLength(1)
+      act(() => useOverviewUiStore.getState().setTab('overview'))
+      await settle()
+      act(reopen)
+      await settle()
+      now.mockReturnValue(2600)
+      expect(button(label)).toBeUndefined()
+      fireEvent.keyDown(window, { key: 'Enter' })
+      fireEvent.keyDown(window, { key: '1' })
+      expect(rpcsOf(method)).toHaveLength(1)
 
-    act(() => useOverviewUiStore.getState().setTab('overview'))
-    await act(async () => rpcsOf(method)[0]!.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
-    // The host snapshot may still contain the same request after it acknowledged our answer.
-    act(() => {
-      useInboxRequestsStore.getState().setBucket(SESSION_ID, {
-        entries: [entry],
-        suggestions: [],
-        askedAt: {},
-        signature: '',
-        loaded: true,
-        error: null,
+      act(() => useOverviewUiStore.getState().setTab('overview'))
+      await act(async () =>
+        rpcsOf(method)[0]!.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }),
+      )
+      // The host snapshot may still contain the same request after it acknowledged our answer.
+      act(() => {
+        useInboxRequestsStore.getState().setBucket(SESSION_ID, {
+          entries: [entry],
+          suggestions: [],
+          askedAt: {},
+          signature: '',
+          loaded: true,
+          error: null,
+        })
+        reopen()
       })
-      reopen()
-    })
-    await settle()
-    expect(button(label)).toBeUndefined()
-    expect(rpcsOf(method)).toHaveLength(1)
-    expect(notifications.toast).not.toHaveBeenCalled()
-  })
+      await settle()
+      expect(button(label)).toBeUndefined()
+      expect(rpcsOf(method)).toHaveLength(1)
+      expect(notifications.toast).not.toHaveBeenCalled()
+    },
+  )
 
   it('restores the answer controls after a failed submission across tab changes', async () => {
     const { now, reopen } = await renderInbox(makePermissionEntry())
@@ -1341,6 +1362,40 @@ describe('Overview request receipts', () => {
       expect(primary()).not.toBeNull()
     }
   })
+})
+
+it('shows all workflow assignments and warnings at the original protected card', async () => {
+  const entry = fullSessionRequests().find((e) => e.kind === 'settings_change')!
+  const page = render(inlineCard(entry, vi.fn()))
+  await settle()
+  expect(button('Allow once')).toBeUndefined()
+  fireEvent.click(button('Open session')!)
+  await settle()
+  expect(useRevealStore.getState().target).toMatchObject({
+    sessionId: SESSION_ID,
+    entryId: entry.id,
+  })
+  page.unmount()
+  render(
+    <TooltipProvider>
+      <SettingsChangeEntry sessionId={SESSION_ID} entryId={entry.id} agentName="Claude" />
+    </TooltipProvider>,
+  )
+  await settle()
+  const card = control('.ks-settings-card')!
+  expect(card.querySelector('[data-hidden-text-notice]')).not.toBeNull()
+  const steps = card.querySelectorAll('.ks-settings-rows li')
+  expect(steps).toHaveLength(2)
+  const long = 'x'.repeat(180)
+  for (const [index, step] of ['build', 'review'].entries()) {
+    const row = steps[index]!
+    expect(row.textContent).toContain(`Release[U+200B] › ${long}[U+202E]${step}`)
+    expect(row.querySelector('del')?.textContent).toBe('Auto')
+    expect(row.querySelector('ins')?.textContent).toBe(`Agent · ${long}[U+200B]${step} · High`)
+  }
+  expect(card.querySelector('.ks-settings-rows__warn')?.textContent?.trim()).toBe(
+    'Running[U+200B] tasks',
+  )
 })
 
 describe.each(['Inbox', 'Sidebar'])('%s session-only requests', (surface) => {

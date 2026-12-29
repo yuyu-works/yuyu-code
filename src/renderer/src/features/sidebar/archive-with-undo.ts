@@ -117,7 +117,8 @@ export async function archivePickedWithUndo(
     ])
     const errors = [...restoredSessions.errors, ...restoredTasks.errors]
     if (!errors.length) {
-      if (sessionIds.length + taskIds.length < done) toast(i18n.t('overview:overview.toast.restored'))
+      if (sessionIds.length + taskIds.length < done)
+        toast(i18n.t('overview:overview.toast.restored'))
       return
     }
     if (!selection) {
@@ -127,18 +128,18 @@ export async function archivePickedWithUndo(
     const pendingSessions = sessionIds.filter((id) => !restoredSessions.done.includes(id))
     const pendingTasks = taskIds.filter((id) => !restoredTasks.done.includes(id))
     const names = [
-      ...pendingSessions.map((id) => byId[id] ? sessionTitle(byId[id]) : id),
+      ...pendingSessions.map((id) => (byId[id] ? sessionTitle(byId[id]) : id)),
       ...pendingTasks.map((id) => taskSummaries[id]?.title || id),
     ]
     toast(
       names.length === done
         ? i18n.t('overview:overview.toast.undoFailed')
-        : i18n.t('overview:overview.toast.undoPartial', {done: done - names.length, total: done}),
+        : i18n.t('overview:overview.toast.undoPartial', { done: done - names.length, total: done }),
       {
         label: i18n.t('overview:inbox.requests.retryLoad'),
         onClick: () => void restore(pendingSessions, pendingTasks),
       },
-      {tone: 'warning', description: `${names.join(', ')} — ${errorMessage(errors[0])}`},
+      { tone: 'warning', description: `${names.join(', ')} — ${errorMessage(errors[0])}` },
     )
   }
   toast(

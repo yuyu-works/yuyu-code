@@ -231,7 +231,11 @@ describe('overview.card plugin slot', () => {
         viewId: 'cards',
         about: { kind: 'card', entry: 'overview' },
       }
-      expect(request).toHaveBeenCalledWith(null, 'plugins.viewData', expect.objectContaining(target))
+      expect(request).toHaveBeenCalledWith(
+        null,
+        'plugins.viewData',
+        expect.objectContaining(target),
+      )
       expect(card.contains(row)).toBe(true)
       expect(card.textContent).toContain('To do')
       expect(card.textContent).toContain('App · Verify package')

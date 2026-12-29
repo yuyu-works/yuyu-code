@@ -1,4 +1,4 @@
-import {expect, it} from 'vitest'
+import { expect, it } from 'vitest'
 import { messagePreview } from '@renderer/features/inbox/request-preview'
 
 it('summarizes adjacent code blocks once and keeps surrounding prose', () => {

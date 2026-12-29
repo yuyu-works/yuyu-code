@@ -40,8 +40,13 @@ export function OverviewStopDialog({
     if (isPicked || single?.kind !== 'flow') return false
     const live = s.summaries[single.id]
     const shown = single.activityTask?.task
-    return !live || live.archivedAt != null || live.status !== 'running' ||
-      (live.needsYou && !shown?.needsYou) || (live.error && !shown?.error)
+    return (
+      !live ||
+      live.archivedAt != null ||
+      live.status !== 'running' ||
+      (live.needsYou && !shown?.needsYou) ||
+      (live.error && !shown?.error)
+    )
   })
   useEffect(() => {
     if (open && stale) onOpenChange(false)
@@ -58,7 +63,11 @@ export function OverviewStopDialog({
 
   const description =
     single && single.kind === 'flow'
-      ? t(single.activityTask?.task.branch || isPicked ? 'overview.stopDialog.singleFlowBody' : 'overview.stopDialog.singleFlowNoBranch')
+      ? t(
+          single.activityTask?.task.branch || isPicked
+            ? 'overview.stopDialog.singleFlowBody'
+            : 'overview.stopDialog.singleFlowNoBranch',
+        )
       : hasFlows && hasSessions
         ? t('overview.stopDialog.mixedBody')
         : hasFlows

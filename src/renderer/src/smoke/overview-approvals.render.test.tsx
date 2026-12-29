@@ -664,20 +664,29 @@ describe('Overview and session permission cards expose unshown rawInput before A
   })
 
   it('summarizes adjacent code blocks once after the command, preserving the surrounding prose', async () => {
-    const item = makeToolItem({rawInput: 'pnpm test', options: stdOptions, risk: 'safe'})
+    const item = makeToolItem({ rawInput: 'pnpm test', options: stdOptions, risk: 'safe' })
     const replica = useThreadsStore.getState().replicas[SESSION]!
     const state = replica.state!
     const previous = {
-      id: 'previous', kind: 'agent',
+      id: 'previous',
+      kind: 'agent',
       markdown: '# **Ready**\n\n```ts\nx()\n```\n\n~~~\ny()\n~~~\n\nUse `test`',
     }
-    useThreadsStore.setState({replicas: {[SESSION]: {...replica, state: {
-      ...state, order: [previous.id, item.entryId],
-      byId: {...state.byId, previous},
-    }}} as never})
-    const {container} = renderBlocking(item)
+    useThreadsStore.setState({
+      replicas: {
+        [SESSION]: {
+          ...replica,
+          state: {
+            ...state,
+            order: [previous.id, item.entryId],
+            byId: { ...state.byId, previous },
+          },
+        },
+      } as never,
+    })
+    const { container } = renderBlocking(item)
     await settle()
-    const text = allText(container).replace(/\s+/g,' ')
+    const text = allText(container).replace(/\s+/g, ' ')
     expect(text).toContain('Ready a block of code Use test')
     expect(text.indexOf('pnpm test')).toBeGreaterThanOrEqual(0)
     expect(text.indexOf('pnpm test')).toBeLessThan(text.indexOf('Ready'))
@@ -801,66 +810,73 @@ describe('Overview and session permission cards expose unshown rawInput before A
     expect(answerTargets).toEqual([{ hostId: null, sessionId: SESSION }])
   })
 
-  it.each(['overview', 'inbox'])('grants only a fully disclosed protected diff in %s', async (tab) => {
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    const path = '/other/target/release.ts'
-    makeToolItem({
-      toolKind: 'edit',
-      title: 'Edit file',
-      content: [{ type: 'diff', path, oldText: 'before', newText: 'x'.repeat(700) + 'last line' }],
-      options: [...stdOptions, { id: 'always', name: 'Always allow', kind: 'allow_always' }],
-      risk: 'risky',
-    })
-    useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION]!])
-    useOverviewUiStore.getState().resetForTests()
-    onTestFinished(() => {
-      useOverviewUiStore.getState().resetForTests()
-      useInboxUiStore.setState(useInboxUiStore.getInitialState())
-    })
-    openOverview()
-    if (tab === 'inbox') {
-      useOverviewUiStore.getState().setTab('inbox')
-      useInboxUiStore.getState().selectInboxItem('session:' + SESSION, {
-        showAllClear: false,
-        narrowOpen: true,
+  it.each(['overview', 'inbox'])(
+    'grants only a fully disclosed protected diff in %s',
+    async (tab) => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      const path = '/other/target/release.ts'
+      makeToolItem({
+        toolKind: 'edit',
+        title: 'Edit file',
+        content: [
+          { type: 'diff', path, oldText: 'before', newText: 'x'.repeat(700) + 'last line' },
+        ],
+        options: [...stdOptions, { id: 'always', name: 'Always allow', kind: 'allow_always' }],
+        risk: 'risky',
       })
-    }
-    const { container } = render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-    if (tab === 'overview') {
-      const row = container.querySelector(`[data-overview-row="session:${SESSION}"]`)!
-      expect(row.textContent).not.toContain('Allow once')
-      fireEvent.click(container.querySelector('[data-overview-pick]')!)
+      useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION]!])
+      useOverviewUiStore.getState().resetForTests()
+      onTestFinished(() => {
+        useOverviewUiStore.getState().resetForTests()
+        useInboxUiStore.setState(useInboxUiStore.getInitialState())
+      })
+      openOverview()
+      if (tab === 'inbox') {
+        useOverviewUiStore.getState().setTab('inbox')
+        useInboxUiStore.getState().selectInboxItem('session:' + SESSION, {
+          showAllClear: false,
+          narrowOpen: true,
+        })
+      }
+      const { container } = render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
       await settle()
-      expect(container.querySelector('[data-kettu-region="overview-batch-bar"]')).not.toBeNull()
+      if (tab === 'overview') {
+        const row = container.querySelector(`[data-overview-row="session:${SESSION}"]`)!
+        expect(row.textContent).not.toContain('Allow once')
+        fireEvent.click(container.querySelector('[data-overview-pick]')!)
+        await settle()
+        expect(container.querySelector('[data-kettu-region="overview-batch-bar"]')).not.toBeNull()
+        expect(button(container, 'Allow once')).toBeUndefined()
+        fireEvent.click(container.querySelector('[data-overview-pick]')!)
+        fireEvent.click(container.querySelector(`[data-overview-row="session:${SESSION}"]`)!)
+        await settle()
+      }
+      later(ANSWER_PAUSE_MS + 50)
       expect(button(container, 'Allow once')).toBeUndefined()
-      fireEvent.click(container.querySelector('[data-overview-pick]')!)
-      fireEvent.click(container.querySelector(`[data-overview-row="session:${SESSION}"]`)!)
+      expect(button(container, 'Always allow')).toBeUndefined()
+      fireEvent.click(button(container, 'Show full request')!)
       await settle()
-    }
-    later(ANSWER_PAUSE_MS + 50)
-    expect(button(container, 'Allow once')).toBeUndefined()
-    expect(button(container, 'Always allow')).toBeUndefined()
-    fireEvent.click(button(container, 'Show full request')!)
-    await settle()
-    const protectedText = getProtectedOverlayRoots().map((root) => root.textContent).join(' ')
-    expect(protectedText).toContain(path)
-    expect(protectedText).toContain('before')
-    expect(protectedText).toContain('last line')
-    expect(protectedText).toContain('Allow once')
-    expect(container.textContent).not.toContain('last line')
-    expect(button(container, 'Always allow')).toBeUndefined()
-    fireEvent.click(button(container, 'Allow once')!)
-    expect(answers).toEqual([])
-    later(ANSWER_PAUSE_MS + 50)
-    fireEvent.click(button(container, 'Allow once')!)
-    await settle()
-    expect(answers).toEqual([{ requestId: 'req-tool-1', optionId: 'once' }])
-  })
+      const protectedText = getProtectedOverlayRoots()
+        .map((root) => root.textContent)
+        .join(' ')
+      expect(protectedText).toContain(path)
+      expect(protectedText).toContain('before')
+      expect(protectedText).toContain('last line')
+      expect(protectedText).toContain('Allow once')
+      expect(container.textContent).not.toContain('last line')
+      expect(button(container, 'Always allow')).toBeUndefined()
+      fireEvent.click(button(container, 'Allow once')!)
+      expect(answers).toEqual([])
+      later(ANSWER_PAUSE_MS + 50)
+      fireEvent.click(button(container, 'Allow once')!)
+      await settle()
+      expect(answers).toEqual([{ requestId: 'req-tool-1', optionId: 'once' }])
+    },
+  )
 
   it('keeps a clipped diff in the full session', async () => {
     const path = '/other/target/release.ts'
@@ -878,7 +894,12 @@ describe('Overview and session permission cards expose unshown rawInput before A
   it.each([
     {
       label: 'in-project diff',
-      part: { type: 'diff', path: PROJECT + '/src/a.ts', oldText: 'old', newText: 'a'.repeat(600) + 'end' },
+      part: {
+        type: 'diff',
+        path: PROJECT + '/src/a.ts',
+        oldText: 'old',
+        newText: 'a'.repeat(600) + 'end',
+      },
     },
     {
       label: 'markdown',
@@ -1045,13 +1066,16 @@ describe('Overview and session permission cards expose unshown rawInput before A
     ['mcp__postgres__query', '{"sql":"select 1"}\n…'],
     ['mcp__postgres__query', ''],
     ['mcp__postgres__query,mcp__other__query', '{}'],
-  ])('leaves an internal, composite or incomplete MCP call in the session (%s, %s)', async (title, rawInput) => {
-    const item = makeToolItem({ title, rawInput, risk: 'safe', options: stdOptions })
-    const { container } = renderBlocking(item)
-    await settle()
-    expectSessionOnly(container)
-    expect(button(container, 'Show full request')).toBeUndefined()
-  })
+  ])(
+    'leaves an internal, composite or incomplete MCP call in the session (%s, %s)',
+    async (title, rawInput) => {
+      const item = makeToolItem({ title, rawInput, risk: 'safe', options: stdOptions })
+      const { container } = renderBlocking(item)
+      await settle()
+      expectSessionOnly(container)
+      expect(button(container, 'Show full request')).toBeUndefined()
+    },
+  )
 
   it('shows read rawInput in both Overview and session card when rawInput names an unlisted path', async () => {
     const rawInput = JSON.stringify({
@@ -1081,11 +1105,31 @@ describe('Overview and session permission cards expose unshown rawInput before A
   })
 
   it.each([
-    { title: 'WebFetch', toolKind: 'fetch', input: { url: 'https://example.com/doc', body: 'secret-payload' }, content: [{ type: 'markdown', markdown: 'Fetching documentation' }] },
+    {
+      title: 'WebFetch',
+      toolKind: 'fetch',
+      input: { url: 'https://example.com/doc', body: 'secret-payload' },
+      content: [{ type: 'markdown', markdown: 'Fetching documentation' }],
+    },
     { title: 'Read file', toolKind: 'read', input: { path: '/etc/shadow' } },
-    { title: 'Nested read', toolKind: 'read', input: { file_path: PROJECT + '/a', nested: { target_path: '/etc/shadow' } }, locations: [{ path: PROJECT + '/a' }] },
-    { title: 'Move file', toolKind: 'move', input: { paths: [PROJECT + '/a', PROJECT + '/b'] }, locations: [{ path: PROJECT + '/a' }, { path: PROJECT + '/b' }] },
-    { title: 'Delete file', toolKind: 'delete', input: { path: PROJECT + '/a', recursive: false, extra: '' }, locations: [{ path: PROJECT + '/a' }] },
+    {
+      title: 'Nested read',
+      toolKind: 'read',
+      input: { file_path: PROJECT + '/a', nested: { target_path: '/etc/shadow' } },
+      locations: [{ path: PROJECT + '/a' }],
+    },
+    {
+      title: 'Move file',
+      toolKind: 'move',
+      input: { paths: [PROJECT + '/a', PROJECT + '/b'] },
+      locations: [{ path: PROJECT + '/a' }, { path: PROJECT + '/b' }],
+    },
+    {
+      title: 'Delete file',
+      toolKind: 'delete',
+      input: { path: PROJECT + '/a', recursive: false, extra: '' },
+      locations: [{ path: PROJECT + '/a' }],
+    },
   ] satisfies Array<{
     title: string
     toolKind: ToolEntry['toolKind']
