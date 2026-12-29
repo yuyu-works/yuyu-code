@@ -515,3 +515,33 @@ test('changing computers clears the role before the next computer responds', asy
   assert.equal(page.selectedRole, null);
   assert.deepEqual(page.roles, []);
 });
+
+test('creating with an unqualified plugin role sends the plugin qualifier and survives a same-named personal role', async () => {
+  const barePlugin = {
+    ref: 'inspect',
+    title: 'Inspect',
+    description: '',
+    suggests: {},
+    origin: { kind: 'plugin', id: 'p1', name: 'kit', title: 'Kit' },
+  };
+  const page = newSession();
+  page.store.rows = [barePlugin];
+  await page.loadRoles();
+  page.chooseRole(page.roles[0]);
+
+  // Even before refreshing roles, sending qualifies the plugin role so a newly added personal role cannot hijack it.
+  await page.start();
+  assert.equal(page.store.created[8], 'kit:inspect');
+
+  // After a same-named personal role appears on the computer, reloading keeps the plugin role selected.
+  page.store.created = undefined;
+  page.store.rows = [
+    { ref: 'user:inspect', title: 'Personal Inspect', description: '', suggests: {}, origin: { kind: 'user' } },
+    { ...barePlugin, ref: 'kit:inspect' },
+  ];
+  await page.loadRoles();
+  assert.equal(page.selectedRole?.role.origin.kind, 'plugin');
+  assert.equal(page.selectedRole?.role.ref, 'kit:inspect');
+  await page.start();
+  assert.equal(page.store.created[8], 'kit:inspect');
+});
