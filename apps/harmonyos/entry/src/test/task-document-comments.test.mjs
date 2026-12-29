@@ -26,6 +26,7 @@ Object.assign(parts, load('components/MarkdownText.ets', {
   inlineMathStore: { ensureStorageInitialized() {} },
 }));
 const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', parts);
+const { ArtifactCommentsSheet } = load('components/ArtifactSheets.ets', parts);
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 function button(page, label, index = 0) {
   const actions = controls(page);
@@ -268,6 +269,70 @@ const markBoth = 'Retry marking 2 as sent';
 
 const queues = f => f.writes.filter(w => w.method === 'sessions.queue').map(w => w.p);
 
+async function artifactSheet(f, target = 'unrelated') {
+  const sheet = open(ArtifactCommentsSheet, {
+    store: f.store, art: f.store.artifacts[0], headVersion: f.doc.version, language: 'en',
+  });
+  await tick();
+  sheet.selectedSessionId = 'h1/' + target;
+  return sheet;
+}
+
+test('the artifact sheet marks only queued comments in the chosen session', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  f.beforeWrite = ({ method }) => {
+    if (method === 'artifacts.markSent') f.threads[0].comments.push(note('Later reply', 1));
+  };
+  await sheet.sendPendingToAgent();
+  assert.equal(queues(f)[0].sessionId, 'unrelated');
+  assert.equal(f.writes[1].p.sessionId, 'unrelated');
+  assert.deepEqual(f.threads[0].comments.map(c => c.sentAt), [900, null]);
+  assert.doesNotMatch(queues(f)[0].content[0].text, /Later reply/);
+  assert.equal(sheet.pendingUnsentThreads().length, 1);
+});
+
+test('reopening the artifact sheet retries only the sent mark for the original target', async () => {
+  const f = await fixture();
+  f.reject = 'artifacts.markSent';
+  await (await artifactSheet(f)).sendPendingToAgent();
+  const next = await fixture(false, undefined, f);
+  await (await artifactSheet(next, 'original')).sendPendingToAgent();
+  assert.deepEqual(next.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'unrelated'], ['artifacts.markSent', 'unrelated'], ['artifacts.markSent', 'unrelated'],
+  ]);
+});
+
+test('the artifact sheet shares delivery receipts with the document and sends only a new reply', async () => {
+  const f = await fixture();
+  await comments(f);
+  f.reject = 'artifacts.markSent';
+  await press(f.page, sendBoth);
+  f.reject = '';
+  f.threads[0].comments.push(note('New reply', 1));
+  await (await artifactSheet(f, 'original')).sendPendingToAgent();
+  assert.equal(queues(f).length, 2);
+  assert.match(queues(f)[1].content[0].text, /New reply/);
+  assert.doesNotMatch(queues(f)[1].content[0].text, /First note|Second note/);
+  assert.ok(f.threads.every(t => t.sentAt === 900));
+});
+
+test('the artifact sheet reconciles a missing receipt before sending more comments', async () => {
+  const f = await fixture();
+  f.lost = 'sessions.queue';
+  f.store.checkSend = async () => { throw Object.assign(new Error('offline'), { code: 'unknown_method' }); };
+  await (await artifactSheet(f)).sendPendingToAgent();
+  const next = await fixture(false, undefined, f);
+  next.arrived = queues(f)[0].requestId;
+  next.threads.push(thread('more', 'One more'));
+  await (await artifactSheet(next)).sendPendingToAgent();
+  assert.equal(next.checks[0].requestId, next.arrived);
+  assert.equal(queues(next).length, 2);
+  assert.match(queues(next)[1].content[0].text, /One more/);
+  assert.doesNotMatch(queues(next)[1].content[0].text, /First note|Second note/);
+  assert.ok(next.threads.every(t => t.sentAt === 900));
+});
+
 test('the sent notice flags a reply added during marking until the user forwards it', async () => {
   const f = await fixture();
   const page = await comments(f);
@@ -285,6 +350,7 @@ test('the sent notice flags a reply added during marking until the user forwards
   await press(page, '发到会话');
   assert.equal(queues(f).length, 2);
   assert.match(queues(f)[1].content[0].text, /Later reply/);
+  assert.doesNotMatch(queues(f)[1].content[0].text, /First note/);
   assert.deepEqual(f.writes.at(-1).p.sentComments, [{ threadId: 'first', comments: [{ n: 1, createdAt: 101 }] }]);
   assert.equal(f.toasts.at(-1), '已发到会话');
 });
@@ -728,7 +794,8 @@ test('send all queues one message for just the open unsent threads and marks the
   assert.equal(queue.p.sessionId, 'original');
   assert.equal(queue.p.content.length, 1);
   const text = queue.p.content[0].text;
-  assert.match(text, /First note[\s\S]*Second note[\s\S]*Further point/);
+  assert.match(text, /First note[\s\S]*Further point/);
+  assert.doesNotMatch(text, /Second note|Answer/);
   assert.match(text, /A short passage\.[\s\S]*Another quote/);
   assert.doesNotMatch(text, /Sent note|Resolved note|Later reply/);
   assert.deepEqual(mark.p, { id: 'doc', sessionId: 'original', threadIds: ['first', 'second'],
