@@ -288,7 +288,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
 
   const look = async (folder: string, modules = false): Promise<HiddenWork | null> => {
     const inside: string[] = []
-    let group = false
+    let group: boolean
     try {
       const entries = await readdir(folder, { withFileTypes: true })
       const names = entries.map((entry) => entry.name)
