@@ -191,6 +191,11 @@ final class AppModel {
   let lock = AppLock()
   /// Configured server instances (official hosted + added company servers) and active policy.
   @ObservationIgnored let instanceStore: InstanceStore
+  @ObservationIgnored let companyReads = CompanyDiscoveryOrder()
+
+  func beginCompanyRead(_ origin: String) -> CompanyDiscoveryOrder.Request {
+    companyReads.begin(origin: origin, owner: activeInstance.origin == origin ? account.pairingAccount : nil)
+  }
   /// Feature gate keeping team/company server entry points hidden until enabled.
   private(set) var teamInstancesEnabled = YuyuBrand.TEAM_INSTANCES
   private(set) var activeInstance: ServerInstance
@@ -555,12 +560,19 @@ final class AppModel {
 
   /// Keeps a company server the user trusted, without using it yet.
   func saveCompanyServer(
-    discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?
+    discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?,
+    request: CompanyDiscoveryOrder.Request
   ) throws -> ServerInstance {
     guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
     instanceStore.retryCompanyRemovals()
-    let saved = try instanceStore.upsertCompany(
-      discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+    guard let saved = try companyReads.accept(request, save: {
+      try instanceStore.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+    }) else {
+      guard let current = instanceStore.companyInstances.first(where: {
+        $0.origin == origin && $0.instanceId == discovery.instanceId && $0.pinnedCertificate == pinnedCertificate
+      }) else { throw InstanceStoreError.notFound }
+      return current
+    }
     companyServerRead(saved)
     return saved
   }
@@ -577,14 +589,21 @@ final class AppModel {
   /// Install the verified policy before sign-in can start hosts, including on an inactive server.
   private func followSignInDiscovery(of model: AccountModel) {
     guard model.isPrivateInstance else { return }
-    model.applySignInDiscovery = { [weak self, server = model.instance] discovery in
-      guard let self, let current = instanceStore.companyInstances.first(where: { $0.id == server.id }),
-        current.origin == server.origin, current.pinnedCertificate == server.pinnedCertificate,
-        !instanceStore.isDistrusted(id: server.id)
-      else { throw SignInCancelled() }
-      let saved = try instanceStore.upsertCompany(
-        discovery: discovery, origin: current.origin, pinnedCertificate: current.pinnedCertificate)
-      companyServerRead(saved)
+    let reads = companyReads
+    model.prepareSignInDiscovery = { [weak self, weak model, server = model.instance] in
+      let request = reads.begin(origin: server.origin, owner: model?.pairingAccount)
+      return { [weak self] discovery in
+        guard let self, let current = instanceStore.companyInstances.first(where: { $0.id == server.id }),
+          current.origin == server.origin, current.pinnedCertificate == server.pinnedCertificate,
+          !instanceStore.isDistrusted(id: server.id)
+        else { throw SignInCancelled() }
+        if let saved = try reads.accept(request, save: {
+          try instanceStore.upsertCompany(
+            discovery: discovery, origin: current.origin, pinnedCertificate: current.pinnedCertificate)
+        }) {
+          companyServerRead(saved)
+        }
+      }
     }
   }
 

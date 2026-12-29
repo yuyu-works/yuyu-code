@@ -301,6 +301,8 @@ struct DaemonApproval: Sendable {
 /// service. The access token is kept only in memory. A company sign-in that its server renews is
 /// `CompanySession`'s, and this follows what becomes of it.
 public actor YuyuAccount {
+  public typealias DiscoveryHandler = @MainActor @Sendable (InstanceDiscovery) throws -> Void
+
   /// Opens the website's sign-in at a URL and returns the URL it hands back with the app's scheme;
   /// throws `SignInCancelled` when the user closed it.
   public typealias WebSignIn = @Sendable (URL) async throws -> URL
@@ -444,6 +446,7 @@ public actor YuyuAccount {
   /// hands back counts only when the server that the sign-in began at is the one that answered.
   public func signIn(
     applyingDiscovery: (@MainActor @Sendable (InstanceDiscovery) throws -> Void)? = nil,
+    prepareDiscovery: (@MainActor @Sendable () -> DiscoveryHandler)? = nil,
     with web: WebSignIn
   ) async -> AccountStatus {
     if readStored() { return status }
@@ -471,6 +474,8 @@ public actor YuyuAccount {
       do {
         // Asked each time, since it can change. No answer is not a no: a sign-in for some minutes would take the place
         // of one that goes on for days.
+        let install = await prepareDiscovery?() ?? applyingDiscovery
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         let server = try await service.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP)
         guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         guard server.instanceId == service.instance.instanceId?.lowercased() else {
@@ -478,7 +483,7 @@ public actor YuyuAccount {
             code: "instance_mismatch", message: "Another server is at \(service.instance.origin) now.", status: 200)
         }
         // Reconnecting saved computers can begin as soon as the sign-in is published.
-        try await applyingDiscovery?(server)
+        try await install?(server)
         guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         // Without a safe place for it there is no key, and the server gives access for a few minutes only.
         if server.renewsSignIns, session?.canKeep() == true { key = SessionKey() }

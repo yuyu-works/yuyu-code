@@ -41,7 +41,7 @@ final class AccountModel {
 
   /// The server instance this account belongs to (official hosted or self-hosted company server).
   let instance: ServerInstance
-  @ObservationIgnored var applySignInDiscovery: (@MainActor @Sendable (InstanceDiscovery) throws -> Void)?
+  @ObservationIgnored var prepareSignInDiscovery: (@MainActor @Sendable () -> YuyuAccount.DiscoveryHandler)?
   /// Storage namespace isolating Keychain credentials and defaults to `instance`.
   let scope: InstanceStorageScope
 
@@ -315,9 +315,9 @@ final class AccountModel {
       }
     }
     let client = Self.client(for: scope)
-    let task = Task { [applySignInDiscovery] in
+    let task = Task { [prepareSignInDiscovery] in
       await core.describe(client)
-      return await core.signIn(applyingDiscovery: applySignInDiscovery, with: web)
+      return await core.signIn(prepareDiscovery: prepareSignInDiscovery, with: web)
     }
     signing = task
     isReplacingSignIn = isPrivateInstance && isSignedIn

@@ -176,9 +176,11 @@ struct ServerCertificateView: View {
     if let trusted { asked.pinnedCertificate = trusted }
     let found: Answer?
     do {
+      let request = app.beginCompanyRead(asked.origin)
       let result = try await app.probe(asked)
       guard !Task.isCancelled else { return }
-      found = take(result)
+      guard app.companyReads.isCurrent(request) else { return }
+      found = take(result, request: request)
     } catch {
       found = .trouble(CompanyTrouble(error))
     }
@@ -200,7 +202,7 @@ struct ServerCertificateView: View {
   }
 
   /// Takes what the server answered; nil when it is the certificate just checked, which ends the page.
-  private func take(_ result: InstanceProbeResult) -> Answer? {
+  private func take(_ result: InstanceProbeResult, request: CompanyDiscoveryOrder.Request) -> Answer? {
     var checked = false
     if case .verified(let certificate, _, _) = result, let trusted,
       trusted.sha256Fingerprint == certificate.sha256Fingerprint
@@ -215,7 +217,7 @@ struct ServerCertificateView: View {
       }
     }
     guard let server else { return nil }
-    let trouble = app.take(result, from: server)
+    let trouble = app.take(result, from: server, request: request)
     if server.id == app.activeInstance.id { app.companyWatch.learn(trouble) }
     if let trouble { return .trouble(trouble) }
     guard !checked, case .verified(let certificate, _, _) = result else { return nil }
