@@ -224,8 +224,10 @@ enum Typography {
   static var hello: Font { scaledFont(26, .semibold, heading: true, like: .title1).font }
   /// A page's own title, 28 / 600.
   static var pageTitle: Font { scaledFont(28, .semibold, heading: true, like: .title1).font }
-  /// A bar's or a sheet's title, 17 / 600.
-  static var navTitle: Font { scaledFont(17, .semibold, heading: true, like: .headline).font }
+  /// A bar's or a sheet's title, 17 / 600 (capped so inline nav bars never collide with the status bar at AX5).
+  static var navTitle: Font { scaledFont(17, .semibold, heading: true, like: .headline, maximumPointSize: 20).font }
+  /// A navigation bar's secondary line under the title, 12.5 / 400 (capped cleanly for AX5).
+  static var navSubtitle: Font { scaledFont(12.5, .regular, like: .caption1, maximumPointSize: 14).font }
   /// A row's title and a reply's text, 16.
   static var rowTitle: Font { scaledFont(16, .medium, like: .callout).font }
   static var body: Font { scaledFont(16, .regular, like: .callout).font }

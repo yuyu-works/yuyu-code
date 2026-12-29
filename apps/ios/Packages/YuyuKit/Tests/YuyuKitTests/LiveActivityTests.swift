@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -1795,5 +1796,285 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
       sixty.inlineNotice(
         heading: sixty.requestHeading(), maxLines: 3, availableWidth: AskedSubject.CardCommandFit.widgetBotMediumWidth)
         != nil)
+  }
+}
+
+@Suite struct LiveActivityFixesBoundaryTests {
+  @Test func defaultIslandMotionIsStillWithZeroFlipbookPages() {
+    #expect(IslandMotion.standard == .still)
+    #expect(IslandMotion.still.picturesPerSecond == 0)
+    #expect(IslandMotion.still.pages == 0)
+    #expect(IslandMotion.balanced.pages == 8)
+    #expect(IslandMotion.smoothest.pages == 24)
+  }
+
+  @Test func syncGateInvalidatesInFlightSyncOnDismissAndSuppressesDismissedDrafts() {
+    var gate = LiveActivitySyncGate()
+    let beforeDismiss = gate.beginSync()
+    let concurrentBeforeDismiss = gate.beginSync()
+    #expect(gate.isCurrent(beforeDismiss))
+    #expect(gate.isCurrent(concurrentBeforeDismiss))
+
+    gate.invalidateForDismiss()
+    #expect(!gate.isCurrent(beforeDismiss))
+    #expect(!gate.isCurrent(concurrentBeforeDismiss))
+
+    let afterDismiss = gate.beginSync()
+    #expect(gate.isCurrent(afterDismiss))
+    #expect(!gate.isCurrent(beforeDismiss))
+
+    let now = Date(timeIntervalSince1970: 1_795_800_000)
+    var snapshot = LocalActivitySnapshot()
+    snapshot.markDismissed("error:host-a:s-1:100", now: now, ttl: 60)
+
+    #expect(
+      gate.shouldSuppressDraft(dismissKey: "error:host-a:s-1:100", snapshot: snapshot, now: now.addingTimeInterval(10)))
+    #expect(
+      !gate.shouldSuppressDraft(dismissKey: "error:host-a:s-1:100", snapshot: snapshot, now: now.addingTimeInterval(61))
+    )
+    #expect(
+      !gate.shouldSuppressDraft(dismissKey: "error:host-a:s-2:100", snapshot: snapshot, now: now.addingTimeInterval(10))
+    )
+    #expect(!gate.shouldSuppressDraft(dismissKey: nil, snapshot: snapshot, now: now.addingTimeInterval(10)))
+    #expect(!gate.shouldSuppressDraft(dismissKey: "", snapshot: snapshot, now: now.addingTimeInterval(10)))
+  }
+
+  @Test func resolvesAppHostIdOnColdWakeAndEndsRemoteWaitingActivityOnWithdraw() throws {
+    let device = NoiseKeyPair()
+    let signer = Curve25519.Signing.PrivateKey()
+    let hostPub = Data(signer.publicKey.rawRepresentation)
+    let signingId = Relay.hostId(publicKey: hostPub)
+
+    var studio = KnownHost(
+      name: "Studio", publicKey: Data(repeating: 0x55, count: 32), addresses: [], platform: "darwin")
+    studio.account = "owner"
+    let pushHosts = PushHosts(hosts: [
+      .init(id: signingId, key: hostPub, appId: studio.id, name: "Studio", platform: "darwin")
+    ])
+    var knownFallback = KnownHost(
+      name: "Fallback Mac", publicKey: Data(repeating: 0x33, count: 32), addresses: [], platform: "darwin")
+    let fallbackSigner = Curve25519.Signing.PrivateKey()
+    let fallbackPub = Data(fallbackSigner.publicKey.rawRepresentation)
+    let fallbackSigningId = Relay.hostId(publicKey: fallbackPub)
+    knownFallback.signingKey = fallbackPub
+
+    var removedHost = KnownHost(
+      name: "Removed Mac", publicKey: Data(repeating: 0x44, count: 32), addresses: [], platform: "darwin")
+    let removedSigner = Curve25519.Signing.PrivateKey()
+    let removedPub = Data(removedSigner.publicKey.rawRepresentation)
+    let removedSigningId = Relay.hostId(publicKey: removedPub)
+    removedHost.signingKey = removedPub
+    removedHost.wasRemoved = true
+
+    // A live signing key in the App Group can predate the pairing file's copy of that key.
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingId, pushHosts: pushHosts, knownHosts: [studio], signedIn: "owner") == studio.id)
+    // An old App Group snapshot cannot stand in for another server's pairings or a different account.
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingId, pushHosts: pushHosts, knownHosts: [], signedIn: "owner") == nil)
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingId, pushHosts: pushHosts, knownHosts: [studio], signedIn: "other") == nil)
+    var changed = studio
+    changed.signingKey = fallbackPub
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingId, pushHosts: pushHosts, knownHosts: [changed], signedIn: "owner") == nil)
+    changed = studio
+    changed.wasRemoved = true
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingId, pushHosts: pushHosts, knownHosts: [changed], signedIn: "owner") == nil)
+    // Falls back to persisted KnownHost when PushHosts lacks the entry.
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: fallbackSigningId, pushHosts: pushHosts, knownHosts: [knownFallback, removedHost],
+        signedIn: nil)
+        == knownFallback.id)
+    // Ignores removed hosts and unknown signing IDs.
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: removedSigningId, pushHosts: pushHosts, knownHosts: [knownFallback, removedHost],
+        signedIn: nil) == nil)
+    #expect(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: "unknown", pushHosts: pushHosts, knownHosts: [studio], signedIn: "owner") == nil)
+
+    // Reconcile a real remote APNs push-to-start waiting Live Activity on cold background wake.
+    let opener = pushHosts.opener(deviceKey: device)
+    let attributesSealed = try Self.seal(
+      [
+        "v": 1, "host": .string(signingId), "hostName": "Studio", "at": 1_795_800_000_000, "tag": "attr",
+        "kind": "activity",
+      ],
+      to: device.publicKey, signedBy: signer)
+    let singleWaitingSealed = try Self.seal(
+      [
+        "v": 1, "host": .string(signingId), "hostName": "Studio", "at": 1_795_800_000_000, "tag": "w1",
+        "kind": "waiting", "count": 1, "sessionId": "s-1", "title": "Fix tests", "body": "Run swift test",
+      ],
+      to: device.publicKey, signedBy: signer)
+    let redactedWaitingSealed = try Self.seal(
+      [
+        "v": 1, "host": .string(signingId), "hostName": "Studio", "at": 1_795_800_000_000, "tag": "w2",
+        "kind": "waiting", "count": 1, "redacted": true,
+      ],
+      to: device.publicKey, signedBy: signer)
+    let multiWaitingSealed = try Self.seal(
+      [
+        "v": 1, "host": .string(signingId), "hostName": "Studio", "at": 1_795_800_000_000, "tag": "w3",
+        "kind": "waiting", "count": 2, "sessionId": "s-1",
+      ],
+      to: device.publicKey, signedBy: signer)
+
+    let resolvedHostId = try #require(
+      LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingId, pushHosts: pushHosts, knownHosts: [studio], signedIn: "owner"))
+    let owner = LiveActivityOwner(attributes: attributesSealed, opener: opener, hosts: pushHosts)
+    #expect(owner == .host(resolvedHostId))
+
+    let singleDesc = LiveActivityDescriptor(id: "remote-1", owner: owner, stateSealed: singleWaitingSealed)
+    let redactedDesc = LiveActivityDescriptor(id: "remote-2", owner: owner, stateSealed: redactedWaitingSealed)
+    let multiDesc = LiveActivityDescriptor(id: "remote-3", owner: owner, stateSealed: multiWaitingSealed)
+
+    #expect(
+      LiveActivityReconciler.shouldEndOnWithdraw(
+        descriptor: singleDesc, hostId: resolvedHostId, sessionId: "s-1",
+        snapshot: LocalActivitySnapshot(), opener: opener))
+    #expect(
+      !LiveActivityReconciler.shouldEndOnWithdraw(
+        descriptor: singleDesc, hostId: resolvedHostId, sessionId: "s-other",
+        snapshot: LocalActivitySnapshot(), opener: opener))
+    #expect(
+      LiveActivityReconciler.shouldEndOnWithdraw(
+        descriptor: redactedDesc, hostId: resolvedHostId, sessionId: "s-1",
+        snapshot: LocalActivitySnapshot(), opener: opener))
+    #expect(
+      !LiveActivityReconciler.shouldEndOnWithdraw(
+        descriptor: multiDesc, hostId: resolvedHostId, sessionId: "s-1",
+        snapshot: LocalActivitySnapshot(), opener: opener))
+    #expect(
+      LiveActivityReconciler.shouldEndOnWithdraw(
+        descriptor: multiDesc, hostId: resolvedHostId, sessionId: nil,
+        snapshot: LocalActivitySnapshot(), opener: opener))
+  }
+
+  @Test func backgroundSendProbeAndBotReplyPollerHandleTimeoutAndCancellationCleanly() async throws {
+    // Only host-level refusals prove the host was reached; transport/offline failures do not.
+    #expect(BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "unknown_method", message: "")))
+    #expect(BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "invalid_params", message: "bad")))
+    #expect(!BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "offline", message: "")))
+    #expect(!BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "host_restarted", message: "")))
+    #expect(!BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "timeout", message: "")))
+    #expect(!BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "host_offline", message: "")))
+    #expect(!BackgroundSendProbe.indicatesHostReached(HostRequestError(code: "unavailable", message: "")))
+    #expect(!BackgroundSendProbe.indicatesHostReached(URLError(.timedOut)))
+    #expect(!BackgroundSendProbe.indicatesHostReached(CancellationError()))
+
+    // Pre-send failures never claim a message "may have arrived".
+    let preSendDropped = BackgroundSendProbe.preSendFailure(HostRequestError(code: "host_restarted", message: "drop"))
+    #expect(!PendingSend.mayHaveArrived(preSendDropped))
+    let preSendTimeout = BackgroundSendProbe.preSendFailure(HostRequestError(code: "timeout", message: ""))
+    #expect(!PendingSend.mayHaveArrived(preSendTimeout))
+    let preSendUrl = BackgroundSendProbe.preSendFailure(URLError(.networkConnectionLost))
+    #expect(!PendingSend.mayHaveArrived(preSendUrl))
+    let preSendCancel = BackgroundSendProbe.preSendFailure(CancellationError())
+    #expect(preSendCancel is CancellationError)
+
+    // Reply deadline is bounded by the remaining outer budget minus safety margin.
+    let t0 = ContinuousClock.now
+    let overall = t0 + .seconds(27)
+    // When dialing + sending took 10s, reply deadline stops at 26.5s (16.5s remaining) instead of 28s.
+    let afterSlowSend = BotReplyPoller.replyDeadline(
+      now: t0 + .seconds(10), answerWithin: .seconds(18), overallDeadline: overall)
+    #expect(afterSlowSend == overall - .milliseconds(500))
+    // When dialing + sending took 2s, reply deadline stops at 20s (18s after send).
+    let afterFastSend = BotReplyPoller.replyDeadline(
+      now: t0 + .seconds(2), answerWithin: .seconds(18), overallDeadline: overall)
+    #expect(afterFastSend == t0 + .seconds(20))
+
+    // Confirmed delivery + reply timeout returns delivered-without-reply instead of .unsure.
+    let timeoutError = HostRequestError(code: "timeout", message: "")
+    #expect(
+      BotReplyPoller.shouldReturnDeliveredWithoutReply(
+        error: timeoutError, delivered: true, isTimedOut: false, isCallerCancelled: false))
+    #expect(
+      BotReplyPoller.shouldReturnDeliveredWithoutReply(
+        error: CancellationError(), delivered: true, isTimedOut: true, isCallerCancelled: false))
+    #expect(
+      !BotReplyPoller.shouldReturnDeliveredWithoutReply(
+        error: timeoutError, delivered: false, isTimedOut: false, isCallerCancelled: false))
+    #expect(
+      !BotReplyPoller.shouldReturnDeliveredWithoutReply(
+        error: CancellationError(), delivered: true, isTimedOut: false, isCallerCancelled: true))
+    #expect(
+      !BotReplyPoller.shouldReturnDeliveredWithoutReply(
+        error: HostRequestError(code: "invalid_params", message: ""),
+        delivered: true, isTimedOut: false, isCallerCancelled: false))
+
+    // Poller returns the reply when a turn finishes in time.
+    final class Counter: Sendable {
+      let value = Mutex(0)
+      func increment() -> Int {
+        value.withLock {
+          $0 += 1
+          return $0
+        }
+      }
+      var count: Int { value.withLock { $0 } }
+    }
+    let pollCounter = Counter()
+    let reply = await BotReplyPoller.poll(
+      until: ContinuousClock.now + .seconds(10),
+      interval: .milliseconds(1),
+      sleep: { _ in },
+      fetch: {
+        pollCounter.increment() == 2 ? .finished("All done") : .pending
+      })
+    #expect(reply == "All done")
+    #expect(pollCounter.count == 2)
+
+    // Cancelling the polling task exits immediately without spinning until the deadline.
+    let spinCounter = Counter()
+    let startedSleeping = AsyncStream<Void>.makeStream()
+    let pollingTask = Task<String?, Never> {
+      await BotReplyPoller.poll(
+        until: ContinuousClock.now + .seconds(18),
+        interval: .seconds(1.5),
+        sleep: { duration in
+          startedSleeping.continuation.yield()
+          try await Task.sleep(for: duration)
+        },
+        fetch: {
+          _ = spinCounter.increment()
+          return .pending
+        })
+    }
+    for await _ in startedSleeping.stream { break }
+    let cancelAt = ContinuousClock.now
+    pollingTask.cancel()
+    let cancelledResult = await pollingTask.value
+    let elapsed = ContinuousClock.now - cancelAt
+    #expect(cancelledResult == nil)
+    #expect(spinCounter.count == 0)
+    #expect(elapsed < .seconds(1))
+  }
+
+  private static func seal(
+    _ content: JSONValue, to devicePublicKey: Data, signedBy hostKey: Curve25519.Signing.PrivateKey
+  ) throws -> String {
+    let body = try JSONEncoder().encode(content)
+    let ephemeral = NoiseKeyPair()
+    let signed = Push.signedText(device: devicePublicKey, ephemeral: ephemeral.publicKey, body: body)
+    let signature = try hostKey.signature(for: signed)
+    let remotePub = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: devicePublicKey)
+    let shared = try ephemeral.privateKey.sharedSecretFromKeyAgreement(with: remotePub).withUnsafeBytes { Data($0) }
+    let (key, nonce) = Push.keys(shared: shared, ephemeral: ephemeral.publicKey, device: devicePublicKey)
+    let header = Data([Push.sealVersion]) + ephemeral.publicKey
+    let box = try AES.GCM.seal(
+      signature + body, using: key, nonce: AES.GCM.Nonce(data: nonce), authenticating: header)
+    return (header + box.ciphertext + box.tag).base64URL
   }
 }

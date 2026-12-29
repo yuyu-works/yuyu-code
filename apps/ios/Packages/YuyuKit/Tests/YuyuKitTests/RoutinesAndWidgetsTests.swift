@@ -673,15 +673,24 @@ import YuyuKit
       hintRoutine: true)
     #expect(initial == .replace(tab: .library, stack: [.routines(hostId: nil), run], needsBackfill: true))
 
-    // With a dedicated Routines tab, the list is the root and older runs open as sessions.
+    // Library keeps the list on the stack. An older run can open as an ordinary session.
     let session = ExternalNavRoute.session(hostId: "h1", sessionId: "old-run")
-    #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: [session], context: context) == nil)
+    let list = ExternalNavRoute.routines(hostId: nil)
+    for stack in [[session], [list, session], [list, run]] {
+      #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: stack, context: context) == nil)
+    }
 
     context.routineId = "nightly"
-    let backfilled = ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: [session], context: context)
-    #expect(backfilled == [.routines(hostId: nil), .routine(hostId: "h1", routineId: "nightly"), session])
+    for stack in [[session], [list, session], [list, run]] {
+      let backfilled = ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: stack, context: context)
+      let parents = [list, ExternalNavRoute.routine(hostId: "h1", routineId: "nightly")]
+      #expect(backfilled == parents + Array(stack.suffix(1)))
+    }
     let other = ExternalNavRoute.session(hostId: "h1", sessionId: "other")
-    #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: [other], context: context) == nil)
+    let otherHost = ExternalNavRoute.session(hostId: "h2", sessionId: "old-run")
+    for stack in [[other], [list, other], [list, otherHost], [.routines(hostId: "h2"), session]] {
+      #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: stack, context: context) == nil)
+    }
   }
 
   @Test func fallsBackToBotPageWhenChatIdIsMissingAndRoutesBotWorkUnderBot() {

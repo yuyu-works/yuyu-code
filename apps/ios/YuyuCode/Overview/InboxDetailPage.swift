@@ -1,25 +1,12 @@
 import SwiftUI
 import YuyuKit
 
-struct InboxDetailPage: View {
-  let initialRoute: InboxDetailRoute
-  var embedded = false
-
-  var body: some View {
-    if YuyuBrand.INBOX_TAB {
-      InboxSenderPage(initialRoute: initialRoute, embedded: embedded)
-    } else {
-      OverviewDetailPage(initialRoute: initialRoute, embedded: embedded)
-    }
-  }
-}
-
 /// Pushed message page for one Inbox sender, matching the approved design (`i-read`, `i-sent`,
 /// `i-todo`, `i-fail`, `i-dark-read`): timestamp, headline, context, optional visual preview,
 /// grouped attachments card (with Full session / Last run always last), sent replies with live
 /// working indicator, Earlier messages, and a persistent bottom reply bar with suggested replies
 /// and a Done button for hand-offs.
-private struct InboxSenderPage: View {
+struct InboxDetailPage: View {
   let initialRoute: InboxDetailRoute
   /// True when displayed inside iPad Column 3 instead of pushed onto a navigation stack.
   var embedded = false
@@ -31,9 +18,9 @@ private struct InboxSenderPage: View {
   @Environment(\.isSplitRoot) private var isSplitRoot
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var current: InboxDetailRoute
-  @State private var busy = false
-  @State private var inlineError: String?
+  @State private var loadingRoute: InboxDetailRoute?
   @State private var isPageVisible = false
   @State private var readTracker = InboxDetailReadTracker()
 
@@ -47,11 +34,8 @@ private struct InboxSenderPage: View {
     switch current {
     case .sender(let hostId, let sender):
       return app.agentInbox.senderThread(hostId: hostId, sender: sender)
-    case .message(let hostId, let itemId):
-      guard let scoped = app.agentInbox.item(hostId: hostId, itemId: itemId) else { return nil }
-      return app.agentInbox.senderThread(hostId: hostId, sender: scoped.item.resolvedSender)
-    case .doneBlocking:
-      return nil
+    case .message(let hostId, let itemId, let sessionId):
+      return app.agentInbox.state.messageThread(hostId: hostId, itemId: itemId, sessionId: sessionId)
     }
   }
 
@@ -80,13 +64,15 @@ private struct InboxSenderPage: View {
     Group {
       if let thread = resolvedThread {
         senderPage(thread: thread)
-      } else if case .doneBlocking(let id) = current {
-        doneBlockingPage(recordId: id)
+      } else if loadingRoute == current {
+        ProgressView()
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         missingState
       }
     }
     .background(Palette.app.ignoresSafeArea())
+    .yuyuProtectedSurface()
     .yuyuScrollEdgeSoftTop()
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
@@ -104,9 +90,22 @@ private struct InboxSenderPage: View {
     .onChange(of: autoReadTrigger) { _, _ in
       syncAutoRead()
     }
-    .task(id: current) {
-      await loadContext(for: current)
+    .task(id: missingLoadKey) {
+      guard let route = missingLoadKey, case .message(let hostId, _, _) = route,
+        let host = app.pairedBotHomeHost(hostId)
+      else { return }
+      loadingRoute = route
+      defer { if loadingRoute == route { loadingRoute = nil } }
+      await app.agentInbox.refresh(hosts: [host])
     }
+  }
+
+  /// Cold-launch notifications can precede the first inbox list or the host reconnecting.
+  private var missingLoadKey: InboxDetailRoute? {
+    guard case .message(let hostId, _, _) = current, resolvedThread == nil,
+      app.pairedBotHomeHost(hostId)?.state.isConnected == true
+    else { return nil }
+    return current
   }
 
   // MARK: - Lifecycle
@@ -116,7 +115,6 @@ private struct InboxSenderPage: View {
       readTracker.reset()
     }
     current = route
-    inlineError = nil
     syncAutoRead()
   }
 
@@ -131,16 +129,10 @@ private struct InboxSenderPage: View {
       let thread,
       let host = app.host(thread.hostId)
     else { return }
-    app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
-  }
-
-  private func loadContext(for route: InboxDetailRoute) async {
-    guard let thread = resolvedThread, let host = app.host(thread.hostId) else { return }
-    let item = thread.latest
-    let updatedAt = host.summary(item.sessionId)?.updatedAt ?? item.updatedAt
-    await app.overview.loadSessionOutputs(host: host, sessionId: item.sessionId, updatedAt: updatedAt)
-    if let taskId = item.taskId {
-      await app.overview.loadTaskView(host: host, taskId: taskId)
+    if case .message = current {
+      app.agentInbox.markRead(host: host, item: thread.latest, unread: false)
+    } else {
+      app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
     }
   }
 
@@ -152,121 +144,207 @@ private struct InboxSenderPage: View {
     let route = InboxDetailRoute.message(hostId: thread.hostId, itemId: item.id)
     let draft = app.agentInbox[draft: route]
     let host = info.host
-    let replies = app.agentInbox.replies(for: thread)
+    let generation = host?.welcomeGeneration
+    let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
+    let activeOption = draft.activeOption(for: item)
+    let isSummary = item.autoArchiveSummary == true
+    let replies =
+      isSummary ? [item.replyText(for: item.done?.answer)].compactMap { $0 } : app.agentInbox.replies(for: thread)
     let errMsg =
-      inlineError ?? app.agentInbox.error(for: "\(thread.hostId)/\(item.id)") ?? app.agentInbox.error(for: thread.id)
+      app.agentInbox.error(for: "\(thread.hostId)/\(item.id)") ?? app.agentInbox.error(for: thread.id)
     let timestamp = host?.clock.local(item.createdAt) ?? item.createdAt
+    let isSessionArchived = host.map { app.agentInbox.isArchived(item, on: $0) } ?? (item.sessionArchived == true)
 
-    return ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-          Text(verbatim: InboxTimeFormat.messageTime(timestamp, now: context.date))
-            .font(Typography.scaled(14, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink3)
-            .monospacedDigit()
-        }
-
-        Text(verbatim: item.title)
-          .font(Typography.scaled(27, .semibold, relativeTo: .title))
-          .tracking(-0.6)
-          .foregroundStyle(Palette.ink)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 5)
-
-        if let context = item.context, !context.isEmpty {
-          Text(verbatim: context)
-            .font(Typography.scaled(17, relativeTo: .body))
-            .tracking(-0.2)
-            .foregroundStyle(Palette.ink)
-            .lineSpacing(4)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 9)
-        }
-
-        if let options = item.options, !options.isEmpty {
-          messageOptionsView(item: item, options: options, host: host, route: route)
-            .padding(.top, 18)
-        } else {
-          firstVisualPreview(item: item, host: host)
-        }
-
-        attachmentsCard(thread: thread, info: info)
-          .padding(.top, 18)
-
-        if !replies.isEmpty {
-          sentRepliesSection(replies: replies, thread: thread, info: info)
-            .padding(.top, 18)
-        }
-
-        if let errMsg, !errMsg.isEmpty {
-          Banner(tone: .bad, icon: .alert) {
-            Text(verbatim: errMsg).fixedSize(horizontal: false, vertical: true)
+    return ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          if let bot = info.bot, let host {
+            HStack(spacing: 8) {
+              BotAvatarView(
+                avatar: bot.avatar,
+                size: 24,
+                host: host,
+                botId: bot.id,
+                fallbackName: bot.name,
+                ground: Palette.app,
+                showStatusDot: false,
+                quiet: false
+              )
+              .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                  .strokeBorder(Palette.line, lineWidth: 0.5)
+              )
+              Text(verbatim: bot.name)
+                .font(Typography.scaled(14, .semibold, relativeTo: .subheadline))
+                .foregroundStyle(Palette.ink)
+            }
+            .padding(.bottom, 8)
           }
-          .padding(.top, 14)
-        }
 
-        if !thread.earlier.isEmpty {
-          earlierSection(items: thread.earlier, host: host)
-            .padding(.top, 30)
+          HStack(spacing: 10) {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+              Text(verbatim: InboxTimeFormat.messageTime(timestamp, now: context.date))
+                .font(Typography.scaled(14, relativeTo: .subheadline))
+                .foregroundStyle(Palette.ink3)
+                .monospacedDigit()
+            }
+            if isSessionArchived {
+              HStack(spacing: 4) {
+                Image(icon: .archive).font(Typography.icon(13.5))
+                Text("Session archived")
+                  .font(Typography.scaled(13.5, relativeTo: .footnote))
+              }
+              .foregroundStyle(Palette.ink3)
+            }
+          }
+
+          Text(verbatim: item.title)
+            .font(Typography.scaled(27, .semibold, relativeTo: .title))
+            .tracking(-0.6)
+            .foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 5)
+
+          if let context = item.context, !context.isEmpty {
+            Text(verbatim: context)
+              .font(Typography.scaled(17, relativeTo: .body))
+              .tracking(-0.2)
+              .foregroundStyle(Palette.ink)
+              .lineSpacing(4)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 9)
+          }
+
+          if !isSummary, let options = item.options, !options.isEmpty {
+            messageOptionsView(item: item, options: options, host: host, route: route)
+              .disabled(isSessionArchived || sending)
+              .padding(.top, 18)
+          } else {
+            firstVisualPreview(item: item, host: host)
+          }
+
+          attachmentsCard(thread: thread, info: info)
+            .padding(.top, 18)
+
+          if let notDone = item.notDone?.trimmingCharacters(in: .whitespacesAndNewlines), !notDone.isEmpty {
+            (Text(verbatim: String(localized: "Inbox summary: Not done", defaultValue: "Not done"))
+              .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.ink)
+              + Text(verbatim: "  ")
+              + Text(verbatim: notDone)
+              .font(Typography.scaled(15.5, relativeTo: .callout))
+              .foregroundStyle(Palette.ink2))
+              .lineSpacing(3)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 16)
+          }
+
+          if (isSummary || isSessionArchived), draft.hasNote {
+            Text(verbatim: draft.text)
+              .textSelection(.enabled)
+              .padding(.top, 16)
+          }
+
+          if !replies.isEmpty {
+            sentRepliesSection(replies: replies, thread: thread, info: info)
+              .padding(.top, 18)
+              .id(SenderPageAnchor.replies)
+          }
+
+          if let errMsg, !errMsg.isEmpty {
+            Banner(tone: .bad, icon: .alert) {
+              Text(verbatim: errMsg).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 14)
+            .id(SenderPageAnchor.error)
+          }
+
+          if !thread.earlier.isEmpty {
+            earlierSection(items: thread.earlier, host: host)
+              .padding(.top, 30)
+          }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 28)
+        .frame(maxWidth: 640, alignment: .leading)
+        .frame(maxWidth: .infinity)
+      }
+      .scrollDismissesKeyboard(.interactively)
+      // The keyboard covers the page's end, where a sent reply or its refusal shows.
+      .onChange(of: replies.count) { old, new in
+        if new > old {
+          withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(SenderPageAnchor.replies, anchor: .bottom) }
         }
       }
-      .padding(.horizontal, 20)
-      .padding(.top, 16)
-      .padding(.bottom, 28)
-      .frame(maxWidth: 640, alignment: .leading)
-      .frame(maxWidth: .infinity)
-    }
-    .scrollDismissesKeyboard(.interactively)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      InboxReplyFooter(
-        senderName: info.name,
-        suggestions: replies.isEmpty ? (item.suggestions ?? []) : [],
-        isHandOff: item.kind == .handOff,
-        isHandOffOpen: item.kind == .handOff && item.status == .open,
-        showDoneCheck: item.kind == .handOff && item.status == .done && replies.isEmpty,
-        showApprovalRow: item.renderKind == .approval && item.status == .open && replies.isEmpty,
-        connected: host?.state.isConnected == true,
-        busy: busy,
-        draft: Binding(
-          get: { app.agentInbox[draft: route] },
-          set: { app.agentInbox[draft: route] = $0 }
-        ),
-        onSend: {
-          guard let host else { return }
-          sendReply(host: host, thread: thread, draft: draft)
-        },
-        onDone: {
-          guard let host else { return }
-          submitAnswer(host: host, item: item, draft: draft, answer: .approve, label: String(localized: "Done"))
-        },
-        onApprove: {
-          guard let host else { return }
-          submitApproval(host: host, item: item, draft: draft, action: .primary)
-        },
-        onDecline: {
-          guard let host else { return }
-          submitApproval(host: host, item: item, draft: draft, action: .decline)
+      .onChange(of: errMsg) { _, new in
+        if new != nil {
+          withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(SenderPageAnchor.error, anchor: .bottom) }
         }
+      }
+      .onChange(of: host?.state.isConnected) { _, connected in
+        if connected == true { app.agentInbox.forgetError(for: "\(thread.hostId)/\(item.id)") }
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if !isSummary && !isSessionArchived {
+          InboxReplyFooter(
+            senderName: info.name,
+            suggestions: replies.isEmpty ? (item.suggestions ?? []) : [],
+            isHandOff: item.kind == .handOff,
+            isHandOffOpen: item.kind == .handOff && item.status == .open && item.renderKind != .approval,
+            showDoneCheck: item.kind == .handOff && item.status == .done && replies.isEmpty,
+            showApprovalRow: item.renderKind == .approval && item.status == .open,
+            hasSelectedOption: activeOption != nil && item.renderKind != .approval,
+            connected: host?.state.isConnected == true,
+            busy: sending,
+            draft: Binding(
+              get: { app.agentInbox[draft: route] },
+              set: { app.agentInbox[draft: route] = $0 }
+            ),
+            onSend: {
+              submit(host: host, generation: generation, thread: thread, draft: draft)
+            },
+            onDone: {
+              let submission = AgentInboxHandOffSubmission.resolve(item: item, selectedOption: activeOption)
+              let label = submission.label == .done ? String(localized: "Done") : nil
+              submit(
+                host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer, label: label)
+            },
+            onApprove: {
+              submitApproval(host: host, generation: generation, thread: thread, draft: draft, action: .primary)
+            },
+            onDecline: {
+              submitApproval(host: host, generation: generation, thread: thread, draft: draft, action: .decline)
+            }
+          )
+          .id(route)
+          .holdsAnswers(ofCards: [item.answerKey(hostId: thread.hostId)], asks: app.requests.asks)
+        }
+      }
+      .yuyuNavigationTitle(
+        Text(verbatim: info.name),
+        subtitle: info.subtitle.isEmpty ? nil : Text(verbatim: info.subtitle),
+        ground: Palette.app,
+        subtitleTruncation: .tail
       )
-      .id(route)
-    }
-    .yuyuNavigationTitle(
-      Text(verbatim: info.name),
-      subtitle: info.subtitle.isEmpty ? nil : Text(verbatim: info.subtitle),
-      ground: Palette.app
-    )
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        PopButton {
-          moreMenu(thread: thread, host: host)
-        } label: {
-          Image(icon: .more)
-            .frame(minWidth: 32, minHeight: 32)
+      .toolbar {
+        if !isSummary {
+          ToolbarItem(placement: .topBarTrailing) {
+            PopButton {
+              moreMenu(thread: thread, host: host)
+            } label: {
+              Image(icon: .more)
+                .frame(minWidth: 32, minHeight: 32)
+            }
+            .accessibilityLabel("More")
+          }
         }
-        .accessibilityLabel("More")
       }
     }
   }
+
+  private enum SenderPageAnchor { case replies, error }
 
   // MARK: - More Menu
 
@@ -275,7 +353,7 @@ private struct InboxSenderPage: View {
       .row(String(localized: "Mark as unread"), icon: .mailOpen) {
         guard let host else { return }
         readTracker.didMarkUnread(sender: thread.scopedSender, latestItemId: thread.latest.id)
-        app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: true)
+        app.agentInbox.markRead(host: host, item: thread.latest, unread: true)
         if !embedded && !isSplitRoot { dismiss() }
       }
     ]
@@ -295,15 +373,17 @@ private struct InboxSenderPage: View {
         .row(String(localized: "Remove from Inbox"), icon: .trash, danger: true) {
           guard let host else { return }
           let sender = thread.sender
+          let route = current
           Task {
-            guard let snapshot = await app.agentInbox.removeSender(host: host, sender: sender) else { return }
-            if !embedded { dismiss() }
+            guard isPageVisible, current == route, let removal = await app.agentInbox.removeSender(host: host, thread: thread)
+            else { return }
+            if !embedded, isPageVisible, current == route { dismiss() }
             app.toast = Toast(
               message: String(localized: "Removed from Inbox"),
               action: String(localized: "Undo")
             ) {
               Task {
-                await app.agentInbox.restoreSender(host: host, sender: sender, fallbackItems: snapshot)
+                await app.agentInbox.restoreSender(host: host, sender: sender, removal: removal)
               }
             }
           }
@@ -379,7 +459,7 @@ private struct InboxSenderPage: View {
       if row.action != nil {
         Image(icon: row.trailingIcon)
           .font(Typography.icon(15))
-          .foregroundStyle(Palette.faint)
+          .foregroundStyle(Palette.ink3)
       }
     }
     .padding(.horizontal, 16)
@@ -390,71 +470,51 @@ private struct InboxSenderPage: View {
   private func buildAttachmentRows(thread: InboxSenderThread, info: InboxSenderInfo) -> [AttachmentRow] {
     let item = thread.latest
     let host = info.host
+    let resolved = InboxAttachmentResolver.resolve(
+      item: item,
+      summary: info.summary,
+      hasSessionTarget: host != nil
+    )
     var rows: [AttachmentRow] = []
 
-    // 1. Pull requests (from `finished.pullRequests`, or session summary PR if absent)
-    var seenPRNumbers: Set<Int> = []
-    for pr in item.finished?.pullRequests ?? [] {
-      seenPRNumbers.insert(pr.number)
-      let summaryPR = info.summary?.pr?.number == pr.number ? info.summary?.pr : nil
-      let iconColor = prColor(summaryPR?.state)
-      let subtitle = prSubtitle(summaryPR: summaryPR, fallbackRepo: pr.repo)
-      rows.append(
-        AttachmentRow(
-          id: "pr:\(pr.number)",
-          icon: .pr,
-          iconColor: iconColor,
-          title: String(localized: "Pull request #\(pr.number)"),
-          subtitle: subtitle,
-          subtitleColor: Palette.ink2,
-          trailingIcon: .external,
-          action: URL(string: pr.url).map { url in { openURL(url) } }
-        )
-      )
-    }
-    if seenPRNumbers.isEmpty, let summaryPR = info.summary?.pr {
-      let prURL = URL(string: summaryPR.url)
-      rows.append(
-        AttachmentRow(
-          id: "pr:\(summaryPR.number)",
-          icon: .pr,
-          iconColor: prColor(summaryPR.state),
-          title: String(localized: "Pull request #\(summaryPR.number)"),
-          subtitle: prSubtitle(summaryPR: summaryPR, fallbackRepo: nil),
-          subtitleColor: Palette.ink2,
-          trailingIcon: .external,
-          action: prURL.map { url in { openURL(url) } }
-        )
-      )
-    }
-
-    // 2. External link
-    if let link = item.link {
-      rows.append(
-        AttachmentRow(
-          id: "link:\(link.url)",
-          icon: .globe,
-          iconColor: Palette.ink2,
-          title: link.label,
-          subtitle: link.subtitle ?? (URL(string: link.url)?.host() ?? link.url),
-          subtitleColor: Palette.ink2,
-          trailingIcon: .external,
-          action: URL(string: link.url).map { url in
-            {
-              if let artifact = ArtifactLink(url) {
-                app.openArtifact(artifact, on: host)
-              } else {
-                openURL(url)
-              }
-            }
+    for entry in resolved {
+      switch entry {
+      case .pullRequest(let pr):
+        let subtitle: String =
+          if pr.isMerged {
+            String(localized: "Merged")
+          } else if !pr.repo.isEmpty {
+            pr.repo
+          } else {
+            prFallbackState(pr.state)
           }
+        rows.append(
+          AttachmentRow(
+            id: "pr:\(pr.key)",
+            icon: .pr,
+            iconColor: prColor(pr.state),
+            title: String(localized: "Pull request #\(pr.number)"),
+            subtitle: subtitle,
+            subtitleColor: Palette.ink2,
+            trailingIcon: .external,
+            action: InboxAttachmentResolver.safeExternalURL(pr.url).map { url in { openURL(url) } }
+          )
         )
-      )
-    }
-
-    // 3. Artifacts
-    if let artifacts = item.artifacts, let host {
-      for artifact in artifacts {
+      case .link(let id, let title, let subtitle, let rawURL):
+        rows.append(
+          AttachmentRow(
+            id: id,
+            icon: .globe,
+            iconColor: Palette.ink2,
+            title: title,
+            subtitle: subtitle ?? "",
+            subtitleColor: Palette.ink2,
+            trailingIcon: .external,
+            action: linkAction(rawURL, host: host)
+          )
+        )
+      case .artifact(let artifact):
+        guard let host else { continue }
         let meta = [artifact.kind?.capitalized, artifact.version.map { "v\($0)" }]
           .compactMap { $0 }
           .joined(separator: ", ")
@@ -470,29 +530,38 @@ private struct InboxSenderPage: View {
             action: { app.open(.artifact(hostId: host.id, id: artifact.id, sheet: nil)) }
           )
         )
+      case .fact(let idx, let label, let value, let mono, let opensSession):
+        let isFailureFact = item.kind == .failed && idx == (item.facts?.count ?? 0) - 1 && !mono
+        let icon: ImageResource =
+          if item.autoArchiveSummary == true {
+            .note
+          } else if label.localizedCaseInsensitiveContains("asked")
+            || label.localizedCaseInsensitiveContains("run")
+          {
+            .repeat
+          } else {
+            .info
+          }
+        rows.append(
+          AttachmentRow(
+            id: "fact:\(idx):\(label)",
+            icon: icon,
+            iconColor: Palette.ink2,
+            title: label,
+            subtitle: value,
+            subtitleColor: isFailureFact ? Palette.danger : Palette.ink2,
+            trailingIcon: opensSession ? .external : .chevronRight,
+            action: opensSession
+              ? host.map { host in
+                { openFullSession(host: host, thread: thread, info: info) }
+              }
+              : nil
+          )
+        )
       }
     }
 
-    // 4. Facts
-    for (idx, fact) in (item.facts ?? []).enumerated() {
-      let isFailureFact = item.kind == .failed && idx == (item.facts?.count ?? 0) - 1 && fact.mono != true
-      rows.append(
-        AttachmentRow(
-          id: "fact:\(idx):\(fact.label)",
-          icon: fact.label.localizedCaseInsensitiveContains("asked")
-            || fact.label.localizedCaseInsensitiveContains("run")
-            ? .repeat : .info,
-          iconColor: Palette.ink2,
-          title: fact.label,
-          subtitle: fact.value,
-          subtitleColor: isFailureFact ? Palette.danger : Palette.ink2,
-          trailingIcon: .chevronRight,
-          action: nil
-        )
-      )
-    }
-
-    // 5. Last row is ALWAYS Full session (or Last run for routines)
+    // Last row is ALWAYS Full session (or Last run for routines)
     let isRoutine = thread.sender.kind == .routine
     let sessionTitle = isRoutine ? String(localized: "Last run") : String(localized: "Full session")
     let (sessionSubtitle, isBad) = fullSessionSubtitle(thread: thread, info: info)
@@ -513,6 +582,13 @@ private struct InboxSenderPage: View {
     return rows
   }
 
+  private func linkAction(_ raw: String, host: HostModel?) -> (() -> Void)? {
+    if let url = URL(string: raw), let artifact = ArtifactLink(url) {
+      return { app.openArtifact(artifact, on: host) }
+    }
+    return InboxAttachmentResolver.safeExternalURL(raw).map { url in { openURL(url) } }
+  }
+
   private func prColor(_ state: String?) -> Color {
     switch state?.lowercased() {
     case "merged": Palette.ghMerged
@@ -522,16 +598,13 @@ private struct InboxSenderPage: View {
     }
   }
 
-  private func prSubtitle(summaryPR: PullRequestRef?, fallbackRepo: String?) -> String {
-    if let summaryPR {
-      switch summaryPR.state.lowercased() {
-      case "merged": return String(localized: "Merged")
-      case "closed": return String(localized: "Closed")
-      case "draft": return String(localized: "Draft")
-      default: return fallbackRepo ?? String(localized: "Open")
-      }
+  private func prFallbackState(_ state: String?) -> String {
+    switch state?.lowercased() {
+    case "merged": String(localized: "Merged")
+    case "closed": String(localized: "Closed")
+    case "draft": String(localized: "Draft")
+    default: String(localized: "Open")
     }
-    return fallbackRepo ?? String(localized: "Open")
   }
 
   private func fullSessionSubtitle(thread: InboxSenderThread, info: InboxSenderInfo) -> (String, Bool) {
@@ -578,7 +651,14 @@ private struct InboxSenderPage: View {
 
   private func openFullSession(host: HostModel, thread: InboxSenderThread, info: InboxSenderInfo) {
     let item = thread.latest
-    if let task = info.task {
+    guard app.pairedBotHomeHost(host.id) === host else { return }
+    if case .message = current {
+      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      return
+    }
+    if item.autoArchiveSummary == true {
+      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+    } else if let task = info.task {
       app.open(TaskRef(hostId: host.id, taskId: task.id))
     } else if thread.sender.kind == .routine, let routine = info.routine,
       let run = routine.activeRun ?? routine.lastRun
@@ -682,6 +762,8 @@ private struct InboxSenderPage: View {
       VStack(spacing: 8) {
         ForEach(Array(options.enumerated()), id: \.element.id) { idx, option in
           let isOn = option.id == activeId
+          let pros = option.pros ?? []
+          let cons = option.cons ?? []
           Button {
             guard !isDone else { return }
             withAnimation(.snappy(duration: 0.16)) { app.agentInbox[draft: route].selectedOptionId = option.id }
@@ -713,6 +795,25 @@ private struct InboxSenderPage: View {
                     .foregroundStyle(Palette.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                 }
+                if isOn && (!pros.isEmpty || !cons.isEmpty) {
+                  VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(pros.enumerated()), id: \.offset) { _, pro in
+                      HStack(alignment: .top, spacing: 5) {
+                        Text(verbatim: "+").fontWeight(.semibold).foregroundStyle(Palette.success)
+                        Text(verbatim: pro).foregroundStyle(Palette.ink2)
+                      }
+                      .font(Typography.scaled(13, relativeTo: .footnote))
+                    }
+                    ForEach(Array(cons.enumerated()), id: \.offset) { _, con in
+                      HStack(alignment: .top, spacing: 5) {
+                        Text(verbatim: "–").fontWeight(.semibold).foregroundStyle(Palette.danger)
+                        Text(verbatim: con).foregroundStyle(Palette.ink2)
+                      }
+                      .font(Typography.scaled(13, relativeTo: .footnote))
+                    }
+                  }
+                  .padding(.top, 4)
+                }
               }
               Spacer(minLength: 0)
             }
@@ -737,15 +838,24 @@ private struct InboxSenderPage: View {
 
   private func sentRepliesSection(replies: [String], thread: InboxSenderThread, info: InboxSenderInfo) -> some View {
     let isWorking = info.summary?.working == true || info.task?.status == .running
-    let workingLabel: String = {
-      if let step = info.summary?.plan?.current?.text, !step.isEmpty {
+    // Between sending a reply and its turn: no turn has ended since the reply left.
+    let isAwaited: Bool = {
+      guard thread.latest.autoArchiveSummary != true, let host = info.host, host.state.isConnected,
+        let sentAt = app.agentInbox.lastReplySentAt(for: thread)
+      else { return false }
+      guard let endedAt = info.summary?.lastTurn?.endedAt else { return true }
+      return host.clock.local(endedAt) < sentAt
+    }()
+    let liveActivity: String? = {
+      if let title = info.summary?.activity?.shownText, !title.isEmpty {
+        return title
+      }
+      if let step = info.summary?.plan?.current?.text.trimmingCharacters(in: .whitespacesAndNewlines), !step.isEmpty {
         return step
       }
-      if let outcome = thread.latest.done?.outcomeText, !outcome.isEmpty {
-        return outcome
-      }
-      return String(localized: "Working")
+      return nil
     }()
+    let workingLabel = liveActivity ?? String(localized: "Working")
 
     return VStack(alignment: .trailing, spacing: 8) {
       ForEach(Array(replies.enumerated()), id: \.offset) { _, reply in
@@ -758,15 +868,19 @@ private struct InboxSenderPage: View {
           .frame(maxWidth: 290, alignment: .trailing)
       }
 
-      HStack(spacing: 9) {
-        DotMatrix(size: 14, tint: Palette.fox, live: isWorking || info.host?.state.isConnected == true)
-        Text(verbatim: workingLabel)
-          .font(Typography.scaled(15, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink2)
-          .lineLimit(1)
-        Spacer(minLength: 0)
+      if isWorking || isAwaited {
+        HStack(spacing: 9) {
+          Text(verbatim: workingLabel)
+            .font(Typography.scaled(15, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Palette.subtle, in: Capsule())
+          Spacer(minLength: 0)
+        }
+        .padding(.top, 4)
       }
-      .padding(.top, 4)
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
   }
@@ -783,42 +897,43 @@ private struct InboxSenderPage: View {
 
       ForEach(items) { old in
         let oldTime = host?.clock.local(old.createdAt) ?? old.createdAt
-        let oldReply: String? = {
-          if case .reply(_, let text)? = old.done?.answer {
-            let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? nil : trimmed
-          }
-          return nil
-        }()
+        let oldReply = old.replyText(for: old.done?.answer)
 
         VStack(alignment: .leading, spacing: 0) {
           Rectangle()
             .fill(Palette.line)
             .frame(height: 0.5)
 
-          HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(verbatim: old.title)
-                .font(Typography.scaled(16, relativeTo: .body))
-                .tracking(-0.2)
-                .foregroundStyle(Palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-              if let oldReply {
-                Text("You: \(oldReply)")
-                  .font(Typography.scaled(14, relativeTo: .subheadline))
-                  .foregroundStyle(Palette.ink2)
+          Button {
+            guard let host, app.pairedBotHomeHost(host.id) === host else { return }
+            app.open(.inboxDetail(.message(hostId: host.id, itemId: old.id, sessionId: old.sessionId)))
+          } label: {
+            HStack(alignment: .top, spacing: 12) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: old.title)
+                  .font(Typography.scaled(16, relativeTo: .body))
+                  .tracking(-0.2)
+                  .foregroundStyle(Palette.ink)
                   .fixedSize(horizontal: false, vertical: true)
+                if let oldReply {
+                  Text("You: \(oldReply)")
+                    .font(Typography.scaled(14, relativeTo: .subheadline))
+                    .foregroundStyle(Palette.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
               }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(verbatim: InboxTimeFormat.earlierTime(oldTime))
-              .font(Typography.scaled(14, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink3)
-              .monospacedDigit()
-              .fixedSize()
+              Text(verbatim: InboxTimeFormat.earlierTime(oldTime))
+                .font(Typography.scaled(14, relativeTo: .subheadline))
+                .foregroundStyle(Palette.ink3)
+                .monospacedDigit()
+                .fixedSize()
+            }
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
           }
-          .padding(.vertical, 11)
+          .buttonStyle(.plain)
         }
       }
     }
@@ -826,37 +941,28 @@ private struct InboxSenderPage: View {
 
   // MARK: - Actions
 
-  private func canSubmit(host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft) -> Bool {
-    guard !busy, let thread = resolvedThread, thread.hostId == host.id, thread.latest.id == item.id else {
-      return false
-    }
-    return app.agentInbox[draft: .message(hostId: host.id, itemId: item.id)] == draft
-  }
-
-  private func sendReply(host: HostModel, thread: InboxSenderThread, draft: InboxReplyDraft) {
-    guard canSubmit(host: host, item: thread.latest, draft: draft) else { return }
-    busy = true
-    inlineError = nil
-    Task { @MainActor in
-      defer { busy = false }
-      _ = await app.agentInbox.sendReply(host: host, thread: thread, draft: draft)
-    }
-  }
-
-  private func submitAnswer(
-    host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft, answer: AgentInboxAnswer, label: String?
+  private func submit(
+    host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft,
+    answer: AgentInboxAnswer? = nil, label: String? = nil
   ) {
-    guard canSubmit(host: host, item: item, draft: draft) else { return }
-    busy = true
-    inlineError = nil
+    let item = thread.latest
+    let route = InboxDetailRoute.message(hostId: thread.hostId, itemId: item.id)
     Task { @MainActor in
-      defer { busy = false }
-      _ = await app.agentInbox.answer(host: host, item: item, answer: answer, draft: draft, label: label)
+      guard let host, isPageVisible, scenePhase == .active, !app.lock.locked,
+        app.pairedBotHomeHost(thread.hostId) === host, host.state.isConnected, host.welcomeGeneration == generation,
+        let shown = resolvedThread, shown.hostId == thread.hostId, shown.latest.answerTarget == item.answerTarget,
+        !app.agentInbox.isSending(hostId: host.id, itemId: item.id), app.agentInbox[draft: route] == draft
+      else { return }
+      if let answer {
+        await app.agentInbox.answer(host: host, item: item, answer: answer, draft: draft, label: label)
+      } else {
+        await app.agentInbox.sendReply(host: host, thread: thread, draft: draft)
+      }
     }
   }
 
   private func submitApproval(
-    host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft, action: AgentInboxApprovalAction
+    host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft, action: AgentInboxApprovalAction
   ) {
     let submission = AgentInboxApprovalSubmission.resolve(action: action, note: draft.reply)
     let label: String? =
@@ -865,50 +971,26 @@ private struct InboxSenderPage: View {
       case .declined: String(localized: "Declined")
       case nil: nil
       }
-    submitAnswer(host: host, item: item, draft: draft, answer: submission.answer, label: label)
-  }
-
-  // MARK: - Legacy Done Blocking Record Page
-
-  @ViewBuilder
-  private func doneBlockingPage(recordId: String) -> some View {
-    if let record = app.agentInbox.doneBlockingRecord(id: recordId) {
-      let host = app.host(record.hostId)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          Text(verbatim: InboxCopy.doneClock(record.answeredAt))
-            .font(Typography.scaled(14, relativeTo: .subheadline))
-            .foregroundStyle(Palette.ink3)
-            .monospacedDigit()
-          Text(verbatim: record.title)
-            .font(Typography.scaled(27, .semibold, relativeTo: .title))
-            .foregroundStyle(Palette.ink)
-          InboxDoneOutcomeTag(text: record.outcomeLabel, tone: record.outcomeTone)
-          if let host, record.taskId != nil || record.sessionId != nil {
-            Button(record.taskId != nil ? "Open task" : "Open session") {
-              if let taskId = record.taskId {
-                app.open(TaskRef(hostId: host.id, taskId: taskId))
-              } else if let sessionId = record.sessionId {
-                app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
-              }
-            }
-            .buttonStyle(.primary)
-            .padding(.top, 8)
-          }
-        }
-        .padding(20)
-        .frame(maxWidth: 640, alignment: .leading)
-        .frame(maxWidth: .infinity)
-      }
-      .yuyuNavigationTitle(Text(verbatim: record.taskTitle), ground: Palette.app)
-    } else {
-      missingState
-    }
+    submit(host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer, label: label)
   }
 
   private var missingState: some View {
-    ContentUnavailableView("Not found", image: .eyeOff)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    ContentUnavailableView {
+      Label("Not found", image: .eyeOff)
+    } description: {
+      EmptyView()
+    } actions: {
+      // Older computers can omit the message from their list. Never substitute another message.
+      if case .message(let hostId, _, let sessionId?) = current,
+        !sessionId.isEmpty, let host = app.pairedBotHomeHost(hostId)
+      {
+        Button("Full session") {
+          guard app.pairedBotHomeHost(hostId) === host else { return }
+          app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -955,6 +1037,7 @@ private struct InboxReplyFooter: View {
   let isHandOffOpen: Bool
   let showDoneCheck: Bool
   let showApprovalRow: Bool
+  let hasSelectedOption: Bool
   let connected: Bool
   let busy: Bool
   @Binding var draft: InboxReplyDraft
@@ -970,7 +1053,7 @@ private struct InboxReplyFooter: View {
   }
 
   private var canSend: Bool {
-    !trimmed.isEmpty && connected && !busy
+    (!trimmed.isEmpty || hasSelectedOption) && connected && !busy
   }
 
   var body: some View {

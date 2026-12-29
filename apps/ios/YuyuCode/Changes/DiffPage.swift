@@ -47,6 +47,7 @@ struct DiffPage: View {
       }
     }
     .onChange(of: path, initial: true) { if let file { changes.open(file) } }
+    .onChange(of: changes.generation) { if let file { changes.open(file) } }
     .sensoryFeedback(.selection, trigger: path)
   }
 

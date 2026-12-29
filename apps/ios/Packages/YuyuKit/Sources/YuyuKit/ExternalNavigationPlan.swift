@@ -168,15 +168,15 @@ public enum ExternalNavigationPlanner {
     context: ExternalSessionContext,
     projectStyle: HomeProjectStyle = .drilldown
   ) -> [ExternalNavRoute]? {
-    let isRoutinePlaceholder =
-      tab == .library && currentStack.count == 2
-      && {
-        if case .routines = currentStack[0], case .routineRun(let h, let s) = currentStack[1] {
-          return h == context.hostId && s == context.sessionId
-        }
-        return false
-      }()
-    guard currentStack.count == 1 || isRoutinePlaceholder, let only = currentStack.last else { return nil }
+    // Until the run is known, the app can display its session above the Routines list.
+    if currentStack.count == 2 {
+      guard tab == .library, case .routines(let hostId) = currentStack[0],
+        hostId == nil || hostId == context.hostId
+      else { return nil }
+    } else if currentStack.count != 1 {
+      return nil
+    }
+    guard let only = currentStack.last else { return nil }
     let matchesLeaf: Bool =
       switch only {
       case .session(let h, let s): h == context.hostId && s == context.sessionId

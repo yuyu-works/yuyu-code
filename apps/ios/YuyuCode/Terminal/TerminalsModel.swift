@@ -350,6 +350,8 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
   private var pendingOutput = ""
   private var flushTask: Task<Void, Never>?
   private var resizeTask: Task<Void, Never>?
+  private var resizeSendTask: Task<Void, Never>?
+  private var pendingResize: (cols: Int, rows: Int)?
   private var unacked = 0
   private var sentSize: (cols: Int, rows: Int)?
   private var observers: [NSObjectProtocol] = []
@@ -406,6 +408,7 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
     sender.cancel()
     flushTask?.cancel()
     resizeTask?.cancel()
+    resizeSendTask?.cancel()
     observers.forEach(NotificationCenter.default.removeObserver)
   }
 
@@ -528,22 +531,45 @@ final class TerminalSession: NSObject, TerminalViewDelegate {
   }
 
   private func sendSize(cols: Int, rows: Int, immediate: Bool = false) {
-    guard model?.shownId == id, sentSize?.cols != cols || sentSize?.rows != rows else { return }
     resizeTask?.cancel()
+    resizeTask = nil
+    pendingResize = nil
+    guard model?.shownId == id else { return }
+    if sentSize?.cols == cols, sentSize?.rows == rows, resizeSendTask == nil { return }
     if immediate {
-      sentSize = (cols, rows)
-      Task { [client, id, weak model] in
-        do { try await client.resize(id, cols: cols, rows: rows) } catch { model?.failed(error, quietly: true) }
-      }
+      dispatchResize(cols: cols, rows: rows)
       return
     }
-    // 键盘升降与分屏拖拽期间防抖 120ms，避免每变化一行就发远端 resize RPC 触发反复 SIGWINCH。
-    resizeTask = Task { [weak self, client, id, weak model] in
+    // Debounce 120 ms during keyboard transitions and split-view drags to avoid repeated SIGWINCH.
+    resizeTask = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(120))
-      guard !Task.isCancelled, let self, model?.shownId == id else { return }
-      guard self.sentSize?.cols != cols || self.sentSize?.rows != rows else { return }
-      self.sentSize = (cols, rows)
-      do { try await client.resize(id, cols: cols, rows: rows) } catch { model?.failed(error, quietly: true) }
+      guard !Task.isCancelled, let self, self.model?.shownId == self.id else { return }
+      self.resizeTask = nil
+      self.dispatchResize(cols: cols, rows: rows)
+    }
+  }
+
+  private func dispatchResize(cols: Int, rows: Int) {
+    if sentSize?.cols == cols, sentSize?.rows == rows, resizeSendTask == nil {
+      pendingResize = nil
+      return
+    }
+    pendingResize = (cols, rows)
+    guard resizeSendTask == nil else { return }
+    resizeSendTask = Task { [weak self, client, id] in
+      while let self, let target = self.pendingResize {
+        self.pendingResize = nil
+        guard self.model?.shownId == id else { break }
+        if self.sentSize?.cols == target.cols, self.sentSize?.rows == target.rows { continue }
+        do {
+          try await client.resize(id, cols: target.cols, rows: target.rows)
+          self.sentSize = target
+        } catch {
+          self.model?.failed(error, quietly: true)
+          break
+        }
+      }
+      self?.resizeSendTask = nil
     }
   }
 

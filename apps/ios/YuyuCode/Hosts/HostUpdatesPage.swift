@@ -873,6 +873,7 @@ struct HostUpdatesPage: View {
         }
       case .waiting(let count):
         Button("Now") { askNow(row, count: count) }.rowCapsule()
+          .disabled(actionBusy || !host.state.isConnected)
       case .skipped:
         Button("Undo") { run { try await host.client.unskipAgentUpdate(row.status.id) } }.rowCapsule()
       case .offered:
@@ -949,7 +950,17 @@ struct HostUpdatesPage: View {
         localized: "Kettu stops the turn, then updates \(name). The session stays, so you can continue it afterwards."),
       action: String(localized: "Stop and update")
     ) {
-      Task { await queue.updateNow(row.status.id) }
+      busy = true
+      Task {
+        defer { busy = false }
+        do {
+          try await queue.updateNow(row.status.id)
+        } catch {
+          failure = String(
+            localized:
+              "Couldn’t stop \(name)’s running sessions. The update will keep waiting: \(error.localizedDescription)")
+        }
+      }
     }
   }
 

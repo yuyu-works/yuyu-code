@@ -36,6 +36,12 @@ struct HarnessOffer: Hashable {
 
   /// The user's own program updates by its command; Kettu's package by Kettu.
   var updatesProgram: Bool { command != nil }
+
+  /// The offered update when the harness is still installed and not skipped.
+  static func offered(_ status: AgentStatus) -> HarnessOffer? {
+    guard status.uninstalled != true, status.updateSkipped != true else { return nil }
+    return HarnessOffer(status)
+  }
 }
 
 /// The harness updates asked for on one computer, as the desktop runs them: one after another,
@@ -94,11 +100,43 @@ final class HarnessUpdates {
     Task { await drain() }
   }
 
-  /// Stops the harness's running turns, then updates it at once.
-  func updateNow(_ agentId: String) async {
+  /// Stops the harness's running turns, then updates it at once only once every stop succeeds.
+  /// If stopping a running session fails, keeps the update waiting and throws the error instead
+  /// of forcing an immediate update over a live session.
+  func updateNow(_ agentId: String) async throws {
     guard let host else { return }
-    for session in running(agentId) { try? await host.client.cancel(session.id) }
+    let wasWaiting = waiting.contains(agentId)
+    var cancelled: Set<String> = []
+    while !Task.isCancelled {
+      let pending = running(agentId).filter { !cancelled.contains($0.id) }
+      guard !pending.isEmpty else { break }
+      for session in pending {
+        do {
+          try await host.client.cancel(session.id)
+          cancelled.insert(session.id)
+        } catch {
+          if !wasWaiting || waiting.contains(agentId) {
+            keepWaiting(agentId)
+          }
+          throw error
+        }
+        if wasWaiting && !waiting.contains(agentId) { return }
+      }
+    }
+    try Task.checkCancellation()
+    guard !wasWaiting || waiting.contains(agentId) else { return }
     request([agentId], now: true)
+  }
+
+  /// Keeps an agent in `waiting` (never forced/queued immediately) after a failed stop and watches
+  /// for its running sessions to finish on their own.
+  private func keepWaiting(_ agentId: String) {
+    forced.remove(agentId)
+    guard agentId != installing, !queued.contains(agentId) else { return }
+    if !waiting.contains(agentId) {
+      waiting.append(agentId)
+    }
+    watch()
   }
 
   /// Retries a failed update the way it ran.

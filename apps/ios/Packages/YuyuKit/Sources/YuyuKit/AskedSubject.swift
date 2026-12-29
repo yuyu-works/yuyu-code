@@ -1009,7 +1009,7 @@ extension SwarmPendingApproval {
     let subject = AskedSubject(tool, folder: folder)
     let canApprove =
       !lacksEditChanges
-      && tool.effectivePermissionRisk != .destructive
+      && tool.allowsQuickApproval
       && !tool.asksForAccess
       && tool.askedAccess.isEmpty
       && !subject.hasDiff

@@ -129,7 +129,11 @@ struct UsageView: View {
       if front { now = .now }
     }
     .onChange(of: quota.cards.map(\.id), initial: true) { find(quota) }
-    .onChange(of: hostId) { opened = nil }
+    .onChange(of: hostId) { old, _ in
+      opened = nil
+      if old != nil { wanted = nil }
+      model.resetFiltersForHostChange()
+    }
     .onChange(of: sort) { old, new in
       // The own order starts as the one that showed.
       guard new == .custom, order.isEmpty else { return }

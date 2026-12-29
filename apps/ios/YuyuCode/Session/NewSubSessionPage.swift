@@ -230,14 +230,30 @@ struct NewSubSessionPage: View {
   }
 
   private func pickProvider(_ selection: ModelMenuProviderSelection, for agent: String) {
-    if let provider = selection.provider {
-      draftProvider = .provider(
-        SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
-    } else if !host.isOfficialDisabled(for: agent) {
-      draftProvider = .official
-      if let option = options.first(where: { $0.category == .model }) {
-        values[option.id] = .string(selection.modelId)
+    let explicit: ExplicitProviderChoice =
+      if let provider = selection.provider {
+        .provider(
+          SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
+      } else {
+        .official(modelId: selection.modelId)
       }
+    if selection.provider == nil, host.isOfficialDisabled(for: agent) {
+      return
+    }
+    draftProvider = AgentProviderRouting.resolveProviderArg(
+      explicit: explicit,
+      officialDisabled: host.isOfficialDisabled(for: agent),
+      defaultProvider: host.defaultProviderView(for: agent)
+    )
+    let modelOptId =
+      (agent == self.agent ? options : host.startOptions(of: agent, picks: values, provider: nil))
+      .first(where: { $0.category == .model })?.id
+      ?? host.agentOptions.first(where: { $0.agentId == agent })?.config
+      .first(where: { $0.category == .model })?.id
+    if selection.provider != nil {
+      if let modelOptId { values[modelOptId] = nil }
+    } else if let modelOptId, !selection.modelId.isEmpty {
+      values[modelOptId] = .string(selection.modelId)
     }
   }
 

@@ -41,6 +41,37 @@ struct TaskDock: View {
   }
 }
 
+extension TaskPageModel {
+  /// Both review surfaces can appear before the comments arrive. An unread document may
+  /// already contain the feedback that goes back with the round.
+  @discardableResult
+  func sendBack(_ round: RoundView, note: String?, comments: Int?, needsReason: () -> Void) async -> Bool {
+    if note == nil {
+      var count = comments
+      if count == nil, let document = round.document {
+        let key = host.stepKey(taskId, .review(stepId: round.stepId, roundId: round.id))
+        guard host.taskSends.insert(key).inserted else { return false }
+        defer { host.taskSends.remove(key) }
+        do {
+          let threads = try await host.client.artifactComments(document.artifactId)
+          guard !Task.isCancelled, view?.rounds.first(where: { $0.id == round.id }) == round,
+            host.taskDrafts[key]?.noteValue == nil
+          else { return false }
+          count = threads.count { !$0.isResolved }
+        } catch {
+          actionError = host.words(for: error)
+          return false
+        }
+      }
+      guard let count, count > 0 else {
+        needsReason()
+        return false
+      }
+    }
+    return await review(round.id, approve: false, note: note)
+  }
+}
+
 /// A need's words, shared by the dock's head and the Flowchart's wait pill.
 enum TaskDockWords {
   static func key(_ need: TaskNeed) -> String {
@@ -153,6 +184,8 @@ private struct TaskNeedDock: View {
   @State private var chosen: String?
   @State private var comments: Int?
   @State private var typing = false
+  @State private var needsSendBackReason = false
+  @FocusState private var noteFocused: Bool
 
   private var host: HostModel { model.host }
   private var key: String { host.stepKey(view.id, need) }
@@ -339,7 +372,12 @@ private struct TaskNeedDock: View {
       .padding(.horizontal, 2)
     }
     TaskDockField(
-      placeholder: String(localized: "What \(agent) should change, if you send it back"), text: draft)
+      placeholder: needsSendBackReason
+        ? String(localized: "Say why you’re sending it back…")
+        : String(localized: "What \(agent) should change, if you send it back"),
+      text: draft
+    )
+    .focused($noteFocused)
   }
 
   /// What a round reported and handed in: its note, its document and its files.
@@ -390,8 +428,9 @@ private struct TaskNeedDock: View {
       }
       .buttonStyle(.plain)
       .task(id: document.artifactId) {
-        guard case .review = need, let threads = try? await host.client.artifactComments(document.artifactId)
-        else { return }
+        guard case .review = need else { return }
+        comments = nil
+        guard let threads = try? await host.client.artifactComments(document.artifactId), !Task.isCancelled else { return }
         comments = threads.count { !$0.isResolved }
       }
     }
@@ -463,7 +502,13 @@ private struct TaskNeedDock: View {
           .buttonStyle(ApproveButtonStyle(dock: true))
         } others: {
           Button {
-            Task { await model.review(round.id, approve: false, note: note.noteValue) }
+            needsSendBackReason = false
+            Task {
+              await model.sendBack(round, note: note.noteValue, comments: comments) {
+                needsSendBackReason = true
+                noteFocused = true
+              }
+            }
           } label: {
             Label {
               Text("Send back")

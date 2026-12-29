@@ -106,6 +106,8 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
 
   /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
   public var requestText: String?
+  /// Inbox summary item opened when tapping an auto-archive completion notification (`turn-ended`).
+  public var inboxItemId: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
@@ -114,7 +116,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     soundScenario: YuyuNotificationSoundScenario? = nil,
     botId: String? = nil, botName: String? = nil, deliverableCount: Int? = nil,
     primaryDeliverable: PushDeliverable? = nil,
-    limitLevel: String? = nil, requestText: String? = nil
+    limitLevel: String? = nil, requestText: String? = nil, inboxItemId: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -135,6 +137,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     self.primaryDeliverable = primaryDeliverable
     self.limitLevel = limitLevel
     self.requestText = requestText
+    self.inboxItemId = inboxItemId
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -147,6 +150,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     var quickOptionIds: [String]?
     var allowsTextReply: Bool?
     var requestText: String?
+    var inboxItemId: String?
 
     switch content.kind {
     case .permission(_, let request, let answers):
@@ -178,6 +182,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     case .turnEnded:
       kind = .turnEnded
       requestId = content.facts.requestId
+      inboxItemId = content.facts.inboxItemId
     case .error:
       kind = .error
       requestId = content.facts.requestId
@@ -227,7 +232,15 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
       deliverableCount: detailsVisible ? content.facts.deliverableCount : nil,
       primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
       limitLevel: content.facts.limitLevel,
-      requestText: requestText)
+      requestText: requestText, inboxItemId: inboxItemId)
+  }
+
+  /// The caller resolves the notification signer to this app host before looking up the summary.
+  public func inboxSummary(_ scoped: ScopedAgentInboxItem?, on hostId: String) -> AgentInboxItem? {
+    guard kind == .turnEnded, let scoped, scoped.hostId == hostId,
+      scoped.item.id == inboxItemId, scoped.item.sessionId == sessionId, scoped.item.autoArchiveSummary == true
+    else { return nil }
+    return scoped.item
   }
 
   /// Agent and request text safe to show on the Lock Screen Live Activity confirmation card.
@@ -509,9 +522,11 @@ public struct PushPresentation: Hashable, Sendable {
   private static let mainChatLabels: Set<String> = ["Main chat", "主对话"]
 
   /// Removes the trailing completion marker on turn-ended titles because iOS notifications already
-  /// express completion via their subtitle or Bot mood avatar.
+  /// express completion via their subtitle or Bot mood avatar. Auto-archive completion notices keep
+  /// the Inbox summary headline verbatim.
   private static func cleanTitle(_ rawTitle: String, content: PushContent, kind: PushNotice.Kind) -> String {
     guard kind == .turnEnded else { return rawTitle }
+    if content.facts.inboxItemId != nil { return rawTitle }
     if case .turnEnded(let turn) = content.parts { return turn.session }
     return stripDoneSuffix(rawTitle)
   }
@@ -570,6 +585,7 @@ public struct PushPresentation: Hashable, Sendable {
     case .permission:
       parts.append(isQuestion ? t("Question") : t("Needs approval"))
     case .turnEnded:
+      if notice.inboxItemId != nil { break }
       if let botName = content.facts.botName, !botName.isEmpty {
         parts.append(ty("\(botName) returned"))
         if let count = content.facts.deliverableCount, count > 0 {

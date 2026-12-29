@@ -495,8 +495,24 @@ final class SessionModel {
   /// Whether this session has at least one completed or recorded user turn.
   var hasTurns: Bool { userMessages > 0 || older != nil }
 
+  /// The picker and its actions must agree on the account while a cached thread is replaced.
+  var activeSessionAgentId: String? {
+    guard let current = session?.agentId ?? agentId else { return summary?.agentId }
+    return AgentPanelSelection.activeSessionAgentId(
+      sessionAgentId: current, summaryAgentId: summary?.agentId,
+      isConnected: host.state.isConnected, isCachedThread: cachedAt != nil)
+  }
+
+  private var activeModelOption: ConfigOption? {
+    guard session?.agentId == activeSessionAgentId else { return nil }
+    return session?.config.first { $0.category == .model }
+  }
+
   /// Authoritative provider recorded on the host for this session (nil when official).
-  var baseProvider: SessionProviderView? { session?.provider ?? summary?.provider }
+  var baseProvider: SessionProviderView? {
+    if activeSessionAgentId != session?.agentId { return summary?.provider }
+    return session?.provider ?? summary?.provider
+  }
 
   /// Effective provider shown in the composer chip and model sheet.
   var effectiveProvider: SessionProviderView? {
@@ -507,14 +523,14 @@ final class SessionModel {
         }
         return switchProvider.view
       }
-      if switchingTo != session?.agentId {
+      if switchingTo != activeSessionAgentId {
         return host.defaultProviderView(for: switchingTo)
       }
       return nil
     }
     return AgentProviderRouting.resolveEffectiveProvider(
       optimistic: optimisticProvider,
-      pendingProvider: session?.pendingProvider,
+      pendingProvider: activeSessionAgentId == session?.agentId ? session?.pendingProvider : nil,
       localSwitch: providerSwitchNotice?.target,
       sessionProvider: baseProvider
     )
@@ -611,7 +627,10 @@ final class SessionModel {
     }
     if origin != session?.origin { origin = session?.origin }
     let agentChanged = agentId != session?.agentId
-    if agentChanged { agentId = session?.agentId }
+    if agentChanged {
+      agentId = session?.agentId
+      choosingAgent = false
+    }
     if projectPath != session?.projectPath { projectPath = session?.projectPath }
     let turned = status != session?.status
     if turned { status = session?.status }
@@ -1004,7 +1023,10 @@ final class SessionModel {
 
   func disappear(_ screen: UUID) {
     host.screens.disappear(screen)
-    if !host.screens.isOnScreen(id) { cancelSnapshotRetry() }
+    if !host.screens.isOnScreen(id) {
+      choosingAgent = false
+      cancelSnapshotRetry()
+    }
     host.screenChanged(id)
   }
 
@@ -1676,6 +1698,12 @@ final class SessionModel {
       && attachments.isReady && (cachedAt == nil || host.signal.isBusy) && handover?.isSending != true
   }
 
+  /// The send action can arrive before the editor reports the deletion of a mention.
+  private func refreshDraftMentions() -> Bool {
+    attachments.keepMentions(in: draft)
+    return hasDraftContent
+  }
+
   /// Empties the box for a message, keeping unsent tray attachments when `attachmentDisposition`
   /// is `.preserveTrayAttachments` and optionally carrying the picked agent switch.
   private func take(
@@ -1693,7 +1721,7 @@ final class SessionModel {
     let taking = attachments.take(disposition: attachmentDisposition)
     let pendingMessage = PendingSend.message(
       text: draft, attachments: taking.records, surfaces: taking.saved.surfaces.map(\.token), comments: comments)
-    let target = switching ? picked : nil
+    let target = switching ? (handover?.switchTo ?? picked) : nil
     let send = PendingSend.next(
       after: before, scope: id, message: pendingMessage, options: options ?? target.map(Self.runsWith) ?? runsWith)
     let message = HeldMessage(
@@ -1716,7 +1744,7 @@ final class SessionModel {
     for message in messages.reversed() {
       let restored = message.restoreText ?? message.text
       if !restored.isEmpty {
-        draft = draft.isEmpty ? restored : "\(restored)\n\(draft)"
+        draft = SessionDraft.text(restored, aheadOf: draft)
       }
       attachments.putBack(message.taken, restored: message.restored)
       comments = message.comments + comments
@@ -1932,6 +1960,7 @@ final class SessionModel {
       return
     }
 
+    guard refreshDraftMentions() else { return }
     let running = session.isActivelyRunning
     let route = ComposerSendRoute.resolve(
       isActivelyRunning: running,
@@ -1942,7 +1971,7 @@ final class SessionModel {
     )
     let follow: Follow =
       if case .queueAndSteer = route { .steer } else { .wait }
-    let switching = switchingTo != nil && handover == nil && !switched && !running && !session.isWaitingBackground
+    let switching = handover != nil || (switchingTo != nil && !switched)
     post(take(switching: switching), then: follow)
   }
 
@@ -1966,7 +1995,13 @@ final class SessionModel {
     _ message: HeldMessage,
     then follow: Follow = .wait
   ) {
-    if host.state.isConnected, !held.contains(where: \.isWaiting) {
+    if !ComposerStagedSwitchRouting.shouldHoldSend(
+      isConnected: host.state.isConnected,
+      hasHeldMessages: held.contains(where: \.isWaiting),
+      hasStagedSwitch: message.switchTo != nil,
+      isActivelyRunning: session?.isActivelyRunning == true,
+      isWaitingBackground: session?.isWaitingBackground == true
+    ) {
       start(message, then: follow)
     } else {
       held.append(message)
@@ -2230,6 +2265,11 @@ final class SessionModel {
   /// turn and sends it as the next one. Once queued, a failed steer leaves it in the queue.
   func sendIntoTurn() {
     guard canSend else { return }
+    if switchingTo != nil || handover != nil {
+      send()
+      return
+    }
+    guard refreshDraftMentions() else { return }
     post(take(), then: .sendNow)
   }
 
@@ -2248,7 +2288,7 @@ final class SessionModel {
         }
       })
     else { return }
-    guard
+    guard refreshDraftMentions(),
       let plan = PermissionDenyPlan.resolve(
         permission: permission,
         draftText: draft,
@@ -2256,6 +2296,7 @@ final class SessionModel {
         hasAttachments: !attachments.isEmpty || !attachments.surfaces.isEmpty
       )
     else { return }
+    guard let finish = RequestStore.beginAnswer(host, id, plan.requestId) else { return }
     var taken = take(attachmentDisposition: plan.attachmentDisposition)
     // A note goes with the permission response. It has no message receipt to query or retry.
     taken.isPermissionNote = !plan.steersDraft
@@ -2266,6 +2307,7 @@ final class SessionModel {
       takenRecords: message.taken.attachmentRecords
     )
     Task {
+      defer { finish() }
       do {
         try await host.client.respondToPermission(
           id, requestId: plan.requestId, optionId: plan.option.id, note: plan.note)
@@ -2364,12 +2406,14 @@ final class SessionModel {
   /// session's own agent undoes the switch.
   func switchTo(_ agentId: String, options: [String: ConfigValue], provider: SessionProviderArg? = nil) {
     guard handover == nil else { return }
+    choosingAgent = false
     switched = false
-    guard agentId != session?.agentId || provider != nil else {
+    guard agentId != activeSessionAgentId || provider != nil else {
       cancelSwitch()
       for (id, value) in options { setOption(id, value) }
       return
     }
+    if agentId != activeSessionAgentId { providerSwitchNotice = nil }
     if switchingTo != agentId { switchOptions = [:] }
     switchingTo = agentId
     if let provider {
@@ -2378,12 +2422,68 @@ final class SessionModel {
       } else {
         switchProvider = provider
       }
-    } else if agentId != session?.agentId {
+    } else if agentId != activeSessionAgentId {
       switchProvider = host.defaultProviderView(for: agentId).map(SessionProviderArg.provider)
     } else {
       switchProvider = nil
     }
     switchOptions.merge(options) { $1 }
+  }
+
+  /// Handles choosing another agent (or returning to the session's own agent) from `AgentPanel`,
+  /// preserving explicit Official selections instead of falling back to the agent's default provider.
+  func chooseAgent(
+    _ pickedAgentId: String, options: [String: ConfigValue], selection: ModelMenuProviderSelection?
+  ) {
+    guard handover == nil else { return }
+    choosingAgent = false
+    let explicit: ExplicitProviderChoice? = selection.map { picked in
+      if let provider = picked.provider {
+        return .provider(
+          SessionProviderView(
+            providerId: provider.id, model: picked.modelId, protocol: picked.protocol))
+      }
+      return .official(modelId: picked.modelId)
+    }
+    switch AgentProviderRouting.resolveCrossAgentSelection(
+      sessionAgentId: activeSessionAgentId,
+      pickedAgentId: pickedAgentId,
+      explicit: explicit,
+      officialDisabled: host.isOfficialDisabled(for: pickedAgentId),
+      defaultProvider: host.defaultProviderView(for: pickedAgentId)
+    ) {
+    case .cancelAgentSwitch:
+      switchTo(pickedAgentId, options: options, provider: nil)
+
+    case .returnToSessionAgentWithProvider:
+      cancelSwitch()
+      guard let selection else { return }
+      let modelOptionId =
+        activeModelOption?.id
+        ?? host.agentOptions.first(where: { $0.agentId == pickedAgentId })?.config
+        .first(where: { $0.category == .model })?.id
+      let extraOptions = options.filter { $0.key != modelOptionId }
+      selectProvider(selection, extraOptions: extraOptions)
+
+    case .stageAgentSwitch(let targetAgentId, let provider):
+      var mergedOptions = options
+      let modelOptionId =
+        host.agentOptions.first(where: { $0.agentId == targetAgentId })?.config
+        .first(where: { $0.category == .model })?.id
+      if let provider {
+        switch provider {
+        case .official:
+          if let modelOptionId, let modelId = selection?.modelId, !modelId.isEmpty {
+            mergedOptions[modelOptionId] = .string(modelId)
+          }
+        case .provider:
+          if let modelOptionId {
+            mergedOptions[modelOptionId] = nil
+          }
+        }
+      }
+      switchTo(targetAgentId, options: mergedOptions, provider: provider)
+    }
   }
 
   func cancelSwitch() {
@@ -2417,7 +2517,7 @@ final class SessionModel {
         } else {
           switchProvider
         }
-      } else if agent != session?.agentId {
+      } else if agent != activeSessionAgentId {
         host.defaultProviderView(for: agent).map(SessionProviderArg.provider)
       } else {
         nil
@@ -2448,10 +2548,13 @@ final class SessionModel {
   }
 
   /// Applies a picked custom provider or official model in this session, following desktop policy.
-  func selectProvider(_ selection: ModelMenuProviderSelection) {
-    guard handover == nil, let currentAgentId = session?.agentId ?? agentId else { return }
+  func selectProvider(_ selection: ModelMenuProviderSelection, extraOptions: [String: ConfigValue] = [:]) {
+    guard handover == nil, let currentAgentId = activeSessionAgentId else { return }
     if switched { clearSwitch() }
-    let running = session?.isActivelyRunning == true
+    let running = ComposerStagedSwitchRouting.isTurnBusy(
+      isActivelyRunning: session?.isActivelyRunning == true,
+      isWaitingBackground: session?.isWaitingBackground == true
+    )
     let nextView: SessionProviderView? = selection.provider.map { provider in
       SessionProviderView(providerId: provider.id, model: selection.modelId, protocol: selection.protocol)
     }
@@ -2462,22 +2565,36 @@ final class SessionModel {
         return
       }
       switchProvider = nextView.map(SessionProviderArg.provider) ?? .official
-      if nextView == nil,
-        let modelOptId = host.agentOptions.first(where: { $0.agentId == stagedAgent })?.config
-          .first(where: { $0.category == .model })?.id
+      if let modelOptId = host.agentOptions.first(where: { $0.agentId == stagedAgent })?.config
+        .first(where: { $0.category == .model })?.id
       {
-        switchOptions[modelOptId] = .string(selection.modelId)
+        if nextView == nil, !selection.modelId.isEmpty {
+          switchOptions[modelOptId] = .string(selection.modelId)
+        } else if nextView != nil {
+          switchOptions[modelOptId] = nil
+        }
       }
       return
     }
 
     let currentBase = baseProvider
     let officialDisabled = host.isOfficialDisabled(for: currentAgentId)
+    let priorSameProtocolNotice = providerSwitchNotice?.mode == .sameProtocol ? providerSwitchNotice : nil
+    let originalPreviousProvider =
+      priorSameProtocolNotice != nil ? priorSameProtocolNotice?.previousProvider : currentBase
+    let revertingToOriginalSource =
+      priorSameProtocolNotice != nil
+      && AgentProviderRouting.sameSessionProvider(originalPreviousProvider, nextView)
+
     // Never switch to official or fall back to official when officialDisabled is set.
-    // Only allow cancelling a pending provider switch on an existing historical official session.
+    // Only allow cancelling a pending provider switch or reverting an unexecuted same-protocol
+    // switch on an existing historical official session.
     if nextView == nil, officialDisabled {
-      guard currentBase == nil, hasTurns else { return }
-      if effectiveProvider == nil && session?.pendingProvider == nil && providerSwitchNotice == nil {
+      let restoringHistoricalOfficial = revertingToOriginalSource && originalPreviousProvider == nil
+      guard (currentBase == nil && hasTurns) || restoringHistoricalOfficial else { return }
+      if !restoringHistoricalOfficial && effectiveProvider == nil && session?.pendingProvider == nil
+        && providerSwitchNotice == nil
+      {
         return
       }
     }
@@ -2509,7 +2626,8 @@ final class SessionModel {
       agentId: currentAgentId,
       hasTurns: hasTurns,
       current: currentTarget,
-      next: nextTarget
+      next: nextTarget,
+      revertingToOriginalSource: revertingToOriginalSource
     )
     let decision = AgentProviderRouting.decideSelection(
       turnBusy: running,
@@ -2517,6 +2635,20 @@ final class SessionModel {
       nextProvider: nextView,
       mode: mode
     )
+
+    let modelOptionId =
+      activeModelOption?.id
+      ?? host.agentOptions.first(where: { $0.agentId == currentAgentId })?.config
+      .first(where: { $0.category == .model })?.id
+    let previousModelValue = activeModelOption?.stringValue ?? ""
+    let originalPreviousModel = priorSameProtocolNotice?.previousModelValue ?? previousModelValue
+
+    if case .blockHandoff = decision {
+      actionFailure = ActionFailure(
+        words: String(localized: "Wait for the current turn to finish before switching to official login.")
+      )
+      return
+    }
 
     // Remember agent default selection when this agent uses custom providers.
     let agentConfig = host.agentProviderConfig(for: currentAgentId)
@@ -2536,19 +2668,13 @@ final class SessionModel {
       )
     }
 
-    let modelOptionId = session?.config.first { $0.category == .model }?.id
-    let previousModelValue = session?.config.first { $0.category == .model }?.stringValue ?? ""
-
     switch decision {
     case .blockHandoff:
-      actionFailure = ActionFailure(
-        words: String(localized: "Wait for the current turn to finish before switching to official login.")
-      )
       return
 
     case .stageHandoff:
-      var handoffOpts: [String: ConfigValue] = [:]
-      if nextView == nil, let modelOptionId {
+      var handoffOpts = extraOptions
+      if nextView == nil, let modelOptionId, !selection.modelId.isEmpty {
         handoffOpts[modelOptionId] = .string(selection.modelId)
       }
       switchingTo = currentAgentId
@@ -2558,8 +2684,8 @@ final class SessionModel {
         target: nextTarget,
         targetTitle: host.switchTitle(selection, agentId: currentAgentId),
         mode: .handoff,
-        previousProvider: currentBase,
-        previousModelValue: previousModelValue
+        previousProvider: originalPreviousProvider,
+        previousModelValue: originalPreviousModel
       )
       return
 
@@ -2575,13 +2701,13 @@ final class SessionModel {
         case .applySameProtocol: true
         default: false
         }
-      if decision == .applySameProtocol, hasTurns {
+      if decision == .applySameProtocol, hasTurns, !revertingToOriginalSource {
         providerSwitchNotice = SessionProviderNotice(
           target: nextTarget,
           targetTitle: host.switchTitle(selection, agentId: currentAgentId),
           mode: .sameProtocol,
-          previousProvider: currentBase,
-          previousModelValue: previousModelValue
+          previousProvider: originalPreviousProvider,
+          previousModelValue: originalPreviousModel
         )
       } else {
         providerSwitchNotice = nil
@@ -2590,16 +2716,76 @@ final class SessionModel {
       providerSwitchToken += 1
       let token = providerSwitchToken
       optimisticProvider = .some(nextView)
-      if nextView == nil, let modelOptionId {
-        pendingOptions[modelOptionId] = .string(selection.modelId)
+      let pendingModelOptionId = nextView == nil && !selection.modelId.isEmpty ? modelOptionId : nil
+      let pendingModelValue: ConfigValue? = pendingModelOptionId != nil ? .string(selection.modelId) : nil
+      if let pendingModelOptionId, let pendingModelValue {
+        pendingOptions[pendingModelOptionId] = pendingModelValue
       }
 
       Task {
         do {
           _ = try await host.client.setSessionProvider(id, provider: nextView, sameProtocol: sameProtocol)
-          if nextView == nil, let modelOptionId {
-            try? await host.client.setConfigOption(id, optionId: modelOptionId, value: .string(selection.modelId))
+          if let pendingModelOptionId, let pendingModelValue {
+            try await host.client.setConfigOption(id, optionId: pendingModelOptionId, value: pendingModelValue)
           }
+          try? await Task.sleep(for: .milliseconds(350))
+          if providerSwitchToken == token {
+            optimisticProvider = nil
+          }
+          if let pendingModelOptionId, let pendingModelValue,
+            pendingOptions[pendingModelOptionId] == pendingModelValue
+          {
+            // Match `setOption(_:_:)`: allow a short window for the host's patch or alias
+            // resolution, then release `pendingOptions` so a stale pick never pins permanently.
+            try? await Task.sleep(for: .milliseconds(2650))
+            if pendingOptions[pendingModelOptionId] == pendingModelValue {
+              pendingOptions[pendingModelOptionId] = nil
+            }
+          }
+        } catch {
+          if providerSwitchToken == token {
+            optimisticProvider = nil
+            providerSwitchNotice = nil
+          }
+          if let pendingModelOptionId, let pendingModelValue,
+            pendingOptions[pendingModelOptionId] == pendingModelValue
+          {
+            pendingOptions[pendingModelOptionId] = nil
+          }
+          fail(error)
+        }
+      }
+      for (optId, optValue) in extraOptions { setOption(optId, optValue) }
+    }
+  }
+
+  /// Reverts a pending next-turn or staged handoff provider switch back to the session's previous source.
+  func undoProviderSwitch() {
+    guard handover == nil else { return }
+    guard let notice = providerSwitchNotice else {
+      cancelSwitch()
+      return
+    }
+    switch AgentProviderRouting.decideUndo(
+      isHandoff: notice.mode == .handoff,
+      previousProvider: notice.previousProvider
+    ) {
+    case .cancelStagedHandoff:
+      cancelSwitch()
+
+    case .revertSameProtocol(let previousProvider):
+      providerSwitchNotice = nil
+      if switchingTo == activeSessionAgentId {
+        switchingTo = nil
+        switchProvider = nil
+        switchOptions = [:]
+      }
+      providerSwitchToken += 1
+      let token = providerSwitchToken
+      optimisticProvider = .some(previousProvider)
+      Task {
+        do {
+          _ = try await host.client.setSessionProvider(id, provider: previousProvider, sameProtocol: true)
           try? await Task.sleep(for: .milliseconds(350))
           if providerSwitchToken == token {
             optimisticProvider = nil
@@ -2607,49 +2793,12 @@ final class SessionModel {
         } catch {
           if providerSwitchToken == token {
             optimisticProvider = nil
-            providerSwitchNotice = nil
-          }
-          if nextView == nil, let modelOptionId, pendingOptions[modelOptionId] == .string(selection.modelId) {
-            pendingOptions[modelOptionId] = nil
+            providerSwitchNotice = notice
           }
           fail(error)
         }
       }
     }
-  }
-
-  /// Reverts a pending next-turn or staged handoff provider switch back to the session's current source.
-  func undoProviderSwitch() {
-    guard let notice = providerSwitchNotice else {
-      cancelSwitch()
-      return
-    }
-    if notice.mode == .handoff {
-      cancelSwitch()
-      return
-    }
-    providerSwitchNotice = nil
-    let previous = notice.previousProvider
-    let providerRecord = previous.flatMap { host.provider(id: $0.providerId) }
-    let prevModelId = previous?.model ?? notice.previousModelValue
-    let prevModelName =
-      if let previous {
-        AgentProviderRouting.displayModelName(
-          modelId: previous.model,
-          modelName: providerRecord?.models.first { $0.id == previous.model }?.name
-        )
-      } else {
-        session?.config.first { $0.category == .model }?.choices?.first { $0.value == prevModelId }?.name
-          ?? prevModelId
-      }
-    selectProvider(
-      ModelMenuProviderSelection(
-        provider: providerRecord,
-        protocol: previous?.`protocol`,
-        modelId: prevModelId,
-        modelName: prevModelName
-      )
-    )
   }
 
   /// 立即发送指定队列消息：若智能体支持实时插入则直接并入当前轮次，否则由主机停止当前轮次并作为下一轮发送。
@@ -2936,8 +3085,9 @@ final class SessionModel {
   /// Answers a request; one that allows waits for Face ID first when the user asked for it.
   /// `note` goes with an option that takes one, such as what to change in a plan.
   func answer(requestId: String, optionId: String, allows: Bool, note: String? = nil) {
-    guard isOpenRequest(requestId: requestId) else { return }
+    guard isOpenRequest(requestId: requestId), let finish = RequestStore.beginAnswer(host, id, requestId) else { return }
     run {
+      defer { finish() }
       if allows {
         guard await AppLock.mayAllow(), self.isOpenRequest(requestId: requestId) else { return }
       }
@@ -2947,8 +3097,11 @@ final class SessionModel {
 
   /// Answers an ask's questions together; none skips them all.
   func answer(requestId: String, answers: [QuestionAnswer]) {
-    guard isOpenRequest(requestId: requestId) else { return }
-    run { try await self.host.client.respondToQuestions(self.id, requestId: requestId, answers: answers) }
+    guard isOpenRequest(requestId: requestId), let finish = RequestStore.beginAnswer(host, id, requestId) else { return }
+    run {
+      defer { finish() }
+      try await self.host.client.respondToQuestions(self.id, requestId: requestId, answers: answers)
+    }
   }
 
   /// Answers an agent's request to use a mobile device; allowing waits for Face ID first when the

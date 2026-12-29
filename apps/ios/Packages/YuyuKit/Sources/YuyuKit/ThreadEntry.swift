@@ -509,17 +509,25 @@ extension ToolEntry {
     return .safe
   }
 
+  /// Common gate for shortcuts. Each surface must also check that it shows the whole request.
+  public var allowsQuickApproval: Bool {
+    guard let permission, permissionResult == nil, permission.mustAsk != true,
+      permission.clippedDetails?.isEmpty != false, effectivePermissionRisk == .safe
+    else { return false }
+    return !AskedSubject(self).isCut
+  }
+
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
   public var isBatchSafePermission: Bool { isBatchSafePermission(folder: nil) }
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
   /// one whose line in the batch's list says all it allows.
   public func isBatchSafePermission(folder: String? = nil) -> Bool {
-    guard let permission, permissionResult == nil, !asksForAccess else { return false }
+    guard let permission, allowsQuickApproval, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).originalFitsLine else { return false }
+    guard AskedSubject(self, folder: folder).originalFitsLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 
@@ -829,6 +837,8 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var options: [Option]
   /// Absent on older hosts. An empty list confirms that all details arrived in full.
   public var clippedDetails: [String]?
+  /// User rules require reviewing each request. Older computers omit this flag.
+  public var mustAsk: Bool?
   /// An ask's questions, answered together; `options` then holds the first question's choices for
   /// a client that does not know them.
   public var questions: [PendingQuestion]?
@@ -845,11 +855,12 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public init(
     requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
     elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil,
-    reason: String? = nil, clippedDetails: [String]? = nil
+    reason: String? = nil, clippedDetails: [String]? = nil, mustAsk: Bool? = nil
   ) {
     self.requestId = requestId
     self.options = options
     self.clippedDetails = clippedDetails
+    self.mustAsk = mustAsk
     self.questions = questions
     self.plan = plan
     self.elicitation = elicitation

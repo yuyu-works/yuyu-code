@@ -23,6 +23,25 @@ extension TaskFlowLayout.Metrics {
   }
 }
 
+/// The state shared by the overview's chart and its selected-step detail.
+struct TaskStepFacts {
+  let step: WorkflowStep
+  let state: StepState
+  let round: RoundView?
+  let pick: StepPick?
+
+  init?(_ view: TaskView, _ stepId: String) {
+    guard let step = view.workflow.steps.first(where: { $0.id == stepId }) else { return nil }
+    self.step = step
+    state = view.steps.first { $0.id == stepId }?.state ?? .notReached
+    let last = view.lastRound(of: stepId)
+    round = last
+    let current = last?.state == .stopped ? nil : last
+    let waiting = view.waiting.first { $0.stepId == stepId }
+    pick = current?.by ?? waiting?.pick?.by ?? view.pins[stepId] ?? last?.by
+  }
+}
+
 /// A workflow's steps as a chart on a dotted card, from the conversation that started it down to
 /// where its result goes: who does each and how it stands, with the arrows between them, those
 /// back dashed at the side with how often they may be taken. As high as it is, since the page
