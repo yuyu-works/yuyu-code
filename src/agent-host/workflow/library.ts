@@ -783,7 +783,11 @@ export class WorkflowLibrary {
       throw invalidParams(t('workflow.tooLarge'))
     }
     const parsed = parseWorkflow(text, this.deps.log)
-    if (!parsed.workflow) {
+    // Only a new, unapproved draft may have field errors. File-level problems (malformed
+    // YAML, aliases or a non-mapping root) still prevent writing anything.
+    const draft =
+      params.workflowId === undefined && approve === false && parsed.problems.every((p) => p.at)
+    if (!parsed.workflow && !draft) {
       const problem = parsed.problems[0]
       throw invalidParams(
         problem
@@ -812,7 +816,7 @@ export class WorkflowLibrary {
       this.markReplaced(nextRecord, text)
       this.data.entries[id] = nextRecord
     } else {
-      id = await this.publishNew(parsed.workflow.name, text)
+      id = await this.publishNew(parsed.workflow?.name ?? 'workflow', text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
     }
 
