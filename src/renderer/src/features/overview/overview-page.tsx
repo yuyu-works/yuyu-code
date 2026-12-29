@@ -94,6 +94,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { isInboxItemSessionArchived } from '@renderer/features/inbox/senders-model'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { PausedTitle } from '@renderer/components/paused-title'
 import {
@@ -251,7 +252,7 @@ interface MessageSentHold {
   item: AgentInboxItem
   updated: AgentInboxItem
   answer: AgentInboxAnswer
-  feedback: HomeMessageSentFeedback
+  feedback: HomeMessageSentFeedback | 'restored'
   nextKey: string | null
 }
 
@@ -524,7 +525,9 @@ export default function OverviewPage() {
           ? t('home.sentDeclined')
           : messageSentHold.feedback === 'kept_default'
             ? t('home.sentKeptDefault')
-            : t('home.sentTitle')
+            : messageSentHold.feedback === 'restored'
+              ? t('inbox.status.restoredIdle')
+              : t('home.sentTitle')
     const detail = item.done?.label || defaultAgentInboxAnswerLabel(item, messageSentHold.answer)
     return { item, title, detail }
   }, [messageSentHold, i18n.language, t])
@@ -1224,6 +1227,9 @@ export default function OverviewPage() {
       if (msgBusyId) return
       const key = messageKey(item.id)
       const nextKey = nextReviewKeyAfter(key)
+      const archived =
+        item.autoArchiveSummary === true &&
+        isInboxItemSessionArchived(useSessionsStore.getState().byId[item.sessionId], item)
       setMsgBusyId(item.id)
       try {
         const updated =
@@ -1236,7 +1242,8 @@ export default function OverviewPage() {
           item,
           updated,
           answer,
-          feedback,
+          feedback:
+            archived && feedback === 'sent' && typeof answer === 'object' ? 'restored' : feedback,
           nextKey,
         })
         if (msgSentTimerRef.current !== null) clearTimeout(msgSentTimerRef.current)

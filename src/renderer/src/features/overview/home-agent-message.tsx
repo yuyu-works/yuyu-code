@@ -35,6 +35,7 @@ import {
   ProjectPathContext,
   useBotGrantedFileRoots,
 } from '@renderer/features/files/file-refs'
+import { isInboxItemSessionArchived } from '@renderer/features/inbox/senders-model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { Markdown } from '@renderer/features/session/markdown'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
@@ -486,6 +487,10 @@ export function HomeAgentMessageBody({
   onEnlarge,
 }: HomeAgentMessageBodyProps) {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
+  const archived = useSessionsStore(
+    (s) =>
+      item.autoArchiveSummary === true && isInboxItemSessionArchived(s.byId[item.sessionId], item),
+  )
   const displayItem = localizeAutoFailedInboxItem(item, i18n.language)
   const { links, facts } = useMessageDetails(displayItem)
   const hasVisualPreviews = Boolean(displayItem.options?.some((o) => Boolean(o.preview)))
@@ -511,6 +516,7 @@ export function HomeAgentMessageBody({
       <div className="k-ov-stage-scroll">
         <div className="k-ov-stage-inner">
           {header}
+          {archived && <p className="k-ov-nonblocking-hint">{t('inbox.meta.sessionArchived')}</p>}
 
           {item.context && (
             <HomeContextMarkdown
@@ -621,7 +627,9 @@ export function HomeAgentMessageBody({
       <StageActionDock
         noteRef={isQuestion ? undefined : replyRef}
         noteValue={isQuestion ? undefined : draft.text}
-        notePlaceholder={t('workbench.stage.notePlaceholder')}
+        notePlaceholder={
+          archived ? t('inbox.reply.archivedPlaceholder') : t('workbench.stage.notePlaceholder')
+        }
         noteDisabled={busy}
         onNoteChange={isQuestion ? undefined : (text) => onDraftChange({ text })}
         onNoteEnter={isQuestion ? undefined : onSend}

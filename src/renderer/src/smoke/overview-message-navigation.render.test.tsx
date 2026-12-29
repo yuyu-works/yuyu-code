@@ -5,6 +5,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { openInboxItem } from '@renderer/features/inbox/inbox-store'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -40,7 +41,8 @@ async function renderOverview(width: number) {
   return container
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await applyLanguage('en')
   seedStores()
   useSessionsStore.getState().setAll([])
   useTasksStore.setState({ summaries: {}, views: {}, hosts: {} })
@@ -96,6 +98,7 @@ it('replaces a Review receipt and cancels its scheduled advance to the next row'
     fireEvent.click(archive)
   })
   expect(container.querySelector('.k-ov-sent')).toBeTruthy()
+  expect(container.textContent).not.toContain('Session restored')
   act(() => {
     expect(openInboxItem('c', null, 'session-c')).toBe(true)
   })
@@ -104,4 +107,20 @@ it('replaces a Review receipt and cancels its scheduled advance to the next row'
     await vi.advanceTimersByTimeAsync(1500)
   })
   expect(title()).toBe('Summary c')
+})
+
+it('prefers the live session to a stale archive snapshot in Review', async () => {
+  seedStores()
+  const item = { ...summary('a', 3), sessionId: 'finished' }
+  useAgentInboxStore.setState({ byId: { a: item } })
+  expect(openInboxItem(item.id, null, item.sessionId)).toBe(true)
+  const container = await renderOverview(1200)
+  const placeholder = () => container.querySelector('.k-ov-note-input')?.getAttribute('placeholder')
+  expect(container.querySelector('.k-ov-detail-title')?.textContent).toBe(item.title)
+  expect(placeholder()).toBe('Optional note or revision feedback…')
+  const detail = () => container.querySelector('.k-ov-stage-inner')?.textContent
+  expect(detail()).not.toContain('Session archived')
+  await act(async () => useSessionsStore.getState().setAll([]))
+  expect(placeholder()).toBe('Reply to restore and keep going…')
+  expect(detail()).toContain('Session archived')
 })
