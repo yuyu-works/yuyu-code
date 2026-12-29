@@ -711,16 +711,10 @@ export class RemoteBotHandoffs {
     ) {
       return this.remoteBotsCache.items
     }
-    const resolveHostId = (query: string): string | undefined => {
-      const cached = this.remoteBotsCache?.items
-      if (!cached) return undefined
-      const exact = cached.find((item) => item.hostId === query)
-      if (exact) return exact.hostId
-      const lower = query.trim().toLowerCase()
-      return cached.find((item) => item.hostName.trim().toLowerCase() === lower)?.hostId
-    }
+    // Only a stable id can narrow discovery before reading the current display names.
     const targetHostId =
-      options?.hostId ?? (options?.host !== undefined ? resolveHostId(options.host) : undefined)
+      options?.hostId ??
+      this.remoteBotsCache?.items.find((item) => item.hostId === options?.host)?.hostId
     if (targetHostId === undefined) {
       let pending = this.listRemoteInFlight
       if (!pending) {
@@ -753,9 +747,10 @@ export class RemoteBotHandoffs {
       const items = await pending
       if (options?.host !== undefined) {
         const lower = options.host.trim().toLowerCase()
-        const matched = items.find(
-          (item) => item.hostId === options.host || item.hostName.trim().toLowerCase() === lower,
-        )
+        const named = items.filter((item) => item.hostName.trim().toLowerCase() === lower)
+        const matched =
+          items.find((item) => item.hostId === options.host) ??
+          (named.length === 1 ? named[0] : undefined)
         if (matched && !matched.online) {
           // Retry with explicit hostId so standby on-demand hosts can wake cleanly.
           const wokeAnswer = await this.host.callRemote({
