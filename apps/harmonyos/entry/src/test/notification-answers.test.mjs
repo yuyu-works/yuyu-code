@@ -90,7 +90,7 @@ function phone(overrides = {}, beforeOpen = () => {}) {
     const Ability = part('entryability/EntryAbility.ets', '  private extractWantStringParams', '  private captureDemoLaunch', {
       NOTIFICATION_INLINE_REPLY_KEY: 'kettuReplyText',
     });
-    const fakeLock = { snapshot: () => ({ locked: false }), nowMs: () => 1_000 };
+    const fakeLock = { snapshot: () => ({ locked: false }), nowMs: () => 1_000, lockCount: 0 };
     const Incoming = part('entryability/EntryAbility.ets', '  private captureIncomingWant', '\n}\n', {
       ...kit, ...keys, AppStorage, notificationController: controller, securityLock: fakeLock,
       SYSTEM_SHARE_ACTION: 'ohos.want.action.sendData',
@@ -109,7 +109,10 @@ function phone(overrides = {}, beforeOpen = () => {}) {
       globalNeedItems: () => items,
       pendingAsksBySession: {},
       readingPendingAsks: id => store.pendingAsksBySession[id]?.loading === true,
+      waitForPendingAsks: async () => undefined,
       isHostConnected: () => store.online,
+      generation: 1,
+      hostConnectionGeneration: () => store.generation,
       owner: 'person-a',
       pairings: new Map(),
       inboxNotes: new Map(),
@@ -1469,8 +1472,9 @@ test('a late failed reply keeps its draft without covering the newer notificatio
   assert.equal(app.store.inboxNotes.get(key)?.text, 'On dev');
 });
 
-test('a notification cannot answer a cached request during a background read or after it failed', async () => {
-  for (const state of ['failed', 'background', 'stale']) {
+// yuyu: A failed read can leave the same request on screen. The notification still identifies its exact contents.
+test('a matching notification can answer a retained request after a failed read', async () => {
+  for (const state of ['failed', 'stale']) {
     const on = phone();
     const app = on.start([permission()]);
     await app.post(app.items);
@@ -1478,14 +1482,87 @@ test('a notification cannot answer a cached request during a background read or 
       requests: [app.items[0].request], loading: false,
       failure: state === 'failed' ? 'timeout' : undefined, readKey: state === 'stale' ? '' : 'known',
     };
-    app.store.readingPendingAsks = id => id === 'mac/s1' && state === 'background';
     await app.press(on.button('notifActionAllowOnce'));
-    assert.deepEqual(app.done, [['need', 'mac', 'mac/s1::req-1']]);
+    assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'yes']], state);
   }
 });
 
-test('a notification cannot answer a previous round while the new requests are loading', async () => {
-  for (const when of ['before tap', 'before write', 'other session']) {
+async function pressDuringRead(change) {
+  const on = phone();
+  const replying = change === 'reply';
+  const app = on.start([replying ? question() : permission()]);
+  await app.post(app.items);
+  const id = 'mac/s1';
+  const entered = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  const waits = [];
+  const arriving = change === 'arrived';
+  if (arriving) app.items.length = 0;
+  // A background read can be in flight while the retained card's loading flag is false.
+  let reading = true;
+  app.store.pendingAsksBySession[id] = { requests: app.items.map(it => it.request), loading: arriving, readKey: 'old' };
+  app.store.readingPendingAsks = session => session === id && reading;
+  app.store.waitForPendingAsks = session => {
+    waits.push(session);
+    entered.resolve(session);
+    return read.promise;
+  };
+  const action = replying ? 'notifActionReply' : change === 'deny' ? 'notifActionDeny' : 'notifActionAllowOnce';
+  const pressing = app.press(on.button(action), replying ? 'use dev' : undefined);
+  assert.equal(await Promise.race([entered.promise, pressing.then(() => 'finished early')]), id, change);
+  assert.deepEqual(app.done, [], change);
+  if (arriving) app.items.push(permission());
+  if (change === 'changed' || change === 'changed after leaving') {
+    app.items[0].request.entry.permission = { ...PERMISSION, rawInput: 'npm run release' };
+  }
+  if (change === 'gone') app.items.length = 0;
+  if (change === 'locked') app.page.security.locked = true;
+  if (change === 'account') app.store.owner = 'person-b';
+  if (change === 'pairing') app.store.pairings.set('mac', 'replacement');
+  if (change === 'connection') app.store.generation++;
+  if (change === 'left' || change === 'changed after leaving') app.page.navStack = [{ id: 42 }];
+  if (change !== 'timeout') {
+    reading = false;
+    app.store.pendingAsksBySession[id] = {
+      requests: app.items.map(it => it.request), loading: false, readKey: change === 'failed' ? '' : 'new',
+    };
+  }
+  read.resolve(change === 'timeout' ? 'Request timed out' : undefined);
+  await pressing;
+  assert.deepEqual(waits, [id], change);
+  return app.done;
+}
+
+test('a notification waits for its own read and answers the exact request once', async () => {
+  for (const change of ['same', 'arrived', 'failed', 'left']) {
+    assert.deepEqual(await pressDuringRead(change), [['permission', 'mac/s1', 'req-1', 'yes']], change);
+  }
+  assert.deepEqual(await pressDuringRead('deny'), [['permission', 'mac/s1', 'req-1', 'no']]);
+  assert.deepEqual(await pressDuringRead('reply'), [['question', 'mac/s1', 'ask-1', 'use dev']]);
+});
+
+test('a changed or missing request opens its original inbox item unless the user left', async () => {
+  for (const change of ['changed', 'gone']) {
+    assert.deepEqual(await pressDuringRead(change), [['need', 'mac', 'mac/s1::req-1']], change);
+  }
+  assert.deepEqual(await pressDuringRead('changed after leaving'), []);
+});
+
+test('a read cannot carry a notification decision across a lock, account, pairing or connection change', async () => {
+  for (const change of ['locked', 'account', 'pairing', 'connection']) {
+    const done = await pressDuringRead(change);
+    assert.ok(!done.some(([action]) => action === 'permission'), change);
+  }
+});
+
+test('a notification wait timeout explains the failure and leaves the original item open to retry', async () => {
+  const done = await pressDuringRead('timeout');
+  assert.deepEqual(done.filter(([action]) => action === 'toast'), [['toast', 'Request timed out']]);
+  assert.deepEqual(done.filter(([action]) => action !== 'toast'), [['need', 'mac', 'mac/s1::req-1']]);
+});
+
+test('a notification rechecks a new read before writing and ignores other sessions', async () => {
+  for (const when of ['before write', 'other session']) {
     const on = phone();
     const app = on.start([permission()]);
     await app.post(app.items);

@@ -833,13 +833,14 @@ final class NotificationsModel {
 
   /// Removes delivered non-request message notifications for a computer (and optionally a specific
   /// session) once read on any device. Permission/request notifications stay untouched.
-  func clearMessageNotifications(hostId: String, sessionId: String?) async {
+  func clearMessageNotifications(hostId: String, sessionId: String?, through: Date? = nil) async {
     guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
-    let ids = await center.deliveredNotifications().map(\.request)
-      .filter { request in
-        guard let notice = Self.notice(of: request.content, opener: opener) else { return false }
+    let ids = await center.deliveredNotifications()
+      .filter { notification in
+        if let through, notification.date > through { return false }
+        guard let notice = Self.notice(of: notification.request.content, opener: opener) else { return false }
         guard notice.host == signingId, notice.typed == nil else { return false }
         if let sessionId, notice.sessionId != sessionId { return false }
         switch notice.kind {
@@ -849,7 +850,7 @@ final class NotificationsModel {
           return false
         }
       }
-      .map(\.identifier)
+      .map(\.request.identifier)
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
   }
 

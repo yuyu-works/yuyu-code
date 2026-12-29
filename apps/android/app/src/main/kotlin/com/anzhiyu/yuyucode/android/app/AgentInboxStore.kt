@@ -1,7 +1,9 @@
 package com.anzhiyu.yuyucode.android.app
 
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,6 +20,8 @@ import com.anzhiyu.yuyucode.kit.client.agentInboxListResponse
 import com.anzhiyu.yuyucode.kit.client.agentInboxMute
 import com.anzhiyu.yuyucode.kit.client.agentInboxRemoveSender
 import com.anzhiyu.yuyucode.kit.client.agentInboxRestoreSender
+import com.anzhiyu.yuyucode.kit.client.AgentInboxReadReceipt
+import com.anzhiyu.yuyucode.kit.client.agentInboxMarkAllReadPlaced
 import com.anzhiyu.yuyucode.kit.client.agentInboxMarkRead
 import com.anzhiyu.yuyucode.kit.client.agentInboxReopen
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -35,6 +39,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.applyAgentInboxEvent
 import com.anzhiyu.yuyucode.kit.model.applyAgentInboxList
+import com.anzhiyu.yuyucode.kit.model.applyAgentInboxMarkAllRead
 import com.anzhiyu.yuyucode.kit.model.defaultAgentInboxAnswerLabel
 import com.anzhiyu.yuyucode.kit.model.removeAgentInboxHost
 
@@ -56,6 +61,9 @@ data class InboxReplyDraft(
 
 internal fun AgentInboxItem.matchesInboxReview(reviewed: AgentInboxItem): Boolean =
     copy(unread = reviewed.unread, updatedAt = reviewed.updatedAt) == reviewed
+
+private fun HostModel.ownsInbox(epoch: Long): Boolean = scopeJob?.isActive != false && !isDeviceForgotten &&
+    state.value.connectionEpoch == epoch && app?.let { it.hostById(id) === this } != false
 
 /** Use the very same visibility rules on the tab, in the list and when opening old links. */
 internal fun AgentInboxStoreState.visibleInboxThreads(
@@ -139,14 +147,22 @@ class AgentInboxStore(
     private val senderReads = mutableMapOf<ListRead, String>()
     private class PendingWrite(val host: HostModel, val item: AgentInboxItem) {
         val epoch = host.state.value.onlineEpoch
+        var coveredRead: CompletableDeferred<Boolean>? = null
     }
     private val pending = mutableMapOf<DraftKey, PendingWrite>()
+
+    private class PossibleEcho(val order: Long, val state: AgentInboxStoreState, val list: ListRead?)
+    private class AllRead(val host: HostModel, val epoch: Long) {
+        val active = mutableStateOf<ListRead?>(null)
+        var through = 0L
+        var early: PossibleEcho? = null
+    }
+    private val allReads = mutableStateMapOf<String, AllRead>()
 
     /** A list fills in untouched rows. Events and optimistic writes own the rest. */
     suspend fun load(host: HostModel) {
         val epoch = host.state.value.onlineEpoch ?: return
-        fun current() = host.scopeJob?.isActive != false && !host.isDeviceForgotten &&
-            host.state.value.onlineEpoch == epoch && host.app?.let { it.hostById(host.id) === host } != false
+        fun current() = host.isOnline && host.ownsInbox(epoch)
         val read = ListRead()
         synchronized(this) {
             if (!current()) return
@@ -197,17 +213,41 @@ class AgentInboxStore(
 
     /** Applies one live `agentInbox.changed` event emitted by [hostId]. */
     @Synchronized
-    fun receive(hostId: String, payload: AgentInboxChangedPayload) {
-        reads[hostId]?.record(payload)
-        for ((changes, id) in senderReads) if (id == hostId) changes.record(payload)
-        payload.removedId?.let { drafts.remove(DraftKey(hostId, it)) }
-        _state.value = applyAgentInboxEvent(_state.value, hostId, payload)
+    fun receive(hostId: String, payload: AgentInboxChangedPayload, order: Long = 0L) {
+        // A locally initiated allRead has no item IDs. Never apply it to mail that arrived
+        // during the write, or let it turn a concurrent list read into another mark-all.
+        val owner = allReads[hostId]
+        val event = if (owner != null && owner.consumeEcho(payload.allRead == true, order)) {
+            payload.copy(allRead = null)
+        } else payload
+        reads[hostId]?.record(event)
+        for ((changes, id) in senderReads) if (id == hostId) changes.record(event)
+        event.removedId?.let { drafts.remove(DraftKey(hostId, it)) }
+        _state.value = applyAgentInboxEvent(_state.value, hostId, event)
+    }
+
+    private fun AllRead.consumeEcho(allRead: Boolean, order: Long): Boolean {
+        if (!host.ownsInbox(epoch)) {
+            allReads.remove(host.id)
+            return false
+        }
+        val write = active.value
+        val earlier = order > 0 && order <= through
+        if (order >= through) through = 0L
+        if (write == null && through == 0L) allReads.remove(host.id)
+        if (!allRead) return false
+        if (earlier) return true
+        if (write == null || write.allRead) return false
+        early = PossibleEcho(order, _state.value, reads[host.id])
+        write.allRead = true
+        return true
     }
 
     /** Drops cached inbox items and ephemeral state belonging to a removed host. */
     @Synchronized
     fun removeHost(hostId: String) {
         reads.remove(hostId)
+        allReads.remove(hostId)
         senderReads.values.removeAll { it == hostId }
         pending.keys.removeAll { it.hostId == hostId }
         drafts.keys.filter { it.hostId == hostId }.forEach { drafts.remove(it) }
@@ -371,6 +411,102 @@ class AgentInboxStore(
         else for (item in thread.allItems) if (item.unread) markRead(host, item.id)
     }
 
+    internal fun canMarkAllRead(host: HostModel, epoch: Long?): Boolean {
+        if (epoch == null || !host.isOnline || !host.ownsInbox(epoch)) return false
+        val owner = allReads[host.id]
+        return owner == null || owner.host !== host || owner.epoch != epoch || owner.active.value == null
+    }
+
+    @Synchronized
+    internal fun markAllRead(hosts: List<HostModel>) {
+        for (host in hosts) {
+            val epoch = host.state.value.onlineEpoch ?: continue
+            if (!canMarkAllRead(host, epoch)) continue
+            val owner = allReads[host.id]?.takeIf { it.host === host && it.epoch == epoch } ?: AllRead(host, epoch)
+            val before = _state.value
+            val result = applyAgentInboxMarkAllRead(before, host.id)
+            if (result.affectedHosts.isEmpty()) continue
+            val changes = ListRead()
+            owner.active.value = changes
+            allReads[host.id] = owner
+            senderReads[changes] = host.id
+            val ids = before.hostItems(host.id).filter { it.unread }.map { it.id }
+            reads[host.id]?.changed?.addAll(ids)
+            // Earlier individual reads are already optimistic. A lost individual receipt
+            // cannot make those items unread again if this computer-wide write succeeds.
+            val covered = CompletableDeferred<Boolean>()
+            for (write in pending.values) {
+                if (write.host === host && write.epoch == epoch && !write.item.unread) write.coveredRead = covered
+            }
+            for (id in ids) {
+                pending[DraftKey(host.id, id)] = PendingWrite(host, result.state.itemFor(host.id, id)!!)
+            }
+            _state.value = result.state
+            scope.launch {
+                var receipt: AgentInboxReadReceipt? = null
+                try {
+                    if (host.isOnline && host.ownsInbox(epoch) && allReads[host.id] === owner) {
+                        receipt = host.client.agentInboxMarkAllReadPlaced()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Only this computer's unchanged, unconfirmed items need rolling back.
+                } finally {
+                    finishMarkAll(owner, changes, ids, before, result.state, receipt)
+                    covered.complete(receipt != null || changes.allRead)
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun finishMarkAll(
+        owner: AllRead, changes: ListRead, ids: List<String>, before: AgentInboxStoreState,
+        optimistic: AgentInboxStoreState, receipt: AgentInboxReadReceipt?,
+    ) {
+        val host = owner.host
+        senderReads.remove(changes)
+        for (id in ids) {
+            val key = DraftKey(host.id, id)
+            if (pending[key]?.item === optimistic.itemFor(host.id, id)) pending.remove(key)
+        }
+        if (allReads[host.id] !== owner) return
+        owner.active.value = null
+        // Losing connectivity alone still requires rollback. A new connection owns its own list.
+        if (!host.ownsInbox(owner.epoch)) {
+            allReads.remove(host.id)
+            return
+        }
+        reads[host.id]?.changed?.addAll(ids)
+        if (receipt != null && receipt.count > 0 && !changes.allRead) {
+            owner.through = maxOf(owner.through, receipt.place ?: 0L)
+        }
+        if (owner.through == 0L) allReads.remove(host.id)
+        val early = owner.early
+        owner.early = null
+        // A different device's event can be delivered while our reply waits for this coroutine.
+        // Only what was present at that event can be read by it.
+        if (early != null && receipt != null &&
+            (receipt.count == 0 || early.order > (receipt.place ?: Long.MAX_VALUE))
+        ) {
+            if (reads[host.id] === early.list) early.list?.allRead = true
+            val state = _state.value
+            _state.value = state.copy(byKey = state.byKey.mapValues { (key, row) ->
+                if (row.hostId == host.id && row.item.unread && row.item === early.state.byKey[key]?.item) {
+                    row.copy(item = row.item.copy(unread = false))
+                } else row
+            })
+        }
+        if (receipt != null || changes.allRead) return
+        val state = _state.value
+        _state.value = state.copy(byKey = state.byKey.mapValues { (key, row) ->
+            if (row.hostId == host.id && row.item.id !in changes.changed && row.item === optimistic.byKey[key]?.item) {
+                before.byKey[key] ?: row
+            } else row
+        })
+    }
+
     internal suspend fun setMuted(host: HostModel, thread: InboxSenderThread): Result<Unit> =
         withSender(host, thread) { changes ->
             val muted = host.client.agentInboxMute(thread.sender, !thread.isMuted)
@@ -446,7 +582,10 @@ class AgentInboxStore(
                 replaceIfCurrent(host, optimistic, prev)
                 throw e
             } catch (_: Throwable) {
-                replaceIfCurrent(host, optimistic, prev)
+                val covered = synchronized(this@AgentInboxStore) {
+                    pending[DraftKey(host.id, itemId)]?.takeIf { it.item === optimistic }?.coveredRead
+                }
+                replaceIfCurrent(host, optimistic, if (covered?.await() == true) optimistic else prev)
             }
         }
     }

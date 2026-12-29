@@ -283,6 +283,29 @@ private func sampleInboxItemJSON(
     #expect(channel.methods == ["agentInbox.list", "agentInbox.markAllRead"])
   }
 
+  @Test func markAllReadKeepsItsPositionInTheHostEventStream() async throws {
+    struct MarkedHost: HostChannel {
+      let expected: UUID
+      func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        Issue.record("The channel dropped the request mark")
+        return ["count": 0]
+      }
+      func request(_ method: String, _ params: JSONValue, mark: UUID) async throws
+        -> (result: JSONValue, marked: Bool)
+      {
+        #expect(method == "agentInbox.markAllRead")
+        #expect(params == .object([:]))
+        #expect(mark == expected)
+        return (["count": 2], true)
+      }
+    }
+    let mark = UUID()
+    let client = HostClient(channel: AskingChannel(MarkedHost(expected: mark)))
+    let reply = try await client.agentInboxMarkAllRead(mark: mark)
+    #expect(reply.marked && reply.count == 2)
+  }
+
   @Test func decodesAgentInboxChangedHostEvents() throws {
     let itemEvent = try HostEvent(json: [
       "type": "agentInbox.changed",
@@ -467,6 +490,130 @@ private func sampleInboxItemJSON(
     #expect(state.items["changed/msg-1"]?.item == done)
     #expect(state.items["gone/msg-1"] == nil)
     #expect(state.items["unchanged/msg-1"]?.item == original)
+  }
+
+  @Test func aLocalAllReadEventOnlyConfirmsTheOriginalBatchInEitherOrder() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let incoming = try sampleInboxItemJSON(id: "new").decode(as: AgentInboxItem.self)
+    for eventFirst in [true, false] {
+      var state = AgentInboxReducerState()
+      for id in ["a", "b", "offline"] { state.applyList(hostId: id, items: [original]) }
+      let started = state.beginMarkAllRead(hostId: "a")
+      let token = try #require(started)
+      #expect(state.items["a/msg-1"]?.item.unread == false)
+      state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(item: incoming))
+      let duplicate = state.beginMarkAllRead(hostId: "a")
+      #expect(duplicate == nil)
+      if !eventFirst { state.finishMarkAllRead(hostId: "a", token: token, count: 1, marked: true) }
+      state.markAllReadAnswered(hostId: "a", mark: UUID())
+      let external = state.applyEvent(hostId: "b", event: AgentInboxChangedEvent(allRead: true))
+      let local = state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(external && !local)
+      if eventFirst { state.finishMarkAllRead(hostId: "a", token: token, count: nil) }
+      else { state.markAllReadAnswered(hostId: "a", mark: token) }
+      #expect(state.items["a/msg-1"]?.item.unread == false)
+      #expect(state.items["a/new"]?.item == incoming)
+      #expect(state.items["b/msg-1"]?.item.unread == false)
+      #expect(state.items["offline/msg-1"]?.item == original)
+      // A later read on another device still applies to this computer.
+      state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(state.items["a/new"]?.item.unread == false)
+    }
+  }
+
+  @Test func anAbsentLocalEventCannotConsumeAnExternalReadAfterTheAnswer() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let incoming = try sampleInboxItemJSON(id: "new").decode(as: AgentInboxItem.self)
+    for markFirst in [true, false] {
+      var state = AgentInboxReducerState()
+      state.applyList(hostId: "a", items: [original])
+      let started = state.beginMarkAllRead(hostId: "a")
+      let token = try #require(started)
+      if markFirst { state.markAllReadAnswered(hostId: "a", mark: token) }
+      state.finishMarkAllRead(hostId: "a", token: token, count: 1, marked: true)
+      if !markFirst { state.markAllReadAnswered(hostId: "a", mark: token) }
+      state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(item: incoming))
+      let external = state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(external)
+      #expect(state.unreadItems(hostId: "a").isEmpty)
+    }
+  }
+
+  @Test func markAllReadFailureRestoresOnlyItsOwnUnconfirmedReads() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let other = try sampleInboxItemJSON(id: "other").decode(as: AgentInboxItem.self)
+    let removed = try sampleInboxItemJSON(id: "gone").decode(as: AgentInboxItem.self)
+    var state = AgentInboxReducerState()
+    for id in ["a", "b"] { state.applyList(hostId: id, items: [original, other, removed]) }
+    let first = state.beginMarkAllRead(hostId: "a")
+    let second = state.beginMarkAllRead(hostId: "b")
+    let a = try #require(first)
+    let b = try #require(second)
+    state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(removedId: removed.id))
+    state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(removedId: other.id))
+    state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(item: other))
+    let current = ScopedAgentInboxItem(hostId: "a", item: other)
+    state.markRead(current)
+    let newer = state.pendingReadToken(for: current)
+    state.finishMarkAllRead(hostId: "b", token: b, count: 0)
+    state.finishMarkAllRead(hostId: "a", token: a, count: nil)
+    #expect(state.items["a/msg-1"]?.item == original)
+    #expect(state.items["a/gone"] == nil)
+    #expect(state.items["a/other"]?.item.unread == false)
+    #expect(state.pendingReadToken(for: current) == newer)
+    #expect(state.unreadItems(hostId: "b").isEmpty)
+    state.applyEvent(hostId: "b", event: AgentInboxChangedEvent(item: original))
+    state.applyEvent(hostId: "b", event: AgentInboxChangedEvent(allRead: true))
+    #expect(state.unreadItems(hostId: "b").isEmpty)
+  }
+
+  @Test func anEarlierSingleReadCanOnlyRollBackIfTheWholeInboxReadAlsoFails() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let second = try sampleInboxItemJSON(id: "other").decode(as: AgentInboxItem.self)
+    let first = ScopedAgentInboxItem(hostId: "a", item: original)
+    for singleFirst in [true, false] {
+      for success in [true, false] {
+        var state = AgentInboxReducerState()
+        state.applyList(hostId: "a", items: [original, second])
+        state.markRead(first)
+        let started = state.beginMarkAllRead(hostId: "a")
+        let token = try #require(started)
+        if singleFirst {
+          state.restoreUnread(first)
+          #expect(state.items[first.id]?.item.unread == false)
+        }
+        state.finishMarkAllRead(hostId: "a", token: token, count: success ? 2 : nil)
+        if !singleFirst {
+          #expect(state.items[first.id]?.item.unread == false)
+          state.restoreUnread(first)
+        }
+        #expect(state.pendingReadToken(for: first) == nil)
+        #expect(state.items[first.id]?.item.unread == !success)
+        #expect(state.items["a/other"]?.item.unread == !success)
+      }
+    }
+  }
+
+  @Test func reconnectOrRePairingInvalidatesAnOutstandingAllRead() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    for removing in [true, false] {
+      var state = AgentInboxReducerState()
+      state.applyList(hostId: "a", items: [original])
+      let started = state.beginMarkAllRead(hostId: "a")
+      let old = try #require(started)
+      if removing {
+        state.removeHost("a")
+        state.applyList(hostId: "a", items: [original])
+      } else {
+        state.cancelMarkAllRead(hostId: "a")
+      }
+      let next = state.beginMarkAllRead(hostId: "a")
+      let current = try #require(next)
+      state.finishMarkAllRead(hostId: "a", token: old, count: nil)
+      #expect(state.items["a/msg-1"]?.item.unread == false)
+      state.finishMarkAllRead(hostId: "a", token: current, count: nil)
+      #expect(state.items["a/msg-1"]?.item == original)
+    }
   }
 
   @Test func repeatedListsDoNotCancelOrDuplicateAReadInFlight() throws {

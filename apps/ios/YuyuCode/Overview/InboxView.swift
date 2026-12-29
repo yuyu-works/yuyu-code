@@ -158,8 +158,12 @@ struct InboxView: View {
     let teamWaiting = app.teamInstancesEnabled && !app.teams.waiting.isEmpty
     let teamHandled = app.teamInstancesEnabled && !app.teams.handled.isEmpty
     List {
-      TabTitle(Text("Inbox"))
-        .plainRow()
+      TabTitle(Text("Inbox")) {
+        if !app.agentInbox.markAllReadHosts(in: threads).isEmpty {
+          GlassButton(.checkDouble, label: "Mark all as read") { app.agentInbox.markAllRead() }
+        }
+      }
+      .plainRow()
       if teamWaiting {
         VStack(alignment: .leading, spacing: 0) {
           Text("Needs you")

@@ -466,6 +466,15 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
   }
   private var localReads: [String: LocalRead] = [:]
+  private struct AllReadBatch: Equatable, Sendable {
+    let token = UUID()
+    let reads: Set<UUID>
+    var earlier: Set<UUID>
+    var confirmed = false
+  }
+  private var allReadBatches: [String: AllReadBatch] = [:]
+  /// The RPC and the ordered stream can reach the main actor in either order.
+  private var allReadMarks: [String: UUID] = [:]
   /// Host ids that have completed at least one `agentInbox.list` sync.
   public var loadedHosts: Set<String>
   /// Muted senders per host, populated from `agentInbox.list` / `agentInbox.changed` / `agentInbox.mute`.
@@ -543,13 +552,15 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     applyList(hostId: hostId, items: newItems, muted: nil)
   }
 
-  /// Applies one live `agentInbox.changed` event from `hostId`.
-  public mutating func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
+  /// Returns true for a host-wide read from another device. A local read only covers its snapshot.
+  @discardableResult
+  public mutating func applyEvent(hostId: String, event: AgentInboxChangedEvent) -> Bool {
     if let muted = event.muted {
       mutedByHost[hostId] = Set(muted)
       supportsSenderActionsHosts.insert(hostId)
     }
-    if event.allRead == true {
+    let readWholeHost = event.allRead == true && !consumeAllReadEvent(hostId: hostId)
+    if readWholeHost {
       clearPendingReads(hostId: hostId)
       for (key, scoped) in items where scoped.hostId == hostId && scoped.item.unread {
         var copy = scoped
@@ -565,11 +576,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
     if let item = event.item {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
-      if localReads[scoped.id]?.matches(item) == true { return }
+      if localReads[scoped.id]?.matches(item) == true { return readWholeHost }
       localReads[scoped.id] = nil
       checkPendingReply(key: scoped.id, next: item)
       items[scoped.id] = scoped
     }
+    return readWholeHost
   }
 
   /// A notification or review link identifies a message, not the sender's newest post.
@@ -837,6 +849,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   public mutating func clearPendingReads(hostId: String) {
+    cancelMarkAllRead(hostId: hostId)
     localReads = localReads.filter { $0.value.original.hostId != hostId }
   }
 
@@ -880,6 +893,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// A late batch failure only owns the unread bit of the version it changed.
   @discardableResult
   public mutating func restoreUnread(_ snapshot: ScopedAgentInboxItem) -> Bool {
+    // The single read failed first. Keep the optimistic state until the covering batch settles.
+    if let token = pendingReadToken(for: snapshot), allReadBatches[snapshot.hostId]?.earlier.remove(token) != nil {
+      return false
+    }
     var expected = snapshot
     expected.item.unread = false
     guard finishRead(snapshot), items[snapshot.id] == expected else { return false }
@@ -899,6 +916,58 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       affected.insert(scoped.hostId)
     }
     return affected
+  }
+
+  public func pendingMarkAllRead(hostId: String) -> UUID? { allReadBatches[hostId]?.token ?? allReadMarks[hostId] }
+
+  private func readTokens(on hostId: String) -> Set<UUID> {
+    Set(localReads.values.compactMap { $0.original.hostId == hostId ? $0.token : nil })
+  }
+
+  /// A successful batch also confirms earlier reads. A later read of the same item has its own token.
+  public mutating func beginMarkAllRead(hostId: String) -> UUID? {
+    guard pendingMarkAllRead(hostId: hostId) == nil else { return nil }
+    let earlier = readTokens(on: hostId)
+    guard markAllRead(hostId: hostId).contains(hostId) else { return nil }
+    let batch = AllReadBatch(reads: readTokens(on: hostId), earlier: earlier)
+    allReadBatches[hostId] = batch
+    allReadMarks[hostId] = batch.token
+    return batch.token
+  }
+
+  /// No event after the answer in the stream can be the local allRead, even if its event was lost.
+  public mutating func markAllReadAnswered(hostId: String, mark: UUID) {
+    if allReadMarks[hostId] == mark { allReadMarks[hostId] = nil }
+  }
+
+  private mutating func consumeAllReadEvent(hostId: String) -> Bool {
+    guard allReadMarks.removeValue(forKey: hostId) != nil else { return false }
+    allReadBatches[hostId]?.confirmed = true
+    return true
+  }
+
+  /// A missing result is a failure unless the host's event has already confirmed the read.
+  @discardableResult
+  public mutating func finishMarkAllRead(hostId: String, token: UUID, count: Int?, marked: Bool = false) -> Bool {
+    guard let batch = allReadBatches[hostId], batch.token == token else { return false }
+    allReadBatches[hostId] = nil
+    let confirmed = batch.confirmed || count != nil
+    if !marked || (count ?? 0) == 0 { allReadMarks[hostId] = nil }
+    for read in localReads.values where batch.reads.contains(read.token) {
+      if confirmed {
+        finishRead(read.original)
+      } else if !batch.earlier.contains(read.token) {
+        restoreUnread(read.original)
+      }
+    }
+    return confirmed
+  }
+
+  public mutating func cancelMarkAllRead(hostId: String) {
+    if let token = pendingMarkAllRead(hostId: hostId) {
+      finishMarkAllRead(hostId: hostId, token: token, count: nil)
+    }
+    allReadMarks[hostId] = nil
   }
 
   /// Open non-blocking messages: non-deferred newest first (`createdAt` desc), followed by

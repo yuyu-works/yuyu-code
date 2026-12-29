@@ -263,6 +263,7 @@ function createIndexNoticeHarness(item, resolveImpl, lang = 'en') {
       globalNeedItems: () => [item],
       pendingAsksBySession: { [item.sessionId]: { requests: [item.request], loading: false } },
       readingPendingAsks: () => false,
+      hostConnectionGeneration: () => 1,
       workflowOwner: () => 'person', hostPairingKey: id => id, overviewResolutionScope: id => id,
       isHostConnected: () => true,
       showToast: (msg) => { toasts.push(msg); },
