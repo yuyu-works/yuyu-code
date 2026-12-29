@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
@@ -91,6 +92,21 @@ class InboxTargetTest {
         assertNull(resolveInboxTarget(listOf(hydrated), "home", "blocking:home/s2::pending", "s1"))
         assertNull(resolveInboxTarget(targets, "home", "inbox:expired", null))
         assertNull(resolveInboxTarget(targets, "home", "", null))
+    }
+
+    @Test
+    fun botQuestionsStayInTheInboxEvenWhenAReportBecomesTheLatestMessage() {
+        val question = AgentInboxItem(
+            id = "q", sessionId = "s", botId = "bot", kind = AgentInboxKind.HAND_OFF,
+            renderKind = AgentInboxRenderKind.QUESTION, title = "Choose the plan",
+        )
+        val report = question.copy(id = "r", kind = AgentInboxKind.REPORT, renderKind = AgentInboxRenderKind.REPORT)
+        val thread = InboxSenderThread("home", report.effectiveSender, report, listOf(question), false, true)
+        assertFalse(thread.opensBotChat())
+        assertFalse(thread.copy(isMuted = true).opensBotChat())
+        assertFalse(thread.copy(latest = question.copy(laterAt = 100.0), earlier = emptyList()).opensBotChat())
+        assertTrue(thread.copy(earlier = listOf(question.copy(status = AgentInboxStatus.DONE))).opensBotChat())
+        assertTrue(thread.copy(earlier = emptyList()).opensBotChat())
     }
 
     @Test

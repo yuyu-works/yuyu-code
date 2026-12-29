@@ -172,6 +172,12 @@ internal fun resolveInboxTarget(
     return matches.firstOrNull()?.key
 }
 
+/** A muted or deferred question is still answerable when the user opens its thread. */
+internal fun InboxSenderThread.opensBotChat(): Boolean =
+    sender.kind == AgentInboxSenderKind.BOT && allItems.none {
+        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN
+    }
+
 /** Keep a waiting hand-off reachable when the same sender posts a later status report. */
 internal fun InboxSenderThread.waitingMessage(nowMs: Long): AgentInboxItem? {
     if (isMuted) return null
@@ -383,7 +389,7 @@ internal fun InboxView(
     }
     fun open(row: OverviewReviewItem) {
         val thread = threadFor(row)
-        if (thread != null && thread.sender.kind == AgentInboxSenderKind.BOT && row.hostState.bot(thread.sender.id) != null) {
+        if (thread != null && thread.opensBotChat() && row.hostState.bot(thread.sender.id) != null) {
             app.agentInbox.markSenderRead(row.host, thread)
             onNavigate(AppRoute.BotPage(row.host.id, thread.sender.id))
         } else {
