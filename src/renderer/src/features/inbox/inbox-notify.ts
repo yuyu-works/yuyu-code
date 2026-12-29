@@ -21,8 +21,7 @@ import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownBotId, shownLayoutSessions, shownTaskId, useViewStore } from '@renderer/stores/view'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
-import { useInboxUiStore } from './inbox-store'
-import { inboxSenderHostKey, resolveItemSender } from './senders-model'
+import { inboxSenderHostKey, resolveItemSender, useInboxUiStore } from './inbox-store'
 
 /** Max wait for an `agentInbox.changed` auto item when the `AttentionNotice` arrives first. */
 export const AUTO_INBOX_MATCH_WINDOW_MS = 400

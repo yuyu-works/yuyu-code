@@ -53,7 +53,11 @@ import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { RequestCardBody } from '@renderer/features/inbox/request-card'
-import { undoRequest, useRequestPause, type RequestUndoRecord } from '@renderer/features/inbox/request-actions'
+import {
+  undoRequest,
+  useRequestPause,
+  type RequestUndoRecord,
+} from '@renderer/features/inbox/request-actions'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import type { InboxRequestItem } from '@renderer/features/inbox/requests-model'
 import { useInboxNote } from '@renderer/features/inbox/use-inbox-note'
@@ -229,8 +233,12 @@ export function OverviewDetailPane({
     item.kind === 'chat' || item.kind === 'bot'
       ? (item.activitySession?.node.summary ?? item.idleNode?.summary ?? null)
       : null
-  const { draft: replyText, setDraft: setReplyText, sending, send: handleSendNote } =
-    useInboxNote(sessionSummary)
+  const {
+    draft: replyText,
+    setDraft: setReplyText,
+    sending,
+    send: handleSendNote,
+  } = useInboxNote(sessionSummary)
   const outputs = useOutputs(sessionSummary)
   const replica = useThreadsStore((s) =>
     sessionSummary ? s.replicas[sessionSummary.id] : undefined,
@@ -430,8 +438,11 @@ export function OverviewDetailPane({
             <span className="truncate" dir="auto">
               {lastAnswered.label}
             </span>
-            <button type="button" onClick={() => void handleUndo()}
-              title={lastAnswered.isDecision ? undefined : t('inbox.requests.pauseHint')}>
+            <button
+              type="button"
+              onClick={() => void handleUndo()}
+              title={lastAnswered.isDecision ? undefined : t('inbox.requests.pauseHint')}
+            >
               {lastAnswered.isDecision ? t('inbox.actions.undo') : t('inbox.requests.pause')}
             </button>
           </div>
@@ -458,7 +469,13 @@ export function OverviewDetailPane({
 
         {/* 2. Blocking waiting request card on top (reusing RequestCardBody with ProtectedSurface) */}
         {!isFlow && matchingRequests.length > 0 && (
-          <div ref={requestRef} tabIndex={-1} className="k-ov-ask" data-kettu-region="overview-request-card" {...handlers}>
+          <div
+            ref={requestRef}
+            tabIndex={-1}
+            className="k-ov-ask"
+            data-kettu-region="overview-request-card"
+            {...handlers}
+          >
             <PausedTitle pause={pause} />
             <p className="k-ov-ask__head">
               <em>{t('overview.tag.waiting')}</em>
@@ -473,7 +490,7 @@ export function OverviewDetailPane({
               item={matchingRequests[0]!}
               ts={ts}
               onAnswered={recordAnswered}
-              onAnswerFailed={(key) => setLastAnswered((prev) => prev?.key === key ? null : prev)}
+              onAnswerFailed={(key) => setLastAnswered((prev) => (prev?.key === key ? null : prev))}
               onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
               onClose={onClose}
             />

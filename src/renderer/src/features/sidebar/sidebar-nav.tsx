@@ -23,7 +23,8 @@ import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
-import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
@@ -94,6 +95,12 @@ export interface SidebarNavModel {
   openPage: (page: SidebarPageEntry) => void
 }
 
+export const OverviewBadgeSource = lazyPart(() =>
+  import('@renderer/features/overview/overview-model').then((m) => ({
+    default: m.OverviewBadgeSource,
+  })),
+)
+
 /**
  * Shared navigation state and live signals used by both the Classic sidebar list and the Activity
  * bar icon column so order, hidden pages, active highlight, and signals stay strictly in sync.
@@ -103,7 +110,7 @@ export function useSidebarNavModel(): SidebarNavModel {
   const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
   const pages = useSidebarPages()
   const routines = useRoutinesRow()
-  const overviewBadge = useOverviewNavBadge()
+  const overviewBadge = useOverviewUiStore((s) => s.navBadge)
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)

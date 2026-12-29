@@ -8,7 +8,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  agentInboxSenderKey,
   isArchivedInboxItem,
   sameAgentInboxSender,
   type AgentInboxItem,
@@ -33,7 +32,6 @@ import {
   botHost,
   botKey,
   rawBotId,
-  rawRoutineId,
   routineKey,
   sessionHost,
   sessionKeyForHost,
@@ -46,7 +44,13 @@ import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { useInboxUiStore, type InboxMessageTarget, type OptimisticInboxCommit } from './inbox-store'
+import {
+  inboxSenderHostKey,
+  resolveItemSender,
+  useInboxUiStore,
+  type InboxMessageTarget,
+  type OptimisticInboxCommit,
+} from './inbox-store'
 
 export interface InboxSenderRow {
   /** Stable key across hosts: `<hostKey>:<kind>:<rawId>`. */
@@ -164,20 +168,6 @@ export function userReplyTextOfItem(
     }
   }
   return null
-}
-
-/** Host-scoped sender key for renderer-side Inbox state (`<hostKey>:<kind>:<rawId>`). */
-export function inboxSenderHostKey(hostId: string | null, sender: AgentInboxSender): string {
-  return `${agentInboxHostKey(hostId)}:${agentInboxSenderKey(sender)}`
-}
-
-/** Resolves the raw host-local sender identity of an `AgentInboxItem`. */
-export function resolveItemSender(item: AgentInboxItem): AgentInboxSender {
-  if (item.sender) return item.sender
-  if (item.botId) return { kind: 'bot', id: rawBotId(item.botId) }
-  if (item.routineId) return { kind: 'routine', id: rawRoutineId(item.routineId) }
-  if (item.taskId) return { kind: 'task', id: item.taskId }
-  return { kind: 'session', id: rawSessionId(item.sessionId) }
 }
 
 function isMutedSender(

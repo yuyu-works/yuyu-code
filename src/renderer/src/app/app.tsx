@@ -63,7 +63,7 @@ import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-side
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { WindowBottom } from '@renderer/features/theme-components/window-bottom'
-import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { OverviewBadgeSource, useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
 import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
@@ -929,6 +929,9 @@ function WorkbenchFrame({
         >
           {MAIN_FRAME}
         </AppShell>
+        <PartBoundary>
+          <OverviewBadgeSource />
+        </PartBoundary>
         <CornerDragHole />
         {!isWeb && drawer && <DrawerDragHole />}
         {peek && <PeekDragHole />}
