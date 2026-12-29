@@ -103,6 +103,33 @@ describe('webApi avatars and resync recovery', () => {
     vi.resetModules()
   })
 
+  it('opens a cold-start side chat click once after the app mounts', async () => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const command = { kind: 'open-session', sessionId: 'main', sideSessionId: 'side', hostId: 'studio' } as const
+    const push = {
+      onOpen: (open: (click: typeof command) => void) => {
+        open(command)
+        return () => {}
+      },
+    } as unknown as import('./push').WebPush
+    const api = webApi(createFakeLink(async () => null).link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+      push,
+    })
+    const firstMount = vi.fn()
+    api.app.onCommand(firstMount)()
+    const mounted = vi.fn()
+    api.app.onCommand(mounted)
+    await Promise.resolve()
+    expect(firstMount).not.toHaveBeenCalled()
+    expect(mounted).toHaveBeenCalledExactlyOnceWith(command)
+  })
+
   it('loads GitHub/Gravatar avatars through host admin when supported and degrades cleanly on older hosts', async () => {
     stubBrowserGlobals()
     const { useWebHostStore } = await import('@renderer/stores/web-host')
