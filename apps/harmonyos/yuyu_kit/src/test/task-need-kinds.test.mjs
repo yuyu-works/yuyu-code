@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildHomeGroups,
+  followTaskState,
   hasOwnBlockingTaskNeed,
 } from '../main/ets/index.ts';
 import { buildGlobalNeedItems } from '../../../entry/src/main/ets/state/RequestStore.ts';
@@ -272,4 +273,47 @@ test('hasOwnBlockingTaskNeed covers direct unit cases and single-step combined n
   assert.equal(groups.needsYou[0].requests, 2);
   assert.equal(groups.totalNeedsYou, 2);
   assert.equal(items.length, 2);
+});
+
+test('followedWorkflowWaitingForHumanInputTransitionsToNeedsYou', () => {
+  const task = mkTask({ needKinds: ['review'], steps: [
+    mkStep('build', { state: 'done' }), mkStep('review', { name: 'Review', sessionId: undefined }),
+  ] });
+  const node = buildHomeGroups([], [task], [], null).needsYou[0];
+  const waiting = { hostId: 'h1', itemId: task.id, isTask: true, waits: true, line: 'Review is waiting for you' };
+  for (const rows of [[waiting], []]) {
+    const state = followTaskState(node, rows);
+    assert.equal(state.phase, 'needs_you');
+    assert.equal(state.line, waiting.line);
+    assert.equal(state.count, 1);
+    assert.equal(state.since, undefined);
+    assert.deepEqual(state.steps, ['done', 'needs_you']);
+  }
+});
+
+test('followedWorkflowWithStepSessionPermissionTransitionsToNeedsYou', () => {
+  const task = mkTask({ needKinds: ['asking'], steps: [mkStep('build', { name: 'Build' })] });
+  const node = buildHomeGroups([], [task], [mkStepSession('s-build', true)], null).needsYou[0];
+  const row = { hostId: 'h1', itemId: 's-build', isTask: false, waits: true, line: 'swift test', ask: 'Run tests' };
+  const state = followTaskState(node, [row]);
+  assert.equal(state.phase, 'needs_you');
+  assert.equal(state.line, row.ask);
+  assert.equal(state.since, undefined);
+  assert.equal(followTaskState(node, []).line, 'Build is waiting for you');
+  assert.equal(followTaskState(node, [{ ...row, hostId: 'other' }]).line, 'Build is waiting for you');
+});
+
+test('followedWorkflowTransitionsBetweenWorkingAndRestingAndIgnoresStaleWaitingRow', () => {
+  const task = mkTask({ running: true, needsYou: false, steps: [mkStep('build', { name: 'Build', state: 'running' })] });
+  const stale = [{ hostId: 'h1', itemId: task.id, isTask: true, waits: true, line: 'Outdated' }];
+  const state = followTaskState(buildHomeGroups([], [task], [], null).running[0], stale);
+  assert.equal(state.phase, 'working');
+  assert.equal(state.line, 'Build');
+  assert.equal(state.since, 1000);
+  assert.deepEqual(state.steps, ['running']);
+  const done = { ...task, status: 'done', running: false, steps: [mkStep('build', { state: 'done' })] };
+  const rest = followTaskState(buildHomeGroups([], [done], [], null).recent[0], stale);
+  assert.equal(rest.phase, 'resting');
+  assert.equal(rest.since, undefined);
+  assert.deepEqual(rest.steps, ['done']);
 });

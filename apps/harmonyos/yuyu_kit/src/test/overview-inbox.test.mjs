@@ -152,3 +152,10 @@ test('legacyUnarchiveFallbackBoundaries', () => {
   }
   assert.equal(kit.shouldFallbackLegacyUnarchive('offline', 'Computer is offline'), false);
 });
+
+test('inboxRequestRowsIncludeVisualDecisionsAsNonBatchable', () => {
+  const visual = { kind: 'decision', id: 'd1', entryId: 'd1', entry: { kind: 'decision' } };
+  assert.equal(kit.inboxNeedCategoryOf(visual), 'other');
+  assert.equal(kit.canBatchSelectRequest(visual, true), false);
+  assert.equal(kit.canBatchSelectRequest({ asks: visual }, true), false);
+});
