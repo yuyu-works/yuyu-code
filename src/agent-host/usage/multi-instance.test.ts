@@ -125,6 +125,7 @@ function createHarness(options: {
   addedAgents?: readonly AgentId[]
   disabledLogAgents?: readonly AgentId[]
   envMap: () => Partial<Record<AgentId, Record<string, string | undefined>>>
+  customLogPaths?: Partial<Record<AgentId, readonly string[]>>
   beforeEnv?: (agentId: AgentId) => Promise<void>
 }) {
   const readers = [claudeReader, codexReader]
@@ -142,6 +143,7 @@ function createHarness(options: {
     readers,
     ...(options.addedAgents ? { addedAgents: options.addedAgents } : {}),
     ...(options.disabledLogAgents ? { disabledLogAgents: options.disabledLogAgents } : {}),
+    ...(options.customLogPaths ? { customLogPaths: options.customLogPaths } : {}),
     fromComputer: true,
     platform: process.platform,
     home: options.home,
@@ -787,6 +789,71 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
     }
   })
 
+  it('keeps partially shared Codex logs with their owner across reimport and restart', async () => {
+    const root = tempDir()
+    const work = path.join(root, 'work')
+    const options = {
+      root,
+      home: path.join(root, 'home'),
+      addedAgents: ['codex~work'] as const,
+      customLogPaths: { codex: [path.join(work, 'sessions')] },
+      envMap: () => ({ 'codex~work': { CODEX_HOME: work } }),
+    }
+    const sessionId = '88888888-8888-8888-8888-888888888888'
+    const timestamp = '2026-12-10T14:00:00.000Z'
+    const turn = { model: 'gpt-5.4', input: 900, output: 0 }
+    writeCodexRollout(work, sessionId, { timestamp, ...turn })
+    const start = Date.UTC(2026, 11, 10)
+    const end = Date.UTC(2026, 11, 11)
+    async function check(manager: UsageManager) {
+      expect(await manager.total(start, end)).toMatchObject({
+        total: 900,
+        byAgent: { 'codex~work': 900 },
+        requests: 1,
+      })
+      const summary = await manager.summary([start, end], start, end, 'computer')
+      expect(summary.days).toMatchObject([{ agentId: 'codex~work', input: 900 }])
+      expect(manager.sources('computer')['codex~work']).toBe('log')
+    }
+
+    const { manager, store } = createHarness(options)
+    try {
+      await store.ready
+      await store.write([
+        {
+          ...turn,
+          key: `ob:${sessionId}:turn-1:gpt-5.4`,
+          source: 'kettu',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          at: Date.parse(timestamp),
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+      await check(manager)
+      await manager.reimport('codex~work')
+      await check(manager)
+      await manager.sync()
+      await check(manager)
+    } finally {
+      await manager.close()
+    }
+    const reopened = createHarness(options)
+    try {
+      await reopened.store.ready
+      await reopened.manager.sync()
+      await check(reopened.manager)
+    } finally {
+      await reopened.manager.close()
+    }
+  })
+
   it('resets only matching Codex rollout cursors when reimporting the default account', () => {
     const db = UsageDb.open(path.join(tempDir(), 'usage.db'), () => {})
     const file = 'rollout-2026-12-10T10-00-00-66666666-6666-6666-6666-666666666666.jsonl'
@@ -797,7 +864,10 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
       db.write([], { ...cursor, agentId: 'codex', id: file })
       db.write([], { ...cursor, agentId: 'codex~work', id: peer, offset: 50 })
       db.write([], { ...cursor, agentId: 'codex~work', id: other })
-      db.removeLogs('codex')
+      const unrelated = `codex~other:${file}`
+      db.write([], { ...cursor, agentId: 'codex~other', id: unrelated })
+      db.removeLogs('codex', { codexPeers: ['codex~work'] })
+      expect(db.cursor(unrelated)).toMatchObject(cursor)
       expect(db.cursor(file)).toBeNull()
       expect(db.cursor(peer)).toBeNull()
       expect(db.cursor(other)).toMatchObject(cursor)

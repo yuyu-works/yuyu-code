@@ -322,13 +322,7 @@ export class UsageManager {
       const id = reader.agentId
       if (this.disabledLogAgents.has(id) || this.sharedWith.has(id)) continue
       if (!(id in this.envs) && id.includes('~')) continue
-      const locations = reader.locations(
-        this.envs[id] ?? {},
-        this.deps.home,
-        this.deps.platform,
-        this.customLogPaths[id],
-        this.excludePathsFor(id),
-      )
+      const locations = this.locationsFor(reader)
       if (locations.length > 0) targets.set(id, locations)
     }
     if (targets.size === 0) {
@@ -819,6 +813,17 @@ export class UsageManager {
     return this.recomputeDeduplication()
   }
 
+  private locationsFor(reader: LogReader) {
+    const id = reader.agentId
+    return reader.locations(
+      this.envs[id] ?? {},
+      this.deps.home,
+      this.deps.platform,
+      this.customLogPaths[id],
+      this.excludePathsFor(id),
+    )
+  }
+
   private async recomputeDeduplication(): Promise<DedupeDiff> {
     const gen = ++this.dedupeGen
     // Exclude disabled instances so they never claim a shared folder and block enabled siblings.
@@ -826,13 +831,7 @@ export class UsageManager {
       .filter((reader) => !this.disabledLogAgents.has(reader.agentId))
       .map((reader) => ({
         agentId: reader.agentId,
-        locations: reader.locations(
-          this.envs[reader.agentId] ?? {},
-          this.deps.home,
-          this.deps.platform,
-          this.customLogPaths[reader.agentId],
-          this.excludePathsFor(reader.agentId),
-        ),
+        locations: this.locationsFor(reader),
       }))
     const result = await deduplicateReaderLocations(
       entries,
@@ -912,6 +911,38 @@ export class UsageManager {
     )
   }
 
+  // Only a sibling that could take over the whole reader needs its matching cursors reset.
+  // Include disabled readers here: re-enabling one can hand the logs back before the next scan.
+  private async codexPeers(agentId: AgentId): Promise<AgentId[]> {
+    const readers = this.activeReaders.filter((r) => harnessOf(r.agentId) === 'codex')
+    if (readers.length < 2) return []
+    if (readers.some((r) => !(r.agentId in this.envs))) await this.readEnvs([agentId])
+    const { home, platform, realpath } = this.deps
+    const { canonicalKeys } = await deduplicateReaderLocations(
+      readers.map((reader) => ({
+        agentId: reader.agentId,
+        locations: this.locationsFor(reader),
+      })),
+      home,
+      platform,
+      realpath,
+    )
+    const own = canonicalKeys.get(agentId) ?? []
+    const peers: AgentId[] = []
+    let earlier = true
+    for (const [id, keys] of canonicalKeys) {
+      if (id === agentId) {
+        earlier = false
+        continue
+      }
+      // The earlier reader wins only if it covers every location of the later one.
+      const winner = earlier ? keys : own
+      const other = earlier ? own : keys
+      if (other.length > 0 && other.every((key) => winner.includes(key))) peers.push(id)
+    }
+    return peers
+  }
+
   /** Forgets an agent's imported history and reads its logs again. */
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
@@ -920,7 +951,10 @@ export class UsageManager {
       await this.scanning
       if (!this.canReimport(agentId)) return
     }
-    const removed = await store.removeLogs(agentId, this.accountsByReader.get(agentId))
+    const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
+    if (!this.canReimport(agentId)) return
+    const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])]
+    const removed = await store.removeLogs(agentId, { accounts, codexPeers })
     if (removed === false || this.stopped || !this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()
@@ -1178,16 +1212,7 @@ export class UsageManager {
         ? undefined
         : this.stats.find((s) => s.agentId === reader.agentId && s.source === 'log')
       const hasEnv = reader.agentId in this.envs
-      const locations =
-        !hasEnv && reader.agentId.includes('~')
-          ? []
-          : reader.locations(
-              this.envs[reader.agentId] ?? {},
-              this.deps.home,
-              this.deps.platform,
-              this.customLogPaths[reader.agentId],
-              this.excludePathsFor(reader.agentId),
-            )
+      const locations = !hasEnv && reader.agentId.includes('~') ? [] : this.locationsFor(reader)
       return {
         agentId: reader.agentId,
         locations,

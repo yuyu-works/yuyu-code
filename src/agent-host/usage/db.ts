@@ -42,7 +42,7 @@ import {
   type StoredCost,
   type UsageRow,
 } from './model'
-import type { OwnTurn } from './protocol' // yuyu: ours
+import type { LogRemoval, OwnTurn } from './protocol' // yuyu: ours
 import { buildTurnUsage, parseTurnEntryId, type TurnCostRow } from './record'
 import { keepsNewer } from './rows'
 
@@ -1128,7 +1128,7 @@ function prepareAll(db: DatabaseSync) {
       WITH rollouts AS (
         SELECT id, agent_id,
           CASE WHEN agent_id = 'codex' THEN id ELSE substr(id, length(agent_id) + 2) END AS name
-        FROM cursors WHERE agent_id = 'codex' OR agent_id GLOB 'codex~*'
+        FROM cursors WHERE agent_id IN (SELECT value FROM json_each(?))
       )
       DELETE FROM cursors WHERE id IN (
         SELECT id FROM rollouts WHERE name IN (SELECT name FROM rollouts WHERE agent_id = ?)
@@ -2013,15 +2013,19 @@ export class UsageDb {
   }
 
   /** Forget only accounts the reader still covers. Removed accounts keep their history. */
-  removeLogs(agentId: AgentId, addedAgents: readonly AgentId[] = []): void {
+  removeLogs(agentId: AgentId, removal: LogRemoval = {}): void {
     this.guard((sql, db) => {
       let deleted = 0
       this.transaction(db, () => {
-        for (const id of [agentId, ...addedAgents]) {
+        for (const id of removal.accounts ?? [agentId]) {
           deleted += Number(sql.deleteRows.run('log', id).changes ?? 0)
           deleted += Number(sql.deleteBuckets.run('log', id).changes ?? 0)
-          const cursors = harnessOf(id) === 'codex' ? sql.deleteCodexCursors : sql.deleteCursors
-          deleted += Number(cursors.run(id).changes ?? 0)
+          const peers = removal.codexPeers
+          const cursors =
+            harnessOf(id) === 'codex' && peers?.length
+              ? sql.deleteCodexCursors.run(JSON.stringify([id, ...peers]), id)
+              : sql.deleteCursors.run(id)
+          deleted += Number(cursors.changes ?? 0)
           sql.deleteTotals.run(id)
           if (harnessOf(id) === 'claude-code') sql.unsettleRecord.run(id)
         }

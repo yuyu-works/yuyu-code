@@ -41,6 +41,11 @@ export interface OwnTurn {
   at: number
 }
 
+export interface LogRemoval {
+  accounts?: readonly AgentId[]
+  codexPeers?: readonly AgentId[]
+}
+
 export type UsageRequest =
   | { id: number; op: 'write'; rows: UsageRow[] }
   | {
@@ -64,7 +69,7 @@ export type UsageRequest =
   | { id: number; op: 'restoreTurnCosts'; costs: StoredCost[]; last: boolean }
   | ({ id: number; op: 'scan' } & ScanRequest)
   | { id: number; op: 'cancel'; agents?: AgentId[] }
-  | { id: number; op: 'removeLogs'; agentId: AgentId; addedAgents?: readonly AgentId[] }
+  | { id: number; op: 'removeLogs'; agentId: AgentId; removal?: LogRemoval }
   | { id: number; op: 'clearRecord' }
   | { id: number; op: 'close' }
 

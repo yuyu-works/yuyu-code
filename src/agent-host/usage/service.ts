@@ -307,7 +307,7 @@ export function startUsageService(
                 ) {
                   return false
                 }
-                store.removeLogs(request.agentId, request.addedAgents)
+                store.removeLogs(request.agentId, request.removal)
                 said.clear()
                 // Reset cached reader state (such as Codex deferred rollouts) before re-import.
                 const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
