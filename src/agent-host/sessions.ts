@@ -4693,22 +4693,22 @@ export class SessionManager {
   }
 
   /** Whether any non-subagent descendant session under `sessionId` still has open work or owed reports. */
-  private hasOpenCascadeDescendant(sessionId: string): boolean {
+  private hasOpenCascadeDescendant(sessionId: string, anyBackground = false): boolean {
     for (const record of this.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
       if (this.outcomeOwed(record.id)) return true
       const live = this.live.get(record.id)
-      if (live && this.workOpen(live, true)) return true
+      if (live && this.workOpen(live, true, anyBackground)) return true
     }
     return false
   }
 
   /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
-  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
+  private familyBusy(sessionId: string, ownTurn: boolean, anyBackground = false): boolean {
     const own = this.live.get(sessionId)
-    if (own && this.workOpen(own, ownTurn)) return true
-    return this.outcomeOwed(sessionId) || this.hasOpenCascadeDescendant(sessionId)
+    if (own && this.workOpen(own, ownTurn, anyBackground)) return true
+    return this.outcomeOwed(sessionId) || this.hasOpenCascadeDescendant(sessionId, anyBackground)
   }
 
   /** Whether a report or an SSH card's outcome is still on its way to the session. */
@@ -4718,7 +4718,7 @@ export class SessionManager {
     )
   }
 
-  private workOpen(live: Live, ownTurn: boolean): boolean {
+  private workOpen(live: Live, ownTurn: boolean, anyBackground = false): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.first !== null || live.heldFirst !== null) return true
     if (live.deliveringInterSession) return true
@@ -4726,7 +4726,7 @@ export class SessionManager {
     const rests = live.stopped && this.interSessionRests(live)
     if (live.pendingInterSession.length > 0 && !rests) return true
     if (live.agentTurn) return true
-    if (hasWorkOpenBackground(live)) return true
+    if (anyBackground ? hasActiveBackgroundWork(live) : hasWorkOpenBackground(live)) return true
     return this.workingSubagents(live).length > 0
   }
 
@@ -9152,7 +9152,7 @@ export class SessionManager {
   isWorkSessionActive(sessionId: string): boolean {
     const own = this.live.get(sessionId)
     if (own?.opening != null) return true
-    return this.familyBusy(sessionId, true)
+    return this.familyBusy(sessionId, true, true)
   }
 
   /**
@@ -42983,7 +42983,7 @@ export class SessionManager {
     const { id } = record
     if (this.inFront(id) || (watched && (this.watchers.get(id)?.size ?? 0) > 0)) return true
     if (this.reviving.has(id) || this.releasing.has(id) || this.isTeardownPending(id)) return true
-    if (this.familyBusy(id, true) || this.returned.some((item) => item.sessionId === id)) {
+    if (this.familyBusy(id, true, true) || this.returned.some((item) => item.sessionId === id)) {
       return true
     }
     // A session under it, or a message given back to it, may be among what did not read.

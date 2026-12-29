@@ -15981,16 +15981,8 @@ export class BotManager {
       ) {
         continue
       }
-      if (req.sessionId) {
-        if (req.targetHostId === null) {
-          await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-        } else {
-          await this.callRemote({
-            kind: 'archive_session',
-            hostId: req.targetHostId,
-            sessionId: req.sessionId,
-          }).catch(() => {})
-        }
+      if (req.sessionId && !(await this.deliveryActions.archiveSessionForRequest(req, true))) {
+        continue
       }
       req.archivedAt = now
       this.touchRequest(req, now)
@@ -16007,7 +15999,7 @@ export class BotManager {
   }
 
   /** Archives a single Bot work request and its underlying session. */
-  async archiveRequest(requestId: string): Promise<BotRequest> {
+  async archiveRequest(requestId: string, options?: { ifUnused?: boolean }): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
     const req = this.requests.get(requestId)
@@ -16018,16 +16010,11 @@ export class BotManager {
         allowApplyFound: false,
       })
     }
-    if (req.sessionId) {
-      if (req.targetHostId === null) {
-        await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-      } else {
-        await this.callRemote({
-          kind: 'archive_session',
-          hostId: req.targetHostId,
-          sessionId: req.sessionId,
-        }).catch(() => {})
-      }
+    if (
+      req.sessionId &&
+      !(await this.deliveryActions.archiveSessionForRequest(req, options?.ifUnused === true))
+    ) {
+      return req
     }
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
     this.remoteRetries.delete(req.id)
@@ -17362,7 +17349,7 @@ export class BotManager {
         if (botDeliveryWaits(request.delivery)) return
         if (request.worktree && !request.delivery)
           await this.deliveryActions.cleanUpUndelivered(request)
-        await this.archiveRequest(request.id)
+        await this.archiveRequest(request.id, { ifUnused: true })
       },
       led: (bot, webhookId, call, { outcome, requestId, error }) => {
         const work = requestId ? this.requests.get(requestId) : undefined

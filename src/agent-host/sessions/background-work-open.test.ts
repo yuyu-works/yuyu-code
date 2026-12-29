@@ -6,11 +6,18 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, SessionSummary } from '@shared/agent-host'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, BackgroundTaskView, StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import type { AgentConnection, SessionTarget } from '../connection'
+import { BotManager } from '../bots/manager'
+import type { BotSessionBridge } from '../bots/manager-deps'
+import { signWebhookBody } from '../bots/webhooks'
+import { AgentRequestError, type AgentConnection, type SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { HostError } from '../errors'
+import { t } from '../i18n'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
@@ -20,14 +27,17 @@ import type { SessionEvents } from './deps'
 interface Deferred<T> {
   promise: Promise<T>
   resolve: (value: T) => void
+  reject: (error: unknown) => void
 }
 
 function deferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((res) => {
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
+    reject = rej
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 function createConnection(reportsBack?: boolean) {
@@ -79,7 +89,11 @@ function createConnection(reportsBack?: boolean) {
       prompts.push({ acpSessionId, done })
       return done.promise
     },
-    async cancel() {},
+    async cancel(acpSessionId: string) {
+      for (const p of prompts) {
+        if (p.acpSessionId === acpSessionId) p.done.resolve({ stopReason: 'cancelled' })
+      }
+    },
     async setConfigOption() {
       return []
     },
@@ -101,12 +115,16 @@ function createConnection(reportsBack?: boolean) {
 
 let dir = ''
 const managers: SessionManager[] = []
+const botManagers: BotManager[] = []
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'kettu-bg-work-open-'))
 })
 
 afterEach(async () => {
+  for (const bm of botManagers.splice(0)) {
+    await bm.dispose()
+  }
   for (const mgr of managers.splice(0)) {
     mgr.shutdown()
     await mgr.flush()
@@ -595,3 +613,632 @@ describe('workOpen vs process hold for background work', () => {
     expect(sessions.workActivity(work.sessionId)?.idleBackgroundOnly).toBeFalsy()
   })
 })
+
+function makeHostSettings(): HostSettings {
+  return {
+    locale: 'en',
+    initialSetupDone: true,
+    agents: {},
+    addedAgents: [],
+    disabledAgents: [],
+    proxy: { mode: 'environment' },
+    git: { ...DEFAULT_SETTINGS.git },
+    mcp: { kettu: { off: [] } },
+    marketplace: { mcp: [], skills: [] },
+    startModes: {},
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    bots: { maxConcurrent: 8, allowAgentHandoff: true },
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: 'opencode',
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
+
+function makeAgentStatus(id: AgentId): AgentStatus {
+  return {
+    id,
+    name: id,
+    harnessId: id,
+    harnessName: id,
+    isDefault: true,
+    hidden: false,
+    disabled: false,
+    apiKey: null,
+    state: 'ready',
+    version: '1.0.0',
+    package: null,
+    signIn: 'signed-in',
+    authMethods: [],
+    canLogout: false,
+    account: null,
+    limits: [],
+    detail: null,
+    installUrl: null,
+    progress: [],
+    launchCommand: id,
+    kettuServer: { runs: true, kind: 'http', detail: null },
+    capabilities: { mcpHttp: true },
+  } as unknown as AgentStatus
+}
+
+async function createBotAndSessionStack(options?: {
+  onRemote?: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
+}) {
+  const fake = createConnection(true)
+  const runtime = {
+    agentId: 'opencode' as const,
+    kettu: false,
+    init: { capabilities: fake.capabilities },
+    connection: fake.connection,
+  }
+  const agents = {
+    has: () => true,
+    isDisabled: () => false,
+    assertEnabled: () => {},
+    name: () => 'OpenCode',
+    runningConfig: () => null,
+    sessionsChanged: () => {},
+    sessionActivityChanged: () => {},
+    restoreConfig: (_agentId: string, config: unknown[]) => config,
+    status: () => ({
+      id: 'opencode',
+      name: 'OpenCode',
+      capabilities: fake.capabilities,
+      limits: [],
+    }),
+    whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+    runtime: () => runtime,
+    ensureReady: async () => runtime,
+    signedIn: () => {},
+    authRequired: () => {},
+    offersFullAccess: () => true,
+    hasContext: () => false,
+    refreshLimits: async () => {},
+  } as unknown as AgentManager
+
+  let botsRef: BotManager | null = null
+  const events = new Proxy(
+    {
+      summary(summary: SessionSummary) {
+        if (summary.origin === 'bot_work') {
+          void botsRef?.onLocalSessionUpdate({
+            sessionId: summary.id,
+            status: summary.status,
+            workPending: summary.workPending === true,
+            permissionCount: summary.permissionCount,
+            error: summary.error,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            lastTurnReason: summary.lastTurn?.reason ?? null,
+          })
+        }
+      },
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop as keyof typeof target]
+        return () => {}
+      },
+    },
+  ) as unknown as SessionEvents
+
+  const sessions = new SessionManager({
+    platform: 'darwin',
+    agents,
+    projects: {
+      list: () => [{ name: 'Repo', path: '/repo', folders: [], missing: false, lastOpenedAt: 0 }],
+      resolveDirectory: async (folder: string) => folder,
+      add: async () => {},
+    } as unknown as Projects,
+    scratch: { contains: () => false } as unknown as ScratchFolders,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => false,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events,
+    settings: () => makeHostSettings(),
+  })
+  managers.push(sessions)
+  await sessions.load()
+
+  const bridge: BotSessionBridge = {
+    createMainSession: async () => {
+      throw new Error('createMainSession unused in test')
+    },
+    createWorkSession: async (params) => {
+      const created = await sessions.createBotWorkSession({
+        projectPath: params.projectPath,
+        agentId: params.agentId,
+        model: params.model,
+        prompt: params.prompt,
+        title: params.title,
+        level: params.level,
+        worktree: false,
+        bot: params.bot,
+      })
+      return { sessionId: created.sessionId, branch: null }
+    },
+    sendMessage: async () => {},
+    deliverReport: async () => true,
+    isSessionRunning: (sessionId) =>
+      sessions.has(sessionId) && sessions.summary(sessionId).status === 'running',
+    isWorkSessionActive: (sessionId) => sessions.isWorkSessionActive(sessionId),
+    hasRunningWork: (sessionId) => sessions.runningWork([sessionId]).length > 0,
+    sessionHoldReason: (sessionId) => sessions.sessionHoldReason(sessionId),
+    archiveSession: (sessionId) => sessions.archive(sessionId, true),
+    deleteBotWorkSession: (sessionId) => sessions.deleteBotWorkSession(sessionId),
+    readLatestReply: async (sessionId) => sessions.lastReply(sessionId),
+    workState: (sessionId) => {
+      if (!sessions.has(sessionId)) return null
+      const summary = sessions.summary(sessionId)
+      return {
+        status: summary.status,
+        workPending: summary.workPending === true,
+        permissionCount: summary.permissionCount,
+        error: summary.error,
+        lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+        lastTurnReason: summary.lastTurn?.reason ?? null,
+        agentId: summary.agentId,
+        ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
+        ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+        ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
+        restoredAt: sessions.restoredAt(sessionId),
+      }
+    },
+  }
+
+  const webhookSecrets = new Map<string, string>()
+  const bots = new BotManager({
+    userDataPath: path.join(dir, 'bots'),
+    platform: 'darwin',
+    hostName: () => 'Mac',
+    settings: () => makeHostSettings(),
+    projects: () => [{ name: 'Repo', path: '/repo', folders: [], missing: false, lastOpenedAt: 0 }],
+    agents: () => [makeAgentStatus('opencode')],
+    sessions: bridge,
+    remote: async (call) => {
+      if (call.kind === 'list_targets') {
+        return {
+          ok: true,
+          data: [
+            {
+              hostId: 'host-far',
+              name: 'Far',
+              platform: 'linux',
+              online: true,
+              self: false,
+              projects: [{ name: 'Repo', path: '/repo' }],
+              agents: [{ id: 'opencode', name: 'OpenCode', ready: true, mcp: true }],
+              load: null,
+            },
+          ],
+        }
+      }
+      if (options?.onRemote) return options.onRemote(call)
+      return { ok: true, data: null }
+    },
+    emit: () => {},
+    log: () => {},
+    now: () => Date.now(),
+    reportDebounceMs: 10,
+    webhooks: {
+      secret: (id) => webhookSecrets.get(id) ?? null,
+      setSecret: async (id, secret) => {
+        if (secret === null) webhookSecrets.delete(id)
+        else webhookSecrets.set(id, secret)
+      },
+      baseUrl: () => 'https://connectors.example.test/hooks/',
+      changed: () => {},
+      fetch: (async () => new Response(null, { status: 204 })) as typeof fetch,
+      retryMs: [0],
+    },
+  })
+  botsRef = bots
+  botManagers.push(bots)
+  await bots.load()
+  return { fake, sessions, bots }
+}
+
+describe('archive, delete, and cleanup stay blocked while daemon services run', () => {
+  it('blocks assertUserArchivable, assertUserDeletable, deleteRequests, and archiveDone while a daemon runs, and unblocks once it exits', async () => {
+    const remoteCalls: BotRemoteCall[] = []
+    let remoteSeq = 0
+    const remoteResponses = new Map<string, BotRemoteAnswer>([
+      [
+        'remote-sess-1',
+        {
+          ok: false,
+          code: 'conflict',
+          message:
+            'Cannot auto-archive Bot work session "Remote conflict" because auto-archiving finished Bot work sessions is turned off.',
+        },
+      ],
+      ['remote-sess-2', { ok: false, code: 'offline', message: 'Remote host offline' }],
+      ['remote-sess-3', { ok: false, code: 'not_found', message: 'Session not found' }],
+      ['remote-sess-4', { ok: true, data: null }],
+    ])
+    const { fake, sessions, bots } = await createBotAndSessionStack({
+      onRemote: async (call) => {
+        remoteCalls.push(call)
+        if (call.kind === 'dispatch_session') {
+          return { ok: true, data: { sessionId: `remote-sess-${++remoteSeq}`, branch: 'main' } }
+        }
+        if (call.kind === 'archive_session') {
+          return remoteResponses.get(call.sessionId) ?? { ok: true, data: null }
+        }
+        return { ok: true, data: null }
+      },
+    })
+
+    const bot = await bots.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'opencode',
+      grants: [
+        { kind: 'computer', hostId: null, level: 'full' },
+        { kind: 'computer', hostId: 'host-far', level: 'full' },
+      ],
+      limits: {
+        maxConcurrent: 8,
+        maxDaily: null,
+        timeLimitMinutes: null,
+        maxUnattendedRounds: null,
+      },
+    })
+
+    // 1. Local delivered work with a running daemon service.
+    const reqDaemon = await bots.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/repo',
+      title: 'Keep preview running',
+      prompt: 'Start preview',
+      source: { kind: 'main' },
+    })
+    expect(reqDaemon.status).toBe('running')
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(1))
+    const pDaemon = fake.prompts[0]!
+    const tDaemon = fake.targets.get(pDaemon.acpSessionId)!
+    tDaemon.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-d',
+            markdown: 'Preview is up.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [runningTask({ id: 'svc-1', title: 'preview', daemon: true })],
+        },
+        { kind: 'backgroundRunning', running: true, listed: false },
+      ],
+    })
+    pDaemon.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => {
+      const list = await bots.workOf(bot.id)
+      expect(list.find((r) => r.id === reqDaemon.id)?.status).toBe('delivered')
+    })
+
+    // 2. Local finished work without any daemon.
+    const reqPlain = await bots.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/repo',
+      title: 'Plain finished work',
+      prompt: 'Finish quickly',
+      source: { kind: 'main' },
+    })
+    expect(reqPlain.status).toBe('running')
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(2))
+    const pPlain = fake.prompts[1]!
+    const tPlain = fake.targets.get(pPlain.acpSessionId)!
+    tPlain.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-p',
+            markdown: 'All done.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [],
+    })
+    pPlain.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => {
+      const list = await bots.workOf(bot.id)
+      expect(list.find((r) => r.id === reqPlain.id)?.status).toBe('delivered')
+    })
+
+    // 3. Local failed work sitting in auth_required with no active work: must still be archivable.
+    const reqAuth = await bots.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/repo',
+      title: 'Auth required work',
+      prompt: 'Needs sign in',
+      source: { kind: 'main' },
+    })
+    expect(reqAuth.status).toBe('running')
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(3))
+    fake.prompts[2]!.done.reject(new AgentRequestError('auth_required', 'Sign in required'))
+    await vi.waitFor(async () => {
+      expect(sessions.summary(reqAuth.sessionId!).status).toBe('auth_required')
+      const list = await bots.workOf(bot.id)
+      expect(list.find((r) => r.id === reqAuth.id)?.status).toBe('failed')
+    })
+    expect(sessions.isWorkSessionActive(reqAuth.sessionId!)).toBe(false)
+
+    // 4. Four remote finished requests exercising conflict (auto-archive off), offline, not_found, ok.
+    const remoteReqs = []
+    for (const [idx, title] of [
+      'Remote conflict',
+      'Remote offline',
+      'Remote not found',
+      'Remote ok',
+    ].entries()) {
+      const r = await bots.dispatch({
+        botId: bot.id,
+        targetHostId: 'host-far',
+        projectPath: '/repo',
+        title,
+        prompt: `Run ${title}`,
+        source: { kind: 'main' },
+      })
+      expect(r.status).toBe('running')
+      remoteReqs.push(r)
+      await bots.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-far',
+        sessionId: `remote-sess-${idx + 1}`,
+        status: 'ready',
+        workPending: false,
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+        lastTurnReason: 'end_turn',
+      })
+      await vi.waitFor(async () => {
+        const list = await bots.workOf(bot.id)
+        expect(list.find((item) => item.id === r.id)?.status).toBe('delivered')
+      })
+    }
+
+    const daemonSid = reqDaemon.sessionId!
+    expect(sessions.summary(daemonSid).workPending).toBeFalsy()
+    expect(sessions.isWorkSessionActive(daemonSid)).toBe(true)
+
+    expect(() => sessions.assertUserArchivable(daemonSid)).toThrowError(HostError)
+    let deleteErr: unknown = null
+    try {
+      sessions.assertUserDeletable(daemonSid)
+    } catch (error) {
+      deleteErr = error
+    }
+    expect(deleteErr).toBeInstanceOf(HostError)
+    expect((deleteErr as HostError).message).toBe(t('session.botWork.deleteRunning'))
+
+    await expect(bots.deleteRequests([reqDaemon.id])).rejects.toThrowError(HostError)
+
+    // archiveDone skips only reqDaemon (active local daemon), archives reqPlain, reqAuth (auth_required),
+    // and marks all 4 remote requests archived while passing ifUnused: true on every remote call.
+    const firstArchive = await bots.archiveDone(bot.id)
+    expect(firstArchive.archived).toBe(6)
+    const afterFirst = await bots.workOf(bot.id)
+    expect(afterFirst.find((r) => r.id === reqPlain.id)?.archivedAt).not.toBeNull()
+    expect(afterFirst.find((r) => r.id === reqAuth.id)?.archivedAt).not.toBeNull()
+    expect(sessions.isSessionArchived(reqAuth.sessionId!)).toBe(true)
+    expect(afterFirst.find((r) => r.id === reqDaemon.id)?.archivedAt).toBeNull()
+    expect(sessions.isSessionArchived(daemonSid)).toBe(false)
+    for (const r of remoteReqs) {
+      expect(afterFirst.find((item) => item.id === r.id)?.archivedAt).not.toBeNull()
+    }
+    for (const sid of ['remote-sess-1', 'remote-sess-2', 'remote-sess-3', 'remote-sess-4']) {
+      expect(remoteCalls).toContainEqual({
+        kind: 'archive_session',
+        hostId: 'host-far',
+        sessionId: sid,
+        ifUnused: true,
+      })
+    }
+
+    // Once the daemon exits, everything unblocks.
+    tDaemon.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            runningTask({
+              id: 'svc-1',
+              title: 'preview',
+              daemon: true,
+              status: 'completed',
+              endedAt: 2_000,
+            }),
+          ],
+        },
+        { kind: 'backgroundRunning', running: false, listed: false },
+      ],
+    })
+    expect(sessions.isWorkSessionActive(daemonSid)).toBe(false)
+    expect(() => sessions.assertUserArchivable(daemonSid)).not.toThrow()
+
+    const secondArchive = await bots.archiveDone(bot.id)
+    expect(secondArchive.archived).toBe(1)
+    expect(sessions.isSessionArchived(daemonSid)).toBe(true)
+    expect(() => sessions.assertUserDeletable(daemonSid)).not.toThrow()
+    await expect(bots.deleteRequests([reqDaemon.id])).resolves.toMatchObject({
+      deletedRequestIds: [reqDaemon.id],
+    })
+  })
+
+  it('blocks archiving or deleting a parent work session when a descendant session runs a daemon service', async () => {
+    const { fake, sessions } = await createBotAndSessionStack()
+    const parent = await sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'opencode',
+      model: null,
+      prompt: 'Start child preview',
+      title: 'Parent work',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Ops',
+        botHandle: 'ops',
+        role: 'work',
+        requestId: 'req-p',
+      },
+    })
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(1))
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(parent.sessionId).status).toBe('ready'))
+
+    const child = await sessions.create({
+      agentId: 'opencode',
+      projectPath: '/repo',
+      startedBy: parent.sessionId,
+      prompt: [{ type: 'text', text: 'Run preview server' }],
+    })
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(2))
+    const pChild = fake.prompts[1]!
+    const tChild = fake.targets.get(pChild.acpSessionId)!
+    tChild.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [runningTask({ id: 'child-svc', title: 'preview', daemon: true })],
+        },
+        { kind: 'backgroundRunning', running: true, listed: false },
+      ],
+    })
+    pChild.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(child.id).status).toBe('ready'))
+
+    expect(sessions.summary(parent.sessionId).workPending).toBeFalsy()
+    expect(sessions.isWorkSessionActive(parent.sessionId)).toBe(true)
+    expect(() => sessions.assertUserArchivable(parent.sessionId)).toThrowError(HostError)
+
+    tChild.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [
+            runningTask({
+              id: 'child-svc',
+              title: 'preview',
+              daemon: true,
+              status: 'completed',
+              endedAt: 3_000,
+            }),
+          ],
+        },
+        { kind: 'backgroundRunning', running: false, listed: false },
+      ],
+    })
+    expect(sessions.isWorkSessionActive(parent.sessionId)).toBe(false)
+    expect(() => sessions.assertUserArchivable(parent.sessionId)).not.toThrow()
+  })
+
+  it('skips archiving active daemon sessions during webhook retire', async () => {
+    const { fake, sessions, bots } = await createBotAndSessionStack()
+    const bot = await bots.create({
+      name: 'Hook Bot',
+      handle: 'hook-bot',
+      agentId: 'opencode',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    const added = await bots.createWebhook(bot.id, {
+      name: 'Deploy hook',
+      instruction: 'Handle incoming deploy payload.',
+      authMode: 'signature',
+      enabled: true,
+      project: { hostId: null, path: '/repo', name: 'Repo' },
+      maxLevel: 'full',
+    })
+    const hookId = added.webhookId
+    const secret = added.secret
+
+    let deliverySeq = 0
+    const sendHook = (payload: Record<string, unknown>) => {
+      const raw = Buffer.from(JSON.stringify(payload))
+      const nowMs = Date.now()
+      const ts = Math.floor(nowMs / 1000)
+      const sig = signWebhookBody(secret, ts, raw)
+      return bots.handleWebhookCall({
+        entryId: hookId,
+        deliveryId: 'wh-' + String(++deliverySeq),
+        method: 'POST',
+        body: raw,
+        receivedAt: nowMs,
+        headers: {
+          'content-type': 'application/json',
+          'x-kettu-timestamp': String(ts),
+          'x-kettu-signature': sig,
+        },
+      })
+    }
+
+    await sendHook({ sessionKey: 'k1', step: 1 })
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(1))
+    const p1 = fake.prompts[0]!
+    const t1 = fake.targets.get(p1.acpSessionId)!
+    t1.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-w1',
+            markdown: 'Started preview.',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [runningTask({ id: 'wh-svc', title: 'preview', daemon: true })],
+        },
+        { kind: 'backgroundRunning', running: true, listed: false },
+      ],
+    })
+    p1.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () => {
+      const list = await bots.workOf(bot.id)
+      expect(list[0]?.status).toBe('delivered')
+    })
+    const firstReq = (await bots.workOf(bot.id))[0]!
+
+    // Replacing the keyed webhook session triggers putAway -> retire; must NOT archive while daemon runs.
+    await sendHook({ sessionKey: 'k1', sessionReset: true, step: 2 })
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(2))
+    const latestFirst = (await bots.workOf(bot.id)).find((r) => r.id === firstReq.id)!
+    expect(latestFirst.archivedAt).toBeNull()
+    expect(sessions.isSessionArchived(firstReq.sessionId!)).toBe(false)
+  })
+})
+
