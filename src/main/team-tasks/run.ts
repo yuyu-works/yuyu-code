@@ -69,6 +69,7 @@ export interface TaskRunOptions {
   loads: { resources: ActivationTableEntry[]; latest: TeamListVersions }
   /** Reads those lists again; null when they could not be read whole. */
   readContent(): Promise<TeamRunContent | null>
+  canReportStop(): boolean
   changed(run: TeamTaskRun): void
   /** Nothing of the run is left on this computer. */
   gone(): void
@@ -393,6 +394,8 @@ export class TaskRun {
   /** Whether the server took it. It does only until the lease would have run out. */
   private async tellEnd(how: End): Promise<boolean> {
     const { client, leaseGen, stored } = this.options
+    const signedIn =
+      how.by === 'computer' && how.reason === 'user_stop' ? this.options.canReportStop : undefined
     if (how.by === 'itself') {
       const reportSeq = ++this.reports
       const told = await this.tell(() =>
@@ -410,11 +413,11 @@ export class TaskRun {
       stored.stopReason = reason
       this.phase('stopped')
     } else if (how.by === 'computer') {
-      const told = await this.tell(() => client.stop(leaseGen))
+      const told = await this.tell(() => client.stop(leaseGen, signedIn))
       if (!told?.ok) return false
     }
     const changes = await this.hasChanges()
-    return (await this.tell(() => client.confirmStop(leaseGen, changes)))?.ok ?? false
+    return (await this.tell(() => client.confirmStop(leaseGen, changes, signedIn)))?.ok ?? false
   }
 
   private async tell(

@@ -1,12 +1,143 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { HostParams } from '@shared/agent-host'
 import { generateUuidV4 } from '@shared/teams'
+import { createTestGitRepo, execAsync } from '../../agent-host/testing/team-isolation'
 import { tempFolder } from '../../agent-host/testing/temp'
 import { TeamTaskDesk } from './index'
+import type { RunHostMethod } from './run'
 import { TaskStore } from './storage'
 import { TaskWorld } from './testing'
+import { FakeHost } from './testing-host'
+
+function portTo(host: FakeHost) {
+  const events = new EventEmitter()
+  const client = host.connect(
+    (event) => events.emit('message', { data: { type: 'event', event } }),
+    () => events.emit('close'),
+  )
+  type Request = { id: number; method: RunHostMethod; params: HostParams<RunHostMethod> }
+  return Object.assign(events, {
+    start() {},
+    close() {},
+    postMessage({ id, method, params }: Request) {
+      void client.request(method, params).then(
+        (result) => events.emit('message', { data: { type: 'response', id, result } }),
+        (error) => events.emit('message', { data: { type: 'error', id, error } }),
+      )
+    },
+  })
+}
 
 describe.runIf(process.platform === 'linux')('confirmed copies after departure', () => {
+  it('stops a local run before removing an expired account and keeping its copy', async () => {
+    const world = await TaskWorld.create('ann')
+    Object.defineProperty(world.clock, 'wall', { get: () => Date.now() })
+    const { instanceId, teamId, projectId, policyVersion, lists, modelOrigins } = world
+    const folder = await tempFolder('team-repo-')
+    const baseCommit = await createTestGitRepo(folder)
+    const canonicalUrl = 'https://git.shanque.example/mobile/app'
+    await execAsync('git', ['remote', 'add', 'team', canonicalUrl], folder)
+    const repoId = generateUuidV4()
+    const account = world.account('ann')
+    const host = new FakeHost()
+    const removals: Array<{ id: string; stopped: boolean }> = []
+    const dir = await tempFolder('team-copies-')
+    const desktop = (name: string, teamDir: string) =>
+      new TeamTaskDesk({
+        enabled: true,
+        teams: world.teams(name, teamDir, {
+          online: true,
+          project: {
+            projectId,
+            name: 'Mobile',
+            repo: { repoId, canonicalUrl, hostType: 'generic', version: 1 },
+            localBinding: { projectId, repoId, localPath: folder },
+          },
+          content: () => ({
+            policyVersion,
+            table: 0,
+            latest: { ...lists },
+            modelOrigins,
+            resources: [],
+            withdrawn: new Map(),
+          }),
+        }),
+        listAccounts: () => [name === 'ann' ? account : world.account(name)],
+        resolveTransport: async () =>
+          account.access === 'signed-out' ? null : world.scope(name, teamDir).ctx,
+        connectHost: () => portTo(host),
+        tell: () => {},
+        log: { warn: () => {}, error: () => {} },
+        removeServer: async (id) => {
+          removals.push({ id, stopped: host.run.processesGone })
+          return { ok: true }
+        },
+      })
+    const lead = desktop('lead', await tempFolder('team-lead-'))
+    const ann = desktop('ann', dir)
+    try {
+      const made = await lead.call('create', {
+        teamId,
+        projectId,
+        requestId: generateUuidV4(),
+        assigneeId: account.accountId,
+        content: {
+          title: 'Review the app',
+          description: '',
+          acceptance: null,
+          repositories: [{ repoId, branch: 'main', baseCommit }],
+          permission: 'commands',
+          resourcesVersion: null,
+          relatedTaskId: null,
+        },
+      })
+      if (!made.ok) throw new Error(made.code)
+      const ref = { teamId, projectId, taskId: made.data.task.taskId }
+      const plan = await ann.call('previewRun', ref)
+      if (!plan.ok) throw new Error(plan.code)
+      expect(plan.data.problems).toEqual([])
+      const { previewId, revision } = plan.data
+      const started = await ann.call('startRun', {
+        ...ref,
+        requestId: generateUuidV4(),
+        previewId,
+        revision,
+      })
+      if (!started.ok) throw new Error(started.code)
+      const runId = started.data.attemptId
+      await vi.waitFor(() => expect(host.runs.get(runId)?.status).toBe('running'))
+      expect(await new TaskStore(dir).readRun(runId)).toMatchObject({ launched: true })
+
+      // Expiration keeps the same member and folder. It must not grant access to the copy.
+      account.access = 'signed-out'
+      world.signOut('ann')
+      expect(await ann.call('inspectWorktree', { runId })).toMatchObject({ code: 'not_found' })
+      expect(await ann.call('removeWorktree', { runId })).toMatchObject({ code: 'not_found' })
+      const preview = await ann.call('previewRemoval', {
+        of: 'server',
+        instanceId,
+        myAccountId: account.accountId,
+      })
+      if (!preview.ok) throw new Error(preview.code)
+      expect(preview.data.copies).toMatchObject([{ run: { runId, endedAt: null } }])
+      expect(host.did('inspectWorktree')).toEqual([])
+      const result = await ann.call('finishRemoval', {
+        previewId: preview.data.previewId,
+        deletes: false,
+        acceptsLoss: false,
+      })
+      expect(result).toMatchObject({ ok: true, data: { answer: { ok: true } } })
+      expect(removals).toEqual([{ id: instanceId, stopped: true }])
+      expect(host.did('revoke')).toMatchObject([{ target: { runId } }])
+      expect(host.did('cleanupWorktree')).toEqual([])
+      expect(host.run.worktreePreserved).toBe(true)
+    } finally {
+      await ann.quit()
+      await lead.quit()
+    }
+  })
+
   it.each(['team', 'membership', 'server'] as const)(
     'finishes only the unchanged copy when removing the %s hides its runs from windows',
     async (of) => {

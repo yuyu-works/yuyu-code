@@ -171,7 +171,13 @@ export class TeamTaskRunner {
         if (scope) {
           if (stored.teamId !== scope.teamId) return []
           if (scope.projectId !== null && stored.projectId !== scope.projectId) return []
-        } else if (!this.visible(run)) return []
+        } else {
+          const owner = this.localOwner(run)
+          if (!owner) return []
+          if (owner.access === 'signed-out') {
+            return live && stored.endedAt === null ? [forStop(live.view)] : []
+          }
+        }
         return live ? [live.view] : stored.launched ? [shownRun(stored)] : []
       })
       return ok(runs.sort((a, b) => b.startedAt - a.startedAt))
@@ -190,7 +196,16 @@ export class TeamTaskRunner {
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult> {
     return this.guarded(async () => {
       const known = this.known.get(input.attemptId)
-      if (known && !this.visible(known)) return fail('not_found')
+      if (known) {
+        const { teamId, projectId, taskId } = known.stored
+        if (
+          teamId !== input.teamId ||
+          projectId !== input.projectId ||
+          taskId !== input.taskId ||
+          !(known.live ? this.localOwner(known) : this.visible(known))
+        )
+          return fail('not_found')
+      }
       const run = known?.live
       if (!run) return this.options.tasks.stopElsewhere(input)
       const gone = await run.stop('user_stop')
@@ -583,8 +598,13 @@ export class TeamTaskRunner {
         store: { writeRun: (state) => this.saveRun(known, state) },
         loads: { resources: resources.map(({ entry }) => entry), latest },
         readContent: () => this.options.teams.runContent(teamId, projectId),
+        canReportStop: () =>
+          this.options
+            .listAccounts()
+            .some((a) => a.access === 'open' && sameMember(a, scope.account)),
         changed: (view) => {
-          if (this.visible(known)) this.options.changed(view)
+          const owner = this.localOwner(known)
+          if (owner) this.options.changed(owner.access === 'signed-out' ? forStop(view) : view)
         },
         gone: release,
         ...{ log: this.options.log, now: this.now, wait: this.wait },
@@ -654,12 +674,17 @@ export class TeamTaskRunner {
 
   // Keep earlier members' pending runs alive, but never send them to the current window.
   // The account can change before the team snapshot and again while the files are read.
-  private visible({ stored, store }: Pick<Known, 'stored' | 'store'>): boolean {
-    const owner = taskMember(this.options, stored)
-    if (!owner.ok) return false
+  private localOwner({ stored, store }: Pick<Known, 'stored' | 'store'>): TeamAccount | null {
+    const owner = taskMember(this.options, stored, 'local-stop')
+    if (!owner.ok) return null
     const { instanceId, accountId: myAccountId } = owner.data
     const scope = { teamId: stored.teamId, instanceId, myAccountId, projectId: null }
-    return this.options.teams.teamDirs(scope).includes(store.teamDir)
+    return this.options.teams.teamDirs(scope).includes(store.teamDir) ? owner.data : null
+  }
+
+  private visible(run: Pick<Known, 'stored' | 'store'>): boolean {
+    const owner = this.localOwner(run)
+    return !!owner && owner.access !== 'signed-out'
   }
 
   private async find(runId: string): Promise<Known | null> {
@@ -755,6 +780,11 @@ export class TeamTaskRunner {
       return portFailure(error)
     }
   }
+}
+
+// An expired session needs the stop control and its outcome, not the copy or tool questions.
+function forStop(view: TeamTaskRun): TeamTaskRun {
+  return { ...view, run: null, runId: null }
 }
 
 const leaseOf = ({ leaseExpiresAt }: ServerStart) => ({
