@@ -466,7 +466,7 @@ extension TeamSync {
     var project = held.saved.detail.projects.first { $0.id == id } ?? TeamProject(id: id)
     project.members = members.map { TeamProject.Member(account: $0.id, isLead: $0.member.role == 1) }
     project.isLead = TeamChain.lead(state, team: team.state, account: account.bytes)
-    let isHere = held.keys[id][state.epoch] != nil
+    let isHere = area.reader.keys[state.epoch] != nil
     project.key = isHere ? .here : area.isStopped ? .damaged : .awaited
     if let index = held.saved.detail.projects.firstIndex(where: { $0.id == id }) {
       held.saved.detail.projects[index] = project

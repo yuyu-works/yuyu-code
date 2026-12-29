@@ -142,26 +142,31 @@ struct TeamProjectBackfillTests {
     #expect(posts.count == 2 && Set(posts).count == 2)
   }
 
-  @Test func aMismatchedCachedKeyWaitsWithoutHoldingUpAnotherEpoch() async throws {
+  @Test(arguments: [3, 4])
+  func aMismatchedCachedKeyWaitsWithoutHoldingUpAnotherEpoch(_ bad: Int) async throws {
+    let good = bad == 3 ? 4 : 3
     let s = try Setting()
     s.world.change { $0.standing[s.person.id] = "suspended" }
     await s.phone.start().refresh()
     var keys = try #require(try s.phone.keys)
-    let third = try #require(keys[s.project][3])
-    keys[s.project][3] = try #require(keys[s.project][4])
+    let original = try #require(keys[s.project][UInt64(bad)])
+    let wrong = try #require(keys[s.project][UInt64(good)])
+    keys[s.project][UInt64(bad)] = wrong
     try s.phone.vault.write(keys, as: .keys, of: s.phone.place)
     let sender = TeamSuite.deviceID(s.phone.device.keys)
     s.world.change {
       $0.standing[s.person.id] = "active"
-      $0.chains[s.project]!.envelopes[sender]![3] = nil
+      $0.chains[s.project]!.envelopes[sender]![UInt64(bad)] = nil
     }
     let sync = s.phone.start()
     await sync.refresh()
-    #expect(s.epochs == [[4]])
-    s.world.handOver(s.project, to: s.phone.device, epochs: [3])
+    #expect(s.epochs == [[good]])
+    let project = try #require(await sync.team?.projects.first { $0.id == s.project })
+    #expect(project.key == (bad == 4 ? .awaited : .here))
+    s.world.handOver(s.project, to: s.phone.device, epochs: [UInt64(bad)])
     await sync.refresh(open: s.world.id)
-    #expect(s.epochs == [[4], [3]])
-    #expect(try s.phone.keys?[s.project][3] == third)
+    #expect(s.epochs == [[good], [bad]])
+    #expect(try s.phone.keys?[s.project][UInt64(bad)] == original)
   }
 
   @Test func theApproverWaitsUntilProjectWritesResume() async throws {
