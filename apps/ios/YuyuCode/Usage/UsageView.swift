@@ -197,10 +197,14 @@ struct UsageView: View {
 
   private var dates: some View {
     let calendar = UsageCalendar()
-    return UsageDatesDrawer(
-      calendar: calendar, today: calendar.day(of: Date.now.timeIntervalSince1970 * 1000), first: model.board?.first,
-      range: model.board?.range
-    ) { model.choose(range: .custom(from: $0.from, to: $0.to)) }
+    let today = calendar.day(of: Date.now.timeIntervalSince1970 * 1000)
+    let first = model.board?.first
+    let selection = model.behind
+      ? model.window?.span ?? calendar.range(model.range, today: today, first: first)
+      : model.board?.range
+    return UsageDatesDrawer(calendar: calendar, today: today, first: first, range: selection) {
+      model.choose(range: .custom(from: $0.from, to: $0.to))
+    }
   }
 
   /// The windows under way of the account the statistics keep to.

@@ -159,7 +159,7 @@ final class UsagePageModel {
   var readingLimits: Bool { limitReads.values.contains(.reading) }
   var busy: Bool { readingLimits || syncing }
   /// The figures still answer the filters of a moment ago.
-  var behind: Bool { board.map { $0.ask != ask } ?? false }
+  private(set) var behind = false
   var canExport: Bool { !behind && board?.empty == false && page != nil }
   var neverCounted: Bool {
     UsagePageMerge.neverCounted(first: board?.first, plain: board?.ask.plain, focused: focus != nil)
@@ -841,15 +841,20 @@ final class UsagePageModel {
     if current.isEmpty, !sameRecords, !used.isEmpty { used = [:] }
     if let board {
       let today = UsageCalendar().day(of: Self.now)
+      // Switching back before a reply can match the board's filters without
+      // having any current reading, especially for a model or project.
       if UsagePageMerge.keepPrevious(
-        changed: behind, reading: queries.values.contains(Query(ask: ask, today: today)), hasCurrent: !current.isEmpty,
+        changed: behind || board.ask != ask, reading: queries.values.contains(Query(ask: ask, today: today)),
+        hasCurrent: !current.isEmpty,
         sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview, focused: focus != nil)
       {
         // Keep the display in place without letting export use the old answers.
+        behind = true
         page = nil
         return
       }
     }
+    behind = false
     let names = UsageNames(hosts: hosts)
     func own(_ id: String, _ page: UsagePage?) -> UsagePage? {
       guard var page, let focus else { return page }
