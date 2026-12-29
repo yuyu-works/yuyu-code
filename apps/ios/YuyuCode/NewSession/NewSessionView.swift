@@ -36,6 +36,7 @@ struct NewSessionView: View {
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var prompt = ""
+  @State private var promptSaves = NewSessionPromptSaves()
   @State private var hostId: String?
   @State private var projectPath: String?
   /// No project: the session runs in a scratch folder of its own, as on a host with no projects yet.
@@ -518,6 +519,11 @@ struct NewSessionView: View {
       }
   }
 
+  private func savePrompt(_ text: String) {
+    attachments?.keepMentions(in: text)
+    keepDraft()
+  }
+
   private func follow2(_ page: some View) -> some View {
     page
       .onChange(of: workflowChoiceSyncKey) { reconcileWorkflowChoice() }
@@ -526,8 +532,7 @@ struct NewSessionView: View {
       .task { if app.star.shown(app) { await app.star.refresh(app) } }
       .onChange(of: prompt) {
         highlighted = 0
-        attachments?.keepMentions(in: prompt)
-        keepDraft()
+        promptSaves.changed(prompt, save: savePrompt)
       }
       .onChange(of: drafts?.saved.items) { keepDraft() }
       .onChange(of: choice) { if !isEmpty { keepDraft() } }
@@ -830,6 +835,7 @@ struct NewSessionView: View {
                 prompt = inserted.text
                 caret = inserted.caretUTF16Offset
                 if canStart {
+                  promptSaves.beforeSending(prompt, save: savePrompt)
                   start()
                 }
               }
