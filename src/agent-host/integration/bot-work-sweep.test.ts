@@ -131,6 +131,43 @@ async function makeProjectOfTwo(): Promise<ProjectFolder> {
   return { dir, repo, repos }
 }
 
+/** A project folder with two repositories, each with its own bare remote and peer clone. */
+async function makeProjectOfTwoWithRemotes() {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-work-sweep-')))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const repo = path.join(dir, 'app')
+  const repos = ['api', 'web'] as const
+  const elsewhere = new Map<string, string>()
+  for (const name of repos) {
+    const bare = path.join(dir, `origin-${name}.git`)
+    const local = path.join(repo, name)
+    const peer = path.join(dir, `elsewhere-${name}`)
+    await mkdir(local, { recursive: true })
+    git(dir, 'init', '-q', '--bare', '-b', 'main', bare)
+    git(local, 'init', '-q', '-b', 'main')
+    await writeFile(path.join(local, 'notes.txt'), `${name}\n`)
+    git(local, 'add', '.')
+    git(local, 'commit', '-q', '-m', 'first')
+    git(local, 'remote', 'add', 'origin', bare)
+    git(local, 'push', '-q', '-u', 'origin', 'main')
+    git(local, 'push', '-q', 'origin', 'main:dev')
+    git(dir, 'clone', '-q', '-b', 'dev', bare, peer)
+    elsewhere.set(name, peer)
+  }
+  return {
+    dir,
+    repo,
+    repos: [...repos],
+    mergeInto(name: (typeof repos)[number], into: 'dev' | 'main', branch: string): void {
+      const peer = elsewhere.get(name)!
+      git(peer, 'fetch', '-q')
+      git(peer, 'switch', '-q', into)
+      git(peer, 'merge', '-q', '--no-ff', '--no-edit', `origin/${branch}`)
+      git(peer, 'push', '-q', 'origin', into)
+    },
+  }
+}
+
 /** Another computer, by what it answers here and what it was asked. */
 function anotherComputer() {
   const far = {
@@ -351,6 +388,7 @@ async function startHost(
     addHandoffEntry: () => null,
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
+    worktreeRepositories: (id) => sessions.worktreeRepositories(id),
     isBotWorktreeMerged: (...args) => sessions.isBotWorktreeMerged(...args),
     removeBotWorktree: (...args) => sessions.removeBotWorktree(...args),
   } as BotSessionBridge
@@ -575,7 +613,7 @@ async function cleanedWork(h: Host, project: Project): Promise<Work> {
 }
 
 /** Work that another computer sent here and that ended, and how that one asks to clean it up. */
-async function workSentHere(h: Host, project: Project) {
+async function workSentHere(h: Host, project: ProjectFolder) {
   const bot: BotSessionRef = {
     botId: 'bot-far',
     role: 'work',
@@ -882,6 +920,55 @@ describe('work merged into another branch than the project sits on', () => {
     await h.round()
     await h.round(2 * DAY)
     expect(h.left(work)).toEqual(KEPT)
+  })
+
+  it('fetches every repository in a multi-repository project to see remote merges and clean up', async () => {
+    const project = await makeProjectOfTwoWithRemotes()
+    const h = await startHost(project)
+    const work = await startWork(h, project)
+    for (const name of project.repos) {
+      await commitWork({ folder: path.join(work.folder, name), branch: work.branch })
+    }
+    await h.bots.reportDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    await h.end()
+
+    // Before remote merge, both repositories stay unmerged.
+    await h.round()
+    expect(h.left(work)).toEqual(KEPT)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
+
+    // Merging only one repository still keeps the multi-repo worktree.
+    project.mergeInto('api', 'dev', work.branch)
+    await h.round()
+    expect(h.left(work)).toEqual(KEPT)
+    expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
+
+    // Once every repository is merged on its remote, one sweep fetches both, removes the worktree,
+    // and marks the delivery merged and cleaned.
+    project.mergeInto('web', 'dev', work.branch)
+    await h.round()
+    expect(h.left(work)).toEqual(GONE)
+    const settled = await h.request(work)
+    expect(botDeliveryMerged(settled.delivery)).toBe(true)
+    expect(settled.delivery?.cleanedAt).toBeDefined()
+    expect(settled.archivedAt).not.toBeNull()
+  })
+
+  it('fetches every repository on the computer that ran multi-repository work from another host', async () => {
+    const project = await makeProjectOfTwoWithRemotes()
+    const h = await startHost(project)
+    const { work, clean, fetched } = await workSentHere(h, project)
+    for (const name of project.repos) {
+      await commitWork({ folder: path.join(work.folder, name), branch: work.branch })
+    }
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(MERGED_INTO_DEV))
+
+    expect(await clean()).toEqual({ result: 'kept' })
+    expect(fetched).toEqual(project.repos.map((name) => path.join(project.repo, name)))
+
+    for (const name of project.repos) project.mergeInto(name as 'api' | 'web', 'dev', work.branch)
+    expect(await clean()).toEqual({ result: 'removed' })
+    expect(existsSync(work.folder)).toBe(false)
   })
 })
 

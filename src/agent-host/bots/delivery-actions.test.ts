@@ -3,11 +3,12 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -24,6 +25,7 @@ import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { isWorktreeExternallyGone } from '../worktrees/held-work'
 import { WorktreeManager } from '../worktrees/manager'
+import { DeliveryActions } from './delivery-actions'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 
@@ -218,6 +220,7 @@ async function startHost(
     addHandoffEntry: () => null,
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
+    worktreeRepositories: (id) => sessions.worktreeRepositories(id),
     isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
     recheckExternallyRemovedBotWorktree: (id, opts) =>
       sessions.recheckExternallyRemovedBotWorktree(id, opts),
@@ -634,5 +637,523 @@ describe('isWorktreeExternallyGone safety matrix', () => {
         ],
       }),
     ).toBe(false)
+  })
+})
+
+describe('fetching repositories before checking merged work', () => {
+  function makeDeliveredRequest(
+    overrides: Partial<BotRequest> & Pick<BotRequest, 'id' | 'projectPath' | 'sessionId'>,
+  ): BotRequest {
+    const now = 1_700_000_000_000
+    return {
+      botId: 'bot-1',
+      title: overrides.id,
+      prompt: 'test',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Local',
+      targetPlatform: PLATFORM,
+      projectName: path.basename(overrides.projectPath),
+      agentId: 'codex',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: true,
+      branch: `bot/${overrides.id}`,
+      status: 'delivered',
+      summary: 'done',
+      error: null,
+      dedupKey: null,
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+      startedAt: now - 9_000,
+      endedAt: now - 5_000,
+      archivedAt: null,
+      delivery: {
+        summary: 'done',
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+        base: 'dev',
+        added: 1,
+        removed: 0,
+        files: 1,
+        reportedAt: now - 5_000,
+      },
+      ...overrides,
+    }
+  }
+
+  function makeHarness(options: {
+    requests: BotRequest[]
+    projects?: Project[]
+    projectsScanned?: () => Promise<Project[]>
+    platform?: Platform
+    worktreeRepositories?: (sessionId: string) => readonly string[] | null
+    fetchProject: (projectPath: string) => Promise<void>
+    log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  }) {
+    const now = 1_700_000_000_000
+    const requestMap = new Map(options.requests.map((req) => [req.id, req]))
+    const actions = new DeliveryActions({
+      deps: {
+        platform: options.platform ?? PLATFORM,
+        settings: () => ({ ...DEFAULT_SETTINGS, autoArchiveFinishedBotWork: false }),
+        projects: () => options.projects ?? [],
+        ...(options.projectsScanned ? { projectsScanned: options.projectsScanned } : {}),
+        fetchProject: options.fetchProject,
+        log: options.log ?? (() => {}),
+        sessions: {
+          isSessionRunning: () => false,
+          worktreeState: () => 'active',
+          ...(options.worktreeRepositories
+            ? { worktreeRepositories: options.worktreeRepositories }
+            : {}),
+        },
+      },
+      bots: new Map(),
+      requests: requestMap,
+      pendingReports: new Map(),
+      disposed: () => false,
+      workUnread: () => false,
+      pendingRework: new Map(),
+      wakeBoundaries: new Map(),
+      deliveryCleaning: new Set(),
+      finishingRequests: new Map(),
+      reportingRequests: new Map(),
+      autoArchivingWork: new Set(),
+      cleanedUndeliveredWorktrees: new Set(),
+      deliveryCleanupFailures: new Map(),
+      goesOn: () => false,
+      now: () => now,
+      load: async () => {},
+      refreshReleaseForRequest: () => {},
+      findLatestRequestForSession: () => undefined,
+      emitBotChanged: async () => ({}) as never,
+      emitRequest: () => {},
+      persistRequests: async () => {},
+      callRemote: async () => ({ ok: false, code: 'failed', message: 'unused' }),
+      isStoppingSession: () => false,
+      sendDeliveryAction: async () => {},
+      syncDeliveryCard: () => {},
+      requestHasWorktree: () => true,
+      removeWorkWorktree: async () => 'kept',
+      recheckProjectDeliveries: async () => {},
+      syncRemoteDelivery: async () => {},
+      hasOpenChildWork: () => false,
+      saveRuntimeSoon: () => {},
+    } as unknown as ConstructorParameters<typeof DeliveryActions>[0])
+    return { actions }
+  }
+
+  it('fetches both repositories of a two-repository project instead of the non-git wrapper folder', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-two-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'workspace')
+    const api = path.join(projectPath, 'api')
+    const web = path.join(projectPath, 'web')
+    await mkdir(api, { recursive: true })
+    await mkdir(web, { recursive: true })
+
+    const fetched: string[] = []
+    const project: Project = {
+      path: projectPath,
+      name: 'workspace',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+      sessionSort: 'activity',
+      repositories: [
+        { path: projectPath, name: 'workspace', source: 'root', git: false },
+        { path: api, name: 'api', source: 'discovered', git: true },
+        { path: web, name: 'web', source: 'discovered', git: true },
+      ],
+    }
+    const { actions } = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-1',
+          projectPath,
+          sessionId: 'sess-1',
+          repositories: ['api', 'web'],
+        }),
+      ],
+      projects: [project],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web])
+  })
+
+  it('prefers request repositories, then worktree repositories, then registered project repositories', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-priority-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'workspace')
+    const api = path.join(projectPath, 'packages', 'api')
+    const web = path.join(projectPath, 'packages', 'web')
+    await mkdir(api, { recursive: true })
+    await mkdir(web, { recursive: true })
+
+    const project: Project = {
+      path: projectPath,
+      name: 'workspace',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+      sessionSort: 'activity',
+      repositories: [
+        { path: projectPath, name: 'workspace', source: 'root', git: false },
+        { path: api, name: 'api', source: 'discovered', git: true },
+        { path: web, name: 'web', source: 'discovered', git: true },
+      ],
+    }
+
+    const explicitFetched: string[] = []
+    const hExplicit = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-explicit',
+          projectPath,
+          sessionId: 'sess-1',
+          repositories: ['api'],
+        }),
+      ],
+      projects: [project],
+      worktreeRepositories: () => [api, web],
+      fetchProject: async (target) => {
+        explicitFetched.push(target)
+      },
+    })
+    await hExplicit.actions.sweepDeliveries()
+    expect(explicitFetched).toEqual([api])
+
+    const worktreeFetched: string[] = []
+    const hWorktree = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-worktree',
+          projectPath,
+          sessionId: 'sess-wt',
+        }),
+      ],
+      projects: [project],
+      worktreeRepositories: () => [web],
+      fetchProject: async (target) => {
+        worktreeFetched.push(target)
+      },
+    })
+    await hWorktree.actions.sweepDeliveries()
+    expect(worktreeFetched).toEqual([web])
+
+    const fallbackFetched: string[] = []
+    const hFallback = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-fallback',
+          projectPath,
+          sessionId: 'sess-2',
+        }),
+      ],
+      projects: [{ ...project, repositories: undefined }],
+      projectsScanned: async () => [project],
+      fetchProject: async (target) => {
+        fallbackFetched.push(target)
+      },
+    })
+    await hFallback.actions.sweepDeliveries()
+    expect(fallbackFetched).toEqual([api, web])
+  })
+
+  it('continues fetching remaining repositories when one fails and logs which repository failed', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-partial-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'workspace')
+    const api = path.join(projectPath, 'api')
+    const web = path.join(projectPath, 'web')
+    await mkdir(api, { recursive: true })
+    await mkdir(web, { recursive: true })
+
+    const fetched: string[] = []
+    const logs: string[] = []
+    const { actions } = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-fail',
+          projectPath,
+          sessionId: 'sess-1',
+          repositories: ['api', 'web'],
+        }),
+      ],
+      fetchProject: async (target) => {
+        fetched.push(target)
+        if (target === api) throw new Error('remote unreachable')
+      },
+      log: (_level, message) => {
+        logs.push(message)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web])
+    expect(logs.some((line) => line.includes(api) && line.includes('remote unreachable'))).toBe(
+      true,
+    )
+  })
+
+  it('fetches each shared repository only once across multiple requests in the same sweep', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-dedup-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'workspace')
+    const api = path.join(projectPath, 'api')
+    const web = path.join(projectPath, 'web')
+    const docs = path.join(projectPath, 'docs')
+    await mkdir(api, { recursive: true })
+    await mkdir(web, { recursive: true })
+    await mkdir(docs, { recursive: true })
+
+    const fetched: string[] = []
+    const { actions } = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-a',
+          projectPath,
+          sessionId: 'sess-a',
+          repositories: ['api', 'web'],
+        }),
+        makeDeliveredRequest({
+          id: 'req-b',
+          projectPath,
+          sessionId: 'sess-b',
+          repositories: [web, 'docs'],
+        }),
+      ],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web, docs])
+  })
+
+  it('keeps single-repository project fetch behavior unchanged', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-single-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'single')
+    await mkdir(projectPath, { recursive: true })
+
+    const fetched: string[] = []
+    const project: Project = {
+      path: projectPath,
+      name: 'single',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+      sessionSort: 'activity',
+      repositories: [{ path: projectPath, name: 'single', source: 'root', git: true }],
+    }
+    const { actions } = makeHarness({
+      requests: [
+        makeDeliveredRequest({ id: 'req-1', projectPath, sessionId: 'sess-1' }),
+        makeDeliveredRequest({ id: 'req-2', projectPath, sessionId: 'sess-2' }),
+      ],
+      projects: [project],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([projectPath])
+  })
+
+  it('normalizes symlinks and blocks repository paths that escape the project folder', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-symlink-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'workspace')
+    const outside = path.join(dir, 'outside')
+    const api = path.join(projectPath, 'api')
+    await mkdir(api, { recursive: true })
+    await mkdir(outside, { recursive: true })
+    await symlink(api, path.join(projectPath, 'api-link'))
+    await symlink(outside, path.join(projectPath, 'escape-link'))
+
+    const fetched: string[] = []
+    const { actions } = makeHarness({
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-1',
+          projectPath,
+          sessionId: 'sess-1',
+          repositories: ['api', 'api-link', 'escape-link', '../outside', outside],
+        }),
+      ],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api])
+  })
+
+  it('normalizes Windows case and slashes and rejects Windows escape paths', async () => {
+    const projectPath = 'C:\\Users\\Dev\\Workspace'
+    const fetched: string[] = []
+    const { actions } = makeHarness({
+      platform: 'win32',
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-win-1',
+          projectPath,
+          sessionId: 'sess-1',
+          targetPlatform: 'win32',
+          repositories: [
+            'packages\\api',
+            'PACKAGES/API/',
+            'C:/users/dev/workspace/packages/api',
+            '..\\outside',
+            '\\outside',
+            'C:\\Users\\Dev\\Workspace2\\api',
+          ],
+        }),
+        makeDeliveredRequest({
+          id: 'req-win-2',
+          projectPath,
+          sessionId: 'sess-2',
+          targetPlatform: 'win32',
+          repositories: ['packages/api', 'web'],
+        }),
+      ],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([
+      'C:\\Users\\Dev\\Workspace\\packages\\api',
+      'C:\\Users\\Dev\\Workspace\\web',
+    ])
+  })
+
+  it('fetches each repository for recheckExternallyRemoved and left-alone undelivered work, sharing dedup across a sweep', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-fetch-undelivered-')))
+    cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+    const projectPath = path.join(dir, 'workspace')
+    const api = path.join(projectPath, 'api')
+    const web = path.join(projectPath, 'web')
+    const docs = path.join(projectPath, 'docs')
+    await mkdir(api, { recursive: true })
+    await mkdir(web, { recursive: true })
+    await mkdir(docs, { recursive: true })
+
+    const now = 1_700_000_000_000
+    const twoDaysAgo = now - 48 * 60 * 60 * 1000
+    const fetched: string[] = []
+    const reqGone: BotRequest = {
+      ...makeDeliveredRequest({
+        id: 'req-gone',
+        projectPath,
+        sessionId: 'sess-gone',
+        repositories: ['api', 'web'],
+      }),
+      delivery: undefined,
+      endedAt: now - 5_000,
+      updatedAt: now - 5_000,
+    }
+    const reqLeft: BotRequest = {
+      ...makeDeliveredRequest({
+        id: 'req-left',
+        projectPath,
+        sessionId: 'sess-left',
+        repositories: ['web', 'docs'],
+      }),
+      delivery: undefined,
+      endedAt: twoDaysAgo,
+      updatedAt: twoDaysAgo,
+    }
+    const requests = new Map([
+      [reqGone.id, reqGone],
+      [reqLeft.id, reqLeft],
+    ])
+    const actions = new DeliveryActions({
+      deps: {
+        platform: PLATFORM,
+        settings: () => ({ ...DEFAULT_SETTINGS, autoArchiveFinishedBotWork: true }),
+        projects: () => [],
+        fetchProject: async (target: string) => {
+          fetched.push(target)
+        },
+        log: () => {},
+        sessions: {
+          isSessionRunning: () => false,
+          worktreeState: () => 'active',
+          recheckExternallyRemovedBotWorktree: async (
+            sessionId: string,
+            opts?: { beforeInspect?: () => Promise<void> },
+          ) => {
+            if (sessionId === 'sess-gone') await opts?.beforeInspect?.()
+            return 'kept' as const
+          },
+        },
+      },
+      bots: new Map(),
+      requests,
+      pendingReports: new Map(),
+      disposed: () => false,
+      workUnread: () => false,
+      pendingRework: new Map(),
+      wakeBoundaries: new Map(),
+      deliveryCleaning: new Set(),
+      finishingRequests: new Map(),
+      reportingRequests: new Map(),
+      autoArchivingWork: new Set(),
+      cleanedUndeliveredWorktrees: new Set(),
+      deliveryCleanupFailures: new Map(),
+      goesOn: () => false,
+      now: () => now,
+      load: async () => {},
+      refreshReleaseForRequest: () => {},
+      findLatestRequestForSession: (_hostId: string | null, sessionId: string) =>
+        [...requests.values()].find((item) => item.sessionId === sessionId),
+      readWorkStateProbe: async () => ({
+        kind: 'found' as const,
+        state: {
+          status: 'closed' as const,
+          permissionCount: 0,
+          error: null,
+          lastTurnEndedAt: twoDaysAgo,
+          lastTurnReason: 'end_turn' as const,
+          workPending: false,
+          interrupted: null,
+        },
+      }),
+      emitBotChanged: async () => ({}) as never,
+      emitRequest: () => {},
+      persistRequests: async () => {},
+      callRemote: async () => ({ ok: false, code: 'failed', message: 'unused' }),
+      isStoppingSession: () => false,
+      sendDeliveryAction: async () => {},
+      syncDeliveryCard: () => {},
+      requestHasWorktree: () => true,
+      removeWorkWorktree: async () => 'kept',
+      recheckProjectDeliveries: async () => {},
+      syncRemoteDelivery: async () => {},
+      hasOpenChildWork: () => false,
+      saveRuntimeSoon: () => {},
+    } as unknown as ConstructorParameters<typeof DeliveryActions>[0])
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web, docs])
   })
 })
