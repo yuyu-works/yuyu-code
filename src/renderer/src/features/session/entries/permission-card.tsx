@@ -412,7 +412,9 @@ export function PermissionEntry({
     () => (permission ? approvalInputOf(entry) : undefined),
     [entry, permission],
   )
-  const inputTruncated = isHostTruncatedInput(approvalInput) || detailsClipped
+  // Clipped command arguments can be a short digest, even for a one-word command.
+  const inputTruncated =
+    isHostClippedText(entry.commandInput) || isHostTruncatedInput(approvalInput) || detailsClipped
   const disallowAlways = risk === 'destructive' || inputTruncated
 
   const sessionAllowTarget = useMemo(() => {

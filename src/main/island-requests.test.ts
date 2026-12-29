@@ -1770,6 +1770,65 @@ describe('fresh re-verification before allowing on the island', () => {
     return next.options.find((o) => o.style === 'deny')!.id
   }
 
+  it('refreshes a missing permission and waits for a new denial on its replacement', async () => {
+    const island = await runningMutable({ title: 'Run', toolKind: 'execute', rawInput: 'ls' })
+    try {
+      const first = island.card()
+      const deny = first.options.find((o) => o.style === 'deny')!.id
+      const reads = island.requestsCalls()
+      island.setEntry({ rawInput: 'pwd', permission: { ...permission, requestId: 'r2' } })
+      island.summary(1)
+      island.responded.mockRejectedValueOnce({ code: 'not_found', message: 'Request withdrawn' })
+      expect(await island.answerRaw('old', deny, undefined, first.requestId)).toMatchObject({
+        result: 'failed',
+      })
+      await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      expect(island.requestsCalls()).toBe(reads + 1)
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: 'r1',
+        optionId: 'no',
+      })
+      const next = island.card()
+      expect(next).toMatchObject({ requestId: 'r2', lines: ['pwd'] })
+      const current = next.options.find((o) => o.style === 'deny')!.id
+      expect(await island.answerRaw('new', current, undefined, next.requestId)).toMatchObject({
+        result: 'answered',
+      })
+      expect(island.responded).toHaveBeenNthCalledWith(2, {
+        sessionId: 's1',
+        requestId: 'r2',
+        optionId: 'no',
+      })
+    } finally {
+      island.quit()
+    }
+  })
+
+  it('supersedes an older allow refresh when the denied permission is gone', async () => {
+    const { island, deny, refresh } = await holdAllow()
+    try {
+      island.setRequestsHandler(() => Promise.reject(new Error('unavailable')))
+      island.setEntry({ rawInput: 'ls', permission: { ...permission, requestId: 'r2' } })
+      island.responded.mockRejectedValueOnce({ code: 'not_found', message: 'Request withdrawn' })
+      expect(await island.answerRaw('deny', deny)).toMatchObject({ result: 'failed' })
+      refresh.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      await island.answerRaw('retry', deny)
+      expect(island.responded).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 's1',
+        requestId: 'r1',
+        optionId: 'no',
+      })
+      island.setRequestsHandler(null)
+      island.summary(1)
+      await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+      expect(island.card()).toMatchObject({ requestId: 'r2', lines: ['ls'] })
+    } finally {
+      island.quit()
+    }
+  })
+
   it('sends a change when only the permission request ID changes', async () => {
     const island = await runningMutable({ toolKind: 'execute', rawInput: 'ls' }, [
       WHOLE_TEXT_FEATURE,
