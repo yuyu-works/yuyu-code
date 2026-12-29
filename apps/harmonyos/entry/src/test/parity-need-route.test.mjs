@@ -95,6 +95,13 @@ function mount(t, data = {}, props = {}) {
     inboxThreads: () => kit.inboxSenderThreads(Object.values(store.agentInboxState.byKey ?? {}),
       store.agentInboxState.mutedByHost),
     overviewResolutionScope: id => id, overviewBatchGuard: () => () => true,
+    approvalEpoch: 0,
+    botWriteGuard(id) {
+      const pairing = this.hostPairingKey(id), connection = this.hostConnectionGeneration(id);
+      const locks = securityLock.lockCount, epoch = this.approvalEpoch;
+      return () => this.inForeground !== false && this.isHostConnected(id) && this.approvalEpoch === epoch &&
+        this.hostPairingKey(id) === pairing && this.hostConnectionGeneration(id) === connection && securityLock.lockCount === locks;
+    },
     isCurrentOverviewResolution: item => store.overviewResolutionScope(item.hostId) === item.resolutionScope,
     readingPendingAsks: id => store.pendingAsksBySession[id]?.loading === true,
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
@@ -656,8 +663,8 @@ function taskCard(t, kind = 'review', data = {}) {
   return { ...f, dock, type, row, view };
 }
 
-test('reconnecting another computer preserves inline draft and buttons, changing the source discards them', t => {
-  const f = taskCard(t);
+test('reconnecting the same pairing renews task buttons but only a new pairing loses the note', t => {
+  const f = taskCard(t, 'review', { overviewResolutionScope(id) { return this.hostPairingKey(id); } });
   const original = f.dock();
   f.type('please explain');
   assert.equal(original.noteText, 'please explain');
@@ -666,6 +673,10 @@ test('reconnecting another computer preserves inline draft and buttons, changing
   assert.equal(f.dock().noteText, 'please explain');
   f.reconnect('a');
   assert.notEqual(f.dock(), original);
+  // yuyu: A fresh connection invalidates old buttons. The note belongs to the paired host and round.
+  assert.equal(f.dock().noteText, 'please explain');
+  f.store.hostPairingKey = id => 'other-' + id;
+  f.page.sync();
   assert.equal(f.dock().noteText, '');
 });
 
@@ -727,6 +738,34 @@ test('a held workflow answer can be undone without losing its note when leaving 
 
 for (const [kind, label, choice] of [['review', 'reply Send back', false], ['review', 'check Approve', true],
   ['person', 'go', 'go']]) {
+  test('a held ' + label + ' survives leaving the task unless undone or no longer current', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const change of ['leave', 'undo', 'pair', 'lock', 'round']) {
+      const writes = [];
+      let undo;
+      const answer = (...args) => writes.push(args.slice(0, 5));
+      const f = taskCard(t, kind, {
+        overviewResolutionScope(id) { return this.hostPairingKey(id); },
+        reviewTaskRound: answer, answerTaskStep: answer,
+        showToast: (_text, _label, action) => { if (action) undo = action; },
+      });
+      f.type('my note');
+      taskButton(f, label).press();
+      f.page.targetId = '';
+      assert.equal(f.dock(), undefined);
+      t.mock.timers.tick(4999);
+      assert.deepEqual(writes, []);
+      if (change === 'undo') undo();
+      if (change === 'pair') f.store.hostPairingKey = id => 'other-' + id;
+      if (change === 'lock') securityLock.lockCount++;
+      if (change === 'round') f.view.needs[0].roundId = 'next';
+      t.mock.timers.tick(1);
+      await tick();
+      assert.deepEqual(writes, change === 'leave' ? [['a', 'task', 'round', choice, 'my note']] : [], change);
+      assert.equal(f.store.inboxTaskWrites.size, 0);
+    }
+  });
+
   test('inline ' + label + ' keeps the note through failure and clears it only on success', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
     const sent = [];
@@ -753,6 +792,34 @@ for (const [kind, label, choice] of [['review', 'reply Send back', false], ['rev
     assert.equal(f.dock().noteText, '');
   });
 }
+
+test('backgrounding cancels a held answer and reports it on return without dropping the draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const away of [100, 5000]) {
+    const writes = [], notices = [];
+    const f = taskCard(t, 'review', {
+      inForeground: true,
+      reviewTaskRound: (...args) => writes.push(args),
+      showToast(text) { if (this.inForeground) notices.push(text); },
+    });
+    f.type('try again');
+    taskButton(f, 'reply Send back').press();
+    notices.length = 0;
+    f.store.inForeground = f.page.foreground = false;
+    f.store.approvalEpoch++;
+    textOn(f.page);
+    t.mock.timers.tick(away);
+    await tick();
+    f.store.inForeground = f.page.foreground = true;
+    for (const listener of f.connections) listener('');
+    textOn(f.page);
+    t.mock.timers.tick(5000);
+    await tick();
+    assert.deepEqual(writes, [], String(away));
+    assert.deepEqual(notices, [words.needWords('en').taskChanged]);
+    assert.equal(f.dock().noteText, 'try again');
+  }
+});
 
 test('a task note survives an unsent answer and a late success leaves newer typing alone', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
