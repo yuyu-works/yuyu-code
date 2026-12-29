@@ -166,6 +166,7 @@ export struct YuyuShellPage {
         topInset: this.topInset, bottomInset: this.bottomInset, onLeave: () => this.leave(),
         onNewRoutine: this.nav.newRoutine, onOpenRoutine: this.nav.openRoutine,
         onRunSession: this.nav.openRoutineSession,
+        onRepair: (host, projectPath) => this.nav.newSession(host, projectPath),
         onOpenSession: (host, id) => this.session(id, host),
       });
     } else if (this.route.kind === 'computers' || this.route.kind === 'addComputer') {
