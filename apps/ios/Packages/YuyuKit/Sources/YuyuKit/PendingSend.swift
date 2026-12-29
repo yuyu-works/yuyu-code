@@ -145,6 +145,49 @@ extension PendingSend {
   }
 }
 
+/// The snapshot of one thread's user-authored comments included in an outbound comment batch.
+struct CommentThreadSnapshot: Hashable, Sendable {
+  let threadId: String
+  /// User comments (excluding agent replies) present in the thread when the message was built.
+  let userComments: [ArtifactComment]
+  let hasIndices: Bool
+
+  init(thread: CommentThread) {
+    threadId = thread.id
+    userComments = thread.comments.filter { !$0.byAgent }
+    hasIndices = thread.comments.contains { $0.n != nil }
+  }
+
+  /// yuyu: When a reply extends a delivered thread, send only the new text. Keep the whole
+  /// snapshot for marking, including comments that previously reached the queue but not the host's flags.
+  func pendingText(after previous: Self?) -> [ArtifactComment] {
+    let pending = userComments.filter { $0.sentAt == nil }
+    guard let previous else { return pending }
+    if !hasIndices {
+      let before = previous.userComments.filter { $0.sentAt == nil }
+      return pending.starts(with: before) ? Array(pending.dropFirst(before.count)) : pending
+    }
+    let sent = Set(previous.userComments)
+    return pending.filter { !sent.contains($0) }
+  }
+}
+
+/// Result of delivering and marking a batch of artifact comment threads.
+public struct CommentSendOutcome: Equatable, Sendable {
+  /// Thread ids whose whole user snapshot still matched at the last check.
+  public var markedThreadIds: [String]
+  /// Thread ids with changes that must remain pending.
+  public var skippedChangedThreadIds: [String]
+  /// Whether `sessions.queue` ran in this attempt (false when retrying marking alone).
+  public var queued: Bool
+
+  public init(markedThreadIds: [String], skippedChangedThreadIds: [String], queued: Bool) {
+    self.markedThreadIds = markedThreadIds
+    self.skippedChangedThreadIds = skippedChangedThreadIds
+    self.queued = queued
+  }
+}
+
 /// Sends from places that keep no draft on disk, each message once: one whose answer never came
 /// keeps its `requestId`, which the same message sent again from there carries.
 @MainActor
@@ -158,7 +201,35 @@ public final class SendOnce {
     let message: String
   }
 
+  private struct ArtifactScope: Hashable {
+    let hostId: String
+    let artifactId: String
+  }
+
+  private struct CommentDeliveryScope: Hashable {
+    let hostId: String
+    let artifactId: String
+    let sessionId: String
+  }
+
   private var kept: [Key: PendingSend] = [:]
+  /// Exact user-comment snapshots already queued to a session whose `artifacts.markSent` has not
+  /// succeeded yet; retries skip `sessions.queue` for matching snapshots and repeat only marking.
+  private var deliveredComments: [CommentDeliveryScope: [String: CommentThreadSnapshot]] = [:]
+  private struct UnconfirmedComments {
+    let key: Key
+    let snapshots: [CommentThreadSnapshot]
+    let error: any Error
+  }
+
+  private var unconfirmedComments: [CommentDeliveryScope: UnconfirmedComments] = [:]
+  /// Session ids sending this artifact and thread ids receiving local replies during each send.
+  private var activeCommentSends: [ArtifactScope: [String: Set<String>]] = [:]
+  /// In-flight local `artifacts.reply` counts per artifact and thread id.
+  private var inFlightReplies: [ArtifactScope: [String: Int]] = [:]
+  /// In-flight `artifacts.markSent` tasks per artifact so a local reply submitted while marking is
+  /// already on the wire waits for marking to finish before posting, keeping the new reply pending.
+  private var activeCommentMarks: [ArtifactScope: [UUID: Task<Void, Never>]] = [:]
   private let wait: @MainActor (Duration) async throws -> Void
 
   public init(wait: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
@@ -221,6 +292,281 @@ public final class SendOnce {
           preparedId: start.preparedId, parentId: start.parentId, worktree: start.worktree, role: start.role,
           provider: start.provider, requestId: $0)
       })
+  }
+
+  /// Records synchronously that the user started replying to `threadId` on this device so any
+  /// in-flight comment send excludes `threadId` from `artifacts.markSent`.
+  public func noteCommentThreadChanged(artifactId: String, on hostId: String, threadId: String) {
+    let scope = ArtifactScope(hostId: hostId, artifactId: artifactId)
+    guard var active = activeCommentSends[scope] else { return }
+    for id in active.keys {
+      active[id, default: []].insert(threadId)
+    }
+    activeCommentSends[scope] = active
+  }
+
+  /// Coordinates a local reply against any in-flight comment send or `artifacts.markSent` RPC so a
+  /// reply created while comments are being sent is never marked as sent.
+  public func replyComment<T>(
+    artifactId: String,
+    on hostId: String,
+    threadId: String,
+    send: @MainActor () async throws -> T
+  ) async throws -> T {
+    let scope = ArtifactScope(hostId: hostId, artifactId: artifactId)
+    noteCommentThreadChanged(artifactId: artifactId, on: hostId, threadId: threadId)
+    inFlightReplies[scope, default: [:]][threadId, default: 0] += 1
+    defer {
+      if var counts = inFlightReplies[scope] {
+        let remaining = (counts[threadId] ?? 1) - 1
+        counts[threadId] = remaining > 0 ? remaining : nil
+        inFlightReplies[scope] = counts.isEmpty ? nil : counts
+      }
+    }
+    let marks = activeCommentMarks[scope].map { Array($0.values) } ?? []
+    for task in marks { await task.value }
+    return try await send()
+  }
+
+  /// Delivers pending comments to a session. After a confirmed queue, a retry only marks the
+  /// delivered comments and queues any new replies. Unindexed hosts require an unchanged thread.
+  @discardableResult
+  public func sendComments(
+    artifactId: String,
+    title: String,
+    version: Int,
+    threads: [CommentThread],
+    on hostId: String,
+    to sessionId: String,
+    client: HostClient,
+    onBackgroundMarked: @escaping @MainActor () -> Void = {}
+  ) async throws -> CommentSendOutcome {
+    var seen = Set<String>()
+    var pending = threads.filter { $0.isPending && seen.insert($0.id).inserted }
+    let artifactScope = ArtifactScope(hostId: hostId, artifactId: artifactId)
+    let deliveryScope = CommentDeliveryScope(hostId: hostId, artifactId: artifactId, sessionId: sessionId)
+    // Both the artifact and the task document can be open on the same pending comments.
+    let sendToken = sessionId
+    guard !pending.isEmpty, activeCommentSends[artifactScope]?[sendToken] == nil else {
+      return CommentSendOutcome(markedThreadIds: [], skippedChangedThreadIds: [], queued: false)
+    }
+    activeCommentSends[artifactScope, default: [:]][sendToken] = []
+    defer {
+      activeCommentSends[artifactScope]?[sendToken] = nil
+      if activeCommentSends[artifactScope]?.isEmpty == true {
+        activeCommentSends[artifactScope] = nil
+      }
+    }
+
+    // yuyu: After a missed refresh a second sheet can still show a successfully marked batch.
+    // Do not enqueue a sent or replaced comment, or pick up replies added since the tap.
+    var stale: [String] = []
+    if pending.contains(where: { $0.comments.contains { $0.n != nil } }) {
+      let current = try await client.artifactComments(artifactId)
+      let byId = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+      pending.removeAll { thread in
+        let snapshot = CommentThreadSnapshot(thread: thread)
+        guard snapshot.hasIndices else { return false }
+        guard let live = byId[thread.id], live.isPending,
+          CommentThreadSnapshot(thread: live).userComments.starts(with: snapshot.userComments)
+        else {
+          stale.append(thread.id)
+          return true
+        }
+        return false
+      }
+      if pending.isEmpty {
+        return CommentSendOutcome(markedThreadIds: [], skippedChangedThreadIds: stale, queued: false)
+      }
+    }
+    let missing = try await reconcileCommentQueue(deliveryScope, client: client)
+    let snapshots = pending.map(CommentThreadSnapshot.init(thread:))
+    let existingDelivered = deliveredComments[deliveryScope] ?? [:]
+    var toDeliver: [CommentThread] = []
+    for (thread, snapshot) in zip(pending, snapshots) {
+      let previous = existingDelivered[thread.id]
+      if previous == snapshot { continue }
+      var outgoing = thread
+      let newComments = snapshot.pendingText(after: previous)
+      if !newComments.isEmpty {
+        outgoing.comments = newComments
+      } else if previous != nil {
+        continue
+      }
+      // A reopened thread with no unsent user comment explicitly resends its history.
+      toDeliver.append(outgoing)
+    }
+
+    var queued = false
+    if !toDeliver.isEmpty {
+      let message = Comments.message(
+        artifactId: artifactId, title: title, version: version, threads: toDeliver)
+      let place = "comments:\(artifactId)"
+      // Identical words can come from a replacement comment with a different index or timestamp.
+      let identity = [message.sent] + toDeliver.map { PendingSend.fingerprint($0.comments) }
+      if let missing, missing.message != PendingSend.fingerprint(identity) { kept[missing] = nil }
+      if let prior = unconfirmedComments[deliveryScope], prior.key.message != PendingSend.fingerprint(identity) {
+        throw prior.error
+      }
+      _ = try await self(
+        from: place, on: hostId, to: sessionId, sent: identity, client: client,
+        arrived: { [weak self] in
+          guard let self else { return }
+          self.unconfirmedComments[deliveryScope] = nil
+          self.recordDelivered(snapshots, in: deliveryScope)
+          Task {
+            do {
+              _ = try await self.markDeliveredSnapshots(
+                snapshots,
+                artifactId: artifactId,
+                artifactScope: artifactScope,
+                deliveryScope: deliveryScope,
+                sendToken: nil,
+                client: client)
+              onBackgroundMarked()
+            } catch {
+              // Keep delivered snapshots so a manual retry repeats only the marking step.
+            }
+          }
+        },
+        send: { requestId in
+          do {
+            return try await client.queue(sessionId, content: [.text(message.text)], requestId: requestId)
+          } catch {
+            if PendingSend.mayHaveArrived(error) {
+              let key = Key(place: place, hostId: hostId, scope: sessionId, message: PendingSend.fingerprint(identity))
+              unconfirmedComments[deliveryScope] = UnconfirmedComments(key: key, snapshots: snapshots, error: error)
+            }
+            throw error
+          }
+        })
+      queued = true
+      unconfirmedComments[deliveryScope] = nil
+      recordDelivered(snapshots, in: deliveryScope)
+    }
+
+    let marked = try await markDeliveredSnapshots(
+      snapshots,
+      artifactId: artifactId,
+      artifactScope: artifactScope,
+      deliveryScope: deliveryScope,
+      sendToken: sendToken,
+      client: client)
+    return CommentSendOutcome(
+      markedThreadIds: marked.marked,
+      skippedChangedThreadIds: stale + marked.skippedChanged,
+      queued: queued)
+  }
+
+  /// A reply changes the message while a previous queue may still be waiting for confirmation.
+  /// Reconcile it before composing the next batch. Until then only an identical retry is safe.
+  private func reconcileCommentQueue(_ scope: CommentDeliveryScope, client: HostClient) async throws -> Key? {
+    guard let prior = unconfirmedComments[scope], let attempt = kept[prior.key] else { return nil }
+    do {
+      guard let ran = try await client.sendRan(attempt.requestId, to: scope.sessionId),
+        kept[prior.key] == attempt
+      else { return nil }
+      unconfirmedComments[scope] = nil
+      // Keep the original request ID for an unchanged retry, even if the first request is still in transit.
+      guard ran else { return prior.key }
+      kept[prior.key] = nil
+      recordDelivered(prior.snapshots, in: scope)
+      return nil
+    } catch let error as HostRequestError where error.code == "unknown_method" {
+      return nil
+    }
+  }
+
+  private func recordDelivered(_ snapshots: [CommentThreadSnapshot], in scope: CommentDeliveryScope) {
+    var current = deliveredComments[scope] ?? [:]
+    for snapshot in snapshots {
+      current[snapshot.threadId] = snapshot
+    }
+    deliveredComments[scope] = current
+  }
+
+  private func clearDelivered(_ snapshots: [CommentThreadSnapshot], in scope: CommentDeliveryScope) {
+    guard var current = deliveredComments[scope] else { return }
+    for snapshot in snapshots where current[snapshot.threadId] == snapshot {
+      current[snapshot.threadId] = nil
+    }
+    deliveredComments[scope] = current.isEmpty ? nil : current
+  }
+
+  private func markDeliveredSnapshots(
+    _ snapshots: [CommentThreadSnapshot],
+    artifactId: String,
+    artifactScope: ArtifactScope,
+    deliveryScope: CommentDeliveryScope,
+    sendToken: String?,
+    client: HostClient
+  ) async throws -> (marked: [String], skippedChanged: [String]) {
+    let latest = try await client.artifactComments(artifactId)
+    let latestById = Dictionary(latest.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+
+    let locallyChanged = sendToken.flatMap { activeCommentSends[artifactScope]?[$0] } ?? []
+    let replyingNow = inFlightReplies[artifactScope].map { Set($0.keys) } ?? []
+
+    var toMark: [CommentThreadSnapshot] = []
+    var skippedChanged: [String] = []
+    var clearable: [CommentThreadSnapshot] = []
+
+    for snapshot in snapshots {
+      let threadId = snapshot.threadId
+      guard let current = latestById[threadId] else { continue }
+      guard current.isPending else {
+        clearable.append(snapshot)
+        continue
+      }
+      if locallyChanged.contains(threadId) || replyingNow.contains(threadId) {
+        skippedChanged.append(threadId)
+        continue
+      }
+      let updated = CommentThreadSnapshot(thread: current)
+      if updated == snapshot {
+        toMark.append(snapshot)
+      } else {
+        skippedChanged.append(threadId)
+        // yuyu: Even if a new reply is already visible, scoped hosts can record just the
+        // delivered prefix. Older hosts need the full snapshot to match before marking.
+        if snapshot.hasIndices && updated.userComments.starts(with: snapshot.userComments) {
+          toMark.append(snapshot)
+        }
+      }
+    }
+
+    clearDelivered(clearable, in: deliveryScope)
+
+    guard !toMark.isEmpty else {
+      return (marked: [], skippedChanged: skippedChanged)
+    }
+
+    let threadIds = toMark.map(\.threadId).filter { !skippedChanged.contains($0) }
+    let markToken = UUID()
+    let markTask = Task<Result<Void, any Error>, Never> {
+      do {
+        try await client.markSent(artifactId, snapshots: toMark, sessionId: deliveryScope.sessionId)
+        return .success(())
+      } catch {
+        return .failure(error)
+      }
+    }
+    let waitTask = Task<Void, Never> { _ = await markTask.value }
+    activeCommentMarks[artifactScope, default: [:]][markToken] = waitTask
+    defer {
+      activeCommentMarks[artifactScope]?[markToken] = nil
+      if activeCommentMarks[artifactScope]?.isEmpty == true {
+        activeCommentMarks[artifactScope] = nil
+      }
+    }
+
+    switch await markTask.value {
+    case .success:
+      clearDelivered(toMark, in: deliveryScope)
+      return (marked: threadIds, skippedChanged: skippedChanged)
+    case .failure(let error):
+      throw error
+    }
   }
 
   private func ask(
