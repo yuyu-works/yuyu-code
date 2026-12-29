@@ -482,7 +482,7 @@ extension ToolEntry {
   /// Common gate for shortcuts. Each surface must also check that it shows the whole request.
   public var allowsQuickApproval: Bool {
     guard let permission, permissionResult == nil, permission.mustAsk != true,
-      permission.clippedDetails?.isEmpty != false, effectivePermissionRisk == .safe
+      permission.clippedDetails?.isEmpty != false, effectivePermissionRisk != .destructive
     else { return false }
     return !AskedSubject(self).isCut
   }
@@ -493,7 +493,7 @@ extension ToolEntry {
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
   /// one whose line in the batch's list says all it allows.
   public func isBatchSafePermission(folder: String? = nil) -> Bool {
-    guard let permission, allowsQuickApproval, !asksForAccess else { return false }
+    guard let permission, effectivePermissionRisk == .safe, allowsQuickApproval, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
