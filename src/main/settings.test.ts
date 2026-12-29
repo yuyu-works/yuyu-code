@@ -5308,6 +5308,7 @@ describe('browser.proxy 独立代理设置 (#4579)', () => {
   it('默认跟随全局且向后兼容无 browser.proxy 字段的历史 settings.json', async () => {
     const fresh = await SettingsStore.load(dir)
     expect(fresh.get().browser.proxy).toEqual(DEFAULT_BROWSER_PROXY)
+    expect(fresh.get().browser.autoCloseTabs).toBe(true)
 
     // 历史配置文件不包含 browser.proxy 时无报错自动回落 follow
     await save({
@@ -5316,7 +5317,11 @@ describe('browser.proxy 独立代理设置 (#4579)', () => {
     })
     const legacy = await SettingsStore.load(dir)
     expect(legacy.get().browser.proxy).toEqual({ mode: 'follow' })
-    expect(legacy.get().browser.autoCloseTabs).toBe(true)
+    // yuyu: existing profiles predate automatic tab cleanup and kept Chrome tabs across turns.
+    expect(legacy.get().browser.autoCloseTabs).toBe(false)
+    legacy.update({ browser: { autoCloseTabs: true } })
+    await legacy.flush()
+    expect((await SettingsStore.load(dir)).get().browser.autoCloseTabs).toBe(true)
 
     expect(validateSettingsPatch({ browser: { autoCloseTabs: false } })).toEqual({
       browser: { autoCloseTabs: false },

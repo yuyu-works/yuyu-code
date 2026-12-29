@@ -7,6 +7,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { MAX_SESSION_TABS } from '@shared/browser'
 import { IDLE_CONTROL } from '@shared/control'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import { parseSettingsFile } from '../settings-schema'
 import {
   ExtensionChunkReassembler,
   NativeFrameDecoder,
@@ -2668,6 +2669,20 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
           ),
       ).toBe(true)
     })
+  })
+
+  it('keeps Chrome tabs from legacy settings available to the next turn', async () => {
+    const { settings } = parseSettingsFile({ version: 1, browser: { defaultEngine: 'autoconnect' } })
+    const { server, external, tools } = await setup({ browserSettings: settings.browser })
+    // Older hosts can only send the URL, without keep_open.
+    const url = 'http://localhost:5173/read-later'
+    expect('result' in (await tools.call(1, 'legacy', 'browser_navigate', { url }))).toBe(true)
+    const tab = external.agentTab('legacy')!
+    tools.turnEnded('legacy')
+    expect(settings.browser.autoCloseTabs).toBe(false)
+    expect('result' in (await tools.call(2, 'legacy', 'browser_snapshot', {}))).toBe(true)
+    expect(external.agentTab('legacy')).toBe(tab)
+    expect(server.targets.get(tab)?.url).toBe(url)
   })
 
   it('auto-closes temporary Chrome direct tabs on turnEnded and shutdown while honoring keep_open and autoCloseTabs=false (#12799)', async () => {
