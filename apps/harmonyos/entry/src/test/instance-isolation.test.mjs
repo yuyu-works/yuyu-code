@@ -3252,3 +3252,14 @@ test('an isolated company with only its new directory pending still matches a fr
   assert.deepEqual(attempts, [scope, scope]);
   assert.equal(again.activeScopeKey(), scope);
 });
+
+test('an official-only selection keeps the original registry keys', async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-official-only-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wired = createWiredInstances();
+  const store = restart(wired, dir);
+  store.markServerChosen();
+  assert.ok(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok);
+  assert.deepEqual([...wired.prefs.keys()].sort(), ['registryJson', 'serverChosen']);
+  assert.equal(store.hasCompanyStorage(), false);
+});

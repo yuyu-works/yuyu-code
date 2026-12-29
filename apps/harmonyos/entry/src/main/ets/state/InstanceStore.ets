@@ -1400,7 +1400,9 @@ export class InstanceStore {
   /** A removal and the evidence needed to retry it belong to the same preferences flush. */
   private putRegistry(prefs: preferences.Preferences, value: string): void {
     prefs.putSync(this.registryKey(), value);
-    prefs.putSync(KEY_REGISTRY_COPY, value);
+    // During removal the live registry still contains the company or the pending
+    // directory until this flush succeeds. Never skip that last cleanup receipt.
+    if (this.hasCompanyStorage()) prefs.putSync(KEY_REGISTRY_COPY, value);
     if (this.repairGeneration) prefs.putSync(KEY_REPAIR_GENERATION, this.repairGeneration);
   }
 
