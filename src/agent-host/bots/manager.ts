@@ -2046,6 +2046,7 @@ export class BotManager {
     for (const monitor of this.workStalls.values()) this.clearWorkStallTimers(monitor)
     this.workStalls.clear()
     this.workStallSessionToRequest.clear()
+    this.workStall.pruneSelfStallNoticed()
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     if (this.waitingHostReconcileTimer) clearTimeout(this.waitingHostReconcileTimer)
@@ -5371,6 +5372,7 @@ export class BotManager {
   }
 
   private clearWorkStallMonitor(requestId: string): void {
+    this.workStall.pruneSelfStallNoticed(requestId)
     const existing = this.workStalls.get(requestId)
     if (!existing) return
     this.clearWorkStallTimers(existing)
@@ -16011,20 +16013,13 @@ export class BotManager {
         continue
       }
       if (req.sessionId) {
+        if (!(await this.deliveryActions.archiveSessionForRequest(req, true))) continue
         await this.settleAllWorkPermissions(req, 'cancelled')
-        if (req.targetHostId === null) {
-          await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-        } else {
-          await this.callRemote({
-            kind: 'archive_session',
-            hostId: req.targetHostId,
-            sessionId: req.sessionId,
-          }).catch(() => {})
-        }
       }
       this.heldAnswers.delete(req.id)
       clearWorkEscalationState(req)
       req.archivedAt = now
+      this.clearWorkStallMonitor(req.id)
       this.touchRequest(req, now)
       this.dropPendingReport(req.botId, req.id)
       archived++
@@ -16040,7 +16035,7 @@ export class BotManager {
   }
 
   /** Archives a single Bot work request and its underlying session. */
-  async archiveRequest(requestId: string): Promise<BotRequest> {
+  async archiveRequest(requestId: string, options?: { ifUnused?: boolean }): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
     const req = this.requests.get(requestId)
@@ -16050,6 +16045,10 @@ export class BotManager {
         force: true,
         allowApplyFound: false,
       })
+    }
+    // Automatic cleanup must leave a session still in use and its approvals alone.
+    if (req.sessionId && options?.ifUnused) {
+      if (!(await this.deliveryActions.archiveSessionForRequest(req, true))) return req
     }
     const now = this.now()
     // Keep the current attempt linked until its last child settles.
@@ -16075,16 +16074,8 @@ export class BotManager {
     this.touchRequest(req, now)
     if (req.sessionId) {
       await this.settleAllWorkPermissions(req, 'cancelled')
-      if (req.targetHostId === null) {
-        await this.deps.sessions.archiveSession(req.sessionId).catch(() => {})
-        resolveArchivedWork(this.deps.sessions, [req.sessionId])
-      } else {
-        await this.callRemote({
-          kind: 'archive_session',
-          hostId: req.targetHostId,
-          sessionId: req.sessionId,
-        }).catch(() => {})
-      }
+      if (!options?.ifUnused) await this.deliveryActions.archiveSessionForRequest(req, false)
+      if (req.targetHostId === null) resolveArchivedWork(this.deps.sessions, [req.sessionId])
     }
     await this.persistRequests()
     if (hadChildOutcomes) await this.persistHandoffs()
@@ -17436,7 +17427,7 @@ export class BotManager {
         if (botDeliveryWaits(request.delivery)) return
         if (request.worktree && !request.delivery)
           await this.deliveryActions.cleanUpUndelivered(request)
-        await this.archiveRequest(request.id)
+        await this.archiveRequest(request.id, { ifUnused: true })
       },
       led: (bot, webhookId, call, { outcome, requestId, error }) => {
         const work = requestId ? this.requests.get(requestId) : undefined
@@ -20648,6 +20639,7 @@ export class BotManager {
       request.continuesAt === prevContinuesAt &&
       !clearedStaleEscalation
     ) {
+      if (request.status === 'running') this.workStall.syncWorkStallMonitor(request)
       if (waiting && request.remoteResumedAt !== priorResume) await this.persistRequests()
       return
     }

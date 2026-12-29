@@ -152,7 +152,12 @@ struct ToolName: Equatable {
   /// The name of a call of an MCP tool, nil for any other call. `session` names a session by its id.
   static func of(_ tool: ToolEntry, projectPath: String?, session: (String) -> String?) -> ToolName? {
     let strict = !YuyuBrand.allowsAmbiguousToolTitle(kind: tool.toolKind, rawInput: tool.rawInput)
-    guard let calls = McpCall.of(tool.title, strict: strict), let call = calls.first else { return nil }
+    let title = tool.title
+    if !strict, let joined = YuyuBrand.unlistedJoinedTool(in: title) {
+      if !title.contains(","), let plugin = PluginToolName(joined) { return pluginName(plugin) }
+      return ToolName(name: title, target: nil, mono: false, icon: .mcp)
+    }
+    guard let calls = McpCall.of(title, strict: strict), let call = calls.first else { return nil }
     if calls.count > 1 {
       // A script that calls several tools is named by them all.
       let names = calls.map { $0.server == McpCall.kettu ? kettuName($0.tool) : "\($0.server): \($0.tool)" }
@@ -164,10 +169,7 @@ struct ToolName: Equatable {
     }
     let icon = icon(call.tool)
     guard let (_, targets) = tools[call.tool] else {
-      // A plugin's tool: its own name in bold and the plugin after it.
-      if let plugin = PluginToolName(call.tool) {
-        return ToolName(name: plugin.tool, target: plugin.plugin, mono: false, icon: .puzzle)
-      }
+      if let plugin = PluginToolName(call.tool) { return pluginName(plugin) }
       return ToolName(name: call.tool, target: nil, mono: false, icon: icon)
     }
     let args = call.direct ? arguments(tool.rawInput) : [:]
@@ -179,6 +181,10 @@ struct ToolName: Equatable {
       }
     }
     return ToolName(name: kettuName(call.tool), target: nil, mono: false, icon: icon)
+  }
+
+  private static func pluginName(_ plugin: PluginToolName) -> ToolName {
+    ToolName(name: plugin.tool, target: plugin.plugin, mono: false, icon: .puzzle)
   }
 
   private static func kettuName(_ tool: String) -> String {

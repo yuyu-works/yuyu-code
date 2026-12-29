@@ -1511,6 +1511,7 @@ export type FromYuyuEventKind =
   | 'file_access_reopened'
   | 'file_access_allowed'
   | 'work_asks'
+  | 'work_stall'
   | 'decision_answer'
   | 'decision_undo'
   | 'inbox_answer'
@@ -1526,6 +1527,9 @@ export interface FromYuyuEvent {
   version?: string;
   label?: string;
   ask?: FromWorkAskKind;
+  minutes?: number;
+  sessionId?: string;
+  hostId?: string;
   decisionId?: string;
   answer?: DecisionAnswerKind;
   optionId?: string;
@@ -1556,7 +1560,8 @@ export function isKettuDividerEvent(event: FromYuyuEvent | undefined): boolean {
 
 export function isKettuInlineEvent(event: FromYuyuEvent | undefined): boolean {
   if (event === undefined || isKettuDividerEvent(event)) return false;
-  return event.kind === 'work_asks' || event.kind === 'resumed' ||
+  return event.kind === 'work_asks' || event.kind === 'work_stall' ||
+    event.kind === 'other' || event.kind === 'resumed' ||
     event.kind === 'decision_answer' || event.kind === 'decision_undo' ||
     event.kind === 'inbox_answer';
 }

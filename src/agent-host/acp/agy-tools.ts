@@ -7,7 +7,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { compactDiffItem, crlfToLf, encodeOldEol } from '@shared/diff-hunks'
-import { kettuTool } from '@shared/locales/en/session.json'
+import { joinedToolName, KETTU_TOOLS } from '@shared/yuyu/joined-tools'
 import { mcpCallOf, UNRESOLVED_MCP_TITLE } from '@shared/mcp-call'
 import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { fenced } from '../codex/mapper'
@@ -31,9 +31,6 @@ const AGY_MCP_ORIGIN = Symbol('agyMcpOrigin')
 const TITLE_MCP_NAME = /^(?:run\s+)?(mcp_\S+)$/i
 const LAZY_WRAPPER_TITLE = /^(?:run\s+)?call_mcp_tool$/i
 const MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set(['list_resources', 'read_resource'])
-
-/** Kettu's tools clients name in a thread, to tell a flat name of theirs from another server's. */
-export const KETTU_TOOLS: ReadonlySet<string> = new Set(Object.keys(kettuTool))
 
 /** 经 agy `call_mcp_tool` 或 Kettu 网关解包后的精确 MCP 来源（按 server 严格隔离）。 */
 export interface AgyMcpOrigin {
@@ -215,14 +212,21 @@ export function permissionMcpTool(
 export function titledMcpTool(
   call: acp.ToolCallUpdate,
   title: string | null | undefined,
-): { server: string; tool: string; rawInput?: unknown } | undefined {
-  const named = mcpCallOf(toolName(call) ?? '') ?? mcpCallOf(title ?? '')
-  if (!named?.direct) return undefined
-  return {
-    server: named.server,
-    tool: named.tool,
-    ...(call.rawInput !== undefined ? { rawInput: call.rawInput } : {}),
+): { server: string; tool: string; rawInput?: unknown } | null | undefined {
+  for (const name of [toolName(call), title?.trim()]) {
+    if (!name) continue
+    const joined = joinedToolName(name)
+    if (joined && !KETTU_TOOLS.has(joined)) return null
+    const named = mcpCallOf(name)
+    if (!named) continue
+    if (!named.direct) return undefined
+    return {
+      server: named.server,
+      tool: named.tool,
+      ...(call.rawInput !== undefined ? { rawInput: call.rawInput } : {}),
+    }
   }
+  return undefined
 }
 
 /** The names of the MCP servers a session is opened with, and of those its folder declares. */
@@ -751,7 +755,10 @@ function readsMediaFile(
 // A bare double-underscore name would be mistaken for a verified server and tool.
 function unresolvedMcpTitle(name: string | null): string {
   if (!name) return UNRESOLVED_MCP_TITLE
-  if (titleMcpName(name) === name && !mcpCallOf(name)) return name
+  const joined = joinedToolName(name)
+  if (titleMcpName(name) === name && !mcpCallOf(name) && !(joined && KETTU_TOOLS.has(joined))) {
+    return name
+  }
   return `${UNRESOLVED_MCP_TITLE} ${name}`
 }
 

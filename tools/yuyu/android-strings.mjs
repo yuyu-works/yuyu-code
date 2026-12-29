@@ -243,6 +243,8 @@ function brandTable(source) {
     ['The logs changed. Review them before re-importing.', '日志记录已变化，请核对后再重新导入。'],
     ['Set as main chat', '设为主对话'],
     ['Dispatched by %@', '%@ 派出去的'],
+    ['is still running, with no activity for %lld minutes', '还在运行，但已 %lld 分钟没有动静'],
+    ['Yuyu Code sent this session a message', '鱼鱼 Code 给这个会话发了一条消息'],
     ['Start a new chat with %@', '跟 %@ 开新对话'],
     ['Delete %lld chats?', '删除 %lld 个对话？'],
     ['Archived %lld chats', '已归档 %lld 个对话'],
@@ -1787,6 +1789,10 @@ function brandCountForms(text) {
     ['%lld routines', '%lld {routine|routines}'],
     ['Ends in %lld days', 'Ends in %lld {day|days}'],
     ['Plan: %lld days left', '%lld {day|days} left'],
+    [
+      'is still running, with no activity for %lld minutes',
+      'is still running, with no activity for %lld {minute|minutes}',
+    ],
   ]) {
     if (branded.includes(`    "${key}" to "`)) continue
     const end = branded.lastIndexOf('\n)')

@@ -135,6 +135,12 @@ export interface BotWorkActivitySnapshot {
   waitingBackground: boolean
   /** Titles or commands of running non-daemon background tasks currently tracked on the session. */
   lingeringBackgroundTasks: string[]
+  /**
+   * Whether the turn has already finished (`ready`) while Bot work remains pending solely due to
+   * non-daemon background commands (no subagents, child sessions, owed reports, queued messages,
+   * or waiting cards).
+   */
+  idleBackgroundOnly?: boolean
 }
 
 /**
@@ -161,7 +167,12 @@ export function inspectThreadWorkActivity(
   const lingeringBackgroundTasks: string[] = []
   for (const task of thread.session.background ?? []) {
     if (task.entryId) backgroundToolEntryIds.add(task.entryId)
-    if (task.status === 'running' && task.daemon !== true) {
+    if (
+      task.status === 'running' &&
+      task.daemon !== true &&
+      task.schedule?.mode !== 'timer' &&
+      task.schedule?.mode !== 'cron'
+    ) {
       const label = task.title?.trim() || task.command?.trim() || task.id
       if (label) lingeringBackgroundTasks.push(label)
     }

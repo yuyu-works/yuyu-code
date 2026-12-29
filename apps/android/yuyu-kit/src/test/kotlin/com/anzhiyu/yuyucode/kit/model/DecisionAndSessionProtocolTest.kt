@@ -224,6 +224,24 @@ class DecisionAndSessionProtocolTest {
     }
 
     @Test
+    fun `only positive safe integer minutes identify a work stall`() {
+        fun decode(minutes: String?): FromYuyuEvent? {
+            val field = minutes?.let { ""","minutes":$it""" }.orEmpty()
+            val raw = """{"id":"u","from":{"sessionId":"w","event":{"kind":"work_stall"$field}}}"""
+            return UserEntry.fromJson(parseObj(raw)).kettuEvent
+        }
+
+        for (count in listOf(1L, 5L, 9_007_199_254_740_991L)) {
+            val event = decode(count.toString())
+            assertEquals(FromYuyuEvent.WorkStall(count), event)
+            assertFalse(event!!.isKettuDivider)
+        }
+        for (bad in listOf(null, "0", "-1", "1.5", "9007199254740992", "\"5\"", "true", "null", "[]")) {
+            assertEquals(FromYuyuEvent.Other("work_stall"), decode(bad), bad)
+        }
+    }
+
+    @Test
     fun `decodes UserEntry with FromSession and top-level retried event`() {
         val raw = """
             {

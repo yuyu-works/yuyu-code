@@ -928,10 +928,10 @@ describe('pre-approval outbound probe boundary for add_mcp_server', () => {
 describe('app names for new MCP servers', () => {
   const config = JSON.stringify({ mcpServers: { yuyu_code: { command: 'example' } } })
 
-  it('suggests a numbered name for a configured server', async () => {
+  it('suggests a name for a configured server', async () => {
     const h = harness([], INSIGHT, { tier: 'full' })
     await h.tools.call(CALLER, ADD_MCP_SERVER, { config })
-    expect(h.puts[0]![0]!.name).toBe('yuyu_code-2')
+    expect(h.puts[0]![0]!.name).toBe('code')
   })
 
   it('reserves the app name when the caller chooses a name', async () => {

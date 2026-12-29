@@ -4,6 +4,7 @@
 // and queues the batch with the message where supported. Older hosts use separate calls.
 
 import { mayHaveArrived } from './pending-send'
+import { portErrorCode } from './port-rpc'
 import { randomId } from './random-id'
 import { snapshotSentComments, type CommentThread, type SentThreadScope } from './artifact-comments'
 import type { CommentBatchMessage } from './artifact-comments'
@@ -34,7 +35,7 @@ export interface CommentSendOperation {
   batchStarted: boolean
   /** Phase 1 outcome once `sendToSession` succeeded; retries skip Phase 1 while this is `'sent'`. */
   enqueued: 'sent' | 'drafted' | null
-  /** The unanswered queue error, until we have a receipt or a definite refusal. */
+  /** The unanswered queue error while waiting for a delivery check. */
   unanswered?: unknown
 }
 
@@ -473,7 +474,7 @@ export function createCommentSendCoordinator(
         : target !== operation.target
 
     // The background receipt may arrive while this explicit check is in flight.
-    // Never reuse the old id for edits or replace it while delivery is uncertain.
+    // Keep the old id for an unchanged retry, never for edits.
     if (operation.unanswered) {
       const checkingBatch = reconciling.get(operation)
       try {
@@ -487,7 +488,13 @@ export function createCommentSendCoordinator(
           else if (receipt?.sent === false) clearPendingSync(operation)
         }
       } catch (reason) {
-        if (operation.unanswered) throw new CommentSendError(operation, 'enqueue', reason)
+        if (operation.unanswered) {
+          if (portErrorCode(reason) !== 'unknown_method') {
+            throw new CommentSendError(operation, 'enqueue', reason)
+          }
+          // Older hosts can deduplicate a retry by request id but cannot report delivery.
+          clearPendingSync(operation)
+        }
       }
     }
     if (operation.enqueued === 'sent') return execute(operation)

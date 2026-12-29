@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.bool
@@ -422,6 +423,7 @@ sealed class FromYuyuEvent {
     data object FileAccessReopened : FromYuyuEvent()
     data class FileAccessAllowed(val label: String) : FromYuyuEvent()
     data class WorkAsks(val ask: String, val label: String) : FromYuyuEvent()
+    data class WorkStall(val minutes: Long) : FromYuyuEvent()
     data class DecisionAnswer(
         val decisionId: String,
         val answer: DecisionAnswerKind,
@@ -470,6 +472,14 @@ sealed class FromYuyuEvent {
                     ask = obj.str("ask") ?: "",
                     label = obj.str("label") ?: "",
                 )
+                "work_stall" -> {
+                    val minutes = (obj["minutes"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+                    if (minutes != null && minutes in 1.0..9_007_199_254_740_991.0 && minutes % 1.0 == 0.0) {
+                        WorkStall(minutes.toLong())
+                    } else {
+                        Other(kind)
+                    }
+                }
                 "decision_answer" -> DecisionAnswer(
                     decisionId = obj.str("decisionId") ?: "",
                     answer = DecisionAnswerKind.fromRaw(obj.str("answer")),

@@ -183,7 +183,8 @@ export type MapperEffect =
       output: string
     }
   // Work the agent runs on after its tool call ended, such as a command in the background.
-  | { kind: 'background' }
+  // `reportsBack: false`: the agent will not open a follow-up turn when that work finishes.
+  | { kind: 'background'; reportsBack?: false }
   // Whether that work still runs, for an agent that says when it ends. `listed`: the agent sent its
   // full list of background tasks, background subagents among them, so that list alone decides.
   // `unnamed`: more runs than the tasks and subagents the host was told of.

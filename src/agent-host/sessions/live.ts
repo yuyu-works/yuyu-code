@@ -799,6 +799,8 @@ export interface Live {
   backgroundListed: boolean
   /** More of it runs than the tasks and subagents the agent told of. */
   backgroundUnnamed: boolean
+  /** Whether `background` was set solely by non-reporting work (e.g. plain ACP run_in_background). */
+  backgroundSilent: boolean
   /** What runs on after its turn as its last summary said. */
   stillShown: StillRunning | null
   /** 计划进度缓存是否已失效，仅在计划条目变更、重放或截断时置脏。 */

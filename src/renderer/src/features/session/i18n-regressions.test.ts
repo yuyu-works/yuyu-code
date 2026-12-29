@@ -1427,8 +1427,8 @@ describe('built-in tool and server display branding (#2227)', () => {
       expect(structuredQuestionText).toContain('mcp__kettu__x')
       expect(structuredQuestionText).not.toContain(appName)
 
-      // Legacy Antigravity unverified `Run mcp_kettu_*` renders only the tool name (never `kettu:`
-      // and never claiming to be our app, since `kettu_evil` could be a third-party server).
+      // Antigravity's `Run mcp_kettu_*` titles show only the tool name for listed tools.
+      // Unlisted tools keep the entire title verbatim.
       const legacyAgyOwn = toolLabel(
         {
           title: 'Run mcp_kettu_list_sessions',
@@ -1451,8 +1451,8 @@ describe('built-in tool and server display branding (#2227)', () => {
         },
         '/repo',
       )
-      expect(legacyAgyEvil).toEqual({ verb: null, target: 'evil_foo', kind: 'title' })
-      expect(labelText(legacyAgyEvil)).not.toMatch(/kettu/i)
+      expect(legacyAgyEvil).toEqual({ verb: 'Run mcp_kettu_evil_foo', target: null, kind: 'tool' })
+      expect(labelText(legacyAgyEvil)).toBe('Run mcp_kettu_evil_foo')
       expect(labelText(legacyAgyEvil)).not.toContain(appName)
 
       const legacyAgyFork = labelText(

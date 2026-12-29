@@ -1271,6 +1271,13 @@ import {
   callsRunningOn,
   defaultCancelTaskPrompt,
 } from './sessions/agent-tasks'
+import {
+  hasActiveBackgroundWork,
+  hasActiveBackgroundWorkForWait,
+  hasRealBackgroundWork,
+  hasWorkOpenBackground,
+  inspectIdleWorkActivity,
+} from './sessions/background-work'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import {
   isExternalBotSource,
@@ -4794,19 +4801,23 @@ export class SessionManager {
     return routineChildren.hasOpenReportingChildSessions(host, sessionId, scope)
   }
 
-  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
-  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
-    const own = this.live.get(sessionId)
-    if (own && this.workOpen(own, ownTurn)) return true
-    if (this.outcomeOwed(sessionId)) return true
+  /** Whether any non-subagent descendant session under `sessionId` still has open work or owed reports. */
+  private hasOpenCascadeDescendant(sessionId: string, anyBackground = false): boolean {
     for (const record of this.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
       if (this.outcomeOwed(record.id)) return true
       const live = this.live.get(record.id)
-      if (live && this.workOpen(live, true)) return true
+      if (live && this.workOpen(live, true, anyBackground)) return true
     }
     return false
+  }
+
+  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
+  private familyBusy(sessionId: string, ownTurn: boolean, anyBackground = false): boolean {
+    const own = this.live.get(sessionId)
+    if (own && this.workOpen(own, ownTurn, anyBackground)) return true
+    return this.outcomeOwed(sessionId) || this.hasOpenCascadeDescendant(sessionId, anyBackground)
   }
 
   /** Whether a report or an SSH card's outcome is still on its way to the session. */
@@ -4816,7 +4827,7 @@ export class SessionManager {
     )
   }
 
-  private workOpen(live: Live, ownTurn: boolean): boolean {
+  private workOpen(live: Live, ownTurn: boolean, anyBackground = false): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.first !== null || live.heldFirst !== null) return true
     if (live.deliveringInterSession) return true
@@ -4824,19 +4835,13 @@ export class SessionManager {
     const rests = live.stopped && this.interSessionRests(live)
     if (live.pendingInterSession.length > 0 && !rests) return true
     if (live.agentTurn) return true
-    if (this.hasActiveBackgroundWork(live)) return true
+    if (anyBackground ? hasActiveBackgroundWork(live) : hasWorkOpenBackground(live)) return true
     return this.workingSubagents(live).length > 0
   }
 
-  /** 判断会话是否仍有运行中的后台任务（后台命令 / Monitor / 工作流或后台等待态，不含纯定时任务）。 */
+  /** Whether the session still has non-scheduled background work (used for idle-compact checks). */
   private hasActiveBackgroundWork(live: Live): boolean {
-    if (live.background || live.thread.session.waitingBackground === true) return true
-    return (live.thread.session.background ?? []).some(
-      (task) =>
-        task.status === 'running' &&
-        task.schedule?.mode !== 'timer' &&
-        task.schedule?.mode !== 'cron',
-    )
+    return hasActiveBackgroundWork(live)
   }
 
   toolRecord(sessionId: string): SessionRecord | undefined {
@@ -8814,16 +8819,21 @@ export class SessionManager {
       ((turn !== null && !turn.ended) || live.agentTurn)
     const lastActivityAt = turn?.lastActivityAt ?? live.record.updatedAt
     if (!running) {
-      return {
-        running: false,
-        lastActivityAt,
-        segmentEntryId: null,
-        hasFinalReply: false,
-        hasActiveForegroundTool: false,
-        hasBlockingWait: false,
-        waitingBackground: live.thread.session.waitingBackground === true,
-        lingeringBackgroundTasks: [],
-      }
+      return inspectIdleWorkActivity(live, lastActivityAt, {
+        stopped: this.stopped,
+        workPending: this.workPending(live.record, live.thread.session.status),
+        hasOpenDescendants: this.hasOpenCascadeDescendant(live.id),
+        outcomeOwed: this.outcomeOwed(live.id),
+        interSessionRests: this.interSessionRests(live),
+        goesOnAfterRestart: this.goesOnAfterRestart(live),
+        workingSubagents: this.workingSubagents(live).length,
+        waitingCards: this.deps.cards?.waiting(live.id) ?? 0,
+        folderAsk: Boolean(
+          live.record.archivedAt === undefined &&
+          !live.prepared &&
+          this.folderQuestions.asks(live.id),
+        ),
+      })
     }
     const hasRuntimeBlockingWait =
       live.permissions.size > 0 ||
@@ -9260,7 +9270,7 @@ export class SessionManager {
   isWorkSessionActive(sessionId: string): boolean {
     const own = this.live.get(sessionId)
     if (own?.opening != null) return true
-    return this.familyBusy(sessionId, true)
+    return this.familyBusy(sessionId, true, true)
   }
 
   /**
@@ -12771,6 +12781,7 @@ export class SessionManager {
       background: false,
       backgroundListed: false,
       backgroundUnnamed: false,
+      backgroundSilent: false,
       stillShown: null,
       planProgressDirty: true,
       cachedPlanProgress: null,
@@ -15033,8 +15044,11 @@ export class SessionManager {
         this.applySubagent(live, effect)
         break
       case 'background': {
-        const changed = !live.background
+        const silent = effect.reportsBack === false
+        const nextSilent = silent ? (live.background ? live.backgroundSilent : true) : false
+        const changed = !live.background || live.backgroundSilent !== nextSilent
         live.background = true
+        live.backgroundSilent = nextSilent
         this.refreshRelease(live)
         if (changed && !live.replaying) this.syncRunningSnapshot()
         if (changed && this.underBot(live.id)) this.touch(live.id)
@@ -15043,15 +15057,24 @@ export class SessionManager {
       case 'backgroundRunning': {
         const changed = live.background !== effect.running
         const listedChanged = live.backgroundListed !== effect.listed
+        const unnamed = effect.unnamed === true
+        const unnamedChanged = live.backgroundUnnamed !== unnamed
+        const silentChanged = live.backgroundSilent
         live.background = effect.running
         live.backgroundListed = effect.listed
-        live.backgroundUnnamed = effect.unnamed === true
+        live.backgroundUnnamed = unnamed
+        live.backgroundSilent = false
         this.refreshRelease(live)
         if (!live.replaying) {
           this.showStillRunning(live)
           this.syncRunningSnapshot()
         }
-        if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
+        if (
+          (changed || listedChanged || unnamedChanged || silentChanged) &&
+          this.underBot(live.id)
+        ) {
+          this.touch(live.id)
+        }
         if (changed && !effect.running && !live.replaying) {
           this.idleReports.scheduleIdleCheck(live.id)
         }
@@ -34544,12 +34567,7 @@ export class SessionManager {
 
   /** Whether the session has active background commands, timers, or running subagents. */
   private hasRealBackgroundWork(live: Live): boolean {
-    return (
-      live.background ||
-      live.scheduled > 0 ||
-      this.workingSubagents(live).length > 0 ||
-      (live.thread.session.background?.some((task) => task.status === 'running') ?? false)
-    )
+    return hasRealBackgroundWork(live, this.workingSubagents(live).length)
   }
 
   /** Starts a Kettu-initiated `/compact` turn to recover from context overflow. */
@@ -34937,30 +34955,7 @@ export class SessionManager {
    * background tasks expected to finish and report back before the user reviews the reply.
    */
   private hasActiveBackgroundWorkForWait(live: Live): boolean {
-    const hasSwarm = Boolean(live.thread.session.swarm)
-    if (
-      live.thread.session.swarm?.members.some(
-        (member) => member.role !== 'coordinator' && member.state === 'working',
-      )
-    ) {
-      return true
-    }
-    if (this.workingSubagents(live).length > 0) return true
-    let listedDaemonScheduled = 0
-    for (const task of live.thread.session.background ?? []) {
-      if (task.status !== 'running') continue
-      if (task.daemon === true || task.schedule?.daemon === true) {
-        if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') {
-          listedDaemonScheduled++
-        }
-        continue
-      }
-      // Once all Swarm workers are idle, an unscheduled shell process (such as a preview dev server)
-      // should not suppress the coordinator's delivery notification.
-      if (hasSwarm && task.kind === 'shell' && !task.schedule) continue
-      return true
-    }
-    return live.scheduled > listedDaemonScheduled
+    return hasActiveBackgroundWorkForWait(live, this.workingSubagents(live).length)
   }
 
   /** Emits the `turn-ended` attention event matching `endTurn` formatting and sound routing. */
@@ -38512,6 +38507,7 @@ export class SessionManager {
     live.background = false
     live.backgroundListed = false
     live.backgroundUnnamed = false
+    live.backgroundSilent = false
     live.scheduled = 0
     live.scheduledRecurring = 0
     if (live.thread.session.background?.length || live.thread.session.waitingBackground) {
@@ -42879,7 +42875,7 @@ export class SessionManager {
     const { id } = record
     if (this.inFront(id) || (watched && (this.watchers.get(id)?.size ?? 0) > 0)) return true
     if (this.reviving.has(id) || this.releasing.has(id) || this.isTeardownPending(id)) return true
-    if (this.familyBusy(id, true) || this.returned.some((item) => item.sessionId === id)) {
+    if (this.familyBusy(id, true, true) || this.returned.some((item) => item.sessionId === id)) {
       return true
     }
     // A session under it, or a message given back to it, may be among what did not read.
