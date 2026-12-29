@@ -1,6 +1,8 @@
 import {
   fields,
   sessionId,
+  time,
+  version,
   string,
   ID_CHARS,
   optionalString,
@@ -163,13 +165,19 @@ export function botsValidators(
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         kind: o.kind,
+        ...(o.version !== undefined ? { version: version(o, 'version') } : {}),
         ...(optionId !== undefined ? { optionId } : {}),
         ...(note !== undefined ? { note } : {}),
       }
     },
     'decisions.undo': (params) => {
       const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...(o.version !== undefined ? { version: version(o, 'version') } : {}),
+        ...(o.answeredAt !== undefined ? { answeredAt: time(o, 'answeredAt') } : {}),
+      }
     },
     'agentInbox.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
