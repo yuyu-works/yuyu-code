@@ -700,8 +700,8 @@ export class Outbox {
   }
 
   /**
-   * 从队列尾部向前查找同 `stateKey` 的旧排队状态并移除，保留新状态排在队尾以维持与中间响应/补丁的因果顺序；
-   * 遇到 `resync` 屏障即停，不跨屏障修改。
+   * Keep the newest state after intervening answers and patches. Only expiry snapshots replace
+   * older ones across a resync, since their contents are independent of session state.
    *
    * News keeps its place while it holds, as on a slow link a state that goes on changing would be
    * last again before its turn came. It says what the newest does, or it would undo an answer that
@@ -713,7 +713,7 @@ export class Outbox {
     let answered = false
     for (let i = this.queued.length - 1; i >= 0; i--) {
       const waiting = this.queued[i]!
-      if (waiting.resync) break
+      if (waiting.resync && key !== 'subscription-expiry') break
       answered ||= holdsEvents(waiting) && [null, sessionId].includes(waiting.sessionId)
       if (waiting.key !== key) continue
       if (waiting.news && !incoming.news && !answered) {
@@ -1516,6 +1516,12 @@ export function stateKey(value: unknown): string | null {
   const kind = fields.type
   if (kind === 'providers.changed' && fields.moved) return null
   switch (kind) {
+    case 'attention': {
+      const { kind: alert, recovered } = of('attention')
+      if (alert !== 'subscription-expiry') return null
+      // Later snapshots do not repeat one-time recovery records.
+      return Array.isArray(recovered) && recovered.length > 0 ? null : alert
+    }
     case 'session.summary':
     case 'session.side':
       return idKey('session', of('summary').id)

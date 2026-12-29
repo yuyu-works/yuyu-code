@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
@@ -190,6 +191,7 @@ import com.anzhiyu.yuyucode.kit.client.watchLoad
 import com.anzhiyu.yuyucode.kit.core.AskingChannel
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
@@ -1407,6 +1409,10 @@ class HostModel(
     private val pendingSessionDeleteDrafts = HashMap<String, PendingSessionDeleteDrafts>()
     private var notificationChoices: NotificationChoices? = null
     private var notificationChoicesPreloadJob: Job? = null
+    private val expiryChoicesLock = Mutex()
+    private var expiryChoicesEpoch: Long? = null
+    private var initialExpiry: JsonElement? = null
+    private var receiveExpiry: ((HostModel, JsonElement) -> Unit)? = null
     /** Target key (`hostId\nagentId\nprojectPath`) associated with the held prepared session. */
     private var preparedKey: String? = null
     /** Reference counts of screens currently claiming a prepared session per target key. */
@@ -2183,6 +2189,7 @@ class HostModel(
                 )
             }
             updateTrackerState { it.connectionChanged(connected = false, nowMs = nowMs()) }
+            initialExpiry = null
             app?.subscriptionAlerts?.disconnected(id)
             app?.onHostDisconnectedForPairing(id)
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
@@ -2190,6 +2197,14 @@ class HostModel(
             }
         }
         runCatching { app?.syncWidgetsAndLiveNotifications() }
+    }
+
+    // Pairing can replay the latest snapshot before this model is registered with the app.
+    internal fun observeSubscriptionAlerts(receive: (HostModel, JsonElement) -> Unit) {
+        receiveExpiry = receive
+        val replay = initialExpiry ?: return
+        initialExpiry = null
+        receive(this, replay)
     }
 
     private fun observeRemote(ch: RemoteChannel) {
@@ -2332,6 +2347,11 @@ class HostModel(
                 // A newly paired channel may already have the issue queued behind Online.
                 if (msg.payload.str("type") == "host.app") {
                     _state.update { it.copy(appIssue = HostAppIssue.fromEvent(msg.payload)) }
+                } else if (msg.payload.str("type") == "attention" &&
+                    msg.payload.obj("attention").str("kind") == "subscription-expiry"
+                ) {
+                    val receive = receiveExpiry
+                    if (receive == null) initialExpiry = msg.payload else receive(this, msg.payload)
                 }
             }
             is ChannelMessage.Features -> {
@@ -2732,7 +2752,7 @@ class HostModel(
                     if (parsed.type == "attention") {
                         val session = HostAttention.fromEvent(parsed.json)
                         if (session != null) app?.onAttention(this@HostModel, session)
-                        else app?.onSubscriptionAttention(this@HostModel, parsed.json)
+                        else if (remote == null) app?.onSubscriptionAttention(this@HostModel, parsed.json)
                     }
                     val adminEvent = (parsed.json as? JsonObject)?.let { HostAdminEvent.fromJson(it) }
                     when (adminEvent) {
@@ -3892,6 +3912,27 @@ class HostModel(
                 app?.crashReports?.log("notifications", "Could not read the notification choices (${it.javaClass.simpleName})")
             }
             .getOrDefault(NotificationChoices())
+    }
+
+    internal suspend fun subscriptionChoices(): NotificationChoices = expiryChoicesLock.withLock {
+        if (notificationChoices == null) notificationChoicesPreloadJob?.join()
+        val cached = notificationChoices ?: return@withLock notificationChoices()
+        val link = remote ?: return@withLock cached
+        val epoch = _state.value.onlineEpoch ?: return@withLock cached
+        // The previous version of this computer may not have offered the switch.
+        if (cached.subscriptionExpiry != null || expiryChoicesEpoch == epoch) return@withLock cached
+        val fresh = try {
+            link.notifications().choices
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return@withLock cachedNotificationChoices
+        }
+        if (_state.value.onlineEpoch == epoch && notificationChoices === cached) {
+            expiryChoicesEpoch = epoch
+            notificationChoices = cached.copy(subscriptionExpiry = fresh.subscriptionExpiry)
+        }
+        cachedNotificationChoices
     }
 
     private fun preloadNotificationChoicesIfNeeded() {

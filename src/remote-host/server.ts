@@ -12,6 +12,7 @@ import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/proces
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
+import { ExpiryEvents } from './expiry-events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -469,6 +470,7 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  readonly expiryEvents = new ExpiryEvents(this.sessions)
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -568,6 +570,7 @@ export class RemoteServer {
    * the new one are turned away, their sessions closed, and the next welcomes carry it.
    */
   accountChanged(): void {
+    this.expiryEvents.accountChanged()
     this.resetRdRelay()
     const account = this.account
     if (account === null) return
@@ -867,9 +870,11 @@ export class RemoteServer {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    const outgoing = this.expiryEvents.forward(event, deviceId, except)
+    if (!outgoing) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
-      if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
+      if (deviceId === null || session.device.id === deviceId) session.adminEvent(outgoing)
     }
   }
 
@@ -2254,6 +2259,7 @@ class DeviceSession {
       this.toDevice(data)
     })
     this.welcomed()
+    this.server.expiryEvents.replay(this)
   }
 
   /**
@@ -2306,6 +2312,8 @@ class DeviceSession {
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
     this.backlog.attached()
+    // Replace a disconnected phone's queued snapshot before attach starts draining the outbox.
+    if (!previous) this.server.expiryEvents.replay(this)
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,
