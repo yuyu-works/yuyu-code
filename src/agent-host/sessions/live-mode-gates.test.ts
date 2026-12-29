@@ -5,7 +5,8 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { AgentId, ConfigOption, ToolEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { FolderHooks, SessionOptions, SessionTarget } from '../connection'
@@ -51,8 +52,9 @@ afterEach(async () => {
 })
 
 /** A manager whose agents offer `modes`, the first of them live in a new session. */
-async function setup(modes: readonly string[]) {
+async function setup(initial: readonly string[], refuseMode = false, child = initial) {
   const configs = new Map<string, ConfigOption[]>()
+  const prompted: (string | boolean | undefined)[] = []
   const targets = new Map<string, SessionTarget>()
   const attached: SessionOptions[] = []
   let seq = 0
@@ -64,25 +66,32 @@ async function setup(modes: readonly string[]) {
     newSession: async (_cwd: string, options: SessionOptions) => {
       attached.push(options)
       const sessionId = `acp-${++seq}`
-      const config: ConfigOption[] = [
-        {
+      const modes = seq === 1 ? initial : child
+      const config: ConfigOption[] = []
+      if (modes.length) {
+        config.push({
           id: 'mode',
           name: 'Mode',
           category: 'mode',
           type: 'select',
           value: modes[0]!,
           choices: modes.map((value) => ({ value, name: value })),
-        },
-      ]
+        })
+      }
       configs.set(sessionId, config)
       return { sessionId, config, commands: [] }
     },
     setConfigOption: async (id: string, optionId: string, value: string | boolean) => {
+      if (refuseMode) return configs.get(id)!
       const next = configs
         .get(id)!
         .map((option) => (option.id === optionId ? ({ ...option, value } as ConfigOption) : option))
       configs.set(id, next)
       return next
+    },
+    prompt: async (id: string) => {
+      prompted.push(configs.get(id)?.[0]?.value)
+      return { stopReason: 'end_turn' }
     },
     cancel: async () => {},
     closeSession: async () => {},
@@ -102,6 +111,7 @@ async function setup(modes: readonly string[]) {
     platform: 'darwin',
     agents: {
       has: () => true,
+      offersFullAccess: (agentId: AgentId) => !agentId.startsWith('kimi'),
       isDisabled: () => false,
       assertEnabled: () => {},
       runningConfig: () => null,
@@ -145,7 +155,7 @@ async function setup(modes: readonly string[]) {
     })
     return id
   }
-  return { sessions, startFull, targets, attached, projectHooks, file }
+  return { sessions, startFull, targets, attached, projectHooks, file, prompted, connection }
 }
 
 function stored(id: string, over: Partial<SessionRecord>): SessionRecord {
@@ -265,6 +275,110 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     }
   })
 
+  it('uses the live Kimi mode without changing its value or granting a remote caller more access', async () => {
+    const { sessions, startFull } = await setup(['auto', 'yolo', 'default'])
+    const id = await startFull('kimi')
+    const { session } = await sessions.open(id)
+    expect(session.config.find((option) => option.id === 'mode')?.value).toBe('auto')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+    expect(sessions.accessTier(id)).toBe('ask')
+
+    await sessions.setConfigOption(id, 'mode', 'yolo')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+    expect(sessions.accessTier(id)).toBe('ask')
+  })
+
+  it.each(['auto', 'yolo'])('keeps native %s for a following Kimi child', async (mode) => {
+    const { sessions } = await setup(['default', 'auto', 'yolo'])
+    const parent = await sessions.create({ agentId: 'kimi', projectPath: repo })
+    await sessions.open(parent.id)
+    await sessions.setConfigOption(parent.id, 'mode', mode)
+    const child = await sessions.create({ agentId: 'kimi', parentId: parent.id, projectPath: repo })
+    const { session } = await sessions.open(child.id)
+    expect(session.config.find((o) => o.category === 'mode')?.value).toBe(mode)
+    expect(sessions.starterRank(child.id)).toBe(4)
+  })
+
+  it.each([
+    ['default', null, 'ask'],
+    ['plan', 1, 'ask'],
+    ['auto', 4, 'full'],
+    ['yolo', 4, 'full'],
+  ] as const)('uses the Kimi %s gate and starter rank independently', async (mode, rank, gate) => {
+    const { sessions, targets } = await setup(['default', 'plan', 'auto', 'yolo'])
+    const { id } = await sessions.create({ agentId: 'kimi', projectPath: repo, options: { mode } })
+    const target = targets.get((await sessions.open(id)).session.acpSessionId!)!
+    expect(sessions.starterRank(id)).toBe(rank)
+    expect(sessions.accessTier(id)).toBe(gate)
+    expect(await commandPasses(target, mode)).toBe(gate === 'full')
+  })
+
+  it.each(['auto', 'yolo'])(
+    'accepts the old client selection %s without a capability flag',
+    async (mode) => {
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      const { id } = await sessions.create({
+        agentId: 'kimi',
+        projectPath: repo,
+        options: { mode },
+      })
+      expect(
+        (await sessions.open(id)).session.config.find((o) => o.category === 'mode')?.value,
+      ).toBe(mode)
+    },
+  )
+
+  it.each(['mode', '__mode'])('restores native Kimi %s without cached options', async (key) => {
+    const store = sessionsFile(dir, () => {})
+    store.save({
+      version: 1,
+      sessions: [stored('saved', { agentId: 'kimi', modeChosen: true, config: { [key]: 'auto' } })],
+    })
+    await store.flush()
+    const { sessions } = await setup(['default', 'auto'])
+    expect(sessions.accessTier('saved')).toBe('full')
+    expect(sessions.starterRank('saved')).toBe(4)
+  })
+
+  it.each(['auto', 'yolo'])(
+    'carries saved Kimi %s to a child without a cached menu',
+    async (mode) => {
+      const store = sessionsFile(dir, () => {})
+      store.save({
+        version: 1,
+        sessions: [
+          stored('parent', { agentId: 'kimi', config: { mode }, permissionPolicy: undefined }),
+        ],
+      })
+      await store.flush()
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      const { id } = await sessions.create({
+        agentId: 'kimi',
+        projectPath: repo,
+        parentId: 'parent',
+      })
+      expect(
+        (await sessions.open(id)).session.config.find((o) => o.category === 'mode')?.value,
+      ).toBe(mode)
+    },
+  )
+
+  it.each(['auto', 'yolo'])(
+    'recovers saved Kimi %s for a workflow without a cached menu',
+    async (mode) => {
+      const store = sessionsFile(dir, () => {})
+      store.save({
+        version: 1,
+        sessions: [
+          stored('parent', { agentId: 'kimi', config: { mode }, permissionPolicy: undefined }),
+        ],
+      })
+      await store.flush()
+      const { sessions } = await setup(['default', 'auto', 'yolo'])
+      expect(await sessions.workflowPermission('parent')).toMatchObject({ agentId: 'kimi', mode })
+    },
+  )
+
   it('keeps the policy of a harness without Full access until the user picks a mode', async () => {
     const { sessions, startFull, targets, file } = await setup(['default', 'build', 'read-only'])
     const id = await startFull('opencode')
@@ -367,4 +481,183 @@ describe("Claude Code's folder hooks in Kettu's gate tiers (#9135)", () => {
     expect(await full.gate.hold(repo, HOOKS)).toBe(true)
     expect(await full.entries()).toEqual([])
   })
+})
+
+describe('child starts compared with 0.2.17', () => {
+  const native = {
+    kimi: ['default', 'auto', 'yolo', 'plan'],
+    'claude-code': ['auto', 'default', 'bypassPermissions', 'plan'],
+    codex: ['agent', 'read-only', 'agent-full-access'],
+  }
+  // Parent, mode, target, requested mode, additional grant, first prompt mode, host gate.
+  // Every row must start, including a child whose explicit pick was above its ceiling.
+  it.each([
+    ['kimi', 'default', 'claude-code', null, undefined, 'auto', 'ask'],
+    ['kimi', 'default', 'codex', null, undefined, 'agent', 'ask'],
+    ['kimi', 'default', 'claude-code', 'auto', undefined, 'auto', 'ask'],
+    ['kimi', 'default', 'codex', 'agent', undefined, 'agent', 'ask'],
+    ['kimi', 'plan', 'claude-code', 'auto', undefined, 'default', 'ask'],
+    ['kimi', 'plan', 'codex', 'agent', undefined, 'read-only', 'ask'],
+    ['kimi', 'default', 'kimi', 'yolo', undefined, 'yolo', 'ask'],
+    ['kimi', 'default', 'kimi', 'auto', undefined, 'auto', 'ask'],
+    ['kimi', 'yolo', 'kimi', 'auto', undefined, 'auto', 'ask'],
+    ['kimi', 'auto', 'kimi', 'yolo', undefined, 'yolo', 'ask'],
+    ['kimi', 'auto', 'kimi', 'yolo', 'commands', 'default', 'ask'],
+    ['kimi', 'yolo', 'kimi', 'auto', 'read', 'default', 'ask'],
+    ['claude-code', 'auto', 'kimi', 'yolo', undefined, 'default', 'ask'],
+    ['claude-code', 'auto', 'kimi', 'auto', undefined, 'default', 'ask'],
+    ['claude-code', 'bypassPermissions', 'kimi', 'yolo', undefined, 'yolo', 'ask'],
+    ['claude-code', 'bypassPermissions', 'kimi', 'auto', undefined, 'auto', 'ask'],
+  ] as const)(
+    '%s/%s starts %s with %s under %s',
+    async (parentAgent, mode, agentId, wanted, ceiling, expected, gate) => {
+      const { sessions, prompted } = await setup(native[parentAgent], false, native[agentId])
+      const parent = await sessions.create({ agentId: parentAgent, projectPath: repo })
+      await sessions.open(parent.id)
+      await sessions.setConfigOption(parent.id, 'mode', mode)
+      const child = await sessions.create({
+        agentId,
+        projectPath: repo,
+        startedBy: parent.id,
+        startedMode: { starter: null, wanted, ceiling },
+        options: wanted ? { mode: wanted } : {},
+        prompt: [{ type: 'text', text: 'Check' }],
+      })
+      expect(await sessions.toolMode(child.id)).toMatchObject({ id: expected })
+      expect(sessions.accessTier(child.id)).toBe(gate)
+      await vi.waitFor(() => expect(prompted).toEqual([expected]))
+    },
+  )
+})
+
+describe('Kimi workflow step permissions at the first prompt', () => {
+  const start = (sessions: SessionManager, permission: TaskPermissionPolicy) =>
+    sessions.createStep({
+      agentId: 'kimi',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission,
+      prompt: 'Check the project',
+      title: 'Check',
+      task: { taskId: 'task', stepId: 'step', roundId: 'round' },
+    })
+
+  it.each(['auto', 'yolo'])(
+    'inherits the exact native %s mode without a lower cap',
+    async (mode) => {
+      const { sessions, prompted } = await setup(['default', 'auto', 'yolo'])
+      await start(sessions, { source: 'inherited', level: null, agentId: 'kimi', mode })
+      await vi.waitFor(() => expect(prompted).toEqual([mode]))
+    },
+  )
+
+  // A workflow tier cannot select a different native mode on an unranked agent.
+  it.each([
+    ['auto', 'yolo', null, 'yolo'],
+    ['accept-edits', 'yolo', null, 'yolo'],
+    ['auto', 'auto', null, 'auto'],
+    ['accept-edits', 'auto', null, 'auto'],
+    ['auto', 'default', 'yolo', 'yolo'],
+    ['accept-edits', 'default', 'yolo', 'yolo'],
+    ['auto', 'default', 'auto', 'auto'],
+    ['accept-edits', 'default', 'auto', 'auto'],
+  ] as const)(
+    'keeps the 0.2.17 start under %s with native default %s and inherited %s',
+    async (ceiling, initial, mode, expected) => {
+      const { sessions, prompted } = await setup([
+        initial,
+        ...['default', 'auto', 'yolo'].filter((m) => m !== initial),
+      ])
+      const { id } = await start(
+        sessions,
+        mode
+          ? { source: 'inherited', level: null, agentId: 'kimi', mode, ceiling }
+          : { source: 'explicit', level: ceiling },
+      )
+      expect(await sessions.toolMode(id)).toMatchObject({ id: expected })
+      expect(sessions.accessTier(id)).toBe('ask')
+      await vi.waitFor(() => expect(prompted).toEqual([expected]))
+    },
+  )
+
+  it.each([
+    ['auto', 'yolo'],
+    ['accept-edits', 'auto'],
+  ] as const)('starts under %s when Kimi declines inherited %s', async (ceiling, mode) => {
+    const { sessions, prompted } = await setup(['default', 'auto', 'yolo'], true)
+    const { id } = await start(sessions, {
+      source: 'inherited',
+      level: null,
+      agentId: 'kimi',
+      mode,
+      ceiling,
+    })
+    await vi.waitFor(() => expect(prompted).toEqual(['default']))
+    const notice = (await sessions.open(id)).entries.find((entry) => entry.kind === 'notice')
+    expect(notice).toMatchObject({
+      noticeCopy: {
+        kind: 'lost_values',
+        held: false,
+        items: [{ wanted: mode, actual: 'default' }],
+      },
+    })
+  })
+
+  it.each([{ readOnly: true }, { ceiling: 'ask' }] as const)(
+    'narrows the native default before sending under %o',
+    async (policy) => {
+      const { sessions, prompted } = await setup(['auto', 'yolo', 'default'])
+      const { id } = await start(sessions, {
+        source: 'inherited',
+        level: null,
+        agentId: 'kimi',
+        mode: 'auto',
+        ...policy,
+      })
+      await vi.waitFor(() => expect(prompted).toEqual(['default']))
+      const notice = (await sessions.open(id)).entries.find((entry) => entry.kind === 'notice')
+      expect(notice).toMatchObject({
+        noticeCopy: { kind: 'lost_values', items: [{ wanted: 'auto', actual: 'default' }] },
+      })
+    },
+  )
+
+  it('stops a Kimi step if the connection closes before confirming the cap', async () => {
+    const { sessions, prompted, connection } = await setup(['auto', 'default'])
+    const apply = connection.setConfigOption
+    connection.setConfigOption = async (...args) => {
+      connection.isClosed = true
+      return apply(...args)
+    }
+    await expect(
+      start(sessions, { source: 'explicit', level: 'ask', readOnly: true }),
+    ).rejects.toMatchObject({
+      code: 'restricted',
+    })
+    expect(prompted).toEqual([])
+  })
+
+  it('fails before sending when Kimi reports a refused switch under read-only', async () => {
+    const { sessions, prompted } = await setup(['yolo', 'default'], true)
+    await expect(
+      start(sessions, { source: 'explicit', level: 'ask', readOnly: true }),
+    ).rejects.toMatchObject({
+      code: 'restricted',
+      message: expect.any(String),
+    })
+    expect(prompted).toEqual([])
+  })
+
+  it.each([{ modes: ['auto', 'yolo'] }, { modes: [] }])(
+    'fails before sending when no reported mode fits the ceiling ($modes)',
+    async ({ modes }) => {
+      const { sessions, prompted } = await setup(modes)
+      await expect(
+        start(sessions, { source: 'inherited', level: null, ceiling: 'ask' }),
+      ).rejects.toMatchObject({ code: 'restricted', message: expect.any(String) })
+      expect(prompted).toEqual([])
+    },
+  )
 })

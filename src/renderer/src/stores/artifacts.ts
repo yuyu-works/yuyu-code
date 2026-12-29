@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { CommentAnchor } from '@shared/artifact-comments'
 import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
+import type { ProjectFilePending } from '@shared/artifact-project-file'
 import type { ArtifactImportKind, ArtifactImportResult, ArtifactSummary } from '@shared/artifacts'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
@@ -120,6 +121,7 @@ export type ArtifactDialog =
       version: number
       project: string
       synced: string | null
+      pending?: ProjectFilePending
     }
 
 function dialogHasArtifact(dialog: ArtifactDialog, match: (id: string) => boolean): boolean {

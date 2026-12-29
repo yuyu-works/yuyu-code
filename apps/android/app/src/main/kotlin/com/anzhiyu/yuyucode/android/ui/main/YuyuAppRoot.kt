@@ -2668,34 +2668,32 @@ private fun RouteDispatcher(
     onNavigate: (AppRoute) -> Unit,
 ) {
     when (route) {
-        is AppRoute.Session -> {
-            val host = remember(route.ref.hostId) { app.hostById(route.ref.hostId) }
-            if (host != null) {
-                SessionRouteWithWorkbenchHost(
-                    app = app,
-                    host = host,
-                    sessionRef = route.ref,
-                    onBack = onBack,
-                    onNavigate = onNavigate,
-                )
-            } else {
-                MissingHostFallback(onBack = onBack)
-            }
+        is AppRoute.Session -> RouteHostGate(
+            app = app,
+            hostId = route.ref.hostId,
+            onBack = onBack,
+        ) { host ->
+            SessionRouteWithWorkbenchHost(
+                app = app,
+                host = host,
+                sessionRef = route.ref,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
         }
-        is AppRoute.RoutineRun -> {
-            val host = remember(route.runRef.hostId) { app.hostById(route.runRef.hostId) }
-            if (host != null) {
-                SessionRouteWithWorkbenchHost(
-                    app = app,
-                    host = host,
-                    sessionRef = SessionRef(route.runRef.hostId, route.runRef.sessionId),
-                    routineRun = route.runRef,
-                    onBack = onBack,
-                    onNavigate = onNavigate,
-                )
-            } else {
-                MissingHostFallback(onBack = onBack)
-            }
+        is AppRoute.RoutineRun -> RouteHostGate(
+            app = app,
+            hostId = route.runRef.hostId,
+            onBack = onBack,
+        ) { host ->
+            SessionRouteWithWorkbenchHost(
+                app = app,
+                host = host,
+                sessionRef = SessionRef(route.runRef.hostId, route.runRef.sessionId),
+                routineRun = route.runRef,
+                onBack = onBack,
+                onNavigate = onNavigate,
+            )
         }
         is AppRoute.Search -> SearchScreen(
             app = app,
@@ -2727,6 +2725,22 @@ private fun RouteDispatcher(
             onBack = onBack,
             onNavigate = onNavigate,
         )
+    }
+}
+
+@Composable
+internal fun RouteHostGate(
+    app: AppModel,
+    hostId: String,
+    onBack: () -> Unit,
+    content: @Composable (HostModel) -> Unit,
+) {
+    val hosts by app.state.collectSliceAsState { it.hosts }
+    val host = hosts.firstOrNull { it.id == hostId } ?: app.hostById(hostId)
+    if (host != null) {
+        content(host)
+    } else {
+        MissingHostFallback(onBack = onBack)
     }
 }
 

@@ -349,6 +349,12 @@ const chatsOn = (computer: Computer) =>
 const has = async (computer: Computer) =>
   (await computer.bots.list()).bots.some((bot) => bot.id === BOT)
 
+/** Startup removes the Bot from the list before it finishes putting the chat folder back. */
+async function expectMoveFinished(computer: Computer): Promise<void> {
+  expect(await has(computer)).toBe(false)
+  expect(computer.bots['moves'].isMoving(BOT)).toBe(false)
+}
+
 /** Every chat with a message is here, archived and read-only, and shown as one of a moved Bot. */
 function expectKept(computer: Computer): void {
   expect(chatsOn(computer)).toEqual(KEPT)
@@ -639,6 +645,37 @@ describe('moving a Bot to another computer', () => {
     roleMarkdown: '',
     limits: { ...DEFAULT_BOT_LIMITS },
   }
+
+  it('allows user chats after relocation sync but keeps dispatch paused', async () => {
+    await studio.bots.syncUpsertPersona({
+      ...persona,
+      relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+    })
+    const local = await studio.bots.get(BOT)
+    expect(local).toMatchObject({ paused: true, relocatedTo: { hostId: 'laptop' } })
+    expect(local.relocatedTo?.leaving).toBeUndefined()
+
+    const sends = new BotWorkUserSends(studio.sessions, studio.bots)
+    const started = vi.fn()
+    await sends.run('chat-topic', started)
+    expect(started).toHaveBeenCalledOnce()
+
+    const send = vi.fn<BotSessionBridge['sendMessage']>().mockResolvedValue(undefined)
+    studio.bots['deps'].sessions.sendMessage = send
+    await studio.bots.sendMain({ botId: BOT, text: 'Hello' })
+    await studio.bots.sendChat({ botId: BOT, chatId: 'main', text: 'Another chat' })
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['chat-topic', 'chat-main'])
+    await expect(
+      studio.bots.dispatch({
+        botId: BOT,
+        title: 'New task',
+        prompt: 'Start a task',
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+      }),
+    ).rejects.toThrow(/is paused/)
+  })
 
   it('allows takeover when relocation sync beats the lost reply', async () => {
     deliver = async (bundle) => {
@@ -1112,7 +1149,7 @@ describe('moving a Bot to another computer', () => {
     await rename(memory, memory + '.moving-out')
     studio = await start('studio', 'laptop')
     await vi.waitFor(async () => {
-      expect(await has(studio)).toBe(false)
+      await expectMoveFinished(studio)
       expect(await readFile(path.join(dir, 'workspace', 'chart.png'), 'utf8')).toBe('picture')
       expect(await readFile(path.join(memory, 'note.md'), 'utf8')).toBe('new')
     })
@@ -1130,7 +1167,7 @@ describe('moving a Bot to another computer', () => {
     await writeFile(file, 'late')
     studio = await start('studio', 'laptop')
     await vi.waitFor(async () => {
-      expect(await has(studio)).toBe(false)
+      await expectMoveFinished(studio)
       await expect(stat(path.join(studio.dir, 'bots', BOT, 'bot.json'))).rejects.toMatchObject({
         code: 'ENOENT',
       })
@@ -1299,6 +1336,20 @@ describe('moving a Bot to another computer', () => {
     expect((await laptop.bots.get(BOT)).paused).toBe(false)
   })
 
+  it('finishes a move when a temporary folder sweep runs after packing', async () => {
+    await studio.bots.sweepTempFolders()
+    await studio.bots.cleanWorkspace(BOT)
+    const send = deliver
+    deliver = async (bundle) => {
+      expect(bundle.workspace).toEqual([])
+      await studio.bots.sweepTempFolders()
+      return send(bundle)
+    }
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expect(await has(laptop)).toBe(true)
+  })
+
   it('accepts a legacy transfer with plain files and no move id', async () => {
     // The old format cannot represent empty folders. Start with just a regular file.
     await studio.bots.cleanWorkspace(BOT)
@@ -1376,7 +1427,7 @@ describe('moving a Bot to another computer', () => {
 
     cut = null
     studio = await restart(studio, 'laptop')
-    await vi.waitFor(async () => expect(await has(studio)).toBe(false))
+    await vi.waitFor(() => expectMoveFinished(studio))
     expectKept(studio)
   })
 

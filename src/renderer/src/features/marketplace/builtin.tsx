@@ -53,7 +53,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -488,7 +488,7 @@ function OtherAppsShelf({
   const load = useMcpStore((s) => s.load)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied(1800)
   const [details, setDetails] = useState(false)
   const toggle = async (next: boolean) => {
     setBusy(true)
@@ -510,10 +510,7 @@ function OtherAppsShelf({
       args: external?.bridgeArgs ?? ['mcp', 'connect', EXTERNAL_MCP_SERVER_NAME],
     }
     const config = { mcpServers: { [EXTERNAL_MCP_SERVER_NAME]: bridge } }
-    void copyOrTell(JSON.stringify(config, null, 2), () => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    })
+    copyText(JSON.stringify(config, null, 2))
   }
   return (
     <Shelf title={t('builtinPage.otherAppsHeading')}>

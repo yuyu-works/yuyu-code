@@ -432,7 +432,9 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                 label: choice.offered
                   ? choice.name
                   : t('agents.startMode.unoffered', { mode: choice.name }),
-                danger: isFullAccessMode(choice.value) || isUnrestrictedSandboxMode(choice.value),
+                danger:
+                  isFullAccessMode(choice.value, status.id) ||
+                  isUnrestrictedSandboxMode(choice.value),
               })),
             ]}
             onChange={(next) =>

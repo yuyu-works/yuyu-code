@@ -344,6 +344,7 @@ async function createHandoffHarness(opts: HandoffHarnessOptions = {}) {
     [CLAUDE_ID, runtimeFor(CLAUDE_ID)],
     [CLAUDE_ALT, runtimeFor(CLAUDE_ALT)],
     [CODEX_ID, runtimeFor(CODEX_ID)],
+    ['kimi', runtimeFor('kimi')],
   ])
 
   const optionsStore = new AgentOptionsStore({
@@ -746,6 +747,40 @@ describe('handoff permission mode preservation and fail-closed clamping (#11563)
     expect(
       snap.entries.some((entry) => entry.kind === 'notice' && entry.severity === 'warning'),
     ).toBe(true)
+  })
+
+  it.each(['auto', 'yolo'])('keeps the offered Kimi %s on takeover', async (mode) => {
+    const h = await createHandoffHarness({
+      offersFullAccess: (id) => id !== 'kimi',
+      initialConfigFor: (id) =>
+        id === 'kimi'
+          ? [
+              {
+                id: 'mode',
+                name: 'Mode',
+                type: 'select',
+                category: 'mode',
+                value: 'default',
+                choices: ['default', 'auto', 'yolo'].map((value) => ({ value, name: value })),
+              },
+            ]
+          : claudeConfig(),
+    })
+    const created = await h.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      prompt: prompt('Start'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await h.sessions.switchAgent({
+      sessionId: created.id,
+      agentId: 'kimi',
+      options: { mode },
+      content: prompt('Continue'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(2))
+    expect(optionValue(h.promptSnapshots[1]!.config, 'mode')).toBe(mode)
   })
 
   it('clamps to no-wider and notifies user when switching across accounts whose target omits Plan', async () => {

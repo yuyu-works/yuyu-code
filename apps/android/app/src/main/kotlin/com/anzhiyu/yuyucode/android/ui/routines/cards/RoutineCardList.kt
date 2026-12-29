@@ -373,15 +373,16 @@ internal fun RoutineCardList(
     val showSkeleton = entries.isEmpty() && anyReading
     val preferred = shown.firstOrNull { it.online && !it.needsNotice }
     val empty = entries.isEmpty() && !anyReading && preferred != null
-    val summary = when {
-        entries.isNotEmpty() -> clock.summary(plan)
-        hosts.isEmpty() -> null
-        anyReading -> tr(zh, "Reading…", "正在读…")
-        empty -> tr(
-            zh, "Write a prompt and set a time for an agent to run it. Keep Yuyu Code open on the computer.",
-            "写一段话，定个时间，到点就有智能体去做。电脑上的鱼鱼 Code 需要开着。",
+    val summary = if (entries.isNotEmpty()) {
+        clock.summary(plan)
+    } else {
+        routineListEmptySummary(
+            zh = zh,
+            hasHosts = hosts.isNotEmpty(),
+            anyReading = anyReading,
+            hasReadyOnline = preferred != null,
+            anyOnline = shown.any { it.online },
         )
-        else -> tr(zh, "Couldn’t read routines", "没读到")
     }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -555,6 +556,24 @@ private enum class ListAction { RUN, TOGGLE, DELETE }
 private fun cardShape(radius: Dp = 20.dp): RoundedCornerShape {
     val radii = Palette.radii
     return RoundedCornerShape(if (radii.hasCustomRadius) radii.card.dp else radius)
+}
+
+internal fun routineListEmptySummary(
+    zh: Boolean,
+    hasHosts: Boolean,
+    anyReading: Boolean,
+    hasReadyOnline: Boolean,
+    anyOnline: Boolean,
+): String? = when {
+    !hasHosts -> null
+    anyReading -> tr(zh, "Reading…", "正在读…")
+    hasReadyOnline -> tr(
+        zh,
+        "Write a prompt and set a time for an agent to run it. Keep Yuyu Code open on the computer.",
+        "写一段话，定个时间，到点就有智能体去做。电脑上的鱼鱼 Code 需要开着。",
+    )
+    !anyOnline -> null
+    else -> tr(zh, "Couldn’t read routines", "没读到")
 }
 
 internal fun showRoutineComputerPicker(

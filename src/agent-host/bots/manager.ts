@@ -540,6 +540,7 @@ import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import { BotWorkOrigins, originOfSource, remoteWorkRequests } from './work-origins'
 import { cutByRestart, hasCard, isUnreadWork, queuesAfter, type QueueChange } from './work-state'
 import { WorkLevels } from './work-levels'
+import { grantedWorkMode } from './work-mode'
 import { WorkSlots } from './work-slots'
 import { OnceGrants } from './once-grants'
 import {
@@ -3961,7 +3962,8 @@ export class BotManager {
     if (!raw) return null
     const harness = harnessOf(bot.agentId)
     const normalized = isRankedHarness(harness) ? normalizeModeAlias(harness, raw) : raw
-    if (isFullAccessMode(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
+    if (isFullAccessMode(normalized, bot.agentId) || isUnrestrictedSandboxMode(normalized))
+      return 'full'
     if (isRankedHarness(harness)) {
       const startRank = permissionModeRank(harness, normalized)
       return startRank !== null ? grantLevelOfModeRank(startRank) : null
@@ -14199,10 +14201,12 @@ export class BotManager {
     // project's setting was turned off since, so what it answers is what gets recorded.
     const currentBranch = useWorktree && request.currentBranch === true
     request.worktree = useWorktree && !currentBranch
-    const launchRequestedMode =
-      botRef.sourceKind === 'main' || botRef.sourceKind === 'handoff'
-        ? (request.requestedMode ?? null)
-        : null
+    const launchRequestedMode = grantedWorkMode(
+      request.agentId,
+      botRef.sourceKind,
+      level,
+      request.requestedMode,
+    )
     const { inboundId } = request.source
     const workFrom: FromSession = {
       ...this.buildWorkFrom(bot, request, level),

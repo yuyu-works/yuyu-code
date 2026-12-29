@@ -1,7 +1,13 @@
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { documentFileName, projectFileProblem } from '@shared/artifact-project-file'
+import {
+  documentFileName,
+  isProjectFileHash,
+  projectFileProblem,
+  type ProjectFilePending,
+} from '@shared/artifact-project-file'
 import { ARTIFACT_TITLE_CHARS, longer } from '@shared/artifacts'
+import { isPortError } from '@shared/port-rpc'
 import { CLOUDFLARE_FREE_WORKERS } from '@shared/sharing'
 import {
   AlertDialog,
@@ -146,16 +152,23 @@ function SaveToProjectForm({
   dialog: Extract<ArtifactDialog, { kind: 'saveToProject' }>
 }) {
   const { t } = useTranslation(['artifacts', 'common'])
-  const [file, setFile] = useState(() => dialog.synced ?? documentFileName(dialog.title))
+  const [file, setFile] = useState(
+    () => dialog.pending?.path ?? dialog.synced ?? documentFileName(dialog.title),
+  )
   const [sync, setSync] = useState(true)
-  const [taken, setTaken] = useState<string | null>(null)
+  const [taken, setTaken] = useState<{
+    path: string
+    currentHash?: string
+    reason?: ProjectFilePending['reason']
+  } | null>(dialog.pending ?? null)
   const [failed, setFailed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const trimmed = file.trim()
   const invalid = trimmed !== '' && projectFileProblem(trimmed) !== null
   const valid = trimmed !== '' && !invalid
-  // The file it already writes is its own to overwrite.
-  const replace = taken === trimmed || trimmed === dialog.synced
+  // yuyu: Only confirm the copy shown for this path. Older hosts return no digest or reason.
+  const target = taken?.path === trimmed ? taken : null
+  const replace = target !== null && (target.currentHash !== undefined || !target.reason)
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -169,12 +182,28 @@ function SaveToProjectForm({
         path: trimmed,
         sync,
         replace,
+        ...(target?.currentHash && { confirmedHash: target.currentHash }),
       })
       askArtifactDialog(null)
       toast(t(sync ? 'saveToProject.syncing' : 'saveToProject.saved', { path }))
     } catch (error) {
-      if (errorCode(error) === 'conflict' && !replace) setTaken(trimmed)
-      else setFailed(errorMessage(error))
+      if (isPortError(error) && error.code === 'conflict') {
+        const data = error.data
+        const details = data && typeof data === 'object' ? data : {}
+        const currentHash =
+          'currentHash' in details && isProjectFileHash(details.currentHash)
+            ? details.currentHash
+            : undefined
+        const reason =
+          'reason' in details && (details.reason === 'unverified' || details.reason === 'changed')
+            ? details.reason
+            : undefined
+        if (currentHash || reason) {
+          setTaken({ path: trimmed, currentHash, reason })
+          if (replace && reason !== 'unverified') setFailed(t('saveToProject.changedAgain'))
+        } else if (!replace) setTaken({ path: trimmed })
+        else setFailed(errorMessage(error))
+      } else setFailed(errorMessage(error))
       setBusy(false)
     }
   }
@@ -208,7 +237,13 @@ function SaveToProjectForm({
         />
         {invalid ? (
           <FieldError>{t('saveToProject.invalid')}</FieldError>
-        ) : taken === trimmed ? (
+        ) : target?.reason === 'unverified' ? (
+          <FieldDescription>{t('saveToProject.unverified', { path: trimmed })}</FieldDescription>
+        ) : target?.currentHash === 'missing' ? (
+          <FieldDescription>{t('saveToProject.missing', { path: trimmed })}</FieldDescription>
+        ) : target?.reason === 'changed' ? (
+          <FieldDescription>{t('saveToProject.changed', { path: trimmed })}</FieldDescription>
+        ) : replace ? (
           <FieldDescription>{t('saveToProject.taken', { path: trimmed })}</FieldDescription>
         ) : (
           <FieldDescription>{t('saveToProject.pictures')}</FieldDescription>
@@ -226,7 +261,9 @@ function SaveToProjectForm({
           {t('common:actions.cancel')}
         </DialogClose>
         <Button type="submit" size="md" disabled={!valid || busy}>
-          {taken === trimmed ? t('saveToProject.replace') : t('saveToProject.save')}
+          {replace && target?.currentHash !== 'missing'
+            ? t('saveToProject.replace')
+            : t('saveToProject.save')}
         </Button>
       </DialogFooter>
     </form>

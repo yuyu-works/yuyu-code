@@ -178,6 +178,51 @@ class TypedAnswerNotificationTest {
     }
 
     @Test
+    fun botDeliveryNoticeWaitsForPairedComputersOnColdStart() = coldStart { model, load ->
+        model.openExternalBotDelivery(
+            hostId = host.id,
+            botId = "bot-ops",
+            sessionId = "session",
+            requestId = "req-1",
+        )
+        assertTrue(model.waitingForSessionNotice)
+        assertEquals(null, model.pendingRoute.value)
+        assertEquals(null, model.pendingExternalNav.value)
+        load()
+
+        assertFalse(model.waitingForSessionNotice)
+        assertEquals(
+            AppRoute.BotChat(hostId = host.id, botId = "bot-ops", chatId = "main", focusRequestId = "req-1"),
+            model.pendingRoute.value,
+        )
+    }
+
+    @Test
+    fun lockedBotDeliveryNoticeWaitsForUnlockBeforeNavigating() = coldStart { model, load ->
+        model.lock.setLockApp(true)
+        model.lock.setLockDelaySeconds(0)
+        model.lock.onEnterBackground()
+        model.lock.onEnterForeground()
+        assertTrue(model.lock.locked.value)
+
+        model.openExternalBotDelivery(
+            hostId = host.id,
+            botId = null,
+            sessionId = "session",
+            requestId = "req-2",
+        )
+        load()
+        assertTrue(model.waitingForSessionNotice)
+        assertEquals(null, model.pendingRoute.value)
+        assertEquals(null, model.pendingExternalNav.value)
+
+        model.lock.setLockApp(false)
+        load()
+        assertFalse(model.waitingForSessionNotice)
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+    }
+
+    @Test
     fun removedComputerEndsTheWaitAndWithdrawsItsNotice() = coldStart { model, load ->
         model.tap(saveAnswer(model))
         model.knownHostStore.remove(host.id)

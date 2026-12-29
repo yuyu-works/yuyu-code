@@ -2782,6 +2782,24 @@ steps:
     ).toBeNull()
   })
 
+  it('uses the Kimi permission option when another setting also offers auto', async () => {
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [agent('kimi', ['default'], { harness: 'kimi' })],
+    })
+    const [workflow] = await h.library.list()
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: workflow!.id,
+      text: 'Check only',
+      pace: 'balanced',
+      agentId: 'kimi',
+      options: { model: 'default', mode: 'auto', __mode: 'default' },
+    })
+    await h.settle()
+    expect(task.permission).toMatchObject({ agentId: 'kimi', mode: 'default' })
+  })
+
   it('honors explicit permissionMode override, clamps Codex collaboration plan mode, and strips mode from step options (#3312)', async () => {
     const inherited = {
       source: 'inherited' as const,

@@ -33,7 +33,7 @@ export interface HandoffModeDeps {
   settings: () => HostSettings
   botChatCeiling?: (botId: string, sessionId: string) => 'read' | 'write' | 'commands' | 'full'
   isRankedTarget: (harness: ReturnType<typeof harnessOf>) => boolean
-  allowsAgentFullAccess: (agentId: AgentId) => boolean
+  allowsAgentFullAccess: (agentId: AgentId, config?: readonly ConfigOption[]) => boolean
   modeOptionIdsOf: (agentId: AgentId, config?: readonly ConfigOption[]) => Set<string>
   knownOptionsOf: (agentId: AgentId) => ConfigOption[]
   onWarn: (message: string) => void
@@ -101,7 +101,8 @@ export function sameHarnessTakeoverFallback(
       }
     }
     if (prevModeVal !== undefined) {
-      const allowFull = !isFullAccessMode(prevModeVal) || deps.allowsAgentFullAccess(agentId)
+      const allowFull =
+        !isFullAccessMode(prevModeVal, agentId) || deps.allowsAgentFullAccess(agentId, prevConfig)
       const allowChannel =
         live.record.origin !== 'bot_main' ||
         live.record.bot?.sourceKind !== 'channel' ||
@@ -429,7 +430,7 @@ export function prepareTakeoverModeGuard(params: {
       if (ranked) {
         const candidate = takeoverMode(harness, current, maxRank, allowFull, params.carry, modeIds)
         if (isValueOf(option, candidate)) clamped = candidate
-      } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+      } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
         if (safe !== null && isValueOf(option, safe)) clamped = safe
       }
@@ -454,7 +455,8 @@ export function prepareTakeoverModeGuard(params: {
     }
   }
   if (wantedMode !== undefined) {
-    const fullBlocked = isFullAccessMode(wantedMode) && !deps.allowsAgentFullAccess(agentId)
+    const fullBlocked =
+      isFullAccessMode(wantedMode, agentId) && !deps.allowsAgentFullAccess(agentId, config)
     const supported = modeOpt !== undefined && isValueOf(modeOpt, wantedMode) && !fullBlocked
     if (!supported) {
       unsatisfied.push(wantedModeOptionForNotice(deps.options, agentId, modeOpt, wantedMode, own))
