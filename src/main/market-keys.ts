@@ -1715,10 +1715,19 @@ export class MarketKeys {
    * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
    * of a server that is gone are held for a while, and come back if the same server does.
    */
-  prune(): void {
-    if (this.awaitsServers) return
+  prune(uninstalled: readonly MarketServer[] = []): void {
+    // Capture each edit in order, even if a reinstall arrives before the queued removal runs.
+    const recovering = this.awaitsServers ? this.options.servers() : undefined
+    if (recovering === null) return
     const by = this.editor
     void this.run(async () => {
+      if (recovering) {
+        const next = this.pruneDuringRecovery(recovering, uninstalled)
+        if (next !== this.contents && !sameContents(next, this.contents)) {
+          await this.commit(next, false)
+        }
+        return
+      }
       const servers = this.options.servers()
       if (!servers) return
       const stored = this.contents
@@ -1733,6 +1742,27 @@ export class MarketKeys {
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })
+  }
+
+  /** Other absent servers may still come back from sync, so leave their entries untouched. */
+  private pruneDuringRecovery(
+    servers: readonly MarketServer[],
+    uninstalled: readonly MarketServer[],
+  ): Contents {
+    const restored = this.withHeld(servers)
+    if (!uninstalled.length) return restored
+    const keys = new Map(restored.keys)
+    const targets = new Map(restored.targets)
+    const oauth = new Map(restored.oauth)
+    const now = (this.options.now ?? Date.now)()
+    for (const server of uninstalled) {
+      const { id } = server
+      this.holdServer(id, specOf(server), now)
+      keys.delete(id)
+      targets.delete(id)
+      oauth.delete(id)
+    }
+    return { ...restored, keys, targets, oauth }
   }
 
   /** Notes which servers the change of the settings before this prune sent elsewhere. */
@@ -1803,22 +1833,25 @@ export class MarketKeys {
     }
   }
 
+  private holdServer(id: string, spec: string, now: number): void {
+    const keys = this.contents.keys.get(id)
+    const targets = this.contents.targets.get(id)
+    const oauth = this.contents.oauth.get(id)
+    if (targets === undefined && oauth === undefined) return
+    const entry: HeldServer = { spec, keys, targets, oauth, at: now }
+    this.held.set(id, entry)
+    // Lets go of the values once Undo can no longer take them, prune or not.
+    setTimeout(() => {
+      if (this.held.get(id) === entry) this.held.delete(id)
+    }, UNINSTALL_HOLD_MS).unref?.()
+  }
+
   /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
   private hold(servers: readonly MarketServer[]): void {
     const now = (this.options.now ?? Date.now)()
     const ids = new Set(servers.map((server) => server.id))
     for (const [id, spec] of this.known ?? []) {
-      if (ids.has(id)) continue
-      const keys = this.contents.keys.get(id)
-      const targets = this.contents.targets.get(id)
-      const oauth = this.contents.oauth.get(id)
-      if (targets === undefined && oauth === undefined) continue
-      const entry: HeldServer = { spec, keys, targets, oauth, at: now }
-      this.held.set(id, entry)
-      // Lets go of the values once Undo can no longer take them, prune or not.
-      setTimeout(() => {
-        if (this.held.get(id) === entry) this.held.delete(id)
-      }, UNINSTALL_HOLD_MS).unref?.()
+      if (!ids.has(id)) this.holdServer(id, spec, now)
     }
     for (const [id, held] of this.held) {
       if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)

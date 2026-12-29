@@ -20,6 +20,7 @@ import { t } from './i18n'
 import { SettingsStore } from './settings'
 import { mergeSettings } from './settings-schema'
 import { applyIsolatedSettingsPatch } from './sync/settings-apply'
+import { rememberFiles } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
 
@@ -405,6 +406,64 @@ describe('OAuth sign-ins in the key store', () => {
       agentEnv: {},
       pluginSecrets: {},
     })
+  })
+
+  async function duringRecovery(now: () => number = Date.now) {
+    const old = await load()
+    await old.set({ serverId: notes.id, values: { NOTES_TOKEN: 'n0tes' } })
+    const waiting = old.contentsForHost()
+    const path = join(dir, 'settings.json')
+    await writeFile(path, '{}')
+    await rememberFiles(dir)
+    await rm(path)
+
+    const store = await SettingsStore.load(dir)
+    servers = store.get().marketplace.mcp
+    const keys = await load({ now })
+    store.onChange((current, changed, uninstalled) => {
+      servers = current.marketplace.mcp
+      if (changed.has('marketplace')) keys.prune(uninstalled)
+    })
+    return { store, keys, waiting }
+  }
+
+  it.each([true, false])(
+    'removes only the uninstalled server while settings are missing (Undo in time: %s)',
+    async (inTime) => {
+      let now = 1_000
+      const { store, keys, waiting } = await duringRecovery(() => now)
+      const install = { marketplace: { mcpEdit: { put: [github] } } }
+      store.update(install)
+      await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
+      const both = keys.contentsForHost()
+      store.update({ marketplace: { mcpEdit: { remove: [github.id, notes.id] } } })
+      await Promise.all([store.flush(), keys.flush()])
+      expect((await load()).contentsForHost()).toEqual(waiting)
+
+      now += inTime ? UNINSTALL_HOLD_MS - 1 : UNINSTALL_HOLD_MS
+      store.update(install)
+      await Promise.all([store.flush(), keys.flush()])
+      expect((await load()).contentsForHost()).toEqual(inTime ? both : waiting)
+    },
+  )
+
+  it('keeps a sign-in across sync but not an uninstall and immediate replacement', async () => {
+    const { store, keys, waiting } = await duringRecovery()
+    const install = { marketplace: { mcpEdit: { put: [linear] } } }
+    const remove = { marketplace: { mcpEdit: { remove: [linear.id] } } }
+    store.update(install)
+    expect(await keys.setOAuth(linear.id, SIGN_IN)).toBe(true)
+    store.update(remove, { synced: true })
+    await Promise.all([store.flush(), keys.flush()])
+    expect((await load()).contentsForHost().oauth).toEqual({ [linear.id]: SIGN_IN })
+
+    const spec = linear.spec as Extract<MarketServer['spec'], { type: 'http' }>
+    const other = { ...linear, spec: { ...spec, url: 'https://elsewhere.example/mcp' } }
+    store.update(install)
+    store.update(remove)
+    store.update({ marketplace: { mcpEdit: { put: [other] } } })
+    await Promise.all([store.flush(), keys.flush()])
+    expect((await load()).contentsForHost()).toEqual(waiting)
   })
 
   it('gives held keys to no other server under the same id, nor once the hold ends', async () => {
