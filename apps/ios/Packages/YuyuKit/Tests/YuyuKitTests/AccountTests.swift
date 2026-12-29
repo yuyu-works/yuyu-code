@@ -698,6 +698,7 @@ private final class LockedSecrets: SecretStore {
     let grant = RelayToken(token: "kr1.first", expiresAt: now + 3600)
     let main = "https://relay.example"
     owner.grants.accept(grant, main: main, now: now, revision: owner.grants.revision)
+    try await waitFor { !owner.grants.restoring }
     try #require(try setup.secrets.read(account: "kettu-account.relay-v1") != nil)
 
     setup.service.state.withLock { $0.id = "account-b" }
