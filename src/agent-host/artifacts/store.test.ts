@@ -2290,7 +2290,7 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     const runningIds = new Set<string>()
     const queuedIds = new Set<string>()
     const delivered = new Set<string>()
-    let arriving: string | undefined
+    const arriving = 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D5'
     let paused = false
     const cancelled: string[] = []
     const threads = threadsAt(folder)
@@ -2313,7 +2313,7 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
       queuedCommentBatchIds: () => new Set(queuedIds),
       isQueuePaused: () => paused,
       wasRequestDelivered: async (_sid, reqId) => {
-        if (arriving && reqId === 'req-arriving') {
+        if (reqId === 'req-arriving') {
           queuedIds.add(arriving)
           delivered.add(reqId)
         }
@@ -2463,11 +2463,11 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     // The receipt can resolve while the send is entering the queue.
     const b5 = await store.startCommentBatch({
       id,
+      batchId: arriving,
       threadIds: [t1.id],
       sessionId: 's1',
       requestId: 'req-arriving',
     })
-    arriving = b5.id
     expect((await store.reconcileCommentBatch(id, b5.id))?.status).toBe('queued')
     expect(store.isCommentBatchStopped(b5.id)).toBe(false)
   })
