@@ -5079,10 +5079,16 @@
     "Change remote access, permissions, direct connections and relays on the host computer.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change remote access, permissions, direct connections and relays on the computer."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在宿主电脑上更改远程访问开关、权限、直连和中继设置。"
+            "value": "请在电脑上更改远程访问开关、权限、直连和中继设置。"
           }
         }
       }
@@ -5090,10 +5096,16 @@
     "Change routing mode and manage relays on the host computer.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change routing mode and manage relays on the computer."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在宿主电脑上更改路由模式和管理中继。"
+            "value": "请在电脑上更改路由模式和管理中继。"
           }
         }
       }
@@ -19421,10 +19433,16 @@
     "•••••• · keychain": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "•••••• · secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "•••••• · 钥匙串"
+            "value": "•••••• · 系统安全存储"
           }
         }
       }

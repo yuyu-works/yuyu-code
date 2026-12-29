@@ -3,6 +3,7 @@
 // Pure ArkTS-strict TypeScript with zero Node/DOM globals.
 
 import type { HostMessage } from '../yuyu/HostMessage';
+import { displayWorkflowServerName, displayWorkflowSkillName } from '../yuyu/YuyuBrand';
 import type { PinScope } from './PinModels';
 import type { TaskKeptWorktree } from './WorktreeRemoval';
 import { pickLocaleEntry } from './MarketplaceModels';
@@ -849,25 +850,50 @@ export function shownTaskNeedIndex(needs: TaskNeedSummary[], shownKey: string): 
   return 0;
 }
 
-export function workflowToolsUsed(workflow: WorkflowDefinition): string[] {
+export type WorkflowUsedToolKind = 'mcp' | 'skill';
+
+export interface WorkflowUsedTool {
+  kind: WorkflowUsedToolKind;
+  /** Raw wire identifier (kept for list keys and matching). */
+  name: string;
+}
+
+export function workflowUsedTools(workflow: WorkflowDefinition): WorkflowUsedTool[] {
   const seen = new Set<string>();
-  const out: string[] = [];
+  const out: WorkflowUsedTool[] = [];
   for (let i = 0; i < workflow.steps.length; i++) {
     const step = workflow.steps[i];
     for (let j = 0; j < step.tools.mcp.length; j++) {
-      const k = `mcp:${step.tools.mcp[j]}`;
+      const name = step.tools.mcp[j];
+      const k = `mcp:${name}`;
       if (!seen.has(k)) {
         seen.add(k);
-        out.push(step.tools.mcp[j]);
+        out.push({ kind: 'mcp', name });
       }
     }
     for (let j = 0; j < step.tools.skills.length; j++) {
-      const k = `skill:${step.tools.skills[j]}`;
+      const name = step.tools.skills[j];
+      const k = `skill:${name}`;
       if (!seen.has(k)) {
         seen.add(k);
-        out.push(step.tools.skills[j]);
+        out.push({ kind: 'skill', name });
       }
     }
   }
   return out;
+}
+
+export function displayWorkflowUsedTool(item: WorkflowUsedTool, chinese: boolean): string {
+  return item.kind === 'mcp'
+    ? displayWorkflowServerName(item.name, chinese)
+    : displayWorkflowSkillName(item.name);
+}
+
+/** List key for a workflow tool chip using its raw kind, raw identifier, and UI language. */
+export function workflowUsedToolKey(item: WorkflowUsedTool, language: string): string {
+  return JSON.stringify([item.kind, item.name, language]);
+}
+
+export function workflowToolsUsed(workflow: WorkflowDefinition): string[] {
+  return workflowUsedTools(workflow).map((item: WorkflowUsedTool): string => item.name);
 }

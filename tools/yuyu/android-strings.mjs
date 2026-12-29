@@ -34,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
+  COMPUTER_STORAGE_TEXT,
   MAC_CONTROL,
   MAC_PERMISSION_TEXT,
   MAC_SCREEN,
@@ -151,6 +152,51 @@ function closeHanGaps(text) {
 }
 
 const PUBLISHING_AS = 'Publishing as %@. Your public page lives at marketplace.kettu.sh/@<handle>.'
+
+// Android has no iOS Keychain; replace device-local and Android-only keychain wording separately.
+const ANDROID_STORAGE_TEXT = [
+  [
+    "Couldn't save the access key in this device's Keychain.",
+    "Couldn't save the access key in this device's secure storage.",
+    '无法将访问密钥保存到此设备的系统安全存储。',
+  ],
+  [
+    "Each access key is isolated in this device's Keychain and sent only to its own relay.",
+    "Each access key is isolated in this device's secure storage and sent only to its own relay.",
+    '每个访问密钥均在本机系统安全存储中独立存储，且仅发送至其对应的中继服务器。',
+  ],
+  [
+    "Save up to 8 self-hosted relays in this device's Keychain. Each access key is stored separately and never sent to Kettu's servers.",
+    "Save up to 8 self-hosted relays in this device's secure storage. Each access key is stored separately and never sent to Yuyu Code's servers.",
+    '最多可在本机系统安全存储中保存 8 个自建中继。每个访问密钥均独立隔离存储，绝不发送至鱼鱼 Code 服务器。',
+  ],
+  [
+    "Saved securely in this device's Keychain so you can find computers on your relay without a Kettu account.",
+    "Saved securely in this device's secure storage so you can find computers on your relay without a Yuyu Code account.",
+    '安全保存在此设备的系统安全存储中，无需登录鱼鱼 Code 账号也能发现自建中继上的电脑。',
+  ],
+  [
+    "Saved securely in this device's Keychain. Works without signing in to a Kettu account and even when the official Kettu relay is off.",
+    "Saved securely in this device's secure storage. Works without signing in to a Yuyu Code account and even when the official Yuyu Code relay is off.",
+    '安全保存在此设备的系统安全存储中。无需登录鱼鱼 Code 账号，即使关闭官方中继也可使用。',
+  ],
+  [
+    "Stored in this device's Keychain and never sent to Kettu's servers.",
+    "Stored in this device's secure storage and never sent to Yuyu Code's servers.",
+    '仅保存在此设备的系统安全存储中，绝不会发送给鱼鱼 Code 服务器。',
+  ],
+  [
+    "The access key will be removed from this device's Keychain. Paired computers stay on this device.",
+    "The access key will be removed from this device's secure storage. Paired computers stay on this device.",
+    '访问密钥将从此设备的系统安全存储中移除。已配对的电脑仍会保留在本机。',
+  ],
+  ['Keychain', 'Secure storage', '系统安全存储'],
+  [
+    'System keychain unavailable on this host; SSH secrets are stored locally without OS encryption.',
+    'System secure storage is unavailable on this computer; SSH secrets are stored locally without OS encryption.',
+    '此电脑的系统安全存储不可用；SSH 密钥将以非系统加密方式保存在本地。',
+  ],
+]
 
 // Android's own keys about the permissions a Mac asks for, beside those it shares with iOS.
 const ANDROID_MAC_PERMISSION_TEXT = [
@@ -1520,6 +1566,8 @@ function brandTable(source) {
     ['Review (routine)', 'Review', '去处理'],
     ['Asks: %@ (routine)', 'Asks: %@', '问你：%@'],
     ...MOBILE_ACCOUNT_TEXT,
+    ...COMPUTER_STORAGE_TEXT,
+    ...ANDROID_STORAGE_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
     ...WORKFLOW_TEXT,
@@ -1615,6 +1663,10 @@ function brandTable(source) {
     [
       'Prefers Official Relay (Pro) on this %@ and falls back automatically if unavailable.',
       'Prefers the official relay on this %@ and falls back automatically if unavailable.',
+    ],
+    [
+      'Change remote access, permissions, direct connections and relays on the host computer.',
+      'Change remote access, permissions, direct connections and relays on the computer.',
     ],
   ]) {
     english.set(key, ours(english.get(key), en))
