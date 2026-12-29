@@ -604,7 +604,7 @@ private fun InboxRow(
 ) {
     val colors = Palette.colors
     val (labelColor, labelBackground) = when (tone) {
-        InboxKindTone.Destructive -> colors.dangerStrong to colors.dangerTint
+        InboxKindTone.Destructive -> colors.danger to colors.dangerTint
         InboxKindTone.Risky -> colors.warning to colors.warningTint
         else -> colors.ink2 to colors.subtle
     }

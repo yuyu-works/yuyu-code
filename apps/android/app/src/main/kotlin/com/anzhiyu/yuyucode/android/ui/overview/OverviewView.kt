@@ -178,24 +178,26 @@ internal fun OverviewView(
                             canEdit = visible.any { it.canStop || it.canArchive },
                         )
                     }
+                    if (hosts.size > online.size) {
+                        // A late disconnect must stay visible even when the list anchors
+                        // its scroll position to the first project.
+                        val names = hosts.filter { it.second.linkVisual != HostLinkVisual.Online }
+                            .joinToString(" · ") { it.second.name }
+                        Text(
+                            YuyuStrings.t("Offline") + " · " + names,
+                            style = YuyuType.facts, color = colors.ink2,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                                .background(colors.subtle, RoundedCornerShape(10.dp))
+                                .clickable { onNavigate(AppRoute.Hosts) }.padding(12.dp),
+                        )
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 108.dp),
                     ) {
-                        if (hosts.size > online.size) {
-                            item(key = "offline") {
-                                Text(
-                                    hosts.filter { it.second.linkVisual != HostLinkVisual.Online }
-                                        .joinToString(" · ") { it.second.name } + " · " + YuyuStrings.t("Offline"),
-                                    style = YuyuType.facts,
-                                    color = colors.ink2,
-                                    modifier = Modifier.fillMaxWidth().background(colors.subtle, RoundedCornerShape(10.dp))
-                                        .clickable { onNavigate(AppRoute.Hosts) }.padding(12.dp),
-                                )
-                            }
-                        }
                         if (kind == OverviewKind.ALL && !editing) {
                             item(key = "away") { OverviewAwayCard(app, projection, onNavigate, onOpenInbox) }
                         }

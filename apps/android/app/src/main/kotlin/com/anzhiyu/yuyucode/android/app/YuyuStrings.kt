@@ -11160,7 +11160,7 @@ object YuyuStrings {
         m["Referenced in conversation"] = "已在对话中引用"
         m["Refresh"] = "刷新"
         m["Refresh catalog"] = "刷新目录"
-        m["Refresh overview"] = "刷新态势"
+        m["Refresh overview"] = "刷新总览"
         m["Refresh the MCP servers in Devin Desktop to pick this up."] = "在 Devin Desktop 里刷新 MCP 服务器后生效。"
         m["Refresh the MCP servers in Windsurf to pick this up."] = "在 Windsurf 里刷新 MCP 服务器后生效。"
         m["Refresh to check before sharing."] = "请先刷新核实，再分享。"

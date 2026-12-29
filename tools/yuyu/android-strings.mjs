@@ -238,6 +238,7 @@ function brandTable(source) {
     ['Open session to resume', '打开会话继续'],
     ['Quiet projects · %lld', '空闲项目 · %lld'],
     ['Quiet sessions', '空闲会话'],
+    ['Refresh overview', '刷新总览'],
     ['Remove from inbox', '从收件箱移除'],
     ['Removed from inbox', '已从收件箱移除'],
     ['Reopened in inbox', '已在收件箱重新打开'],

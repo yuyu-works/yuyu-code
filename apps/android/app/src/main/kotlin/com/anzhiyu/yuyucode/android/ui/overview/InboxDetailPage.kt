@@ -97,7 +97,7 @@ internal fun InboxSenderMenu(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text(YuyuStrings.t("Remove from inbox"), color = colors.dangerStrong) },
+                    text = { Text(YuyuStrings.t("Remove from inbox"), color = colors.danger) },
                     enabled = host.isOnline && !busy,
                     onClick = {
                         shown = false
