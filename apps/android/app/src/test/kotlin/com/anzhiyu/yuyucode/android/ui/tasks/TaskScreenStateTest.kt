@@ -11,6 +11,8 @@ import com.anzhiyu.yuyucode.kit.model.HandedDocument
 import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.RoundState
 import com.anzhiyu.yuyucode.kit.model.RoundView
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.TaskEnd
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
@@ -81,6 +83,44 @@ class TaskScreenStateTest {
     // ------------------------------------------------------------------------
     // TaskScreenStateStore persistence & cache tests
     // ------------------------------------------------------------------------
+
+    @Test
+    fun `comment delivery stays with the chosen session across updates and requires a new choice after removal`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        val first = SessionSummary(id = "first", agentId = "agent", projectPath = "/repo", status = SessionStatus.READY)
+        val second = first.copy(id = "second")
+        val target = store.commentTarget("host", "doc", first.id)
+        assertEquals(first, target.resolve(listOf(first, second)))
+        target.sessionId = second.id
+
+        val updated = second.copy(title = "New title")
+        val reordered = listOf(first.copy(id = "new"), updated, first)
+        val reopened = store.commentTarget("host", "doc", reordered.first().id)
+        assertEquals(updated, reopened.resolve(reordered))
+        assertNull(reopened.resolve(listOf(first, updated.copy(archivedAt = 42.0))))
+        assertTrue(reopened.canSend(second, reordered))
+        assertFalse(reopened.canSend(second, listOf(first, second.copy(projectPath = "/elsewhere"))))
+        assertNull(reopened.resolve(emptyList()))
+        assertNull(reopened.resolve(listOf(first)))
+        assertNull(store.commentTarget("host", "doc", first.id).resolve(listOf(first)))
+        reopened.sessionId = first.id
+        assertFalse(reopened.canSend(second, reordered))
+        assertEquals(first, reopened.resolve(listOf(first)))
+    }
+
+    @Test
+    fun `comment destinations belong to a computer and document and leave with the pairing`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        store.commentTarget("a", "doc", "first").sessionId = "other"
+        assertEquals("first", store.commentTarget("a", "another-doc", "first").sessionId)
+        assertEquals("first", store.commentTarget("b", "doc", "first").sessionId)
+        assertEquals("other", store.commentTarget("a", "doc", "first").sessionId)
+        store.clearInMemoryForHost("a")
+        assertEquals("first", store.commentTarget("a", "doc", "first").sessionId)
+        store.commentTarget("a", "doc", "first").sessionId = "other"
+        store.removeHost("a")
+        assertEquals("first", store.commentTarget("a", "doc", "first").sessionId)
+    }
 
     @Test
     fun `defaults to Timeline and persists both per-task and global view mode across restarts`() {
