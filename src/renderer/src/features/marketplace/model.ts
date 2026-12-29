@@ -2,6 +2,7 @@
 // catalogs, a search, or what Kettu and the agents keep; and the names, lists and command lines
 // its pages build.
 
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { installedTextOf, listedItem } from './installed-text'
 import {
@@ -259,7 +260,7 @@ export function nameProblem(
 ): 'empty' | 'format' | 'reserved' | 'taken' | null {
   if (!name) return 'empty'
   if (!MARKET_NAME.test(name)) return 'format'
-  if (name === 'kettu') return 'reserved'
+  if (isAppMcpName(name)) return 'reserved' // yuyu: app names
   if (kept.some((s) => s.name === name)) return 'taken'
   return null
 }
