@@ -30,7 +30,7 @@ function isKettuCall(tool: ToolEntry | undefined, request: PermissionRequest): b
   if (request.mcpTool) return request.mcpTool.server === KETTU_SERVER
   if (request.mcpTool === null || request.toolName) return false
   if (request.ownTool !== undefined) return request.ownTool === true
-  if (!tool || tool.toolKind === 'execute') return false
+  if (!tool?.title || tool.toolKind === 'execute') return false
   if (tool.title.split(',').some((part) => part.trim().startsWith('kettu_'))) return false
   const calls = mcpCallsOf(tool.title)
   return calls?.every((call) => call.server === KETTU_SERVER) ?? false
