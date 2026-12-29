@@ -62,7 +62,9 @@ type SessionAccessMethod =
   | 'sessions.answerSshExec'
   | 'sessions.answerSshRollout'
 
-export function sessionAccessHandlers(sessions: SessionManager): Pick<Handlers, SessionAccessMethod> {
+export function sessionAccessHandlers(
+  sessions: SessionManager,
+): Pick<Handlers, SessionAccessMethod> {
   return {
     'sessions.answerBotTargetAccess': (
       {
@@ -96,18 +98,8 @@ export function sessionAccessHandlers(sessions: SessionManager): Pick<Handlers, 
       sessions.answerBotSshAccess(sessionId, entryId, decision, level, fromDevice(device)),
     'sessions.answerSshAccess': ({ sessionId, entryId, decision, durationMinutes }, { device }) =>
       sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
-    'sessions.answerSshExec': (
-      { sessionId, entryId, decision, canary, canaryAlias },
-      { device },
-    ) =>
-      sessions.answerSshExec(
-        sessionId,
-        entryId,
-        decision,
-        canary,
-        canaryAlias,
-        fromDevice(device),
-      ),
+    'sessions.answerSshExec': ({ sessionId, entryId, decision, canary, canaryAlias }, { device }) =>
+      sessions.answerSshExec(sessionId, entryId, decision, canary, canaryAlias, fromDevice(device)),
     'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
       sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
   }

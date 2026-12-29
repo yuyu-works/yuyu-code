@@ -1,12 +1,13 @@
 // Regression tests for #13010: prefilling pending retry userInput (text and attachments) in
 // PersonCard so the user can review, edit, or explicitly clear it before choosing a branch.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { seedStores, settle } from './fixtures'
 
@@ -126,6 +127,13 @@ afterEach(() => {
   useTasksStore.setState({ needDrafts: {}, views: {}, summaries: {}, hosts: {} })
 })
 
+// yuyu: the person card is protected. Scope the retry controls to its own surface.
+function retryCard() {
+  const root = getProtectedOverlayRoots().find((surface) => surface.querySelector('textarea'))
+  if (!root) throw new Error('Missing protected retry card')
+  return within(root as HTMLElement)
+}
+
 describe('#13010 PersonCard prefills pending retry input for review, edit, or explicit clear', () => {
   it('prefills retry text and attachment chip and submits them when choosing a branch', async () => {
     const view = makeRetriedManualTaskView()
@@ -136,12 +144,13 @@ describe('#13010 PersonCard prefills pending retry input for review, edit, or ex
     )
     await settle()
 
-    const textbox = screen.getByRole<HTMLTextAreaElement>('textbox')
+    const card = retryCard()
+    const textbox = card.getByRole<HTMLTextAreaElement>('textbox')
     expect(textbox.value).toBe('Use a blue header with white text.')
-    expect(screen.getByText('spec.md')).toBeTruthy()
+    expect(card.getByText('spec.md')).toBeTruthy()
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      fireEvent.click(card.getByRole('button', { name: 'Continue' }))
     })
     await waitFor(() =>
       expect(calls.some((call) => call.method === 'tasks.triggerInput')).toBe(true),
@@ -168,9 +177,10 @@ describe('#13010 PersonCard prefills pending retry input for review, edit, or ex
     )
     await settle()
 
-    const textbox = screen.getByRole<HTMLTextAreaElement>('textbox')
+    const card = retryCard()
+    const textbox = card.getByRole<HTMLTextAreaElement>('textbox')
     fireEvent.change(textbox, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Remove attachment' }))
+    fireEvent.click(card.getByRole('button', { name: 'Remove spec.md' }))
     await settle()
 
     // Re-rendering the same round must NOT re-prefill the explicitly cleared text/attachment.
@@ -180,12 +190,12 @@ describe('#13010 PersonCard prefills pending retry input for review, edit, or ex
       </TooltipProvider>,
     )
     await settle()
-    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('')
-    expect(screen.queryByText('spec.md')).toBeNull()
+    expect(card.getByRole<HTMLTextAreaElement>('textbox').value).toBe('')
+    expect(card.queryByText('spec.md')).toBeNull()
     expect(calls.filter((c) => c.method === 'attachments.remove')).toHaveLength(0)
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      fireEvent.click(card.getByRole('button', { name: 'Continue' }))
     })
     await waitFor(() =>
       expect(calls.some((call) => call.method === 'tasks.triggerInput')).toBe(true),

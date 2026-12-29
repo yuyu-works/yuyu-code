@@ -3252,7 +3252,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将在那台电脑的浏览器中打开 %@。鱼鱼 Code 保管登录状态，Agent 永远看不到凭据。"
+            "value": "将在那台电脑的浏览器中打开 %@。鱼鱼 Code 保管登录状态，智能体永远看不到凭据。"
           }
         }
       }
@@ -4798,7 +4798,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ · Agent 工具"
+            "value": "%@ · 智能体工具"
           }
         }
       }
@@ -11969,7 +11969,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接受其他 Bots 的任务移交"
+            "value": "接受其他 Bot 的任务移交"
           }
         }
       }
@@ -12219,7 +12219,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "活跃 Bots"
+            "value": "活跃 Bot"
           }
         }
       }
@@ -13603,7 +13603,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 与模型"
+            "value": "智能体与模型"
           }
         }
       }
@@ -13623,7 +13623,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跟随 Agent 默认"
+            "value": "跟随智能体默认"
           }
         }
       }
@@ -13633,7 +13633,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 正在使用"
+            "value": "智能体正在使用"
           }
         }
       }
@@ -13663,7 +13663,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 工具"
+            "value": "智能体工具"
           }
         }
       }
@@ -13703,7 +13703,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "重新登录前，Agent 无法使用 %@"
+            "value": "重新登录前，智能体无法使用 %@"
           }
         }
       }
@@ -13785,7 +13785,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 通过鱼鱼 Code 访问 %1$@（%2$@）。"
+            "value": "智能体通过鱼鱼 Code 访问 %1$@（%2$@）。"
           }
         }
       }
@@ -14053,7 +14053,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "全部 Agent (%lld)"
+            "value": "全部智能体 (%lld)"
           }
         }
       }
@@ -17559,7 +17559,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 Bots 中将这些渠道绑定到机器人，即可从外部聊天软件与 Agent 对话。"
+            "value": "在 Bot 设置中绑定这些渠道，即可从外部聊天软件与智能体对话。"
           }
         }
       }
@@ -18105,7 +18105,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bots"
+            "value": "Bot"
           }
         }
       }
@@ -18115,7 +18115,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 %@ 中活跃的 Bots"
+            "value": "在 %@ 中活跃的 Bot"
           }
         }
       }
@@ -18151,7 +18151,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当你直接指示时，此处选中的 Bots 仍可将任务移交给 %@。"
+            "value": "当你直接指示时，此处选中的 Bot 仍可将任务移交给 %@。"
           }
         }
       }
@@ -20204,12 +20204,12 @@
         }
       }
     },
-    "Check Advanced › Proxy on %@ if the network is the problem.": {
+    "Check Advanced › Network proxy on %@ if the network is the problem.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如果是网络问题，可以先看看 %@ 上的 高级 › 代理。"
+            "value": "如果是网络问题，可以先看看 %@ 上的 高级 › 网络代理。"
           }
         }
       }
@@ -20823,7 +20823,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择 Agent"
+            "value": "选择智能体"
           }
         }
       }
@@ -20975,7 +20975,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择哪些 Agent 在新会话中获得该插件提供的工具。"
+            "value": "选择哪些智能体在新会话中获得该插件提供的工具。"
           }
         }
       }
@@ -21171,7 +21171,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "清理闲置 Bots"
+            "value": "清理闲置 Bot"
           }
         }
       }
@@ -22743,7 +22743,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 %@ 的 Bots 页面绑定并管理使用这些渠道的机器人"
+            "value": "在 %@ 上绑定并管理使用这些渠道的 Bot"
           }
         }
       }
@@ -24569,7 +24569,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法清理 Bots"
+            "value": "无法清理 Bot"
           }
         }
       }
@@ -25831,7 +25831,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法更新 %1$@ 的工具 Agent 分配：%2$@"
+            "value": "无法更新 %1$@ 的工具智能体分配：%2$@"
           }
         }
       }
@@ -28625,7 +28625,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "发现自各 Agent 自身的 Skill 目录。导入会复制到鱼鱼 Code 统一库，不会删除原文件。"
+            "value": "发现自各智能体自身的 Skill 目录。导入会复制到鱼鱼 Code 统一库，不会删除原文件。"
           }
         }
       }
@@ -30637,7 +30637,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 %@ 输入简短验证码。鱼鱼 Code 保管登录状态，Agent 永远看不到凭据。"
+            "value": "在 %@ 输入简短验证码。鱼鱼 Code 保管登录状态，智能体永远看不到凭据。"
           }
         }
       }
@@ -40419,7 +40419,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "鱼鱼 Code 仅作只读展示，请在对应 Agent 中修改。"
+            "value": "鱼鱼 Code 仅作只读展示，请在对应智能体中修改。"
           }
         }
       }
@@ -43459,7 +43459,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由 Agent 管理"
+            "value": "由智能体管理"
           }
         }
       }
@@ -43755,7 +43755,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "认识鱼鱼 Code Bots"
+            "value": "认识鱼鱼 Code Bot"
           }
         }
       }
@@ -45915,7 +45915,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此处暂无运行中的 Bots"
+            "value": "此处暂无运行中的 Bot"
           }
         }
       }
@@ -51077,7 +51077,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "前往 Bots"
+            "value": "前往 Bot"
           }
         }
       }
@@ -53127,7 +53127,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 为当前工作生成的页面、文档和幻灯片会显示在这里。"
+            "value": "智能体为当前工作生成的页面、文档和幻灯片会显示在这里。"
           }
         }
       }
@@ -55105,7 +55105,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "私密 Bot 对其他 Bots 隐藏，仅响应主人私聊（不接收群聊或 Webhooks）。"
+            "value": "私密 Bot 对其他 Bot 隐藏，仅响应主人私聊（不接收群聊或 Webhooks）。"
           }
         }
       }
@@ -57751,7 +57751,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可用 · 所有 Agent"
+            "value": "可用 · 所有智能体"
           }
         }
       }
@@ -60729,7 +60729,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 Agent 调用前先审查更新后的工具"
+            "value": "在智能体调用前先审查更新后的工具"
           }
         }
       }
@@ -65489,7 +65489,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "显示 Bots"
+            "value": "显示 Bot"
           }
         }
       }
@@ -69855,7 +69855,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 运行时无法切换分支。"
+            "value": "智能体运行时无法切换分支。"
           }
         }
       }
@@ -70499,7 +70499,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "目标 Agent"
+            "value": "目标智能体"
           }
         }
       }
@@ -73539,7 +73539,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这些是它们各自配置的，其他 Agent 目前还无法使用。"
+            "value": "这些是它们各自配置的，其他智能体目前还无法使用。"
           }
         }
       }
@@ -79609,7 +79609,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "使用 Agent 工具"
+            "value": "使用智能体工具"
           }
         }
       }
@@ -83531,7 +83531,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你有 %lld 次重置额度，或者换一个 Agent 在此会话继续。"
+            "value": "你有 %lld 次重置额度，或者换一个智能体在此会话继续。"
           }
         }
       }
@@ -83541,7 +83541,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你有 1 次重置额度，或者换一个 Agent 在此会话继续。"
+            "value": "你有 1 次重置额度，或者换一个智能体在此会话继续。"
           }
         }
       }
@@ -83721,7 +83721,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的 Bots"
+            "value": "你的 Bot"
           }
         }
       }
@@ -116157,10 +116157,16 @@
     },
     "Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.": {
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Let agents type provided passwords and codes without asking again; typed input passes through their model provider."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "智能体会直接输入你给它的或项目里写着的密码和验证码，输入的内容会经过它的模型服务商。"
+            "value": "允许输入你提供或项目里的密码和验证码，不会再次询问；输入内容会经过其模型服务商。"
           }
         }
       }

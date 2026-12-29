@@ -2117,8 +2117,7 @@ function Footnote({
       <Icon icon={InformationCircleIcon} size={13} />
       <span>
         {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
-        {unpriced > 0 &&
-          ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
+        {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
         {(parts.unknownRequests ?? 0) > 0 &&
           ` · ${t('foot.unknown', { count: parts.unknownRequests })}`}
       </span>

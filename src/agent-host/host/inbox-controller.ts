@@ -71,7 +71,12 @@ export class HostInboxController {
 
   list(params: HostParams<'agentInbox.list'>, portId: string) {
     if (params.finished === true) this.finishedPorts.add(portId)
-    return this.deps.store.read(params)
+    const page = this.deps.store.read(params)
+    if (params.finished || params.page !== undefined || params.cursor !== undefined) return page
+    // yuyu: Older phones understand neither sender metadata nor mute lists. The store
+    // returns copies, so this projection cannot change sender grouping or mute state.
+    for (const item of page.items) delete item.sender
+    return { items: page.items }
   }
 
   isSenderMuted(sender: AgentInboxSender): boolean {

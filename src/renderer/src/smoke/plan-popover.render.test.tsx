@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId, PlanEntry, PlanItem, SessionStatus, ThreadState } from '@shared/thread'
 import { PlanChip } from '@renderer/features/session/plan-chip'
@@ -132,7 +132,7 @@ function seedPlanSession({
 async function openPlanPopover(status: SessionStatus) {
   const view = render(<PlanChip sessionId={SESSION_ID} status={status} />, guard.rootOptions)
   await settle()
-  const trigger = document.querySelector<HTMLButtonElement>('[data-testid="plan-chip-trigger"]')
+  const trigger = document.querySelector<HTMLButtonElement>('button.ks-plan-chip')
   expect(trigger).not.toBeNull()
   act(() => {
     fireEvent.click(trigger!)
@@ -143,8 +143,14 @@ async function openPlanPopover(status: SessionStatus) {
   return { view, trigger: trigger!, body: body! }
 }
 
-const segmentStates = (root: HTMLElement) =>
-  Array.from(root.querySelectorAll<HTMLElement>('.ks-plan-bar > i'), (el) => el.dataset.k)
+// yuyu: the header keeps the segmented ring and AgentTrail chosen on Dec 19.
+const stepStates = (root: HTMLElement) =>
+  Array.from(
+    root.querySelectorAll<HTMLElement>('.ks-plan-trail .ui-atrc__step'),
+    (el) => el.dataset.state,
+  )
+
+const ring = (trigger: HTMLElement) => trigger.querySelector<SVGElement>('.ks-plan-ring')!
 
 beforeEach(async () => {
   applyLanguage('en')
@@ -231,18 +237,39 @@ describe('Plan popover render smoke', () => {
 
     const { trigger, body } = await openPlanPopover('running')
     expect(trigger.dataset.tone).toBe('running')
-    expect(body.dataset.tone).toBe('running')
-    expect(segmentStates(body)).toEqual(['done', 'done', 'running', 'pending'])
-    // Active step with 5 sub-sessions shows 3 urgent ones plus the expand button.
-    const moreBtn = body.querySelector<HTMLButtonElement>('.ks-plan-kid--more')
-    expect(moreBtn).not.toBeNull()
-    expect(moreBtn!.getAttribute('aria-expanded')).toBe('false')
-    act(() => void fireEvent.click(moreBtn!))
+    expect(ring(trigger).dataset.tone).toBe('running')
+    expect(stepStates(body)).toEqual(['done', 'done', 'running', 'pending'])
+    expect(
+      Array.from(ring(trigger).querySelectorAll('[data-status]'), (el) =>
+        el.getAttribute('data-status'),
+      ),
+    ).toEqual(['completed', 'completed', 'in_progress', 'pending'])
+    // yuyu: each branch opens independently, with all five linked sessions on the running step.
+    const active = body.querySelector('[data-state="running"].ui-atrc__step')!
+    const toggle = active.querySelector<HTMLButtonElement>('button.ui-atrc__row')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(active.querySelectorAll('.ui-atrc__subbtn')).toHaveLength(5)
+    const labels = Array.from(active.querySelectorAll('.ui-atrc__subbtn'), (button) =>
+      button.getAttribute('aria-label'),
+    )
+    expect(labels).toContainEqual(expect.stringMatching(/Patch refund API.*Needs approval/))
+    expect(labels).toContainEqual(expect.stringMatching(/Recalculate last month.*Failed/))
+    act(() => void fireEvent.click(toggle))
     await settle()
-    expect(moreBtn!.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const earlier = body.querySelector<HTMLButtonElement>(
+      '[data-state="done"] button.ui-atrc__row',
+    )!
+    expect(earlier.getAttribute('aria-expanded')).toBe('false')
+    act(() => void fireEvent.click(earlier))
+    await settle()
+    expect(earlier.getAttribute('aria-expanded')).toBe('true')
+    expect(
+      earlier.closest('.ui-atrc__step')?.querySelector('.ui-atrc__subbtn')?.textContent,
+    ).toContain('Scan rounding callers')
   })
 
-  it('opens a waiting plan with waiting state on chip, ring, meter and row', async () => {
+  it('opens a waiting plan with approval state on chip, ring and row', async () => {
     seedPlanSession({
       status: 'awaiting_permission',
       items: [
@@ -254,20 +281,17 @@ describe('Plan popover render smoke', () => {
 
     const { trigger, body } = await openPlanPopover('awaiting_permission')
     expect(trigger.dataset.tone).toBe('waiting')
-    expect(trigger.getAttribute('aria-label')).toContain('needs your answer')
-    expect(body.dataset.tone).toBe('waiting')
-    expect(segmentStates(body)).toEqual(['done', 'waiting', 'pending'])
-    expect(body.querySelector('[role="list"]')).not.toBeNull()
-    expect(body.querySelectorAll('[role="listitem"]').length).toBe(3)
-    expect(body.querySelector('[role="listitem"][aria-current="step"]')?.textContent).toContain(
-      'Needs your answer',
-    )
-    expect(body.querySelector('[data-testid="plan-panel-fact"]')?.className).toContain(
-      'ks-plan-ask',
-    )
+    expect(trigger.getAttribute('aria-label')).toContain('Needs approval')
+    expect(ring(trigger).dataset.tone).toBe('waiting')
+    expect(stepStates(body)).toEqual(['done', 'waiting', 'pending'])
+    const waiting = body.querySelector('.ui-atrc__step[data-state="waiting"]')
+    expect(body.querySelector('.ks-plan-trail ol')).not.toBeNull()
+    expect(body.querySelectorAll('li.ui-atrc__step')).toHaveLength(3)
+    expect(waiting?.querySelector('.ui-atrc__badge')?.textContent).toBe('Needs approval')
+    expect(waiting?.querySelector('.ui-atrc__mark')?.getAttribute('data-kind')).toBe('waiting')
   })
 
-  it('opens a stopped plan marking in-progress steps as ended', async () => {
+  it('opens a stopped plan without a live timer and with the stop time', async () => {
     seedPlanSession({
       status: 'ready',
       lastTurnEndedAt: NOW - 12 * 60_000,
@@ -280,9 +304,11 @@ describe('Plan popover render smoke', () => {
 
     const { trigger, body } = await openPlanPopover('ready')
     expect(trigger.dataset.tone).toBe('ended')
-    expect(body.dataset.tone).toBe('ended')
-    expect(segmentStates(body)).toEqual(['done', 'ended', 'pending'])
-    expect(body.querySelector('[data-testid="plan-panel-fact"]')).not.toBeNull()
+    expect(ring(trigger).dataset.tone).toBe('ended')
+    expect(stepStates(body)).toEqual(['done', 'pending', 'pending'])
+    expect(body.querySelector('.ui-atrc__note')?.textContent).toContain('Stopped')
+    expect(body.querySelector('.ui-atrc__clock')).toBeNull()
+    expect(ring(trigger).querySelector('.ks-plan-ring__dot')).toBeNull()
   })
 
   it('opens a completed plan while its turn finishes', async () => {
@@ -296,13 +322,16 @@ describe('Plan popover render smoke', () => {
     })
 
     const { trigger, body } = await openPlanPopover('running')
-    expect(trigger.dataset.tone).toBe('done')
-    expect(trigger.querySelector<HTMLElement>('.ks-plan-ring')?.dataset.tone).toBe('done')
-    expect(body.dataset.tone).toBe('done')
-    expect(segmentStates(body)).toEqual(['done', 'done', 'done'])
+    // yuyu: the turn keeps running while the completed ring and accessible label show completion.
+    expect(trigger.dataset.tone).toBe('running')
+    expect(trigger.getAttribute('aria-label')).toBe('Plan: all 3 steps done')
+    expect(ring(trigger).querySelector('.ks-plan-ring__check')).not.toBeNull()
+    expect(ring(trigger).querySelector('.ks-plan-ring__done')).not.toBeNull()
+    expect(body.querySelectorAll('.ui-atrc__mark[data-kind="done"]')).toHaveLength(3)
+    expect(stepStates(body)).toEqual(['done', 'done', 'done'])
   })
 
-  it('opens a long plan (>8 steps) with foldable leading completed steps', async () => {
+  it('opens a long plan (>8 steps) scrolled to the current step with completed steps visible', async () => {
     applyLanguage('zh-CN')
     seedPlanSession({
       status: 'running',
@@ -313,8 +342,17 @@ describe('Plan popover render smoke', () => {
       })),
     })
 
-    const { body } = await openPlanPopover('running')
-    expect(segmentStates(body)).toEqual([
+    // yuyu: long plans scroll to the first unfinished step and retain every row.
+    const bounds = HTMLElement.prototype.getBoundingClientRect
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('.ui-atrc__step[data-state="running"]'))
+          return new DOMRect(0, 224, 200, 32)
+        return bounds.call(this)
+      })
+    const { body } = await openPlanPopover('running').finally(() => rect.mockRestore())
+    expect(stepStates(body)).toEqual([
       'done',
       'done',
       'done',
@@ -328,12 +366,12 @@ describe('Plan popover render smoke', () => {
       'pending',
       'pending',
     ])
-    const foldBtn = body.querySelector<HTMLButtonElement>('[data-testid="plan-fold-early"]')
-    expect(foldBtn).not.toBeNull()
-    expect(foldBtn!.getAttribute('aria-expanded')).toBe('false')
-    act(() => void fireEvent.click(foldBtn!))
-    await settle()
-    expect(foldBtn!.getAttribute('aria-expanded')).toBe('true')
+    const trail = body.querySelector<HTMLElement>('.ks-plan-trail')!
+    expect(trail.scrollTop).toBe(224 - trail.clientHeight / 2)
+    expect(trail.querySelector('.ui-atrc__step[aria-current="step"]')?.textContent).toContain(
+      'Step 7',
+    )
+    expect(trail.querySelector('.ui-atrc__step')?.textContent).toContain('Step 1')
   })
 
   it('keeps an ended main turn active while an in-progress step sub-session runs or waits', async () => {
@@ -375,11 +413,12 @@ describe('Plan popover render smoke', () => {
 
     const { trigger, body } = await openPlanPopover('ready')
     expect(trigger.dataset.tone).toBe('running')
-    expect(body.dataset.tone).toBe('running')
-    expect(segmentStates(body)).toEqual(['done', 'running', 'pending'])
-    const factBefore = body.querySelector('[data-testid="plan-panel-fact"]')
-    expect(factBefore?.textContent ?? '').not.toContain('停下')
-    expect(factBefore?.textContent ?? '').not.toContain('出错')
+    expect(ring(trigger).dataset.tone).toBe('running')
+    expect(stepStates(body)).toEqual(['done', 'running', 'pending'])
+    const child = () => body.querySelector('.ui-atrc__step[data-state="running"] .ui-atrc__subbtn')
+    expect(child()?.textContent).toContain('运行中')
+    expect(child()?.textContent).not.toContain('停下')
+    expect(child()?.textContent).not.toContain('出错')
 
     act(() => {
       useSessionsStore.setState((s) => ({
@@ -397,10 +436,10 @@ describe('Plan popover render smoke', () => {
     await settle()
 
     expect(trigger.dataset.tone).toBe('running')
-    expect(body.dataset.tone).toBe('running')
-    expect(segmentStates(body)).toEqual(['done', 'running', 'pending'])
-    const factAfter = body.querySelector('[data-testid="plan-panel-fact"]')
-    expect(factAfter?.textContent).toBe('1 个等你确认')
-    expect(factAfter?.className).toContain('ks-plan-ask')
+    expect(ring(trigger).dataset.tone).toBe('running')
+    expect(stepStates(body)).toEqual(['done', 'running', 'pending'])
+    expect(child()?.textContent).toContain('等你确认')
+    expect(child()?.getAttribute('aria-label')).toContain('等你确认')
+    expect(child()?.textContent).toContain('看发票怎么算总价')
   })
 })

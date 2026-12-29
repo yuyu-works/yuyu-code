@@ -303,7 +303,8 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
 })
 
 describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () => {
-  it('hides Inbox entry in Activity bar and Classic nav when empty (even with blocking requests) and shows on first message', async () => {
+  // yuyu: both navigation modes keep Overview, independent of the Inbox count.
+  it('keeps Overview in Activity bar and Classic nav before and after the first message', async () => {
     applyLanguage('en')
     // Seed a waiting permission request while keeping Inbox empty.
     useSessionsStore.setState((s) => ({
@@ -326,10 +327,11 @@ describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () 
     )
     await settle()
 
-    expect(container.querySelector('[data-ab-item="overview"]')).toBeNull()
-    expect(screen.getByTestId('classic-nav').textContent).not.toContain('overview')
+    const overview = container.querySelector('[data-ab-item="overview"]')
+    expect(overview).toBeTruthy()
+    expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
 
-    // First message arrives -> Inbox entry appears in both Classic and Activity bar.
+    // The first message must not replace the Overview entry.
     act(() => {
       useAgentInboxStore.setState({
         byId: { 'first-msg': ITEMS[1]! },
@@ -338,7 +340,7 @@ describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () 
     })
     await settle()
 
-    expect(container.querySelector('[data-ab-item="overview"]')).toBeTruthy()
+    expect(container.querySelector('[data-ab-item="overview"]')).toBe(overview)
     expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
   })
 

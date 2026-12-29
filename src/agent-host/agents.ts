@@ -2860,7 +2860,8 @@ export class AgentManager {
     for (const slot of this.agentsOf(h)) await this.stopProcess(slot)
     const { id, launch, installs } = h.def
     for (const root of await readableRoots(this.installRoots, this.deps.adaptersDir, id)) {
-      const pkg = launch.kind === 'package' ? launch.package : id === 'autohand' ? AUTOHAND_NPM : null
+      const pkg =
+        launch.kind === 'package' ? launch.package : id === 'autohand' ? AUTOHAND_NPM : null
       if (pkg) {
         for (const install of await listInstalled(root, id, pkg)) await removeInstall(install, pkg)
       }

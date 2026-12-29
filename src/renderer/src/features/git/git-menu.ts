@@ -44,7 +44,7 @@ import { paneProjectPath, panelOf, sessionsShown, useViewStore } from '@renderer
 import { openGitPane } from './pane/open-pane'
 import { branchName } from './popover-keys'
 import { pushNow, runStep } from './steps'
-import { planSync } from './sync'
+import { planSync } from './sync-plan'
 
 export interface FrontGitTarget {
   /** Active repository root (or non-repo folder) whose status lives in `useGitStore.status`. */

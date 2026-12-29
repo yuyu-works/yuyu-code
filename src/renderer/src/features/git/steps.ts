@@ -34,7 +34,7 @@ import {
   pushTargetOf,
   refusedForNewCommits,
   type OperationKind,
-} from './sync'
+} from './sync-plan'
 
 const LABEL = {
   pull: 'git:sync.pull',

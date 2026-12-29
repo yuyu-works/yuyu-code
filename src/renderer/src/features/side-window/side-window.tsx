@@ -56,11 +56,9 @@ import { sideAsked, useSideWindow, useSidesStore } from '@renderer/stores/sides'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   asksHere,
-  deleteSide,
   heldPassage,
   hideSide,
   keepSide,
-  nameSide,
   newSide,
   openApart,
   openSide,
@@ -69,6 +67,7 @@ import {
   sumUpSide,
 } from './side-actions'
 import { SideChatContext } from './side-context'
+import { deleteSide, nameSide } from './side-history'
 import { EDGES, useSideFrame } from './use-side-frame'
 import { useAskedSides } from './use-sides'
 import './side-window.css'

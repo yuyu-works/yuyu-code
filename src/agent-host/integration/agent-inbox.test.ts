@@ -554,9 +554,13 @@ it('reconciles persisted open auto-failed inbox cards for superseded turns and m
   expect(doneAfter.find((item) => item.id === 'ibx-stale-missing-task')?.done?.outcome).toBe(
     'Task removed',
   )
-  // Legacy clients without finished: true still see task failures, but not session auto failures.
+  // yuyu: Overview keeps both automatic failures visible with legacy filtering off.
   const legacyDoneAfter = (await nextWindow.request('agentInbox.list', { status: 'done' })).items
-  expect(legacyDoneAfter.map((item) => item.id)).toEqual(['ibx-stale-missing-task'])
+  expect(legacyDoneAfter.map((item) => item.id)).toEqual(doneAfter.map((item) => item.id))
+  expect(legacyDoneAfter.map((item) => item.id).sort()).toEqual([
+    'ibx-stale-missing-task',
+    'ibx-stale-superseded',
+  ])
 })
 
 it.each([
@@ -715,10 +719,8 @@ it('keeps ordinary user sessions out of Inbox while preserving turn-ended notice
     items: [],
     muted: [],
   })
-  expect(await legacyPhone.request('agentInbox.list', { status: 'all' })).toEqual({
-    items: [],
-    muted: [],
-  })
+  // yuyu: An unpaged request without finished keeps the pre-mute response shape.
+  expect(await legacyPhone.request('agentInbox.list', { status: 'all' })).toEqual({ items: [] })
 
   // 1. Hide the ordinary user session -> finished turn adds NOTHING to Inbox, yet still sets
   // sidebar unread and emits host:attention('turn-ended').

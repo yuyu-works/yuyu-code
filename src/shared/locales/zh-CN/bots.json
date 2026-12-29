@@ -1163,7 +1163,7 @@
     "roleEdit": "编辑",
     "roleDone": "完成",
     "roleMarkdown": "用 Markdown 写",
-    "roleWorkRulesHint": "主控统筹指令仅作用于 Bot 主对话；添加 ## 工作规则 或 ## 编码规范 区块可同步给所有工作子会话",
+    "roleWorkRulesHint": "统筹规则只在 Bot 主对话生效；加上 ## 工作规则 或 ## 编码规范 小节，可共享给所有工作子会话",
     "roleKeepsDescription": "保存职责不会改动简介",
     "description": "简介",
     "descriptionNote": "帮你判断该找哪个 Bot。",

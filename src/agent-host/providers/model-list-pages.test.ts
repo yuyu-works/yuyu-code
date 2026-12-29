@@ -454,8 +454,20 @@ describe('a model list that Anthropic shares with another protocol', () => {
           }
           return json({ error: { message: 'messages: required' } }, 400)
         }
-        getUrls.push(url)
         const query = new URL(url).searchParams
+        // yuyu: the Codex catalog is independent of pagination on the plain listing.
+        if (query.has('client_version')) {
+          return json({
+            models: [
+              {
+                slug: ids(0, 1)[0],
+                context_window: 64000,
+                supported_reasoning_levels: [{ effort: 'high' }],
+              },
+            ],
+          })
+        }
+        getUrls.push(url)
         return query.has('limit') ? page(ids(0, 25)) : page(ids(0, 20), true)
       }) as never
       return { getUrls, fetch }
@@ -480,6 +492,7 @@ describe('a model list that Anthropic shares with another protocol', () => {
       fetch: detected.fetch,
     })
     expect(singleOk.outcome).toBe('ok')
+    expect(singleOk.models[0]).toMatchObject({ contextWindow: 64000, reasoningLevels: ['high'] })
     expect(singleOk.models.map((model) => model.id)).toEqual(ids(0, 25))
     expect(singleOk.modelsComplete).toBe(true)
     expect(detected.getUrls).toEqual([
@@ -496,6 +509,10 @@ describe('a model list that Anthropic shares with another protocol', () => {
       fetch: chatOnly.fetch,
     })
     expect(singleChatOnly.outcome).toBe('ok')
+    expect(singleChatOnly.models[0]).toMatchObject({
+      contextWindow: 64000,
+      reasoningLevels: ['high'],
+    })
     expect(singleChatOnly.models.map((model) => model.id)).toEqual(ids(0, 20))
     expect(singleChatOnly.modelsComplete).toBe(false)
     expect(chatOnly.getUrls).toEqual(['https://models.example.com/v1/models'])
@@ -993,13 +1010,22 @@ describe('stored models', () => {
     })
 
     await library.refreshModels({ providerIds: [id], force: true })
+    // yuyu: The menu leads with one model per popular family. Storage keeps the gateway order.
+    const listed = ['gpt-model-23', 'claude-opus-5-6', ...real.slice(1, -1).reverse()]
+    const saved = () =>
+      library
+        .current()
+        .find((entry) => entry.id === id)!
+        .models.map((m) => m.id)
     const afterRefresh = library.get(id)!.models
-    expect(afterRefresh.map((model) => model.id)).toEqual(real)
+    expect(saved()).toEqual(real)
+    expect(afterRefresh.map((model) => model.id)).toEqual(listed)
     expect(afterRefresh.some((model) => model.missingUpstream)).toBe(false)
 
     await library.test({ providerId: id })
     const afterTest = library.get(id)!.models
-    expect(afterTest.map((model) => model.id)).toEqual(real)
+    expect(saved()).toEqual(real)
+    expect(afterTest.map((model) => model.id)).toEqual(listed)
     expect(afterTest.some((model) => model.missingUpstream)).toBe(false)
   })
 

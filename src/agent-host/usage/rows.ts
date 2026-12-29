@@ -18,6 +18,9 @@ export function keepsNewer(stored: UsageRow, next: UsageRow): boolean {
   if (nextTotal !== storedTotal) return nextTotal > storedTotal
   if (next.cacheWrite1h !== stored.cacheWrite1h) return next.cacheWrite1h > stored.cacheWrite1h
   if (!stored.usageUnknown && next.usageUnknown) return true
+  // A partial read says nothing about a stored estimate. Nonzero spikes can also be
+  // detected across files only once the database settles the entire session.
+  if (stored.usageUnknown && next.output === 0 && next.usageUnknown === false) return true
   if (isUnresolvedModel(stored.model) && !isUnresolvedModel(next.model)) return true
   return (stored.cost ?? null) === null && (next.cost ?? null) !== null
 }

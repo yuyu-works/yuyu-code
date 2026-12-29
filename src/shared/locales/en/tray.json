@@ -276,7 +276,7 @@
   },
   "hostSilent": {
     "title": "Background not responding",
-    "body": "Sessions and limits don't update for now",
+    "body": "Sessions and limits don’t update for now",
     "open": "Open Kettu"
   },
   "settings": "Settings…",

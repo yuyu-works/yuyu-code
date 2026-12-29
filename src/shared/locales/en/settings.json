@@ -133,7 +133,7 @@
     },
     "promptSuggestions": {
       "name": "Suggest the next message",
-      "description": "Suggest your next message in an empty composer (press Tab); reuses prompt cache when possible and skips near limits.",
+      "description": "Suggest your next message in an empty message box (press Tab); reuses prompt cache when possible and skips near limits.",
       "keywords": "suggestion predict next message prompt tab autocomplete composer"
     },
     "strictPermissions": {
@@ -381,7 +381,7 @@
     },
     "restorePromptOnCancel": {
       "name": "Restore last prompt to composer after interrupting",
-      "description": "Put the interrupted prompt back into the composer when stopping a turn, or into Prompt Stash if a draft exists.",
+      "description": "Put the interrupted prompt back into the message box when stopping a turn, or into Prompt stash if a draft exists.",
       "keywords": "composer stop cancel interrupt restore prompt refill draft protect stash edit resend"
     },
     "restoreAttachmentsOnCancel": {
@@ -413,7 +413,7 @@
     },
     "promptCacheExpiryNotice": {
       "name": "Prompt cache expiration reminder",
-      "description": "Show a banner above the composer when typing after prompt cache expiry; footer status stays visible.",
+      "description": "Show a banner above the message box when typing after prompt cache expiry; footer status stays visible.",
       "keywords": "prompt cache expired expiration reminder notice tray composer quiet mute"
     },
     "replyCards": {
@@ -709,7 +709,7 @@
     },
     "conversationWidth": {
       "name": "Conversation width",
-      "description": "Default width for threads and the composer. Drag edges to resize, double-click to reset.",
+      "description": "Default width for threads and the message box. Drag edges to resize, double-click to reset.",
       "keywords": "width wide standard column thread measure layout 4k",
       "standard": "Standard",
       "wide": "Wide"
@@ -739,7 +739,7 @@
     },
     "newSessionGlow": {
       "name": "New session background",
-      "description": "A soft glow that drifts around the composer. It stays still with Reduce motion on or on battery.",
+      "description": "A soft glow that drifts around the message box. Stays still with Reduce motion on or on battery.",
       "keywords": "new session page background glow light animation wallpaper composer plain"
     },
     "backgroundMotion": {
@@ -1218,8 +1218,8 @@
     "notSignedIn": "Not signed in",
     "refreshFailed": "Refresh failed",
     "refreshProblems": {
-      "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
-      "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Proxy or switch to Environment & system.",
+      "socks-proxy-auth": "Account refresh failed: Electron does not support SOCKS proxies with a username or password. Update Settings › Advanced › Network proxy to use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge.",
+      "proxy": "Account refresh failed through the current proxy. Check Settings › Advanced › Network proxy or switch to Environment & system.",
       "keychain": "The system keychain could not decrypt the saved sign-in right now. Unlock your system keychain and try again, or sign in again."
     },
     "reasons": {
@@ -1435,8 +1435,8 @@
       "draftNote": "Takes effect as soon as you enter a valid proxy URL; applies only to the built-in browser.",
       "customActiveNote": "Applies immediately to the built-in browser; local dev servers stay direct.",
       "directNote": "The built-in browser always connects directly, ignoring global and system proxies.",
-      "followGlobalCustomNote": "Following the global custom proxy ({{url}}); local dev servers stay direct. <a>Open Advanced › Proxy</a>",
-      "followSystemNote": "Following the system proxy. If you enable “Apply to built-in browser” in <a>Advanced › Proxy</a>, it will apply here too."
+      "followGlobalCustomNote": "Following the global custom proxy ({{url}}); local dev servers stay direct. <a>Open Advanced › Network proxy</a>",
+      "followSystemNote": "Following the system proxy. If you enable “Apply to built-in browser” in <a>Advanced › Network proxy</a>, it will apply here too."
     },
     "openLinksIn": {
       "name": "Open links in",
@@ -1666,7 +1666,7 @@
   },
   "advanced": {
     "proxy": {
-      "name": "Proxy",
+      "name": "Network proxy",
       "description": "For agents, npx and updates.",
       "keywords": "http https network browser built-in browser system environment",
       "useEnvironment": "Environment & system",
@@ -1958,7 +1958,7 @@
     "verifyAccount": {
       "antigravityTitle": "Verify your Google account",
       "antigravityBody": "Google requires account verification before using Antigravity or reading plan limits. After verifying, click \"Check plan limits\" again.",
-      "antigravityFallbackBody": "Google requires account verification before using Antigravity or reading plan limits. Open your Google account security page to verify, or run `agy` in a terminal if verification does not prompt automatically, then click \"Check plan limits\" again.",
+      "antigravityFallbackBody": "Google requires account verification before using Antigravity or reading plan limits. Open your Google account security page to verify, or run `agy` in a terminal if verification does not prompt automatically, then click “Check plan limits” again.",
       "title": "Verify your account",
       "body": "Your provider requires account verification before reading plan limits. Try again after verifying.",
       "verify": "Verify account",
@@ -2019,7 +2019,7 @@
       }
     },
     "proxy": {
-      "name": "Proxy",
+      "name": "Network proxy for this agent",
       "description": "Applies only to this agent, including installing and updating it. Does not affect Yuyu Code, other agents, or npx.",
       "catalogDescription": "Override the proxy for this agent, including installing and updating it, without affecting Yuyu Code, other agents, or npx. Set \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://proxy.example.com:8080.",
       "keywords": "proxy network http https socks5 direct bypass agent no proxy",
@@ -2035,10 +2035,10 @@
       "draftNote": "Enter a valid proxy URL to save. Takes effect on this agent’s next start.",
       "customActiveNote": "Takes effect on next start; localhost stays direct.",
       "directNote": "Connects directly, ignoring global and environment proxies. Takes effect on next start.",
-      "followGlobalCustomNote": "Following the global custom proxy ({{url}}). <a>Open Advanced › Proxy</a>",
-      "followEnvironmentNote": "Following the global proxy setting (environment & system). <a>Open Advanced › Proxy</a>",
-      "addFollowCustomHint": "Follows Advanced › Proxy ({{url}}).",
-      "addFollowEnvironmentHint": "Follows Advanced › Proxy (environment & system).",
+      "followGlobalCustomNote": "Following the global custom proxy ({{url}}). <a>Open Advanced › Network proxy</a>",
+      "followEnvironmentNote": "Following the global proxy setting (environment & system). <a>Open Advanced › Network proxy</a>",
+      "addFollowCustomHint": "Follows Advanced › Network proxy ({{url}}).",
+      "addFollowEnvironmentHint": "Follows Advanced › Network proxy (environment & system).",
       "addDirectHint": "Connects directly, ignoring both global and environment proxy variables.",
       "addCustomHint": "Applies only to this agent. Localhost addresses stay direct."
     },
@@ -2158,7 +2158,7 @@
       "progressTitleTo": "Updating {{name}} to {{version}}…",
       "progressBody": "Running sessions keep going.",
       "failedTitle": "Update failed",
-      "failedBody": "The current version still works. Check Advanced › Proxy if the network is the problem, then retry.",
+      "failedBody": "The current version still works. Check Advanced › Network proxy if the network is the problem, then retry.",
       "failedBroken": "The update did not finish and {{name}} cannot run now. Reinstall it as this page offers, or retry the update.",
       "doneTitle": "{{name}} is updated",
       "doneBody": "{{name}} uses the new version from its next start."
@@ -2764,7 +2764,7 @@
       "terminalWriteInlineHint": "Also applies when running {{cmd}} directly in a terminal (encrypted backup saved first)",
       "terminalDescBefore": "Update",
       "terminalDescAfter": "so running this agent directly in your terminal uses this provider too. Kettu saves an encrypted backup before each change.",
-      "terminalDirectHint": "Writes endpoint and credentials to the config file so terminals work even with Kettu closed. Encrypted backup saved and restored on off.",
+      "terminalDirectHint": "Writes endpoint and credentials to the config file so terminals work even with Kettu closed. Saves an encrypted backup and restores it when turned off.",
       "disconnect": "Disconnect from {{name}}",
       "factProtocol": "Protocol",
       "importLocalNoKey": "Local proxy (no key needed)",
@@ -2782,7 +2782,7 @@
         "disabledNativeSubtitle": "Disabled · Hides all CLI native models",
         "notSignedInPill": "Not signed in",
         "officialExplain": "Hides official native models and skips sign-in and limit checks. Terminal login files stay untouched.",
-        "nativeExplain": "When turned off, all CLI native models are hidden so only the model providers enabled below appear. Your terminal config files stay untouched, and you can turn it back on anytime."
+        "nativeExplain": "Hides CLI native models and uses only the model providers enabled below. Terminal config files stay untouched."
       },
       "onlyApiLine": "Model provider only · {{names}}",
       "noSourcesLine": "No model sources enabled",
@@ -3025,7 +3025,7 @@
   "pages": {
     "general": "Interface language, how Kettu starts, and window behavior.",
     "conversation": "The composer, how messages show, session titles, the board and questions.",
-    "conversation_web": "Composer, message display, titles, board, and questions; host options apply to {{host}}.",
+    "conversation_web": "Message box, message display, titles, board, and questions; host options apply to {{host}}.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "shortcuts": "Customize keyboard shortcuts for common actions.",
     "notifications": "When to notify you, how to notify you, and in-session alert banners.",
@@ -3543,6 +3543,19 @@
       "body_other": "They belong to another Kettu account than the one signed in here. Sign in with that account to bring them back."
     },
     "keyFailed": "The system could not decrypt the key this computer connects to other hosts with, so it connects to none.",
+    "recovery": {
+      "locked": "This computer can’t unlock its connection key. Unlock the system’s secure storage and retry. If that fails, reset the key and pair again.",
+      "retry": "Retry",
+      "reset": "Reset connection key…",
+      "title": "Reset connection key?",
+      "body": "Add this computer again to every computer paired using this key. Devices paired to this computer won’t need to pair again.",
+      "affected": "Affected computers",
+      "incomplete": "The list of affected computers may be incomplete.",
+      "confirm": "Reset key",
+      "success": "Choose Add computer… to pair again.",
+      "unavailable": "Can’t load this computer’s connection details. Please retry.",
+      "failed": "Couldn’t recover the connection key. Unlock the system’s secure storage and try again."
+    },
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
@@ -3787,7 +3800,7 @@
       },
       "settings": {
         "name": "{{name}}’s settings",
-        "description": "Manage {{name}}’s agents, terminal, and remote access by selecting it under Host settings on the left.",
+        "description": "Manage {{name}}’s agents, terminal, and remote access by selecting it under ‘Settings for’ on the left. Only its owner can change them.",
         "open": "Open {{name}}’s settings"
       },
       "editTitle": "Addresses of {{name}}",
@@ -4632,8 +4645,8 @@
         "keychain": "Cannot reach the Kettu relay (keychain locked)"
       },
       "authFailedHint": {
-        "socks-proxy-auth": "Authenticated SOCKS proxies aren’t supported, so the relay disconnected. Switch proxy in Settings › Advanced › Proxy.",
-        "proxy": "Account tokens could not be refreshed through the current proxy, so the Kettu relay cannot connect. Check Settings › Advanced › Proxy; devices on your own network can still connect directly.",
+        "socks-proxy-auth": "Authenticated SOCKS proxies aren’t supported, so the relay disconnected. Switch proxy in Settings › Advanced › Network proxy.",
+        "proxy": "Account tokens could not be refreshed through the current proxy, so the Kettu relay cannot connect. Check Settings › Advanced › Network proxy; devices on your own network can still connect directly.",
         "keychain": "The system keychain could not decrypt your saved sign-in right now, so account tokens cannot refresh and the Kettu relay cannot connect. Unlock your system keychain and retry, or sign in again in Settings › Account."
       },
       "conflict": "Another copy of Kettu uses this identity",
@@ -5360,9 +5373,9 @@
       "group": "Profile & plugins",
       "refresh": "Refresh DeepSeek Harness profile and plugins",
       "profileName": "Active profile",
-      "profilePresetHint": "Uses Agent presets (built-in and custom) on DeepSeek Harness 0.4+.",
-      "profilePresetUninitialized": "Uses Agent presets on DeepSeek Harness 0.4+. The profile folder is created on first session.",
-      "profileLegacyHint": "Legacy SDK profile for DeepSeek Harness below 0.4. Update to 0.4+ for Agent presets.",
+      "profilePresetHint": "Uses agent presets (built-in and custom) on DeepSeek Harness 0.4+.",
+      "profilePresetUninitialized": "Uses agent presets on DeepSeek Harness 0.4+. The profile folder is created on first session.",
+      "profileLegacyHint": "Legacy SDK profile for DeepSeek Harness below 0.4. Update to 0.4+ for agent presets.",
       "profileLegacyUninitialized": "Legacy SDK profile for DeepSeek Harness below 0.4. The profile folder is created on first session.",
       "emptyActiveTitle": "No third-party plugins in this profile",
       "emptyActiveBody": "Plugins installed in the {{profile}} profile appear here as enabled, disabled, or installed.",
@@ -5374,7 +5387,7 @@
         "installed": "Installed"
       },
       "clientUiInline": "Native UI panel not shown in Kettu",
-      "nativeUiNote": "Plugins that rely on DeepSeek Harness native client UI panels are not rendered in Kettu.",
+      "nativeUiNote": "Plugins that rely on DeepSeek Harness native UI panels aren’t shown in Kettu.",
       "otherProfilesGroup": "Installed in other profiles",
       "otherProfilesHint": "These plugins are installed in other DeepSeek Harness profiles and are not installed in Kettu’s active {{profile}} profile.",
       "warningsGroup": "Plugin warnings & load failures",
@@ -7348,7 +7361,7 @@
       "plugins": "Roles from plugins"
     },
     "custom": {
-      "description": "Saved in marketplace/roles/*.md and synced with Cloud Sync.",
+      "description": "Saved in marketplace/roles/*.md and synced with Cloud sync.",
       "empty": "You haven’t created any custom roles yet. Create one from scratch or start from a template below.",
       "templates": "Starter templates:"
     },

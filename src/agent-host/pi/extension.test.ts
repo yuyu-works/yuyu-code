@@ -5,7 +5,7 @@ import { access, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { McpServer } from '../connection'
 import {
   DIRECT_TOOLS,
@@ -1077,15 +1077,25 @@ describe("Kettu's extension for Pi", () => {
     expect(process.env[MCP_RESUME_WAIT_MS_VARIABLE]).toBeUndefined()
     const beforeStart = handlers.get('before_agent_start')![0]!
 
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
     // 1. On resume, before_agent_start waits until dbx tools appear (ignoring disabled-mcp), then resolves early.
     setTimeout(() => {
       tools = [{ name: 'mcp__kettu__set_plan' }, { name: 'mcp__dbx__dbx_query' }]
     }, 30)
     const t0 = Date.now()
-    const res = await beforeStart({}, {})
-    expect(res).toBeUndefined()
-    expect(Date.now() - t0).toBeLessThan(1000)
-    expect(tools.some((t) => t.name === 'mcp__dbx__dbx_query')).toBe(true)
+    const resumed = Promise.resolve(beforeStart({}, {})).then((result) => ({
+      result,
+      ready: tools.some((t) => t.name === 'mcp__dbx__dbx_query'),
+      elapsed: Date.now() - t0,
+    }))
+    await vi.runAllTimersAsync()
+    const { result, ready, elapsed } = await resumed
+    expect(result).toBeUndefined()
+    expect(ready).toBe(true)
+    expect(elapsed).toBeLessThan(1000)
 
     // 2. Subsequent turns in the same session do not wait even if a tool list changes.
     tools = [{ name: 'mcp__kettu__set_plan' }]
@@ -1121,10 +1131,10 @@ describe("Kettu's extension for Pi", () => {
     // After session_tree (rewind), waits up to the bounded timeout and returns cleanly.
     boundedHandlers.get('session_tree')![0]!({}, {})
     const boundedStart = Date.now()
-    await boundedHandlers.get('before_agent_start')![0]!({}, {})
-    const elapsed = Date.now() - boundedStart
-    expect(elapsed).toBeGreaterThanOrEqual(80)
-    expect(elapsed).toBeLessThan(1000)
+    const bounded = Promise.resolve(boundedHandlers.get('before_agent_start')![0]!({}, {}))
+    const finishedAt = bounded.then(() => Date.now())
+    await vi.advanceTimersByTimeAsync(120)
+    expect((await finishedAt) - boundedStart).toBe(120)
     expect(sessionTree).toBeTypeOf('function')
   })
 })

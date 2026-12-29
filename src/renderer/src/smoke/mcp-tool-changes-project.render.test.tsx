@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { McpToolDiff, SessionMcpServer } from '@shared/mcp-insight'
 import type { SessionUsage } from '@shared/thread'
@@ -6,6 +6,18 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ContextButton } from '@renderer/features/session/composer/usage'
 import { forgetSessionHost, learnSessionHosts, sessionKey } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
+
+// yuyu: tool approvals live in the protected dialog, outside document.body.
+function reviewDialog() {
+  return waitFor(() => {
+    const dialog = getProtectedOverlayRoots()
+      .map((root) => root.querySelector<HTMLElement>('[role="dialog"]'))
+      .find((element) => element?.textContent?.includes('run_audit'))
+    if (!dialog) throw new Error('Missing protected MCP tool review')
+    return within(dialog)
+  })
+}
 
 const PROJECT_SERVER_ID = 'project:0123456789abcdef01234567'
 const DIGEST = 'a'.repeat(64)
@@ -127,8 +139,9 @@ it('queries market.mcpToolDiff and market.acceptMcpTools on a remote session hos
     fireEvent.click(reviewButton)
 
     // Dialog displays the actual tool diff fetched from the remote session's host, never the empty state.
-    expect(await screen.findByText('run_audit')).toBeTruthy()
-    expect(screen.queryByText(/no changes left to accept/i)).toBeNull()
+    const review = await reviewDialog()
+    expect(review.getByText('run_audit')).toBeTruthy()
+    expect(review.queryByText(/no changes left to accept/i)).toBeNull()
     expect(
       remoteCalls.some(
         (call) =>
@@ -140,7 +153,7 @@ it('queries market.mcpToolDiff and market.acceptMcpTools on a remote session hos
     expect(localCalls.some((call) => call.method === 'market.mcpToolDiff')).toBe(false)
 
     // Accepting sends market.acceptMcpTools to the remote session's host with the project: server ID.
-    fireEvent.click(screen.getByRole('button', { name: 'Accept all' }))
+    fireEvent.click(review.getByRole('button', { name: 'Accept all' }))
     await waitFor(() => {
       expect(
         remoteCalls.some(
@@ -183,8 +196,9 @@ it('queries and accepts project: held tools on the local host from the session p
   fireEvent.click(await screen.findByRole('button', { name: /MCP servers/i }))
   fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
 
-  expect(await screen.findByText('run_audit')).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Accept all' }))
+  const review = await reviewDialog()
+  expect(review.getByText('run_audit')).toBeTruthy()
+  fireEvent.click(review.getByRole('button', { name: 'Accept all' }))
 
   await waitFor(() => {
     expect(localCalls).toContainEqual({

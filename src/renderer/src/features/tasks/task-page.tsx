@@ -247,7 +247,10 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       viewStatus: view.status,
       round: latestRound(view, effectiveStepId),
     }) === 'queue'
-  const writes = !gone && !away && (openStepId ? !live && redoing === openStepId : live)
+  const writes =
+    !gone &&
+    !away &&
+    (openStepId ? !live && redoing === openStepId : live || task.status !== 'running')
   const notices = (
     <>
       <SourceNotice task={task} view={view} source={source} />
@@ -315,15 +318,13 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           </div>
         )}
         <div className="k-wfp__foot relative z-10" hidden={!writes}>
-          {task.status === 'running' && (
-            <StepActionComposer
-              key={task.id}
-              task={task}
-              view={view}
-              selectedStepId={effectiveStepId}
-              disabled={away}
-            />
-          )}
+          <StepActionComposer
+            key={task.id}
+            task={task}
+            view={view}
+            selectedStepId={effectiveStepId}
+            disabled={away}
+          />
         </div>
       </div>
     </div>

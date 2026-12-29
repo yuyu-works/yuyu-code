@@ -274,12 +274,13 @@ function indexFindable(item: Findable, index: number): SearchDoc {
   const serverTokens = splitSearchTokens(item.server ?? '').join(' ')
   const name = item.tool.name.toLowerCase()
   const nameTokens = splitSearchTokens(item.tool.name).join(' ')
-  const title = (item.tool.title ?? '').toLowerCase()
+  const titleText = withoutProductName(item.tool.title ?? '')
+  const title = titleText.toLowerCase()
   const text = withoutProductName(item.tool.description ?? '')
   const description = text.toLowerCase()
   const full = `${server} ${name} ${title} ${description}`
   const normalized = splitSearchTokens(
-    `${item.server ?? ''} ${item.tool.name} ${item.tool.title ?? ''} ${text}`,
+    `${item.server ?? ''} ${item.tool.name} ${titleText} ${text}`,
   ).join(' ')
   return {
     item,
@@ -329,10 +330,21 @@ export function findTools(query: unknown, tools: readonly Findable[]): CallToolR
     return { content: [{ type: 'text', text: `No tool has ${trimmed}.` }] }
   }
   const docs = tools.map(indexFindable)
+  // yuyu: keep our tools first in listing order on broad single-word searches. Preserve the normal
+  // ranking for a named tool or server, multi-word searches and partial matches.
+  const broad =
+    words.length === 1 && !docs.some((doc) => doc.name === queryLower || doc.server === queryLower)
   const exact = docs
     .filter((doc) => words.every((word) => docHasWord(doc, word)))
     .map((doc) => ({ doc, score: scoreDoc(doc, words, queryLower) }))
-    .sort((a, b) => b.score - a.score || a.doc.index - b.doc.index)
+    .sort((a, b) => {
+      if (broad) {
+        const order = Number(a.doc.item.server !== null) - Number(b.doc.item.server !== null)
+        if (order) return order
+        if (a.doc.item.server === null) return a.doc.index - b.doc.index
+      }
+      return b.score - a.score || a.doc.index - b.doc.index
+    })
     .map(({ doc }) => doc.item)
 
   let found = exact

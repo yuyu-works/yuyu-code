@@ -101,7 +101,9 @@ export function useSidebarPages(): SidebarPageEntry[] {
       const details = disambiguated[index]
       const title = details?.title ?? entry.label.trim()
       const duplicate = taken.has(title.toLowerCase())
-      const label = duplicate ? `${entry.label.trim()} · ${entry.plugin!.title}` : entry.label.trim()
+      const label = duplicate
+        ? `${entry.label.trim()} · ${entry.plugin!.title}`
+        : entry.label.trim()
       const unique = details?.hostLabel ? `${label} (${details.hostLabel})` : label
       taken.add(unique.toLowerCase())
       return { ...entry, ...details, label, title: unique }

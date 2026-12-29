@@ -681,7 +681,9 @@ export function desktopDataPath(input: {
   env: NodeJS.ProcessEnv
 }): string | null {
   if (input.platform === 'darwin') {
-    return input.home ? path.join(input.home, 'Library', 'Application Support', APP_DATA_FOLDER) : null
+    return input.home
+      ? path.join(input.home, 'Library', 'Application Support', APP_DATA_FOLDER)
+      : null
   }
   if (input.platform === 'win32') {
     const appData = input.env.APPDATA?.trim()

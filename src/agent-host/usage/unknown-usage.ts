@@ -251,8 +251,7 @@ const num = (value: SQLOutputValue | undefined): number => Number(value ?? 0)
  * - Adds `usage.usage_unknown` and `buckets.unknown_requests`.
  * - Recalculates previously imported Claude Code rows and gap rows in place so history whose log
  *   files were already removed is cleaned immediately.
- * - Resets affected Claude Code log cursors and marks their sessions unsettled so remaining logs
- *   re-scan with full transcript fields and recompute gaps cleanly.
+ * - Resets all Claude Code log cursors so remaining logs re-scan with full transcript fields.
  */
 export function upgradeUsageDbToV11(db: DatabaseSync): void {
   for (const [table, column] of [
@@ -374,20 +373,8 @@ export function upgradeUsageDbToV11(db: DatabaseSync): void {
     }
   }
 
-  // Only a changed estimate or a zero-output request needs transcript details. Keep the
-  // existing cursors and gap state of other accounts when importing older databases.
-  const clear = db.prepare('DELETE FROM cursors WHERE agent_id = ?')
-  const revisit = db.prepare(`
-    INSERT OR IGNORE INTO unsettled (session_id, agent_id)
-      SELECT DISTINCT session_id, agent_id FROM usage
-      WHERE session_id IS NOT NULL AND agent_id = ?
-  `)
-  const rescan = new Set(affectedAgents)
-  for (const group of groups.values()) {
-    if (group.messages.some((row) => row.output === 0)) rescan.add(group.agentId)
-  }
-  for (const agentId of rescan) {
-    clear.run(agentId)
-    revisit.run(agentId)
-  }
+  // Even ordinary nonzero counts can carry an explicit estimate only visible in the log.
+  // A successful full read queues its session for settlement via writeTotals. Do not queue
+  // missing logs here: recomputing their gaps without the source could erase history.
+  db.exec("DELETE FROM cursors WHERE agent_id = 'claude-code' OR agent_id LIKE 'claude-code~%'")
 }

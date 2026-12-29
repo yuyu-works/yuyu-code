@@ -110,10 +110,10 @@
     "draftReplaced": "已替换草稿",
     "appendDraft": "追加",
     "insertDraft": "填入",
-    "composeDraftExists": "“{{plugin}}”想填入草稿",
+    "composeDraftExists": "「{{plugin}}」想填入草稿",
     "composeDraftKept": "这个草稿里已有未发送的内容。",
     "composeProjectUnavailable": "这个项目在这台电脑上不可用",
-    "composeWorkflowNeedsProject": "请先选择一个项目以使用该工作流"
+    "composeWorkflowNeedsProject": "选一个项目后再用这个工作流"
   },
   "projectAdd": {
     "confirm": "添加为项目",

@@ -296,7 +296,9 @@ describe('readMarkdownDir and readWorkflowsDir error classification (#12421)', (
     })
     expect(enoentWf.state).toBe('ok')
     expect(enoentWf.unreadable.map((item) => item.itemId)).toEqual([])
-    expect(enoentWf.entries.find((item) => item.id === 'ship')?.content).toBe('name: fallback-yml\n')
+    expect(enoentWf.entries.find((item) => item.id === 'ship')?.content).toBe(
+      'name: fallback-yml\n',
+    )
   })
 })
 

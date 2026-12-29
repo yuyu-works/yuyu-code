@@ -43,7 +43,11 @@ import {
   updateCommitBox,
   useGitStore,
 } from '@renderer/stores/git'
-import { clearPartialForFiles, collectPartialFileCommits, usePartialSelections } from '@renderer/stores/git-partial-selection'
+import {
+  clearPartialForFiles,
+  collectPartialFileCommits,
+  usePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useViewStore } from '@renderer/stores/view'
 import { conflictsFirst } from '../change-order'

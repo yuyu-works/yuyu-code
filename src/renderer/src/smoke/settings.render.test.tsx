@@ -16,6 +16,7 @@ import { AgentPage } from '@renderer/features/settings/agent-page'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
+import { HostsNote } from '@renderer/features/settings/hosts-section'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
 import UsagePage from '@renderer/features/usage/usage-page'
@@ -423,6 +424,39 @@ describe('Settings links', () => {
     } finally {
       setUsageView('usage')
       guard.restore()
+    }
+  })
+
+  it('only offers device key recovery for this computer', () => {
+    applyLanguage('en')
+    seedStores()
+    const original = window.kettu.hosts
+    const setDeviceKeyView = vi.fn(async () => {})
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, keyFailed: true, keyResettable: true } })
+    useSettingsHostStore.setState({ hostId: null })
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: {
+        ...original,
+        setDeviceKeyView,
+        retryDeviceKey: vi.fn(),
+        answerDeviceKeyReset: vi.fn(),
+      },
+      configurable: true,
+    })
+    try {
+      const view = render(<HostsNote />)
+      const actions = () =>
+        view.queryAllByRole('button', { name: /^(Retry|Reset connection key…)$/ })
+      expect(actions()).toHaveLength(2)
+      expect(setDeviceKeyView).toHaveBeenLastCalledWith(true)
+      act(() => useSettingsHostStore.setState({ hostId: 'studio' }))
+      expect(actions()).toHaveLength(0)
+      expect(setDeviceKeyView).toHaveBeenLastCalledWith(false)
+    } finally {
+      Object.defineProperty(window.kettu, 'hosts', { value: original, configurable: true })
+      useSettingsHostStore.setState({ hostId: null })
+      useHostsStore.setState({ status })
     }
   })
 

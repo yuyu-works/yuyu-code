@@ -40,6 +40,29 @@ function makeController(overrides: Partial<HostInboxSessions> = {}) {
   return { store, controller, deliverInboxAnswer, broadcast }
 }
 
+it('keeps unpaged legacy Inbox responses free of sender metadata without changing the store', () => {
+  const { store, controller } = makeController()
+  const sender = { kind: 'session' as const, id: 'sess-1' }
+  const item = store.add({
+    sessionId: sender.id,
+    kind: 'hand_off',
+    title: 'Confirm',
+    taskTitle: 'Triage',
+  })
+  store.mute(sender, true)
+  const legacy = controller.list({ status: 'open' }, 'old')
+  expect(Object.keys(legacy)).toEqual(['items'])
+  expect(legacy.items.map((entry) => entry.id)).toEqual([item.id])
+  expect(legacy.items[0]).not.toHaveProperty('sender')
+  expect(store.get(item.id)?.sender).toEqual(sender)
+  for (const params of [{ page: 1 }, { cursor: null }, { finished: true as const }]) {
+    expect(controller.list(params, 'new')).toMatchObject({
+      items: [{ id: item.id, sender }],
+      muted: [sender],
+    })
+  }
+})
+
 describe('HostInboxController.answer delivery rollback', () => {
   it('restores status, sub-item answers, laterAt, and unread when delivering user answers fails, and allows retrying', async () => {
     const { store, controller, deliverInboxAnswer } = makeController()

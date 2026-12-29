@@ -3,7 +3,7 @@
 // - Stuck deliveries that already opened a PR hide "Push & open PR" while keeping Merge/Discard
 // - No-rule deliveries (`rule: null`, no PR) keep all three actions
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
@@ -12,6 +12,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
 import { BotDeliveryEntry } from '@renderer/features/session/entries/bot-delivery-entry'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores } from './fixtures'
@@ -129,6 +130,14 @@ function mountDeliveryCard(request: BotRequest) {
   )
 }
 
+// yuyu: waiting delivery actions and the attention flag share the protected card.
+function waitingActions(request: BotRequest) {
+  mountDeliveryCard(request)
+  const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard[data-attn]')
+  expect(card).not.toBeNull()
+  return within(card!)
+}
+
 const STUCK_WITH_PR: BotDelivery = {
   summary: 'Fix sync dotfile export (#12422)',
   checks: [{ name: 'Tests', ok: true, count: 82 }],
@@ -218,11 +227,10 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
   })
 
   it('hides Push & open PR on stuck cards that already opened a PR, while keeping all three actions for rule-less cards', () => {
-    const stuckWithPrView = mountDeliveryCard(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR))
-    expect(stuckWithPrView.container.querySelector('[data-attn]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(screen.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    const stuck = waitingActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR))
+    expect(stuck.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(stuck.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
+    expect(stuck.getByRole('button', { name: /Discard/i })).toBeTruthy()
     cleanup()
 
     const noRule: BotDelivery = {
@@ -237,10 +245,9 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       files: 1,
       reportedAt: 1500,
     }
-    const noRuleView = mountDeliveryCard(makeRequest('r-no-rule', 'delivered', noRule))
-    expect(noRuleView.container.querySelector('[data-attn]')).not.toBeNull()
-    expect(screen.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    const unruled = waitingActions(makeRequest('r-no-rule', 'delivered', noRule))
+    expect(unruled.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+    expect(unruled.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
+    expect(unruled.getByRole('button', { name: /Discard/i })).toBeTruthy()
   })
 })

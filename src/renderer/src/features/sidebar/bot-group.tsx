@@ -894,6 +894,7 @@ export const BotRow = memo(function BotRow({
           t('bots:sidebar.toggleWork', { name: bot.name, count: openWork.length }),
           t('bots:sidebar.workCount', { count: openWork.length }),
         ]
+  const countParts = /^(\d+)(.*)$/.exec(countLabel)
   const orderedChats = useMemo(
     () => (showSubchats ? sortBotSidebarChats(bot, openChats, chatSummaries, chatOrder) : []),
     [showSubchats, bot, openChats, chatSummaries, chatOrder],
@@ -1043,6 +1044,7 @@ export const BotRow = memo(function BotRow({
       onOpenNeedsYou={!away ? openNeedsYou : undefined}
     />
   )
+  const rowName = bot.handle ? `${bot.name} @${bot.handle}` : bot.name
   const rowButton = (
     <button
       ref={handleRef}
@@ -1050,7 +1052,7 @@ export const BotRow = memo(function BotRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       tabIndex={-1}
-      title={statusNote ? `${bot.name} · ${statusNote}` : bot.name}
+      title={statusNote ? `${rowName} · ${statusNote}` : rowName}
       data-bot-row=""
       aria-current={current ? 'page' : undefined}
       data-viewing-work={(standsForWork && !holdsWork) || undefined}
@@ -1078,6 +1080,14 @@ export const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head" data-personal={isPersonal || undefined}>
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
+          {bot.handle && (
+            <span
+              className="kettu-bot-row__handle min-w-0 max-w-max flex-1 truncate text-caption font-normal text-(--faint) @max-[17.5em]/kettu-bots:sr-only"
+              title={`@${bot.handle}`}
+            >
+              @{bot.handle}
+            </span>
+          )}
           {isPersonal && <span className="sr-only">{t('yuyu:personalAgent.badge')}</span>}
           <RowHostName hostId={home} />
           {bot.external ? (
@@ -1232,7 +1242,14 @@ export const BotRow = memo(function BotRow({
             }}
             className="kettu-bot-row__expand"
           >
-            <span>{countLabel}</span>
+            {countParts ? (
+              <span>
+                <span className="kettu-bot-row__count">{countParts[1]}</span>
+                <span className="@max-[17.5em]/kettu-bots:hidden">{countParts[2]}</span>
+              </span>
+            ) : (
+              <span>{countLabel}</span>
+            )}
             <Glyph icon={ArrowRight01Icon} size={11} />
           </button>
         )}
@@ -1452,8 +1469,6 @@ function BotRowSub({
   }
 
   let content: ReactNode
-  // The ready hint after the handle drops as a whole when line 2 is too narrow for it.
-  let fit = false
   switch (line.kind) {
     case 'needs':
       content = (
@@ -1575,24 +1590,14 @@ function BotRowSub({
           content = <span className="kettu-bot-row__summary">{t('sidebar.line.private')}</span>
           break
         case 'empty':
-          fit = true
-          content = (
-            <>
-              <span className="kettu-bot-row__summary">@{idleSummary.handle}</span>
-              <span className="kettu-bot-row__summary">· {t('sidebar.line.readyHint')}</span>
-            </>
-          )
+          content = <span className="kettu-bot-row__summary">{t('sidebar.line.readyHint')}</span>
           break
       }
       break
   }
 
   return (
-    <span
-      className="kettu-bot-row__sub"
-      data-unread={unread ? '' : undefined}
-      data-fit={fit ? '' : undefined}
-    >
+    <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
       {content}
     </span>
   )

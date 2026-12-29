@@ -109,7 +109,6 @@ import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
-import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { problemText } from '@renderer/lib/host-words'
 import { isMod } from '@renderer/lib/platform'
@@ -319,7 +318,8 @@ import {
 import { WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
 import { LetterCredit } from './letter/letter-credit' // yuyu: ours
 import { NewSessionPet } from './pet/new-session-pet'
-import { ParentLink } from './session-header'
+// Keep the rest of the header with the lazily loaded session view.
+import { ParentLink } from './parent-link'
 import { ColumnScroller } from './session-states'
 import { StatusGlint, TurnDots, WaitDots } from './turn-dots'
 import { useSessionView } from './use-thread'
@@ -1523,6 +1523,7 @@ function DraftComposer({
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {
           try {
+            const { prepareWorkflowForHostSave } = await import('@renderer/lib/workflow-host-save')
             const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
             const saved = await hostAt(hostId, 'workflows.save', {
               text: prepared.text,

@@ -157,6 +157,16 @@ const MISSING_APP_KEYS = [
   "You don't need an account to browse or install. Sign in to Kettu on %@ to publish your own skills, plugins, MCP servers, or workflows.",
 ]
 
+// Both mobile catalogs name the desktop setting in the update failure hint.
+export function updateProxyHint(text) {
+  return text
+    .replace(
+      /(Check Advanced › )Proxy(?= on %@ if the network is the problem\.)/g,
+      '$1Network proxy',
+    )
+    .replace(/(%@ 上的 高级 › )代理(?=。)/g, '$1网络代理')
+}
+
 // Android also imports these old pairing prompts from the iOS catalog.
 export const OLD_DEVICE_LIMIT_KEYS = [
   'Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.',
@@ -259,6 +269,10 @@ function englishPlural(one, other) {
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  [
+    'Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.',
+    'Let agents type provided passwords and codes without asking again; typed input passes through their model provider.',
+  ],
   ['Subscription plan', 'Account limits'],
   ['Run now · %@', 'By hand · %@'],
   ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
@@ -620,7 +634,9 @@ export function brandCatalogs({ check = false } = {}) {
   let changed = 0
   for (const path of CATALOGS) {
     const file = join(IOS, path)
-    const raw = readFileSync(file, 'utf8')
+    const source = readFileSync(file, 'utf8')
+    const raw = updateProxyHint(source)
+    if (source !== raw) changed++
     const catalog = JSON.parse(raw)
     if (`${JSON.stringify(catalog, null, 2)}\n` !== raw) {
       throw new Error(`${path} is not laid out as Xcode writes it; open it in Xcode once`)

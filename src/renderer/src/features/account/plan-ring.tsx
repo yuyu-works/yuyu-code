@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { lazySoon } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import type { AgentStatus, ProviderBalance } from '@shared/agent-host'
 import {
@@ -75,14 +74,8 @@ import {
   type RingCardRef,
 } from './model'
 import { useReconciledPlanCards } from './plan-cards-data'
+import { PlanLimitCardDetails, PlanPopover } from './plan-ring-lazy'
 import { UsageButton } from './usage-button'
-
-const PlanLimitCardDetails = lazySoon(() =>
-  import('./plan-limit-card').then((module) => ({ default: module.PlanLimitCardDetails })),
-)
-export const PlanPopover = lazySoon(() =>
-  import('./plan-limit-card').then((module) => ({ default: module.PlanPopover })),
-)
 
 /**
  * 判断该 agent 是否适合在窗口过期时静默自动补刷：

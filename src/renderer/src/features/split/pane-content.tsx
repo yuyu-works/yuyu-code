@@ -17,9 +17,6 @@ import { allPanes, findPane, type PaneView } from './layout'
 import { newSessionFolder, newSessionProject } from './new-session-project'
 import { usePane } from './pane-context'
 
-/** Desktop sessions kept drawn besides the visible ones, shared among the window's panes. */
-const MAX_KEPT = 5
-
 /** What a pane shows: a session, a session being created, or New session. */
 export const PaneContent = memo(function PaneContent({
   paneId,
@@ -48,7 +45,7 @@ export const PaneContent = memo(function PaneContent({
       <KeptSessions
         paneId={paneId}
         sessionId={view.kind === 'session' && waitsFor === null ? view.sessionId : null}
-        keep={isWeb ? keptSessionCap({ isWeb, panes }) : Math.floor(MAX_KEPT / panes)}
+        keep={keptSessionCap({ isWeb, panes })}
       />
       {waitsFor !== null && <WaitingForHost hostId={waitsFor} />}
       {view.kind === 'new' && <NewContent paneId={paneId} view={view} />}

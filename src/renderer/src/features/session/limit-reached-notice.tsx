@@ -1,10 +1,16 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { PieChartIcon } from '@hugeicons/core-free-icons'
+import { ArrowDataTransferHorizontalIcon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { supportsModelProviders } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  resolveProviderRoute,
+  routeUpstreamProtocol,
+  supportsModelProviders,
+} from '@shared/agent-providers'
 import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import type { LastTurn } from '@shared/agent-host'
+import { harnessOf } from '@shared/agents'
 import { isQuotaLimitLastTurn } from '@shared/at-limit'
 import { isWorktreeUnreadable } from '@shared/git'
 import { selectLimitBackupAccount } from '@shared/limit-account-fallback'
@@ -16,10 +22,13 @@ import {
 } from '@shared/limit-reached-notice'
 import { planAccountKey } from '@shared/plan-accounts'
 import { hostKnownSince, SINCE_KETTU_0_1_112 } from '@shared/yuyu/kettu-version'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { retrySession } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { resetTime } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
@@ -30,7 +39,11 @@ import { useNow } from '@renderer/lib/use-now'
 import { hostVersionOf } from '@renderer/lib/workflow-host-save'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
-import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
+import {
+  dropStagedSwitch,
+  setPendingSwitch,
+  useAgentSwitchStore,
+} from '@renderer/stores/agent-switch'
 import {
   agentsOn,
   isAgentRemoved,
@@ -54,10 +67,15 @@ import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
+import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { ButtonAgentMark, HoldMark } from './limit-marks'
+import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
 import { useLimitRetryNoticeId, useSessionView } from './use-thread'
+
+const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
+  Object.fromEntries(config.map((o) => [o.id, o.value]))
 
 function spaceAfterLatin(name: string, locale: string): string {
   return locale.startsWith('zh') && /[A-Za-z0-9]$/.test(name) ? `${name} ` : name
@@ -177,7 +195,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     }),
   )
   const hostOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
-  const { configs: hostProviderConfigs } = useHostModelProviders(hostId)
+  const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const inlineRetry = useLimitRetryNoticeId(sessionId) !== undefined
   const readings = usePlanReadings()
   const agentOfficialDisabled = Boolean(
@@ -407,6 +425,85 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       .finally(() => setTogglingContinue(false))
   }
 
+  const disabledHint = !switchAvailability.available
+    ? switchAvailability.reason === 'held_outside'
+      ? t('limitReached.heldOutside')
+      : switchAvailability.reason === 'loading_agents'
+        ? t('limitReached.loadingAgents')
+        : t('limitReached.noOtherAgent')
+    : null
+
+  const handleSetOption = (optionId: string, value: string | boolean) => {
+    if (pageIsKept(sessionId)) return
+    void host('sessions.setConfigOption', { sessionId, optionId, value }).catch((e: unknown) =>
+      toast(errorMessage(e)),
+    )
+  }
+
+  const handleChooseAgent = (chosenAgentId: AgentId, modelValue: string | null) => {
+    if (pageIsKept(sessionId)) return
+    dropStagedSwitch(sessionId)
+    setDraftDelegateTarget(sessionId, null)
+    const decoded = modelValue ? decodeProviderModelChoice(modelValue) : null
+    if (decoded) {
+      const provider = hostProviders.find((p) => p.id === decoded.providerId)
+      const binding = hostProviderConfigs[chosenAgentId]?.bindings.find(
+        (b) => b.providerId === decoded.providerId,
+      )
+      const protocol = provider
+        ? routeUpstreamProtocol(resolveProviderRoute(harnessOf(chosenAgentId), provider, binding))
+        : null
+      const nextProvider: SessionProviderView = {
+        providerId: decoded.providerId,
+        model: decoded.modelId,
+        ...(protocol ? { protocol } : {}),
+      }
+      if (chosenAgentId === session.agentId) {
+        void host('sessions.setProvider', {
+          sessionId,
+          provider: nextProvider,
+          sameProtocol: true,
+        }).catch((e: unknown) => toast(errorMessage(e)))
+        emitAppEvent({ kind: 'focus-composer', sessionId })
+        return
+      }
+      setPendingSwitch(sessionId, {
+        agentId: chosenAgentId,
+        values: {},
+        provider: nextProvider,
+        summarize: false,
+      })
+      emitAppEvent({ kind: 'focus-composer', sessionId })
+      return
+    }
+    if (chosenAgentId === session.agentId) {
+      const own = session.config.find((o) => o.category === 'model')
+      if (own && modelValue !== null && modelValue !== own.value) {
+        handleSetOption(own.id, modelValue)
+      }
+      emitAppEvent({ kind: 'focus-composer', sessionId })
+      return
+    }
+    const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[chosenAgentId]
+    const modelId = entry?.config.find((o) => o.category === 'model')?.id ?? 'model'
+    const carried =
+      modelValue === null
+        ? carriedProvider(
+            chosenAgentId,
+            session.provider ?? null,
+            hostProviders,
+            hostProviderConfigs,
+          )
+        : null
+    setPendingSwitch(sessionId, {
+      agentId: chosenAgentId,
+      values: modelValue !== null ? { [modelId]: modelValue } : {},
+      ...(carried ? { provider: carried } : {}),
+      summarize: false,
+    })
+    emitAppEvent({ kind: 'focus-composer', sessionId })
+  }
+
   const handleRetryWithBackup = () => {
     if (pageIsKept(sessionId)) return
     if (!backup || retryingBackup || togglingContinue) return
@@ -502,6 +599,58 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
               )}
               {t('limitReached.retryWithBackup', { agent: backup.name })}
             </Button>
+          )}
+          {inlineRetry ? null : switchAvailability.available ? (
+            <AgentMenu
+              agentId={session.agentId}
+              values={valuesOf(session.config)}
+              liveConfig={session.config.length > 0 ? session.config : undefined}
+              onValues={handleSetOption}
+              onChoose={handleChooseAgent}
+              hostId={hostId}
+              align="start"
+              trigger={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={keptPage || togglingContinue || retryingBackup}
+                  data-limit-switch-agent=""
+                >
+                  <Glyph
+                    icon={ArrowDataTransferHorizontalIcon}
+                    size={14}
+                    data-icon="inline-start"
+                  />
+                  {t('limitReached.hold.switchAgent')}
+                </Button>
+              }
+            />
+          ) : (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="inline-flex">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-description={disabledHint ?? undefined}
+                      disabled
+                      data-limit-switch-agent=""
+                    >
+                      <Glyph
+                        icon={ArrowDataTransferHorizontalIcon}
+                        size={14}
+                        data-icon="inline-start"
+                      />
+                      {t('limitReached.hold.switchAgent')}
+                    </Button>
+                  </span>
+                }
+              />
+              {disabledHint && <TooltipContent side="top">{disabledHint}</TooltipContent>}
+            </Tooltip>
           )}
         </div>
       </div>

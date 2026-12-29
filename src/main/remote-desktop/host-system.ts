@@ -318,9 +318,7 @@ export async function pollHostScreenLocked(
   const getIdleState =
     deps.getSystemIdleState ?? ((threshold: number) => powerMonitor.getSystemIdleState(threshold))
   const state = getIdleState(1)
-  if (state !== 'locked') {
-    return state === 'unknown' ? null : state === 'locked'
-  }
+  if (state !== 'locked') return state === 'unknown' ? null : false
   const probe = deps.isWindowsScreenLocked ?? isWindowsScreenLocked
   const now = performance.now()
   let latest = lockProbes.get(probe)

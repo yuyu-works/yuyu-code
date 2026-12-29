@@ -1,4 +1,4 @@
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { PRODUCT_NAME } from './yuyu/brand'
 
 /** Extracts the target Bot handle and remaining text from a leading `@handle` message. */
 export function parseLeadingBotMention(text: string): { handle: string; body: string } | null {

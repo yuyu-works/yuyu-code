@@ -1053,7 +1053,7 @@
     "completedThreshold": "上下文已达阈值，已自动压缩",
     "inProgressThreshold": "上下文已达阈值，正在自动压缩…",
     "failedThreshold": "上下文已达阈值，自动压缩失败",
-    "cancelledThreshold": "已取消达阈值自动压缩",
+    "cancelledThreshold": "已取消阈值触发的自动压缩",
     "completedByUser": "已按你的要求压缩上下文",
     "failed": "无法压缩上下文",
     "cancelled": "已取消压缩",
@@ -1141,7 +1141,7 @@
     "criteria": "完成条件",
     "criteriaProgress": "条件进度",
     "criteriaCount": "{{done}}/{{total}}",
-    "criteriaMeterLabel": "已完成 {{done}}/{{total}} 条目标条件",
+    "criteriaMeterLabel": "已完成 {{done}}/{{total}} 条完成条件",
     "turnsSummary_other": "已续跑 {{count}} 轮",
     "status": {
       "active": "进行中",
@@ -1204,7 +1204,7 @@
     "label": "快速回复",
     "waitingMain": "下一步由主任务处理",
     "replying": "正在快速回复…",
-    "interruptNow": "现在就打断"
+    "interruptNow": "立即打断"
   },
   "editFrom": {
     "title": "从这里重新编辑？",
@@ -1386,7 +1386,7 @@
       "directory_in_way": "目标路径当前是一个目录。",
       "too_large": "文件过大，无法安全核对。",
       "unsupported_operation": "暂不支持自动撤销此类文件操作。",
-      "already_committed": "该文件已在 Git 中提交或回滚，当前没有未提交的改动。"
+      "already_committed": "这个文件已在 Git 中提交或回滚，没有未提交的改动。"
     }
   },
   "queue": {
@@ -2100,15 +2100,15 @@
     "hold": {
       "waitingTitle": "{{time}} 自动继续",
       "stoppedTitle": "额度用完，已停下",
-      "waitingOwn": "{{agent}}的额度到时刷新。",
+      "waitingOwn": "{{agent}} 的额度到时重置。",
       "waitingRetry": "到时会自动重试 {{agent}}。",
-      "stoppedWithReset": "{{agent}}的额度 {{time}} 刷新，不会自动继续。",
-      "stoppedAfterReset": "{{agent}}的额度已刷新，不会自动继续。",
-      "stoppedUnknown": "{{agent}}的额度已用完，不会自动继续。",
+      "stoppedWithReset": "{{agent}} 的额度在 {{time}} 重置，不会自动继续。",
+      "stoppedAfterReset": "{{agent}} 的额度已重置，不会自动继续。",
+      "stoppedUnknown": "{{agent}} 的额度已用完，不会自动继续。",
       "dontContinue": "不继续",
       "continueAtReset": "到点继续",
       "continueNow": "现在继续",
-      "switchAgent": "换一个智能体"
+      "switchAgent": "换智能体"
     }
   },
   "thread": {

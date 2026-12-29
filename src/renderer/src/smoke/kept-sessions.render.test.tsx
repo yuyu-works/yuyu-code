@@ -251,6 +251,8 @@ describe('KeptSessions slot isolation, eviction, and deferred switching', () => 
     await settle()
     act(() => openSession('ev-3', PROJECT))
     await settle()
+    // yuyu: follow #13086 and keep two hidden desktop sessions for faster switching.
+    expect(container.querySelectorAll('[data-kept-slot="hidden"]')).toHaveLength(2)
     // Desktop single pane holds 3 slots total (ev-1, ev-2 hidden + ev-3 active).
     expect(container.querySelectorAll('[data-thread-body]')).toHaveLength(3)
 

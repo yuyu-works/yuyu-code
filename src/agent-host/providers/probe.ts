@@ -1592,8 +1592,7 @@ async function probeSingleBaseUrl(requested: ProbeProviderOptions): Promise<Prov
     models = modelsProbe.models
     modelsLatency = modelsProbe.result.latencyMs
   }
-  const catalogRead =
-    modelsOk && !modelsPartial ? readCodexCatalog(derived.responses, options, isLocal) : null
+  const catalogRead = modelsOk ? readCodexCatalog(derived.responses, options, isLocal) : null
 
   // Step 2: Probe each of the 3 inference routes with a zero-token POST to detect support.
   let abortive: ProviderProtocolTestResult | null = null

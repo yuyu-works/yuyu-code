@@ -14,6 +14,7 @@ import type {
 import {
   BOT_TERMINAL_STATUSES,
   botHandoffTitle,
+  isBotId,
   isBotPrivate,
   normalizeBotCollab,
   type Bot,
@@ -45,7 +46,7 @@ import type {
   RemoteHostBots,
 } from '@shared/bot-remote-handoff'
 import type { Platform } from '@shared/platform'
-import type { FromSession } from '@shared/thread'
+import { FROM_HANDOFF_MAX_FILES, type FromSession } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { START_MODE_CHARS } from '@shared/agents'
 import { HostError, invalidParams, notFound } from '../errors'
@@ -53,7 +54,7 @@ import { writeFileAtomic } from '../storage'
 import type { ToolDelivery } from '../session-tools/types'
 import { makeId } from './chat-text'
 import { handoffCard } from './handoff-card'
-import { BOT_HANDOFF_RESULT_CHARS, type BotHandoffRecord } from './storage'
+import { BOT_HANDOFF_RESULT_CHARS, type BotHandoffRecord, type BotStorage } from './storage'
 
 const REMOTE_BOTS_CACHE_TTL_MS = 5_000
 const MENTION_REMOTE_TIMEOUT_MS = 2_000
@@ -125,6 +126,7 @@ interface SettledRemoteHandoff {
 interface PersistedRemoteHandoffsFile {
   version: number
   outbound: OutboundRemoteHandoff[]
+  settledInbound?: SettledRemoteHandoff[]
 }
 
 /** Parses persisted `remoteSource` metadata on a receiving host's `BotHandoffRecord`. */
@@ -163,6 +165,8 @@ export interface RemoteBotHandoffsHost {
   readonly deps: BotManagerDeps
   readonly bots: ReadonlyMap<string, Bot>
   readonly handoffs: ReadonlyMap<string, BotHandoffRecord>
+  readonly settlingHandoffs: ReadonlyMap<string, BotHandoffRecord>
+  readonly storage: Pick<BotStorage, 'listHandoffFiles'>
   readonly requests: ReadonlyMap<string, BotRequest>
   now(): number
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
@@ -312,6 +316,33 @@ export function formatHandoffPrompt(params: {
   return `${head}\n${body}\n\n${note}`
 }
 
+function isSettledRecord(raw: unknown): raw is SettledRemoteHandoff {
+  if (!raw || typeof raw !== 'object') return false
+  const record = raw as Partial<SettledRemoteHandoff>
+  return (
+    typeof record.handoffId === 'string' &&
+    record.handoffId.length > 0 &&
+    isBotId(record.botId) &&
+    typeof record.botName === 'string' &&
+    typeof record.botHandle === 'string' &&
+    (record.botSessionId === null || typeof record.botSessionId === 'string') &&
+    (record.requestId === undefined || typeof record.requestId === 'string') &&
+    (record.status === 'completed' || record.status === 'failed') &&
+    (record.summary === null || typeof record.summary === 'string') &&
+    Number.isFinite(record.endedAt) &&
+    (record.files === undefined ||
+      (Array.isArray(record.files) &&
+        record.files.length <= FROM_HANDOFF_MAX_FILES &&
+        record.files.every(
+          (file) =>
+            typeof file?.name === 'string' &&
+            typeof file.path === 'string' &&
+            Number.isSafeInteger(file.bytes) &&
+            file.bytes >= 0,
+        )))
+  )
+}
+
 function parseOutboundRecord(raw: unknown): OutboundRemoteHandoff | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
@@ -411,9 +442,18 @@ export class RemoteBotHandoffs {
       }
       const records = parsed.outbound.map(parseOutboundRecord)
       if (records.some((rec) => !rec)) throw new Error('Invalid remote handoff record')
+      const settled = parsed.settledInbound === undefined ? [] : parsed.settledInbound
+      if (!Array.isArray(settled) || !settled.every(isSettledRecord)) {
+        throw new Error('Invalid settled remote handoff record')
+      }
       // A previous read may have failed while new handoffs started in memory.
       for (const rec of records) {
         if (rec && !this.outbound.has(rec.id)) this.outbound.set(rec.id, rec)
+      }
+      const recent = [...this.settledInbound.values()]
+      this.settledInbound.clear()
+      for (const entry of [...settled.slice(-MAX_SETTLED_RECORDS), ...recent]) {
+        this.rememberSettled(entry)
       }
       this.loaded = true
     } catch (error) {
@@ -433,6 +473,7 @@ export class RemoteBotHandoffs {
     const payload: PersistedRemoteHandoffsFile = {
       version: REMOTE_HANDOFFS_VERSION,
       outbound: [...this.outbound.values()],
+      ...(this.settledInbound.size ? { settledInbound: [...this.settledInbound.values()] } : {}),
     }
     await writeFileAtomic(this.filePath, JSON.stringify(payload, null, 2))
   }
@@ -1033,15 +1074,24 @@ export class RemoteBotHandoffs {
     }
   }
 
+  private rememberSettled(entry: SettledRemoteHandoff): void {
+    this.settledInbound.delete(entry.handoffId)
+    this.settledInbound.set(entry.handoffId, entry)
+    if (this.settledInbound.size > MAX_SETTLED_RECORDS) {
+      const oldest = this.settledInbound.keys().next().value
+      if (oldest) this.settledInbound.delete(oldest)
+    }
+  }
+
   /** Records a settled remote handoff and emits `bot.handoffSettled` back to paired hosts. */
-  noteSettledInbound(
+  async noteSettledInbound(
     handoff: BotHandoffRecord,
     bot: Bot | undefined,
     status: 'completed' | 'failed',
     summary: string | null,
     endedAt: number,
     files: readonly RemoteHandoffFile[],
-  ): void {
+  ): Promise<void> {
     const botName = bot?.name ?? 'Bot'
     const botHandle = bot?.handle ?? handoff.botId
     const entry: SettledRemoteHandoff = {
@@ -1056,11 +1106,8 @@ export class RemoteBotHandoffs {
       endedAt,
       ...(files.length > 0 ? { files: [...files] } : {}),
     }
-    this.settledInbound.set(handoff.id, entry)
-    if (this.settledInbound.size > MAX_SETTLED_RECORDS) {
-      const oldest = this.settledInbound.keys().next().value
-      if (oldest) this.settledInbound.delete(oldest)
-    }
+    this.rememberSettled(entry)
+    await this.persist()
     this.host.deps.emit({
       type: 'bot.handoffSettled',
       handoffId: entry.handoffId,
@@ -1075,9 +1122,12 @@ export class RemoteBotHandoffs {
   }
 
   /** Reads the live or settled state of a remote handoff owned by this Home Host. */
-  readInboundResult(handoffId: string): RemoteAgentHandoffResult {
-    const active = this.host.handoffs.get(handoffId)
-    if (active) {
+  async readInboundResult(handoffId: string): Promise<RemoteAgentHandoffResult> {
+    await this.load()
+    const settled = this.settledInbound.get(handoffId)
+    // Settlement collects files asynchronously after removing the live record.
+    const active = this.host.handoffs.get(handoffId) ?? this.host.settlingHandoffs.get(handoffId)
+    if (!settled && active) {
       return {
         found: true,
         status: 'running',
@@ -1085,18 +1135,42 @@ export class RemoteBotHandoffs {
         ...(active.requestId ? { requestId: active.requestId } : {}),
       }
     }
-    const settled = this.settledInbound.get(handoffId)
     if (settled) {
+      let summary = settled.summary
+      let files = settled.files
+      if (settled.files?.length) {
+        // Recheck the original manifest against the Bot's space, never paths from the file.
+        const available = await this.host.storage
+          .listHandoffFiles(
+            settled.botId,
+            handoffId,
+            this.host.deps.platform,
+            FROM_HANDOFF_MAX_FILES,
+          )
+          .catch(() => [])
+        files = settled.files.filter((file) =>
+          available.some(
+            (item) =>
+              item.path === file.path && item.name === file.name && item.bytes === file.bytes,
+          ),
+        )
+        if (files.length < settled.files.length) {
+          summary = [summary, 'Some handoff files are unavailable on the remote host.']
+            .filter(Boolean)
+            .join('\n')
+        }
+      }
       return {
         found: true,
         status: settled.status,
         botSessionId: settled.botSessionId,
         ...(settled.requestId ? { requestId: settled.requestId } : {}),
-        summary: settled.summary,
+        summary,
         endedAt: settled.endedAt,
-        ...(settled.files ? { files: settled.files } : {}),
+        ...(files?.length ? { files } : {}),
       }
     }
+    if (!this.loaded) throw new HostError('unavailable', 'Remote handoff history is unavailable.')
     return { found: false, status: 'failed' }
   }
 

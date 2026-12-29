@@ -1140,6 +1140,8 @@ describe('HostLink onMessage listener isolation (#11916)', () => {
 })
 
 describe('dialWebSocket and HostLink bounded dial timeouts and stale connect superseding (#12361)', () => {
+  afterEach(() => void vi.useRealTimers())
+
   function makeHungWebSocket() {
     const listeners = new Map<string, Set<() => void>>()
     let closeCalls = 0
@@ -1311,6 +1313,7 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
   })
 
   it('allows wake() and recheckRoutes() to supersede stale connecting attempts without thrashing fresh ones', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const hostKey = await generateKeyPair()
     const key = await generateKeyPair()
     let dials = 0
@@ -1340,7 +1343,7 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     expect(dials).toBe(1)
     link1.wake()
     expect(dials).toBe(1)
-    await new Promise((resolve) => setTimeout(resolve, 45))
+    vi.advanceTimersByTime(45)
     link1.wake()
     await expect.poll(() => link1.state.kind, { timeout: 5_000 }).toBe('connected')
     expect(dials).toBe(2)
@@ -1353,7 +1356,7 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     const link2 = makeLink()
     link2.start()
     expect(dials).toBe(1)
-    await new Promise((resolve) => setTimeout(resolve, 45))
+    vi.advanceTimersByTime(45)
     link2.recheckRoutes()
     await expect.poll(() => link2.state.kind, { timeout: 5_000 }).toBe('connected')
     expect(dials).toBe(2)
@@ -1417,26 +1420,31 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     await expect.poll(() => link.state.kind, { timeout: 5_000 }).toBe('connected')
     expect(link.currentRoute?.key).toBe('relay primary')
 
-    // Start a route comparison where altRoute hangs in dial(); probe() must time out cleanly.
-    routes = [primaryRoute, altRoute]
-    link.recheckRoutes()
-    await expect.poll(() => altDials, { timeout: 5_000 }).toBe(1)
-    await expect.poll(() => altAborted, { timeout: 5_000 }).toBe(1)
+    // The deadline covers the handshake too. Host load must not time out the healthy retry.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      routes = [primaryRoute, altRoute]
+      link.recheckRoutes()
+      await vi.advanceTimersByTimeAsync(39)
+      expect(altDials).toBe(1)
+      expect(altAborted).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(altAborted).toBe(1)
 
-    // Late resolution of the timed-out probe closes its transport immediately.
-    resolveLateProbe(lateProbeTransport)
-    await tick()
-    expect(lateProbeClosed).toBe(1)
+      resolveLateProbe(lateProbeTransport)
+      await tick()
+      expect(lateProbeClosed).toBe(1)
 
-    // Because comparing cleared, a subsequent drained() call runs a new comparison and moves to altRoute.
-    altMode = 'working'
-    let left = false
-    link.drained('relay primary', () => {
-      left = true
-    })
-    await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe('relay alt')
-    expect(left).toBe(false)
-    expect(altDials).toBe(2)
-    link.stop()
+      altMode = 'working'
+      let left = false
+      link.drained('relay primary', () => {
+        left = true
+      })
+      await expect.poll(() => link.currentRoute?.key, { timeout: 5_000 }).toBe('relay alt')
+      expect(left).toBe(false)
+      expect(altDials).toBe(2)
+    } finally {
+      link.stop()
+    }
   })
 })

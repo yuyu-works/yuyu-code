@@ -140,6 +140,100 @@ function costStateLine(
   }
 }
 
+// Import the same logs and real cursors as a pre-upgrade client, without unknown flags.
+async function seedLegacyUsage(): Promise<void> {
+  await stop()
+  const file = path.join(home, 'usage.db')
+  const db = UsageDb.open(file, () => {})
+  await claudeReader.scan({
+    home,
+    env: {},
+    platform: process.platform,
+    signal: new AbortController().signal,
+    cursor: () => null,
+    commit(rows, cursor, totals) {
+      db.write(
+        rows.map((row) => ({ ...row, usageUnknown: false })),
+        cursor,
+        totals,
+      )
+    },
+    plan() {},
+    done() {},
+    log() {},
+  })
+  db.close()
+  const raw = new DatabaseSync(file)
+  raw.exec(`
+    DELETE FROM unsettled;
+    ALTER TABLE usage DROP COLUMN usage_unknown;
+    ALTER TABLE buckets DROP COLUMN unknown_requests;
+    PRAGMA user_version = 11;
+  `)
+  raw.close()
+  openService()
+}
+
+it('corrects a stored zero-output guess and keeps a session spike on repeated full scans', async () => {
+  writeLog('s1', [
+    assistantLine({ id: 'normal', at: T0, input: 12_000, output: 0, stopReason: null }),
+    assistantLine({ id: 'spike', at: T0 + MIN, input: 80_000, output: 12, cacheRead: 10_000 }),
+  ])
+  // Only the database sees both halves of this session together.
+  writeLog('other', [
+    assistantLine({ id: 'next', at: T0 + 2 * MIN, input: 100, output: 20, cacheRead: 10_000 }),
+  ])
+  await seedLegacyUsage()
+  expect(await readTotals()).toMatchObject([{ input: 100, unknownRequests: 2 }])
+  const raw = new DatabaseSync(path.join(home, 'usage.db'))
+  raw.exec(`
+    CREATE TABLE changes_to_spike (flag INTEGER);
+    CREATE TRIGGER track_spike AFTER UPDATE OF usage_unknown ON usage
+    WHEN NEW.key = 'claude:spike' AND OLD.usage_unknown != NEW.usage_unknown
+    BEGIN INSERT INTO changes_to_spike VALUES (NEW.usage_unknown); END;
+  `)
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      await ask({
+        op: 'scan',
+        agents: ['claude-code'],
+        ignoreCursors: ['claude-code'],
+        envs: {},
+        home,
+        platform: process.platform,
+      })
+      expect(await readTotals()).toMatchObject([
+        { requests: 2, unknownRequests: 1, input: 12_100, output: 20, cacheRead: 10_000 },
+      ])
+    }
+    expect(raw.prepare('SELECT * FROM changes_to_spike').all()).toEqual([])
+  } finally {
+    raw.close()
+  }
+})
+
+it('revisits nonzero estimates even with a current cursor and keeps missing logs', async () => {
+  writeLog('s1', [
+    assistantLine({
+      id: 'estimate',
+      at: T0,
+      input: 300,
+      output: 10,
+      usageExtra: { estimated: true },
+    }),
+  ])
+  writeLog('gone', [assistantLine({ session: 'gone', id: 'saved', at: T0, input: 50, output: 5 })])
+  await seedLegacyUsage()
+  rmSync(path.join(home, '.claude', 'projects', '-p', 'gone.jsonl'))
+  expect(await readTotals()).toMatchObject([{ input: 350, requests: 2 }])
+  for (let pass = 0; pass < 2; pass++) {
+    await scan()
+    expect(await readTotals()).toMatchObject([
+      { requests: 1, unknownRequests: 1, input: 50, output: 5 },
+    ])
+  }
+})
+
 describe('generic detection of estimated/unknown gateway usage (#11263)', () => {
   it('excludes zero-output tool_use/content responses from totals and prevents cost-state gap leakage', async () => {
     const toolContent = [{ type: 'tool_use', id: 'tu_1', name: 'Read', input: { file: 'a.ts' } }]

@@ -7,9 +7,8 @@ import type { SideQuote } from '@shared/prompt-stash'
 import { hostOfSessionKey } from '@shared/session-keys'
 import type { SideAccess, SidePassage, SideSessions } from '@shared/side-sessions'
 import type { ThreadState } from '@shared/thread'
-import { deleteSession, renameSession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
-import { toast, undoToast } from '@renderer/components/ui/toast'
+import { toast } from '@renderer/components/ui/toast'
 import {
   addDraftQuote,
   hydrateDraftQuotes,
@@ -37,8 +36,6 @@ import { openSession } from '@renderer/stores/view'
 /** A passage of the main conversation, as its selection gives it. */
 export type AskedPassage = DraftQuoteInput & SidePassage
 
-/** How long a deleted side chat can be brought back. */
-const UNDO_MS = 6_000
 /** The most of a whole side chat that its chip carries. */
 const WHOLE_CHARS = 60_000
 
@@ -239,7 +236,13 @@ async function show(
   seq: number,
   request?: SideQuestion,
 ): Promise<void> {
-  const setup = await loadSides(sessionId)
+  // A fresh quoted draft needs no history. Reuse a known side-capable host unless
+  // a refresh is already under way. Legacy hosts and /btw still need a fresh read.
+  const known = sideWindowOf(sessionId).setup
+  const setup =
+    options.fresh && options.passage && !request && asksHere(known) && !loading.has(sessionId)
+      ? known
+      : await loadSides(sessionId)
   const closed = () =>
     openSeq.get(sessionId) !== seq ||
     pageIsKept(sessionId) ||
@@ -331,12 +334,8 @@ export function pickSide(sessionId: string, sideId: string): void {
   }
 }
 
-const tell = (error: unknown): void => toast(errorMessage(error), undefined, { tone: 'warning' })
-
-export function nameSide(sideId: string, title: string): void {
-  const name = title.trim()
-  if (name) renameSession(sideId, name).catch(tell)
-}
+export const tellSideError = (error: unknown): void =>
+  toast(errorMessage(error), undefined, { tone: 'warning' })
 
 const updatingAccess = new Set<string>()
 
@@ -354,7 +353,7 @@ export async function setSideAccess(sideId: string, access: SideAccess): Promise
     if (now.side.access !== access) upsert({ ...now, side: { ...now.side, access } })
     return true
   } catch (error) {
-    tell(error)
+    tellSideError(error)
     return false
   } finally {
     updatingAccess.delete(sideId)
@@ -374,7 +373,7 @@ export async function keepSide(sessionId: string, sideId: string): Promise<void>
     useSessionsStore.getState().upsert(kept)
     openSession(kept.id, kept.projectPath)
   } catch (error) {
-    tell(error)
+    tellSideError(error)
   }
 }
 
@@ -389,43 +388,6 @@ export async function openApart(sessionId: string): Promise<void> {
   nextOpenSeq(sessionId)
   setSideWindow(sessionId, { open: false, openingFresh: false })
   openSession(apart.id, apart.projectPath)
-}
-
-/** Deletes a side chat once it can no longer be brought back. */
-export function deleteSide(sessionId: string, sideId: string): void {
-  const { byId } = useSessionsStore.getState()
-  if (pageIsKept(sessionId) || pageIsKept(sideId) || byId[sideId]?.side?.of !== sessionId) return
-  const back = (): void =>
-    useSidesStore.setState((s) => ({ leaving: s.leaving.filter((id) => id !== sideId) }))
-  useSidesStore.setState((s) => ({ leaving: [...s.leaving, sideId] }))
-  const [next] = askedAmong(sideChatsOf(byId, sessionId), useSidesStore.getState().leaving)
-  if (next) pickSide(sessionId, next.id)
-  else newSide(sessionId)
-  let kept = false
-  undoToast(
-    { title: i18n.t('session:side.deleted', { name: sideName(byId[sideId]) }) },
-    {
-      label: i18n.t('common:actions.undo'),
-      onClick: () => {
-        kept = true
-        back()
-        pickSide(sessionId, sideId)
-      },
-    },
-    {
-      duration: UNDO_MS,
-      onDismiss: () => {
-        if (kept) return
-        if (
-          pageIsKept(sessionId) ||
-          pageIsKept(sideId) ||
-          useSessionsStore.getState().byId[sideId]?.side?.of !== sessionId
-        )
-          return back()
-        deleteSession(sideId).catch(tell).finally(back)
-      },
-    },
-  )
 }
 
 // Back to the main conversation.
@@ -481,7 +443,7 @@ export async function sumUpSide(sessionId: string, sideId: string): Promise<void
       side: side(sideId, { what: 'summary', ...(whole ? { other: whole } : {}) }),
     })
   } catch (error) {
-    tell(error)
+    tellSideError(error)
   } finally {
     setSideWindow(sessionId, { digesting: null })
   }

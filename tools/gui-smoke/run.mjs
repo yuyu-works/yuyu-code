@@ -153,7 +153,9 @@ writeFileSync(
         sender: { kind: 'routine', id: 'smoke-inbox-routine' },
         agentId: 'claude-code',
         kind: 'failed',
-        renderKind: 'failure',
+        // yuyu: a failure without options renders as a question. An invalid kind
+        // raises a persistent recovery warning before the toast walk starts.
+        renderKind: 'question',
         title: 'Earlier upload timed out',
         context: 'Transient network error on the previous run.',
         times: 2,
@@ -321,7 +323,8 @@ async function walkPages() {
       .locator('button[data-page]')
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-page') ?? ''))
     if (ids.length === 0) throw new Error('the activity bar shows no pages')
-    if (!ids.includes('overview')) throw new Error('the activity bar skipped the Overview or Inbox page')
+    if (!ids.includes('overview'))
+      throw new Error('the activity bar skipped the Overview or Inbox page')
     for (const id of ids) {
       await step(`page: ${id}`, async () => {
         await page.locator(`button[data-page="${id}"]`).click()
@@ -555,7 +558,10 @@ async function walkToast() {
   const remove = page.locator('[data-setting-row="detailed-records"] button:not([role="switch"])')
   await step('settings: advanced › toast', async () => {
     await remove.first().click()
-    const toast = page.locator('[data-toast-id]:not([data-removing])').first()
+    // yuyu: another toast can move to the front as this one closes.
+    const toast = page.locator('[data-toast-id]:not([data-removing])').filter({
+      hasText: locale === 'zh-CN' ? '已删除详细记录' : 'Detailed records deleted',
+    })
     // Playwright clicks only what no other element covers, so a toast under the window fails here.
     await toast.locator('button').last().click()
     await toast.waitFor({ state: 'detached' })

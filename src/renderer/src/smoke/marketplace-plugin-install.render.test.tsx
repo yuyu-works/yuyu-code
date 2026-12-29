@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PluginPlan, PluginSource } from '@shared/plugins'
@@ -13,6 +13,7 @@ import {
 } from '@renderer/features/marketplace/plugin-hooks'
 import { PluginInstallHost } from '@renderer/features/marketplace/plugin-install-host'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
@@ -24,6 +25,26 @@ import { useViewStore } from '@renderer/stores/view'
 
 const SOURCE: PluginSource = { kind: 'kettu', id: 'theme-widgets' }
 const SECOND_SOURCE: PluginSource = { kind: 'kettu', id: 'code-notes' }
+
+// yuyu: inspection declares the platform and the access disclosures shown to the user.
+const INSPECT = { source: SOURCE, platform: 2, shown: ['access'] }
+
+// yuyu: query consent and its buttons in the protected layer, including on dismissal.
+function consent() {
+  for (const root of getProtectedOverlayRoots()) {
+    const dialog = root.querySelector<HTMLElement>('[role="dialog"]')
+    if (dialog) return dialog
+  }
+  return null
+}
+
+function findConsent() {
+  return waitFor(() => {
+    const dialog = consent()
+    if (!dialog) throw new Error('Missing protected plugin consent dialog')
+    return dialog
+  })
+}
 
 function makePlan(token = 'tok-1', title = 'Theme Widgets', source = SOURCE): PluginPlan {
   return {
@@ -208,9 +229,7 @@ it('opens the consent dialog when navigating from list to detail before inspect 
   render(<Harness scope={host.scope} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
-  await waitFor(() =>
-    expect(host.request).toHaveBeenCalledWith('plugins.inspect', { source: SOURCE }),
-  )
+  await waitFor(() => expect(host.request).toHaveBeenCalledWith('plugins.inspect', INSPECT))
 
   // Navigate to detail page while inspect is still running: list unmounts.
   fireEvent.click(screen.getByRole('button', { name: 'Open detail' }))
@@ -226,14 +245,14 @@ it('opens the consent dialog when navigating from list to detail before inspect 
   })
 
   expect(discarded).toEqual([])
-  const dialog = await screen.findByRole('dialog')
+  const dialog = await findConsent()
   expect(dialog.textContent).toContain('Theme Widgets')
   expect(screen.getByTestId('detail-reading').textContent).toBe('idle')
 
   // Canceling discards the staged token.
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(within(consent()!).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(discarded).toEqual(['tok-1']))
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(consent()).toBeNull())
 })
 
 it('shows a reminder toast with Review instead of interrupting when user moved to another page', async () => {
@@ -247,9 +266,7 @@ it('shows a reminder toast with Review instead of interrupting when user moved t
   render(<Harness scope={host.scope} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
-  await waitFor(() =>
-    expect(host.request).toHaveBeenCalledWith('plugins.inspect', { source: SOURCE }),
-  )
+  await waitFor(() => expect(host.request).toHaveBeenCalledWith('plugins.inspect', INSPECT))
 
   // Switch to a session page while inspect is running.
   fireEvent.click(screen.getByRole('button', { name: 'Leave marketplace' }))
@@ -262,16 +279,16 @@ it('shows a reminder toast with Review instead of interrupting when user moved t
 
   // No consent dialog covers the session; a toast names the plugin with a Review action.
   expect(discarded).toEqual([])
-  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(consent()).toBeNull()
   const review = await screen.findByRole('button', { name: 'Review' })
   expect(document.body.textContent).toContain('Theme Widgets')
 
   // Clicking Review opens the confirmation card.
   fireEvent.click(review)
-  const dialog = await screen.findByRole('dialog')
+  const dialog = await findConsent()
   expect(dialog.textContent).toContain('Theme Widgets')
 
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(within(consent()!).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(discarded).toEqual(['tok-away']))
 })
 
@@ -282,9 +299,7 @@ it('shows a failure toast even after leaving the Marketplace when inspect fails'
   render(<Harness scope={host.scope} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
-  await waitFor(() =>
-    expect(host.request).toHaveBeenCalledWith('plugins.inspect', { source: SOURCE }),
-  )
+  await waitFor(() => expect(host.request).toHaveBeenCalledWith('plugins.inspect', INSPECT))
 
   fireEvent.click(screen.getByRole('button', { name: 'Leave marketplace' }))
 
@@ -294,7 +309,7 @@ it('shows a failure toast even after leaving the Marketplace when inspect fails'
   })
 
   await waitFor(() => expect(document.body.textContent).toContain('registry unreachable'))
-  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(consent()).toBeNull()
   expect(host.useMarketplace.getState().busy).toEqual([])
 })
 
@@ -323,14 +338,14 @@ it('discards staged tokens and late in-flight inspections when the window closes
     firstInspect.resolve(makePlan('tok-staged', 'Theme Widgets', SOURCE))
     await firstInspect.promise
   })
-  await screen.findByRole('dialog')
+  await findConsent()
 
   // Window closes: staged token is released immediately.
   act(() => {
     window.dispatchEvent(new Event('pagehide'))
   })
   expect(discarded).toEqual(['tok-staged'])
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(consent()).toBeNull())
 
   // Second inspect resolves after window close: its token is discarded immediately too.
   await act(async () => {
@@ -415,14 +430,14 @@ it('keeps inspecting and waiting plans across hostFilter switches and installs t
     await firstInspect.promise
   })
   expect(discarded).toEqual([])
-  const dialog = await screen.findByRole('dialog')
+  const dialog = await findConsent()
   expect(dialog.textContent).toContain('Theme Widgets')
   expect(dialog.textContent).toContain('Mini')
 
-  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  fireEvent.click(within(consent()!).getByRole('button', { name: 'Install' }))
   await waitFor(() => expect(installedTokens).toEqual(['tok-mini']))
   expect(discarded).toEqual([])
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(consent()).toBeNull())
 
   // Start a second inspect while away on a session, finish so it waits for confirmation, then switch hostFilter.
   fireEvent.click(screen.getByRole('button', { name: 'Install second' }))
@@ -439,10 +454,10 @@ it('keeps inspecting and waiting plans across hostFilter switches and installs t
 
   // Confirmation card still opens on Review and names 'Mini'.
   fireEvent.click(review)
-  const secondDialog = await screen.findByRole('dialog')
+  const secondDialog = await findConsent()
   expect(secondDialog.textContent).toContain('Code Notes')
   expect(secondDialog.textContent).toContain('Mini')
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(within(consent()!).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(discarded).toEqual(['tok-mini-wait']))
 })
 
@@ -484,14 +499,14 @@ it('notifies the user in one toast when a host disconnect drops waiting confirma
     secondInspect.resolve(makePlan('tok-drop-2', 'Code Notes', SECOND_SOURCE))
     await Promise.all([firstInspect.promise, secondInspect.promise])
   })
-  await screen.findByRole('dialog')
+  await findConsent()
 
   // Host disconnects: both staged tokens are discarded, dialog closes, and one combined toast explains why.
   act(() => {
     pluginInstallHostClosed('mini')
   })
   expect(discarded).toEqual(['tok-drop-1', 'tok-drop-2'])
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(consent()).toBeNull())
   await waitFor(() => {
     expect(document.body.textContent).toContain('Theme Widgets')
     expect(document.body.textContent).toContain('Code Notes')
@@ -523,17 +538,15 @@ it('calls PluginAsk onDone when the app-level consent card closes', async () => 
     </HostScopeContext.Provider>,
   )
 
-  await waitFor(() =>
-    expect(requestSpy).toHaveBeenCalledWith('plugins.inspect', { source: SOURCE }),
-  )
+  await waitFor(() => expect(requestSpy).toHaveBeenCalledWith('plugins.inspect', INSPECT))
   await act(async () => {
     inspect.resolve(makePlan('tok-ask', 'Theme Widgets'))
     await inspect.promise
   })
-  await screen.findByRole('dialog')
+  await findConsent()
   expect(onDone).not.toHaveBeenCalled()
 
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(within(consent()!).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
   expect(discarded).toEqual(['tok-ask'])
 })
@@ -546,9 +559,7 @@ it('shows download progress when pluginProgress events arrive and falls back cle
 
   // Before any progress event (older host), reading spins without progress text.
   fireEvent.click(screen.getByRole('button', { name: 'Install from list' }))
-  await waitFor(() =>
-    expect(host.request).toHaveBeenCalledWith('plugins.inspect', { source: SOURCE }),
-  )
+  await waitFor(() => expect(host.request).toHaveBeenCalledWith('plugins.inspect', INSPECT))
   fireEvent.click(screen.getByRole('button', { name: 'Open detail' }))
   expect(screen.getByTestId('detail-reading').textContent).toBe('reading')
   expect(screen.getByTestId('detail-progress').textContent).toBe('none')
@@ -566,6 +577,6 @@ it('shows download progress when pluginProgress events arrive and falls back cle
   })
   expect(screen.getByTestId('detail-reading').textContent).toBe('idle')
   expect(screen.getByTestId('detail-progress').textContent).toBe('none')
-  await screen.findByRole('dialog')
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await findConsent()
+  fireEvent.click(within(consent()!).getByRole('button', { name: 'Cancel' }))
 })

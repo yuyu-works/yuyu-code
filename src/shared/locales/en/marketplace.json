@@ -2571,10 +2571,10 @@
       "displayTagBuiltin": "Built-in",
       "displayTagPrimary": "Primary",
       "displayTagDisconnected": "Disconnected",
-      "displayBuiltinFallback": "Built-in Display",
-      "displayExternalFallback": "External Display {{index}}",
+      "displayBuiltinFallback": "Built-in display",
+      "displayExternalFallback": "External display {{index}}",
       "displayFixedFallback": "Display {{id}}",
-      "displayDisconnectedButton": "{{name}} (Disconnected)",
+      "displayDisconnectedButton": "{{name}} (disconnected)",
       "displayDisconnectedDesc": "Disconnected · temporarily following window focus until reconnected",
       "displayPrimaryMeta": "{{width}} × {{height}} · Primary display",
       "displayMeta": "{{width}} × {{height}}",
@@ -3745,8 +3745,6 @@
     "notOnPlatform": "Not on {{system}}",
     "needYouCount_one": "{{count}} needs you",
     "needYouCount_other": "{{count}} need you",
-    "onComputerHeading_one": "{{count}} item on {{name}}",
-    "onComputerHeading_other": "{{count}} items on {{name}}",
     "otherNotHere": {
       "installItself": "Install on {{name}} itself"
     },

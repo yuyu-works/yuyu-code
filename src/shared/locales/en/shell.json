@@ -18,8 +18,8 @@
   },
   "hostNotice": {
     "silent": "Background not responding",
-    "silentNote": "Sessions don't update for now",
-    "silentNoteFor": "For {{time}}. Sessions don't update for now",
+    "silentNote": "Sessions don’t update for now",
+    "silentNoteFor": "For {{time}}. Sessions don’t update for now",
     "silentIdleNote": "No session is running",
     "silentIdleNoteFor": "For {{time}}. No session is running",
     "interrupts_one": "Restarting interrupts {{count}} session",
@@ -31,7 +31,7 @@
     "wait": "Wait",
     "restarting": "Restarting the background…",
     "stopped": "Background stopped",
-    "stoppedNote": "It couldn't be restarted by itself",
+    "stoppedNote": "It couldn’t be restarted by itself",
     "revoked": "Window disconnected",
     "revokedNote": "Background tasks are not affected. Reload to reconnect."
   },

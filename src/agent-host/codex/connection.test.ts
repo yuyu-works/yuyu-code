@@ -3194,7 +3194,7 @@ describe('approvals', () => {
 
   const special = (value: object, access: string) => ({ path: { type: 'special', value }, access })
   const unlisted =
-    'Part of this request can’t be listed. Ask the agent what it needs before you allow it.'
+    'Some permissions aren’t listed. Ask the agent what it needs before allowing this request.'
 
   it('lists every form of access Codex 0.179 asks for, each once', async () => {
     const permissions = {
@@ -7451,6 +7451,20 @@ describe('managed Codex relay', () => {
     expect.soft(leaked).toBe(false)
     expect.soft(JSON.stringify(logs).includes(marker)).toBe(false)
     expect(JSON.stringify(target.thread()).includes(marker)).toBe(false)
+  })
+
+  it('reports config read memory pressure without echoing config values', async () => {
+    const { server, connection, value, logs } = await connect()
+    const marker = 'synthetic-private-config'
+    const traffic: unknown[] = []
+    value.traffic = (_, message) => traffic.push(message)
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32603, `Cannot allocate memory while reading ${marker}`)
+    })
+    await connection.newSession('/project', { mcpServers: [] })
+    expect(logs.some((line) => line.includes('temporary memory pressure'))).toBe(true)
+    expect(JSON.stringify([logs, traffic])).not.toContain(marker)
+    connection.close()
   })
 
   it('keeps relay credentials out of traffic, errors and session snapshots', async () => {

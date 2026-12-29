@@ -9,7 +9,11 @@ import {
 } from 'react'
 import { DragDropProvider, PointerSensor, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
-import { ArrowReloadHorizontalIcon, ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowReloadHorizontalIcon,
+  ArrowRight01Icon,
+  PieChartIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PlanLimit } from '@shared/agent-host'
 import { formatPlanCardAmountRows, resolvePlanCardFaceLayout } from '@shared/plan-limits'

@@ -112,7 +112,9 @@ export async function sendFileSelectionNote({
       sent: text,
       beforeSend: ({ again, switching }) => {
         // One sent again may be in the thread already.
-        message.current = followMessage(sessionId, content, { shown: optimistic && !again && !switching })
+        message.current = followMessage(sessionId, content, {
+          shown: optimistic && !again && !switching,
+        })
       },
       onArrived,
     })

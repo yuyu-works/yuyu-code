@@ -8189,7 +8189,8 @@ describe('bundled 44-provider catalog, single-address detection, and protocol er
     // refreshModels keeps non-ASCII and space-containing IDs while filtering out control chars/NULs.
     await library.refreshModels({ providerIds: [created.id], force: true })
     const refreshed = library.get(created.id)!
-    expect(refreshed.models.map((m) => m.id)).toEqual([cjkSpacedId, asciiSpacedId])
+    // yuyu: The menu ranks Opus before Sonnet and keeps both gateway IDs verbatim.
+    expect(refreshed.models.map((m) => m.id)).toEqual([asciiSpacedId, cjkSpacedId])
 
     // RPC validators consistently accept non-ASCII/space model IDs and reject control chars/NULs.
     expect(

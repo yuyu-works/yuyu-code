@@ -1624,7 +1624,7 @@
       "readInProject": "Read {{path}} in the project folder",
       "writeInProject": "Write {{path}} in the project folder",
       "denyInProject": "No access to {{path}} in the project folder",
-      "unlisted": "Part of this request can’t be listed. Ask the agent what it needs before you allow it.",
+      "unlisted": "Some permissions aren’t listed. Ask the agent what it needs before allowing this request.",
       "permissionsTitle": "More permissions",
       "elicitationTitle": "{{server}} asks to continue",
       "mcpToolTitle": "{{server}}: {{tool}}",
@@ -1848,7 +1848,7 @@
     },
     "agentPreset": {
       "name": "Agent preset",
-      "description": "Choose the agent's tools and how it works for new sessions",
+      "description": "Choose the agent’s tools and how it works for new sessions",
       "locked": "Fixed after the session starts; start a new session to use another preset.",
       "group": {
         "builtIn": "Built-in",

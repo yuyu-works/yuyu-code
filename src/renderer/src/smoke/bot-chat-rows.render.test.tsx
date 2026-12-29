@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, getByRole } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
@@ -187,7 +187,9 @@ describe("a Bot's chat rows", () => {
 
     // Private or Bot-workspace work stays reachable under the Bot row, with the main chat first.
     act(() => setWork('Fix the build', { status: 'running' }))
-    expect(toggle()?.textContent).toBe('1')
+    // yuyu: the visible work count retains its unit, as in the released sidebar.
+    expect(toggle()?.querySelector('.kettu-bot-row__count')?.textContent).toBe('1')
+    expect(toggle()?.textContent).toBe('1 task')
     expect(toggle()?.getAttribute('aria-label')).toContain('1 task')
     expect(titles(container)).toEqual(['Main chat', 'Fix the build'])
     expect(row('Main chat')?.querySelector('[role="img"][aria-label="Running"]')).toBeNull()
@@ -426,6 +428,11 @@ describe("a Bot's chat rows", () => {
       chats: [chat('main', null, 'main')],
     })
     const { botRow } = await mount()
+    expect(botRow().title).toContain('@release-bot')
+    expect(getByRole(botRow().parentElement!, 'button', { name: /@release-bot/ })).toBe(botRow())
+    expect(botRow().querySelector('.kettu-bot-row__handle')?.classList).toContain(
+      '@max-[17.5em]/kettu-bots:sr-only',
+    )
     expect(botRow().querySelector('.kettu-bot-row__handle')?.textContent).toBe('@release-bot')
     expect(botRow().querySelector('.kettu-bot-row__sub')?.textContent).toBe('Ready to chat')
     expect(botRow().querySelector('.kettu-bot-row__agent')).not.toBeNull()

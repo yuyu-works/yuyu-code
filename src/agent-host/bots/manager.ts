@@ -1287,6 +1287,8 @@ export class BotManager {
       rememberIgnoredRemoteSession: (req) => this.rememberIgnoredRemoteSession(req),
     })
     this.remoteHandoffs = new RemoteBotHandoffs({
+      settlingHandoffs: this.settlingHandoffs,
+      storage: this.storage,
       deps: this.deps,
       bots: this.bots,
       handoffs: this.handoffs,
@@ -18060,7 +18062,9 @@ export class BotManager {
 
     const request = this.findLatestRequestForSession(null, update.sessionId)
     if (!request) return
-    if (update.origin !== undefined && update.origin !== 'bot_work') {
+    // A Bot-bound run keeps its routine origin throughout the run, including while asking.
+    const routineRun = update.origin === 'routine' && request.source.kind === 'routine'
+    if (update.origin !== undefined && update.origin !== 'bot_work' && !routineRun) {
       await this.settleDetachedWorkSession(update.sessionId)
       return
     }
@@ -22579,6 +22583,10 @@ export class BotManager {
           this.endedHandoffPrompts.delete(oldest)
         }
       }
+      if (handoff.remoteSource && report) {
+        const files = handoffFiles.map(({ name, path, bytes }) => ({ name, path, bytes }))
+        await this.remoteHandoffs.noteSettledInbound(handoff, bot, status, summary, endedAt, files)
+      }
       if (persist) {
         await this.persistHandoffs()
       }
@@ -22593,10 +22601,6 @@ export class BotManager {
       })
       if (handoff.remoteSource) {
         this.settlingHandoffs.delete(handoff.id)
-        if (report) {
-          const files = handoffFiles.map(({ name, path, bytes }) => ({ name, path, bytes }))
-          this.remoteHandoffs.noteSettledInbound(handoff, bot, status, summary, endedAt, files)
-        }
         await this.emitHandoffBots(handoff)
         return
       }

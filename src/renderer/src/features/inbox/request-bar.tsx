@@ -1,13 +1,8 @@
-// Lightweight startup gate for the docked Request Bar. Stays mounted in the sidebar so
-// pending requests appear immediately, while lazy-loading the bar body and RequestCard
-// only when a request is actually waiting or the card / undo bar is active.
-
-import { hasOwnBlockingTaskNeed } from '@shared/home-inbox'
+// Keep the inbox store, styles and controls off the startup path when nothing needs attention.
+import { useState } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
-import { useTasksStore } from '@renderer/stores/tasks'
-import { useInboxUiStore } from './inbox-store'
+import { useOverviewCount } from '@renderer/features/overview/use-overview'
 
 const LazyRequestBarBody = lazyPart(() => import('./request-bar-body'))
 
@@ -16,21 +11,13 @@ export function RequestBar({
 }: {
   variant?: 'activity' | 'classic' | 'narrow'
 }) {
-  const hasWaitingSessions = useSessionsStore((s) => waitingSessionSummaries(s.byId).length > 0)
-  const hasWaitingTasks = useTasksStore((s) => {
-    for (const task of Object.values(s.summaries)) {
-      if (hasOwnBlockingTaskNeed(task)) return true
-    }
-    return false
-  })
-  const open = useInboxUiStore((s) => s.requestCardOpen)
-  const hasUndo = useInboxUiStore((s) => s.requestCardHasUndo)
-
-  if (!hasWaitingSessions && !hasWaitingTasks && !open && !hasUndo) return null
+  const waiting = useOverviewCount()
+  const [keepOpen, setKeepOpen] = useState(false)
+  if (!waiting && !keepOpen) return null
 
   return (
     <PartBoundary>
-      <LazyRequestBarBody variant={variant} />
+      <LazyRequestBarBody variant={variant} onOpenChange={setKeepOpen} />
     </PartBoundary>
   )
 }

@@ -44,6 +44,7 @@ import {
   type RemoteDesktopNoticeCode,
   type RemoteDesktopQuality,
   type RemoteDesktopRouteKind,
+  type RemoteDesktopSessionStats,
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
@@ -1242,7 +1243,8 @@ function startConnection(
         break
       case 'session.stats': {
         if (!entry.metrics.hostDue(transport.monotonicMs())) break
-        const { type: _type, ...hostStats } = msg
+        const hostStats: RemoteDesktopSessionStats & { type?: string } = { ...msg }
+        delete hostStats.type
         commitSnapshot(entry, { hostStats })
         break
       }

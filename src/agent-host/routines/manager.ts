@@ -447,7 +447,11 @@ export class RoutinesManager {
     turnEnded: (sessionId, result) => this.turnEnded(sessionId, result),
     childWorkSettled: (sessionId) => this.settleWaitingRun(sessionId),
     sessionArchived: (sessionId) => this.sessionArchived(sessionId),
-    isRunActive: (sessionId) => this.liveOfSession(sessionId) !== null,
+    isRunActive: (sessionId) => {
+      const live = this.liveOfSession(sessionId)
+      // A stopped run stays indexed until deletion has checked which sessions to keep.
+      return live !== null && !live.deletedElsewhere
+    },
     sessionGone: (sessionId) => this.sessionGone(sessionId),
     routineName: (routineId) => this.routines.get(routineId)?.name ?? null,
     currentRunRoutine: (id, agentId) => {

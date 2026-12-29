@@ -448,6 +448,8 @@
 /* ---------- Request card popover ---------- */
 .k-ib-pop {
   position: fixed;
+  overflow: auto;
+  overflow-wrap: anywhere;
   z-index: 45;
   width: min(440px, calc(100vw - 24px));
   padding: 14px;
@@ -560,6 +562,8 @@
 }
 
 .k-ib-ask__label {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   flex: 1 1 auto;
   min-width: 0;
   font-weight: var(--weight-semibold);
@@ -585,9 +589,7 @@
 
 .k-ib-ask__code {
   display: block;
-  max-height: 120px;
   margin: 7px 0 0 25px;
-  overflow-y: auto;
   font-family: var(--font-mono);
   font-size: calc(12.5px * var(--ui-scale));
   line-height: 1.6;
@@ -597,6 +599,7 @@
 }
 
 .k-ib-note {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: flex-start;
   gap: 9px;
@@ -726,6 +729,7 @@
 /* Request card footer & shared buttons */
 .k-ib-pop__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 13px;
@@ -836,7 +840,9 @@
   color: var(--success);
 }
 
-.k-ib-last__title {
+.k-ib-last__title,
+.k-ib-last__label {
+  min-width: 0;
   overflow: hidden;
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;

@@ -17,6 +17,7 @@ import type { RemoteHostBots } from '@shared/bot-remote-handoff'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
 import { BotManager } from './manager'
+import { BotStorage } from './storage'
 import type { BotSessionBridge } from './manager-deps'
 import {
   botToolsCrossHostDeps,
@@ -481,19 +482,78 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
     const log = vi.fn()
     try {
       await mkdir(path.dirname(file))
-      const host = { deps: { userDataPath, log } } as unknown as RemoteBotHandoffsHost
-      for (const bad of ['{', '{"version":1,"outbound":[{}]}', '{"version":2,"outbound":[]}']) {
+      const host = {
+        deps: { userDataPath, log },
+        handoffs: new Map(),
+        settlingHandoffs: new Map(),
+      } as unknown as RemoteBotHandoffsHost
+      for (const bad of [
+        '{',
+        '{"version":1,"outbound":[{}]}',
+        '{"version":2,"outbound":[]}',
+        '{"version":1,"outbound":[],"settledInbound":[{}]}',
+      ]) {
         await writeFile(file, bad)
         const remote = new RemoteBotHandoffs(host)
         await remote.load()
+        await expect(remote.readInboundResult('missing')).rejects.toMatchObject({
+          code: 'unavailable',
+        })
         await remote['persist']()
         expect(await readFile(file, 'utf8')).toBe(bad)
         await rm(file)
         await remote.load()
+        expect(await remote.readInboundResult('missing')).toEqual({
+          found: false,
+          status: 'failed',
+        })
         await remote['persist']()
         expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, outbound: [] })
       }
       expect(log).toHaveBeenCalled()
+    } finally {
+      await rm(userDataPath, { recursive: true, force: true })
+    }
+  })
+
+  it('loads older remote state and retains only the most recent 200 inbound results', async () => {
+    const userDataPath = await mkdtemp(path.join(os.tmpdir(), 'remote-handoff-'))
+    const file = path.join(userDataPath, 'state', 'bots-remote-handoffs.json')
+    const host = {
+      deps: { userDataPath, log: vi.fn() },
+      handoffs: new Map(),
+      settlingHandoffs: new Map(),
+    } as unknown as RemoteBotHandoffsHost
+    try {
+      await mkdir(path.dirname(file))
+      const old = { version: 1, outbound: [] }
+      await writeFile(file, JSON.stringify(old))
+      const previous = new RemoteBotHandoffs(host)
+      await previous.load()
+      expect(await previous.readInboundResult('ho-0')).toMatchObject({ found: false })
+      const settledInbound = Array.from({ length: 201 }, (_, i) => ({
+        handoffId: `ho-${i}`,
+        botId: 'bot-123456',
+        botName: 'Helper',
+        botHandle: 'helper',
+        botSessionId: null,
+        status: 'failed',
+        summary: 'Cancelled',
+        endedAt: i,
+      }))
+      await writeFile(file, JSON.stringify({ ...old, settledInbound }))
+      const remote = new RemoteBotHandoffs(host)
+      await remote.load()
+      expect(await remote.readInboundResult('ho-0')).toMatchObject({ found: false })
+      expect(await remote.readInboundResult('ho-1')).toMatchObject({ found: true })
+      expect(await remote.readInboundResult('ho-200')).toMatchObject({
+        found: true,
+        status: 'failed',
+        summary: 'Cancelled',
+        endedAt: 200,
+      })
+      await remote['persist']()
+      expect(JSON.parse(await readFile(file, 'utf8')).settledInbound).toHaveLength(200)
     } finally {
       await rm(userDataPath, { recursive: true, force: true })
     }
@@ -505,19 +565,21 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
     const sessionsA = makeFakeSessionBridge()
     const sessionsB = makeFakeSessionBridge()
     const eventsB: HostEvent[] = []
-    const mgrB = new BotManager({
-      userDataPath: tmpB,
-      platform: 'darwin',
-      hostId: () => 'host-b',
-      hostName: () => 'Host B',
-      settings: () => makeHostSettings(),
-      projects: () => [],
-      agents: () => [fakeAgent('codex', 'Codex')],
-      sessions: sessionsB.bridge,
-      emit: (event) => eventsB.push(event),
-      log: () => {},
-    })
+    const startB = (): BotManager =>
+      new BotManager({
+        userDataPath: tmpB,
+        platform: 'darwin',
+        hostId: () => 'host-b',
+        hostName: () => 'Host B',
+        settings: () => makeHostSettings(),
+        projects: () => [],
+        agents: () => [fakeAgent('codex', 'Codex')],
+        sessions: sessionsB.bridge,
+        emit: (event) => eventsB.push(event),
+        log: () => {},
+      })
 
+    let mgrB = startB()
     const remoteBridgeA = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
       if (call.kind === 'list_remote_bots') {
         const list = await mgrB.list()
@@ -735,6 +797,11 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
       )
       expect(handed2.isError).toBeUndefined()
       const workSessionB2 = sessionsB.createdWork[1]!.sessionId
+      const { handoffId } = sessionsA.handoffEntries[1]!.entry as { handoffId: string }
+      const dir = new BotStorage(tmpB, () => {}).handoffFilesDir(remoteHelper.id, handoffId)
+      await mkdir(dir, { recursive: true })
+      await writeFile(path.join(dir, 'result.txt'), 'done')
+      await writeFile(path.join(dir, 'other.txt'), 'more')
       sessionsB.workReplies.set(workSessionB2, 'Recovered after reconnect.')
       await mgrB.onLocalSessionUpdate({
         sessionId: workSessionB2,
@@ -742,10 +809,31 @@ describe('End-to-end two-host BotManager cross-host handoff and explicit work ru
         permissionCount: 0,
         lastTurnEndedAt: Date.now() + 2_000,
       })
-      // Deliberately drop the bot.handoffSettled event and trigger host_online instead.
+      // A misses the event. B restarts before A comes back online.
+      const before = await mgrB.readRemoteAgentHandoffResult(handoffId)
+      expect(before.files).toHaveLength(2)
+      await mgrB.dispose()
+      mgrB = startB()
+      await mgrB.load()
+      expect(await mgrB.readRemoteAgentHandoffResult(handoffId)).toEqual(before)
       await mgrA.onRemoteEvent({ kind: 'host_online', hostId: 'host-b', hostName: 'Host B' })
       expect(sessionsA.deliveredReports).toHaveLength(2)
       expect(sessionsA.deliveredReports[1]!.text).toContain('Recovered after reconnect.')
+      expect(sessionsA.deliveredReports[1]!.from.handoff).toMatchObject({
+        status: 'completed',
+        files: before.files,
+      })
+      await rm(path.join(dir, 'other.txt'))
+      const partial = await mgrB.readRemoteAgentHandoffResult(handoffId)
+      expect(partial.status).toBe('completed')
+      expect(partial.summary).toContain('Recovered after reconnect.')
+      expect(partial.summary).toContain('unavailable')
+      expect(partial.files).toMatchObject([{ name: 'result.txt', bytes: 4 }])
+      await rm(path.join(dir, 'result.txt'))
+      const missing = await mgrB.readRemoteAgentHandoffResult(handoffId)
+      expect(missing.status).toBe('completed')
+      expect(missing.summary).toContain('unavailable')
+      expect(missing.files).toBeUndefined()
     } finally {
       await Promise.all([mgrA.dispose(), mgrB.dispose()])
       await Promise.all([

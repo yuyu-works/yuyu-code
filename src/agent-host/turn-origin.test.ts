@@ -200,6 +200,8 @@ const NAMED_IN: Record<TurnSource, string[]> = {
     'sessions.ts launchOneUpdateAutoResume',
     'sessions.ts queue',
     'sessions.ts resumeInterrupted',
+    // Kimi generates this continuation when the user resumes a goal.
+    'sessions.ts resumePrompt',
     'sessions.ts retryInternal',
     'sessions.ts retryWithSwitchAgent',
   ],

@@ -86,8 +86,7 @@ import type {
   StopReason,
 } from './thread'
 import type { TurnOrigin } from './turn-origin'
-import { HOME_FOLDER } from '@shared/yuyu/brand'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { HOME_FOLDER, PRODUCT_NAME } from './yuyu/brand'
 
 export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
 export type { BotCardFields } from './bot-card-fields'

@@ -100,6 +100,7 @@ import {
 } from './app-sidebar'
 import { PinnedDropSlot, PinnedSectionBody, PinnedSectionMenuItems } from './pinned-section'
 import { usePinnedSectionModel } from './use-pinned-section-model'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { CompletedSelectionBar } from './completed-pick'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
@@ -1181,6 +1182,7 @@ export function ActivityPanel() {
       )}
 
       <div className="kettu-ab-panel__foot">
+        <RequestBar variant="activity" />
         <CompletedSelectionBar />
         <SidebarNotices />
         <HostFootBar />

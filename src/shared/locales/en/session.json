@@ -1097,7 +1097,7 @@
     "cancelledIdle": "Automatic compaction while idle cancelled",
     "completedThreshold": "Context compacted automatically at threshold",
     "inProgressThreshold": "Context reached threshold, compacting automatically…",
-    "failedThreshold": "Couldn't compact the context automatically at threshold",
+    "failedThreshold": "Couldn’t compact the context automatically at threshold",
     "cancelledThreshold": "Automatic compaction at threshold cancelled",
     "completedByUser": "Context compacted at your request",
     "failed": "Couldn't compact the context",
@@ -1241,7 +1241,7 @@
     "pause": "Pause goal",
     "cancel": "Cancel",
     "inheritedTitle": "Inherited goal paused",
-    "inheritedHint": "From an earlier session · won't auto-continue until resumed",
+    "inheritedHint": "From an earlier session · won’t auto-continue until resumed",
     "resume": "Resume goal",
     "clear": "Clear goal"
   },

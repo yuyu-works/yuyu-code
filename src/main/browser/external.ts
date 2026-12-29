@@ -5982,7 +5982,8 @@ export class ExternalBrowserManager {
     const byDisplay = connections.filter(
       (conn) =>
         normalizeTargetLabel(this.extensionDisplayName(conn)) === normalized ||
-        normalizeTargetLabel(browserProfileLabel(conn.browserName, conn.profileName)) === normalized ||
+        normalizeTargetLabel(browserProfileLabel(conn.browserName, conn.profileName)) ===
+          normalized ||
         extensionDisplayAliases(conn).has(normalized),
     )
     if (byDisplay.length === 1) return { kind: 'extension', conn: byDisplay[0]! }

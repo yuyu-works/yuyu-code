@@ -187,9 +187,9 @@ function State({
     return (
       <Badge variant="attention" className="min-w-0 shrink">
         {status.sideOrigin === 'waiting' && (
-          <Glyph icon={BubbleChatQuestionIcon} size={12} className="shrink-0 text-tertiary" />
+          <Glyph icon={BubbleChatQuestionIcon} size={12} className="shrink-0" />
         )}
-        <span className="truncate font-medium text-secondary">
+        <span className="truncate">
           {status.sideOrigin === 'waiting'
             ? sideStatusLabel(t, 'waiting', status.waiting)
             : t('indicator.waiting', { count: status.waiting })}

@@ -1,4 +1,4 @@
-import { compareVersions, VERSION } from '../market-publish'
+import { compareVersions, VERSION } from '../version'
 
 // The Kettu release this app is built on. Kettu's harness manifest, plugins and native plugins
 // name the Kettu versions they work with, and Yuyu Code numbers its own releases from 0.1.0, so
@@ -7,10 +7,10 @@ import { compareVersions, VERSION } from '../market-publish'
 // tools/yuyu/sync-upstream.mjs writes both constants when it merges a release.
 
 /** The release's version, without the `v` of its tag. */
-export const KETTU_VERSION = '0.1.110'
+export const KETTU_VERSION = '0.1.112'
 
 /** The commit that release was built from: `main` in tools/yuyu/upstream-bases.json. */
-export const KETTU_COMMIT = '99d56daa6ee4b95e3397f98008198e5e4474fcc2'
+export const KETTU_COMMIT = 'b72a0ba6428f646149afeeb6341175d8a4e7a7e1'
 
 /**
  * The first Yuyu Code release with what came in after Kettu 0.1.96, up to 0.1.107. Kettu tells what

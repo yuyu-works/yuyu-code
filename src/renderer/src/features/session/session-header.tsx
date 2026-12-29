@@ -1,5 +1,5 @@
 import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { resolveBotSessionTargetId } from '@shared/bot-nav'
@@ -12,11 +12,9 @@ import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
 import { usePaneDragSource } from '@renderer/features/split/session-drag-model'
 import { PrBarChip } from '@renderer/features/git/pr-bar-chip'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-tools'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
@@ -80,52 +78,16 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { backToSession } from '@renderer/features/bots/open-bot-chat'
 import { botRequestHost } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
 
+export { ParentLink } from './parent-link'
+
 /** What the bar's hover highlight glides between, in each of its groups. */
 const BAR_ITEMS = '.ks-crumb, .ks-title, .ks-title-more, .ks-chip'
 const BAR_GLIDE = 'rounded-[7px] bg-hover'
-
-/** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
-export function ParentLink({ parent }: { parent: SessionSummary }) {
-  const { t } = useTranslation('session')
-  const title = sessionTitle(parent)
-  const label = t('subSession.back', { title })
-  return (
-    <>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="quiet"
-              size="compact"
-              aria-label={label}
-              className="ks-crumb h-6.5 min-w-16 shrink-1000 justify-start gap-1.5 pr-2 pl-1 font-normal"
-              onClick={() => backToSession(parent)}
-            />
-          }
-        >
-          <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
-          <AgentMark
-            agent={parent.agentId}
-            size={14}
-            hostId={hostOfSession(parent)}
-            className="shrink-0"
-          />
-          <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
-      <span aria-hidden className="mx-1.5 shrink-0 text-ui text-border-strong">
-        /
-      </span>
-    </>
-  )
-}
 
 /** A Bot's work session starts its top bar with the Bot, which goes back to the Bot's page. */
 function BotCrumb({ summary }: { summary: SessionSummary }) {

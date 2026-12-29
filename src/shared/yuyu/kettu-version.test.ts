@@ -14,6 +14,7 @@ import {
   KETTU_VERSION,
   SINCE_KETTU_0_1_107,
   SINCE_KETTU_0_1_109,
+  SINCE_KETTU_0_1_112,
 } from './kettu-version'
 
 const bases = JSON.parse(
@@ -38,6 +39,12 @@ describe('the Kettu release this app is built on', () => {
 })
 
 describe('hostKnownSince', () => {
+  it('requires a Yuyu host with the capabilities introduced in Kettu 0.1.112', () => {
+    expect(hostKnownSince('0.1.112', SINCE_KETTU_0_1_112)).toBe(false)
+    expect(hostKnownSince('0.2.18', SINCE_KETTU_0_1_112)).toBe(false)
+    expect(hostKnownSince('0.2.19', SINCE_KETTU_0_1_112)).toBe(true)
+  })
+
   it('treats missing, placeholder, malformed, and pre-release versions as older (fail-closed)', () => {
     for (const version of [
       undefined,

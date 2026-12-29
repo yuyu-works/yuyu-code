@@ -28,6 +28,7 @@ import {
   hasExplicitUnknownUsage,
   hasGeneratedOutputContent,
   isZeroOutputUnknownUsage,
+  UNKNOWN_ZERO_OUTPUT_MIN_INPUT,
 } from '../unknown-usage'
 import { discoverExtraClaudeHomes } from './discovery'
 
@@ -474,6 +475,16 @@ async function readLog(
       row.usageUnknown = true
       rows.push(row)
       continue
+    }
+    // Only a complete original transcript can disprove the stored zero-output guess.
+    // Session detection below can still override this before the row reaches the database.
+    if (
+      start === 0 &&
+      !row.copied &&
+      row.output === 0 &&
+      row.input >= UNKNOWN_ZERO_OUTPUT_MIN_INPUT
+    ) {
+      row.usageUnknown = false
     }
     // Requests that end without a stop_reason still count when they used anything.
     if (row.input > 0 || row.output > 0 || row.cacheRead > 0 || row.cacheWrite > 0) rows.push(row)

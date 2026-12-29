@@ -153,6 +153,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.ContextEstimates
 import com.anzhiyu.yuyucode.kit.model.ContextList
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
@@ -2579,7 +2580,7 @@ fun SessionInfoSheet(
                 ) {
                     listDetail.items.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                        val row = formatContextListItem(item)
+                        val row = formatContextListItem(item, listName = listDetail.name)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3812,12 +3813,37 @@ internal data class ContextListItemDisplay(
     val detail: String?,
 )
 
-/** Display text for a context breakdown list row: built-in Yuyu Code tools use brand names and omit `kettu`. */
-internal fun formatContextListItem(item: ContextList.Item): ContextListItemDisplay {
-    val shown = McpCall.displayTitle(item.name)
-    val isBuiltin = shown != item.name
-    return ContextListItemDisplay(
-        name = shown,
-        detail = if (isBuiltin) null else item.detail?.takeIf { it.isNotBlank() },
-    )
+private val CONTEXT_WRAPPED_KETTU = Regex("^mcp__?kettu_")
+private val CONTEXT_BUILTIN_SERVER = Regex("""^kettu(?:-kettu(?:-\d+)?)?$""")
+
+/** Display text for a context breakdown list row: checks server detail first, then falls back to name. */
+internal fun formatContextListItem(
+    item: ContextList.Item,
+    listName: String? = null,
+): ContextListItemDisplay {
+    val detail = item.detail?.takeIf { it.isNotBlank() }
+    val isMcpList = listName == null || listName.contains("mcp", ignoreCase = true)
+    if (!isMcpList) {
+        return ContextListItemDisplay(name = item.name, detail = detail)
+    }
+    if (detail != null) {
+        // Rule 3: when a server name is given, decide solely from the server name.
+        // Codex's kettu-kettu(-N) aliases count as built-in only in usage/context lists.
+        if (CONTEXT_BUILTIN_SERVER.matches(detail)) {
+            val parsed = McpCall.of(item.name, strict = true)?.singleOrNull()?.takeIf { it.server == McpCall.KETTU }
+                ?: McpCall.of(item.name.replaceFirst(CONTEXT_WRAPPED_KETTU, "kettu: "), strict = true)
+                    ?.singleOrNull()?.takeIf { it.server == McpCall.KETTU }
+            val toolName = parsed?.tool ?: item.name
+            return ContextListItemDisplay(name = McpCall.builtinTitle(toolName), detail = null)
+        }
+        return ContextListItemDisplay(name = item.name, detail = detail)
+    }
+    if (CONTEXT_BUILTIN_SERVER.matches(item.name)) {
+        return ContextListItemDisplay(name = YuyuBrand.shownName(YuyuStrings.isChinese()), detail = null)
+    }
+    val shownTool = McpCall.displayTitle(item.name)
+    if (shownTool != item.name) {
+        return ContextListItemDisplay(name = shownTool, detail = null)
+    }
+    return ContextListItemDisplay(name = item.name, detail = null)
 }

@@ -1481,7 +1481,7 @@ export function formatAgentInboxFollowUpPrompt(
     const note = answer.text?.trim()
     const noteLine = note ? `\nUser note: ${note}` : ''
     return (
-      `Inbox response to "${item.title}" (${item.id}):\n` +
+      `Overview response to "${item.title}" (${item.id}):\n` +
       `${lines.join('\n')}${noteLine}\n` +
       'Continue based on these answers.'
     )
@@ -1502,19 +1502,19 @@ export function formatAgentInboxFollowUpPrompt(
   if (item.kind === 'default_chosen') {
     if (optionDesc) {
       return (
-        `Inbox response to "${item.title}" (${item.id}): you proceeded with the default, ` +
+        `Overview response to "${item.title}" (${item.id}): you proceeded with the default, ` +
         `and the user selected ${optionDesc}.${noteLine}\n` +
         'Update the work to match their selection.'
       )
     }
     if (answer === 'decline') {
       return (
-        `Inbox response to "${item.title}" (${item.id}): the user declined the default choice.${noteLine}\n` +
+        `Overview response to "${item.title}" (${item.id}): the user declined the default choice.${noteLine}\n` +
         'Revert or adjust the default choice based on their feedback.'
       )
     }
     return (
-      `Inbox response to "${item.title}" (${item.id}): the user followed up on your default choice.${noteLine}\n` +
+      `Overview response to "${item.title}" (${item.id}): the user followed up on your default choice.${noteLine}\n` +
       'Review their note and update the work accordingly.'
     )
   }
@@ -1522,24 +1522,24 @@ export function formatAgentInboxFollowUpPrompt(
   if (item.kind === 'hand_off') {
     if (optionDesc) {
       return (
-        `Inbox response to hand-off "${item.title}" (${item.id}): the user chose ${optionDesc}.${noteLine}\n` +
+        `Overview response to hand-off "${item.title}" (${item.id}): the user chose ${optionDesc}.${noteLine}\n` +
         'Continue from this hand-off response.'
       )
     }
     if (answer === 'approve') {
       return (
-        `Inbox response to hand-off "${item.title}" (${item.id}): the user confirmed the step${labelSuffix}.${noteLine}\n` +
+        `Overview response to hand-off "${item.title}" (${item.id}): the user confirmed the step${labelSuffix}.${noteLine}\n` +
         'Continue with the next steps.'
       )
     }
     if (answer === 'decline') {
       return (
-        `Inbox response to hand-off "${item.title}" (${item.id}): the user declined the hand-off step${labelSuffix}.${noteLine}\n` +
+        `Overview response to hand-off "${item.title}" (${item.id}): the user declined the hand-off step${labelSuffix}.${noteLine}\n` +
         'Stop or propose an alternative path.'
       )
     }
     return (
-      `Inbox response to hand-off "${item.title}" (${item.id}): the user replied.${noteLine}\n` +
+      `Overview response to hand-off "${item.title}" (${item.id}): the user replied.${noteLine}\n` +
       'Continue based on their reply.'
     )
   }
@@ -1547,18 +1547,18 @@ export function formatAgentInboxFollowUpPrompt(
   if (item.kind === 'failed') {
     if (optionDesc) {
       return (
-        `Inbox response to failure "${item.title}" (${item.id}): the user chose recovery option ${optionDesc}.${noteLine}\n` +
+        `Overview response to failure "${item.title}" (${item.id}): the user chose recovery option ${optionDesc}.${noteLine}\n` +
         'Proceed with that recovery action.'
       )
     }
     if (answer === 'approve') {
       return (
-        `Inbox response to failure "${item.title}" (${item.id}): the user asked to retry / recover${labelSuffix}.${noteLine}\n` +
+        `Overview response to failure "${item.title}" (${item.id}): the user asked to retry / recover${labelSuffix}.${noteLine}\n` +
         'Retry and resolve the failure.'
       )
     }
     return (
-      `Inbox response to failure "${item.title}" (${item.id}): the user replied.${noteLine}\n` +
+      `Overview response to failure "${item.title}" (${item.id}): the user replied.${noteLine}\n` +
       'Follow their guidance to recover from the failure.'
     )
   }
@@ -1566,18 +1566,18 @@ export function formatAgentInboxFollowUpPrompt(
   // `report`
   if (optionDesc) {
     return (
-      `Inbox response to report "${item.title}" (${item.id}): the user chose ${optionDesc}.${noteLine}\n` +
+      `Overview response to report "${item.title}" (${item.id}): the user chose ${optionDesc}.${noteLine}\n` +
       'Carry out the requested follow-up.'
     )
   }
   if (answer === 'approve') {
     return (
-      `Inbox response to report "${item.title}" (${item.id}): the user approved the follow-up action${labelSuffix}.${noteLine}\n` +
+      `Overview response to report "${item.title}" (${item.id}): the user approved the follow-up action${labelSuffix}.${noteLine}\n` +
       'Proceed with the approved follow-up.'
     )
   }
   return (
-    `Inbox response to report "${item.title}" (${item.id}): the user sent a follow-up note.${noteLine}\n` +
+    `Overview response to report "${item.title}" (${item.id}): the user sent a follow-up note.${noteLine}\n` +
     'Address their follow-up.'
   )
 }
@@ -1827,13 +1827,10 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
   const botId = typeof raw.botId === 'string' && raw.botId !== '' ? raw.botId : undefined
   const routineId =
     typeof raw.routineId === 'string' && raw.routineId !== '' ? raw.routineId : undefined
-  const sender = resolveAgentInboxSender({
-    sender: isAgentInboxSender(raw.sender) ? raw.sender : undefined,
-    sessionId: raw.sessionId,
-    ...(taskId !== undefined ? { taskId } : {}),
-    ...(botId !== undefined ? { botId } : {}),
-    ...(routineId !== undefined ? { routineId } : {}),
-  })
+  // The store derives legacy senders on load. Keep the persisted shape until then.
+  const sender = isAgentInboxSender(raw.sender)
+    ? { kind: raw.sender.kind, id: raw.sender.id }
+    : undefined
   const finished = parsePersistedFinished(raw.finished)
 
   return {
@@ -1870,7 +1867,7 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
     ...(done ? { done } : {}),
     ...(raw.autoGenerated === true ? { autoGenerated: true } : {}),
     ...(typeof raw.turnId === 'string' && raw.turnId !== '' ? { turnId: raw.turnId } : {}),
-    sender,
+    ...(sender ? { sender } : {}),
     ...(finished ? { finished } : {}),
     ...(isPositiveInt(raw.times) ? { times: raw.times } : {}),
   }

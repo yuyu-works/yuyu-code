@@ -4,6 +4,7 @@
 // swap whenever reduced motion is active or the API is unavailable.
 
 import { flushSync } from 'react-dom'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import { remoteDesktopSessionKey } from '@renderer/stores/remote-desktop-sessions'
 
 const TRANSITION_NAME = 'rd-screen'
@@ -20,12 +21,6 @@ export function preloadRemoteDesktopViews(): void {
   void import('./remote-desktop-page').catch(() => {
     preloaded = false
   })
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof document === 'undefined' || typeof window === 'undefined') return true
-  if (document.documentElement.dataset.reduceMotion === 'always') return true
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 }
 
 function findScreenElement(key: string): HTMLElement | null {

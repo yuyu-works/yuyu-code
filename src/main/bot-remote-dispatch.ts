@@ -1377,7 +1377,10 @@ export function botRemoteProjectsEvent(
   }
 }
 
-export function botRemoteHandoffEvent(hostId: string, event: BotRemoteHandoffEvent): BotRemoteEvent {
+export function botRemoteHandoffEvent(
+  hostId: string,
+  event: BotRemoteHandoffEvent,
+): BotRemoteEvent {
   return {
     kind: 'handoff_settled',
     hostId,

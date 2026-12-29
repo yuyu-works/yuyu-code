@@ -29,6 +29,9 @@
     "readOnly": "Read-only",
     "readOnlyHint": "Read-only: watch without sending input",
     "privacyScreen": "Privacy screen",
+    "coverScreen": "Cover screen",
+    "uncoverScreen": "Uncover screen",
+    "showToolbar": "Show Remote Desktop toolbar",
     "privacyScreenHint": "Cover {{host}}’s screen so people nearby can’t see it",
     "privacyScreenRestricted": "Only the device in control can uncover it",
     "privacyScreenFailed": "Couldn’t cover {{host}}’s screen. People nearby can still see it.",
@@ -96,6 +99,8 @@
     "hud": {
       "buttonTitle": "Stream diagnostics",
       "title": "Stream diagnostics",
+      "dedicatedRoute": "Dedicated route",
+      "measure": "Speed test",
       "transport": "Transport",
       "rtt": "E2E RTT",
       "decode": "Decode",
@@ -117,7 +122,7 @@
     },
     "p2p": {
       "restrictedTitle": "Direct, P2P, or Supported Relay Path Required",
-      "restrictedSummary": "The Sponsor Relay Pool and main fallback relay do not carry Remote Desktop video traffic. Use Direct/LAN, P2P, the Quality Relay Pool (unlocked via points redemption or promoted quality sponsor nodes), or a self-hosted relay.",
+      "restrictedSummary": "This route cannot carry video. Use a direct connection, P2P, a relay node that supports Remote Desktop, or a self-hosted relay.",
       "symmetricNat": "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching.",
       "udpBlocked": "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received).",
       "timeout": "Direct P2P connection timed out before both sides could reach each other.",
@@ -127,7 +132,7 @@
       "guidanceTitle": "How to connect:",
       "guidanceLan": "Connect on the same LAN or over a VPN for direct access.",
       "guidanceIpv6": "Enable IPv6 direct connectivity if supported by your networks.",
-      "guidanceOwnRelay": "Enable the Quality Relay Pool (unlocked via points redemption or promoted quality sponsor nodes) or a self-hosted kettu-relay for cross-network Remote Desktop streaming."
+      "guidanceOwnRelay": "Use a relay node that supports Remote Desktop or a self-hosted relay."
     },
     "takeOverBanner": "{{device}} is currently controlling this computer. You are in read-only view.",
     "takeOverAction": "Take over",
@@ -146,6 +151,7 @@
     },
     "displayAsleep": {
       "title": "The other computer’s display is asleep",
+      "waking": "Waiting for the screen to wake…",
       "wakeHint": "Move the mouse or press any key to wake it."
     },
     "locked": {
@@ -220,7 +226,7 @@
     },
     "empty": {
       "title": "Connect your other computer",
-      "summary": "Install Kettu on another Mac or Windows computer and pair it to see and use its screen here."
+      "summary": "Install {{product}} on another Mac or Windows computer and pair it to see and use its screen here."
     },
     "out": {
       "enableLocal": "Turn on Remote Desktop on that computer first",
@@ -288,8 +294,8 @@
     },
     "hosts": {
       "title": "Computers",
-      "headlessOmitted_one": "{{count}} headless daemon omitted",
-      "headlessOmitted_other": "{{count}} headless daemons omitted",
+      "headlessOmitted_one": "{{count}} computer without Remote Desktop hidden",
+      "headlessOmitted_other": "{{count}} computers without Remote Desktop hidden",
       "displays_one": "{{count}} display",
       "displays_other": "{{count}} displays",
       "p2pHint": "Sponsor Relay Pool does not carry video; connecting attempts direct P2P",

@@ -422,7 +422,12 @@ internal fun RoutineCardList(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                app.showToast(error.message ?: tr(zh, "Couldn’t update routine", "更新定时任务失败"))
+                val fallback = when (action) {
+                    ListAction.RUN -> YuyuStrings.t("Could not start run")
+                    ListAction.TOGGLE -> tr(zh, "Couldn’t update routine", "更新定时任务失败")
+                    ListAction.DELETE -> YuyuStrings.t("Failed to delete routine")
+                }
+                app.showToast(error.message?.takeIf { it.isNotBlank() } ?: fallback)
             } finally {
                 busy.remove(entry.key)
             }
@@ -552,6 +557,14 @@ private fun cardShape(radius: Dp = 20.dp): RoundedCornerShape {
     return RoundedCornerShape(if (radii.hasCustomRadius) radii.card.dp else radius)
 }
 
+internal fun showRoutineComputerPicker(
+    showHost: Boolean,
+    fixed: Boolean,
+    computers: Int,
+    computersWithRoutines: Int,
+    hasSelection: Boolean,
+): Boolean = showHost && !fixed && (computersWithRoutines >= 2 || (hasSelection && computers >= 2))
+
 @Composable
 private fun ListHeader(
     computers: List<Computer>,
@@ -565,7 +578,13 @@ private fun ListHeader(
     val colors = Palette.colors
     // The tab already has the app bar's computer picker.
     val current = if (showHost) computers.firstOrNull { it.host.id == selected } else null
-    val picker = showHost && !fixed && computers.count { it.routines.isNotEmpty() } >= 2
+    val picker = showRoutineComputerPicker(
+        showHost = showHost,
+        fixed = fixed,
+        computers = computers.size,
+        computersWithRoutines = computers.count { it.routines.isNotEmpty() },
+        hasSelection = current != null,
+    )
     val large = LocalDensity.current.fontScale >= 1.3f
     val scope: @Composable () -> Unit = {
         if (picker) {

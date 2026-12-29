@@ -3399,30 +3399,32 @@ export class RemoteDesktopHostService {
 
     const epoch = this.probeEpoch
     const beforeJson = JSON.stringify(this.pluginState)
-    const run = this.permissions.connect(async (): Promise<boolean> => {
-      try {
-        const startedState = await this.permissions.start(program)
-        if (this.disposed || this.probeEpoch !== epoch) return false
-        if (startedState.version === null) {
-          const probedState = await this.bridge.probe()
+    const run = this.permissions
+      .connect(async (): Promise<boolean> => {
+        try {
+          const startedState = await this.permissions.start(program)
           if (this.disposed || this.probeEpoch !== epoch) return false
-          this.pluginState = probedState
+          if (startedState.version === null) {
+            const probedState = await this.bridge.probe()
+            if (this.disposed || this.probeEpoch !== epoch) return false
+            this.pluginState = probedState
+          }
+          this.hasProbedState = true
+          return JSON.stringify(this.pluginState) !== beforeJson
+        } catch (error) {
+          this.log.warn(
+            `Failed to probe initial Remote Desktop status: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+          return false
+        } finally {
+          if (this.probeEpoch === epoch) {
+            this.initialProbeInFlight = null
+          }
         }
-        this.hasProbedState = true
-        return JSON.stringify(this.pluginState) !== beforeJson
-      } catch (error) {
-        this.log.warn(
-          `Failed to probe initial Remote Desktop status: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        )
-        return false
-      } finally {
-        if (this.probeEpoch === epoch) {
-          this.initialProbeInFlight = null
-        }
-      }
-    }).finally(() => this.stopBridgeIfIdle())
+      })
+      .finally(() => this.stopBridgeIfIdle())
 
     this.initialProbeInFlight = run
     return run

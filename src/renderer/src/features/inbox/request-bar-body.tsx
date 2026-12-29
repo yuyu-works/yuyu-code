@@ -1,8 +1,8 @@
 // Interactive Request Bar body docked at the bottom of the sidebar column (or under the
 // narrow-window Inbox list). Lazy-loaded by `request-bar.tsx` only when a request is waiting
-// or the Request Card / Undo bar is open, so the first frame pays nothing when idle.
+// or the Request Card / receipt is open, so the first frame pays nothing when idle.
 
-import { useMemo, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { ArrowUp01Icon, FlowIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
@@ -11,6 +11,11 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { cn } from '@renderer/lib/utils'
+import { botChatOfSession } from '@shared/bots'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useNow } from '@renderer/lib/use-now'
+import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import './inbox.css'
 import { useInboxUiStore } from './inbox-store'
 import { useInboxRequests } from './use-requests'
 
@@ -18,13 +23,28 @@ const LazyRequestCard = lazyPart(() => import('./request-card'))
 
 export default function RequestBarBody({
   variant = 'activity',
+  onOpenChange,
 }: {
+  onOpenChange?: (open: boolean) => void
   variant?: 'activity' | 'classic' | 'narrow'
 }) {
   const { t, i18n } = useTranslation('overview')
-  const requests = useInboxRequests(i18n.language)
+  const live = useInboxRequests(i18n.language)
+  const deferred = useOverviewUiStore((s) => s.deferredBlocking)
+  const bots = useBotsStore((s) => s.byId)
+  const now = useNow()
+  const requests = useMemo(
+    () =>
+      live.filter((item) => {
+        if ((deferred[item.key] ?? 0) > now) return false
+        if (item.source === 'task' || item.summary.origin !== 'bot_main') return true
+        const bot = item.summary.bot?.botId ? bots[item.summary.bot.botId] : undefined
+        return !bot || !botChatOfSession(bot, item.sessionId)?.archived
+      }),
+    [live, deferred, bots, now],
+  )
   const open = useInboxUiStore((s) => s.requestCardOpen)
-  const hasUndo = useInboxUiStore((s) => s.requestCardHasUndo)
+  const hasReceipt = useInboxUiStore((s) => s.requestCardHasUndo)
   const toggleRequestCard = useInboxUiStore((s) => s.toggleRequestCard)
   const buttonRef = useRef<HTMLButtonElement>(null)
 
@@ -56,61 +76,58 @@ export default function RequestBarBody({
     return names.join(', ')
   }, [requests])
 
-  const shouldMountCard = open || hasUndo
+  const shouldMountCard = open || hasReceipt
 
-  if (requests.length === 0) {
-    if (!shouldMountCard) return null
-    return (
-      <PartBoundary>
-        <LazyRequestCard requests={requests} anchorRef={buttonRef} />
-      </PartBoundary>
-    )
-  }
+  useLayoutEffect(() => {
+    onOpenChange?.(shouldMountCard)
+  }, [onOpenChange, shouldMountCard])
 
   return (
     <>
-      <div
-        className={cn(
-          'k-ib-bar-wrap',
-          variant === 'classic' && 'k-ib-bar-wrap--classic',
-          variant === 'narrow' && 'k-ib-bar-wrap--narrow',
-        )}
-        data-kettu-region="request-bar"
-      >
-        <button
-          ref={buttonRef}
-          type="button"
-          className="k-ib-bar"
-          data-on={open ? '' : undefined}
-          aria-expanded={open}
-          onClick={() => toggleRequestCard(requests[0]?.key ?? null)}
+      {requests.length > 0 && (
+        <div
+          className={cn(
+            'k-ib-bar-wrap',
+            variant === 'classic' && 'k-ib-bar-wrap--classic',
+            variant === 'narrow' && 'k-ib-bar-wrap--narrow',
+          )}
+          data-kettu-region="request-bar"
         >
-          <span className="k-ib-bar__marks" aria-hidden="true">
-            {marks.map((m) => (
-              <i key={m.key} className="k-ib-bar__mark">
-                {m.agentId ? (
-                  <AgentMark agent={m.agentId} size={14} hostId={m.hostId} />
-                ) : (
-                  <Icon icon={FlowIcon} size={13} />
-                )}
-              </i>
-            ))}
-          </span>
-          <span className="k-ib-bar__text">
-            <b className="k-ib-bar__title">
-              {t('inbox.requests.needYou', { count: requests.length })}
-            </b>
-            {namesSummary && (
-              <small className="k-ib-bar__sub" dir="auto">
-                {namesSummary}
-              </small>
-            )}
-          </span>
-          <span className="k-ib-bar__chev" aria-hidden="true">
-            <Icon icon={ArrowUp01Icon} size={14} stroke={2} />
-          </span>
-        </button>
-      </div>
+          <button
+            ref={buttonRef}
+            type="button"
+            className="k-ib-bar"
+            data-on={open ? '' : undefined}
+            aria-expanded={open}
+            onClick={() => toggleRequestCard(requests[0]?.key ?? null)}
+          >
+            <span className="k-ib-bar__marks" aria-hidden="true">
+              {marks.map((m) => (
+                <i key={m.key} className="k-ib-bar__mark">
+                  {m.agentId ? (
+                    <AgentMark agent={m.agentId} size={14} hostId={m.hostId} />
+                  ) : (
+                    <Icon icon={FlowIcon} size={13} />
+                  )}
+                </i>
+              ))}
+            </span>
+            <span className="k-ib-bar__text">
+              <b className="k-ib-bar__title">
+                {t('inbox.requests.needYou', { count: requests.length })}
+              </b>
+              {namesSummary && (
+                <small className="k-ib-bar__sub" dir="auto">
+                  {namesSummary}
+                </small>
+              )}
+            </span>
+            <span className="k-ib-bar__chev" aria-hidden="true">
+              <Icon icon={ArrowUp01Icon} size={14} stroke={2} />
+            </span>
+          </button>
+        </div>
+      )}
       {shouldMountCard && (
         <PartBoundary>
           <LazyRequestCard requests={requests} anchorRef={buttonRef} />

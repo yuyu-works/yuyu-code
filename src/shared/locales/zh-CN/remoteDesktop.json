@@ -28,6 +28,9 @@
     "readOnly": "只读",
     "readOnlyHint": "只读：只看，不操作",
     "privacyScreen": "隐私屏",
+    "coverScreen": "盖住屏幕",
+    "uncoverScreen": "撤掉隐私屏",
+    "showToolbar": "显示远程桌面工具栏",
     "privacyScreenHint": "盖住 {{host}} 的屏幕，旁边的人看不到",
     "privacyScreenRestricted": "正在控制的那台设备才能撤掉",
     "privacyScreenFailed": "没能盖住 {{host}} 的屏幕，旁边的人还看得到。",
@@ -66,7 +69,7 @@
       "ssh": "SSH",
       "relay": "中继",
       "qualityRelay": "优质中继",
-      "rd-relay": "远程桌面节点",
+      "rd-relay": "远程桌面中继节点",
       "local": "本机"
     },
     "relay": {
@@ -76,7 +79,7 @@
       "via": "画面经 {{node}}",
       "sessionRoute": "会话连接",
       "title": "无法连接远程桌面",
-      "node": "当前节点",
+      "node": "当前中继节点",
       "busy": "{{node}} 的画面带宽已满，请稍后重试。",
       "accountLimit_other": "这个账号已同时观看 {{count}} 路远程桌面。请先关闭一路再试。",
       "limitUnknown": "这个账号同时观看的远程桌面已达上限。请先关闭一路再试。",
@@ -94,6 +97,8 @@
     "hud": {
       "buttonTitle": "画面与传输诊断",
       "title": "画面与传输诊断",
+      "dedicatedRoute": "专用线路",
+      "measure": "测速",
       "transport": "传输路径",
       "rtt": "端到端延迟",
       "decode": "解码耗时",
@@ -115,7 +120,7 @@
     },
     "p2p": {
       "restrictedTitle": "需要直连、P2P 或支持视频的中继路径",
-      "restrictedSummary": "赞助中继池与主中继不承载远程桌面视频流；请使用直连、P2P、优质中继池（可通过积分兑换或优质赞助节点晋级解锁）或自建中继。",
+      "restrictedSummary": "当前线路不能传输画面。请使用直连、P2P、支持远程桌面的中继节点或自建中继。",
       "symmetricNat": "检测到对称型 NAT（多个 STUN 返回不同外网端口映射），当前网络环境无法完成 P2P UDP 打洞。",
       "udpBlocked": "检测到当前网络可能封锁了 UDP 出站流量（未收到任何 STUN 响应）。",
       "timeout": "P2P 直连协商超时，两端未能建立直接通道。",
@@ -125,7 +130,7 @@
       "guidanceTitle": "可用连接方式：",
       "guidanceLan": "连接至同一局域网，或通过 VPN 建立直连。",
       "guidanceIpv6": "若双方网络支持，可启用 IPv6 直连。",
-      "guidanceOwnRelay": "启用优质中继池（可通过积分兑换或优质赞助节点晋级解锁）或自建 kettu-relay，即可跨网传输远程桌面画面。"
+      "guidanceOwnRelay": "换用支持远程桌面的中继节点，或使用自建中继。"
     },
     "takeOverBanner": "{{device}} 正在控制此电脑，你当前处于只读查看模式。",
     "takeOverAction": "接管",
@@ -144,6 +149,7 @@
     },
     "displayAsleep": {
       "title": "对方电脑的显示器已休眠",
+      "waking": "正在等电脑亮屏…",
       "wakeHint": "移动鼠标或按任意键可以唤醒。"
     },
     "locked": {
@@ -214,7 +220,7 @@
     },
     "empty": {
       "title": "连上你的另一台电脑",
-      "summary": "在另一台 Mac 或 Windows 电脑上装好 Kettu 并配对，就能在这里看到它的屏幕，随时接着用。"
+      "summary": "在另一台 Mac 或 Windows 电脑上装好{{product}}并配对，就能在这里看到它的屏幕，随时接着用。"
     },
     "out": {
       "enableLocal": "要先在那台电脑上打开远程桌面",
@@ -259,8 +265,8 @@
       "missingScreenDesc": "还差屏幕录制权限，现在连不进来",
       "missingAccessibilityDesc": "还差辅助功能权限，现在连不进来",
       "missingBothDesc": "还差屏幕录制和辅助功能权限，现在连不进来",
-      "allowAgent": "允许 Agent 操作",
-      "allowAgentDesc": "其他电脑上的 Agent，操作时屏幕顶部有提示",
+      "allowAgent": "允许智能体操作",
+      "allowAgentDesc": "其他电脑上的智能体操作时，屏幕顶部会显示提示",
       "quality": "连进来时的画质",
       "screenRecording": "屏幕录制权限",
       "accessibility": "辅助功能权限",
@@ -275,7 +281,7 @@
     },
     "hosts": {
       "title": "全部可连接电脑",
-      "headlessOmitted_other": "已隐藏 {{count}} 台无桌面环境的 daemon",
+      "headlessOmitted_other": "已隐藏 {{count}} 台不支持远程桌面的电脑",
       "displays_other": "{{count}} 块显示器",
       "p2pHint": "赞助中继池不承载远程画面，连接时将自动尝试 P2P 直连",
       "emptyTitle": "还没有已配对的桌面电脑",
@@ -294,8 +300,8 @@
       "controlledBy": "{{device}} 正在控制这台电脑",
       "activeNotice": "只要有设备处于连接状态，屏幕顶部始终显示防静默窥屏提醒条。",
       "disconnectAll": "断开全部",
-      "allowRemoteAgent": "允许已配对电脑的 Agent 自动化操作这台电脑",
-      "allowRemoteAgentDesc": "开启后，已配对电脑上的本地 Agent 可跨机调用这台电脑的 Computer use；操控期间屏幕顶部提醒条始终常驻。该开关仅可在这台电脑本地修改。",
+      "allowRemoteAgent": "允许已配对电脑的智能体自动操作这台电脑",
+      "allowRemoteAgentDesc": "开启后，已配对电脑上的本地智能体可跨机操作这台电脑。操控期间，屏幕顶部会一直显示提醒条。该开关仅可在这台电脑本地修改。",
       "manage": "设置 ›"
     },
     "state": {

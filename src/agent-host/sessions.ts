@@ -1942,7 +1942,7 @@ export class SessionManager {
       syncIdleRelease: () => this.syncIdleRelease(),
       cancel: (sessionId) => this.cancel(sessionId),
       resumePrompt: (sessionId, text, portId) =>
-        this.prompt(sessionId, [{ type: 'text', text }], portId),
+        this.prompt(sessionId, [{ type: 'text', text }], portId, undefined, undefined, 'resume'),
       settleAutonomousTurn: (live) =>
         this.agentTurn(live, {
           kind: 'agentTurn',
@@ -31160,11 +31160,7 @@ export class SessionManager {
         let outcome
         try {
           outcome = await returns.during(
-            live.connection.steer(
-              live.record.acpSessionId,
-              returns.wire,
-              callSteerOptions,
-            ),
+            live.connection.steer(live.record.acpSessionId, returns.wire, callSteerOptions),
           )
         } catch (error) {
           throw agentError(error)

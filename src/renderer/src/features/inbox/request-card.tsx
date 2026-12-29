@@ -1,16 +1,11 @@
-// Floating Request Card popover opened from the Request Bar.
-// One blocking request at a time with Previous/Next paging, 4-second Undo bar,
-// destructive permission safeguards, numbered question/decision keys (1-9), and
-// reuse of existing thread answering helpers.
+// Review one request at a time. A follow-up message cannot reverse an answer.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Alert02Icon,
-  ArrowExpand01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
-  ArrowUpRight01Icon,
   Cancel01Icon,
   CommandLineIcon,
   Delete02Icon,
@@ -20,68 +15,89 @@ import {
   HelpCircleIcon,
   InformationCircleIcon,
   Tick02Icon,
-  TickDouble02Icon,
-  ViewIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
+import { approvalInputOf, commandFields } from '@shared/command-input'
+import { botChatOfSession, isExternalBotSource } from '@shared/bots'
+import { hidesText, markHidden } from '@shared/hidden-text'
+import { isMcpToolDisplay } from '@shared/mcp-call'
 import {
+  isSessionGrantOption,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
 } from '@shared/permission-modes'
-import { type PermissionOption, type ToolEntry, type ToolKind } from '@shared/thread'
+import {
+  askedAccessOf,
+  type PermissionOption,
+  type ToolKind,
+  type ToolEntry,
+  type BotWorkRequestEntry,
+} from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { PausedTitle } from '@renderer/components/paused-title'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
-import { Entry } from '@renderer/features/session/entries/entry'
+import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import { isOwnAnswer, requestKey } from '@renderer/lib/own-answers'
+import { isTypingTarget } from '@renderer/features/overview/overview-page-helpers'
+import {
+  clippedApprovalDetails,
+  hasMarkedHiddenLines,
+  isHostClippedText,
+  markHiddenLines,
+} from '@renderer/features/session/entries/approval-text'
 import {
   answeredBy,
-  codeSpans,
-  labelText,
   respondToPermission,
   respondToQuestions,
-  toolLabel,
 } from '@renderer/features/session/entries/helpers'
-import { isCommandEcho } from '@renderer/features/session/entries/shell'
-import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
-import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
+import { isRealCommandInput } from '@renderer/features/session/entries/raw-params'
+import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
+import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
+import { AnswerPause, pauseHandlers } from '@renderer/lib/answer-pause'
+import { descriptionWords, isGenericRejectAlwaysOption, optionName } from '@renderer/lib/host-words'
+import {
+  containsActiveElement,
+  isEventInsideProtectedContainers,
+} from '@renderer/lib/protected-surface'
 import { basename } from '@renderer/lib/format'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { formatShortcut } from '@renderer/lib/platform'
+import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
-import { agentName } from '@renderer/stores/agents'
+import { hostOfSession } from '@renderer/stores/sessions'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useOtherHosts } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useHostName } from '@renderer/stores/window-host'
-import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import {
+  isEntryWaiting,
+  permissionRiskOf,
+  settledOutcomeOf,
+  type InboxEntryItem,
+  type InboxRequestItem,
+} from './requests-model'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
 import { sendInboxNote } from './send-note'
-import { dismissStaleRequest, openRequestSession, refreshSessionRequests } from './use-requests'
-import type { InboxEntryItem, InboxRequestItem } from './requests-model'
+import { dismissStaleRequest, openRequestSession, useInboxRequestsStore } from './use-requests'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
-const ROWS_GLIDE = rowGlide('.k-ib-att')
-const UNDO_DURATION_MS = 4_000
+const RECEIPT_MS = 4_000
 
-interface UndoRecord {
-  key: string
-  sessionId: string
-  entryId: string | null
-  isDecision: boolean
-  title: string
-  label: string
+function platformModifier(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) {
+  return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }
 
-function plainOptionName(name: string): string {
-  return codeSpans(name)
-    .map((part) => part.text)
-    .join('')
+interface AnswerRecord {
+  key: string
+  sessionId: string
+  title: string
+  label: string
 }
 
 function splitRecommendedOption(label: string): { text: string; recommended: boolean } {
@@ -115,7 +131,6 @@ export function RequestCard({
   anchorRef: React.RefObject<HTMLButtonElement | null>
 }) {
   const { t } = useTranslation('overview')
-  const { t: ts } = useTranslation('session')
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
   const botsById = useBotsStore((s) => s.byId)
@@ -123,25 +138,33 @@ export function RequestCard({
   const open = useInboxUiStore((s) => s.requestCardOpen)
   const activeKey = useInboxUiStore((s) => s.activeRequestKey)
   const setActiveKey = useInboxUiStore((s) => s.setActiveRequestKey)
-  const setHasUndo = useInboxUiStore((s) => s.setRequestCardHasUndo)
+  const setHasReceipt = useInboxUiStore((s) => s.setRequestCardHasUndo)
   const closeCard = useInboxUiStore((s) => s.closeRequestCard)
-  const openDecisionCompare = useInboxUiStore((s) => s.openDecisionCompare)
+  const [pause] = useState(() => new AnswerPause())
 
-  const [lastAnswered, setLastAnswered] = useState<UndoRecord | null>(null)
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [busy, setBusy] = useState(false)
+  const mounted = useRef(false)
+  const [lastAnswered, setLastAnswered] = useState<AnswerRecord | null>(null)
+  const receiptTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const popRef = useRef<HTMLElement>(null)
   const [pos, setPos] = useState<{ left: number; bottom: number }>({ left: 65, bottom: 72 })
 
-  const clearUndo = useCallback(() => {
-    if (undoTimerRef.current !== null) {
-      clearTimeout(undoTimerRef.current)
-      undoTimerRef.current = null
+  const clearReceipt = useCallback(() => {
+    if (receiptTimer.current !== null) {
+      clearTimeout(receiptTimer.current)
+      receiptTimer.current = null
     }
     setLastAnswered(null)
-    setHasUndo(false)
-  }, [setHasUndo])
+    setHasReceipt(false)
+  }, [setHasReceipt])
 
-  useEffect(() => () => clearUndo(), [clearUndo])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      clearReceipt()
+    }
+  }, [clearReceipt])
 
   // Position popover directly above the Request Bar button, staying inside the viewport.
   useLayoutEffect(() => {
@@ -170,12 +193,77 @@ export function RequestCard({
 
   const current = currentIndex >= 0 ? requests[currentIndex]! : null
 
-  // Close when no requests and no undo bar remain.
+  // A live update can remove the selected request before a click or RPC reply.
+  const shown = useRef(current)
+  useLayoutEffect(() => {
+    const prior = shown.current
+    shown.current = current
+    if (!open || prior?.source !== 'entry' || requests.some((item) => item.key === prior.key))
+      return
+    const { entry, entryId, sessionId, key } = prior
+    if ((entry.kind !== 'tool' && entry.kind !== 'bot_work_request') || !entry.permission) return
+    const id = entry.permission.requestId
+    if (
+      isOwnAnswer(requestKey(id)) ||
+      (useOverviewUiStore.getState().deferredBlocking[key] ?? 0) > Date.now()
+    )
+      return
+    if (useInboxRequestsStore.getState().bySession[sessionId]?.dismissed?.has(id)) return
+    const live = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
+    if (live && !isEntryWaiting(live)) {
+      toast(hasAnswer(live) ? t('inbox.requests.answered') : t('inbox.requests.expired'))
+    }
+  }, [current, open, requests, t])
+
+  // A host may replace a permission in place without changing the inbox selection.
+  const liveEntry = useThreadsStore((s) =>
+    current?.source === 'entry'
+      ? s.replicas[current.sessionId]?.state?.byId[current.entryId]
+      : undefined,
+  )
+  const entry = liveEntry ?? (current?.source === 'entry' ? current.entry : undefined)
+  const requestId =
+    entry?.kind === 'tool' || entry?.kind === 'bot_work_request'
+      ? entry.permission?.requestId
+      : undefined
+  const identity =
+    current?.source === 'entry'
+      ? JSON.stringify([current.sessionId, current.entryId, requestId])
+      : current?.key
+  const previous = useRef(identity)
+  useLayoutEffect(() => {
+    if (!open) return
+    const trigger = anchorRef.current
+    popRef.current?.focus({ preventScroll: true })
+    return () => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    }
+  }, [open, anchorRef])
+  useLayoutEffect(() => () => pause.end(), [pause])
+
+  useLayoutEffect(() => {
+    const changed = previous.current !== identity
+    previous.current = identity
+    const card = popRef.current
+    if (!open || !card) return
+    // A control may have disappeared. Leave focus alone if it moved to another surface.
+    if (
+      (document.activeElement === document.body || (changed && containsActiveElement(card))) &&
+      !hasAriaOverlay(card)
+    )
+      card.focus({ preventScroll: true })
+    if (!changed || !current) return
+    card.scrollTo(0, 0)
+    pause.start(card)
+    pause.say([current.subtitleSession, current.title].filter(Boolean).join(' · '))
+  })
+
+  // Keep the receipt available after the last request leaves.
   useEffect(() => {
-    if (open && !current && !lastAnswered) {
+    if (open && !current && !lastAnswered && !busy) {
       closeCard()
     }
-  }, [open, current, lastAnswered, closeCard])
+  }, [open, current, lastAnswered, busy, closeCard])
 
   // Escape and outside pointer-down close the request card.
   useEffect(() => {
@@ -189,7 +277,7 @@ export function RequestCard({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target) return
-      if (popRef.current?.contains(target)) return
+      if (popRef.current && isEventInsideProtectedContainers(event, [popRef.current])) return
       if (anchorRef.current?.contains(target)) return
       if (
         target instanceof Element &&
@@ -208,45 +296,42 @@ export function RequestCard({
   }, [open, closeCard, anchorRef])
 
   const recordAnswered = useCallback(
-    (record: UndoRecord) => {
-      if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current)
+    (record: AnswerRecord) => {
+      if (!mounted.current) return
+      if (receiptTimer.current !== null) clearTimeout(receiptTimer.current)
       setLastAnswered(record)
-      setHasUndo(true)
+      setHasReceipt(true)
       // Advance immediately to the next request in the list.
-      const idx = requests.findIndex((r) => r.key === record.key)
-      const next = requests[idx + 1] ?? requests[idx - 1] ?? null
-      setActiveKey(next && next.key !== record.key ? next.key : null)
-      undoTimerRef.current = setTimeout(() => {
-        undoTimerRef.current = null
+      if (shown.current?.key === record.key) {
+        const idx = requests.findIndex((r) => r.key === record.key)
+        const next = requests[idx + 1] ?? requests[idx - 1] ?? null
+        setActiveKey(next?.key ?? null)
+      }
+      receiptTimer.current = setTimeout(() => {
+        receiptTimer.current = null
         setLastAnswered(null)
-        setHasUndo(false)
-      }, UNDO_DURATION_MS)
+        setHasReceipt(false)
+      }, RECEIPT_MS)
     },
-    [requests, setActiveKey, setHasUndo],
+    [requests, setActiveKey, setHasReceipt],
   )
 
-  const handleUndo = useCallback(async () => {
+  const askToPause = useCallback(async () => {
     if (!lastAnswered) return
     const rec = lastAnswered
-    clearUndo()
+    clearReceipt()
     try {
-      if (rec.isDecision && rec.entryId) {
-        await host('decisions.undo', { sessionId: rec.sessionId, entryId: rec.entryId })
-        refreshSessionRequests(rec.sessionId)
-        setActiveKey(rec.key)
-        return
-      }
-      await sendInboxNote(rec.sessionId, t('inbox.requests.undoPrompt'))
-      toast(t('inbox.requests.undoneToast'))
+      await sendInboxNote(rec.sessionId, t('inbox.requests.pausePrompt'))
+      toast(t('inbox.requests.pauseSent'))
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     }
-  }, [lastAnswered, clearUndo, setActiveKey, t])
+  }, [lastAnswered, clearReceipt, t])
 
   if (!open && !lastAnswered) return null
   if (!current && !lastAnswered) return null
 
-  const undoStrip = lastAnswered ? (
+  const receipt = lastAnswered ? (
     <div className="k-ib-last" role="status">
       <span className="k-ib-last__icon" aria-hidden="true">
         <Icon icon={Tick02Icon} size={14} stroke={2.2} />
@@ -254,9 +339,15 @@ export function RequestCard({
       <span className="k-ib-last__title" dir="auto">
         {lastAnswered.title}
       </span>
-      <span>{lastAnswered.label}</span>
-      <button type="button" className="k-ib-last__undo" onClick={() => void handleUndo()}>
-        {t('inbox.actions.undo')}
+      <span className="k-ib-last__label">{lastAnswered.label}</span>
+      <button
+        type="button"
+        className="k-ib-last__undo"
+        title={t('inbox.requests.pauseHint')}
+        aria-description={t('inbox.requests.pauseHint')}
+        onClick={() => void askToPause()}
+      >
+        {t('inbox.requests.pause')}
       </button>
     </div>
   ) : null
@@ -265,11 +356,16 @@ export function RequestCard({
     return createPortal(
       <section
         ref={popRef}
+        tabIndex={-1}
         className="k-ib-pop k-ib-pop--end"
-        style={{ left: pos.left, bottom: pos.bottom }}
+        style={{
+          left: pos.left,
+          bottom: pos.bottom,
+          maxHeight: window.innerHeight - pos.bottom - 12,
+        }}
         role="status"
       >
-        {undoStrip}
+        {receipt}
       </section>,
       document.body,
     )
@@ -281,9 +377,21 @@ export function RequestCard({
       : current.summary.scratch
         ? ''
         : basename(hostPath(current.projectPath))
-  const hostLabel =
-    otherHosts.length > 0 || current.hostId !== null ? hostName(current.hostId) : null
-  const contextLine = [project, hostLabel].filter(Boolean).join(', ')
+  const sourceHost = current.source === 'task' ? current.hostId : hostOfSession(current.summary)
+  const remoteIds = [...new Set([current.hostId, sourceHost])].filter(
+    (id): id is string => id !== null,
+  )
+  const offline = remoteIds.find(
+    (id) => !isHostOnline(otherHosts.find((h) => h.id === id)?.connection),
+  )
+  const hostLabel = remoteIds.length
+    ? remoteIds
+        .map((id) => t('inbox.requests.remote', { name: markHidden(hostName(id)) }))
+        .join(' · ')
+    : otherHosts.length
+      ? hostName(null)
+      : null
+  const contextLine = [hostLabel, project].filter(Boolean).join(', ')
   const bot =
     current.source !== 'task' && current.summary.bot?.botId
       ? (botsById[current.summary.bot.botId] ?? null)
@@ -298,12 +406,19 @@ export function RequestCard({
   return createPortal(
     <section
       ref={popRef}
+      tabIndex={-1}
       className="k-ib-pop"
-      style={{ left: pos.left, bottom: pos.bottom }}
+      style={{
+        left: pos.left,
+        bottom: pos.bottom,
+        maxHeight: window.innerHeight - pos.bottom - 12,
+      }}
       role="dialog"
       aria-label={t('inbox.requests.dialogLabel')}
       data-kettu-region="request-card"
+      {...pauseHandlers(() => true, pause)}
     >
+      <PausedTitle pause={pause} />
       <header className="k-ib-pop__head">
         <span className="k-ib-who k-ib-who--sm">
           {current.source === 'task' ? (
@@ -323,7 +438,7 @@ export function RequestCard({
             {current.subtitleSession}
           </span>
           {contextLine && (
-            <span className="k-ib-pop__sub" dir="auto">
+            <span className="k-ib-pop__sub" title={contextLine} dir="auto">
               {contextLine}
             </span>
           )}
@@ -361,37 +476,53 @@ export function RequestCard({
         </button>
       </header>
 
-      <RequestCardBody
-        key={current.key}
-        item={current}
-        ts={ts}
-        onAnswered={recordAnswered}
-        onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
-        onClose={closeCard}
-      />
+      {offline ? (
+        <p role="status" className="k-ib-note">
+          {t('inbox.requests.offline', { name: markHidden(hostName(offline)) })}
+        </p>
+      ) : (
+        <RequestCardBody
+          key={current.key}
+          cardRef={popRef}
+          item={
+            current.source === 'entry' && liveEntry && liveEntry !== current.entry
+              ? { ...current, entry: liveEntry }
+              : current
+          }
+          pause={pause}
+          busy={busy}
+          setBusy={setBusy}
+          onAnswered={recordAnswered}
+          onClose={closeCard}
+        />
+      )}
 
-      {undoStrip}
+      {receipt}
     </section>,
     document.body,
   )
 }
 
-function RequestCardBody({
-  item,
-  ts,
-  onAnswered,
-  onEnlargeDecision,
-  onClose,
-}: {
+interface BodyProps {
+  cardRef: React.RefObject<HTMLElement | null>
+  busy: boolean
+  setBusy: (busy: boolean) => void
   item: InboxRequestItem
-  ts: ReturnType<typeof useTranslation<'session'>>['t']
-  onAnswered: (record: UndoRecord) => void
-  onEnlargeDecision: (sessionId: string, entryId: string) => void
+  pause: AnswerPause
+  onAnswered: (record: AnswerRecord) => void
   onClose: () => void
-}) {
-  const { t } = useTranslation('overview')
+}
 
-  if (item.source === 'loading') {
+function RequestCardBody({ item, onClose, ...controls }: BodyProps) {
+  const { t } = useTranslation('overview')
+  const error = useInboxRequestsStore(
+    (s) => item.source === 'loading' && s.bySession[item.sessionId]?.error,
+  )
+  const openSession = () => {
+    onClose()
+    openRequestSession(item)
+  }
+  if (item.source === 'loading' && !error) {
     return (
       <div className="flex flex-col gap-2 py-2" aria-busy="true">
         <Skeleton className="h-4 w-48" />
@@ -437,613 +568,489 @@ function RequestCardBody({
     )
   }
 
-  if (item.source === 'suggestion') {
-    const live = useSuggestionsStore.getState().byId[item.suggestion.id] ?? item.suggestion
-    const displayAgent = agentName(item.agentId, item.agentHostId)
-    return (
-      <div className="ks-thread">
-        <WorkflowSuggestionCard card={live} hostId={item.hostId} agent={displayAgent} />
+  if (item.source === 'entry') {
+    return <EntryRequestBody item={item} {...controls} onClose={openSession} />
+  }
+  return <SessionLink title={error ? t('inbox.loadFailed') : item.title} open={openSession} />
+}
+
+function SessionLink({ title, open }: { title: string; open: () => void }) {
+  const { t } = useTranslation('overview')
+  return (
+    <div>
+      <div className="k-ib-ask">
+        <div className="k-ib-ask__top">
+          <Icon icon={HelpCircleIcon} size={16} />
+          <span className="k-ib-ask__label">{markHiddenLines(title)}</span>
+        </div>
       </div>
+      <footer className="k-ib-pop__foot">
+        <span className="flex-1" />
+        <button type="button" className="k-ib-btn" onClick={open}>
+          {t('inbox.requests.openSession')}
+        </button>
+      </footer>
+    </div>
+  )
+}
+
+type Tool = ToolEntry | BotWorkRequestEntry
+
+// Use plain, marked text. Diffs, references and access lists require the full session renderer.
+function permissionDetails(entry: Tool) {
+  const title = entry.kind === 'tool' ? entry.title : entry.toolTitle
+  const reason = entry.kind === 'tool' ? entry.description : entry.reason
+  const input = approvalInputOf(entry)
+  const content = entry.content ?? []
+  const lines = [
+    input,
+    entry.rawInput,
+    ...entry.locations.map(({ path, line }) =>
+      line === undefined ? markHidden(path) : `${markHidden(path)}:${line}`,
+    ),
+    ...content.map((part) => (part.type === 'markdown' ? part.markdown : null)),
+    entry.permission?.reason,
+    reason,
+  ].filter((v): v is string => Boolean(v))
+  const fields = commandFields(input)
+  const command = fields?.command
+  const hasCommand =
+    isRealCommandInput({ toolKind: entry.toolKind, title, rawInput: input, content }) ||
+    (typeof command === 'string' && command.trim() !== '') ||
+    (Array.isArray(command) &&
+      command.length > 0 &&
+      command.every((arg) => typeof arg === 'string'))
+  const incomplete =
+    (entry.toolKind === 'execute' && !hasCommand) ||
+    (entry.toolKind === 'delete' && !input && !entry.locations.length) ||
+    entry.permission?.commandPreview !== undefined ||
+    (entry.kind === 'tool'
+      ? clippedApprovalDetails(entry)
+      : Boolean(entry.permission?.clippedDetails?.length)) ||
+    hasOmittedWorkChanges(entry) ||
+    entry.locations.some((loc) => isHostClippedText(loc.path)) ||
+    content.some((part) => part.type !== 'markdown') ||
+    [title, ...lines].some(isHostClippedText)
+  const full = [title, ...new Set(lines)].join('\n')
+  const tooLong = full.length > 64 * 1024
+  const hidden =
+    !tooLong && (hasMarkedHiddenLines(full) || entry.locations.some(({ path }) => hidesText(path)))
+  return {
+    title: markHiddenLines(title.slice(0, 512)),
+    body: tooLong ? '' : markHiddenLines([...new Set(lines)].join('\n')),
+    incomplete: incomplete || tooLong || title.length > 512,
+    hidden,
+    needsReview: hidden || full.length > 240 || full.split('\n').length > 5,
+  }
+}
+
+function hasAnswer(entry: InboxEntryItem['entry']): boolean {
+  if (
+    (entry.kind === 'tool' || entry.kind === 'bot_work_request') &&
+    typeof entry.permissionResult === 'string'
+  )
+    return false
+  return settledOutcomeOf(entry) !== null
+}
+
+function useNeedsSession(item: InboxEntryItem, forwarded: boolean) {
+  const source = item.summary.bot
+  const work = item.workSummary?.bot
+  const chatKind = useBotsStore((s) => {
+    const bot = source && s.byId[source.botId]
+    return bot ? botChatOfSession(bot, item.sessionId)?.kind : undefined
+  })
+  if (
+    isExternalBotSource(source?.sourceKind) ||
+    isExternalBotSource(work?.sourceKind) ||
+    chatKind === 'channel'
+  )
+    return true
+  // The main chat can relay work from elsewhere. Do not assume a missing origin was local.
+  return forwarded && (!work?.sourceKind || (!source?.sourceKind && !chatKind))
+}
+
+function EntryRequestBody({ item, onClose, ...controls }: BodyProps & { item: InboxEntryItem }) {
+  const { t } = useTranslation('overview')
+  const { entry } = item
+  const kept = useKeptPage(item.sessionId)
+  const needsSession = useNeedsSession(item, entry.kind === 'bot_work_request')
+  useLayoutEffect(() => {
+    const card = controls.cardRef.current
+    if (kept && card && document.activeElement === document.body && !hasAriaOverlay(card))
+      card.focus({ preventScroll: true })
+  }, [kept, controls.cardRef])
+  useEffect(() => {
+    void focusSession(item.sessionId)
+    return registerLiveViewer(item.sessionId)
+  }, [item.sessionId])
+  if (!isEntryWaiting(entry)) {
+    return (
+      <p role="status">
+        {hasAnswer(entry) ? t('inbox.requests.answered') : t('inbox.requests.expired')}
+      </p>
     )
   }
-
+  if ((entry.kind !== 'tool' && entry.kind !== 'bot_work_request') || !entry.permission)
+    return <SessionLink title={item.title} open={onClose} />
+  const permission = entry.permission
+  const title = entry.kind === 'tool' ? entry.title : entry.toolTitle
+  if (
+    kept ||
+    needsSession ||
+    permission.mustAsk ||
+    permission.autoReview?.decision === 'escalated' ||
+    permission.plan ||
+    permission.elicitation ||
+    permission.mcpTool ||
+    permission.displayMcpTool ||
+    permission.options.some((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID) ||
+    isMcpToolDisplay({ title, rawInput: entry.rawInput }) ||
+    askedAccessOf(entry) !== null ||
+    (item.requestKind !== 'permission' && item.requestKind !== 'question')
+  ) {
+    return <SessionLink title={item.title} open={onClose} />
+  }
   return (
-    <EntryRequestBody
+    <AnswerBody
+      key={permission.requestId}
       item={item}
-      ts={ts}
-      onAnswered={onAnswered}
-      onEnlargeDecision={onEnlargeDecision}
+      tool={entry}
+      {...controls}
       onClose={onClose}
     />
   )
 }
 
-function EntryRequestBody({
+function AnswerBody({
   item,
-  ts,
+  tool,
+  cardRef,
+  busy,
+  setBusy,
+  pause,
   onAnswered,
-  onEnlargeDecision,
   onClose,
-}: {
-  item: InboxEntryItem
-  ts: ReturnType<typeof useTranslation<'session'>>['t']
-  onAnswered: (record: UndoRecord) => void
-  onEnlargeDecision: (sessionId: string, entryId: string) => void
-  onClose: () => void
-}) {
+}: BodyProps & { item: InboxEntryItem; tool: Tool }) {
   const { t } = useTranslation('overview')
-  const replica = useThreadsStore((s) => s.replicas[item.sessionId])
-  const liveEntry = replica?.state?.byId[item.entryId] ?? item.entry
-  const [busy, setBusy] = useState(false)
+  const { t: ts } = useTranslation('session')
+  const permission = tool.permission!
+  const [settled, setSettled] = useState<string | null>(null)
   const [ownText, setOwnText] = useState('')
   const [ime] = useState(createImeCompositionGuard)
   const ownInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    void focusSession(item.sessionId)
-    return registerLiveViewer(item.sessionId)
-  }, [item.sessionId])
-
-  const toolLike =
-    liveEntry.kind === 'tool' || liveEntry.kind === 'bot_work_request' ? liveEntry : null
-  const permission = toolLike?.permission ?? null
-
-  // 1. Plain Permission (safe / risky / destructive)
-  const isPermission =
+  const [allowPause] = useState(() => new AnswerPause())
+  const [reviewed, setReviewed] = useState<Tool | null>(null)
+  const details = useMemo(() => permissionDetails(tool), [tool])
+  const q = permission.questions?.length === 1 ? permission.questions[0] : null
+  const single =
+    q &&
+    !details.incomplete &&
+    !q.secret &&
+    !q.multiSelect &&
+    !permission.questionsTogether &&
+    item.requestKind === 'question'
+  const plain =
     item.requestKind === 'permission' &&
-    permission !== null &&
-    !permission.plan &&
-    !permission.elicitation &&
-    !permission.questions
-
-  // 2. Question
-  const isQuestion = item.requestKind === 'question' && Boolean(permission?.questions?.length)
-
-  // 3. Decision / Pick
-  const decisionEntry = liveEntry.kind === 'decision' ? liveEntry : null
-
-  // 4. Plan
-  const isPlan = item.requestKind === 'plan' && Boolean(permission?.plan)
-
-  const handleSubmitError = (caught: unknown) => {
-    if (answeredBy(caught) !== undefined || errorCode(caught) === 'not_found') {
-      dismissStaleRequest(item.sessionId, item.entryId)
-      if (answeredBy(caught) === undefined) {
-        toast(errorMessage(caught))
-      }
-      return
-    }
-    toast(errorMessage(caught), undefined, { tone: 'warning' })
-  }
-
-  const submitPermission = async (option: PermissionOption, label: string) => {
-    if (!permission || busy) return
-    setBusy(true)
-    try {
-      await respondToPermission(item.sessionId, permission.requestId, option.id)
-      refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        isDecision: false,
-        title: item.subtitleSession,
-        label,
-      })
-    } catch (caught) {
-      handleSubmitError(caught)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const submitSingleQuestionChoice = async (choiceIndex: number | null, answerText: string) => {
-    if (!permission?.questions || busy) return
-    setBusy(true)
-    try {
-      await respondToQuestions(item.sessionId, permission.requestId, [
-        choiceIndex !== null
-          ? { question: 0, choices: [choiceIndex] }
-          : { question: 0, choices: [], text: answerText },
-      ])
-      refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: item.entryId,
-        isDecision: false,
-        title: item.subtitleSession,
-        label: answerText,
-      })
-    } catch (caught) {
-      handleSubmitError(caught)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const submitDecisionPick = async (optionId: string, label: string) => {
-    if (!decisionEntry || busy) return
-    setBusy(true)
-    try {
-      await host('decisions.answer', {
-        sessionId: item.sessionId,
-        entryId: decisionEntry.id,
-        kind: 'pick',
-        optionId,
-      })
-      refreshSessionRequests(item.sessionId)
-      onAnswered({
-        key: item.key,
-        sessionId: item.sessionId,
-        entryId: decisionEntry.id,
-        isDecision: true,
-        title: item.subtitleSession,
-        label,
-      })
-    } catch (caught) {
-      handleSubmitError(caught)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  // Keyboard shortcuts for Question (1-9) and Decision (1-4) and Destructive (Mod+Enter).
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      const target = event.target as HTMLElement | null
-      const typing =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        Boolean(target?.isContentEditable)
-
-      // Destructive permissions: Cmd/Ctrl+Enter allows once; bare Enter does nothing.
-      if (isPermission && permission && item.risk === 'destructive') {
-        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !busy) {
-          const allowOnce = permission.options.find((o) => o.kind === 'allow_once')
-          if (allowOnce) {
-            event.preventDefault()
-            void submitPermission(allowOnce, t('inbox.requests.allowedOnce'))
-          }
-        }
-        return
-      }
-
-      if (typing || event.metaKey || event.ctrlKey || event.altKey) return
-
-      if (isQuestion && permission?.questions && permission.questions.length === 1 && !busy) {
-        const q = permission.questions[0]!
-        if (!q.multiSelect && !q.secret && /^[1-9]$/.test(event.key)) {
-          const idx = Number(event.key) - 1
-          if (idx < q.options.length) {
-            event.preventDefault()
-            void submitSingleQuestionChoice(idx, q.options[idx]!.label)
-          } else if (idx === q.options.length && (q.allowsText || q.options.length === 0)) {
-            event.preventDefault()
-            ownInputRef.current?.focus()
-          }
-        }
-        return
-      }
-
-      if (decisionEntry && decisionEntry.status === 'waiting' && !busy) {
-        if (/^[1-9]$/.test(event.key)) {
-          const opt = decisionEntry.options[Number(event.key) - 1]
-          if (opt) {
-            event.preventDefault()
-            void submitDecisionPick(opt.id, opt.label)
-          }
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  })
-
-  // ---- 1. Plain Permission ----
-  if (isPermission && toolLike && permission) {
-    const isDestructive = item.risk === 'destructive'
-    const isRisky = item.risk === 'risky'
-    const options = permission.options
-    const allowOnce =
-      options.find((o) => o.kind === 'allow_once') ??
-      options.find((o) => o.kind === 'allow_always' && !isDestructive) ??
-      options[0] ??
-      null
-    const denyOption =
-      options.find((o) => o.kind === 'reject_once') ??
-      options.find((o) => o.kind === 'reject_always') ??
-      null
-    const alwaysOption = !isDestructive
-      ? (options.find(
-          (o) =>
-            o !== allowOnce &&
-            o !== denyOption &&
-            (o.id === KETTU_ALLOW_SESSION_OPTION_ID ||
-              o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID ||
-              o.kind === 'allow_always'),
-        ) ?? null)
-      : null
-
-    const syntheticTool: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> = {
-      toolKind: toolLike.toolKind,
-      title: toolLike.kind === 'tool' ? toolLike.title : toolLike.toolTitle,
-      locations: toolLike.locations,
-      rawInput: toolLike.rawInput,
-    }
-    const label = toolLabel(syntheticTool, item.projectPath)
-    const headline =
-      label.kind === 'command'
-        ? (toolLike.kind === 'tool' ? toolLike.description : toolLike.reason)?.trim() ||
-          labelText(label)
-        : labelText(label)
-    const command = label.kind === 'command' ? label.target : null
-    const reason =
-      permission.reason ??
-      (label.kind !== 'command'
-        ? toolLike.kind === 'tool'
-          ? toolLike.description
-          : toolLike.reason
-        : undefined)
-    const extraContent =
-      toolLike.kind === 'tool'
-        ? toolLike.content.filter((c) => !(command && isCommandEcho(c, command)))
-        : []
-
-    const alwaysLabel = alwaysOption
-      ? alwaysOption.id === KETTU_ALLOW_SESSION_OPTION_ID
-        ? t('inbox.requests.allowSession')
-        : alwaysOption.id === KETTU_ALLOW_BOT_MCP_OPTION_ID
-          ? ts('permission.card.allowBotMcp')
-          : plainOptionName(alwaysOption.name) || t('inbox.requests.allowAlways')
-      : null
-
-    const allowOnceLabel =
-      allowOnce?.kind === 'allow_once'
-        ? t('inbox.requests.allowOnce')
-        : allowOnce
-          ? plainOptionName(allowOnce.name)
-          : t('inbox.requests.allowOnce')
-
-    return (
-      <ProtectedSurface surface="permission" scope="plain" elevated>
-        <div className="k-ib-ask">
-          <div className="k-ib-ask__top">
-            <span className="k-ib-ask__icon" aria-hidden="true">
-              <Icon icon={toolIconOf(toolLike.toolKind)} size={16} stroke={1.7} />
-            </span>
-            <span className="k-ib-ask__label" dir="auto">
-              {headline || item.title}
-            </span>
-            {(isRisky || isDestructive) && (
-              <em className="k-ib-ask__risk" data-level={isDestructive ? 'destructive' : 'risky'}>
-                {isDestructive ? t('inbox.requests.destructive') : t('inbox.requests.risky')}
-              </em>
-            )}
-          </div>
-
-          {command && (headline !== labelText(label) || command.includes('\n')) && (
-            <code className="k-ib-ask__code" data-selectable="">
-              {command}
-            </code>
-          )}
-
-          {extraContent.length > 0 && (
-            <div className="mt-2 max-h-40 overflow-y-auto">
-              {extraContent.map((content, idx) => (
-                <ContentBlock
-                  key={idx}
-                  sessionId={item.sessionId}
-                  entryId={item.entryId}
-                  index={idx}
-                  content={content}
-                  projectPath={item.projectPath}
-                />
-              ))}
-            </div>
-          )}
-
-          {reason && (
-            <p
-              className="k-ib-note"
-              data-tone={isDestructive ? 'danger' : isRisky ? 'warn' : undefined}
-              dir="auto"
-            >
-              <Icon icon={isDestructive ? Alert02Icon : ViewIcon} size={14} stroke={1.8} />
-              <span>{reason}</span>
-            </p>
-          )}
-        </div>
-
-        <footer className="k-ib-pop__foot">
-          {alwaysOption && alwaysLabel && (
-            <button
-              type="button"
-              className="k-ib-quiet"
-              disabled={busy}
-              title={alwaysOption.description}
-              onClick={() => void submitPermission(alwaysOption, alwaysLabel)}
-            >
-              <Icon icon={TickDouble02Icon} size={15} stroke={1.8} />
-              <span className="truncate">{alwaysLabel}</span>
-            </button>
-          )}
-          <span className="flex-1" />
-          {denyOption && (
-            <button
-              type="button"
-              className="k-ib-btn"
-              disabled={busy}
-              onClick={() => void submitPermission(denyOption, t('inbox.requests.denied'))}
-            >
-              {t('inbox.requests.deny')}
-            </button>
-          )}
-          <button
-            type="button"
-            className="k-ib-btn"
-            data-kind={isDestructive ? 'danger' : 'main'}
-            disabled={busy || !allowOnce}
-            onClick={() => allowOnce && void submitPermission(allowOnce, allowOnceLabel)}
-          >
-            <span>{allowOnceLabel}</span>
-            {isDestructive && <kbd className="k-ib-btn__kbd">{formatShortcut('Mod+Enter')}</kbd>}
-          </button>
-        </footer>
-      </ProtectedSurface>
+    !permission.questions &&
+    !(tool.kind === 'tool' && tool.question !== undefined)
+  const risk = permissionRiskOf(tool.toolKind, permission)
+  const destructive = risk === 'destructive'
+  const options = permission.options
+  const unique = (option: PermissionOption) =>
+    options.filter((other) => other.id === option.id).length === 1
+  const singleUse = options.filter((o) => o.kind === 'allow_once')
+  const once = singleUse.length === 1 ? singleUse[0] : undefined
+  const plainOnce =
+    once &&
+    unique(once) &&
+    !isSessionGrantOption(once.id) &&
+    !once.note &&
+    !once.ruleMeta &&
+    !once.description &&
+    !once.descriptionTemplate
+  const deny =
+    options.find((o) => o.kind === 'reject_once' && unique(o)) ??
+    options.find((o) => o.kind === 'reject_always' && unique(o))
+  const needsReview = details.needsReview && reviewed !== tool
+  const canAllow = plain && !details.incomplete && !needsReview && plainOnce && once
+  const submit = async (send: () => Promise<unknown>, label: string) => {
+    if (busy || settled || pause.active || pageIsKept(item.sessionId)) return
+    // Stores can change after render and before the button or shortcut runs.
+    const bucket = useInboxRequestsStore.getState().bySession[item.sessionId]
+    const latest =
+      useThreadsStore.getState().replicas[item.sessionId]?.state?.byId[item.entryId] ??
+      bucket?.entries.find((e) => e.id === item.entryId) ??
+      item.entry
+    if (
+      (latest.kind !== 'tool' && latest.kind !== 'bot_work_request') ||
+      latest.permission?.requestId !== permission.requestId ||
+      bucket?.dismissed?.has(permission.requestId)
     )
-  }
-
-  // ---- 2. Question (single question, single-select) ----
-  if (isQuestion && permission?.questions && permission.questions.length === 1) {
-    const q = permission.questions[0]!
-    if (!q.multiSelect && !q.secret) {
-      const allowsText = q.allowsText || q.options.length === 0
-      return (
-        <div>
-          <p className="k-ib-q" dir="auto">
-            {q.question}
-          </p>
-          <div ref={OPTS_GLIDE} className="k-ib-opts">
-            {q.options.map((opt, idx) => {
-              const parsed = splitRecommendedOption(opt.label)
-              return (
-                <button
-                  key={`${opt.label}:${idx}`}
-                  type="button"
-                  className="k-ib-opt"
-                  disabled={busy}
-                  onClick={() => void submitSingleQuestionChoice(idx, parsed.text)}
-                >
-                  <kbd className="k-ib-opt__kbd">{idx + 1}</kbd>
-                  <span className="k-ib-opt__body">
-                    <span className="k-ib-opt__title" dir="auto">
-                      {parsed.text}
-                    </span>
-                    {opt.description && (
-                      <span className="k-ib-opt__desc" dir="auto">
-                        {opt.description}
-                      </span>
-                    )}
-                  </span>
-                  {parsed.recommended ? (
-                    <em className="k-ib-opt__tag">{t('inbox.requests.recommended')}</em>
-                  ) : null}
-                </button>
-              )
-            })}
-            {allowsText && (
-              <label className="k-ib-opt k-ib-opt--own">
-                <kbd className="k-ib-opt__kbd">{q.options.length + 1}</kbd>
-                <input
-                  ref={ownInputRef}
-                  type="text"
-                  className="k-ib-opt__input"
-                  value={ownText}
-                  disabled={busy}
-                  placeholder={t('inbox.requests.somethingElse')}
-                  aria-label={t('inbox.requests.somethingElse')}
-                  dir="auto"
-                  onChange={(e) => setOwnText(e.target.value)}
-                  onBlur={() => ime.reset()}
-                  onCompositionStart={() => ime.onCompositionStart()}
-                  onCompositionEnd={() => ime.onCompositionEnd()}
-                  onKeyDown={(e) => {
-                    if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && ownText.trim()) {
-                      e.preventDefault()
-                      void submitSingleQuestionChoice(null, ownText.trim())
-                    }
-                  }}
-                />
-              </label>
-            )}
-          </div>
-        </div>
-      )
+      return
+    setBusy(true)
+    try {
+      await send()
+      setSettled(label)
+      onAnswered({ key: item.key, sessionId: item.sessionId, title: item.subtitleSession, label })
+      dismissStaleRequest(item.sessionId, item.entryId, permission.requestId)
+    } catch (caught) {
+      if (errorCode(caught) === 'not_found') {
+        const message =
+          answeredBy(caught) !== undefined
+            ? t('inbox.requests.answered')
+            : t('inbox.requests.expired')
+        setSettled(message)
+        toast(message)
+        dismissStaleRequest(item.sessionId, item.entryId, permission.requestId)
+      } else toast(errorMessage(caught), undefined, { tone: 'warning' })
+    } finally {
+      setBusy(false)
     }
   }
-
-  // ---- 3. Decision / Pick (numbered options + thumbnails + Enlarge over session) ----
-  if (decisionEntry) {
+  const respond = (option: PermissionOption, label: string) =>
+    submit(() => respondToPermission(item.sessionId, permission.requestId, option.id), label)
+  const submitSingleQuestionChoice = (index: number | null, label: string) =>
+    submit(
+      () =>
+        respondToQuestions(item.sessionId, permission.requestId, [
+          index === null
+            ? { question: 0, choices: [], text: label }
+            : { question: 0, choices: [index] },
+        ]),
+      label,
+    )
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.altKey ||
+        event.shiftKey ||
+        ime.isComposingKeyDown(event) ||
+        busy ||
+        settled ||
+        pause.active
+      )
+        return
+      if (
+        event.composedPath().some(isTypingTarget) ||
+        isTypingTarget(document.activeElement) ||
+        (event.target instanceof Element && event.target.closest('[contenteditable="true"]'))
+      )
+        return
+      const grant = event.key === 'Enter' && platformModifier(event) && destructive && canAllow
+      if (!grant && (!single || event.metaKey || event.ctrlKey || !/^[1-9]$/.test(event.key)))
+        return
+      const card = cardRef.current
+      if (!card || !isEventInsideProtectedContainers(event, [card])) return
+      if (grant) event.preventDefault()
+      if (!document.hasFocus() || !containsActiveElement(card) || hasAriaOverlay(card)) return
+      if (grant) {
+        if (!allowPause.dropsKey(event.key, event.repeat)) {
+          void respond(grant, t('inbox.requests.allowedOnce'))
+        }
+        return
+      }
+      if (!single) return
+      const idx = Number(event.key) - 1
+      const option = q.options[idx]
+      if (option) {
+        event.preventDefault()
+        void submitSingleQuestionChoice(idx, option.label)
+      } else if (idx === q.options.length) ownInputRef.current?.focus()
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  })
+  if (settled) return <p role="status">{settled}</p>
+  if (single) {
+    const allowsText = q.allowsText || q.options.length === 0
     return (
       <div>
         <p className="k-ib-q" dir="auto">
-          {decisionEntry.title}
+          {q.question}
         </p>
         <div ref={OPTS_GLIDE} className="k-ib-opts">
-          {decisionEntry.options.map((opt, idx) => (
-            <button
-              key={opt.id}
-              type="button"
-              className="k-ib-opt"
-              disabled={busy}
-              onClick={() => void submitDecisionPick(opt.id, opt.label)}
-            >
-              <kbd className="k-ib-opt__kbd">{idx + 1}</kbd>
-              {opt.preview && (
-                <span className="k-ib-opt__thumb">
-                  <DecisionPreviewMedia sessionId={item.sessionId} option={opt} />
-                </span>
-              )}
-              <span className="k-ib-opt__body">
-                <span className="k-ib-opt__title" dir="auto">
-                  {opt.label}
-                </span>
-                {opt.summary && (
-                  <span className="k-ib-opt__desc" dir="auto">
-                    {opt.summary}
+          {q.options.map((opt, idx) => {
+            const parsed = splitRecommendedOption(opt.label)
+            return (
+              <button
+                key={`${opt.label}:${idx}`}
+                type="button"
+                className="k-ib-opt"
+                disabled={busy}
+                onClick={() => void submitSingleQuestionChoice(idx, parsed.text)}
+              >
+                <kbd className="k-ib-opt__kbd">{idx + 1}</kbd>
+                <span className="k-ib-opt__body">
+                  <span className="k-ib-opt__title" dir="auto">
+                    {parsed.text}
                   </span>
-                )}
-              </span>
-              {opt.recommended && (
-                <em className="k-ib-opt__tag">{t('inbox.requests.recommended')}</em>
-              )}
-            </button>
-          ))}
-        </div>
-        <footer className="k-ib-pop__foot">
-          <button
-            type="button"
-            className="k-ib-quiet"
-            onClick={() => onEnlargeDecision(item.sessionId, decisionEntry.id)}
-          >
-            <Icon icon={ArrowExpand01Icon} size={14} stroke={1.8} />
-            <span>{t('inbox.requests.enlargeCompare')}</span>
-          </button>
-          <span className="flex-1" />
-          <button
-            type="button"
-            className="k-ib-btn"
-            onClick={() => {
-              onClose()
-              openRequestSession(item)
-            }}
-          >
-            {t('inbox.requests.openSession')}
-          </button>
-        </footer>
-      </div>
-    )
-  }
-
-  // ---- 4. Plan approval ----
-  if (isPlan && permission?.plan) {
-    const keepOption =
-      permission.options.find((o) => o.note) ??
-      permission.options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always') ??
-      null
-    const approveOption =
-      permission.options.find((o) => o.preferred && o !== keepOption) ??
-      permission.options.find((o) => o !== keepOption) ??
-      null
-
-    return (
-      <div>
-        <div className="k-ib-ask">
-          <div className="k-ib-ask__top">
-            <span className="k-ib-ask__icon" aria-hidden="true">
-              <Icon icon={File01Icon} size={16} stroke={1.7} />
-            </span>
-            <span className="k-ib-ask__label" dir="auto">
-              {t('inbox.requests.planReady')}
-            </span>
-          </div>
-        </div>
-        <div ref={ROWS_GLIDE} className="k-ib-rows">
-          <button
-            type="button"
-            className="k-ib-att"
-            onClick={() => {
-              onClose()
-              openRequestSession(item)
-            }}
-          >
-            <span className="k-ib-att__icon" aria-hidden="true">
-              <Icon icon={File01Icon} size={17} stroke={1.6} />
-            </span>
-            <span className="k-ib-att__name" dir="auto">
-              {item.title}
-            </span>
-            <span className="k-ib-att__detail">{t('inbox.requests.viewFullPlan')}</span>
-            <span className="k-ib-att__end" aria-hidden="true">
-              <Icon icon={ArrowUpRight01Icon} size={14} stroke={1.9} />
-            </span>
-          </button>
-        </div>
-        <footer className="k-ib-pop__foot">
-          <span className="flex-1" />
-          {keepOption && (
-            <button
-              type="button"
-              className="k-ib-btn"
-              disabled={busy}
-              onClick={() => {
-                onClose()
-                openRequestSession(item)
-              }}
-            >
-              {t('inbox.requests.sendBack')}
-            </button>
+                  {opt.description && (
+                    <span className="k-ib-opt__desc" dir="auto">
+                      {opt.description}
+                    </span>
+                  )}
+                </span>
+                {parsed.recommended ? (
+                  <em className="k-ib-opt__tag">{t('inbox.requests.recommended')}</em>
+                ) : null}
+              </button>
+            )
+          })}
+          {allowsText && (
+            <label className="k-ib-opt k-ib-opt--own">
+              <kbd className="k-ib-opt__kbd">{q.options.length + 1}</kbd>
+              <input
+                ref={ownInputRef}
+                type="text"
+                className="k-ib-opt__input"
+                value={ownText}
+                disabled={busy}
+                placeholder={t('inbox.requests.somethingElse')}
+                aria-label={t('inbox.requests.somethingElse')}
+                dir="auto"
+                onChange={(e) => setOwnText(e.target.value)}
+                onBlur={() => ime.reset()}
+                onCompositionStart={() => ime.onCompositionStart()}
+                onCompositionEnd={() => ime.onCompositionEnd()}
+                onKeyDown={(e) => {
+                  if (
+                    !e.repeat &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    !e.altKey &&
+                    shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) &&
+                    ownText.trim()
+                  ) {
+                    e.preventDefault()
+                    void submitSingleQuestionChoice(null, ownText.trim())
+                  }
+                }}
+              />
+            </label>
           )}
-          <button
-            type="button"
-            className="k-ib-btn"
-            data-kind="main"
-            disabled={busy || !approveOption}
-            onClick={() =>
-              approveOption && void submitPermission(approveOption, t('inbox.requests.approved'))
-            }
-          >
-            {t('inbox.requests.approve')}
-          </button>
-        </footer>
+        </div>
       </div>
     )
   }
-
-  // ---- 5. Fallback for multi-question, forms, access, settings/MCP/extension changes ----
-  const displayAgent = agentName(item.agentId, item.agentHostId)
-  if (replica?.state?.byId[item.entryId]) {
-    return (
-      <div className="ks-thread max-h-96 overflow-y-auto">
-        <Entry
-          sessionId={item.sessionId}
-          entryId={item.entryId}
-          projectPath={item.summary.projectPath}
-          agentName={displayAgent}
-        />
-      </div>
+  if (!plain) return <SessionLink title={item.title} open={onClose} />
+  // Leave mode changes, rule edits and scoped grants to the session, where their
+  // controls can show the whole scope and any additional confirmation.
+  const inSession = options.filter((o) => o.kind === 'allow_always')
+  const scope = (o: PermissionOption) => {
+    const description = descriptionWords(o)
+    if (o.id === KETTU_ALLOW_SESSION_OPTION_ID) {
+      return description
+        ? markHiddenLines([t('inbox.requests.allowSession'), description].join(' · '))
+        : t('inbox.requests.allowSessionMode')
+    }
+    const label = isSessionGrantOption(o.id) ? optionName(o) : ts('permission.card.allowAlways')
+    return markHiddenLines(
+      [...new Set([label, optionName(o), description])].filter(Boolean).join(' · '),
     )
   }
-
+  const denyLabel =
+    deny?.kind === 'reject_always'
+      ? isGenericRejectAlwaysOption(deny)
+        ? ts('permission.card.denyAlways')
+        : markHidden(optionName(deny))
+      : t('inbox.requests.deny')
   return (
-    <div>
+    <ProtectedSurface surface="permission" scope="plain" elevated>
       <div className="k-ib-ask">
         <div className="k-ib-ask__top">
           <span className="k-ib-ask__icon" aria-hidden="true">
-            <Icon icon={HelpCircleIcon} size={16} stroke={1.7} />
+            <Icon icon={toolIconOf(tool.toolKind)} size={16} />
           </span>
           <span className="k-ib-ask__label" dir="auto">
-            {item.title}
+            {details.title}
           </span>
+          {risk !== 'safe' && (
+            <em className="k-ib-ask__risk" data-level={risk}>
+              {destructive ? t('inbox.requests.destructive') : t('inbox.requests.risky')}
+            </em>
+          )}
         </div>
+        {details.hidden && <p className="k-ib-note">{t('inbox.requests.hidden')}</p>}
+        {details.body && (
+          <code className="k-ib-ask__code" data-selectable="">
+            {needsReview ? details.body.slice(0, 180) : details.body}
+          </code>
+        )}
+        {details.incomplete && (
+          <p className="k-ib-note" role="status">
+            <Icon icon={Alert02Icon} size={14} />
+            {t('inbox.requests.incomplete')}
+          </p>
+        )}
+        {!details.incomplete && needsReview && (
+          <button
+            type="button"
+            className="k-ib-btn"
+            onClick={() => {
+              allowPause.start(null)
+              setReviewed(tool)
+              cardRef.current?.focus({ preventScroll: true })
+            }}
+          >
+            {t('inbox.requests.reveal')}
+          </button>
+        )}
+        {!details.incomplete &&
+          !destructive &&
+          inSession.map((o) => (
+            <p key={o.id} className="k-ib-note">
+              {t('inbox.requests.scope', { scope: scope(o) })}
+            </p>
+          ))}
       </div>
       <footer className="k-ib-pop__foot">
+        {(!canAllow || inSession.length > 0) && (
+          <button type="button" className="k-ib-quiet" onClick={onClose}>
+            {t('inbox.requests.openSession')}
+          </button>
+        )}
         <span className="flex-1" />
-        <button
-          type="button"
-          className="k-ib-btn"
-          data-kind="main"
-          onClick={() => {
-            onClose()
-            openRequestSession(item)
-          }}
-        >
-          {t('inbox.requests.openSession')}
-        </button>
+        {deny && (
+          <button
+            type="button"
+            className="k-ib-btn"
+            disabled={busy}
+            onClick={() => void respond(deny, t('inbox.requests.denied'))}
+          >
+            {denyLabel}
+          </button>
+        )}
+        {canAllow && (
+          <button
+            type="button"
+            className="k-ib-btn"
+            {...pauseHandlers(() => true, allowPause)}
+            data-kind={destructive ? 'danger' : 'main'}
+            disabled={busy}
+            onKeyDown={(e) => {
+              if (
+                e.key === 'Enter' &&
+                (((risk !== 'safe' || e.ctrlKey || e.metaKey) &&
+                  !(destructive && platformModifier(e))) ||
+                  e.altKey ||
+                  e.shiftKey ||
+                  e.repeat ||
+                  e.nativeEvent.isComposing ||
+                  e.keyCode === 229)
+              )
+                e.preventDefault()
+            }}
+            onClick={() => void respond(canAllow, t('inbox.requests.allowedOnce'))}
+          >
+            <span>{t('inbox.requests.allowOnce')}</span>
+            {destructive && <kbd className="k-ib-btn__kbd">{formatShortcut('Mod+Enter')}</kbd>}
+          </button>
+        )}
       </footer>
-    </div>
+    </ProtectedSurface>
   )
 }
 

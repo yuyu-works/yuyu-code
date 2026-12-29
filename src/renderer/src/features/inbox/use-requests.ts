@@ -28,6 +28,8 @@ import {
 import { overviewRows, type OverviewRow } from '../overview/model'
 
 interface SessionRequestsBucket {
+  // A stale replica can keep offering an answer until the next patch arrives.
+  dismissed?: ReadonlySet<string>
   signature: string
   entries: ThreadEntry[]
   askedAt: Record<string, number>
@@ -62,7 +64,12 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   bySession: {},
   versions: {},
   setBucket: (sessionId, bucket) =>
-    set((s) => ({ bySession: { ...s.bySession, [sessionId]: bucket } })),
+    set((s) => ({
+      bySession: {
+        ...s.bySession,
+        [sessionId]: { dismissed: s.bySession[sessionId]?.dismissed, ...bucket },
+      },
+    })),
   removeSessions: (keep) =>
     set((s) => {
       let changed = false
@@ -297,7 +304,7 @@ export function refreshSessionRequests(sessionId: string): void {
  * Dismisses a stale request entry immediately when the host reports `not_found`, clearing it from
  * the local inbox cache right away and refreshing the session bucket if it is still open and waiting.
  */
-export function dismissStaleRequest(sessionId: string, entryId?: string): void {
+export function dismissStaleRequest(sessionId: string, entryId?: string, requestId?: string): void {
   const store = useInboxRequestsStore.getState()
   const summary = useSessionsStore.getState().byId[sessionId]
   const bucket = store.bySession[sessionId]
@@ -305,13 +312,30 @@ export function dismissStaleRequest(sessionId: string, entryId?: string): void {
     store.invalidateSession(sessionId, { clearBucket: true, bumpVersion: true })
     return
   }
-  if (bucket) {
-    const remaining = bucket.entries.filter((entry) => entry.id !== entryId)
-    if (remaining.length !== bucket.entries.length) {
-      store.setBucket(sessionId, { ...bucket, entries: remaining })
+  if (bucket || requestId) {
+    const current = bucket ?? {
+      signature: '',
+      entries: [],
+      askedAt: {},
+      suggestions: [],
+      loaded: true,
+      error: null,
     }
+    const dismissed = new Set(bucket?.dismissed)
+    if (requestId) dismissed.add(requestId)
+    const entries = current.entries.filter(
+      (entry) => entry.id !== entryId || (requestId && !isDismissed(entry, dismissed)),
+    )
+    store.setBucket(sessionId, { ...current, entries, dismissed })
   }
   store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
+}
+
+function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
+  return (
+    (entry.kind === 'tool' || entry.kind === 'bot_work_request') &&
+    Boolean(entry.permission && dismissed?.has(entry.permission.requestId))
+  )
 }
 
 function hostKeyFor(
@@ -361,6 +385,7 @@ export function useInboxRequests(
     [rowsOrLanguage, tasks],
   )
   const scoped = sessions !== undefined
+  const showLookupError = scoped || typeof rowsOrLanguage === 'string'
   const [mountId] = useState(() => ++mountSeq)
 
   const waitingSessions = useSessionsStore(
@@ -474,7 +499,7 @@ export function useInboxRequests(
           // Prefer the live replica entry when available so external/local answers settle instantly.
           const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
-          if (!isEntryWaiting(liveEntry)) continue
+          if (!isEntryWaiting(liveEntry) || isDismissed(liveEntry, bucket.dismissed)) continue
           const workId =
             liveEntry.kind === 'bot_work_request'
               ? sessionKeyForHost(
@@ -510,7 +535,7 @@ export function useInboxRequests(
       if (replicaState) {
         for (const entry of waitingEntriesOfReplica(replicaState)) {
           const key = `${summary.id}:${entry.id}`
-          if (seenKeys.has(key)) continue
+          if (seenKeys.has(key) || isDismissed(entry, bucket?.dismissed)) continue
           if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
           const workId =
             entry.kind === 'bot_work_request'
@@ -529,8 +554,11 @@ export function useInboxRequests(
         }
       }
 
-      // A scoped reader can still link to the waiting session if the card lookup fails.
-      if (addedForSession === 0 && (!bucket?.loaded || (scoped && bucket.error))) {
+      // Keep a path to the session when a lookup fails.
+      if (
+        addedForSession === 0 &&
+        (!bucket?.loaded || (showLookupError && bucket.error && !bucket.dismissed?.size))
+      ) {
         const hostId = hostOfSession(summary)
         items.push({
           source: 'loading',
@@ -587,7 +615,7 @@ export function useInboxRequests(
     waitingReplicaStates,
     suggestionsById,
     referencedSessions,
-    scoped,
+    showLookupError,
     rows,
     language,
   ])
