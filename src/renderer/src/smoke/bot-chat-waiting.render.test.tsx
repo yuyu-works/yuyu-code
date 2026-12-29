@@ -718,7 +718,7 @@ describe('ChatWaitingRow', () => {
     setReplicaEntries([staleCanary, decision], 'error')
     installRequestsMock(async () => ({
       entries: [decision, freshRollout],
-      askedAt: { 'decision-1': 2_000, 'ssh-1': 3_000 },
+      askedAt: { 'ssh-1': 1_000, 'decision-1': 2_000 },
       suggestions: [],
     }))
 
