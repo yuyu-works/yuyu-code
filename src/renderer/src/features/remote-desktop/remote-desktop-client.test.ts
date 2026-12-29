@@ -1582,7 +1582,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       ['user', '你断开了远程桌面。', 'You disconnected the remote desktop.'],
       [
         'host_disconnected',
-        '宿主机已断开远程桌面连接。',
+        '那台电脑已断开远程桌面连接。',
         'The remote desktop session was disconnected from the host computer.',
       ],
       [
@@ -1592,7 +1592,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       ],
       [
         'disabled',
-        '宿主机已关闭远程桌面开关。',
+        '那台电脑已关闭远程桌面开关。',
         'Remote Desktop was turned off on the host computer.',
       ],
     ] as const)('identifies the disconnect source for %s', (origin, zh, en) => {

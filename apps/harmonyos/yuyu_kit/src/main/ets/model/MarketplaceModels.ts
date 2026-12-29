@@ -1573,8 +1573,11 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       const srv = asRecord(servers[i]);
       if (srv === null) continue;
       const name = asTrimmedString(srv['name']) || 'kettu';
-      const title = asTrimmedString(srv['title']) || YUYU_NAME;
       const builtIn = srv['builtIn'] === true || name.toLowerCase() === 'kettu';
+      const rawTitle = asTrimmedString(srv['title']);
+      const title = builtIn && (rawTitle.length === 0 || rawTitle.toLowerCase() === 'kettu')
+        ? YUYU_NAME
+        : (rawTitle || YUYU_NAME);
       const running = srv['running'] === true;
       const error = asOptionalString(srv['error']);
       const tools = asArray(srv['tools']);

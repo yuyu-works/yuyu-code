@@ -590,11 +590,33 @@ public struct ContextList: Codable, Hashable, Sendable {
     /// Display title and optional detail for a context breakdown list row: built-in Yuyu Code tools
     /// show their localized brand title and omit the redundant `kettu` server detail.
     public func displayRow(listName: String) -> (name: String, detail: String?) {
-      let titled = YuyuBrand.toolTitle(name)
-      let isBuiltin = titled != name
-      let showsDetail = listName.caseInsensitiveCompare("skills") != .orderedSame && !isBuiltin
-      let shownDetail = showsDetail ? detail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-      return (titled, shownDetail?.isEmpty == false ? detail : nil)
+      let rawDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isSkills = listName.caseInsensitiveCompare("skills") == .orderedSame
+      let isMcpTools = listName.caseInsensitiveCompare("mcp tools") == .orderedSame
+      if isMcpTools {
+        if let server = rawDetail, !server.isEmpty {
+          if YuyuBrand.isBuiltinContextServer(server) {
+            let tool: String =
+              if let parsed = SafeTextParsers.parseMcpToolTitle(name), YuyuBrand.isBuiltinContextServer(parsed.server) {
+                parsed.tool
+              } else if let prefix = ["mcp_kettu_", "mcp__kettu_"].first(where: { name.hasPrefix($0) }),
+                let parsed = SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst(prefix.count)),
+                parsed.server == "kettu"
+              {
+                parsed.tool
+              } else {
+                name
+              }
+            return (YuyuBrand.builtinToolTitle(tool), nil)
+          }
+          return (name, detail)
+        }
+        if YuyuBrand.isBuiltinContextServer(name.trimmingCharacters(in: .whitespacesAndNewlines)) {
+          return (YuyuBrand.shownName, nil)
+        }
+        return (YuyuBrand.toolTitle(name), nil)
+      }
+      return (name, !isSkills && rawDetail?.isEmpty == false ? detail : nil)
     }
   }
 

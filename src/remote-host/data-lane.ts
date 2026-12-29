@@ -46,23 +46,14 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { Via } from './dial'
+import { givesWay, type DataLaneRouteKind } from '@shared/remote/relay-pace'
 import { RelayPace } from './relay-pace'
 import type { AcceptVia } from './server'
 
+export type { DataLaneRouteKind } from '@shared/remote/relay-pace'
+
 /** Relay policy for dialing or reusing a Data Lane connection. */
 export type DataLaneRelayPolicy = 'any' | 'no-main' | 'no-community' | 'no-official'
-
-/** Effective transport route used by a client Data Lane connection. */
-export type DataLaneRouteKind =
-  | 'lan-direct'
-  | 'direct'
-  | 'ssh'
-  | 'p2p'
-  | 'own-relay'
-  | 'rd-relay'
-  | 'official-relay'
-  | 'community-relay'
-  | 'main-relay'
 
 /** One way to a host, for a caller that tries several at once and picks among them itself. */
 export type DataLaneLeg = 'direct' | 'p2p' | 'relay'
@@ -276,15 +267,6 @@ export class DataLaneRouter {
 
 function pluginRouteKey(pluginId: string, channel: string): string {
   return `${pluginId}\0${channel}`
-}
-
-/**
- * Whether what goes this way gives way to others. The main relay has no queue to keep short, and an
- * `official-relay` lets those who send take turns. The official nodes of the community group are
- * `community-relay` like any other there, and give way as well.
- */
-function givesWay(route: AcceptVia | DataLaneRouteKind): boolean {
-  return route === 'community-relay' || route === 'own-relay'
 }
 
 export interface HostDataLaneOptions {
