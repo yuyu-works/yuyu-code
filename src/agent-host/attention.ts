@@ -6,10 +6,12 @@ import path from 'node:path'
 import { displayExplicitToolTitle, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
+import { commandFields, isCommandDirectory } from '@shared/command-input'
 import { maskCommand } from '@shared/command-preview'
 import { requestFacts } from './plugin-runtime/hooks'
 import type { SessionEvents } from './sessions/deps'
 import { MAX_BODY } from '@shared/attention'
+import { markHidden } from '@shared/hidden-text'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
 import { isExternalStarter } from '@shared/external-mcp'
@@ -434,6 +436,34 @@ export function permissionNotice(
     facts,
     meta,
   ]
+}
+
+export function commandRequestTitle(
+  tool: Pick<ToolEntry, 'toolKind' | 'commandInput'> | undefined,
+  project: string,
+  title: string,
+): string {
+  if (tool?.toolKind !== 'execute') return title
+  const fields = commandFields(tool.commandInput)
+  const cwd = fields && Object.entries(fields).find(([key, v]) => isCommandDirectory(key, v))?.[1]
+  const folder = typeof cwd === 'string' ? cwd : project
+  return folder ? `${markHidden(maskCommand(folder))} · ${title}` : title
+}
+
+/** Put the actual destination first, before the system truncates the chat title. */
+export function workRequestTitle(
+  draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
+  projectPath: string,
+  title: string,
+): string {
+  const host = draft.workHostName || draft.workHostId
+  const folder = draft.workProjectPath || (draft.workHostId ? '' : projectPath)
+  const target = folder || t('attention.projectUnknown')
+  const name = commandRequestTitle(draft, target, title)
+  return [host, draft.toolKind === 'execute' ? name : target + ' · ' + title]
+    .filter((part): part is string => Boolean(part))
+    .map(markHidden)
+    .join(' · ')
 }
 
 /** What a Bot's chat notifies of a request of its work session, and the answers it may give. */

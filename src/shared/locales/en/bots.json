@@ -199,6 +199,7 @@
     "waitingBotHandles": "{{bot}} is handling this request",
     "openInBot": "Open in {{bot}}",
     "escalatedFrom": "From",
+    "projectUnknown": "Project not provided",
     "botFallback": "Bot",
     "repliedExternal": "Replied to external channel",
     "attempt": "Attempt {{count}}",

@@ -102,6 +102,23 @@ describe('host-admin-cloud', () => {
     return { admin, events }
   }
 
+  it('forwards side chat navigation without a parent approval action', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const attention = {
+      kind: 'permission',
+      sessionId: 'parent',
+      sideSessionId: 'side',
+      title: 'Review',
+      body: 'Run tests',
+    } as const
+    admin.attention({
+      type: 'host:attention',
+      ...attention,
+      allowOnce: { requestId: 'req', optionId: 'once' },
+    })
+    expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
+  })
+
   it('forwards both attention templates without exposing internal fields', async () => {
     const { admin, events } = createAdmin(await SettingsStore.load(dir))
     const attention = {

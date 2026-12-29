@@ -19,7 +19,7 @@ import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
-import { hidesText } from '@shared/hidden-text'
+import { hidesText, markHidden } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import { isSessionGrantOption } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
@@ -48,7 +48,7 @@ import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { templateText, unbrandedTemplateText } from '@shared/template-text'
+import { ruleText, templateText, unbrandedTemplateText } from '@shared/template-text'
 import {
   builtinToolName,
   displayNamedTools,
@@ -57,7 +57,7 @@ import {
 } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
-import { fitsCard, fitsTitle } from './card-text'
+import { choicePreview, fitsCard, fitsTitle } from './card-text'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -141,6 +141,8 @@ export interface SentRequest {
   sessionId: string
   entryId: string
   answers: ReadonlyMap<string, HostAnswer>
+  work?: WorkTarget
+  room: number
   /** What paths are shown relative to. */
   projectPath: string
   /** The title it was sent with, which an answer that allows it is about. */
@@ -554,14 +556,24 @@ function planSignature(
   return { version, digest }
 }
 
+function optionScopeOf(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 32)
+}
+
 function approvalFacts(pending: PendingRequest): string {
   if (pending.kind === 'origin') return pending.origin
-  if (pending.kind === 'app') return pending.app
+  if (pending.kind === 'app') {
+    return JSON.stringify([pending.app, pending.appId, pending.appPath, pending.workSessionId])
+  }
   if (pending.kind !== 'tool') return ''
   const { tool, permission } = pending
   // Do not retain a reference into the live thread or depend on how the helper formats the call.
   return JSON.stringify([
     pending.workSessionId,
+    pending.workHostId,
+    pending.workHostName,
+    pending.workProjectPath,
+    pending.workAgentId,
     tool.toolKind,
     tool.title,
     tool.titleTemplate,
@@ -569,6 +581,7 @@ function approvalFacts(pending: PendingRequest): string {
     tool.locations,
     permission.requestId,
     permission.options,
+    permission.questions,
     permission.mcpTool,
     permission.displayMcpTool,
     permission.risk,
@@ -625,27 +638,75 @@ export function matchesPendingRequest(answer: HostAnswer, pending: PendingReques
     : pending.kind === 'app'
 }
 
+interface WorkTarget {
+  host: string
+  project: string
+  agent: string
+}
+
+function workTarget(
+  pending: PendingRequest | undefined,
+  owner: HostState,
+  hosts: readonly HostState[],
+): WorkTarget | undefined {
+  if (pending?.kind !== 'tool' || !pending.workSessionId) return undefined
+  const target = pending.workHostId
+    ? hosts.find((state) => state.host?.id === pending.workHostId)
+    : owner
+  const work = target?.sessions.get(pending.workSessionId)
+  const agent = pending.workAgentId || work?.agentId
+  return {
+    host:
+      target?.host?.name ||
+      pending.workHostName ||
+      pending.workHostId ||
+      t('island.thisComputer'),
+    project:
+      pending.workProjectPath || work?.worktree?.cwd || work?.worktree?.path || work?.projectPath || '',
+    agent: (agent && target?.agents.get(agent)?.name) || agent || '',
+  }
+}
+
+function workLine(work: WorkTarget): string {
+  return [work.host, work.project || t('island.projectUnknown'), work.agent]
+    .filter(Boolean)
+    .map(markHidden)
+    .join(' · ')
+}
+
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
   pending: PendingRequest,
   seen?: string,
+  hosts?: readonly HostState[],
 ): boolean {
   const answer = sent.answers.get(optionId)
   if (!answer || pending.entryId !== sent.entryId || !matchesPendingRequest(answer, pending)) {
     return false
   }
+  if (answer.method === 'permissions.respond' && answer.params.answers) {
+    return sent.original === approvalFacts(pending)
+  }
   // Only the card that was sent can say which button granted access.
   if (!sent.granting.has(optionId)) return !answerAllowsRequest(answer, pending)
   if (!answerAllowsRequest(answer, pending)) return false
   if (sent.original !== approvalFacts(pending)) return false
+  if (sent.work && hosts) {
+    const owner = hosts.find((state) => state.key === sent.hostKey)
+    if (!owner || JSON.stringify(workTarget(pending, owner, hosts)) !== JSON.stringify(sent.work)) {
+      return false
+    }
+  }
+  const rebuild = (room: number) =>
+    buildRequest(pending, sent.sessionId, '', sent.projectPath, null, room, sent.work)
   const matchesSent = (now: BuiltRequest): boolean =>
     sameHostAnswer(answer, now.answers.get(optionId)) &&
     now.request.title === sent.title &&
     now.request.lines.length === sent.lines.length &&
     now.request.lines.every((line, i) => line === sent.lines[i])
   if (pending.kind !== 'tool') {
-    return matchesSent(buildRequest(pending, sent.sessionId, '', sent.projectPath, null, 0))
+    return matchesSent(rebuild(0))
   }
   if (pending.permission.plan) {
     const nowPlan = planSignature(pending)
@@ -657,12 +718,11 @@ export function mayStillAnswer(
     ) {
       return false
     }
-    return matchesSent(buildRequest(pending, sent.sessionId, '', sent.projectPath, null, 0))
+    return matchesSent(rebuild(0))
   }
   if (sent.plan) return false
   if (sent.whole !== null && seen !== sent.whole) return false
-  const room = sent.whole === null ? 0 : MAX_WHOLE_CHARS
-  return matchesSent(buildRequest(pending, sent.sessionId, '', sent.projectPath, null, room))
+  return matchesSent(rebuild(sent.room))
 }
 
 interface BuiltRequest {
@@ -687,6 +747,7 @@ function buildRequest(
   projectPath: string,
   askedAt: number | null,
   room: number,
+  work?: WorkTarget,
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
@@ -703,10 +764,18 @@ function buildRequest(
     lines: string[],
     code: boolean,
     options: IslandRequest['options'] = [],
-  ): BuiltRequest => ({
-    request: { ...base, kind, title, lines: lines.slice(0, MAX_REQUEST_LINES), code, options },
-    answers,
-  })
+  ): BuiltRequest => {
+    if (work) {
+      const where = workLine(work)
+      const all = [where, ...lines]
+      if (all.length <= MAX_REQUEST_LINES && fitsCard(all, code)) lines = all
+      else title = clip(where + ' · ' + title)
+    }
+    return {
+      request: { ...base, kind, title, lines: lines.slice(0, MAX_REQUEST_LINES), code, options },
+      answers,
+    }
+  }
   switch (pending.kind) {
     case 'tool': {
       const { tool, permission } = pending
@@ -728,7 +797,7 @@ function buildRequest(
       }
       // Older helpers echo only the entry key and option ID. Scope even identical buttons to
       // their permission, keeping IDs short and stable across redraws and fresh reads.
-      const scope = createHash('sha256').update(requestId).digest('hex').slice(0, 32)
+      const scope = optionScopeOf(work ? JSON.stringify([approvalFacts(pending), work]) : requestId)
       if (permission.questions) {
         const [first] = permission.questions
         if (!first || permission.questions.length > 1 || first.multiSelect || first.secret) {
@@ -740,15 +809,26 @@ function buildRequest(
             false,
           )
         }
-        const options = first.options.map((option, i) => {
-          const id = `q${i}:${scope}`
+        const labels = first.options.map(({ label, description }) =>
+          clip(description ? `${label} · ${description}` : label),
+        )
+        const lines = [clip(first.question)]
+        first.options.forEach((option, i) => {
+          if (option.description) lines.push(labels[i]!)
+        })
+        if (new Set(labels.map(choicePreview)).size !== labels.length) {
+          return make('kettu', islandT('request.question'), lines, false)
+        }
+        const questionScope = optionScopeOf(approvalFacts(pending))
+        const options = labels.map((label, i) => {
+          const id = `q${i}:${questionScope}`
           answers.set(id, {
             method: 'permissions.respond',
             params: { sessionId, requestId, answers: [{ question: 0, choices: [i] }] },
           })
-          return { id, label: clip(option.label), style: 'normal' as const }
+          return { id, label, style: 'normal' as const }
         })
-        return make('question', islandT('request.question'), [clip(first.question)], false, options)
+        return make('question', islandT('request.question'), lines, false, options)
       }
       // A plan's answers that go with a note are written in the window, and a request for access,
       // which the island does not list, is answered there.
@@ -788,18 +868,22 @@ function buildRequest(
                 (!isDestructive || (o.kind !== 'allow_once' && o.kind !== 'allow_always')),
             )
           : permissionChoices(permission.options, {
-              allowOnce: !isDestructive && (!isFileChange || listedChange),
+              allowOnce:
+                !isDestructive && (!isFileChange || (listedChange && (!work || !!work.project))),
               allowAlways: !isDestructive && !onceOnly,
             })
       // Two different patches can have an identical path list, even on the same entry.
       // Bind the new one-time shortcuts to the full request without sending file bodies.
       const bindOnce =
         !permission.plan && (listedChange || fileDisplay === 'range' || executeJsonArgs)
+      const lasting = choices.find((option) => option.kind === 'allow_always')
+      const rule = !permission.plan && lasting ? ruleText(lasting.ruleMeta, locale()) : null
       const options = choices.map((option, i) => {
         const optionScope =
-          bindOnce && option.kind === 'allow_once'
+          (bindOnce && option.kind === 'allow_once') || (rule && option === lasting)
             ? createHash('sha256')
                 .update(approvalFacts(pending))
+                .update(JSON.stringify(work ?? null))
                 .update(JSON.stringify(tool.content ?? []))
                 .digest('hex')
                 .slice(0, 32)
@@ -818,7 +902,7 @@ function buildRequest(
       if (permission.plan) {
         const rawLines = permission.plan.markdown
           .split('\n')
-          .map((line) => line.replace(/^\s*(#+|[-*]|\d+\.)\s*/, '').trim())
+          .map((line) => line.replace(/^\s*(#+|[-*]|\d+\.)\s+/, '').trim())
           .filter(Boolean)
         const lines = rawLines.map((line) => clip(line))
         const fits = rawLines.length <= MAX_REQUEST_LINES && fitsCard(rawLines, false)
@@ -869,6 +953,22 @@ function buildRequest(
           lines = shortLines(text)
           titleIssue = null
         }
+        if (rule && text !== null) {
+          const full = text + '\n' + rule
+          const combined = [...lines, ...rule.split('\n')]
+          if (
+            howShown(full, true) === 'whole' &&
+            (full.length <= room ||
+              (combined.length <= MAX_REQUEST_LINES && fitsCard(combined, code)))
+          ) {
+            text = full
+            lines = combined
+          } else {
+            // A long rule must not displace a one-time answer to a short command.
+            const index = options.findIndex((option) => option.style === 'allow_always')
+            if (index >= 0) answers.delete(options.splice(index, 1)[0]!.id)
+          }
+        }
         if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
         if (
           hasAllow &&
@@ -879,6 +979,12 @@ function buildRequest(
         ) {
           const built = make(kind, title, [], code, options)
           const all = wholeLines(text)
+          if (work && workLine(work).length + 1 + text.length <= room) {
+            all.unshift(workLine(work))
+            built.request.title = title
+          } else if (work) {
+            built.request.title = clip(workLine(work) + ' · ' + title)
+          }
           const whole = createHash('sha256').update(all.join('\n')).digest('hex').slice(0, 32)
           return { ...built, request: { ...built.request, lines: all, whole } }
         }
@@ -1009,19 +1115,25 @@ function buildRequest(
       return make('origin', title, lines.length > 0 ? lines : [pending.origin], false, options)
     }
     case 'app': {
-      const text = pending.app.trim() ? pending.app : null
-      const lines = shortLines(pending.app)
+      const identity = pending.appPath || pending.appId
+      const detail = identity && identity !== pending.app ? pending.app + '\n' + identity : pending.app
+      const text = pending.app.trim() ? detail : null
+      const lines = shortLines(detail)
       const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
       const shown = howShown(text, fits)
       const allowedDecisions = shown === 'whole' ? APP_DECISIONS : (['deny'] as const)
       const options = allowedDecisions.map((decision) => {
-        answers.set(decision, {
+        const id =
+          decision !== 'deny' && pending.appPath
+            ? decision + ':' + optionScopeOf(approvalFacts(pending))
+            : decision
+        answers.set(id, {
           method: 'computer.answerApp',
           params: { sessionId, entryId: pending.entryId, decision },
         })
         const style: IslandOptionStyle = decision === 'deny' ? 'deny' : 'normal'
         const label = islandT(`request.appDecision.${decision}`, { app: pending.app })
-        return { id: decision, label, style }
+        return { id, label, style }
       })
       const title =
         shown === 'whole'
@@ -1245,11 +1357,9 @@ function buildRow(
   switch (status) {
     case 'waiting': {
       const first = requests?.requests[0]
-      const requestProject =
-        first?.kind === 'tool' && first.workSessionId
-          ? (state.sessions.get(first.workSessionId)?.projectPath ?? summary.projectPath)
-          : summary.projectPath
-      line = waitingLine(first, requestProject)
+      const work = workTarget(first, state, homes.states)
+      line = waitingLine(first, work?.project ?? summary.projectPath)
+      if (work) line = clip(workLine(work) + ' · ' + line)
       break
     }
     case 'running':
@@ -1479,17 +1589,17 @@ export function buildView(
     // An offline host's requests cannot be answered until it is back.
     if (!waiting || state.host?.offline) continue
     for (const pending of waiting.requests) {
-      const requestProject =
-        pending.kind === 'tool' && pending.workSessionId
-          ? (state.sessions.get(pending.workSessionId)?.projectPath ?? summary.projectPath)
-          : summary.projectPath
+      const work = workTarget(pending, state, hosts)
+      const requestProject = work?.project ?? summary.projectPath
+      const available = Math.min(room, MAX_WHOLE_CHARS)
       const built = buildRequest(
         pending,
         summary.id,
         row.key,
         requestProject,
         waiting.askedAt[pending.entryId] ?? null,
-        Math.min(room, MAX_WHOLE_CHARS),
+        available,
+        work,
       )
       if (built.request.whole) {
         room -= wholeLineBudget(built.request.lines) + (built.unbrandedDelta ?? 0)
@@ -1512,6 +1622,8 @@ export function buildView(
         entryId: pending.entryId,
         answers: built.answers,
         projectPath: requestProject,
+        room: available,
+        work,
         title: built.request.title,
         lines: built.request.lines,
         whole: built.request.whole ?? null,

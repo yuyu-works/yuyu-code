@@ -393,6 +393,12 @@ describe('web notifyAttention', () => {
         title: 'Demo',
       }
 
+      await dispatchPush({ ...base, kind: 'permission', sideSessionId: 'side' })
+      expect(showNotification.mock.calls[0]?.[1]?.data).toMatchObject({
+        host: 'h1',
+        command: { kind: 'open-session', sessionId: 'sess-1', sideSessionId: 'side' },
+      })
+
       // Legacy permission push without bodyTemplate runs permissionBody.
       expect(await dispatchPush({ ...base, kind: 'permission', body: legacyBody })).toBe(
         expectedBody,
