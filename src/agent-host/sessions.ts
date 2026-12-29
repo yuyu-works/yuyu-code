@@ -20321,7 +20321,7 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
-    this.runRemovals.open(sessionId)
+    this.runRemovals.retain(sessionId)
     this.checkRemoteRetry(sessionId)
     this.importTimes.check(sessionId)
     const inFlightSync = this.outsideSyncing.get(sessionId)
@@ -27569,6 +27569,8 @@ export class SessionManager {
   ): Promise<void> {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
+    const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -29993,6 +29995,8 @@ export class SessionManager {
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
+    const keeping = options?.source === 'user' && this.runRemovals.beforeWrite(sessionId)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     const itemId = await this.sends.once(
       sessionId,
@@ -42702,7 +42706,7 @@ export class SessionManager {
   }
 
   pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
-    if (pinned) this.runRemovals.open(sessionId)
+    if (pinned) this.runRemovals.retain(sessionId)
     const record = this.topLevel(sessionId)
     if (!pinned) {
       if (record.pinnedAt === undefined && record.pinScope === undefined) return

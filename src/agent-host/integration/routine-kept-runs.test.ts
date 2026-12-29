@@ -625,7 +625,7 @@ it('keeps a run opened during history inspection before the phone reports it sho
   await phone.request('sessions.show', { sessionIds: [sessionId] })
 })
 
-it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) => {
+async function runWithAnotherProject() {
   const started = await start(CODEX)
   const { host, window } = started
   const routineId = await createRoutine(window, FULL_ACCESS)
@@ -633,26 +633,59 @@ it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) =
   const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
   const below = await startFrom(started, sessionId, folder)
   await window.request('sessions.show', { sessionIds: [] })
-  const phone = host.connect({ id: 'phone', name: 'Phone' })
   const internals = host.host.sessions as unknown as {
     narrowMode(record: SessionRecord): Promise<void>
+    live: Map<string, { connection: AgentConnection; record: SessionRecord }>
   }
   const narrow = internals.narrowMode.bind(internals)
-  const lowering = vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+  const duringRevocation = async (during: () => void | Promise<void>) => {
+    const lowering = vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+      await during()
+      await narrow(record)
+    })
+    await deleteElsewhere(started, routineId)
+    expect(lowering.mock.calls[0]?.[0].id).toBe(below)
+  }
+  return { host, window, sessionId, duringRevocation, internals }
+}
+
+it.each(['sessions.prompt', 'sessions.queue'] as const)(
+  'keeps a run on %s alone during revocation',
+  async (method) => {
+    const { host, window, sessionId, duringRevocation } = await runWithAnotherProject()
+    let result: Promise<unknown> | undefined
+    await duringRevocation(() => {
+      const request = window.request(method, {
+        sessionId,
+        content: [{ type: 'text', text: 'Continue here' }],
+      })
+      result = request.then(
+        () => 'sent',
+        (error: unknown) => error,
+      )
+    })
+    expect(await result).toBe('sent')
+    expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+    await window.open(sessionId)
+    expect(modeOf(window, sessionId)).toBe('agent')
+  },
+)
+
+it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) => {
+  const { host, sessionId, duringRevocation } = await runWithAnotherProject()
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  await duringRevocation(async () => {
     if (action === 'open') {
       await phone.request('sessions.open', { sessionId })
       await phone.request('sessions.show', { sessionIds: [sessionId] })
     } else {
       await phone.request('sessions.pin', { sessionId, pinned: true })
     }
-    await narrow(record)
   })
-  await deleteElsewhere(started, routineId)
-  expect(lowering.mock.calls[0]?.[0].id).toBe(below)
   expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
 })
 
-it('refuses to open a run once its deletion has started withdrawing decisions', async () => {
+it('refuses opens and sends once deletion has started withdrawing decisions', async () => {
   const started = await start({})
   const { host, window } = started
   const routineId = await createRoutine(window)
@@ -662,12 +695,20 @@ it('refuses to open a run once its deletion has started withdrawing decisions', 
   }
   const withdraw = decisions.withdrawSessionDecisions.bind(decisions)
   let result: unknown
+  let sends: PromiseSettledResult<unknown>[] = []
   vi.spyOn(decisions, 'withdrawSessionDecisions').mockImplementationOnce(async (id) => {
     result = await host.host.sessions.open(id).catch((error: unknown) => error)
+    const message = { sessionId: id, content: [{ type: 'text' as const, text: 'Too late' }] }
+    sends = await Promise.allSettled([
+      window.request('sessions.prompt', message),
+      window.request('sessions.queue', message),
+    ])
     await withdraw(id)
   })
   await deleteElsewhere(started, routineId)
   expect(result).toMatchObject({ code: 'not_found' })
+  const refused = { status: 'rejected', reason: { code: 'not_found' } }
+  expect(sends).toMatchObject([refused, refused])
   expect(host.host.sessions.has(sessionId)).toBe(false)
 })
 

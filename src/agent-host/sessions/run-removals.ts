@@ -1,23 +1,38 @@
-import { notFound } from '../errors'
+import { HostError, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 
 export type RunRemoval = ReturnType<RunRemovals['begin']>
 
-/** An open can arrive before the device reports which session it is showing. */
-export class RunRemovals {
-  private readonly pending = new Map<string, { opened: boolean; committed: boolean }>()
+interface PendingRemoval {
+  retained: boolean
+  committed: boolean
+  finished: Promise<boolean>
+}
 
-  open(id: string): void {
+export class RunRemovals {
+  private readonly pending = new Map<string, PendingRemoval>()
+
+  /** An open can arrive before the device reports which session it is showing. */
+  retain(id: string): PendingRemoval | undefined {
     const removal = this.pending.get(id)
     if (!removal) return
     if (removal.committed) throw notFound(t('session.notFound'))
-    removal.opened = true
+    removal.retained = true
+    return removal
+  }
+
+  /** Never start a user's turn with the permissions of a departing routine. */
+  beforeWrite(id: string): Promise<void> | undefined {
+    return this.retain(id)?.finished.then((kept) => {
+      if (!kept) throw new HostError('busy', t('session.closing'), { reason: SESSION_CLOSING })
+    })
   }
 
   begin(id: string, children: readonly { id: string }[] = []) {
-    const state = { opened: false, committed: false }
+    const { promise: finished, resolve } = Promise.withResolvers<boolean>()
+    const state = { retained: false, committed: false, finished }
     const include = (records: readonly { id: string }[]) => {
       for (const { id } of records) {
         const other = this.pending.get(id)
@@ -30,11 +45,12 @@ export class RunRemovals {
       include,
       // A refused deletion goes through the routine's normal keep path.
       commit: (inUse: boolean) => {
-        if (state.opened || inUse) throw new Error('Run is now in use')
+        if (state.retained || inUse) throw new Error('Run is now in use')
         state.committed = true
       },
-      end: () => {
+      end: (kept = false) => {
         for (const [key, value] of this.pending) if (value === state) this.pending.delete(key)
+        resolve(kept)
       },
     }
   }

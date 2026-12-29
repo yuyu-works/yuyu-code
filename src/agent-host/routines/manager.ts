@@ -1203,6 +1203,7 @@ export class RoutinesManager {
       await before?.catch(() => {})
       if (!sessions.has(sessionId)) return
       const guard = sessions.beginRemoval?.(sessionId)
+      let kept = false
       try {
         const stays = sessions.mustStay
           ? await sessions.mustStay(sessionId)
@@ -1216,9 +1217,12 @@ export class RoutinesManager {
         const live = this.activeOf(routine.id)
         // A run still being created is checked again by `discard`.
         if (live?.creating && live.run.sessionId === sessionId) return
-        await sessions.keep?.(sessionId, routine.name)
+        if (sessions.keep) {
+          await sessions.keep(sessionId, routine.name)
+          kept = true
+        }
       } finally {
-        guard?.end()
+        guard?.end(kept)
       }
     })()
     this.leaving.set(sessionId, asked)
