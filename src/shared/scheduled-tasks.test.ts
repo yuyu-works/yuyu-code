@@ -127,4 +127,14 @@ describe('scheduled task classification and next-fire resolution', () => {
     )
     expect(isQuotaLimitedTurn({ reason: 'limit', limit: { resetsAt: now - 1 } }, now)).toBe(false)
   })
+
+  it('blocks a scheduled cancellation only while a known quota window is still active', () => {
+    const now = Date.UTC(2026, 11, 25, 10)
+    const last = { reason: 'limit', limit: { resetsAt: now + 1 } }
+    expect(isQuotaLimitedTurn(last, now, true)).toBe(true)
+    expect(isQuotaLimitedTurn(last, now + 1, true)).toBe(false)
+    const unknown = { reason: 'limit', limit: { resetsAt: null } }
+    expect(isQuotaLimitedTurn(unknown, now, true)).toBe(false)
+    expect(isQuotaLimitedTurn({ reason: 'limit' }, now, true)).toBe(false)
+  })
 })

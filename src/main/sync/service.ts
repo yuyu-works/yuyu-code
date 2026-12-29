@@ -93,6 +93,7 @@ import {
   loadSyncConfigFile,
   writeSyncConfigFile,
   type PersistedSyncConfig,
+  type SyncConfigLoadResult,
 } from './config-file'
 import { createLogger } from '../log'
 const defaultLog = createLogger('config-sync')
@@ -1811,6 +1812,30 @@ export class ConfigSyncService {
     }
   }
 
+  private loadConfig(path: string): Promise<SyncConfigLoadResult> {
+    return loadSyncConfigFile(path, { now: () => this.now(), log: this.deps.log ?? defaultLog })
+  }
+
+  private async retryBlockedConfig(acct: AccountSync): Promise<void> {
+    this.requireCurrent(acct)
+    this.requireNoReset(acct)
+    if (!acct.configBlocked) return
+    const path = join(acct.dir, 'config.json')
+    const read = await this.loadConfig(path)
+    this.requireNoReset(acct)
+    if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
+    if (read.kind !== 'ok' && (read.kind !== 'quarantined' || read.previous)) {
+      throw new Error(acct.configNotice!)
+    }
+    // Base the next edit on the repaired file, keeping sync paused even if the save fails.
+    acct.config = { ...read.config, enabled: false }
+    acct.storedConfig = structuredClone(acct.config)
+    if (read.kind === 'quarantined') acct.configNotice = read.notice
+    acct.configBlocked = false
+    // Retain a completed backup on the original account, but never apply the edit after a switch.
+    this.requireCurrent(acct)
+  }
+
   /** The account signed in now, with its own preferences loaded. */
   private async current(writable = false): Promise<AccountSync> {
     for (;;) {
@@ -1829,17 +1854,13 @@ export class ConfigSyncService {
       const known = this.accounts.get(accountId)
       if (known) {
         if (writable && known.configBlocked) {
-          this.requireNoReset(known)
-          throw new Error(known.configNotice!)
+          await this.queueSave(() => this.retryBlockedConfig(known))
         }
         return known
       }
       const dir = join(this.syncDir, accountDirName(accountId))
       const path = join(dir, 'config.json')
-      const read = await loadSyncConfigFile(path, {
-        now: () => this.now(),
-        log: this.deps.log ?? defaultLog,
-      })
+      const read = await this.loadConfig(path)
       if (read.kind === 'failed') {
         noteUnread(path, async () => {
           await this.catchUp()
@@ -1913,11 +1934,17 @@ export class ConfigSyncService {
     )
   }
 
+  private queueSave(run: () => Promise<void>): Promise<void> {
+    const next = this.saveQueue.then(run, run)
+    this.saveQueue = next.catch(() => {})
+    return next
+  }
+
   private async writeSyncFile(path: string, value: unknown, acct?: AccountSync): Promise<void> {
     const edit = acct ? structuredClone(acct.config) : undefined
     const base = acct?.queuedConfig ?? acct?.storedConfig
     if (acct) acct.queuedConfig = edit
-    const run = async (): Promise<void> => {
+    return this.queueSave(async () => {
       try {
         await mkdir(dirname(path), { recursive: true, mode: 0o700 })
         if (!acct || !base || !edit) {
@@ -1925,12 +1952,10 @@ export class ConfigSyncService {
           return
         }
         if (acct.configBlocked) throw new Error(acct.configNotice!)
-        const latest = await loadSyncConfigFile(path, {
-          now: () => this.now(),
-          log: this.deps.log ?? defaultLog,
-        })
+        const latest = await this.loadConfig(path)
         if (latest.kind === 'failed') throw new UnreadFileError(path, latest.reason)
-        if ('notice' in latest && (!acct.configNotice || latest.kind === 'corrupt-unquarantined')) {
+        const reported = latest.kind === 'quarantined' && latest.previous && acct.configNotice
+        if ('notice' in latest && !reported) {
           acct.configNotice = latest.notice
           acct.configBlocked = latest.kind === 'corrupt-unquarantined'
           acct.storedConfig = latest.config
@@ -1940,6 +1965,8 @@ export class ConfigSyncService {
         const source = latest.kind === 'ok' ? latest.source : null
         const disk = latest.kind === 'ok' ? latest.config : acct.storedConfig
         const merged = mergeConfigEdit(base, edit, disk)
+        // A repaired file may still contain an old opt-in. Only an explicit enable resumes sync.
+        if (acct.configNotice && !edit.enabled) merged.enabled = false
         const serialized = JSON.stringify(merged, null, 2) + '\n'
         await writeSyncConfigFile(path, serialized, source)
         acct.storedConfig = merged
@@ -1953,10 +1980,7 @@ export class ConfigSyncService {
           this.activeManagerOf(acct)?.setRequireExecutableGate(acct.config.requireExecutableGate)
         }
       }
-    }
-    const next = this.saveQueue.then(run, run)
-    this.saveQueue = next.catch(() => {})
-    await next
+    })
   }
 
   private saveConfig(acct: AccountSync): Promise<void> {

@@ -7,10 +7,12 @@ import {
   repliedWithBackgroundWork,
   type AgentOptions,
   type AgentStatus,
+  type LastTurn,
   type PlanLimit,
   type SessionSummary,
 } from './agent-host'
 import { limitsHoldingModel, modelOptionForValue, selectActiveModelLimit } from './plan-limits'
+import { isQuotaLimitedTurn } from './scheduled-tasks'
 import type { AgentId, ConfigOption } from './thread'
 
 /** Finished sessions the menu bar panel lists, the latest first. */
@@ -262,6 +264,41 @@ export function reachedLimit(
       (l) => l.state === 'reached' && !l.extraUsage && (l.resetsAt === null || l.resetsAt > now),
     ) ?? null
   )
+}
+
+/**
+ * Use the current account and model for scheduled cancellation. With no live readings, only a
+ * timed limit that still applies can block a manual retry. Other tasks keep their turn check.
+ */
+export function taskCancellationLimit(
+  last: LastTurn | null | undefined,
+  now: number,
+  scheduled?: { agent?: AgentStatus; model?: ConfigOption; provider: boolean },
+): Pick<PlanLimit, 'resetsAt'> | null {
+  if (!scheduled) {
+    return isQuotaLimitedTurn(last, now) ? { resetsAt: last?.limit?.resetsAt ?? null } : null
+  }
+  const { agent, model, provider } = scheduled
+  if (provider || agent?.officialDisabled) return null
+  const current = reachedLimit(agent, model, now)
+  if (current) return current
+  if (!last?.limit || !isQuotaLimitedTurn(last, now, true)) return null
+  const previous = last.limit
+  if (agent && previous.account && previous.account !== (agent.account?.label || agent.name)) {
+    return null
+  }
+  // A rejection can arrive before the refreshed reading. Older readings cannot clear it.
+  const reading = agent?.limits.find((limit) => limit.window === previous.window)
+  if (reading && (reading.observedAt >= last.endedAt || reading.extraUsage)) return null
+  if (!model) return previous
+  const window: PlanLimit = {
+    ...previous,
+    models: reading?.models,
+    state: 'reached',
+    usedPercent: null,
+    observedAt: last.endedAt,
+  }
+  return limitsHoldingModel([window], model)[0] ?? null
 }
 
 /** A turn's time so far in whole minutes, at least one: "4", or hours and minutes past an hour. */

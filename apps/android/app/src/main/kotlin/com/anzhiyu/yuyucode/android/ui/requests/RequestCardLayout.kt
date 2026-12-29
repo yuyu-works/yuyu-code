@@ -1,7 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
-import com.anzhiyu.yuyucode.android.ui.session.displayTitle
+import com.anzhiyu.yuyucode.android.ui.session.approvalTitle
+import com.anzhiyu.yuyucode.android.ui.session.approvalTitleForLayout
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
@@ -57,6 +57,8 @@ internal data class PermissionRequestPresentation(
     val inputCut: Boolean,
     val hasContext: Boolean = false,
     val incompleteContext: Boolean = false,
+    /** The original line for sizing actions when the tool's display label differs. */
+    val toolLineForLayout: String? = null,
 ) {
     /**
      * Whether the computer sent no command, file or address for a request that has one, or only a
@@ -76,7 +78,10 @@ internal data class PermissionRequestPresentation(
         get() {
             if (hasContext || inputCut || textMissing) return false
             val text = targetText?.trim()
-                ?: return !textMissing && line.length <= ONE_LINE_PATH_MAX && saysRequestWhole(line)
+            if (text == null) {
+                fun fits(value: String) = value.length <= ONE_LINE_PATH_MAX && saysRequestWhole(value)
+                return fits(line) && (toolLineForLayout == null || fits(toolLineForLayout))
+            }
             if (toolName != null || !saysRequestWhole(text)) return false
             return when (toolKind) {
                 ToolEntry.Kind.EXECUTE -> !previewsCommand(text)
@@ -256,7 +261,7 @@ internal fun buildPermissionRequestPresentation(
     }
     val targetText = if (touchesFiles) paths ?: rawInput else rawInput
     val context = tool.commandContext(targetText)
-    val title = tool.displayTitle.trim().takeIf { it.isNotEmpty() }
+    val title = tool.approvalTitle().trim().takeIf { it.isNotEmpty() }
     val toolName = title.takeIf {
         when (tool.toolKind) {
             ToolEntry.Kind.OTHER, ToolEntry.Kind.THINK, ToolEntry.Kind.SWITCH_MODE -> true
@@ -264,7 +269,7 @@ internal fun buildPermissionRequestPresentation(
         }
     }
     val words = listOf(
-        tool.label?.let { McpCall.displayTitle(it, toolKind = tool.toolKind, rawInput = tool.rawInput) },
+        tool.label?.let { tool.approvalTitle(it) },
         tool.description,
         permissionReason,
         // With nothing else to go by, the title helps, but it is not what would run.
@@ -279,6 +284,9 @@ internal fun buildPermissionRequestPresentation(
         actionTagKey = permissionActionTagKey(tool.toolKind),
         targetText = targetText,
         toolName = toolName,
+        toolLineForLayout = if (targetText == null && toolName != null) {
+            tool.approvalTitleForLayout(toolName)?.let(::visibleRequestLine)
+        } else null,
         inputText = context?.detail?.takeIf { it.isNotEmpty() } ?: rawInput.takeIf { it != targetText },
         inputCut = context?.complete == false || isHostCutInput(rawInput) ||
             tool.hasClippedPermissionDetails(clippedDetails),
@@ -292,6 +300,10 @@ internal fun buildPermissionRequestPresentation(
 
 internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation =
     buildPermissionRequestPresentation(request.tool, request.permission.reason, request.permission.clippedDetails)
+
+/** A lasting grant requires the complete edit, even after confirming a partial preview. */
+internal fun ThreadRequest.Permission.isClippedEdit(presentation: PermissionRequestPresentation? = null): Boolean =
+    tool.toolKind == ToolEntry.Kind.EDIT && (presentation ?: buildPermissionRequestPresentation(this)).inputCut
 
 /** Maps a tool kind to an existing localization key describing the requested permission type. */
 internal fun permissionActionTagKey(kind: ToolEntry.Kind): String = when (kind) {

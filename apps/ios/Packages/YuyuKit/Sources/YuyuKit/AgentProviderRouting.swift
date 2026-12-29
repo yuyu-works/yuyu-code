@@ -52,6 +52,33 @@ public enum ProviderSelectionDecision: Hashable, Sendable {
   case stageHandoff(reason: ProviderHandoffReason)
 }
 
+/// Action to take when the user taps Undo on a provider-switch notice banner.
+public enum ProviderUndoAction: Hashable, Sendable {
+  /// Cancel local staged handoff state without calling `sessions.setProvider`.
+  case cancelStagedHandoff
+  /// Revert a same-protocol switch directly via `sessions.setProvider(..., sameProtocol: true)`.
+  case revertSameProtocol(provider: SessionProviderView?)
+}
+
+/// Explicit model-source choice from a model picker, distinguishing an explicit Official pick from
+/// `nil` ("no provider chosen", which falls back to the target agent's configured default).
+public enum ExplicitProviderChoice: Hashable, Sendable {
+  case official(modelId: String)
+  case provider(SessionProviderView)
+}
+
+/// Action to take when picking an agent (optionally with an explicit Official or custom-provider
+/// model) from a live session's model picker.
+public enum CrossAgentSelectionAction: Hashable, Sendable {
+  /// Stage a cross-agent switch to `agentId` with the resolved `provider`.
+  case stageAgentSwitch(agentId: String, provider: SessionProviderArg?)
+  /// Cancel any staged cross-agent switch back to the session's own agent and route `choice`
+  /// through the live session's provider-switch policy.
+  case returnToSessionAgentWithProvider(ExplicitProviderChoice)
+  /// Cancel any staged cross-agent switch back to the session's own agent without a provider pick.
+  case cancelAgentSwitch
+}
+
 /// Pure routing, switch classification, and dynamic effort helpers aligned with desktop
 /// `src/shared/agent-providers.ts` and `src/shared/provider-switch-policy.ts`.
 public enum AgentProviderRouting {
@@ -297,11 +324,15 @@ public enum AgentProviderRouting {
   }
 
   /// Classifies how a mid-session provider switch takes effect.
+  /// Pass `revertingToOriginalSource: true` when reverting an unexecuted same-protocol switch
+  /// before any turn has run on the new provider so returning to Official stays `.sameProtocol`
+  /// instead of staging a destructive `.handoff(.officialBoundary)`.
   public static func classifySwitch(
     agentId: String,
     hasTurns: Bool,
     current: SessionProviderTarget,
-    next: SessionProviderTarget
+    next: SessionProviderTarget,
+    revertingToOriginalSource: Bool = false
   ) -> ProviderSwitchMode {
     guard hasTurns else { return .inPlace }
     switch (current, next) {
@@ -310,6 +341,9 @@ public enum AgentProviderRouting {
     case let (.provider(curId, _, _), .provider(nextId, _, _)) where curId == nextId:
       return .inPlace
     case (.provider, .official):
+      if revertingToOriginalSource {
+        return .sameProtocol
+      }
       let harness = harnessId(of: agentId)
       if harness == "claude-code" || harness == "codex" {
         return .handoff(reason: .officialBoundary)
@@ -318,6 +352,61 @@ public enum AgentProviderRouting {
     default:
       return .sameProtocol
     }
+  }
+
+  /// Decides how tapping Undo on a provider-switch banner reverts the session.
+  /// Handoff banners only cancel local staged state; same-protocol banners revert directly via
+  /// `sessions.setProvider(..., sameProtocol: true)` so undoing Official -> custom provider on
+  /// Claude Code or Codex never stages a handoff.
+  public static func decideUndo(
+    isHandoff: Bool,
+    previousProvider: SessionProviderView?
+  ) -> ProviderUndoAction {
+    if isHandoff {
+      return .cancelStagedHandoff
+    }
+    return .revertSameProtocol(provider: previousProvider)
+  }
+
+  /// Resolves the `SessionProviderArg` for an agent from an optional explicit picker choice.
+  /// Preserves an explicit `.official` choice whenever official models are enabled, instead of
+  /// falling back to `defaultProvider`.
+  public static func resolveProviderArg(
+    explicit: ExplicitProviderChoice?,
+    officialDisabled: Bool,
+    defaultProvider: SessionProviderView?
+  ) -> SessionProviderArg? {
+    switch explicit {
+    case .provider(let view):
+      return .provider(view)
+    case .official:
+      return officialDisabled ? defaultProvider.map(SessionProviderArg.provider) : .official
+    case nil:
+      return defaultProvider.map(SessionProviderArg.provider)
+    }
+  }
+
+  /// Resolves how choosing `pickedAgentId` in a live session's model picker updates staged switch
+  /// and provider state.
+  public static func resolveCrossAgentSelection(
+    sessionAgentId: String?,
+    pickedAgentId: String,
+    explicit: ExplicitProviderChoice?,
+    officialDisabled: Bool,
+    defaultProvider: SessionProviderView?
+  ) -> CrossAgentSelectionAction {
+    if let sessionAgentId, pickedAgentId == sessionAgentId {
+      if let explicit {
+        return .returnToSessionAgentWithProvider(explicit)
+      }
+      return .cancelAgentSwitch
+    }
+    let provider = resolveProviderArg(
+      explicit: explicit,
+      officialDisabled: officialDisabled,
+      defaultProvider: defaultProvider
+    )
+    return .stageAgentSwitch(agentId: pickedAgentId, provider: provider)
   }
 
   /// Decides how to apply a picked provider/official model in a live session.

@@ -278,4 +278,5 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "%lld routines" to "%lld {routine|routines}",
     "Ends in %lld days" to "Ends in %lld {day|days}",
     "Plan: %lld days left" to "%lld {day|days} left",
+    "is still running, with no activity for %lld minutes" to "is still running, with no activity for %lld {minute|minutes}",
 )

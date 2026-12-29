@@ -64,8 +64,7 @@ public struct BotTaskSections: Equatable, Sendable {
 
     var sections = BotTaskSections()
     for req in rows {
-      let ended = req.status.isTerminal || req.status == .approvalTimeout
-      if ended && req.endTimestampMs >= weekStartMs {
+      if req.isEndedForRecord && req.endTimestampMs >= weekStartMs {
         sections.weekCount += 1
       }
       guard req.archivedAt == nil else { continue }
@@ -114,8 +113,7 @@ public struct BotTaskSections: Equatable, Sendable {
     let startOfTodayMs = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
     let listed = needsYou + running + queued + waitingHost + notDone + todayDone
     return listed.count { req in
-      let ended = req.status.isTerminal || req.status == .approvalTimeout
-      return req.createdAt >= startOfTodayMs || (ended && req.endTimestampMs >= startOfTodayMs)
+      req.createdAt >= startOfTodayMs || (req.isEndedForRecord && req.endTimestampMs >= startOfTodayMs)
     }
   }
 
@@ -380,6 +378,28 @@ extension BotRequest {
     endedAt ?? updatedAt
   }
 
+  /// True when this request counts as ended for the 7-day tasks list and entry badge count.
+  public var isEndedForRecord: Bool {
+    status.isTerminal || status == .approvalTimeout
+  }
+
+  /// Collapses retry attempts first, then returns work record rows sorted newest-first.
+  /// When `withinLast7Days` is true, keeps only tasks whose latest attempt ended within the last
+  /// 7 days relative to `now`, keeping the list and `BotTaskSections.weekCount` strictly aligned.
+  public static func workRecordRows(
+    from requests: [BotRequest],
+    withinLast7Days: Bool,
+    now: Date = Date()
+  ) -> [BotRequest] {
+    let weekStartMs = now.timeIntervalSince1970 * 1000 - 7 * 24 * 60 * 60 * 1000
+    let latest = BotRequest.groupedAttempts(requests).rows
+    let filtered =
+      withinLast7Days
+      ? latest.filter { $0.isEndedForRecord && $0.endTimestampMs >= weekStartMs }
+      : latest
+    return filtered.sorted { $0.endTimestampMs > $1.endTimestampMs }
+  }
+
   /// True when a delivered change still waits for the user to pick an action or finish steps.
   public var awaitsDeliveryAction: Bool {
     delivery?.waits == true
@@ -499,5 +519,83 @@ extension BotRequest {
       if lTop != rTop { return lTop > rTop }
       return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
     }
+  }
+}
+
+extension BotChat {
+  /// Effective latest activity timestamp in epoch ms, merging `BotChat.updatedAt` with the
+  /// corresponding session summary's latest turn and update timestamps so iOS ordering matches desktop.
+  public func activityTimestamp(summary: SessionSummary?) -> Double {
+    max(updatedAt, max(summary?.lastTurn?.endedAt ?? 0, summary?.updatedAt ?? 0))
+  }
+
+  /// Sorts Bot chats by merged activity timestamp descending (newest activity first).
+  public static func sortedByActivity(
+    _ chats: [BotChat],
+    summaryFor: (String) -> SessionSummary?
+  ) -> [BotChat] {
+    chats.sorted { lhs, rhs in
+      let lAt = lhs.activityTimestamp(summary: lhs.sessionId.flatMap(summaryFor))
+      let rAt = rhs.activityTimestamp(summary: rhs.sessionId.flatMap(summaryFor))
+      if lAt != rAt { return lAt > rAt }
+      return lhs.updatedAt > rhs.updatedAt
+    }
+  }
+}
+
+/// A granted project in a channel or webhook picker. Only display names from the trusted catalog.
+public struct BotGrantedProjectChoice: Equatable, Hashable, Sendable, Identifiable {
+  public let project: BotChannelProject
+  public let hostName: String
+  public var id: BotChannelProject.ID { project.id }
+
+  /// One entry per computer and path. Preserve the grant's original ID for writes.
+  public static func choices(
+    from projects: [BotChannelProject], in context: BotGrantDisplay.Context
+  ) -> [Self] {
+    var seen: Set<BotChannelProject.ID> = []
+    return projects.compactMap { project in
+      guard seen.insert(key(project.id, homeHostId: context.homeHostId)).inserted else { return nil }
+      return Self(project: project, hostName: BotGrantDisplay.hostName(for: project.hostId, in: context))
+    }
+  }
+
+  private static func key(_ id: BotChannelProject.ID, homeHostId: String) -> BotChannelProject.ID {
+    .init(hostId: id.hostId == homeHostId ? nil : id.hostId, path: id.path)
+  }
+
+  /// The home computer can be named explicitly or implicitly.
+  public static func matches(
+    _ lhs: BotChannelProject.ID?, _ rhs: BotChannelProject.ID?, homeHostId: String
+  ) -> Bool {
+    guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+    return key(lhs, homeHostId: homeHostId) == key(rhs, homeHostId: homeHostId)
+  }
+
+  /// Preserve a revoked selection for display. Never rebind it to another computer or the workspace.
+  public static func resolve(
+    selection: BotChannelProject?, in choices: [Self], homeHostId: String
+  ) -> BotChannelProject? {
+    guard let selection else { return nil }
+    return choices.first { matches($0.id, selection.id, homeHostId: homeHostId) }?.project ?? selection
+  }
+
+  public static func duplicateNames(in choices: [Self]) -> Set<String> {
+    var counts: [String: Int] = [:]
+    for choice in choices { counts[choice.project.name, default: 0] += 1 }
+    return Set(counts.filter { $0.value > 1 }.keys)
+  }
+
+  public static func displayValue(
+    for selection: BotChannelProject.ID?, in choices: [Self], context: BotGrantDisplay.Context, defaultLabel: String
+  ) -> String {
+    guard let selection else { return defaultLabel }
+    let name = BotGrantDisplay.projectName(hostId: selection.hostId, path: selection.path, in: context)
+    let collides = choices.contains {
+      $0.project.name == name && !matches($0.id, selection, homeHostId: context.homeHostId)
+    }
+    guard collides else { return name }
+    let hostName = BotGrantDisplay.hostName(for: selection.hostId, in: context)
+    return hostName.isEmpty ? name : "\(name) · \(hostName)"
   }
 }

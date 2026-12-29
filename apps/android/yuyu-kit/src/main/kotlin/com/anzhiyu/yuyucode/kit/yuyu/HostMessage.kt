@@ -41,9 +41,12 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
      * The message in the app's language. Null for one this version does not know, or that lacks
      * something to fill it in with: the computer's own words are shown then.
      */
-    val text: String? get() = text(depth = 0)
+    val text: String? get() = text(depth = 0, forLayout = false)
 
-    private fun text(depth: Int): String? {
+    /** The original wording of every tool slot for sizing approval actions. */
+    val textForApprovalLayout: String? get() = text(depth = 0, forLayout = true)
+
+    private fun text(depth: Int, forLayout: Boolean): String? {
         // Computers nest messages far less deep, so one that goes on has no text.
         if (depth > MAX_DEPTH) return null
         // A pause names its plan window by id, and a limit notice says when that resets in
@@ -52,7 +55,7 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
         if (key == "planLimitNotice.resetTime") return null
         val words = words() ?: return null
         val values = SLOT.findAll(words).map { it.groupValues[1] }.toSet()
-            .associateWith { value(it, depth) ?: return null }
+            .associateWith { value(it, depth, forLayout) ?: return null }
         return SLOT.replace(words) { values.getValue(it.groupValues[1]) }
     }
 
@@ -63,9 +66,9 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
         return table[key]?.get(language) ?: one ?: table["${key}_other"]?.get(language)
     }
 
-    private fun value(name: String, depth: Int): String? {
+    private fun value(name: String, depth: Int, forLayout: Boolean): String? {
         // A message may fill in another.
-        if (params[name] is JsonObject) return fromJson(params[name])?.text(depth + 1)
+        if (params[name] is JsonObject) return fromJson(params[name])?.text(depth + 1, forLayout)
         val param = params[name].primOrNull()?.takeIf { it !is JsonNull } ?: return null
         // The status of a busy session is an id too, and so is the mode an option switches to.
         if (key == "session.busy" && name == "status") return HostMessage("session.status.${param.content}").text
@@ -78,6 +81,7 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
             if (name == "server" && isBuiltinServer) return YuyuBrand.shownName(showsChinese())
             if (name == "tool" && isBuiltinServer) return YuyuBrand.builtinToolName(param.content)
             if (key == "attention.wantsToUse" && name == "tool") {
+                if (forLayout) return YuyuBrand.toolTitleForLayout(param.content, showsChinese())
                 return YuyuBrand.displayToolTitle(param.content, showsChinese())
             }
         }

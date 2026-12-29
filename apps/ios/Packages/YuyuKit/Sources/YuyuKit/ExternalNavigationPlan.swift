@@ -168,15 +168,15 @@ public enum ExternalNavigationPlanner {
     context: ExternalSessionContext,
     projectStyle: HomeProjectStyle = .drilldown
   ) -> [ExternalNavRoute]? {
-    let isRoutinePlaceholder =
-      tab == .library && currentStack.count == 2
-      && {
-        if case .routines = currentStack[0], case .routineRun(let h, let s) = currentStack[1] {
-          return h == context.hostId && s == context.sessionId
-        }
-        return false
-      }()
-    guard currentStack.count == 1 || isRoutinePlaceholder, let only = currentStack.last else { return nil }
+    // Until the run is known, the app can display its session above the Routines list.
+    if currentStack.count == 2 {
+      guard tab == .library, case .routines(let hostId) = currentStack[0],
+        hostId == nil || hostId == context.hostId
+      else { return nil }
+    } else if currentStack.count != 1 {
+      return nil
+    }
+    guard let only = currentStack.last else { return nil }
     let matchesLeaf: Bool =
       switch only {
       case .session(let h, let s): h == context.hostId && s == context.sessionId
@@ -189,7 +189,8 @@ public enum ExternalNavigationPlanner {
       hostId: context.hostId, sessionId: context.sessionId, context: context, hintRoutine: tab == .library,
       projectStyle: projectStyle)
     // 不在用户阅读过程中突然切换 Tab，仅在同一 Tab 内补入父级页。
-    guard target.tab == tab, !target.parents.isEmpty else { return nil }
+    // The routine list alone is a placeholder. Wait for the run's routine ID.
+    guard target.tab == tab, !target.needsBackfill, !target.parents.isEmpty else { return nil }
     let next = target.parents + [only]
     return next == currentStack ? nil : next
   }

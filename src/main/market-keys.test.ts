@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketServer, McpValue } from '@shared/marketplace'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { parseMarketKeys } from '../agent-host/marketplace/servers'
 import { ProviderLibrary } from '../agent-host/providers/library'
@@ -17,6 +18,7 @@ import {
 } from './market-keys'
 import { t } from './i18n'
 import { SettingsStore } from './settings'
+import { mergeSettings } from './settings-schema'
 import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
@@ -2126,6 +2128,152 @@ describe('removing a Bot manual MCP server and clicking Undo', () => {
 
 describe('app names for MCP servers in settings', () => {
   const existing = { ...github, name: 'yuyu' }
+  const put = (server: MarketServer) => ({ marketplace: { mcpEdit: { put: [server] } } })
+
+  async function syncedServer(server: MarketServer) {
+    const store = await SettingsStore.load(dir)
+    const patch = { marketplace: { mcp: [server] } }
+    applyIsolatedSettingsPatch(store, patch, new Map(), { onSettingFailed: () => {} })
+    expect(store.get().marketplace.mcp).toMatchObject([server])
+    return store
+  }
+
+  async function saveLinearScope(store: SettingsStore) {
+    const remaining = store.get().marketplace.mcp
+    expect(remaining).toMatchObject([linear])
+    const projects = { mode: 'only' as const, paths: [dir] }
+    const mcpProjects = mcpProjectsEdit(remaining[0]!, projects)
+    await store.saveMcpProjects({ marketplace: { mcpProjects } }, (apply) => apply())
+    const scoped = { ...linear, projects }
+    expect(store.get().marketplace.mcp).toMatchObject([scoped])
+    return scoped
+  }
+
+  it('restores a server and its keys alongside a saved project scope', async () => {
+    const item = { ...github, name: 'kettu_notes' }
+    const store = await syncedServer(item)
+    store.update(put(linear))
+    servers = store.get().marketplace.mcp
+    const keys = await load()
+    store.onChange((current, changed) => {
+      servers = current.marketplace.mcp
+      if (changed.has('marketplace')) keys.prune()
+    })
+    await keys.set({ serverId: item.id, values: { Authorization: TOKEN } })
+    store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
+    await keys.flush()
+    expect(keys.values()).toEqual({})
+    const scoped = await saveLinearScope(store)
+    const patch = put(item)
+    const preview = mergeSettings(store.get(), patch).marketplace.mcp
+    expect(preview.find(({ id }) => id === item.id)).toMatchObject(item)
+    expect(preview.find(({ id }) => id === scoped.id)).toMatchObject(scoped)
+    store.update(patch)
+    await keys.flush()
+    expect(servers.find(({ id }) => id === item.id)).toMatchObject(item)
+    expect(servers.find(({ id }) => id === scoped.id)).toMatchObject(scoped)
+    expect(keys.values()).toEqual({ [item.id]: { Authorization: TOKEN } })
+    await store.flush()
+  })
+
+  it('keeps the original Undo deadline across a project scope edit', async () => {
+    const item = { ...github, name: 'yuyu_x' }
+    const store = await syncedServer(item)
+    store.update(put(linear))
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS / 2)
+      const scoped = await saveLinearScope(store)
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS - 1)
+      const patch = put(item)
+      const preview = mergeSettings(store.get(), patch).marketplace.mcp
+      expect(preview.find(({ id }) => id === item.id)).toMatchObject(item)
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS)
+      expect(() => mergeSettings(store.get(), patch)).toThrow(/reserved/)
+      expect(() => store.update(patch)).toThrow(/reserved/)
+      expect(store.get().marketplace.mcp).toMatchObject([scoped])
+    } finally {
+      clock.mockRestore()
+      await store.flush()
+    }
+  })
+
+  it.each(['kettu_notes', 'yuyu_x', 'yuyu', 'yuyu-code', 'yuyu_code'])(
+    'restores a synced server named %s and its keys through Undo',
+    async (name) => {
+      const item = { ...github, name }
+      const store = await syncedServer(item)
+      servers = store.get().marketplace.mcp
+      const keys = await load()
+      store.onChange((current, changed) => {
+        servers = current.marketplace.mcp
+        if (changed.has('marketplace')) keys.prune()
+      })
+      await keys.set({ serverId: item.id, values: { Authorization: TOKEN } })
+      store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
+      await keys.flush()
+      expect(servers).toEqual([])
+      expect(keys.values()).toEqual({})
+      store.update({ cloud: { enabled: !store.get().cloud.enabled } })
+      const patch = put(item)
+      expect(mergeSettings(store.get(), patch).marketplace.mcp).toMatchObject([item])
+      expect(store.get().marketplace.mcp).toEqual([])
+      store.update(patch)
+      await keys.flush()
+      expect(servers).toMatchObject([item])
+      expect(keys.values()).toEqual({ [item.id]: { Authorization: TOKEN } })
+      store.update({ marketplace: { mcp: [] } })
+      await keys.flush()
+      store.update(patch)
+      await keys.flush()
+      expect(servers).toMatchObject([item])
+      expect(keys.values()).toEqual({ [item.id]: { Authorization: TOKEN } })
+      await store.flush()
+    },
+  )
+
+  it('keeps the built-in server id out of synced marketplace names', async () => {
+    const store = await SettingsStore.load(dir)
+    const patch = put({ ...github, name: 'kettu' })
+    expect(() => store.update(patch, { synced: true })).toThrow(/not "kettu"/)
+    expect(store.get().marketplace.mcp).toEqual([])
+  })
+
+  it('limits Undo to the removed server id and name in the same settings store', async () => {
+    const item = { ...github, name: 'kettu_notes' }
+    const store = await syncedServer(item)
+    store.update({ marketplace: { mcp: [] } })
+    await store.flush()
+    const other = await SettingsStore.load(dir)
+    expect(() => other.update(put(item))).toThrow(/reserved/)
+    expect(() => store.update(put({ ...linear, name: item.name }))).toThrow(/reserved/)
+    expect(() => store.update(put({ ...item, name: 'yuyu_x' }))).toThrow(/reserved/)
+    store.update(put(item))
+    store.update(put(github))
+    expect(() => store.update(put(item))).toThrow(/reserved/)
+    store.update({ marketplace: { mcp: [] } })
+    expect(() => store.update(put(item))).toThrow(/reserved/)
+    await store.flush()
+  })
+
+  it('expires the reserved name at the end of the uninstall hold', async () => {
+    const item = { ...github, name: 'yuyu_x' }
+    const store = await syncedServer(item)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS - 1)
+      expect(mergeSettings(store.get(), put(item)).marketplace.mcp).toMatchObject([item])
+      clock.mockReturnValue(now + UNINSTALL_HOLD_MS)
+      expect(() => store.update(put(item))).toThrow(/reserved/)
+    } finally {
+      clock.mockRestore()
+      await store.flush()
+    }
+  })
 
   it('keeps a saved server through edits, key changes and reload until removed', async () => {
     await writeFile(
@@ -2157,23 +2305,31 @@ describe('app names for MCP servers in settings', () => {
     expect((await SettingsStore.load(dir)).get().marketplace.mcp).toEqual([])
   })
 
-  it.each(['yuyu', 'yuyu-code', 'yuyu_code'])(
-    'reserves %s on additions and renames only',
-    async (name) => {
-      const store = await SettingsStore.load(dir)
-      const item = { ...github, name }
-      const whole = { marketplace: { mcp: [item] } }
-      const edit = { marketplace: { mcpEdit: { put: [item] } } }
-      for (const before of [[], [github]]) {
-        store.update({ marketplace: { mcp: before } })
-        expect(() => store.update(edit)).toThrow(/reserved/)
-        expect(() => store.update(whole)).toThrow(/reserved/)
-      }
-      applyIsolatedSettingsPatch(store, whole, new Map(), { onSettingFailed: () => {} })
-      expect(store.get().marketplace.mcp).toMatchObject([item])
-      store.update(edit)
-      expect(store.get().marketplace.mcp).toMatchObject([item])
-      await store.flush()
-    },
-  )
+  it.each([
+    'yuyu',
+    'yuyu-code',
+    'yuyu_code',
+    'kettu_notes',
+    'yuyu_x',
+    'kettu_',
+    'kettu_kettu_a',
+    'kettu_yuyu',
+  ])('reserves %s on additions and renames only', async (name) => {
+    const store = await SettingsStore.load(dir)
+    const item = { ...github, name }
+    const whole = { marketplace: { mcp: [item] } }
+    const edit = { marketplace: { mcpEdit: { put: [item] } } }
+    for (const before of [[], [github]]) {
+      store.update({ marketplace: { mcp: before } })
+      expect(() => store.update(edit)).toThrow(/reserved/)
+      expect(() => store.update(whole)).toThrow(/reserved/)
+    }
+    applyIsolatedSettingsPatch(store, whole, new Map(), { onSettingFailed: () => {} })
+    expect(store.get().marketplace.mcp).toMatchObject([item])
+    store.update(edit)
+    const changed = { ...item, on: !item.on, title: 'Updated' }
+    store.update({ marketplace: { mcpEdit: { put: [changed] } } })
+    expect(store.get().marketplace.mcp).toMatchObject([changed])
+    await store.flush()
+  })
 })

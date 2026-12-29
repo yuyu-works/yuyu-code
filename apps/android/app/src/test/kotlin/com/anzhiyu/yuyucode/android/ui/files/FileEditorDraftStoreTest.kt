@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -25,6 +26,30 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 
 class FileEditorDraftStoreTest {
+
+    @Test
+    fun `temporary read failures preserve drafts during restore and pruning`(@TempDir tempDir: File) {
+        val store = FileEditorDraftStore(tempDir)
+        val draft = FileEditorDraft(
+            hostId = "h", projectPath = "/p", filePath = "work.txt",
+            text = "unsaved changes", updatedAtMs = System.currentTimeMillis(),
+        )
+        val ids = listOf("restore", "prune")
+        for (id in ids) {
+            assertTrue(store.save(id, draft))
+            val file = File(tempDir, "$id.json")
+            file.setReadable(false, false)
+            assumeFalse(file.canRead(), "Requires a filesystem that enforces file read permissions")
+        }
+        assertTrue(tempDir.canWrite())
+        assertNull(store.readMatching("restore", "h", "/p", "work.txt"))
+        assertTrue(File(tempDir, "restore.json").exists())
+        store.pruneExpired()
+        for (id in ids) {
+            assertTrue(File(tempDir, "$id.json").setReadable(true))
+            assertEquals(draft, store.readMatching(id, "h", "/p", "work.txt"))
+        }
+    }
 
     @Test
     fun `a restored new file with no base version still needs resolution`(@TempDir tempDir: File) {

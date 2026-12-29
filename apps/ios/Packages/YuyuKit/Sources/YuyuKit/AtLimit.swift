@@ -77,6 +77,15 @@ extension AtLimitRule: Codable {
   }
 }
 
+extension KeyedDecodingContainer {
+  /// HostSettings uses synthesized decoding. Ignore an unreadable override independently
+  /// while preserving the distinction between an absent map and an empty one.
+  func decodeIfPresent(_ type: [String: AtLimitRule].Type, forKey key: Key) throws -> [String: AtLimitRule]? {
+    guard let rules = try? decode(JSONObject.self, forKey: key) else { return nil }
+    return rules.compactMapValues { try? $0.decode(as: AtLimitRule.self) }
+  }
+}
+
 /// The original agent and options reported by a host in session summaries.
 public struct SessionHome: Codable, Hashable, Sendable {
   public var agentId: String

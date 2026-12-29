@@ -4914,6 +4914,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.popRoute(); },
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
           this.openTaskDocument(hId, '', artId, ver, title, ''),

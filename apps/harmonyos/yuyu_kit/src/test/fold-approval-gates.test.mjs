@@ -358,6 +358,25 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, Y
   assert.deepEqual(botStore.allowed, [['r-bw', 'once']]);
 });
 
+test('opening a long Bot work command reveals it on the card without also opening its session', async () => {
+  const opened = [];
+  const permission = { ...makeSevenAccessPerm('long'), texts: [], command: 'echo ' + 'x'.repeat(400) };
+  const card = open(BotWorkRequestCard, {
+    store: { textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true },
+    hostId: 'mac', sessionId: 'mac/s1', palette, lang: 'en',
+    entry: {
+      id: 'long-entry', workSessionId: 'work', workSessionTitle: 'Job', workAgentId: 'codex',
+      toolTitle: 'Run helper', toolKind: 'execute', locations: [], permission,
+    },
+    onOpenSession: id => opened.push(id),
+  });
+  await press(card, 'Open to read all of it');
+  assert.deepEqual(opened, []);
+  assert.ok(textOn(card).includes(permission.command));
+  settled(card);
+  assert.ok(controls(card).some(c => c.label.includes('Allow once')));
+});
+
 test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and YuyuInboxDetailPage until expanded', async () => {
   // 1. ApprovalCard
   const sent = [];

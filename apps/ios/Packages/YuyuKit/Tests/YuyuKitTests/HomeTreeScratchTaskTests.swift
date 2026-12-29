@@ -134,6 +134,23 @@ private func makeProject(
 }
 
 @Suite struct HomeTreeScratchTaskTests {
+  @Test func nestedSubagentRequestsReachTheTopLevelSession() throws {
+    let root = try makeSession(id: "root", projectPath: "/p", scratch: false)
+    let middle = try makeSession(
+      id: "middle", projectPath: "/p", scratch: false, status: .closed, parentId: "root", origin: .subagent)
+    let leaf = try makeSession(
+      id: "leaf", projectPath: "/p", scratch: false, status: .awaitingPermission,
+      attention: .permission, permissionCount: 1, parentId: "middle", origin: .subagent)
+    let tree = HomeTreeBuilder.build(
+      summaries: [root.id: root, middle.id: middle, leaf.id: leaf], tasks: [:],
+      projects: [makeProject(path: "/p", name: "Project")])
+    let parent = try #require(tree.nodes.first { $0.id == root.id })
+    #expect(parent.needsYou && parent.askingSubagent?.id == leaf.id)
+    #expect(parent.requests == 1)
+    #expect(parent.requestAgents == [leaf.agentId])
+    #expect(parent.runningAgents.contains(leaf.agentId) == leaf.working)
+  }
+
   @Test func sourceIdentityAndReturnStateDependOnlyOnHostRecords() throws {
     var source = try makeSession(id: "source", projectPath: "/sample", scratch: false, title: "Notes")
     var run = try makeTask(
@@ -766,6 +783,54 @@ private func makeProject(
     #expect(!HomeTreeBuilder.isScratchDirectoryPath("/Users/me/Library/Application Support/Kettu/worktrees/my-repo"))
     #expect(!HomeTreeBuilder.isScratchDirectoryPath("/Users/me/Library/Application Support/Kettu/scratch"))
     #expect(!HomeTreeBuilder.isScratchDirectoryPath(""))
+  }
+
+  @Test func descendantErrorsSurfaceTheirParentWithoutAddingAnApproval() throws {
+    let root = try makeSession(id: "root", projectPath: "/work", scratch: false)
+    let child = try makeSession(id: "child", projectPath: "/work", scratch: false, parentId: root.id)
+    let leaf = try makeSession(
+      id: "leaf", projectPath: "/work", scratch: false, status: .failed,
+      attention: .error, parentId: child.id)
+    func tree(_ item: SessionSummary) throws -> HomeTreeNode {
+      let built = HomeTreeBuilder.build(
+        summaries: [root.id: root, child.id: child, item.id: item], tasks: [:], projects: [])
+      return try #require(built.nodes.first { $0.id == root.id })
+    }
+    let failed = try tree(leaf)
+    #expect(failed.needsAttention)
+    #expect(failed.opensByItself)
+    #expect(failed.requests == 0)
+    #expect(failed.askingChild == nil)
+    var changed = leaf
+    changed.attention = .none
+    let cleared = try tree(changed)
+    #expect(!cleared.needsAttention)
+    changed.attention = .permission
+    let waiting = try tree(changed)
+    #expect(waiting.needsAttention)
+    #expect(waiting.requests == 1)
+    changed.attention = .error
+    changed.archivedAt = 5_000
+    let archived = try tree(changed)
+    #expect(!archived.needsAttention)
+  }
+
+  @Test func matchingChildrenCanBeFoldedIndependentlyOfTheSavedProjectTree() throws {
+    func tree(_ id: String, title: String, branch: String) throws -> HomeTreeNode {
+      let root = try makeSession(id: id, projectPath: "/work", scratch: false)
+      let child = try makeSession(
+        id: id + "-child", projectPath: "/work", scratch: false, title: title, parentId: id, branch: branch)
+      let built = HomeTreeBuilder.build(summaries: [id: root, child.id: child], tasks: [:], projects: [])
+      return try #require(built.nodes.first)
+    }
+    let first = try tree("a", title: "Fix sync", branch: "main")
+    let second = try tree("b", title: "Check changes", branch: "fix/sync")
+    let folded: Set<String> = [first.id]
+    #expect(first.searchExpansion("sync", collapsed: []) == true)
+    #expect(first.searchExpansion("sync", collapsed: folded) == false)
+    #expect(second.searchExpansion("sync", collapsed: folded) == true)
+    #expect(first.searchExpansion(" ", collapsed: folded) == nil)
+    #expect(second.searchExpansion("other", collapsed: folded) == nil)
   }
 
   @Test func childSessionsBuildTwoLevelTreePropagateNestedSubagentsAndUnreadState() throws {

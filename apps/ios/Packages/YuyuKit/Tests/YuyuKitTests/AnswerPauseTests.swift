@@ -3,6 +3,42 @@ import Testing
 @testable import YuyuKit
 
 struct AnswerPauseTests {
+  @MainActor @Test func reservingBeforeTakingTheDraftAlsoCoversInlineReplies() async {
+    let shared = InFlightAnswers()
+    var draft = "Change the path"
+    let finish = shared.begin(host: "h", session: "s", target: .request("r"))
+    #expect(finish != nil)
+    await shared.submit(host: "h", session: "s", target: .request("r")) { draft = "" }
+    #expect(draft == "Change the path")
+    finish?()
+    await shared.submit(host: "h", session: "s", target: .request("r")) {
+      let duplicate = shared.begin(host: "h", session: "s", target: .request("r"))
+      #expect(duplicate == nil)
+      draft = ""
+    }
+    #expect(draft.isEmpty)
+  }
+
+  @MainActor @Test func twoWindowsCannotAnswerTheSameRequestUntilTheFirstAttemptEnds() async {
+    let shared = InFlightAnswers()
+    let otherAccount = InFlightAnswers()
+    var sent: [String] = []
+    do {
+      try await shared.submit(host: "h", session: "s", target: .request("r")) {
+        sent.append("overview")
+        await shared.submit(host: "h", session: "s", target: .request("r")) { sent.append("dock") }
+        await shared.submit(host: "h", session: "s", target: .entry("r")) { sent.append("entry") }
+        await shared.submit(host: "h", session: "s", target: .request("r2")) { sent.append("sibling") }
+        await shared.submit(host: "h", session: "s2", target: .request("r")) { sent.append("session") }
+        await shared.submit(host: "h2", session: "s", target: .request("r")) { sent.append("host") }
+        await otherAccount.submit(host: "h", session: "s", target: .request("r")) { sent.append("account") }
+        throw CancellationError()
+      }
+    } catch {}
+    await shared.submit(host: "h", session: "s", target: .request("r")) { sent.append("retry") }
+    #expect(sent == ["overview", "entry", "sibling", "session", "host", "account", "retry"])
+  }
+
   private func looking(at id: String) -> AnswerPause {
     var pause = AnswerPause()
     pause.settle(id)

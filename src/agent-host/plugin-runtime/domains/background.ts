@@ -78,6 +78,7 @@ export function backgroundDomain(parts: () => PluginHostParts): PluginDomain {
           declared: contents.background ?? null,
         })),
     read: (pluginId) => kept.get(pluginId, KEY),
+    moveAside: (pluginId) => kept.moveAside(pluginId),
     write: (pluginId, value) => kept.set(pluginId, KEY, value),
     forget: (pluginId) => kept.forget(pluginId),
     state: (pluginId) =>

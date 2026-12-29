@@ -190,11 +190,11 @@ test('SubagentReads renames built-in kettu pending ask titles and keeps ambiguou
     assert.doesNotMatch(withRef.title, /kettu/i);
     assert.ok(withRef.title.includes(appName) && withRef.title.includes('read_guide'), withRef.title);
 
-    const ambiguous = await readPending({
+    const dotted = await readPending({
       kind: 'tool', title: 'kettu.browser_click', toolKind: 'other',
       permission: { requestId: 'r5', options: [] },
     }, lang);
-    assert.equal(ambiguous.title, 'kettu.browser_click');
+    assert.equal(dotted.title, lang === 'en' ? 'Yuyu Code: browser_click' : '鱼鱼 Code：browser_click');
 
     const external = await readPending({
       kind: 'tool', title: 'github: kettu_search', toolKind: 'other',
@@ -548,6 +548,27 @@ test('WorkLine displays renamed tool rows and sanitizes tool screenshot filename
     });
     assert.doesNotMatch(listVerb, /kettu/i);
     assert.ok(listVerb.includes(appName) && listVerb.includes('github') && listVerb.includes('search_issues'), listVerb);
+    for (const name of samples.flatOthers) {
+      const named = { ...entry, tool: { ...entry.tool, name, summary: 'Notes' } };
+      assert.equal(line.stepVerb(named), name);
+      assert.equal(line.title(named), 'Notes');
+      named.tool.target = 'Page';
+      assert.equal(line.stepVerb(named), name);
+      assert.equal(line.title(named), 'Page');
+    }
+    for (const name of ['kettu_tidy__sort', 'mcp_kettu_tidy__sort']) {
+      const plugin = { ...entry, tool: { ...entry.tool, name, summary: 'Items' } };
+      assert.equal(line.stepVerb(plugin), 'tidy: sort');
+      assert.equal(line.title(plugin), 'Items');
+    }
+    for (const [name, label] of [
+      ['mcp__kettu_tidy__sort', 'kettu_tidy: Sort'],
+      ['mcp__kettu_notes__add', 'kettu_notes: Add'],
+      ['mcp__kettu_notes__list_sessions', 'kettu_notes: List sessions'],
+    ]) {
+      const external = { ...entry, tool: { ...entry.tool, name, summary: 'Items' } };
+      assert.equal(line.title(external), label);
+    }
     const images = all(line, 'Image');
     assert.ok(images.length > 0, 'tool output image should render');
     images[0].onClick[0]();

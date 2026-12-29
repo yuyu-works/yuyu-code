@@ -92,7 +92,7 @@ struct HomeNodeRow: View {
   let node: HomeNode
   let run: RunLine?
   var runs: RunLines?
-  var expandSearchMatch = false
+  var searchExpansion: Binding<Bool>? = nil
   var pinned = false
   /// In a list of several computers' rows, the one it is on.
   var computer: String?
@@ -129,20 +129,28 @@ struct HomeNodeRow: View {
 
   private func tree(_ summary: SessionSummary) -> some View {
     let children = node.children
-    let expanded = expandSearchMatch || app.folds.isOpen(node)
+    let expanded = searchExpansion?.wrappedValue ?? app.folds.isOpen(node)
     let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
     let waiting = children.count(where: \.waits)
     let running = children.count(where: \.running)
     let detail: Text =
       if !node.ownWaits && waiting > 0 {
         Text("\(waiting) sub-sessions need you", tableName: "Yuyu").foregroundStyle(Palette.att)
+      } else if !expanded && !node.needsYou && node.core.hasFailedDescendant {
+        Text("Failed").foregroundStyle(Palette.danger)
       } else if !node.ownWaits && !node.ownRuns && running > 0 {
         Text("\(running) sub-sessions running", tableName: "Yuyu").foregroundStyle(Palette.ink)
       } else {
         status.detail
       }
     let tag = HomeCardTag(title: Text("\(children.count) sub-sessions"), expanded: expanded) {
-      withAnimation(reduceMotion ? nil : .homeFold) { app.folds.set(node, open: !expanded) }
+      withAnimation(reduceMotion ? nil : .homeFold) {
+        if let searchExpansion {
+          searchExpansion.wrappedValue = !expanded
+        } else {
+          app.folds.set(node, open: !expanded)
+        }
+      }
     }
     let muted = NotificationsModel.shared.states[host.id]?.choices.muted.contains(summary.id) == true
     let name = Text(verbatim: node.title)
@@ -160,7 +168,7 @@ struct HomeNodeRow: View {
           pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
           computer.map { Text(verbatim: $0) },
         ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
-        tag: expandSearchMatch ? nil : tag,
+        tag: tag,
         open: { app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: regular) }
       )
       .sessionTreeStub(expanded, metrics: metrics)

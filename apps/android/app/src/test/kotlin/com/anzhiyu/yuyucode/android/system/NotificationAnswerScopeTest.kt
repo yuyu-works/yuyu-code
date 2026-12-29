@@ -16,6 +16,26 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = Application::class, manifest = Config.NONE)
 class NotificationAnswerScopeTest {
     @Test
+    fun aConfirmedAnswerClearsOnlyItsOwnFailureNotice() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val notices = YuyuNotificationManager(app)
+        val manager = androidx.core.app.NotificationManagerCompat.from(app)
+        fun failures() = manager.activeNotifications.count { it.tag == "answer:host:session" }
+        try {
+            notices.showAnswerNotSent("host", "session", "Try again", requestId = "first")
+            notices.cancelAnswered("host", "session", "next")
+            assertEquals(1, failures())
+            notices.showApprovalNotification("host", "Studio", "session", "Work", "Read", null, denyRequestId = "next")
+            notices.cancelAnswered("host", "session", "first")
+            assertEquals(0, failures())
+            assertEquals("next", notices.shownRequestId("host", "session"))
+        } finally {
+            notices.cancelForSession("host", "session")
+        }
+    }
+
+    @Test
     fun answeringFromTheShadeWithdrawsOnlyTheMatchingRequest() {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)

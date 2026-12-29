@@ -1013,6 +1013,7 @@ function cleanupViewStoragePhase2(
 
 /**
  * Phase 2: runs after this computer's session list finishes loading.
+ * - During launch, leave unrelated IDs pending for the background pass.
  * - Bare IDs owned by this computer (active in `localSessionIds`, or confirmed via
  *   `checkLocalSession`) keep all of their bare local data untouched.
  * - Bare IDs confirmed absent from this computer have their obsolete bare keys removed and any
@@ -1024,6 +1025,7 @@ export async function finalizeSessionStorageMigration(
   localSessionIds: ReadonlySet<string>,
   checkLocalSession?: (bareId: string) => Promise<boolean | null>,
   readLive?: () => LiveOwnership | null,
+  launchIds?: ReadonlySet<string>,
 ): Promise<FinalizeSessionStorageMigrationResult> {
   const restoredDrafts: string[] = []
   const noop: FinalizeSessionStorageMigrationResult = {
@@ -1053,10 +1055,17 @@ export async function finalizeSessionStorageMigration(
 
   const entries = Object.entries(inferred)
   if (!entries.length) return noop
+  const needed = (id: string, host: string) =>
+    !launchIds || launchIds.has(id) || launchIds.has(sessionKey(host, id))
+  if (launchIds && !entries.some(([id, host]) => needed(id, host))) return noop
   const remoteOnly = new Map<string, string>()
   const deferred: Record<string, string> = {}
 
   for (const [bareId, hostId] of entries) {
+    if (!needed(bareId, hostId)) {
+      deferred[bareId] = hostId
+      continue
+    }
     if (localSessionIds.has(bareId)) continue
     if (checkLocalSession) {
       let existsLocally: boolean | null

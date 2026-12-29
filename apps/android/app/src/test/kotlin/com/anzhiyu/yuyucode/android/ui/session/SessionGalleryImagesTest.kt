@@ -12,6 +12,22 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 class SessionGalleryImagesTest {
 
     @Test
+    fun `a failed decode drops only the bytes that failed`() {
+        val cache = SessionBlobCache()
+        val key = remoteMediaCacheKey("host", "session", "/repo", "chart.png")
+        val partial = byteArrayOf(1, 2)
+        cache.put(key, partial)
+        cache.remove(key, partial)
+        assertTrue(cache.get(key) == null)
+        assertEquals(0L, cache.sizeBytes())
+        val complete = byteArrayOf(1, 2, 3)
+        cache.put(key, complete)
+        cache.remove(key, partial)
+        assertTrue(cache.get(key) === complete)
+        assertEquals(3L, cache.sizeBytes())
+    }
+
+    @Test
     fun `conversationImages and buildViewerGallery include ui gallery images in thread order`() {
         val agent1 = ThreadEntry.Agent(
             AgentEntry(

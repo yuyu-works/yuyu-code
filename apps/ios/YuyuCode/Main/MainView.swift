@@ -4,14 +4,14 @@ import YuyuKit
 /// The four tabs, on iPhone and at the foot of the list on iPad: Home, Library, Routines and
 /// Computers. You is pushed from the account's picture and Usage from the button on Home's bar.
 enum AppSection: Hashable, CaseIterable {
-  case home, library, routines, computers, inbox
+  case home, inbox, library, computers
 
   /// Maps to YuyuKit's pure external navigation tab enum.
   var externalTab: ExternalNavTab {
     switch self {
     case .home: .home
     case .inbox: .inbox
-    case .library, .routines: .library
+    case .library: .library
     case .computers: .computers
     }
   }
@@ -59,6 +59,8 @@ enum AppRoute: Hashable {
   case overview
   /// Pushed reading & answering detail page for an Inbox item.
   case inboxDetail(InboxDetailRoute)
+  /// Pushed Overview detail page for a workflow task, session, or routine.
+  case overviewDetail(OverviewDetailRoute)
   case newSession(NewSessionTarget)
   /// A notice opens its own event even when another report sorts first.
   case phoneReport(noticeID: String?)
@@ -209,7 +211,7 @@ struct MainView: View {
 
   private var showCrashNotice: Bool {
     guard !app.isSample, !app.lock.locked, scenePhase == .active, app.toast == nil,
-      !app.requests.sheet, !app.pickingComputer, app.pairingRequests.front == nil,
+      !app.requestSheet, !app.overviewStore.reviewQueueSheet, !app.pickingComputer, app.pairingRequests.front == nil,
       app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil, app.newSession == nil,
       !app.needsLocalNetworkNote, !app.pairingLinks.needsDeviceReview
     else { return false }
@@ -223,7 +225,8 @@ struct MainView: View {
 
   var body: some View {
     @Bindable var app = app
-    @Bindable var requests = app.requests
+    @Bindable var overviewStore = app.overviewStore
+    let connectedHostIds = Set(app.hosts.filter { $0.state.isConnected }.map(\.id))
     Group {
       if let team = app.teams.shown {
         TeamMain(team: team)
@@ -260,13 +263,15 @@ struct MainView: View {
     .environment(bars)
     .popHost()
     .coversVoiceInput(
-      requests.sheet || app.pickingComputer || app.pinning != nil || app.pairingRequests.front != nil
+      app.requestSheet || overviewStore.reviewQueueSheet || app.pickingComputer || app.pinning != nil
+        || app.pairingRequests.front != nil
         || app.pairing != nil || app.teams.flow != nil || app.remoteDesktop != nil
         || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
-    .drawer(isPresented: $requests.sheet) { NeedDrawer() }
+    .drawer(isPresented: $app.requestSheet) { NeedDrawer() }
     .drawer(isPresented: $app.pickingComputer) { ComputerDrawer() }
+    .drawer(isPresented: $overviewStore.reviewQueueSheet) { OverviewWaitingReviewDrawer() }
     .drawer(item: $app.pinning) { PinPlaceDrawer(target: $0) }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
@@ -294,6 +299,33 @@ struct MainView: View {
       }
     }
     .onChange(of: sharedKey, initial: true) { openShared() }
+    .onChange(of: connectedHostIds) { oldIds, newIds in
+      let dropped = oldIds.subtracting(newIds)
+      for hostId in dropped {
+        app.overviewStore.handleHostDisconnected(hostId: hostId)
+      }
+    }
+    .alert(
+      "Could not send",
+      isPresented: Binding(
+        get: { app.isActiveNavigationWindow && !app.overviewStore.sendFailureAlert.isEmpty },
+        set: { if !$0 { app.overviewStore.clearSendFailureAlert() } }
+      )
+    ) {
+      Button("OK", role: .cancel) {
+        app.overviewStore.clearSendFailureAlert()
+      }
+    } message: {
+      let lines = app.overviewStore.sendFailureAlert.map { failure in
+        let reason = failure.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty
+          ? "\(failure.title) (\(failure.actionLabel))"
+          : "\(failure.title) (\(failure.actionLabel)): \(reason)"
+      }.joined(separator: "\n")
+      Text(
+        "These items were returned to Needs you:\n\(lines)"
+      )
+    }
     .alert(
       "Something went wrong",
       isPresented: Binding(
@@ -487,8 +519,11 @@ struct RouteView: View {
         TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId, toReview: toReview)
       }
     case .search: SearchView()
-    case .overview: NeedPage()
+    case .overview:
+      OverviewTabRootView()
+        .safeAreaInset(edge: .bottom) { OverviewBottomAccessoryButton().padding(.horizontal, 16) }
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
+    case .overviewDetail(let route): OverviewDetailPage(route: route)
     case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
     case .phoneReport(let noticeID):
       PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)

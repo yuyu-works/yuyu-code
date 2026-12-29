@@ -266,7 +266,7 @@ export struct MemoryEntryPage {
                 HostMarkdownText({
                   store: this.store,
                   hostId: this.hostId,
-                  blocks: parseMarkdown(this.bodyDraft),
+                  blocks: parseMarkdown(this.bodyDraft, { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.strings.language,
                   textSizeIndex: this.store.textSizeIndex,

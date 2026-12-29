@@ -371,14 +371,20 @@ struct SessionScreen: View {
     return agentId == "pi" || agentId.hasPrefix("pi-") || agentId.hasPrefix("pi_")
   }
 
-  private var swarm: SwarmSessionModel { SwarmSessionModel.of(model) }
+  private var cachedSwarm: SwarmSessionModel? {
+    SwarmSessionModel.cached(host: model.host, sessionId: model.id)
+  }
 
   private var shouldFollowSwarm: Bool {
     model.hasSwarm
       || summary?.swarm != nil
       || model.session?.origin == .subagent
       || summary?.origin == .subagent
-      || swarm.hasSwarm
+      || cachedSwarm?.hasSwarm == true
+  }
+
+  private var swarm: SwarmSessionModel? {
+    shouldFollowSwarm ? SwarmSessionModel.of(model) : cachedSwarm
   }
 
   private var isSwarmPanelOpen: Bool {
@@ -390,7 +396,7 @@ struct SessionScreen: View {
   }
 
   private var showsSwarmHeaderPill: Bool {
-    !model.finding && botHeader == nil && isCompactHeaderWidth && swarm.hasSwarm
+    !model.finding && botHeader == nil && isCompactHeaderWidth && swarm?.hasSwarm == true
   }
 
   private func openSwarmPanel() {
@@ -453,7 +459,7 @@ struct SessionScreen: View {
   }
 
   private var swarmHeaderPillView: AnyView? {
-    guard showsSwarmHeaderPill else { return nil }
+    guard showsSwarmHeaderPill, let swarm else { return nil }
     return AnyView(
       SwarmHeaderChip(
         counts: swarm.activityCounts,
@@ -528,7 +534,7 @@ struct SessionScreen: View {
           }
         }
       }
-      if botHeader == nil, !isCompactHeaderWidth, swarm.hasSwarm {
+      if botHeader == nil, !isCompactHeaderWidth, let swarm, swarm.hasSwarm {
         ToolbarItem(placement: .topBarTrailing) {
           SwarmHeaderChip(
             counts: swarm.activityCounts,
@@ -565,7 +571,6 @@ struct SessionScreen: View {
           planOpen = false
           hiddenAbove = nil
           scrollState.reset()
-          settleLanding()
           followPace.cancel()
           listScroller.cancel()
           revealTask?.cancel()
@@ -573,6 +578,11 @@ struct SessionScreen: View {
           outlineOpen = false
           outlineHeld = false
           nativeBranchCount = nil
+          entered = model.session == nil || model.items.isEmpty || model.revealOnOpen != nil
+          if model.session != nil, model.revealOnOpen == nil {
+            landAtEnd()
+          }
+          settleLanding()
           keyboard.reconcileNow()
         }
       )
@@ -737,7 +747,7 @@ struct SessionScreen: View {
     let showsFloatingTaskCrumb = !model.finding && !showsConnectionCapsule && hasTaskCrumb
     let showsFloatingPlan = !model.finding && floatingPlan != nil
     let swarmApprovals: [SwarmPendingApproval] =
-      if session.origin != .subagent, swarm.hasSwarm, !isSwarmPanelOpen {
+      if session.origin != .subagent, let swarm, swarm.hasSwarm, !isSwarmPanelOpen {
         swarm.pendingApprovals.filter { $0.sessionId != model.id }
       } else {
         []
@@ -774,7 +784,7 @@ struct SessionScreen: View {
         }
         ThreadRows(
           model: model, track: track, scroller: listScroller, start: start, running: session.isActivelyRunning,
-          waiting: waiting, shown: shown, marks: marks, insets: insets)
+          waiting: waiting, shown: shown, revealed: entered, reduceMotion: reduceMotion, marks: marks, insets: insets)
         Group {
           if waiting, model.items.last?.isUser == true { WorktreeWaitNote() }
           if let worktree = summary?.worktree {
@@ -831,7 +841,7 @@ struct SessionScreen: View {
               .padding(.top, -2)
             }
           }
-          if !swarmApprovals.isEmpty {
+          if !swarmApprovals.isEmpty, let swarm {
             SwarmThreadApprovalRows(approvals: swarmApprovals) { approval in
               SwarmUiState.shared.requestApprovalOpen(
                 swarmKey: swarm.swarmKey,
@@ -843,6 +853,7 @@ struct SessionScreen: View {
           }
         }
         .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(min(model.rowCount, ThreadRows.rising))))
+        .opacity(reduceMotion && !entered ? 0 : 1)
         .listRowInsets(rowInsets)
         // Keep a 1 pt non-zero sentinel row height (6 pt total bottom margin) so the probe always mounts.
         Color.clear.frame(height: 1)
@@ -867,6 +878,7 @@ struct SessionScreen: View {
         userBubbleLeadingInset: userBubbleLeadingInset,
         userBubbleAvailableWidth: userBubbleAvailableWidth,
         topMargin: topMargin,
+        botHeader: botHeader?.head,
         hideTopScrollEdgeEffect: showsVerticalRail,
         listScroller: listScroller
       )
@@ -890,7 +902,8 @@ struct SessionScreen: View {
         scrollToEnd: scrollToEnd,
         reachUp: reachUp,
         finishedScrolling: finishedScrolling,
-        rested: trimAbove
+        rested: trimAbove,
+        revealIfNeeded: { if !entered { entered = true } }
       )
     )
     .modifier(
@@ -1001,6 +1014,7 @@ struct SessionScreen: View {
           .padding(.horizontal, 10)
       }
       Group {
+        let replyingToRequest = model.replyingInstead && (model.dockRequest != nil || waitingDecision != nil)
         // A sub-agent takes no messages; its requests are answered on their cards.
         if session.origin == .subagent {
           SubagentBar(model: model, session: session)
@@ -1044,10 +1058,14 @@ struct SessionScreen: View {
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else {
           StepWaitDock(session: model, step: step) {
-            ComposerArea(
-              model: model, session: session, botContext: botHeader, keyboard: keyboard,
-              isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
-              openBoard: { openWorkbench(.board) })
+            if !replyingToRequest, let project = model.host.archivedProject(for: summary) {
+              ArchivedProjectBar(host: model.host, project: project)
+            } else {
+              ComposerArea(
+                model: model, session: session, botContext: botHeader, keyboard: keyboard,
+                isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
+                openBoard: { openWorkbench(.board) })
+            }
           }
         }
       }
@@ -1362,11 +1380,18 @@ struct SessionScreen: View {
   /// Lands a thread that just opened on its end, and checks again while its rows are measured: the
   /// first height is an estimate, and one far too tall would leave the thread at its top.
   private func landAtEnd() {
+    let visit = scrollState.visit
     listScroller.scrollToBottom(
       animated: false,
       stopIfUserDragging: true,
       settle: true,
+      landing: true,
       onlyIf: { scrollState.following && !scrollState.dragging },
+      onSettled: {
+        guard scrollState.visit == visit else { return }
+        if !entered { entered = true }
+        finishLanding(visit: visit)
+      },
       resolveTarget: { bottomScrollTarget() }
     )
   }
@@ -1627,10 +1652,13 @@ struct SessionScreen: View {
           }
           guard scrollState.visit == visit else { return }
         }
-        // A thread shorter than the screen now has more to show below its new top.
-        if scrollState.following { scrollToEnd(animated: false) }
         // Once the list has laid them out: a page of steps alone takes little room.
         try? await Task.sleep(for: .milliseconds(100))
+        // Synchronous `contentSize` bottom-pinning compensates offset in the same frame while
+        // following; only issue a fallback correction if the bottom still drifted after layout.
+        if scrollState.visit == visit, scrollState.following, !listScroller.isAtBottom {
+          scrollToEnd(animated: false, requireIdle: true)
+        }
       }
     }
   }
@@ -1646,6 +1674,18 @@ struct SessionScreen: View {
     return drawnStart(model.rowCount) > 0
       || model.hasWaitingRows
       || model.older != nil && !model.loadingOlder && model.cachedAt == nil && scrollState.canAsk
+  }
+
+  /// Marks initial landing complete shortly after `landAtEnd()` converges so `reachUp()` runs only
+  /// once initial narrow-width self-sizing has stabilized.
+  private func finishLanding(visit: Int) {
+    guard !scrollState.landed else { return }
+    Task {
+      try? await Task.sleep(for: .milliseconds(180))
+      guard scrollState.visit == visit, !scrollState.landed else { return }
+      scrollState.landed = true
+      reachUp()
+    }
   }
 
   /// Lets earlier items in once the thread that opened has landed, past the push and the rows'
@@ -2866,6 +2906,19 @@ private struct SessionKeyboardShortcutsModifier: ViewModifier {
     return true
   }
 
+  /// Routes shortcut and Workbench notifications only to this window's active `SessionScreen`
+  /// so two side-by-side iPad windows never toggle Find, Side chat, or Composer simultaneously.
+  private func handlesShortcutNotification(_ notification: Notification) -> Bool {
+    guard isActiveScreen else { return false }
+    if let targetWindowId = notification.object as? UUID {
+      return targetWindowId == app.windowId
+    }
+    if let scene = windowBox.window?.windowScene, scene.activationState != .foregroundActive {
+      return false
+    }
+    return app.isActiveNavigationWindow
+  }
+
   func body(content: Content) -> some View {
     let enabled = SessionEscapePolicy.isShortcutEnabled(
       isActiveScreen: isActiveScreen,
@@ -2888,36 +2941,36 @@ private struct SessionKeyboardShortcutsModifier: ViewModifier {
       .background {
         DimWatch(isDimmed: $isDimmed, windowBox: windowBox).frame(width: 0, height: 0).accessibilityHidden(true)
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuFocusComposer)) { _ in
-        guard isActiveScreen else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuFocusComposer)) { notification in
+        guard handlesShortcutNotification(notification) else { return }
         model.focusComposer = true
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleFind)) { _ in
-        guard isActiveScreen else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleFind)) { notification in
+        guard handlesShortcutNotification(notification) else { return }
         if model.finding {
           closeFind()
         } else {
           withAnimation(.easeOut(duration: 0.18)) { model.finding = true }
         }
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleSideChat)) { _ in
-        guard isActiveScreen, model.session?.sideChat != nil else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleSideChat)) { notification in
+        guard handlesShortcutNotification(notification), model.session?.sideChat != nil else { return }
         model.sideChatOpen.toggle()
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleTerminal)) { _ in
-        guard isActiveScreen, !hasTabletWorkbench else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuToggleTerminal)) { notification in
+        guard handlesShortcutNotification(notification), !hasTabletWorkbench else { return }
         openWorkbench(.terminal)
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuNewTerminal)) { _ in
-        guard isActiveScreen, !hasTabletWorkbench else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuNewTerminal)) { notification in
+        guard handlesShortcutNotification(notification), !hasTabletWorkbench else { return }
         openWorkbench(.terminal)
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuJumpToMessage)) { _ in
-        guard isActiveScreen else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuJumpToMessage)) { notification in
+        guard handlesShortcutNotification(notification) else { return }
         if case .outline = drawer { drawer = nil } else { drawer = .outline }
       }
-      .onReceive(NotificationCenter.default.publisher(for: .kettuShowSessionInfo)) { _ in
-        guard isActiveScreen else { return }
+      .onReceive(NotificationCenter.default.publisher(for: .kettuShowSessionInfo)) { notification in
+        guard handlesShortcutNotification(notification) else { return }
         model.infoOpen = true
       }
   }
@@ -2932,7 +2985,7 @@ private struct SessionTasksModifier: ViewModifier {
   let projectPath: String?
   let suggestions: SuggestionCards
   let panelSummary: PanelSummary
-  let swarm: SwarmSessionModel
+  let swarm: SwarmSessionModel?
   let shouldFollowSwarm: Bool
   let planIsNil: Bool
   let reduceMotion: Bool
@@ -2986,18 +3039,25 @@ private struct SessionTasksModifier: ViewModifier {
         await panelSummary.follow(model.host, folder: folder, projectPath: projectPath, sessionId: model.id)
       }
       .task(id: shouldFollowSwarm ? "\(model.host.id)/\(model.id)" : nil) {
-        guard shouldFollowSwarm else { return }
+        guard shouldFollowSwarm, let swarm else { return }
         await swarm.follow()
       }
-      .task(id: shouldFollowSwarm ? swarm.waitingRequestsKey : nil) {
-        guard shouldFollowSwarm else { return }
+      .task(id: shouldFollowSwarm ? swarm?.waitingRequestsKey : nil) {
+        guard shouldFollowSwarm, let swarm else { return }
         await swarm.refreshPendingApprovals()
       }
-      .task(id: model.session == nil) {
+      .task(id: model.session == nil ? nil : model.id) {
         guard model.session != nil, !entered else { return }
-        // One frame for the thread to settle at its end before the blocks rise.
-        if !reduceMotion { try? await Task.sleep(for: .milliseconds(40)) }
-        entered = true
+        if model.items.isEmpty || model.revealOnOpen != nil {
+          if !reduceMotion, !model.items.isEmpty { try? await Task.sleep(for: .milliseconds(40)) }
+          entered = true
+          return
+        }
+        // Wait for `landAtEnd()` to finish initial narrow-screen self-sizing, with a hard ceiling
+        // so opening a session never stalls behind the landing veil.
+        try? await Task.sleep(for: .milliseconds(260))
+        guard !Task.isCancelled else { return }
+        if !entered { entered = true }
       }
       .onChange(of: planIsNil) { _, gone in
         if gone { planOpen = false }
@@ -3272,6 +3332,8 @@ private struct ThreadRows: View {
   /// The user's message waits for its worktree.
   let waiting: Bool
   let shown: Bool
+  let revealed: Bool
+  let reduceMotion: Bool
   let marks: (ConversationItem) -> ThreadMarks
   let insets: (ConversationItem) -> EdgeInsets
 
@@ -3294,6 +3356,7 @@ private struct ThreadRows: View {
           .environment(\.threadMarks, marks(item))
           .opacity(waiting && item.isUser ? 0.5 : 1)
           .modifier(EntranceRise(entered: shown, delay: 0.02 * Double(rises[item.id] ?? 0)))
+          .opacity(reduceMotion && !revealed ? 0 : 1)
           .modifier(ReadingMark(item: item, track: track))
           .padding(insets(item))
       }
@@ -3313,6 +3376,7 @@ private struct SessionListStyleModifier: ViewModifier {
   let userBubbleLeadingInset: CGFloat
   let userBubbleAvailableWidth: CGFloat
   let topMargin: CGFloat
+  let botHeader: BotHeaderState?
   let hideTopScrollEdgeEffect: Bool
   let listScroller: ThreadListScroller
 
@@ -3338,8 +3402,34 @@ private struct SessionListStyleModifier: ViewModifier {
       .environment(\.sessionUserBubbleLeadingInset, userBubbleLeadingInset)
       .environment(\.sessionUserBubbleAvailableWidth, userBubbleAvailableWidth)
       .buttonStyle(.borderless)
-      // Room for the capsule that floats over the top of the thread; the task's crumb takes its own.
-      .contentMargins(.top, topMargin, for: .scrollContent)
+      // Pull the List up into the Bot header's top safeAreaInset and restore the same height as
+      // scroll content margin so touches under a drawn-in header hit the List directly without
+      // shifting where messages or jumps land.
+      .modifier(
+        BotHeaderListInsetModifier(
+          botHeader: botHeader,
+          topMargin: topMargin,
+          hideTopScrollEdgeEffect: hideTopScrollEdgeEffect,
+          listScroller: listScroller
+        )
+      )
+  }
+}
+
+/// Applies the top scroll margin and, in a Bot chat, extends the `List` frame up into the
+/// `.safeAreaInset(edge: .top)` reserved for `BotChatHeader` so every visible message under a
+/// drawn-in header receives taps, holds, and drags. Reads only `insetHeight` so `tight` toggles
+/// never redraw `SessionScreen`.
+private struct BotHeaderListInsetModifier: ViewModifier {
+  let botHeader: BotHeaderState?
+  let topMargin: CGFloat
+  let hideTopScrollEdgeEffect: Bool
+  let listScroller: ThreadListScroller
+
+  func body(content: Content) -> some View {
+    let botInset = botHeader?.insetHeight ?? 0
+    content
+      .contentMargins(.top, topMargin + botInset, for: .scrollContent)
       .yuyuScrollEdgeSoftTop()
       .yuyuScrollEdgeTopHidden(hideTopScrollEdgeEffect)
       .defaultScrollAnchor(.bottom)
@@ -3351,6 +3441,7 @@ private struct SessionListStyleModifier: ViewModifier {
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       }
+      .padding(.top, -botInset)
   }
 }
 
@@ -3366,6 +3457,7 @@ private struct SessionListScrollModifier: ViewModifier {
   let reachUp: () -> Void
   let finishedScrolling: () -> Void
   let rested: () -> Void
+  let revealIfNeeded: () -> Void
 
   @Environment(\.botHeader) private var botHeader
 
@@ -3380,6 +3472,10 @@ private struct SessionListScrollModifier: ViewModifier {
         transaction.animation = .linear(duration: 0)
       }
       .onChange(of: botHeader.map(ObjectIdentifier.init), initial: true) { [scrollState] in
+        listScroller.shouldPinBottom = { [weak scrollState] in
+          guard let scrollState else { return false }
+          return scrollState.following && !scrollState.dragging && scrollState.phase == .idle
+        }
         listScroller.drag.cancelled = { [weak scrollState] in scrollState?.cancelMotion() }
         listScroller.drag.moved = { [weak scrollState, botHeader] y, began in
           scrollState?.panned(y, began: began)
@@ -3436,8 +3532,12 @@ private struct SessionListScrollModifier: ViewModifier {
         {
           // A tap on the status bar, or VoiceOver, takes the thread up without a drag.
           scrollState.follow(false)
-        } else if scrollState.following && !scrollState.dragging && scrollState.phase == .idle && new > oldToEnd + 2 {
-          // A row that grew once drawn, as a card that reads its state, keeps the end in view.
+        } else if scrollState.following && !scrollState.dragging && scrollState.phase == .idle
+          && !listScroller.isSettlingBottom && !listScroller.isLanding
+          && (new > oldToEnd + 2 || new > max(oldToEnd, 2) && !scroll.movedUp(since: old))
+        {
+          // A row that grew once drawn, as a card that reads its state, keeps the end in view. So does
+          // one that grows little by little, as while the thread's rows rise when it opens.
           scrollToEnd(false, true)
         }
         track.setFollowing(scrollState.following)
@@ -3465,6 +3565,7 @@ private struct SessionListScrollModifier: ViewModifier {
         scrollState.dragging = phase == .interacting
         track.setScrolling(phase == .interacting || phase == .decelerating)
         if phase == .interacting {
+          revealIfNeeded()
           followPace.cancel()
           listScroller.cancel()
           // 用户主动开始拖拽正文时立即释放可编辑输入焦点，确保 iOS 26/27 底栏布局下上下滑动均收起键盘。
@@ -3517,7 +3618,7 @@ private struct SessionListSyncModifier: ViewModifier {
         track.invalidateOffscreen()
       }
       .onAppear {
-        if scrollState.following { landAtEnd() }
+        if scrollState.following, model.revealOnOpen == nil { landAtEnd() }
         settleLanding()
       }
       .onChange(of: finder.current) { _, target in

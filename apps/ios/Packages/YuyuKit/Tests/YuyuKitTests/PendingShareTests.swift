@@ -16,6 +16,74 @@ struct PendingShareTests {
     return url
   }
 
+  @Test(arguments: [false, true])
+  func anUnsentExtensionHandoffSurvivesAnUpgradeOnlyOnce(offline: Bool) throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingShareStore(folder: root)
+    let id = UUID()
+    let folder = root.appending(path: id.uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    // The previous extension wrote a name and action, but no delivery status or progress.
+    var raw: JSONObject = [
+      "id": .string(id.uuidString), "sharedAt": 1234, "action": "send_now", "accountId": "one",
+      "destination": ["bot": ["hostId": "host", "botId": "bot", "botName": "Helper"]],
+      "text": "Unsent", "files": [],
+    ]
+    if offline { raw["queuedOffline"] = true }
+    let record = folder.appending(path: "share.json")
+    try JSONEncoder().encode(raw).write(to: record)
+    var dispatches = 0
+    for account in ["other", "one", "one"] {
+      let item = try #require(store.pendingEntries().first)
+      guard item.progressReadable, item.share.belongs(to: account), item.share.shouldSend(retrying: nil) else {
+        continue
+      }
+      #expect(account == "one")
+      var sending = try #require(store.entry(id)?.share)
+      #expect(sending == item.share && !sending.isFailed)
+      sending.deliveryStatus = .sending
+      try #require(store.updateIfPresent(sending))
+      dispatches += 1
+    }
+    #expect(dispatches == 1)
+    let interrupted = store.recoverInterruptedSending(inFlightIds: [], uncertainMessage: "Unknown")
+    #expect(interrupted.first?.mayHaveArrived == true)
+    #expect(store.entry(id)?.share.shouldSend(retrying: nil) == false)
+
+    for (key, value): (String, JSONValue) in [
+      ("deliveryStatus", nil), ("deliveryStatus", "failed"), ("deliveryStatus", "unknown"),
+      ("uncertainDelivery", true), ("uncertainDelivery", false), ("lastError", "Lost"), ("accountId", nil),
+    ] {
+      var damaged = raw
+      damaged[key] = value
+      try JSONEncoder().encode(damaged).write(to: record)
+      #expect(store.entry(id)?.share.isAutoRetryable == false)
+    }
+    try JSONEncoder().encode(raw).write(to: record)
+    let progress = folder.appending(path: "progress.json")
+    try JSONEncoder().encode(PendingShareProgress(opened: true)).write(to: progress)
+    #expect(store.entry(id)?.share.isAutoRetryable == false)
+    try Data("broken".utf8).write(to: progress)
+    #expect(store.entry(id) == nil && store.pendingEntries().first?.progressReadable == false)
+  }
+
+  @Test func aLocalExtensionHandoffRequiresTheOriginalAttachment() throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingShareStore(folder: root.appending(path: "Shares"))
+    let source = try writeFile("notes", named: "notes.txt", in: root)
+    let share = PendingShare(
+      destination: .bot(hostId: "host", botId: "bot", botName: "Helper"), text: "",
+      files: [.init(name: "notes.txt", kind: .file)], action: .sendNow)
+    try store.add(share, copying: [source])
+    let item = try #require(store.entry(share.id))
+    #expect(item.share.isAutoRetryable && item.share.belongs(to: nil))
+    #expect(!item.share.belongs(to: "another"))
+    try FileManager.default.removeItem(at: item.fileURLs[0])
+    #expect(store.entry(share.id)?.share.isAutoRetryable == false)
+  }
+
   @Test func aFailedDraftWriteDoesNotConfirmPlacement() async throws {
     let root = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -426,5 +494,59 @@ struct PendingShareTests {
     store.markFileCompleted(share.id, index: 0)
     #expect(store.pendingEntries().isEmpty)
     #expect(PendingSharePlanner.newSessionEntries(store.pendingEntries(), hostId: "host-b", opening: nil).isEmpty)
+  }
+
+  @Test func diskVerificationKeepsPendingShareWhenDraftFolderIsUnwritable() async throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let draftsDir = root.appending(path: "Drafts")
+    let sharesDir = root.appending(path: "Shares")
+    let draftStore = DraftStore(folder: draftsDir)
+    let shareStore = PendingShareStore(folder: sharesDir)
+
+    let hostId = "h1"
+    let sessionId = "s1"
+    let existing = SessionDraft(text: "Existing note")
+    let savedExisting = await draftStore.saveAndFlush(existing, for: sessionId, on: hostId)
+    #expect(savedExisting)
+    #expect(DraftStore(folder: draftsDir).draft(sessionId, on: hostId) == existing)
+
+    let share = PendingShare(
+      destination: .session(hostId: hostId, sessionId: sessionId),
+      text: "Shared follow-up",
+      files: []
+    )
+    try shareStore.add(share, copying: [])
+
+    let hostDirs = try FileManager.default.contentsOfDirectory(at: draftsDir, includingPropertiesForKeys: nil)
+    let hostDir = try #require(hostDirs.first)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: hostDir.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hostDir.path) }
+
+    let updated = SessionDraft(text: "Existing note\n\nShared follow-up", appliedShares: [share.id])
+    let stored = await draftStore.saveAndFlush(updated, for: sessionId, on: hostId)
+    #expect(!stored)
+
+    // The in-memory store still serves the pending update, while a fresh disk read exposes that the
+    // write did not land so the share must remain pending.
+    #expect(draftStore.draft(sessionId, on: hostId) == updated)
+    let onDiskAfterFailure = DraftStore(folder: draftsDir).draft(sessionId, on: hostId)
+    #expect(onDiskAfterFailure?.appliedShares?.contains(share.id) != true)
+    #expect(onDiskAfterFailure == existing)
+    if stored {
+      shareStore.markTextPlaced(share.id)
+    }
+    #expect(shareStore.pendingEntries().map(\.id) == [share.id])
+
+    // Once the folder is writable again, flushing persists appliedShares on disk and completes the share.
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hostDir.path)
+    let recovered = await draftStore.saveAndFlush(updated, for: sessionId, on: hostId)
+    #expect(recovered)
+    let onDiskAfterRecovery = DraftStore(folder: draftsDir).draft(sessionId, on: hostId)
+    #expect(onDiskAfterRecovery?.appliedShares?.contains(share.id) == true)
+    if recovered {
+      shareStore.markTextPlaced(share.id)
+    }
+    #expect(shareStore.pendingEntries().isEmpty)
   }
 }

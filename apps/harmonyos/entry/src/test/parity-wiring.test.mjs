@@ -1890,6 +1890,20 @@ function routedChat(width, enabled = true) {
   return { page, store, show, link };
 }
 
+test('opening a routine in a Bot chat returns to that chat on Back', () => {
+  for (const width of [390, 1366]) {
+    const { page, show } = routedChat(width);
+    page.openBotChat('b', 'helper', 'side');
+    const source = page.topRoute();
+    show().onOpenRoutine('b', 'weekly');
+    const detail = page.topRoute();
+    assert.deepEqual([detail.kind, detail.hostId, detail.routineId], ['routine_detail', 'b', 'weekly']);
+    page.onBackPress();
+    assert.equal(page.topRoute(), source);
+    assert.equal(show().resolvedFullSessionId(), 'b/sess-side');
+  }
+});
+
 const incomingNotice = { action: 'open', sessionId: 'b/incoming', entryId: 'target', requestId: '', replyText: '' };
 
 for (const width of [390, 1366]) {

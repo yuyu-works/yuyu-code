@@ -7,9 +7,11 @@ import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import {
+  botDeliveryAvailableActions,
   botDeliveryAwaitsChoice,
+  botDeliveryCanAct,
   botDeliveryCanHold,
-  botDeliveryHasPr,
+  botDeliveryHeldBack,
   botDeliveryIsUnfinished,
   decodeBase64Url,
 } from '@yuyu/kit';
@@ -256,6 +258,7 @@ export struct BotDetailEmptyStage {
 export struct BotDeliveryDetailBlock {
   private closed: boolean = false;
   @Prop delivery: BotDelivery;
+  @Prop workActive: boolean = false;
   @Prop branch: string = '';
   @Prop busy: boolean = false;
   @Prop spinnerAction: string = '';
@@ -285,6 +288,28 @@ export struct BotDeliveryDetailBlock {
 
   private s() {
     return botV2Strings(this.lang);
+  }
+
+  @Builder
+  private DeliveryButton(action: BotDeliveryAction, title: string, primary: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        if (this.spinnerAction === action) {
+          TurnDots({ phase: 'chase', color: primary ? this.palette.primaryInk : this.palette.ink,
+            dotGridSize: 12, reduceMotion: this.reduceMotion });
+        }
+        Text(title)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(primary ? this.palette.primaryInk : this.palette.ink);
+      }
+    }
+      .layoutWeight(1)
+      .height(36)
+      .backgroundColor(primary ? this.palette.primaryBg : this.palette.subtle)
+      .borderRadius(10)
+      .enabled(!this.busy && !this.disabledState)
+      .onClick((): void => this.onAction(action));
   }
 
   private stepColor(state: BotDeliveryStepState): string {
@@ -421,31 +446,23 @@ export struct BotDeliveryDetailBlock {
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .width('100%');
-      } else if (botDeliveryIsUnfinished(this.delivery) && this.delivery.choice === undefined) {
-        Column({ space: 8 }) {
+      } else if (botDeliveryAwaitsChoice(this.delivery) || (!this.workActive && botDeliveryCanAct(this.delivery))) {
+        if (botDeliveryIsUnfinished(this.delivery)) {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.warning)
             .width('100%');
-          Row({ space: 8 }) {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 5 }) {
-                if (this.spinnerAction === 'continue') {
-                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
-                }
-                Text(this.s().continueDelivery)
-                  .fontSize(scaledFont(13, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk);
-              }
-            }
-              .layoutWeight(1)
-              .height(36)
-              .backgroundColor(this.palette.primaryBg)
-              .borderRadius(10)
-              .enabled(!this.busy && !this.disabledState)
-              .onClick((): void => this.onAction('continue'));
+        }
+        Row({ space: 8 }) {
+          if (botDeliveryAvailableActions(this.delivery).includes('continue')) {
+            this.DeliveryButton('continue', this.s().continueDelivery, true);
+            this.DeliveryButton('push_pr', this.s().pushAndPr, false);
+          } else {
+            this.DeliveryButton('push_pr', this.s().pushAndPr, true);
+            this.DeliveryButton('merge', this.s().merge, false);
+          }
+          if (!this.workActive) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
                 if (this.spinnerAction === 'discard') {
@@ -456,77 +473,13 @@ export struct BotDeliveryDetailBlock {
                   .fontColor(this.palette.ink2);
               }
             }
-              .layoutWeight(1)
               .height(36)
+              .padding({ left: 12, right: 12 })
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
               .enabled(!this.busy && !this.disabledState)
               .onClick((): void => this.requestDiscard());
           }
-          .width('100%');
-        }
-        .width('100%');
-      } else if (botDeliveryAwaitsChoice(this.delivery) || botDeliveryIsUnfinished(this.delivery)) {
-        if (botDeliveryIsUnfinished(this.delivery)) {
-          Text(this.s().deliveryUnfinishedNotice)
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.warning)
-            .width('100%');
-        }
-        Row({ space: 8 }) {
-          if (!botDeliveryHasPr(this.delivery)) {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 5 }) {
-                if (this.spinnerAction === 'push_pr') {
-                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
-                }
-                Text(this.s().pushAndPr)
-                  .fontSize(scaledFont(13, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk);
-              }
-            }
-              .layoutWeight(1)
-              .height(36)
-              .backgroundColor(this.palette.primaryBg)
-              .borderRadius(10)
-              .enabled(!this.busy && !this.disabledState)
-              .onClick((): void => this.onAction('push_pr'));
-          }
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 5 }) {
-              if (this.spinnerAction === 'merge') {
-                TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.reduceMotion });
-              }
-              Text(this.s().merge)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink);
-            }
-          }
-            .layoutWeight(1)
-            .height(36)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(10)
-            .enabled(!this.busy && !this.disabledState)
-            .onClick((): void => this.onAction('merge'));
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 5 }) {
-              if (this.spinnerAction === 'discard') {
-                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.reduceMotion });
-              }
-              Text(this.s().discard)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.ink2);
-            }
-          }
-            .height(36)
-            .padding({ left: 12, right: 12 })
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(10)
-            .enabled(!this.busy && !this.disabledState)
-            .onClick((): void => this.requestDiscard());
         }
         .width('100%');
       } else if (botDeliveryCanHold(this.delivery)) {
@@ -547,7 +500,7 @@ export struct BotDeliveryDetailBlock {
           .borderRadius(10)
           .enabled(!this.busy && !this.disabledState)
           .onClick((): void => this.onAction('hold'));
-      } else if (this.delivery.held === true && this.delivery.passedAt === undefined) {
+      } else if (botDeliveryHeldBack(this.delivery)) {
         Row({ space: 8 }) {
           Text(this.s().heldBeforeMerging)
             .fontSize(scaledFont(12.5, this.textSizeIndex))

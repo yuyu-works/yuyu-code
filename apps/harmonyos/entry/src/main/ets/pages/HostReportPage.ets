@@ -65,6 +65,7 @@ interface ReportDraft {
   phoneRangeKind?: ReportRangeKind;
   previewAt?: number;
   extras: ReportExtra;
+  extrasPairing?: string;
   includeLog: boolean;
   includeComputer: boolean;
   shots: ReportShot[];
@@ -129,10 +130,11 @@ export struct HostReportPage {
   @State rangeKind: ReportRangeKind = IOS_PARITY_UI ? 'today' : 'hour';
   @State private phoneRangeKind: ReportRangeKind = 'hour';
   @State private previewAt: number = 0;
-  @State extraTitles: boolean = true;
+  @State private extrasPairing: string = '';
+  @State extraTitles: boolean = !IOS_PARITY_UI;
   @State extraMessages: boolean = false;
-  @State extraVerbose: boolean = true;
-  @State extraDumps: boolean = true;
+  @State extraVerbose: boolean = !IOS_PARITY_UI;
+  @State extraDumps: boolean = !IOS_PARITY_UI;
   @State building: boolean = false;
   @State sending: boolean = false;
   @State private computer: ComputerBundle | null = null;
@@ -185,6 +187,7 @@ export struct HostReportPage {
       this.rangeKind = draft.rangeKind;
       if (IOS_PARITY_UI) {
         this.phoneRangeKind = draft.phoneRangeKind ?? 'hour';
+        this.extrasPairing = draft.extrasPairing ?? '';
         this.previewAt = draft.previewAt ?? 0;
         this.draftGuard = draft.draftGuard;
         this.previewGuard = draft.previewGuard;
@@ -259,6 +262,7 @@ export struct HostReportPage {
       };
       if (IOS_PARITY_UI) {
         savedDraft.phoneRangeKind = this.phoneRangeKind;
+        savedDraft.extrasPairing = this.extrasPairing;
         savedDraft.previewAt = this.previewAt;
         savedDraft.draftGuard = this.draftGuard;
         savedDraft.previewGuard = this.previewGuard;
@@ -323,8 +327,13 @@ export struct HostReportPage {
     return this.store.hosts.filter((h: HostSummary): boolean => this.store.isHostConnected(h.id));
   }
 
+  private computerLabel(name: string): string {
+    // Keep local names distinguishable in the picker without including a network suffix in a report.
+    return safeReportText(name.replace(/^([a-z0-9-]+)\.(?:local|localdomain|lan|internal|home\.arpa)$/i, '$1'));
+  }
+
   private hostName(): string {
-    return safeReportText(this.store.hostById(this.selectedHostId)?.name ?? '');
+    return this.computerLabel(this.store.hostById(this.selectedHostId)?.name ?? '');
   }
 
   private builtReport(): DeviceReport | null {
@@ -545,8 +554,22 @@ export struct HostReportPage {
     return { kind: kind === 'twoDays' || kind === 'today' ? kind : 'hour' };
   }
 
+  // An opt-in belongs to one pairing, even if the computer is added again with the same ID.
+  private bindExtras(): void {
+    if (!IOS_PARITY_UI) return;
+    const pairing = this.store.hostPairingKey(this.selectedHostId);
+    if (this.extrasPairing === pairing) return;
+    this.extrasPairing = pairing;
+    this.extraTitles = false;
+    this.extraMessages = false;
+    this.extraVerbose = false;
+    this.extraDumps = false;
+  }
+
   private selectedExtras(): ReportExtra {
-    if (IOS_PARITY_UI) return { titles: false, messages: false, verbose: false, dumps: false };
+    if (IOS_PARITY_UI && (!this.includeComputer || this.extrasPairing !== this.store.hostPairingKey(this.selectedHostId))) {
+      return { titles: false, messages: false, verbose: false, dumps: false };
+    }
     return {
       titles: this.extraTitles,
       messages: this.extraMessages,
@@ -844,7 +867,10 @@ export struct HostReportPage {
   @Builder
   private ComputerLogToggle() {
     this.ExtraToggle((): string => this.words().computerLog.replace('{host}', this.bundleName()),
-      (): boolean => this.includeComputer, (v: boolean): void => { this.includeComputer = v; });
+      (): boolean => this.includeComputer, (v: boolean): void => {
+        this.includeComputer = v;
+        this.extrasPairing = '';
+      });
   }
 
   @Builder
@@ -1057,7 +1083,7 @@ export struct HostReportPage {
                             iconSize: 14,
                             tint: this.selectedHostId === h.id ? this.palette.onFill : this.palette.ink2,
                           });
-                          Text(safeReportText(h.name))
+                          Text(this.computerLabel(h.name))
                             .fontSize(scaledFont(13, this.store.textSizeIndex))
                             .fontColor(this.selectedHostId === h.id ? this.palette.onFill : this.palette.ink);
                         }
@@ -1069,7 +1095,7 @@ export struct HostReportPage {
                         .onClick((): void => {
                           this.selectHost(h.id);
                         });
-                      }, (h: HostSummary): string => h.id + safeReportText(h.name));
+                      }, (h: HostSummary): string => h.id + this.computerLabel(h.name));
                     }
                   }
                   .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%');
@@ -1146,7 +1172,7 @@ export struct HostReportPage {
                 .width('100%');
               }
 
-              if (!IOS_PARITY_UI && this.includeComputer) {
+              if (this.includeComputer && !this.previousPairing()) {
                 Column({ space: 8 }) {
                   Text(hostAdminStrings(this.strings.language).reportExtrasLabel)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -1155,17 +1181,21 @@ export struct HostReportPage {
                     .padding({ left: 4 });
 
                   Column() {
-                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraTitles, (): boolean => this.extraTitles,
-                      (v: boolean): void => { this.extraTitles = v; });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraTitles,
+                      (): boolean => this.selectedExtras().titles,
+                      (v: boolean): void => { this.bindExtras(); this.extraTitles = v; });
                     Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraMessages, (): boolean => this.extraMessages,
-                      (v: boolean): void => { this.extraMessages = v; });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraMessages,
+                      (): boolean => this.selectedExtras().messages,
+                      (v: boolean): void => { this.bindExtras(); this.extraMessages = v; });
                     Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraVerbose, (): boolean => this.extraVerbose,
-                      (v: boolean): void => { this.extraVerbose = v; });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraVerbose,
+                      (): boolean => this.selectedExtras().verbose,
+                      (v: boolean): void => { this.bindExtras(); this.extraVerbose = v; });
                     Divider().color(this.palette.lineSubtle).margin({ left: 14 });
-                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraDumps, (): boolean => this.extraDumps,
-                      (v: boolean): void => { this.extraDumps = v; });
+                    this.ExtraToggle((): string => hostAdminStrings(this.strings.language).reportExtraDumps,
+                      (): boolean => this.selectedExtras().dumps,
+                      (v: boolean): void => { this.bindExtras(); this.extraDumps = v; });
                   }
                   .borderRadius(14)
                   .backgroundColor(this.palette.card)

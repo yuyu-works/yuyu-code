@@ -52,9 +52,12 @@ export async function matchRegisteredLinkedWorktree(
     const mutual = await verifyMutualWorktreeLinks(toplevel, gitDir, commonDir, deps)
     if (!mutual.ok) return { kind: 'invalid', reason: mutual.reason }
     if (!mainEntry.bare) {
-      const mainListed = await deps.listWorktrees(mainEntry.path).catch(() => null)
+      // Retry an unreadable listing once and surface Git's error if it remains unavailable.
+      const mainListed = await deps
+        .listWorktrees(mainEntry.path)
+        .catch(() => deps.listWorktrees(mainEntry.path))
       const mainMatched = mainListed
-        ?.slice(1)
+        .slice(1)
         .find((entry) => samePath(entry.path, toplevel, deps.platform))
       if (!mainMatched || mainMatched.prunable) {
         return {

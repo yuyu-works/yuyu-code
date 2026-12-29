@@ -78,6 +78,17 @@ class BotWorkReplyRoute internal constructor(
 ) {
     private var boundCard: Pair<String, String>? = null
 
+    /** Retry with the current connection checks, but never switch to a replacement card. */
+    internal fun retainCardFrom(previous: BotWorkReplyRoute): Boolean {
+        if (work !== previous.work || home !== previous.home || workSessionId != previous.workSessionId ||
+            chatSessionId != previous.chatSessionId
+        ) return false
+        val bound = previous.boundCard ?: return true
+        if (boundCard != null && boundCard != bound) return false
+        boundCard = bound
+        return true
+    }
+
     private suspend fun chatCard(request: ThreadRequest): ThreadRequest.BotWorkRequest? {
         if (request !is ThreadRequest.Elicitation || !paired()) return null
         val cards = waitingLinkRequests(home, chatSessionId).filterIsInstance<ThreadRequest.BotWorkRequest>()

@@ -4708,6 +4708,78 @@ describe('Bot-assigned routines with a hold', () => {
     await h.manager.shutdown()
   })
 
+  it.each([false, true])(
+    'keeps a due one-off while the Bot start lock outlasts its time limit (blocked=%s)',
+    async (blocked) => {
+      const first: Routine = { ...ROUTINE, id: 'r-bot-lock-1', botId: 'bot-1' }
+      const once: Routine = {
+        ...ROUTINE,
+        botId: 'bot-1',
+        timeLimitMinutes: 15,
+        trigger: {
+          kind: 'schedule',
+          schedule: { kind: 'once', at: '2026-11-25T12:01', timeZone: 'UTC' },
+        },
+      }
+      const bridge = makeBotBridge([])
+      const preparing = deferred()
+      let busy = true
+      const h = setup({
+        initialRoutines: [first, once],
+        bots: {
+          ...bridge,
+          prepareRun: async (bot, routine, run) => {
+            if (routine.id === ID && busy) {
+              if (blocked) await preparing.promise
+              return { ok: false, reason: 'No free slot', skipReason: 'bot_limit' }
+            }
+            return bridge.prepareRun(bot, routine, run)
+          },
+        },
+      })
+      await h.manager.load()
+      h.manager.start()
+      const gate = h.holdCreate()
+      try {
+        await h.manager.runNow(first.id)
+        await settle()
+        h.advance(NOW + 60_000)
+        await settle()
+        expect(h.shown.get(ID)?.activeRun?.status).toBe('starting')
+        h.manager.power('suspend')
+        h.setNow(NOW + 17 * 60_000)
+        h.manager.power('resume')
+        await settle()
+        gate.release()
+        await settle()
+        if (blocked) {
+          h.setNow(NOW + 31 * 60_000)
+          h.manager.power('resume')
+          await settle()
+          expect(h.shown.get(ID)?.activeRun?.status).toBe('starting')
+          h.setNow(NOW + 32 * 60_000)
+          h.manager.power('resume')
+          await settle()
+          expect(h.shown.get(ID)?.lastRun?.status).toBe('timed_out')
+          preparing.resolve()
+          await settle()
+          expect(h.createdRuns).toHaveLength(1)
+          return
+        }
+        expect(h.shown.get(ID)?.lastRun).toMatchObject({ status: 'skipped', reason: 'bot_limit' })
+
+        busy = false
+        h.manager.hooks.turnEnded([...h.live][0]!, ENDED)
+        await settle()
+        expect(h.createdRuns.map((run) => run.routine.routineId)).toEqual([first.id, ID])
+      } finally {
+        preparing.resolve()
+        gate.release()
+        await h.manager.shutdown()
+      }
+    },
+  )
+
   it('uses tightened scope updated by the owner while waiting on the Bot start lock', async () => {
     const prepared: Routine[] = []
     const lockGate = deferred()

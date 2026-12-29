@@ -42,6 +42,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -56,6 +57,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AttentionDot
 import com.anzhiyu.yuyucode.android.ui.common.BackgroundTasksMark
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.LocalThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -140,7 +142,8 @@ internal fun YuyuDividerRow(
         is FromYuyuEvent.DecisionAnswer -> YuyuIcon.Shapes to YuyuStrings.t("Sent your decision to the agent")
         is FromYuyuEvent.DecisionUndo -> YuyuIcon.Undo to YuyuStrings.t("Undid decision · Continuing")
         is FromYuyuEvent.InboxAnswer -> YuyuIcon.Inbox to YuyuStrings.t("Replied from inbox")
-        is FromYuyuEvent.Other -> YuyuIcon.Info to YuyuStrings.t("Kettu continued the session")
+        is FromYuyuEvent.WorkStall, is FromYuyuEvent.Other ->
+            YuyuIcon.Info to YuyuStrings.t("Yuyu Code sent this session a message")
     }
 
     Column(
@@ -236,26 +239,35 @@ internal fun formatWorkAsksAction(event: FromYuyuEvent.WorkAsks): String {
     }
 }
 
-/**
- * Quiet left-aligned event line for non-divider `FromYuyuEvent` items (e.g., `work_asks`,
- * `resumed` with `cut`/`background`/`released`, `decision_answer`, `decision_undo`, `inbox_answer`).
- */
-@Composable
-internal fun YuyuEventLine(
-    entry: UserEntry,
-    onOpenSession: ((String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val event = entry.kettuEvent ?: return
-    val colors = Palette.colors
-    var expanded by remember(entry.id) { mutableStateOf(false) }
-    val promptText = remember(entry.content) { entry.content.plainText().trim() }
+internal data class YuyuEventContent(
+    val icon: YuyuIcon,
+    val text: String,
+    val target: SessionRef? = null,
+    val canExpand: Boolean = true,
+)
 
-    val triple: Triple<YuyuIcon, String, String?> = when (event) {
+internal fun UserEntry.yuyuEventContent(
+    currentHostId: String,
+    sessionTitle: (SessionRef) -> String?,
+): YuyuEventContent? {
+    return when (val event = kettuEvent) {
+        null -> null
+        is FromYuyuEvent.WorkStall -> {
+            val target = from?.sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+                SessionRef(from?.hostId?.takeIf { it.isNotBlank() } ?: currentHostId, sid)
+            }
+            val title = target?.let(sessionTitle)?.takeIf { it.isNotBlank() }
+                ?: from?.title?.takeIf { it.isNotBlank() }
+                ?: YuyuStrings.t("Work session")
+            val displayTitle = from?.hostName?.takeIf { it.isNotBlank() }?.let { "$it · $title" } ?: title
+            val notice = YuyuStrings.tf("is still running, with no activity for %lld minutes", event.minutes)
+            YuyuEventContent(YuyuIcon.AlertCircle, "$displayTitle $notice", target, canExpand = false)
+        }
         is FromYuyuEvent.WorkAsks -> {
             val actionText = formatWorkAsksAction(event)
-            val head = entry.from?.title?.takeIf { it.isNotBlank() }?.let { "$it · $actionText" } ?: actionText
-            Triple(YuyuIcon.Bell, head, entry.from?.sessionId?.takeIf { it.isNotBlank() })
+            val head = from?.title?.takeIf { it.isNotBlank() }?.let { "$it · $actionText" } ?: actionText
+            val target = from?.sessionId?.takeIf { it.isNotBlank() }?.let { SessionRef(currentHostId, it) }
+            YuyuEventContent(YuyuIcon.Bell, head, target)
         }
         is FromYuyuEvent.Resumed -> {
             val line = when (event.reason) {
@@ -263,7 +275,7 @@ internal fun YuyuEventLine(
                 "released" -> YuyuStrings.t("Started again; Kettu asked this work to continue from where it stopped")
                 else -> YuyuStrings.t("The computer was cut off; Kettu asked this work to continue from where it stopped")
             }
-            Triple(YuyuIcon.Rotate, line, null)
+            YuyuEventContent(YuyuIcon.Rotate, line)
         }
         is FromYuyuEvent.DecisionAnswer -> {
             val label = event.optionLabel?.takeIf { it.isNotBlank() }
@@ -277,10 +289,10 @@ internal fun YuyuEventLine(
                     else -> YuyuStrings.t("Sent your decision to the agent")
                 }
             }
-            Triple(YuyuIcon.Shapes, line, null)
+            YuyuEventContent(YuyuIcon.Shapes, line)
         }
         is FromYuyuEvent.DecisionUndo ->
-            Triple(YuyuIcon.Undo, YuyuStrings.t("Undid the last choice"), null)
+            YuyuEventContent(YuyuIcon.Undo, YuyuStrings.t("Undid the last choice"))
         is FromYuyuEvent.InboxAnswer -> {
             val label = event.label?.takeIf { it.isNotBlank() }
             val note = event.note?.takeIf { it.isNotBlank() }
@@ -291,25 +303,42 @@ internal fun YuyuEventLine(
                 else -> YuyuStrings.t("Replied from inbox")
             }
             val time = event.answeredAt?.takeIf { it > 0.0 }?.let(::formatDelegationTime)?.takeIf { it.isNotBlank() }
-            Triple(YuyuIcon.Inbox, if (time != null) "$line · $time" else line, null)
+            YuyuEventContent(YuyuIcon.Inbox, if (time != null) "$line · $time" else line)
         }
         is FromYuyuEvent.FileAccessReopened ->
-            Triple(YuyuIcon.FolderOpen, YuyuStrings.t("Kettu reopened with Full Disk Access · continuing the task"), null)
+            YuyuEventContent(YuyuIcon.FolderOpen, YuyuStrings.t("Kettu reopened with Full Disk Access · continuing the task"))
         is FromYuyuEvent.FileAccessAllowed -> {
             val label = event.label.takeIf { it.isNotBlank() }
-            Triple(
+            YuyuEventContent(
                 YuyuIcon.Check,
                 if (label != null) YuyuStrings.tf("Allowed reading %@, continue the task", label)
                 else YuyuStrings.t("File access allowed · Continuing"),
-                null,
             )
         }
         is FromYuyuEvent.Retried ->
-            Triple(YuyuIcon.Refresh, YuyuStrings.t("Retrying · Continuing where it stopped"), null)
+            YuyuEventContent(YuyuIcon.Refresh, YuyuStrings.t("Retrying · Continuing where it stopped"))
         is FromYuyuEvent.Other ->
-            Triple(YuyuIcon.Info, YuyuStrings.t("Kettu continued the session"), null)
+            YuyuEventContent(YuyuIcon.Info, YuyuStrings.t("Yuyu Code sent this session a message"))
     }
-    val (icon, text, openTargetSessionId) = triple
+}
+
+/** Quiet left-aligned event line for non-divider system messages. */
+@Composable
+internal fun YuyuEventLine(
+    entry: UserEntry,
+    currentHostId: String,
+    onOpenSession: (SessionRef) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val refs = LocalThreadRefs.current
+    val (icon, text, target, canExpand) = entry.yuyuEventContent(currentHostId) { ref ->
+        refs?.computer(ref.hostId)?.records?.session(ref.sessionId)?.title
+    } ?: return
+    val colors = Palette.colors
+    var expanded by remember(entry.id) { mutableStateOf(false) }
+    val promptText = remember(entry.content, canExpand) {
+        if (canExpand) entry.content.plainText().trim() else ""
+    }
 
     Column(
         modifier = modifier
@@ -321,9 +350,9 @@ internal fun YuyuEventLine(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = openTargetSessionId != null && onOpenSession != null || promptText.isNotEmpty()) {
-                    if (openTargetSessionId != null && onOpenSession != null) {
-                        onOpenSession(openTargetSessionId)
+                .clickable(enabled = target != null || promptText.isNotEmpty()) {
+                    if (target != null) {
+                        onOpenSession(target)
                     } else if (promptText.isNotEmpty()) {
                         expanded = !expanded
                     }
@@ -339,7 +368,7 @@ internal fun YuyuEventLine(
                 color = colors.threadMuted,
                 modifier = Modifier.weight(1f),
             )
-            if (openTargetSessionId != null && onOpenSession != null) {
+            if (target != null) {
                 YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.control)
             } else if (promptText.isNotEmpty()) {
                 YuyuIconView(

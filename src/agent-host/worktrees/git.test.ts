@@ -1999,6 +1999,55 @@ describe('createWorktreeGit', () => {
   })
 
   describe('resolveLinkedWorktree', () => {
+    it('retries a main repository listing failure without assuming registration', async () => {
+      const folder = path.join(dir, 'verify-main')
+      git(project, 'worktree', 'add', '--detach', folder, 'HEAD')
+      let attempts = 0
+      let timeouts = 1
+      let registered = true
+      const lookup = createWorktreeGit({
+        exec: async (cmd, args, opts) => {
+          if (opts.cwd === project && args[0] === 'worktree' && args[1] === 'list') {
+            attempts++
+            if (timeouts-- > 0) {
+              return {
+                code: null,
+                stdout: '',
+                stderr: '',
+                failure: 'timeout',
+                message: 'timed out',
+              }
+            }
+            if (!registered) {
+              const result = await exec(cmd, args, opts)
+              return { ...result, stdout: '' }
+            }
+          }
+          return exec(cmd, args, opts)
+        },
+        platform: PLATFORM,
+        homeDir: path.join(dir, 'home'),
+      })
+      await expect(lookup.resolveLinkedWorktree(folder)).resolves.toMatchObject({
+        kind: 'linked_worktree',
+        mainRepoPath: project,
+      })
+      expect(attempts).toBe(2)
+      timeouts = 3
+      await expect(lookup.resolveLinkedWorktree(folder)).rejects.toMatchObject({
+        code: 'git_error',
+        message: expect.stringContaining('git worktree list'),
+      })
+      expect(attempts).toBe(4)
+      timeouts = 0
+      registered = false
+      await expect(lookup.resolveLinkedWorktree(folder)).resolves.toMatchObject({
+        kind: 'invalid',
+        reason: expect.stringContaining('not registered'),
+      })
+      expect(attempts).toBe(5)
+    })
+
     it('resolves a real linked worktree, its subdir, and detached HEAD via Git metadata', async () => {
       const wtDir = path.join(dir, 'external-wt')
       git(project, 'worktree', 'add', '-b', 'feat/handover', wtDir)

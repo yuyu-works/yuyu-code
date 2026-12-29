@@ -1040,6 +1040,124 @@ test('session approval waits for successful verification in overview and Bot con
   }
 });
 
+function localWorkApproval(confirm = false) {
+  const app = sessionApproval(confirm, false);
+  const bot = { role: 'work', botId: 'agent', requestId: 'job' };
+  app.store.sessions = [{ id: app.id, hostId: 'h1', origin: 'bot_work', bot }];
+  const job = { hostId: 'h1', botId: bot.botId, id: bot.requestId, sessionId: 's', status: 'waiting_user' };
+  return { ...app, bot, job };
+}
+
+test('same-host Bot work answers the current card once before the task list arrives', async () => {
+  for (const confirm of [false, true]) {
+    const app = localWorkApproval(confirm);
+    assert.equal(app.store.hasCurrentBotList('h1'), false);
+    const result = await app.answer('once');
+    assert.deepEqual(result, {});
+    assert.equal(app.prompts.length, Number(confirm));
+    assert.deepEqual(app.calls.map(({ method, params }) => [method, params.sessionId, params.requestId, params.optionId]),
+      [['permissions.respond', 's', 'p', 'once']]);
+  }
+});
+
+function localOverviewApproval() {
+  const { store, calls, id } = localWorkApproval(true);
+  delete store.threads[id];
+  const summary = store.sessions[0];
+  Object.assign(summary, { pendingRequestCount: 1, phase: 'needs_you', updatedAt: 100 });
+  const wire = store.clients.get('h1').wire;
+  const read = wire.sessionRequests('s');
+  const entry = { id: 'e', kind: 'tool', toolKind: 'execute', title: 'Run', rawInput: 'git status',
+    permission: { requestId: 'p', options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }] } };
+  const { sessionRequests } = wire.receive({ type: 'response', id: read.id, result: {
+    entries: [entry], askedAt: { e: 100 }, suggestions: [],
+  } });
+  store.pendingAsksBySession[id] = {
+    resolutionScope: store.overviewResolutionScope('h1'), requests: kit.waitingOpenRequests(sessionRequests.entries),
+    readKey: pendingAskReadKey(summary, store.requestRounds.of(id)),
+  };
+  assert.equal(store.getThread(id).entries.length, 0);
+  return { store, calls, id, summary };
+}
+
+test('same-host Bot work in Overview can answer a sessions.requests card before the task list without opening the thread', async () => {
+  const { store, calls, id } = localOverviewApproval();
+  assert.equal((await store.resolvePermissionOutcome(id, 'p', 'once')).status, 'answered');
+  assert.deepEqual(calls.map(({ method, params }) => [method, params.sessionId, params.requestId]),
+    [['permissions.respond', 's', 'p']]);
+  assert.equal(store.isBotWorkDirectRestricted(id), false);
+});
+
+test('same-host Bot work cannot reuse an Overview card after the summary or pairing changes', async () => {
+  for (const change of ['settled', 'unpaired', 'loading']) {
+    const { store, calls, id, summary } = localOverviewApproval();
+    if (change === 'settled') Object.assign(summary, { pendingRequestCount: 0, phase: 'idle', updatedAt: 200 });
+    if (change === 'unpaired') store.pendingAsksBySession[id].resolutionScope = 'former-pairing';
+    if (change === 'loading') store.pendingAsksBySession[id].loading = true;
+    assert.equal((await store.resolvePermissionOutcome(id, 'p', 'once')).status, 'failed');
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('same-host Bot work keeps the original session if its job arrives before the first write', async () => {
+  const app = localWorkApproval(true);
+  const answer = app.answer('once');
+  app.store.botRequests = [{ ...app.job, escalatedSessionId: 'chat', escalatedEntryId: 'entry' }];
+  assert.deepEqual(await answer, {});
+  assert.deepEqual(app.calls.map(({ params }) => [params.sessionId, params.requestId]), [['s', 'p']]);
+});
+
+test('same-host Bot work needs one live card and cannot ignore conflicting or settled jobs', async () => {
+  for (const change of [
+    app => { app.permission.resolvedOptionId = 'deny'; },
+    app => { app.permission.requestId = 'replacement'; },
+    app => { app.permission.sessionId = 'another'; },
+    app => { app.store.getThread(app.id).entries.push({ id: 'other', kind: 'permission', permission: app.permission }); },
+    app => { app.store.botRequests = [app.job, { ...app.job }]; },
+    app => { app.store.botRequests = [{ ...app.job, targetHostId: 'h2' }]; },
+    app => { app.store.botRequests = [{ ...app.job, sessionId: 'other' }]; },
+    app => { app.store.botRequests = [{ ...app.job, status: 'delivered' }]; },
+    app => { app.store.markBotWorkDirectRestricted(app.id); },
+    app => { app.store.hasCurrentBotList = () => true; },
+  ]) {
+    const app = localWorkApproval();
+    change(app);
+    assert.ok((await app.answer('once')).failure);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
+test('same-host Bot work never replays an answer or guesses a fallback before the task list', async () => {
+  const app = localWorkApproval();
+  app.store.bots = [{ id: 'agent', hostId: 'h1', mainSessionId: 'chat' }];
+  const sent = [];
+  app.store.clients.get('h1').call = async (req, _upload, current, mode) => {
+    sent.push([req.params.sessionId, req.params.requestId, mode, current()]);
+    app.permission.resolvedOptionId = 'deny';
+    sent.push(current());
+    throw Object.assign(new Error('restricted'), { code: 'restricted' });
+  };
+  assert.ok((await app.answer('once')).failure);
+  assert.deepEqual(sent, [['s', 'p', 'noReplay', true], false]);
+  assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
+});
+
+test('same-host Bot work rechecks the card and the recipient while verifying without a task list', async () => {
+  for (const change of [
+    app => { app.permission.resolvedOptionId = 'once'; },
+    app => { app.bot.requestId = 'replacement'; },
+    app => { app.store.connections.get('h1').connectionGeneration = 2; },
+    app => { app.store.botRequests = [{ ...app.job, targetHostId: 'h2' }]; },
+  ]) {
+    const app = localWorkApproval(true);
+    const answer = app.answer('once');
+    change(app);
+    assert.ok((await answer).failure);
+    assert.equal(app.prompts.length, 1);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
 function escalatedApproval(confirm = true) {
   const app = sessionApproval(confirm, false);
   const { store } = app;
@@ -1066,6 +1184,46 @@ function escalatedApproval(confirm = true) {
   assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetHostId, 'home');
   return { ...app, sent, link, job, card, entries };
 }
+
+test('same-host Bot work answers the current card while the job still appears queued or running', async () => {
+  for (const status of ['running', 'queued']) {
+    for (const verify of [false, true]) {
+      const app = localWorkApproval(verify);
+      const { store, id, job } = app;
+      store.botRequests = [{ ...job, status }];
+      assert.deepEqual(await app.answer('once'), {});
+      assert.equal(store.isBotWorkDirectRestricted(id), false, status);
+
+      const waiting = { ...job, escalatedSessionId: 'review', updatedAt: 2 };
+      store.botRequests = [{ ...waiting, id: 'other', escalatedSessionId: 'unrelated', updatedAt: 3 }, waiting];
+      const route = store.botWorkApprovalRouteFor(id, 'permission');
+      assert.equal(route.kind, 'direct');
+      assert.equal(route.targetSessionId, 's');
+      assert.equal(route.fallbackSessionId, 'review');
+      assert.equal(app.prompts.length, Number(verify));
+      assert.deepEqual(app.calls.map(({ method, params }) => [method, params.sessionId, params.requestId]),
+        [['permissions.respond', 's', 'p']]);
+    }
+  }
+});
+
+test('a running job must still match its open work card through verification', async () => {
+  for (const change of [
+    app => { app.permission.sessionId = 'another'; },
+    app => { app.permission.resolvedOptionId = 'deny'; },
+    app => { app.store.botRequests[0].id = 'other'; },
+    app => { app.store.botRequests[0].targetHostId = 'other'; },
+    app => { app.store.botRequests[0].status = 'delivered'; },
+  ]) {
+    const app = localWorkApproval(true);
+    app.store.botRequests = [{ ...app.job, status: 'running' }];
+    const answer = app.answer('once');
+    change(app);
+    assert.ok((await answer).failure);
+    assert.equal(app.prompts.length, 1);
+    assert.deepEqual(app.calls, []);
+  }
+});
 
 test('Bot work without a job id uses only the unique waiting job on this computer, in either order', async () => {
   for (const reverse of [false, true]) {

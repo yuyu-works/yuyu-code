@@ -83,6 +83,7 @@ class ReplyGalleryMedia(
     val isOnline: Boolean,
     val peekCached: (path: String) -> ByteArray?,
     val loadImage: suspend (path: String) -> ByteArray,
+    val onDecodeFailed: (path: String, bytes: ByteArray) -> Unit,
     val onOpenImage: (item: ReplyCard.GalleryItem, preloadedBytes: ByteArray?) -> Unit,
 )
 
@@ -158,6 +159,16 @@ internal fun formatExternalGalleryLabel(url: String): String {
         host != null -> host
         else -> trimmed.removePrefix("https://").removePrefix("http://").ifBlank { trimmed }
     }
+}
+
+internal fun MdBlock.ReplyGallery.asTable(): MdBlock.Table {
+    val withDetail = items.any { it.detail.isNotEmpty() }
+    return MdBlock.Table(
+        headers = if (withDetail) listOf("File", "Caption", "Detail") else listOf("File", "Caption"),
+        rows = items.map {
+            if (withDetail) listOf(it.path, it.caption, it.detail) else listOf(it.path, it.caption)
+        },
+    )
 }
 
 /**
@@ -282,6 +293,11 @@ internal fun ReplyGalleryCard(
             }
         }
 
+        if (block.items.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                MarkdownTableCopyAction(remember(block.items) { block.asTable() })
+            }
+        }
         if (!block.note.isNullOrBlank()) {
             Text(
                 text = block.note,
@@ -481,7 +497,12 @@ private fun LocalGalleryImageStage(
                         contentDescription = actionLabel,
                         contentScale = ContentScale.Fit,
                         onSuccess = { decodeFailed = false },
-                        onError = { decodeFailed = true },
+                        onError = {
+                            if (loadedBytes != null && bytes === loadedBytes) {
+                                media.onDecodeFailed(item.path, loadedBytes)
+                                decodeFailed = true
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(6.dp),

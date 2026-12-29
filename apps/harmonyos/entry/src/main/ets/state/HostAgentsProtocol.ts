@@ -305,6 +305,9 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     releaseVersion,
     apiKey: parseApiKey(o.apiKey),
     account: parseAccount(o.account),
+    accountFree: stateStr === 'ready' && o.account === null && o.apiKey === null && signIn === 'unknown' && o.canLogout === false &&
+      o.supportsLogout !== true && Array.isArray(o.authMethods) && o.authMethods.length === 0 &&
+      o.signInWaits !== true && !o.subscription && !o.gateway ? true : undefined,
     signIn,
     credentialExpired,
     subscription: parseSubscription(o.subscription),

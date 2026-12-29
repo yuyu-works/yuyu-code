@@ -2,7 +2,7 @@
 // served with, alike for the host that keeps them and the clients that serve and export them.
 
 import { PRODUCT_NAME } from './yuyu/brand-text'
-import { isWindowsReservedName } from './file-name'
+import { isSegmentTooLong, isWindowsReservedName, MAX_SEGMENT_LENGTH } from './file-name'
 import type { Platform } from './platform'
 
 /** The page an artifact opens on; every version has it. */
@@ -20,9 +20,6 @@ export const DISK_FILE_BYTES = 20 * MIB
 export const VERSION_BYTES = 64 * MIB
 export const VERSION_FILES = 256
 export const ARTIFACT_PATH_CHARS = 512
-const SEGMENT_CHARS = 255
-const SEGMENT_BYTES = 255
-const UTF8 = new TextEncoder()
 
 // Besides control characters, what Windows refuses in a file name, so every version exports there.
 const REFUSED_CHARACTERS = new Set(['\\', ':', '*', '?', '"', '<', '>', '|'])
@@ -44,7 +41,9 @@ export function artifactPathProblem(path: string): string | null {
   for (const segment of path.split('/')) {
     if (segment === '') return 'has an empty segment'
     if (segment === '.' || segment === '..') return `has a ${segment} segment`
-    if (segment.length > SEGMENT_CHARS) return `has a name longer than ${SEGMENT_CHARS} characters`
+    if (segment.length > MAX_SEGMENT_LENGTH) {
+      return `has a name longer than ${MAX_SEGMENT_LENGTH} characters`
+    }
     if (/[. ]$/.test(segment)) return 'has a name that ends in a dot or a space'
   }
   if (path.startsWith(ARTIFACT_RESERVED)) {
@@ -62,8 +61,8 @@ export function artifactExportPathProblem(path: string, platform?: Platform): st
   const base = artifactPathProblem(path)
   if (base) return base
   for (const segment of path.split('/')) {
-    if (UTF8.encode(segment).byteLength > SEGMENT_BYTES) {
-      return `has a name longer than ${SEGMENT_BYTES} UTF-8 bytes`
+    if (isSegmentTooLong(segment, platform)) {
+      return `has a name longer than ${MAX_SEGMENT_LENGTH} UTF-8 bytes`
     }
     if ((platform === undefined || platform === 'win32') && isWindowsReservedName(segment)) {
       return 'uses a Windows reserved device name'

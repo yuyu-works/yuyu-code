@@ -77,6 +77,25 @@ function nodeRects(layout: ReturnType<typeof layoutFlow>, metrics: FlowMetrics):
 }
 
 describe('flow-layout back-arrow lanes and label spacing', () => {
+  it('skips missing workflow targets without losing other arrows or changing their direction', () => {
+    const workflow = makeWorkflow([
+      step('plan', [{ name: 'Next', to: ['gone', 'build'], end: null, limit: null }]),
+      step('build', [
+        { name: 'Retry', to: ['plan', 'missing'], end: null, limit: 2 },
+        { name: 'Removed', to: ['deleted'], end: null, limit: null },
+        { name: 'Done', to: [], end: 'done', limit: null },
+      ]),
+    ])
+    const layout = layoutFlow(workflow, TASK_METRICS)
+    expect(layout.edges).toMatchObject([
+      { from: 'plan', to: 'build', back: false },
+      { from: 'build', to: 'end:done', back: false },
+      { from: 'build', to: 'plan', back: true },
+    ])
+    expect(flowLaneEdges(workflow)).toMatchObject([{ from: 'build', to: 'plan', back: true }])
+    expect(workflow.steps[0]?.outcomes[0]?.to).toEqual(['gone', 'build'])
+  })
+
   const fourStepTwoBacks = makeWorkflow([
     step('plan', [{ name: 'Approved', to: ['implement'], end: null, limit: null }]),
     step('implement', [{ name: 'Ready', to: ['review'], end: null, limit: null }]),

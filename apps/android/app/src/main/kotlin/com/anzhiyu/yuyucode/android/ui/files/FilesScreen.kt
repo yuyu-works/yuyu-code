@@ -1770,6 +1770,7 @@ fun FileViewerScreen(
             codeChanges = codeChanges,
             draftId = activeDraftId,
             hostLoaded = textContent != null,
+            reloadsOnRecreation = true,
             onSaved = { updatedText, newVersion, closeEditor ->
                 val currentText = content as? FileContent.Text ?: textContent
                 if (currentText != null) {

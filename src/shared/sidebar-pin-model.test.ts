@@ -174,6 +174,37 @@ describe('planPinMenu & planMultiPinMenu', () => {
     expect(oldFlatTask.single?.disabled).toBe(false)
   })
 
+  it('offers computer pins for a flat selection spanning new and legacy hosts', () => {
+    const session = {
+      kind: 'session',
+      scope: null,
+      hasHostLayer: false,
+      hostSupportsSidebarPins: true,
+    } as const
+    const legacy = { ...session, hostSupportsSidebarPins: false }
+    const mixed = planMultiPinMenu([session, legacy])
+    expect(mixed.options.find((o) => o.place === 'host')).toMatchObject({
+      checked: false,
+      disabled: false,
+    })
+    expect(mixed.options.find((o) => o.place === 'sidebar')?.disabled).toBe(true)
+    expect(
+      [session, legacy].map((s) => pinPlaceToWireScope('host', s.kind, s.hostSupportsSidebarPins)),
+    ).toEqual(['global', 'global'])
+    const away = planMultiPinMenu([{ ...legacy, away: true }, session])
+    expect(away.options.find((o) => o.place === 'host')?.disabled).toBe(true)
+    const pinned = planMultiPinMenu([
+      { ...legacy, scope: 'global' },
+      { ...session, scope: 'global' },
+    ])
+    expect(pinned.current).toBe('host')
+    expect(pinned.options.find((o) => o.place === 'host')?.checked).toBe(true)
+    expect(planMultiPinMenu([session, session]).options.map((o) => o.place)).toEqual([
+      'project',
+      'sidebar',
+    ])
+  })
+
   it('intersects places for multi-select sessions', () => {
     const mixed = planMultiPinMenu([
       {

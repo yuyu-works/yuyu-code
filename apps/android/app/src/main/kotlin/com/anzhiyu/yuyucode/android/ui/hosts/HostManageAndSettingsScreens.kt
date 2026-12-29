@@ -8691,11 +8691,8 @@ fun AgentDetailScreen(
                             error = null
                             scope.launch {
                                 runCatching {
-                                    val updated = host.client.updateHostSettings(
-                                        HostSettingsPatch().autoCompactThreshold("antigravity", next),
-                                    )
+                                    val updated = host.saveAntigravityThreshold(next)
                                     settings = updated
-                                    host.applyHostSettings(updated)
                                     val saved = updated.agents["antigravity"]?.autoCompactThreshold
                                     agyCompactDraft = when (saved) {
                                         is HostSettings.Harness.AutoCompactThreshold.Percent -> saved.percent.toString()

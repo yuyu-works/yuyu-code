@@ -2,7 +2,7 @@
 // thread-end approval row, and indented session-list member rows.
 
 import { image } from '@kit.ImageKit';
-import { accountInitialLetter, swarmApprovalRowKey } from '@yuyu/kit';
+import { accountInitialLetter, swarmApprovalId, swarmApprovalRowKey } from '@yuyu/kit';
 import type { AccountViewState, SwarmMemberColorKey, SwarmPendingApproval } from '@yuyu/kit';
 import { ACCOUNT_AVATAR_REV_KEY, accountAvatarStore } from '../state/AccountAvatarStore';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
@@ -302,7 +302,7 @@ export struct SwarmThreadApprovalRows {
               .border({ width: 0.75, color: this.palette.line })
               .onClick((): void => this.onOpenApproval(approval));
           }
-          .id(`swarm-thread-approval-${approval.memberName}`)
+          .id(`swarm-thread-approval-${swarmApprovalId(approval)}`)
           .width('100%')
           .constraintSize({ minHeight: 32 })
           .padding({ top: 4, bottom: 4 })

@@ -203,12 +203,17 @@ export class RelayToken {
    * The system woke from sleep or the wall clock jumped: monotonic timers do not advance during
    * suspend, so refresh now if renewal is due by the wall clock or re-arm for the remaining wait.
    */
-  resume(): void {
+  resume(wokeFromSleep = false): void {
     if (this.stopped || this.reading) return
     if (!this.options.signedIn() || !this.options.needed()) return
     const now = this.now()
     if (this.relay) relayRemaining(this.relay, now)
     const refused = this.scheduledRefused
+    // Only an OS wake can shorten a local refusal cooldown, never a server retry delay.
+    if (wokeFromSleep && refused !== undefined && performance.now() >= this.rateLimitedUntil) {
+      void this.read(refused)
+      return
+    }
     const wait = !this.renewAt
       ? 0
       : refused !== undefined

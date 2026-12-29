@@ -48,9 +48,10 @@ public enum ArtifactSessionNavigation {
     botChatId: String? = nil,
     isDefaultBotChat: Bool = true
   ) -> ArtifactSessionTarget {
-    if isBotMain, let botId, !botId.isEmpty {
+    // A paged chat list may not include this session. Only route to a confirmed match.
+    if isBotMain, let botId, !botId.isEmpty, let botChatId, !botChatId.isEmpty {
       let homeId = (botHomeHostId?.isEmpty == false ? botHomeHostId : nil) ?? hostId
-      if !isDefaultBotChat, let botChatId, !botChatId.isEmpty {
+      if !isDefaultBotChat {
         return .botChat(hostId: homeId, botId: botId, chatId: botChatId)
       }
       return .bot(hostId: homeId, botId: botId)

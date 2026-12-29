@@ -317,6 +317,13 @@ public struct HostClient: Sendable {
     try await send("sessions.resumeQueue", ["sessionId": .string(sessionId)])
   }
 
+  /// Resumes a session that was interrupted while running (e.g. after host restart or disconnect).
+  public func resumeInterrupted(_ sessionId: String) async throws -> Bool {
+    struct Reply: Decodable { let resumed: Bool }
+    let reply: Reply = try await call("sessions.resumeInterrupted", ["sessionId": .string(sessionId)])
+    return reply.resumed
+  }
+
   public func cancel(_ sessionId: String) async throws {
     try await send("sessions.cancel", ["sessionId": .string(sessionId)])
   }

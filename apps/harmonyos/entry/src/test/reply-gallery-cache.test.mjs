@@ -1,10 +1,85 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { decodeFlexibleBase64, mediaBytesToDataUrl } from '../main/ets/state/MediaProtocol.ts';
 import {
   inferGalleryImageMime,
   isGalleryExternalUrl,
+  isGallerySvg,
   ReplyGalleryCache,
 } from '../main/ets/state/ReplyGalleryCache.ts';
+
+async function openCachedImage(path, original, current, online = true) {
+  const saved = [];
+  const reads = [];
+  const mime = path.endsWith('.svg') ? 'image/svg+xml' : 'image/png';
+  const image = bytes => ({
+    kind: 'granted', bytes, bytesBase64: bytes.toString('base64'),
+    media: { kind: 'image', mimeType: mime, size: bytes.length },
+  });
+  const rasterize = async () => 'data:image/png;base64,iVBORw0KGgo=';
+  const cache = new ReplyGalleryCache(async () => image(original), rasterize);
+  await cache.loaderFor('h', '/repo', 's').load(path);
+  const store = {
+    peekGalleryImage: cache.peek.bind(cache),
+    isHostConnected: () => online,
+    readMediaFile: async (...args) => {
+      reads.push(args);
+      if (!online) throw new Error('offline');
+      return image(current);
+    },
+  };
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: 's', resolvedHostId: () => 'h', resolvedFolder: () => '/repo',
+    collectThreadMediaItems: () => [], openSheet() {},
+  });
+  page.openLocalFileLink(path);
+  const { MediaViewerSheet } = load('components/MediaViewerSheet.ets', {
+    ...kit, window: { Orientation: {} }, readOrientation() {}, writeOrientation() {},
+    decodeFlexibleBase64, mediaBytesToDataUrl, isGallerySvg, svgToPngDataUrl: rasterize,
+    sessionStrings: () => ({ delegateOfflineHost: 'Offline', previewAttachment: 'Preview' }),
+    saveMediaBytesToDeviceResult: async (_, name, bytes) => {
+      saved.push([name, Buffer.from(bytes)]);
+      return { status: 'saved' };
+    },
+  });
+  const key = page.mediaViewerInitialKey;
+  const viewer = Object.assign(new MediaViewerSheet.struct(), {
+    store, alive: true, hostId: 'h', items: page.mediaViewerItems, online,
+    currentSourceKey: key, initialSourceKey: key, getUIContext: () => ({ getHostContext() {} }),
+  });
+  await viewer.loadActiveAndNeighbors();
+  return { saved, reads, viewer, state: () => viewer.slotStateOf(key), reconnect: () => {
+    online = true;
+    viewer.online = true;
+    viewer.onConnectionChanged();
+  } };
+}
+
+test('a regular file link rereads a replaced gallery image and saves the new bytes', async () => {
+  const fresh = Buffer.from('updated');
+  const { viewer, state, reads, saved } = await openCachedImage('shots/a.png', Buffer.from('old'), fresh);
+  assert.deepEqual(reads, [['h', '/repo', 'shots/a.png', 's']]);
+  assert.equal(state().dataUrl, 'data:image/png;base64,' + fresh.toString('base64'));
+  await viewer.saveActiveMedia();
+  assert.deepEqual(saved, [['a.png', fresh]]);
+});
+
+test('an offline SVG preview saves as PNG until the original can be read again', async () => {
+  const svg = Buffer.from('<svg width="512" height="512"></svg>');
+  const { viewer, state, reads, saved, reconnect } = await openCachedImage('shots/icon.svg', svg, svg, false);
+  assert.equal(reads.length, 0);
+  assert.match(viewer.detailSubtitle(viewer.items[0], state()), /preview/i);
+  await viewer.saveActiveMedia();
+  assert.deepEqual(saved[0], ['icon.png', Buffer.from('89504e470d0a1a0a', 'hex')]);
+  reconnect();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 1);
+  await viewer.saveActiveMedia();
+  assert.deepEqual(saved[1], ['icon.svg', svg]);
+});
 
 test('isGalleryExternalUrl and inferGalleryImageMime classify gallery targets cleanly', () => {
   assert.equal(isGalleryExternalUrl('https://example.com/a.png'), true);

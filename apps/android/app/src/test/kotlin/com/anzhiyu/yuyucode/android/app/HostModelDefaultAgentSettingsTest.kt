@@ -32,6 +32,8 @@ import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 class HostModelDefaultAgentSettingsTest {
@@ -56,6 +58,7 @@ class HostModelDefaultAgentSettingsTest {
         var afterList: () -> Unit = {}
         var readError: String? = null
         var pending: CompletableDeferred<Unit>? = null
+        var pendingWrite: CompletableDeferred<Unit>? = null
         var pendingAgents: CompletableDeferred<Unit>? = null
 
         suspend fun emitAgentStatus(status: AgentStatus) {
@@ -75,6 +78,7 @@ class HostModelDefaultAgentSettingsTest {
             "settings.update", "settings.removeAgent" -> {
                 writes += method to params
                 onWrite()
+                pendingWrite?.await()
                 if (method == "settings.removeAgent") JsonNull else YuyuJson.parseToJsonElement(settingsJson)
             }
             "sessions.prepare", "sessions.create" -> {
@@ -372,6 +376,29 @@ class HostModelDefaultAgentSettingsTest {
     }
 
     @Test
+    fun savingCompactThresholdKeepsNewerAccountSettings() = runBlocking {
+        val channel = SettingsHostChannel("""{"general":{"defaultAgent":"antigravity"}}""")
+        val host = HostModel(
+            knownHost = testKnownHost("Studio", 0x11), channel = channel,
+            deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        val gate = CompletableDeferred<Unit>()
+        try {
+            channel.pendingWrite = gate
+            val saving = async(Dispatchers.Unconfined) { host.saveAntigravityThreshold(null) }
+            assertEquals("settings.update", channel.writes.single().first)
+            channel.emitSettingsChanged("""{"general":{"defaultAgent":"codex"},"disabledAgents":["antigravity"]}""")
+            gate.complete(Unit)
+            saving.await()
+            assertEquals("codex", host.state.value.defaultAgentId)
+            assertEquals(setOf("antigravity"), host.state.value.disabledAgentIds)
+        } finally {
+            gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
     fun lateReadAndStaleConfirmationCannotChangeAccounts() = runBlocking {
         val a = readyAgent("a", "Same").copy(account = AgentAccount("account", "Work", id = "one"))
         val b = readyAgent("b", "Same")
@@ -441,7 +468,62 @@ class HostModelDefaultAgentSettingsTest {
     }
 
     @Test
-    fun settingsTimeoutRequiresAPickButUnknownMethodDoesNot() = runBlocking {
+    fun settingsTimeoutKeepsTheOnlyLiveRegisteredAgentAvailable() = runBlocking {
+        val target = readyAgent("codex", "Work").copy(
+            registered = true, disabled = false, account = AgentAccount("account", "Work", id = "one"),
+        )
+        val channel = SettingsHostChannel("{}", listOf(target)).apply { readError = "timeout" }
+        val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,
+            dispatcher = Dispatchers.Unconfined)
+        try {
+            host.refreshHostSettings()
+            val state = host.state.value
+            assertTrue(state.settingsReadFailed)
+            assertEquals(target.id, sessionStartAgent(state, null))
+            assertNull(sessionStartAgent(state.copy(changingAccount = true), null))
+            assertNull(sessionStartAgent(state.copy(settingsReadFinished = false), null))
+            assertNull(sessionStartAgent(state.copy(disabledAgentIds = setOf(target.id)), null))
+            val other = target.copy(id = "codex~other", account = target.account?.copy(id = "two"))
+            assertNull(sessionStartAgent(state.copy(agents = listOf(target, other)), null))
+            assertNull(sessionStartAgent(state, other.id, SessionAccountChoice(other)))
+            assertNull(sessionStartAgent(state, target.id, SessionAccountChoice(target.copy(account = other.account))))
+            for (invalid in listOf(
+                target.copy(disabled = true), target.copy(hidden = true), target.copy(registered = false),
+                target.copy(credentialExpired = true), target.copy(signIn = "required"), target.copy(state = "failed"),
+            )) {
+                assertNull(sessionStartAgent(state.copy(agents = listOf(invalid)), null))
+            }
+            val prepared = host.client.prepareSession(requireNotNull(sessionStartAgent(state, null)), null)
+            host.client.createSession(requireNotNull(sessionStartAgent(host.state.value, null)), null,
+                prompt = emptyList(), preparedId = prepared.id)
+            assertEquals(listOf("sessions.prepare", "sessions.create"), channel.writes.map { it.first })
+            assertTrue(channel.writes.all { it.second.getValue("agentId").jsonPrimitive.content == target.id })
+
+            val release = CompletableDeferred<Unit>()
+            channel.pendingAgents = release
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            assertNull(sessionStartAgent(host.state.value, null))
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            assertTrue(host.state.value.settingsReadFailed)
+            assertEquals(target.id, host.state.value.agents.single().id)
+            assertNull(sessionStartAgent(host.state.value, null))
+            release.complete(Unit)
+            assertEquals(target.id, sessionStartAgent(host.state.value, null))
+
+            channel.readError = null
+            channel.settingsJson = """{"disabledAgents":["codex"]}"""
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            assertTrue(host.state.value.hostSettingsLoaded)
+            assertFalse(host.state.value.settingsReadFailed)
+            assertNull(sessionStartAgent(host.state.value, null))
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun settingsTimeoutWithoutRegistrationFlagsRequiresAPickButUnknownMethodDoesNot() = runBlocking {
         val target = readyAgent("codex", "Work")
         val channel = SettingsHostChannel("{}", listOf(target)).apply { readError = "timeout" }
         val host = HostModel(knownHost = testKnownHost("Test", 0x21), channel = channel, deviceCache = null,

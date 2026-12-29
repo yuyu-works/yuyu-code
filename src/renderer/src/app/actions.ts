@@ -8,6 +8,7 @@ import {
 } from '@shared/agent-host'
 import { retryContext, type RetryTarget } from '@shared/continue-turn'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
+import { isLeftBotChat } from '@shared/bots'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -1039,11 +1040,18 @@ export async function retrySession(
           ...(language ? { language } : {}),
         }
       : undefined)
-  const state = useThreadsStore.getState().replicas[sessionId]?.state
-  const retry = retryContext(state, useSessionsStore.getState().byId[sessionId], options?.failure)
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  const summary = useSessionsStore.getState().byId[sessionId]
+  if (replica?.kept || isLeftBotChat(summary)) return 'skipped'
+  const live = summary?.supportsTargetedRetry || replica?.status === 'ready'
+  const retry = retryContext(replica?.state, live ? summary : undefined, options?.failure)
   if (!retry) return 'skipped'
   const retryContent = options?.content ?? retry.content
-  const result = await host('sessions.retry', { sessionId, switchAgent, failure: retry.failure })
+  const result = await host('sessions.retry', {
+    sessionId,
+    ...(switchAgent ? { switchAgent } : {}),
+    ...(retry.failure ? { failure: retry.failure } : {}),
+  })
   if (result === 'skipped') return result
   if (pending || options?.switchAgent) setPendingSwitch(sessionId, null)
   // Only a confirmed resend may clear the matching draft.
