@@ -4312,10 +4312,8 @@ export class AgentHost {
             this.sessionMcp.set(sessionId, handed)
             this.sessionToolNames.delete(sessionId)
           }
-          const folder =
-            record.worktree && record.worktree.removed !== 'branch'
-              ? (record.worktree.cwd ?? record.worktree.path)
-              : record.projectPath
+          const tree = record.worktree?.removed === 'branch' ? undefined : record.worktree
+          const folder = tree ? (tree.cwd ?? tree.path) : record.projectPath
           const declared = project.map((server) => this.projectServer(server, folder))
           if (!this.settings.marketplace.mcp.length && !declared.length) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
