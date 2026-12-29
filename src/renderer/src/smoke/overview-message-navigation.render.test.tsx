@@ -14,6 +14,7 @@ import {
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import * as narrow from '@renderer/features/shell/narrow'
+import * as bridge from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
@@ -273,6 +274,60 @@ it('keeps a failed run draft out of the next alert for the same routine', async 
   await settle()
   expect(container.querySelector('.k-ib-read__title')?.textContent).toBe(next.title)
   expect(reply().value).toBe('')
+})
+
+it('commits only the second answer and leaves the first question open in Overview', async () => {
+  vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  const first = { id: 'one', title: 'First question', choices: [{ id: 'a', title: 'Pick A' }] }
+  const second = { id: 'two', title: 'Second question', choices: [{ id: 'b', title: 'Pick B' }] }
+  const item: AgentInboxItem = {
+    ...summary('a', 3),
+    kind: 'hand_off',
+    renderKind: 'question',
+    autoArchiveSummary: undefined,
+    sessionArchived: false,
+    items: [first, second],
+  }
+  useAgentInboxStore.setState((s) => ({ byId: { ...s.byId, a: item } }))
+  expect(openInboxItem(item.id, null, item.sessionId)).toBe(true)
+  const container = await renderOverview(1200)
+  const receipt = {
+    ...item,
+    updatedAt: 4,
+    items: [first, { ...second, answered: { choiceId: 'b', label: 'Pick B', at: 4 } }],
+  }
+  const request = vi
+    .spyOn(bridge, 'hostAt')
+    .mockRejectedValueOnce(new Error('Host offline'))
+    .mockResolvedValueOnce({ item: receipt })
+    .mockResolvedValueOnce({ item: { ...receipt, status: 'done' } })
+  const submit = async (name: string) => {
+    fireEvent.click(screen.getByRole('button', { name }))
+    await act(async () => {
+      await inboxUndoQueue.flushNow()
+    })
+  }
+  fireEvent.click(screen.getByRole('radio', { name: /Pick B/ }))
+  await submit('Send 1 now')
+  const partial = {
+    id: item.id,
+    answer: { items: [{ itemId: 'two', choiceId: 'b' }] },
+  }
+  expect(request).toHaveBeenCalledExactlyOnceWith(null, 'agentInbox.answer', partial)
+  expect(useAgentInboxStore.getState().byId.a).toEqual(item)
+  await submit('Send 1 now')
+  expect(request).toHaveBeenNthCalledWith(2, null, 'agentInbox.answer', partial)
+  expect(useAgentInboxStore.getState().byId.a).toEqual(receipt)
+  expect(container.querySelector('.k-ib-read__title')?.textContent).toBe(item.title)
+  expect(container.querySelectorAll('[data-locked]')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('radio', { name: /Pick A/ }))
+  await submit('Send answers')
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(request).toHaveBeenLastCalledWith(null, 'agentInbox.answer', {
+    id: item.id,
+    answer: { items: [{ itemId: 'one', choiceId: 'a' }] },
+  })
+  expect(useAgentInboxStore.getState().byId.a?.status).toBe('done')
 })
 
 it('sends to a second sender while the first archive is still in flight', async () => {
