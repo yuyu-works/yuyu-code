@@ -43,6 +43,7 @@ import type { TeamCheckedRequest } from './TeamRequests';
 import type { TeamSigner } from './TeamSigner';
 import type { TeamFarewellReason } from './TeamStore';
 import { TeamUpkeep } from './TeamUpkeep';
+import type { TeamDeliveryIntent } from './TeamUpkeep';
 import { forgetTeamCheck, isTeamGuest } from './TeamWork';
 import type { TeamWork } from './TeamWork';
 
@@ -1036,7 +1037,7 @@ export class TeamPass {
   }
 
   /** Recheck just the affected scopes, without running background work or hiding an upload failure. */
-  async retryShelved(deliveries: TeamProjectBackfill[], current: () => boolean): Promise<void> {
+  async retryShelved(deliveries: TeamProjectBackfill[], intent: TeamDeliveryIntent): Promise<void> {
     const { now, keep } = this.options;
     const signer = await this.signer.current();
     if (signer === null) throw new TeamObstacle('unreached');
@@ -1052,7 +1053,7 @@ export class TeamPass {
     });
     for (const delivery of deliveries) {
       const scope = delivery.projectId;
-      if (!current()) throw new TeamObstacle('changed');
+      await intent.ready(scope);
       if (this.isPaused(scope)) throw new TeamObstacle('paused');
       let record = team;
       if (scope.length > 0) {
@@ -1065,7 +1066,7 @@ export class TeamPass {
         record = project.record;
       }
       this.writable.add(scope);
-      await upkeep.retryConflicts(delivery, record, team, current);
+      await upkeep.retryConflicts(delivery, record, team, intent);
     }
   }
 

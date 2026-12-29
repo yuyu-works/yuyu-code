@@ -139,6 +139,8 @@ const MOST_LOOKS = 3;
 const SAVE_AGAIN_MS = 10 * 60 * 1000;
 /** After this long a server takes as many requests again as before. */
 const REST_MS = 60 * 1000;
+// One isolated delivery needs up to six requests. Leave room for the final membership or revocation checks too.
+const DEPARTURE_RESERVE = 6 + 12;
 /** How long computers have to make a new key before this phone does, and how much longer it may wait by chance. */
 const OTHERS_FIRST_MS = 8 * 1000;
 const SPREAD_MS = 12 * 1000;
@@ -476,7 +478,7 @@ export class TeamSync {
           return { projects: [], scopeToken: '' };
         }
       }
-      await this.retryBeforeLeaving(entry, api, projectId, matches);
+      await this.retryBeforeLeaving(entry, api, projectId, matches, waiting);
       if (!matches()) {
         throw new TeamObstacle('changed');
       }
@@ -1078,7 +1080,7 @@ export class TeamSync {
 
   /** Run once per explicit action, outside any automatic retry of the final write. */
   private async retryBeforeLeaving(
-    entry: Entry, api: TeamApi, scope: string | null, matches: () => boolean
+    entry: Entry, api: TeamApi, scope: string | null, matches: () => boolean, waiting?: LeaveWait
   ): Promise<void> {
     const { work } = entry;
     const device = work.saved.keys.device;
@@ -1086,14 +1088,37 @@ export class TeamSync {
     const deliveries = shelvedDeliveries(work.content, scope);
     if (deliveries.length === 0) return;
     const current = (): boolean => !this.isClosed && matches() && work.saved.keys.device === device;
-    try {
+    const checkTeam = async (): Promise<TeamListing> => {
       const listing = (await api.teams()).find((row: TeamListing): boolean => row.id === work.teamId);
       if (listing === undefined || !current()) throw new TeamObstacle('changed');
       if (listing.isRestoring || this.isRestoring(entry)) throw new TeamObstacle('restoring');
+      return listing;
+    };
+    const reserve = async (): Promise<boolean> => {
+      if (!current()) throw new TeamObstacle('changed');
+      const rested = await api.restBefore(DEPARTURE_RESERVE,
+        (): Promise<void> => this.restForLeave(waiting), this.recentCount());
+      if (!current()) throw new TeamObstacle('changed');
+      if (rested && this.recentCount() + DEPARTURE_RESERVE > TEAM_REQUEST_BUDGET) {
+        throw new TeamObstacle('too-often');
+      }
+      return rested;
+    };
+    const ready = async (id: string): Promise<void> => {
+      if (!await reserve()) return;
+      // Consent, membership and restore mode may all have changed while the local window elapsed.
+      await checkTeam();
+      if (id && !(await api.projects(work.teamId)).some((p): boolean => p.id === id)) {
+        throw new TeamObstacle('changed');
+      }
+    };
+    try {
+      await reserve();
+      const listing = await checkTeam();
       const pass = new TeamPass(this.place, api, this.signer, work, {
         ...READ_ALL, listing, isLast: false, now: this.now(), keep: (): Promise<boolean> => this.keep(entry),
       });
-      await pass.retryShelved(deliveries, current);
+      await pass.retryShelved(deliveries, { current, ready });
       if (!current()) throw new TeamObstacle('changed');
     } catch (error) {
       if (!current()) throw new TeamObstacle('changed');

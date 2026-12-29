@@ -26,6 +26,12 @@ import type { TeamPassEnd } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
 import type { TeamWork } from './TeamWork';
 
+export interface TeamDeliveryIntent {
+  current: () => boolean;
+  /** Wait only for a local request window, never for a refusal from the server. */
+  ready: (scope: string) => Promise<void>;
+}
+
 export interface TeamUpkeepOptions {
   api: TeamApi;
   accountId: string;
@@ -389,21 +395,23 @@ export class TeamUpkeep {
 
   /** A full slot cannot keep returning a whole batch. Recheck its current grant before a separate retry. */
   async retryConflicts(
-    progress: TeamProjectBackfill, record: TeamRecord, team: TeamRecord, current?: () => boolean
+    progress: TeamProjectBackfill, record: TeamRecord, team: TeamRecord, intent?: TeamDeliveryIntent
   ): Promise<void> {
     const scope = progress.projectId;
     const keys = teamScopeKeys(this.work.saved.keys, scope).keys;
     for (const item of progress.conflicts ?? []) {
       const shelved = item.attempts >= MAX_CONFLICTS;
-      if (current === undefined ? shelved || item.retryAt > this.now || this.stopped : !shelved) continue;
+      if (intent === undefined ? shelved || item.retryAt > this.now || this.stopped : !shelved) continue;
       const device = team.state.devices.get(item.device);
       if (device === undefined || device.revoked || device.kind > 2 || !this.allowed(device) ||
         !isActiveTeamMember(record.state, team.state, device.account) ||
         item.epoch < (record.state.members.get(device.account)?.epoch ?? Infinity) ||
         item.epoch < (record.state.members.get(this.me)?.epoch ?? Infinity) ||
         item.epoch > epochBefore(record, device.added)) continue;
+      // Continue this loop across windows. The final gate rereads the lists and heads after each wait.
+      if (intent !== undefined) await intent.ready(scope);
       const batch = await sealTeamKeys(record, keys, device, item.epoch, item.epoch, 1, this.work);
-      if (batch.length > 0) await this.give(scope, batch, progress, false, true, current);
+      if (batch.length > 0) await this.give(scope, batch, progress, false, true, intent?.current);
     }
   }
 

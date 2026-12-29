@@ -39,16 +39,18 @@ async function newInProject() {
   return team;
 }
 
-async function fullSlot() {
+async function fullSlot(count = 1) {
   const team = await ownersPhone();
   const { world, lin, tang, chenComputer, settlement } = team;
   const givers = [chenComputer, await world.join(tang), await world.join(person('何佳'))];
-  await world.refresh(settlement);
+  for (let i = 0; i < count; i++) await world.refresh(settlement);
   await world.refresh(settlement);
   const row = await askToJoin(world, lin);
   await letIn(team, row);
   const { envelope } = settlement.envelopes[0];
-  for (const { id } of givers) settlement.envelopes.push({ deviceId: row.deviceId, epoch: 2, senderDeviceId: id, envelope });
+  for (let epoch = 2; epoch < 2 + count; epoch++) {
+    for (const { id } of givers) settlement.envelopes.push({ deviceId: row.deviceId, epoch, senderDeviceId: id, envelope });
+  }
   return { ...team, row };
 }
 
@@ -102,6 +104,40 @@ test('revoking this device retries a shelved slot once even after a restart', as
   assert.equal(sent().length, 1);
   assert.equal(world.seen.filter(isPost('chain')).length, 1);
   assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('a long list of shelved slots can finish in one manual revocation across request windows', async () => {
+  const { world, phone, settlement, row, own } = await fullSlot(17);
+  for (let pass = 0; pass < 12; pass++) {
+    await phone.sync.refresh();
+    phone.now += 61_000;
+    const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const approval = owed.find((item) => item.deviceId === row.deviceId);
+    const progress = approval.projects.find((p) => p.projectId === settlement.project);
+    if (progress.conflicts?.filter((item) => item.attempts === 3).length === 17) break;
+    assert.ok(pass < 11, 'all 17 slots should reach the background limit');
+  }
+  await phone.restart();
+  await phone.sync.refresh();
+  world.seen.length = 0;
+  phone.meanwhile = async () => { phone.now += 60_000; };
+  assert.equal(await obstacleOf(phone.revoke(own)), '');
+  const posts = world.seen.filter(isPost(settlement.project + '/envelopes'));
+  assert.equal(posts.length, 17);
+  assert.equal(new Set(posts.map((post) => JSON.parse(post.body).envelopes[0].epoch)).size, 17);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('restoring during a local budget wait stops the final delivery and revocation', async () => {
+  const { phone, world, own, sent } = await shelvedApproval();
+  phone.sync.recentRequests = Array(100).fill(phone.now);
+  phone.meanwhile = async () => {
+    phone.now += 60_000;
+    world.isRestoring = true;
+  };
+  assert.equal(await obstacleOf(phone.revoke(own)), 'restoring');
+  assert.equal(sent().length, 0);
+  assert.equal(world.seen.filter(isPost('chain')).length, 0);
 });
 
 test('revocation waits through rate limits and network loss on a shelved slot', async () => {
