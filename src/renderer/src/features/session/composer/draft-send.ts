@@ -43,7 +43,7 @@ type Message = Pick<
   'prompt' | 'held' | 'quotes' | 'artifacts' | 'browserAnnotations' | 'delegateTarget'
 >
 
-/** Keep the original fingerprint for messages without quotes, including saved pending sends. */
+/** Keep the original fingerprint for messages without side quotes, including saved pending sends. */
 function messageOf(draft: string, message: Message): string {
   const quotes = quoteFingerprint(message.prompt, message.quotes)
   return fingerprint([

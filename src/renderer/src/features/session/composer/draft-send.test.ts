@@ -398,6 +398,24 @@ describe('a timed-out send saved before remote session keys', () => {
     }
   })
 
+  it('keeps the request id of a saved message quoting an ordinary passage', async () => {
+    const { fingerprint } = await import('@shared/pending-send')
+    const text = 'Check [[quote:q1]]'
+    const message = fingerprint([text, [], [], [], [], null])
+    const app = await upgrade(
+      JSON.stringify({
+        ...legacy,
+        text,
+        quotes: [{ id: 'q1', text: 'The original passage' }],
+        pendingSend: { ...legacy.pendingSend, message },
+      }),
+    )
+    await app.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    const taken = app.taken(app.readDraft(draft), draft)
+    expect(taken.quotes).toHaveLength(1)
+    expect(app.draftSend(draft, draft, taken, options).pending.requestId).toBe(requestId)
+  })
+
   it('compares the saved file record, even if its tile got a new key', async () => {
     const attachment = {
       id: 'file-1',

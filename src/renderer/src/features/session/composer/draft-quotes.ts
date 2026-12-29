@@ -120,7 +120,8 @@ export function referencedDraftQuotes(text: string, quotes: readonly DraftQuote[
 /** A chip keeps its id when its author switches between the summary and the whole chat. */
 export function quoteFingerprint(text: string, quotes: readonly DraftQuote[]): string | null {
   const used = referencedDraftQuotes(text, quotes)
-  if (used.length === 0) return null
+  // Older drafts identify ordinary passages by token alone. Only side quotes can switch in place.
+  if (!used.some((quote) => quote.side)) return null
   return fingerprint(used.map(({ id, text, side }) => [id, text, side?.what, side?.name]))
 }
 
