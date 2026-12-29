@@ -2,6 +2,7 @@
 // what it lets agents do, and its file.
 
 import { builtinSkillName } from '@shared/yuyu-builtin'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import { useState } from 'react'
 import {
   CheckmarkCircle02Icon,
@@ -204,14 +205,15 @@ export function WorkflowNeeds({ workflow, pending }: { workflow: Workflow; pendi
   const tool = (
     icon: IconSvgElement,
     kind: string,
-    name: string,
+    key: string,
+    title: string,
     here: boolean,
     get: () => void,
   ) => (
     <TrayLine
-      key={`${kind}:${name}`}
+      key={`${kind}:${key}`}
       icon={icon}
-      title={name}
+      title={title}
       line={here ? `${kind} · ${t('market.is.installed')}` : kind}
     >
       {!here && (
@@ -235,6 +237,7 @@ export function WorkflowNeeds({ workflow, pending }: { workflow: Workflow; pendi
             PlugSocketIcon,
             t('market.one.mcp'),
             name,
+            displayWorkflowToolName(name, locale, 'mcp'),
             name.toLowerCase() === 'kettu' || installedMcpNames.has(name.toLowerCase()),
             () => openMissingMcp(name),
           ),
@@ -244,7 +247,8 @@ export function WorkflowNeeds({ workflow, pending }: { workflow: Workflow; pendi
           return tool(
             SparklesIcon,
             t('market.one.skill'),
-            builtin ?? name,
+            name,
+            builtin ?? displayWorkflowToolName(name, locale, 'skill'),
             builtin !== undefined || installedSkillNames.has(name.toLowerCase()),
             () => openMissingSkill(name),
           )

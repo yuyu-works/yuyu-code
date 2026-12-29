@@ -1300,6 +1300,81 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
       expect(scrollableEdge?.lines[0]).toBe(asSent35)
     },
   )
+
+  it.each([
+    ['en', 'Wants to use Yuyu Code: ', 'Wants to use mcp__kettu__'],
+    ['zh-CN', '想使用 鱼鱼 Code：', '想使用 mcp__kettu__'],
+  ] as const)(
+    'deducts the unbranded merged title length from the 200k view budget while drawing branded text in %s (#2227)',
+    (locale, shownPrefix, asSentPrefix) => {
+      setLocale(locale)
+      const toolSuffix = 'A'.repeat(25)
+      const shownTitle = `${shownPrefix}${toolSuffix}`
+      const asSentTitle = `${asSentPrefix}${toolSuffix}`
+      expect(shownTitle.length).toBeLessThan(asSentTitle.length)
+
+      const makeToolEntry = (
+        id: string,
+        title: string,
+        rawInput: string,
+        titleTemplate?: ToolEntry['titleTemplate'],
+      ): ToolEntry => ({
+        kind: 'tool',
+        id,
+        title,
+        ...(titleTemplate ? { titleTemplate } : {}),
+        toolKind: 'other',
+        status: 'pending',
+        locations: [],
+        content: [],
+        rawInput,
+        permission: {
+          requestId: `req-${id}`,
+          options: [
+            { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+            { id: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+      })
+
+      const first = makeToolEntry('budget-0', 'Tool request', '{"arg":1}', {
+        key: 'attention.wantsToUse',
+        params: { tool: `mcp__kettu__${toolSuffix}` },
+      })
+      // Unbranded merged card consumes (asSentTitle.length + 1) + ('arg: 1'.length + 1).
+      const unbrandedFirstCost = asSentTitle.length + 1 + 'arg: 1'.length + 1
+      // Ten filler cards each consume 19,900 chars of the 200,000-char view budget.
+      const fillerLen = 19_900 - 'arg: ""'.length - 1
+      const fillerRaw = JSON.stringify({ arg: 'x'.repeat(fillerLen) })
+      const fillers = Array.from({ length: 10 }, (_, i) =>
+        makeToolEntry(`budget-fill-${i}`, 'Filler', fillerRaw),
+      )
+      const mainlineRemaining = 200_000 - unbrandedFirstCost - 10 * 19_900
+      // Exceeds mainline's remaining budget by 1 char, yet fits if only the shorter branded title
+      // was deducted.
+      const lastRaw = JSON.stringify({
+        arg: 'y'.repeat(mainlineRemaining + 1 - 'arg: ""'.length),
+      })
+      const last = makeToolEntry('budget-last', 'Last', lastRaw)
+
+      const entries = [first, ...fillers, last]
+      const host: HostState = {
+        ...makeHost([
+          makeSession('s-budget', {
+            status: 'awaiting_permission',
+            permissionCount: entries.length,
+          }),
+        ]),
+        requests: new Map([['s-budget', { requests: pendingRequests(entries), askedAt: {} }]]),
+      }
+      const view = buildView([host], NOW, null, 'used', [], true).view
+      expect(view.requests[0]?.lines[0]).toBe(shownTitle)
+      expect(view.requests[0]?.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+      const lastReq = view.requests.at(-1)
+      expect(lastReq?.options.map((o) => o.style)).toEqual(['deny'])
+    },
+  )
 })
 
 describe('Dynamic Island MCP recognition parity with mainline (#2227)', () => {
