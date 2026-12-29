@@ -27,7 +27,7 @@ import type {
 } from './ThreadRequestModels';
 import { asksForAccess } from '../yuyu/AskedAccess';
 import { wordedText } from '../yuyu/HostMessage';
-import { approvalToolTitle } from '../yuyu/YuyuBrand';
+import { approvalToolTitle, yuyuApprovalScriptTitle } from '../yuyu/YuyuBrand';
 
 export function decisionEntryOf(entry: ThreadEntry | undefined): DecisionEntry | undefined {
   if (entry === undefined) return undefined;
@@ -260,7 +260,10 @@ export function relativeDisplayPath(path: string, folder?: string): string {
 }
 
 export function permissionTitle(permission: PermissionRequest, shown: string): string {
-  return approvalToolTitle(permission, shown) ?? wordedText(permission.titleMessage, permission.title, shown);
+  const label = approvalToolTitle(permission, shown);
+  if (label !== undefined) return label;
+  const title = wordedText(permission.titleMessage, permission.title, shown);
+  return permission.toolKind === 'other' ? yuyuApprovalScriptTitle(title, shown.startsWith('zh')) : title;
 }
 
 export function permissionSubject(permission: PermissionRequest, folder: string, shown: string): string {

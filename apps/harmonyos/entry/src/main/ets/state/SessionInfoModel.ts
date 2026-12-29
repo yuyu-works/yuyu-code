@@ -6,7 +6,7 @@ import {
 } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { SessionTokenTotals, SessionUsage } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import {
-  builtinYuyuToolTitle,
+  builtinYuyuContextToolTitle,
   displayYuyuToolTitle,
   isBuiltinYuyuContextServer,
   yuyuShownName,
@@ -350,11 +350,7 @@ export function formatContextListItem(
         const rawTool = item.name
           .replace(/^mcp__kettu(?:-kettu(?:-\d+)?)?__/, '')
           .replace(/^kettu(?:-kettu(?:-\d+)?)?[ \t]*[:：][ \t]*/, '');
-        const shown = displayYuyuToolTitle(rawTool, chinese);
-        const name = shown !== rawTool && shown.startsWith(yuyuShownName(chinese))
-          ? shown
-          : builtinYuyuToolTitle(rawTool, chinese);
-        return { name, detail: undefined };
+        return { name: builtinYuyuContextToolTitle(rawTool, chinese), detail: undefined };
       }
       return { name: item.name, detail: rawDetail };
     }

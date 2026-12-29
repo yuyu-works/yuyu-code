@@ -12,6 +12,7 @@ import type {
 } from './DomainModels';
 import { isWindowsPath, quoteForFolder } from './ShellQuote';
 import { isSessionAtWork } from './SessionWork';
+import { YUYU_OWN_TOOLS } from '../yuyu/OwnTools';
 
 export type SessionMenuLanguage = 'en' | 'zh-CN';
 
@@ -873,6 +874,15 @@ const STRICT_KETTU_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-
 const AMBIGUOUS_KETTU_TOOL_RE: RegExp = /^kettu[_./]([a-z0-9_]+)$/;
 const EXTERNAL_CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const EXTERNAL_DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
+const JOINED_TOOL_RE: RegExp = /^(?:kettu_|mcp_kettu_|mcp__kettu_(?!_))([\w-]+)$/;
+// Match isPluginToolName in src/shared/plugins.ts.
+const PLUGIN_TOOL_RE: RegExp = /^([a-z0-9_]{1,24})__([a-z][a-z0-9_]{0,23})$/;
+
+/** Only the display of joined names needs the list. Explicit server names stand on their own. */
+export function unlistedJoinedTool(name: string): string | undefined {
+  const tool = JOINED_TOOL_RE.exec(name)?.[1];
+  return tool !== undefined && !YUYU_OWN_TOOLS.has(tool) ? tool : undefined;
+}
 
 function isNonCommandJsonInput(rawInput?: string): boolean {
   if (rawInput === undefined) return false;
@@ -943,14 +953,22 @@ export function formatToolShortName(
   if (trimmed.length === 0) return { name: '', icon: 'tool' };
   const allowAmbiguous = allowsAmbiguousShortTool(toolKind, rawInput);
 
-  // Pattern 0: comma-separated script call list containing built-in calls
-  if (trimmed.includes(',')) {
+  // Pattern 0: script call lists and joined plugin names.
+  if (trimmed.includes(',') || unlistedJoinedTool(trimmed) !== undefined) {
     const parts = trimmed.split(',').map((part: string): string => part.trim());
     let hasOwn = false;
     let allValid = parts.length > 0;
     const names: string[] = [];
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
+      const joined = unlistedJoinedTool(part);
+      if (joined !== undefined) {
+        const plugin = allowAmbiguous ? PLUGIN_TOOL_RE.exec(joined) : null;
+        if (plugin === null) return { name: rawTitle, icon: 'tool' };
+        hasOwn = true;
+        names.push(`${plugin[1]}: ${plugin[2]}`);
+        continue;
+      }
       const own = matchOwnShortTool(part, allowAmbiguous);
       if (own !== undefined) {
         hasOwn = true;
@@ -968,7 +986,6 @@ export function formatToolShortName(
         continue;
       }
       allValid = false;
-      break;
     }
     if (hasOwn && allValid) {
       return { name: names.join(', '), icon: 'tool' };

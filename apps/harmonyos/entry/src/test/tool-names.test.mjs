@@ -190,11 +190,11 @@ test('SubagentReads renames built-in kettu pending ask titles and keeps ambiguou
     assert.doesNotMatch(withRef.title, /kettu/i);
     assert.ok(withRef.title.includes(appName) && withRef.title.includes('read_guide'), withRef.title);
 
-    const ambiguous = await readPending({
+    const dotted = await readPending({
       kind: 'tool', title: 'kettu.browser_click', toolKind: 'other',
       permission: { requestId: 'r5', options: [] },
     }, lang);
-    assert.equal(ambiguous.title, 'kettu.browser_click');
+    assert.equal(dotted.title, lang === 'en' ? 'Yuyu Code: browser_click' : '鱼鱼 Code：browser_click');
 
     const external = await readPending({
       kind: 'tool', title: 'github: kettu_search', toolKind: 'other',
