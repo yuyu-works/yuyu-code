@@ -39,6 +39,8 @@ export const ACCOUNT_REDIRECT_URI: string = YUYU_REDIRECT_URI;
 /** How long a sign-out waits before it asks a service that was away once more. */
 export const REVOKE_RETRY_DELAY_MS = 1500;
 export const RELAY_TOKEN_RENEW_MS = 10 * 60 * 1000;
+const MAX_RELAY_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const LEGACY_MARGIN_MS = 30000;
 export const SELF_HOSTED_MAX_TOKEN_LIFETIME_S = 15 * 60;
 
 export interface AccountInstanceConfig {
@@ -228,16 +230,28 @@ export interface AccountTokens {
 
 export interface AccountRelayToken {
   token: string;
+  /** Renew at the usual time, even when the signer permits longer offline use. */
   expiresAt: number;
+  validUntil?: number;
   /** Relay groups authorized by the relay token (or response payload). */
   relayGroups?: RelayGroup[];
   /** The tokens made for one node each, by the node's region id. */
-  nodeTokens?: Map<string, RdCredential>;
+  nodeTokens?: Map<string, RelayNodeCredential>;
 }
 
 interface NodeTokenResponse {
   token: string;
   expiresAt: number;
+  validUntil?: number;
+}
+
+interface RelayNodeCredential extends RdCredential {
+  validUntil?: number;
+}
+
+interface RelayReceipt {
+  wall: number;
+  uptime: number;
 }
 
 export interface RdCredential {
@@ -258,6 +272,8 @@ interface RdTokenResponse {
 interface RelayTokenResponse {
   token: string;
   expiresAt: number;
+  validUntil?: number;
+  receipt?: RelayReceipt;
   relayGroups?: unknown;
   relay_groups?: unknown;
   nodeTokens?: Record<string, NodeTokenResponse>;
@@ -265,15 +281,46 @@ interface RelayTokenResponse {
 
 const MAX_NODE_TOKENS = 48;
 
-function readNodeTokens(raw: Record<string, NodeTokenResponse> | undefined, now: number): Map<string, RdCredential> {
-  const nodes = new Map<string, RdCredential>();
+function validDeadline(until: number | undefined, expires: number, received: number): number | undefined {
+  return until !== undefined && count(until) && until >= expires && until <= received + MAX_RELAY_LIFETIME_MS
+    ? until : undefined;
+}
+
+// An in-memory lookup key for rejections only. Never retain the refused bearer string.
+function refusalKey(token: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < token.length; i++) {
+    a = Math.imul(a ^ token.charCodeAt(i), 0x01000193);
+    b = Math.imul(b ^ token.charCodeAt(i), 0x85ebca6b);
+  }
+  return `${a}:${b}`;
+}
+
+function mainDeadline(held: AccountRelayToken, margin: number = LEGACY_MARGIN_MS): number {
+  return held.validUntil ?? held.expiresAt - margin;
+}
+
+function nodeDeadline(node: RelayNodeCredential): number {
+  return node.validUntil ?? node.expiresAtMs - LEGACY_MARGIN_MS;
+}
+
+// The desktop exchange never supplies a receipt time and retains its original expiry rules.
+function readNodeTokens(raw: Record<string, NodeTokenResponse> | undefined, now: number,
+  received?: number): Map<string, RelayNodeCredential> {
+  const nodes = new Map<string, RelayNodeCredential>();
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const id of Object.keys(raw)) {
       if (nodes.size >= MAX_NODE_TOKENS) break;
       const item = raw[id];
       if (id !== 'main' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(id) && item && nonempty(item.token) &&
-        item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt) && item.expiresAt > now) {
-        nodes.set(id, { token: item.token, expiresAtMs: item.expiresAt });
+        item.token.startsWith('kr2.') && item.token.length <= 4096 && count(item.expiresAt)) {
+        const until = received === undefined ? undefined : validDeadline(item.validUntil, item.expiresAt, received);
+        if ((until ?? item.expiresAt) <= now ||
+          (received !== undefined && item.expiresAt > received + MAX_RELAY_LIFETIME_MS)) continue;
+        const node: RelayNodeCredential = { token: item.token, expiresAtMs: item.expiresAt };
+        if (until !== undefined) node.validUntil = until;
+        nodes.set(id, node);
       }
     }
   }
@@ -937,18 +984,22 @@ export class AccountService {
     }
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     const raw = JSON.parse(await this.send('/api/v1/relay/token', 'POST', headers, '')) as RelayTokenResponse;
+    const now = this.now();
     if (raw === null || !nonempty(raw.token) || raw.token.length > 4096 ||
-      !count(raw.expiresAt) || raw.expiresAt <= this.now()) {
+      !count(raw.expiresAt) || raw.expiresAt > now + MAX_RELAY_LIFETIME_MS) {
       throw new AccountError('service');
     }
+    const until = validDeadline(raw.validUntil, raw.expiresAt, now);
+    if ((until ?? raw.expiresAt) <= now) throw new AccountError('service');
     const result: AccountRelayToken = { token: raw.token, expiresAt: raw.expiresAt };
+    if (until !== undefined) result.validUntil = until;
     const bodyGroups = parseRelayGroups(raw.relayGroups ?? raw.relay_groups);
     if (bodyGroups !== undefined) {
       result.relayGroups = bodyGroups;
     } else if (raw.token.startsWith('kr1.')) {
       result.relayGroups = effectiveRelayGroups(relayTokenGroups(raw.token));
     }
-    const nodes = readNodeTokens(raw.nodeTokens, this.now());
+    const nodes = readNodeTokens(raw.nodeTokens, now, now);
     // Only one that names the node it was listed under may go there.
     for (const id of Array.from(nodes.keys())) {
       if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
@@ -1238,6 +1289,7 @@ export class AccountSession {
   private saved: SavedAccount = emptyAccount();
   private access: AccountTokens | null = null;
   private relay: AccountRelayToken | null = null;
+  private relayReceipt: RelayReceipt | null = null;
   relayVault?: RelayVault;
   private refusedCredentials: Map<string, number> = new Map();
   relayTokenAllowed?: () => boolean;
@@ -1915,6 +1967,24 @@ export class AccountSession {
     return JSON.stringify([cfg.origin, cfg.instanceId, this.saved.reading?.account.id, this.saved.refreshToken]);
   }
 
+  private receipt(): RelayReceipt {
+    const wall = this.now();
+    return { wall, uptime: this.renewal?.uptime() ?? wall };
+  }
+
+  // Rewrites after a node refusal or access rotation must retain the original clock readings.
+  private relayNow(): number {
+    const start = this.relayReceipt;
+    if (!start) return this.now();
+    const now = this.receipt();
+    const elapsed = now.uptime - start.uptime;
+    if (!count(start.wall) || !count(start.uptime) || !count(elapsed) || elapsed > MAX_RELAY_LIFETIME_MS ||
+      now.wall < start.wall || Math.abs(now.wall - start.wall - elapsed) > 300000) {
+      return Number.MAX_SAFE_INTEGER;
+    }
+    return Math.max(now.wall, start.wall + elapsed);
+  }
+
   private restoreRelay(): void {
     if (!this.relayVault) return;
     if (!this.saved.reading) {
@@ -1925,39 +1995,49 @@ export class AccountSession {
       const value = this.relayVault.read(this.relayBinding());
       if (value === null) return;
       const raw = JSON.parse(value) as RelayTokenResponse;
-      const cutoff = this.now() + 30000;
       const groups = parseRelayGroups(raw.relayGroups);
+      // Older records have only expiresAt. They can never acquire an extension on restore.
+      this.relayReceipt = raw.receipt ?? this.receipt();
+      const now = this.relayNow();
+      const issued = this.relayReceipt.wall;
       if (nonempty(raw.token) && raw.token.startsWith('kr1.') && raw.token.length <= 4096 &&
-        count(raw.expiresAt) && raw.expiresAt > cutoff && groups !== undefined &&
+        count(raw.expiresAt) && raw.expiresAt <= issued + MAX_RELAY_LIFETIME_MS && groups !== undefined &&
         groups.length === (raw.relayGroups as RelayGroup[]).length) {
-        const nodes = readNodeTokens(raw.nodeTokens, cutoff);
-        for (const id of Array.from(nodes.keys())) {
-          if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
+        const nodes = readNodeTokens(raw.nodeTokens, now, raw.receipt?.wall);
+        for (const [id, node] of nodes) {
+          if (relayTokenNode(node.token) !== id || nodeDeadline(node) <= now ||
+            node.expiresAtMs > issued + MAX_RELAY_LIFETIME_MS) nodes.delete(id);
         }
-        this.relay = { token: raw.token, expiresAt: raw.expiresAt, relayGroups: groups, nodeTokens: nodes };
-        if (raw.nodeTokens && Object.keys(raw.nodeTokens).length !== nodes.size) this.keepRelay();
+        const held: AccountRelayToken = {
+          token: raw.token, expiresAt: raw.expiresAt, relayGroups: groups, nodeTokens: nodes,
+        };
+        const until = raw.receipt ? validDeadline(raw.validUntil, raw.expiresAt, issued) : undefined;
+        if (until !== undefined) held.validUntil = until;
+        this.relay = held;
+        if (this.availableRelay() && raw.nodeTokens && Object.keys(raw.nodeTokens).length !== nodes.size) this.keepRelay();
         return;
       }
     } catch {
       // Unreadable or sealed for a different sign-in.
     }
-    this.removeKeptRelay();
+    this.forgetRelay();
   }
 
   private keepRelay(): void {
     if (!this.relayVault) return;
-    const held = this.relay;
-    if (held !== null && held.token.startsWith('kr1.') && this.saved.reading && !this.isSelfHosted() &&
-      held.expiresAt > this.now() + 30000) {
+    const held = this.availableRelay();
+    if (held !== null && held.token.startsWith('kr1.') && this.saved.reading && !this.isSelfHosted()) {
       try {
         const nodes: Record<string, NodeTokenResponse> = {};
-        held.nodeTokens?.forEach((node: RdCredential, id: string): void => {
-          if (node.expiresAtMs > this.now() + 30000) {
-            nodes[id] = { token: node.token, expiresAt: node.expiresAtMs };
+        const now = this.relayNow();
+        held.nodeTokens?.forEach((node: RelayNodeCredential, id: string): void => {
+          if (nodeDeadline(node) > now) {
+            nodes[id] = { token: node.token, expiresAt: node.expiresAtMs, validUntil: node.validUntil };
           }
         });
         const record: RelayTokenResponse = {
           token: held.token, expiresAt: held.expiresAt, relayGroups: held.relayGroups, nodeTokens: nodes,
+          validUntil: held.validUntil, receipt: this.relayReceipt ?? undefined,
         };
         this.relayVault.write(this.relayBinding(), JSON.stringify(record));
         return;
@@ -1980,13 +2060,28 @@ export class AccountSession {
     }
   }
 
+  /** A usable regional route can outlive the credential accepted by the main relay. */
+  private availableRelay(margin: number = LEGACY_MARGIN_MS): AccountRelayToken | null {
+    const held = this.relay;
+    if (held === null) return null;
+    const now = this.relayNow();
+    if (mainDeadline(held, margin) > now) return held;
+    if (held.nodeTokens) {
+      for (const node of held.nodeTokens.values()) {
+        if (node.validUntil !== undefined && node.validUntil > now) return held;
+      }
+    }
+    this.forgetRelay();
+    return null;
+  }
+
   get hasRelayToken(): boolean {
-    if (this.relay !== null && this.relay.expiresAt <= this.now()) this.forgetRelay();
-    return this.relay !== null;
+    return this.availableRelay(0) !== null;
   }
 
   private forgetRelay(): void {
     this.relay = null;
+    this.relayReceipt = null;
     this.removeKeptRelay();
   }
 
@@ -1996,30 +2091,33 @@ export class AccountSession {
   }
 
   get usableRelayToken(): AccountRelayToken | null {
-    if (this.relay !== null && this.relay.expiresAt <= this.now() + 30000) this.forgetRelay();
-    return this.relay !== null && this.relayTokenUsable(this.relay) ? this.relay : null;
+    const held = this.availableRelay();
+    return held !== null && this.relayTokenUsable(held) ? held : null;
   }
 
   relayTokenUsable(held: AccountRelayToken): boolean {
-    return held.expiresAt - 30000 > this.now() && !this.refusedCredentials.has(held.token) &&
+    return mainDeadline(held) > this.relayNow() && !this.refusedCredentials.has(refusalKey(held.token)) &&
       this.relayTokenAllowed?.() !== false;
   }
 
   isCurrentAccess(token: string): boolean {
     return this.access !== null && this.access.accessToken === token &&
-      this.access.expiresAt > this.now() && !this.refusedCredentials.has(token);
+      this.access.expiresAt > this.now() && !this.refusedCredentials.has(refusalKey(token));
   }
 
   /** A refusal applies to every dial, including those sharing an exchange already in flight. */
   refuseRelayCredential(token: string, expiresAt?: number): void {
     if (!token) return;
-    if (expiresAt !== undefined) this.refusedCredentials.set(token, expiresAt);
+    if (expiresAt !== undefined) this.refusedCredentials.set(refusalKey(token), expiresAt);
     if (this.relay !== null && this.relay.token === token) {
-      this.refusedCredentials.set(token, this.relay.expiresAt);
+      this.refusedCredentials.set(refusalKey(token), mainDeadline(this.relay, 0));
+      // An opaque legacy credential has no local record or node grants. It can share
+      // an existing exchange for its one retry, but the refused value still cannot return.
+      if (this.relayReceipt !== null) this.exchanging = null;
       this.forgetRelay();
       this.onRelayTokenChanged?.();
     } else if (this.access?.accessToken === token) {
-      this.refusedCredentials.set(token, this.access.expiresAt);
+      this.refusedCredentials.set(refusalKey(token), this.access.expiresAt);
       this.access = null;
     }
   }
@@ -2029,18 +2127,19 @@ export class AccountSession {
     return this.nodeCredential(id)?.token ?? null;
   }
 
-  nodeCredential(id: string): RdCredential | null {
+  nodeCredential(id: string): RelayNodeCredential | null {
     if (this.saved.reading === null || this.relayTokenAllowed?.() === false) {
       return null;
     }
-    const held = this.relay?.nodeTokens?.get(id);
-    return held !== undefined && held.expiresAtMs - 30000 > this.now() ? held : null;
+    const held = this.availableRelay()?.nodeTokens?.get(id);
+    return held !== undefined && nodeDeadline(held) > this.relayNow() ? held : null;
   }
 
   /** A refusal can arrive after a renewal replaced the token used for this dial. */
-  dropNodeToken(id: string, sent: RdCredential): boolean {
-    this.refusedCredentials.set(sent.token, sent.expiresAtMs);
+  dropNodeToken(id: string, sent: RelayNodeCredential): boolean {
+    this.refusedCredentials.set(refusalKey(sent.token), sent.validUntil ?? sent.expiresAtMs);
     if (this.relay?.nodeTokens?.get(id)?.token !== sent.token) return false;
+    this.exchanging = null;
     this.relay.nodeTokens.delete(id);
     this.keepRelay();
     return true;
@@ -2089,7 +2188,7 @@ export class AccountSession {
       // Only the fixed main relay can fall back to the current access credential.
       const current = await this.accessToken(refused);
       if (generation !== this.generation) return null;
-      if (this.refusedCredentials.has(current)) {
+      if (this.refusedCredentials.has(refusalKey(current))) {
         this.refuseRelayCredential(current);
         return null;
       }
@@ -2136,14 +2235,15 @@ export class AccountSession {
           if (expiry <= now) this.refusedCredentials.delete(token);
         }
         const previous = this.relay;
-        if (result !== null && this.relayTokenUsable(result)) {
+        if (result !== null && mainDeadline(result) > now && !this.refusedCredentials.has(refusalKey(result.token))) {
           result.nodeTokens?.forEach((node: RdCredential, id: string): void => {
-            if (this.refusedCredentials.has(node.token)) result.nodeTokens?.delete(id);
+            if (this.refusedCredentials.has(refusalKey(node.token))) result.nodeTokens?.delete(id);
           });
           this.relay = result;
+          // Preserve the legacy clock when a transport has neither scoped grants nor an uptime source.
+          const scoped = result.token.startsWith('kr1.') || result.validUntil !== undefined || result.nodeTokens !== undefined;
+          this.relayReceipt = scoped || this.renewal !== null ? this.receipt() : null;
           this.keepRelay();
-        } else if (this.usableRelayToken === null) {
-          if (this.relay !== null) this.forgetRelay();
         }
         if (previous?.token !== this.relay?.token) this.onRelayTokenChanged?.();
         return generation === this.generation ? this.usableRelayToken : null;
@@ -2153,6 +2253,8 @@ export class AccountSession {
         }
       }
     } catch (error) {
+      if (generation === this.generation && this.hasRelayToken &&
+        !(error instanceof AccountError && SIGN_IN_ENDS.includes(error.code))) return this.usableRelayToken;
       this.handleError(error as Error, generation);
       return null;
     }
@@ -2587,6 +2689,7 @@ export class AccountSession {
   private advanceGeneration(keepStoredRelay: boolean = false): number {
     if (!keepStoredRelay) this.removeKeptRelay();
     this.relay = null;
+    this.relayReceipt = null;
     this.refusedCredentials.clear();
     this.refreshing = null;
     this.exchanging = null;

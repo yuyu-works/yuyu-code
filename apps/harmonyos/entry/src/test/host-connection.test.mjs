@@ -90,6 +90,21 @@ test('account discovery includes known keys, uses only the main origin and disab
   assert.equal(f.requests[0].options.maxLimit, 64 * 1024);
 });
 
+test('discovery retires a refused credential even when another relay lists hosts', async () => {
+  const f = discoveryFixture();
+  const refused = [];
+  f.account.refuseRelayCredential = value => refused.push(value);
+  f.account.relayToken = async () => ({ token: 'kr1.discovery' });
+  f.regions.discoveryEndpoints = () => [
+    { url: kit.RELAY_URL }, { url: 'https://hk.yuyu-code-relay.anzhiyu.com' },
+  ];
+  f.respond = async url => url === kit.RELAY_URL + '/v1/hosts'
+    ? { responseCode: 403, result: '' } : { responseCode: 200, result: '{"hosts":[]}' };
+  await f.refresh([]);
+  assert.equal(f.state().status, 'ready');
+  assert.deepEqual(refused, ['kr1.discovery']);
+});
+
 test('main discovery transport rejects every non-main origin before sending credentials', async () => {
   const f = discoveryFixture();
   for (const origin of ['https://owner.example', kit.RELAY_URL + '/other', kit.RELAY_URL + '.invalid']) {

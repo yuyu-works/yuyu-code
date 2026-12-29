@@ -2927,6 +2927,34 @@ test('a signed-in connection distinguishes token outages from sign-out', async (
   }
 });
 
+for (const pending of [true, false]) {
+  test(`a node with its own credential answers before a main token outage (pending=${pending})`, async t => {
+    const { HostConnection, host, deviceKey } = await connectionFixture();
+    const origin = 'https://203.0.113.21:7443';
+    const pin = encodeBase64Url(new Uint8Array(32).fill(9));
+    const token = 'kr2.' + encodeBase64Url(utf8Encode('{"n":"s-1"}')) + '.AA';
+    const renewal = Promise.withResolvers();
+    if (!pending) renewal.resolve(null);
+    const { calls, dialer } = dialerFixture(() => new HostClosedError('offline'));
+    const link = new HostConnection(dialer, {
+      getAccount: () => 'account',
+      prepareRelayToken: () => renewal.promise,
+      getSponsorNode: url => url === origin ? { id: 's-1', pin, token, independent: true } : null,
+      resolveRelayTargets: (_, options) => options.includeOfficial
+        ? [{ origin: MAIN, sendsToken: true, pin: null }, { origin, sendsToken: true, isSponsor: true, pin }] : [],
+    }, { onDisconnect() {}, onReceive() {}, onVerificationCode() {} });
+    t.after(() => link.disconnect());
+    const result = link.prepareRelay(host, deviceKey, { timeoutMs: 2000 }).catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeRenewal = calls.slice();
+    renewal.resolve(null);
+    const failure = await result;
+    assert.deepEqual(beforeRenewal, [{ origin, hostId: host.relay.id, token }]);
+    assert.equal(failure.reason, 'offline', 'the node answered, so a missing main token is not the failure');
+    assert.equal(calls.length, 1);
+  });
+}
+
 test('a delayed relay rechecks authorization and never gets main-only access', async () => {
   const { HostConnection, host, deviceKey } = await connectionFixture();
   const region = 'https://hk.yuyu-code-relay.anzhiyu.com';

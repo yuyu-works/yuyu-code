@@ -937,7 +937,11 @@ class RelayRegionStore {
     const region = this.sponsorInUse(origin);
     if (region === null || region.pin === null) return null;
     const node = accountSession.nodeCredential(region.id);
-    return node === null ? null : { id: region.id, pin: region.pin, token: node.token, expiresAtMs: node.expiresAtMs };
+    if (node === null) return null;
+    return {
+      id: region.id, pin: region.pin, token: node.token, expiresAtMs: node.validUntil ?? node.expiresAtMs,
+      independent: accountSession.usableRelayToken === null, sessionGeneration: accountSession.sessionGeneration,
+    };
   }
 
   /** Whether `origin` is a sponsor node while the user keeps to the official ones. */
@@ -1347,7 +1351,8 @@ class RelayRegionStore {
   /** A relay dial try ended: an unreachable official relay records cooldown and refreshes the list. */
   dialed(origin: string, attempt: RelayAttempt, sent?: SponsorNode): void {
     if (attempt === 'refusedNodeToken') {
-      if (sent && accountSession.dropNodeToken(sent.id, sent)) this.askNodeTokens([sent.id]);
+      if (sent && (sent.sessionGeneration === undefined || sent.sessionGeneration === accountSession.sessionGeneration) &&
+        accountSession.dropNodeToken(sent.id, sent)) this.askNodeTokens([sent.id]);
       return;
     }
     if (attempt === 'joined' && origin !== RELAY_URL && (this.isOfficialOrigin(origin) || this.isSponsorOrigin(origin))) {
@@ -1623,7 +1628,7 @@ class RelayRegionStore {
           accountSession.relayGroups.includes(group);
       },
       refused: (): void => {
-        if (generation === accountSession.sessionGeneration) accountSession.refuseRelayCredential(token, scoped?.expiresAt);
+        if (generation === accountSession.sessionGeneration) accountSession.refuseRelayCredential(token, scoped?.validUntil ?? scoped?.expiresAt);
       },
     };
   }
@@ -2377,10 +2382,11 @@ class RelayRegionStore {
     }
     this.lastListAttempt = this.now();
     const session = accountSession.sessionGeneration;
-    const credential = accountSession.hasRelayToken ? await accountSession.relayToken() : null;
+    const credential = accountSession.hasRelayToken && accountSession.usableRelayToken !== null
+      ? await accountSession.relayToken() : null;
     if (session !== accountSession.sessionGeneration || !this.foreground || !this.officialActive()) return;
     const read = this.rdAccount()
-      ? this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.expiresAt } : null)
+      ? this.rd.begin(credential ? { token: credential.token, expiresAtMs: credential.validUntil ?? credential.expiresAt } : null)
       : null;
     const authToken = read ? read.credential.token : (!this.officialOnly && credential ? credential.token : null);
     const mainEtag = read
@@ -2486,6 +2492,8 @@ class RelayRegionStore {
     const answer = await this.fetchSignedRegionsFrom(origin, pin, ifNoneMatch, read, effectiveAuthToken);
     const current = (): boolean => this.foreground && this.officialActive() &&
       generation === accountSession.sessionGeneration && (!read || this.rd.live(read));
+    if (isMain && effectiveAuthToken && generation === accountSession.sessionGeneration &&
+      (answer?.status === 401 || answer?.status === 403)) accountSession.refuseRelayCredential(effectiveAuthToken);
     if (answer === null || !current()) return false;
     if (isMain && answer.status === 304 && this.list !== null && this.list.serial >= this.serial) {
       this.lastListSuccess = this.now();

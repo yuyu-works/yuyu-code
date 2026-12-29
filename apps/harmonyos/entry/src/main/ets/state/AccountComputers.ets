@@ -207,8 +207,15 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
         pinByOrigin.set(node.url, node.pin);
       }
     }
-    const fetchNode = (origin: string, tok: string): Promise<HostsResponse | null> =>
-      fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined);
+    const fetchNode = async (origin: string, tok: string): Promise<HostsResponse | null> => {
+      if (!current() || !relayRegions.relayOn) return null;
+      const reply = await fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined);
+      // One successful read must not mask another relay rejecting the credential.
+      if (current() && ((usedScoped && reply?.status === 401) || reply?.status === 403)) {
+        accountSession.refuseRelayCredential(tok);
+      }
+      return reply;
+    };
     // Query all verified account relays (including paired hosts for merge and auto-heal).
     let result = await collectAccountHosts(queryNodes, credential, [], fetchNode);
     if (result.kind === 'signedOut' && current() && relayRegions.relayOn) {
@@ -218,7 +225,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       if (!current()) return null;
       if (renewed !== null && renewed !== credential && relayRegions.relayOn) {
         result = await collectAccountHosts(queryNodes, renewed, [], fetchNode);
-        if (result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
+        if (!usedScoped && result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
       }
     }
     if (result.kind === 'listed') {

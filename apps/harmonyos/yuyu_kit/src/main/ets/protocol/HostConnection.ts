@@ -97,7 +97,11 @@ export interface ResolveRelayOptions {
 }
 
 /** A sponsor node this device may dial now. */
-export interface SponsorNode extends SponsorTarget, RdCredential {}
+export interface SponsorNode extends SponsorTarget, RdCredential {
+  /** This node's grant is still good after the main credential ran out. */
+  independent?: boolean;
+  sessionGeneration?: number;
+}
 
 // The owner can finish while the account is still silent. A failure on either side
 // leaves the other in the race, and two simultaneous joins must not leak a socket.
@@ -1191,7 +1195,7 @@ export class HostConnection {
     this.options.onRelayDrain?.(origin, official, probe);
   }
 
-  /** Rank official endpoints only after their token arrives. Owner relays need no credential. */
+  /** Owner relays and independently authorized nodes need not wait for the main token. */
   private async openRelayTransport(
     endpoint: PairedHost,
     options: PrepareRelayOptions,
@@ -1495,7 +1499,17 @@ export class HostConnection {
         });
       };
 
-      const official = async (request: Promise<string | null>, split: boolean): Promise<RelayDialResult> => {
+      const readyWithoutMain = (): RelayEndpoint[] => {
+        if (allowed() && this.options.getSponsorNode) {
+          const ready = ranked(true).filter(ep => !ep.sendsToken ||
+            (ep.node !== undefined && this.options.getSponsorNode?.(ep.origin)?.independent === true));
+          if (ready.some(ep => ep.node !== undefined)) return ready;
+        }
+        return ranked(false);
+      };
+      const official = async (request: Promise<string | null>, started: RelayEndpoint[]): Promise<RelayDialResult> => {
+        const split = started.length > 0;
+        const untried = (ep: RelayEndpoint): boolean => !started.some(early => early.origin === ep.origin);
         const missingCredential = (): RelayDialResult => {
           const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
           if (account && allowed() && !split && !race.signal.aborted && !this.pairing && !ranked(false).length) {
@@ -1505,13 +1519,14 @@ export class HostConnection {
         };
         const targets = (): RelayEndpoint[] => {
           const list = ranked(allowed());
-          return split ? list.filter(ep => ep.sendsToken) : list;
+          return split ? list.filter(ep => ep.sendsToken && untried(ep)) : list;
         };
         let token = await prepare(request);
         if (token === null) {
-          if (split || race.signal.aborted || timeout() === 0) return { kind: 'unreachable' };
-          const owners = ranked(false);
-          if (owners.length) return runDial(owners, null);
+          if (race.signal.aborted || timeout() === 0) return { kind: 'unreachable' };
+          const ready = readyWithoutMain().filter(untried);
+          if (ready.length) return runDial(ready, null);
+          if (split) return { kind: 'unreachable' };
           if (this.options.getAccount && !this.options.getAccount()) {
             throw new Error('Signed out of Yuyu Code account');
           }
@@ -1537,19 +1552,19 @@ export class HostConnection {
       let result: RelayDialResult;
       try {
         if (!hasOfficial || !fetchToken) {
-          const ownTargets = ranked(false);
-          if (!ownTargets.length) return null;
-          result = await runDial(ownTargets, null);
+          const ready = readyWithoutMain();
+          if (!ready.length) return null;
+          result = await runDial(ready, null);
         } else {
           const request = fetchToken();
-          // A token already in hand preserves the normal mixed ranking. Only split
-          // off the owner when the lookup is still pending on the next microtask.
+          // Keep the mixed ranking when a token is in hand. Other credentials can
+          // already be used if the main lookup is still pending on the next microtask.
           const pending = (owns.length > 0 || this.options.resolveRelayTargets !== undefined) &&
             await Promise.race([request, Promise.resolve(undefined)]).catch(() => null) === undefined;
-          const owners = pending ? ranked(false) : [];
-          result = owners.length
-            ? await firstRelayJoined(runDial(owners, null), official(request, true))
-            : await official(request, false);
+          const ready = pending ? readyWithoutMain() : [];
+          result = ready.length
+            ? await firstRelayJoined(runDial(ready, null), official(request, ready))
+            : await official(request, ready);
         }
       } finally {
         detach();
@@ -1606,11 +1621,20 @@ export class HostConnection {
       throw new RelayDialCancelledError();
     }
     sent.set(target, node);
-    return this.dialer.dialRelay(target.origin, relayId, node.token,
+    const transport = await this.dialer.dialRelay(target.origin, relayId, node.token,
       (origin: string): void => this.relayDrained(origin, true), undefined,
       { timeoutMs, signal, sponsor: { id: node.id, pin: node.pin },
-        canSend: (): boolean => this.options.isOfficialRelayAllowed?.() !== false &&
-          this.options.getSponsorNode?.(target.origin)?.token === node.token });
+        canSend: (): boolean => {
+          const live = this.options.getSponsorNode?.(target.origin);
+          return this.options.isOfficialRelayAllowed?.() !== false && live != null && live.token === node.token &&
+            live.id === node.id && live.pin === node.pin && live.sessionGeneration === node.sessionGeneration;
+        } });
+    // A node can join before the main lookup returns, including while the user disables it.
+    if (this.options.isRelayBarred?.(target.origin) === true || this.options.isOfficialRelayAllowed?.() === false) {
+      transport.close();
+      throw new RelayDialCancelledError();
+    }
+    return transport;
   }
 
   private sortFallbackEndpoints(list: RelayEndpoint[]): RelayEndpoint[] {

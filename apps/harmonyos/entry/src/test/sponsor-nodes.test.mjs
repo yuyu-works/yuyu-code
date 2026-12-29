@@ -210,6 +210,29 @@ test('a node token that ran out is not sent, and nothing else is in its place', 
   assertTokensKept(f);
 });
 
+test('an independently valid sponsor can still dial while the expired main credential is unavailable', async () => {
+  const f = await setup();
+  const exchange = f.exchange;
+  const until = f.wall + 12 * 3600000;
+  f.exchange = () => {
+    const answer = exchange();
+    answer.nodeTokens[nodeA.id].validUntil = until;
+    return answer;
+  };
+  await f.account.renewRelayToken();
+  f.wall += 3600000;
+  f.exchangeFails = true;
+  f.options.prepareRelayToken = async () => null;
+  const result = await f.dial();
+  assert.equal(result.reason, 'offline');
+  assert.deepEqual(f.dials.map(dial => dial.origin), [nodeA.origin]);
+  assert.equal(nodeOf(f.dials[0].token), nodeA.id);
+  const node = f.store.sponsorNode(nodeA.origin);
+  assert.equal(node.expiresAtMs, until);
+  f.store.dialed(nodeA.origin, 'refusedNodeToken', { ...node, sessionGeneration: node.sessionGeneration - 1 });
+  assert.equal(f.account.nodeToken(nodeA.id), node.token);
+});
+
 test('a node that refuses its token loses that one alone, and the account token is not renewed for it', async () => {
   const f = await setup();
   const refusedTokens = [];
