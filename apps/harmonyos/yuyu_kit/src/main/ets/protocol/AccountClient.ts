@@ -234,6 +234,7 @@ export interface AccountRelayToken {
   expiresAt: number;
   validUntil?: number;
   serverTime?: number;
+  emptyNodeTable?: boolean;
   /** Relay groups authorized by the relay token (or response payload). */
   relayGroups?: RelayGroup[];
   /** The tokens made for one node each, by the node's region id. */
@@ -1019,6 +1020,9 @@ export class AccountService {
     } else if (raw.token.startsWith('kr1.')) {
       result.relayGroups = effectiveRelayGroups(relayTokenGroups(raw.token));
     }
+    // A nonempty table remains authoritative even if all its entries fail validation.
+    if (raw.nodeTokens === undefined || (raw.nodeTokens !== null && typeof raw.nodeTokens === 'object' &&
+      !Array.isArray(raw.nodeTokens) && Object.keys(raw.nodeTokens).length === 0)) result.emptyNodeTable = true;
     const nodes = readNodeTokens(raw.nodeTokens, now, now);
     // Only one that names the node it was listed under may go there.
     for (const id of Array.from(nodes.keys())) {
@@ -2377,6 +2381,23 @@ export class AccountSession {
         }
         const previous = this.relay;
         if (result !== null && mainDeadline(result) > now && !this.isRelayCredentialRefused(result.token)) {
+          if (result.emptyNodeTable && previous?.nodeTokens) {
+            const oldNow = this.relayNow();
+            const kept = new Map<string, RelayNodeCredential>();
+            for (const [id, node] of previous.nodeTokens) {
+              if (nodeDeadline(node) <= oldNow || this.isRelayCredentialRefused(node.token)) continue;
+              // Translate the remaining duration if this reply lacks a usable server Date.
+              const next: RelayNodeCredential = {
+                token: node.token, expiresAtMs: Math.max(1, now + (node.expiresAtMs - oldNow)),
+              };
+              if (node.validUntil !== undefined) {
+                next.validUntil = now + (node.validUntil - oldNow);
+                result.serverTime = now;
+              }
+              kept.set(id, next);
+            }
+            if (kept.size > 0) result.nodeTokens = kept;
+          }
           result.nodeTokens?.forEach((node: RdCredential, id: string): void => {
             if (this.isRelayCredentialRefused(node.token)) result.nodeTokens?.delete(id);
           });

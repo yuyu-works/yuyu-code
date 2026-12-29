@@ -1770,6 +1770,26 @@ test('a wall clock jump cannot erase a refusal while a replaced credential is in
   assert.ok(f.session.isRelayCredentialRefused(response.token));
 });
 
+test('only a completely empty node table preserves previous grants, with the original deadlines', async () => {
+  for (const table of ['empty', 'missing', 'partial', 'malformed', 'refused']) {
+    const { f, response } = await withRelay(true);
+    const now = f.now;
+    if (table === 'refused') f.session.dropNodeToken('east', f.session.nodeCredential('east'));
+    f.now += 60000;
+    const nodes = table === 'missing' ? undefined : table === 'partial' ? { west: response.nodeTokens.west }
+      : table === 'malformed' ? { bad: response.nodeTokens.west } : {};
+    f.respond = () => ({ status: 200, body: JSON.stringify({ ...response, token: 'kr1.next', nodeTokens: nodes }) });
+    await f.session.renewRelayToken();
+    const expected = table === 'empty' || table === 'missing' ? response.nodeTokens.east.token : null;
+    assert.equal(f.session.nodeToken('east'), expected);
+    const restored = f.reopen();
+    assert.equal(restored.nodeToken('east'), expected);
+    assert.equal(restored.nodeToken('west'), table === 'malformed' ? null : response.nodeTokens.west.token);
+    f.now = now + 12 * 3600000;
+    assert.equal(restored.nodeToken('east'), null);
+  }
+});
+
 test('the account Date and elapsed time govern renewal and each independent deadline after restart', async () => {
   const hour = 3600000;
   const server = 1700000000000;
