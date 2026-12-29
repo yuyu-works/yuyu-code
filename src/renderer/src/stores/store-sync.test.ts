@@ -8824,7 +8824,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     it('limits rereads and prioritizes visible cards after the gap boundary', async () => {
       const host = farHost()
-      host.add('S', Array.from({ length: PAGE }, (_, i) => tool(`run${i}`, 'in_progress')))
+      host.add(
+        'S',
+        Array.from({ length: PAGE }, (_, i) => tool(`run${i}`, 'in_progress')),
+      )
       const view = await shown('S', 1)
       const { registerThreadViewport } = await import('./thread-refresh')
       const release = registerThreadViewport('S', () => [
