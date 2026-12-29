@@ -83,3 +83,16 @@ it('stops an approved executable plugin but asks again before restarting it', as
   expect(await send(true)).toHaveLength(1)
   expect(await b.host().plugins.list()).toMatchObject([{ enabled: false }])
 })
+
+it('keeps local projects without asking about a remote project change', async () => {
+  const { send, installed } = await computers()
+  const projects = { mode: 'only' as const, paths: ['/work/notes'] }
+  expect(await send({ ...server, projects })).toEqual([])
+  expect(installed().projects).toBeUndefined()
+  const second = { ...projects, paths: ['/work/books'] }
+  expect(await send({ ...server, projects: second })).toEqual([])
+  expect(installed().projects).toBeUndefined()
+  const spec = { type: 'stdio' as const, command: 'different', args: [], env: [] }
+  expect(await send({ ...server, spec, projects })).toHaveLength(1)
+  expect(installed().spec).toEqual(server.spec)
+})

@@ -354,7 +354,7 @@ export interface GateEvaluationOptions {
   change?: { previous: unknown; local: unknown; incoming: unknown }
 }
 
-/** A stop can replace its own approval, never approve new code or authorize a restart. */
+/** Compare the approved version and what actually runs here before carrying a decision. */
 function canCarryApproval(
   entry: StoredApprovalEntry,
   candidate: ExecutableCandidate,
@@ -370,10 +370,21 @@ function canCarryApproval(
   if (!before || before.kind !== kind || entry.checksum !== executableCandidateChecksum(before)) {
     return false
   }
-  if (canonicalJson(local) !== canonicalJson(previous)) return false
-  const flag = kind === 'mcp_stdio' ? 'on' : 'enabled'
   const old = previous as Record<string, unknown>
-  return old[flag] === true && canonicalJson({ ...old, [flag]: false }) === canonicalJson(incoming)
+  const next = incoming as Record<string, unknown>
+  if (!local || typeof local !== 'object') return false
+  // Applying an MCP update always keeps this computer's own project paths.
+  const here = kind === 'mcp_stdio' ? { ...local, projects: old.projects } : local
+  if (canonicalJson(here) !== canonicalJson(old)) return false
+  if (
+    kind === 'mcp_stdio' &&
+    canonicalJson(old.projects) !== canonicalJson(next.projects) &&
+    canonicalJson({ ...old, projects: next.projects }) === canonicalJson(next)
+  ) {
+    return true
+  }
+  const flag = kind === 'mcp_stdio' ? 'on' : 'enabled'
+  return old[flag] === true && canonicalJson({ ...old, [flag]: false }) === canonicalJson(next)
 }
 
 /**
