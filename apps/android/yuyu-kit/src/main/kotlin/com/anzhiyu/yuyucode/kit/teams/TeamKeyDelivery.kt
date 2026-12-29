@@ -10,6 +10,7 @@ internal class TeamKeyDelivery(
     private val store: TeamStore,
     private val login: YuyuAccount.Session,
     private val place: TeamPlace,
+    private val roster: DeliveryRoster?,
 ) {
     private fun slot(device: String, epoch: Long) = "${SavedTeam.handedName(place.project, device)}/$epoch"
 
@@ -17,17 +18,17 @@ internal class TeamKeyDelivery(
         (session.saved.conflicts[slot(device, epoch)] ?: 0) >= MAX_CONFLICTS
 
     /** False leaves the unacknowledged items pending. Only a successful receipt advances handed. */
-    suspend fun send(batch: List<SealedKey>, recheck: Boolean, split: Boolean = false): Boolean {
+    suspend fun send(batch: List<SealedKey>, split: Boolean = false): Boolean {
         val retry = split || batch.any { slot(it.deviceId, it.epoch!!) in session.saved.conflicts }
-        if (recheck || retry) verify(batch, refreshRoster = retry)
+        if (place.project != null || retry) verify(batch, refreshRoster = retry)
         try {
             api.handOver(place, TeamIds.text(session.deviceId!!), batch, login)
         } catch (e: TeamCallException.Refused) {
             if (e.status != 409 || e.code != TeamCallException.CONFLICT) throw e
             if (batch.size > 1) {
                 val middle = batch.size / 2
-                val first = send(batch.subList(0, middle), recheck = true, split = true)
-                val second = send(batch.subList(middle, batch.size), recheck = true, split = true)
+                val first = send(batch.subList(0, middle), split = true)
+                val second = send(batch.subList(middle, batch.size), split = true)
                 return first && second
             }
             // A change of authority also yields a conflict. Never count it against this recipient.
@@ -55,14 +56,12 @@ internal class TeamKeyDelivery(
 
     private suspend fun verify(batch: List<SealedKey>, refreshRoster: Boolean) {
         api.beforeDelivery(login)
-        if (refreshRoster) {
-            // Suspension and device status can change without either signed history advancing.
-            val roster = DeliveryRoster(api.members(session.id), api.devices(session.id))
-            val devices = session.ledger!!.state!!.devices
-            fun allowed(id: String) = devices[TeamIds.hex(id)]?.let { roster.allows(id, it) } == true
-            if (!allowed(TeamIds.text(session.deviceId!!)) || batch.any { !allowed(it.deviceId) }) {
-                throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
-            }
+        // An immediate handoff has no directory read of its own. A split needs a new one.
+        val current = if (roster != null && !refreshRoster) roster else DeliveryRoster(api.members(session.id), api.devices(session.id))
+        val devices = session.ledger!!.state!!.devices
+        fun allowed(id: String) = devices[TeamIds.hex(id)]?.let { current.allows(id, it) } == true
+        if (!allowed(TeamIds.text(session.deviceId!!)) || batch.any { !allowed(it.deviceId) }) {
+            throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
         }
         if (!matches(null) || (place.project != null && !matches(place.project)) ||
             api.keyTasks(session.id).any { it.project == null || it.project == place.project }

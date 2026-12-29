@@ -173,6 +173,24 @@ class TeamProjectBackfillTest {
     fun aPeerWaitsForProjectWritesToResume() = runTest { pauseAndResume(approvedHere = false) }
 
     @Test
+    fun theApproverRechecksAProjectBeforeAnImmediateHandoff() = runTest {
+        replace(approvedHere = true)
+        team.demand("restore", project)
+        val destination = "/projects/${project.id}/envelopes"
+        holder.app.refresh()
+        assertTrue(world.asked.none { it.endsWith(destination) })
+        team.tasks.clear()
+        world.disabledAccount = old.person.account
+        holder.app.tend(team.id)
+        assertTrue(world.asked.none { it.endsWith(destination) })
+        world.disabledAccount = null
+        project.remove(old.person)
+        holder.app.tend(team.id)
+        assertTrue(world.asked.none { it.endsWith(destination) })
+        assertTrue(team.handedOver.none { it.first == project.id })
+    }
+
+    @Test
     fun theApproverAlsoWaitsForProjectWritesToResume() = runTest { pauseAndResume(approvedHere = true) }
 
     private suspend fun pauseAndResume(approvedHere: Boolean) {

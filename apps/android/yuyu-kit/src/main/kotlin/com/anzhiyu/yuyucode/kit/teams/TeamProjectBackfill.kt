@@ -93,7 +93,7 @@ internal class TeamProjectBackfill(
         api.beforeDelivery(login)
         val state = project.state!!
         val batch = ArrayList<SealedKey>()
-        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(session.id, id))
+        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(session.id, id), roster)
         val remaining = progress.pending.toMutableSet()
         val completed = HashSet<String>()
         for (hex in progress.pending) {
@@ -134,7 +134,7 @@ internal class TeamProjectBackfill(
             if (batch.size == TeamUpkeep.MAX_KEYS) break
         }
         if (batch.isEmpty() && remaining == progress.pending) return
-        if (batch.isNotEmpty() && !delivery.send(batch, recheck = true)) return
+        if (batch.isNotEmpty() && !delivery.send(batch)) return
         // Once a recipient is complete the cursor prevents rediscovery. Only partial batches
         // need a record of the exact epochs that have already been accepted.
         val handed = session.saved.handed.toMutableMap()

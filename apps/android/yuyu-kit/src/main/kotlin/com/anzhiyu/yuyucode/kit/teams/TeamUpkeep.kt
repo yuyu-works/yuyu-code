@@ -21,6 +21,7 @@ internal class TeamUpkeep(
     private val api: TeamApi,
     private val store: TeamStore,
     private val sync: TeamSync,
+    private val roster: DeliveryRoster? = null,
 ) {
     private val team = session.id
     private val loginAtStart = api.currentLogin
@@ -57,15 +58,19 @@ internal class TeamUpkeep(
     private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
         // The approver and a peer must wait for the same grant review to finish.
         if (project != null && sync.writesPaused(project)) return
+        if (project != null && roster != null) {
+            val view = session.saved.view
+            if (view.rekeyingSinceMs != null || view.projects.any { it.id == project && it.rekeyingSinceMs != null }) return
+        }
         val sealed = earlierKeys(session, device.account, project, session.ledger!!.state!!, id, device.keys(), device.added)
         if (sealed.isEmpty()) return
         if (isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
         val login = loginAtStart ?: throw TeamCallException.SignInNeeded()
-        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project))
+        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project), roster)
         val ready = sealed.filterNot { delivery.deferred(id, it.epoch!!) }
         var complete = ready.size == sealed.size
         for (part in ready.chunked(MAX_KEYS)) {
-            if (!delivery.send(part, recheck = false)) complete = false
+            if (!delivery.send(part)) complete = false
         }
         if (!complete) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
     }

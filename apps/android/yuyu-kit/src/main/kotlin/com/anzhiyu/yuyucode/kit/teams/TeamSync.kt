@@ -277,7 +277,7 @@ internal class TeamSync(
         ) {
             TeamProjectBackfill(account, session, api, store, login, roster).run(grants.keys, ::writesPaused)
             if (api.isCurrent(login)) {
-                TeamUpkeep(account, session, api, store, this).handOverPending(grants.keys)
+                TeamUpkeep(account, session, api, store, this, roster).handOverPending(grants.keys)
             }
         }
         withdrawn[null] = openWithdrawals(null, listOfNotNull(state.publications[withdrawalsOf(null)]?.version))
