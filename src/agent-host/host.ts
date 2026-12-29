@@ -13840,9 +13840,10 @@ export class AgentHost {
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
       'permissions.respond': async (
-        { sessionId, requestId, optionId, note, answers, values },
+        { sessionId, requestId, version, optionId, note, answers, values },
         { device },
       ) => {
+        if (version !== undefined) this.sessions.checkPermissionVersion(sessionId, requestId, version)
         const answer = answers
           ? { answers }
           : values

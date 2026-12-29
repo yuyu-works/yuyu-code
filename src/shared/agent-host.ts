@@ -4580,6 +4580,7 @@ export interface HostContract
     params: {
       sessionId: string
       requestId: string
+      version?: number
       optionId?: string
       note?: string
       answers?: QuestionAnswer[]

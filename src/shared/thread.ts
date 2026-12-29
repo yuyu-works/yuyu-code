@@ -3240,6 +3240,8 @@ export function askedAccessOf(request: {
 }
 
 export interface PendingPermission {
+  /** Revision of this prompt on the computer handling the answer. Older hosts omit it. */
+  version?: number
   /** Additional details shortened by the host. Older hosts omit the list. */
   clippedDetails?: ('content' | 'locations')[]
   requestId: string

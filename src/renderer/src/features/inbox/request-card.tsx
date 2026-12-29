@@ -54,7 +54,6 @@ import {
 } from '@renderer/features/session/entries/approval-text'
 import {
   answeredBy,
-  respondToPermission,
   respondToQuestions,
 } from '@renderer/features/session/entries/helpers'
 import { isRealCommandInput } from '@renderer/features/session/entries/raw-params'
@@ -74,7 +73,8 @@ import {
 } from '@renderer/lib/protected-surface'
 import { basename } from '@renderer/lib/format'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { hostPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { formatShortcut, isMac } from '@renderer/lib/platform'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -96,6 +96,7 @@ import {
   openRequestSession,
   isCurrentRequest,
   requestWasReplaced,
+  requestInstance,
   useInboxRequestsStore,
   refreshSessionRequests,
 } from './use-requests'
@@ -105,6 +106,7 @@ import {
   type InboxEntryItem,
   type InboxRequestItem,
 } from './requests-model'
+import { clearSentDraft, respondWithInboxNote } from './use-inbox-note'
 import './request-card-more.css'
 
 const OPTS_GLIDE = rowGlide('.k-ib-opt', '[data-picked]')
@@ -172,6 +174,23 @@ function toolIconOf(kind: ToolKind): IconSvgElement {
   }
 }
 
+function useRequestProject(current: InboxRequestItem | null, requests: readonly InboxRequestItem[]) {
+  const projects = useProjectsStore((s) => s.projects)
+  if (!current || (current.source !== 'task' && current.summary.scratch)) return ''
+  const path = hostPath(current.projectPath)
+  const siblings = [
+    ...projects.filter((p) => hostOfPath(p.path) === current.hostId).map((p) => hostPath(p.path)),
+    ...requests.filter((r) => r.hostId === current.hostId).map((r) => hostPath(r.projectPath)),
+  ].filter((p) => p !== path && basename(p) === basename(path))
+  if (!siblings.length) return basename(path)
+  const parts = path.split(/[\\/]/)
+  for (let n = 2; n < parts.length; n++) {
+    const suffix = parts.slice(-n).join('/')
+    if (!siblings.some((p) => p.split(/[\\/]/).slice(-n).join('/') === suffix)) return suffix
+  }
+  return path
+}
+
 export function RequestCard({
   requests,
   anchorRef,
@@ -225,6 +244,7 @@ export function RequestCard({
   }, [currentIndex, requests, target, open, setActiveKey, closeCard])
 
   const current = currentIndex >= 0 ? requests[currentIndex]! : null
+  const project = useRequestProject(current, requests)
 
   const { ref: popRef, pause, handlers } = useRequestPause(current)
   const [lastAnswered, setLastAnswered] = useState<UndoRecord | null>(null)
@@ -259,7 +279,9 @@ export function RequestCard({
   }, [open, lastAnswered, anchorRef, requests.length])
 
   const [inFlight, setInFlight] = useState(0)
-  const onSending = useCallback((sending: boolean) => {
+  const lastSubmitted = useRef<string | null>(null)
+  const onSending = useCallback((sending: boolean, instance: string) => {
+    if (sending) lastSubmitted.current = instance
     setInFlight((n) => n + (sending ? 1 : -1))
   }, [])
 
@@ -270,10 +292,10 @@ export function RequestCard({
     shown.current = current
     if (!open || prior?.source !== 'entry' || requests.some((item) => item.key === prior.key))
       return
-    const { entry, entryId, sessionId, key } = prior
+    const { entry, entryId, sessionId } = prior
     if ((entry.kind !== 'tool' && entry.kind !== 'bot_work_request') || !entry.permission) return
     const id = entry.permission.requestId
-    if (pendingAnswers.has(key) || isOwnAnswer(requestKey(id))) return
+    if (pendingAnswers.has(requestInstance(prior)) || isOwnAnswer(requestKey(id))) return
     if (useInboxRequestsStore.getState().bySession[sessionId]?.dismissed?.has(id)) return
     const live = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
     if (live && !isEntryWaiting(live)) {
@@ -336,13 +358,14 @@ export function RequestCard({
 
   const recordAnswered = useCallback(
     (record: UndoRecord) => {
+      if (lastSubmitted.current !== record.instance) return
       if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current)
       setLastAnswered(record)
       setHasUndo(true)
       // Advance immediately to the next request in the list.
       const idx = requests.findIndex((r) => r.key === record.key)
       const next = requests[idx + 1] ?? requests[idx - 1] ?? null
-      if (shown.current?.key === record.key) {
+      if (shown.current && requestInstance(shown.current) === record.instance) {
         setActiveKey(next && next.key !== record.key ? next.key : null)
       }
       undoTimerRef.current = setTimeout(() => {
@@ -357,7 +380,7 @@ export function RequestCard({
   const handleAnswerFailed = useCallback(
     (requestKey: string) => {
       setLastAnswered((prev) => {
-        if (prev?.key !== requestKey) return prev
+        if (prev?.instance !== requestKey) return prev
         if (undoTimerRef.current !== null) {
           clearTimeout(undoTimerRef.current)
           undoTimerRef.current = null
@@ -414,12 +437,6 @@ export function RequestCard({
     )
   }
 
-  const project =
-    current.source === 'task'
-      ? basename(hostPath(current.projectPath))
-      : current.summary.scratch
-        ? ''
-        : basename(hostPath(current.projectPath))
   const sourceHost = current.source === 'task' ? current.hostId : hostOfSession(current.summary)
   const remoteIds = [...new Set([current.hostId, sourceHost])].filter(
     (id): id is string => id !== null,
@@ -435,6 +452,9 @@ export function RequestCard({
       ? hostName(null)
       : null
   const contextLine = [hostLabel, project].filter(Boolean).join(', ')
+  const contextTitle = [hostLabel ?? hostName(null), project && hostPath(current.projectPath)]
+    .filter(Boolean)
+    .join(', ')
   const bot =
     current.source !== 'task' && current.summary.bot?.botId
       ? (botsById[current.summary.bot.botId] ?? null)
@@ -477,7 +497,7 @@ export function RequestCard({
             {current.subtitleSession}
           </span>
           {contextLine && (
-            <span className="k-ib-pop__sub" title={contextLine} dir="auto">
+            <span className="k-ib-pop__sub" title={contextTitle} dir="auto">
               {contextLine}
             </span>
           )}
@@ -520,6 +540,7 @@ export function RequestCard({
       ) : (
         <RequestCardBody
           key={current.key}
+          inPopover
           item={current}
           ts={ts}
           onSending={onSending}
@@ -551,6 +572,7 @@ export function RequestCard({
 
 export function RequestCardBody({
   item,
+  inPopover,
   ts,
   onAnswered,
   onAnswerFailed,
@@ -559,10 +581,11 @@ export function RequestCardBody({
   onClose,
 }: {
   item: InboxRequestItem
+  inPopover?: boolean
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   onAnswered: (record: UndoRecord) => void
   onAnswerFailed?: (requestKey: string) => void
-  onSending?: (sending: boolean) => void
+  onSending?: (sending: boolean, instance: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }) {
@@ -639,6 +662,7 @@ export function RequestCardBody({
   return (
     <EntryRequestBody
       item={item}
+      inPopover={inPopover}
       ts={ts}
       onAnswered={onAnswered}
       onAnswerFailed={onAnswerFailed}
@@ -761,17 +785,45 @@ function useNeedsSession(item: InboxEntryItem, forwarded: boolean) {
 
 interface EntryRequestProps {
   item: InboxEntryItem
+  inPopover?: boolean
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   omitQuestionHeading?: boolean
   preferToolNameHeading?: boolean
   onAnswered: (record: UndoRecord) => void
   onAnswerFailed?: (requestKey: string) => void
-  onSending?: (sending: boolean) => void
+  onSending?: (sending: boolean, instance: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
   onClose: () => void
 }
 
 export function EntryRequestBody(props: EntryRequestProps) {
+  const { item, inPopover } = props
+  if (inPopover || item.entry.kind !== 'bot_work_request') return <RequestContent {...props} />
+  return (
+    <>
+      <WorkTarget item={item} entry={item.entry} />
+      <RequestContent {...props} />
+    </>
+  )
+}
+
+function WorkTarget({ item, entry }: { item: InboxEntryItem; entry: BotWorkRequestEntry }) {
+  const { t } = useTranslation('overview')
+  const hostName = useHostName()
+  const computer = item.workSummary ? hostName(item.hostId) : entry.workHostName || hostName(item.hostId)
+  const path = item.workSummary?.projectPath ?? entry.workProjectPath
+  const project = item.workSummary?.scratch
+    ? t('overview.noProject')
+    : path ? markHiddenLines(hostPath(path)) : t('inbox.requests.unknownWorkProject')
+  const label = t('inbox.requests.workTarget', { computer: markHidden(computer), project })
+  return (
+    <p className="k-ib-note mb-2 wrap-anywhere" dir="auto" title={label}>
+      {label}
+    </p>
+  )
+}
+
+function RequestContent(props: EntryRequestProps) {
   const { item, onClose } = props
   const { t } = useTranslation('overview')
   const entry =
@@ -808,7 +860,7 @@ export function EntryRequestBody(props: EntryRequestProps) {
   }
   if (kept || needsSession) return <SessionLink title={item.title} open={open} />
   if (entry.kind === 'decision') {
-    return <AnswerBody key={entry.version} {...props} onClose={open} tool={null} />
+    return <AnswerBody key={requestInstance(item)} {...props} onClose={open} tool={null} />
   }
   if ((entry.kind !== 'tool' && entry.kind !== 'bot_work_request') || !entry.permission)
     return <SessionLink title={item.title} open={open} />
@@ -828,7 +880,7 @@ export function EntryRequestBody(props: EntryRequestProps) {
   ) {
     return <SessionLink title={item.title} open={open} />
   }
-  return <AnswerBody key={permission.requestId} {...props} onClose={open} tool={entry} />
+  return <AnswerBody key={requestInstance(item)} {...props} onClose={open} tool={entry} />
 }
 
 function AnswerBody({
@@ -848,6 +900,8 @@ function AnswerBody({
   const [busy, setBusy] = useState(false)
   const permission = tool?.permission
   const decisionEntry = item.entry.kind === 'decision' ? item.entry : null
+  const [pickedId, setPickedId] = useState<string | null>(null)
+  const picked = decisionEntry?.options.find((option) => option.id === pickedId)
   const draftKey = JSON.stringify([
     'question',
     item.sessionId,
@@ -901,16 +955,18 @@ function AnswerBody({
   const needsReview = (details?.needsReview || risk !== 'safe') && reviewed !== tool
   const canAllow = plain && details && !details.incomplete && !needsReview && plainOnce && once
 
+  const instance = requestInstance(item)
   const submit = async (send: () => Promise<unknown>, label: string, optionId?: string) => {
-    if (busy || settled || pendingAnswers.has(item.key) || pageIsKept(item.sessionId)) return
-    if (decisionEntry && pendingAnswer(entryKey(item.sessionId, item.entryId))) return
+    if (busy || settled || pendingAnswers.has(instance) || pageIsKept(item.sessionId)) return
+    if (decisionEntry && pendingAnswer(entryKey(item.sessionId, item.entryId), decisionEntry.version)) return
     if (!isCurrentRequest(item)) {
       toast(t('inbox.requests.expired'))
       refreshSessionRequests(item.sessionId)
       return
     }
-    pendingAnswers.add(item.key)
-    onSending?.(true)
+    pendingAnswers.add(instance)
+    const edit = useInboxUiStore.getState().draftEdits[draftKey]
+    onSending?.(true, instance)
     setBusy(true)
     try {
       const result = await send()
@@ -925,9 +981,10 @@ function AnswerBody({
           ? { version: decisionEntry.version, optionId, answeredAt: result.answeredAt }
           : undefined
       setSettled(label)
-      if (useInboxUiStore.getState().drafts[draftKey] === ownText) setOwnText('')
+      clearSentDraft(draftKey, edit)
       onAnswered({
         key: item.key,
+        instance,
         sessionId: item.sessionId,
         entryId: item.entryId,
         title: item.subtitleSession,
@@ -948,7 +1005,7 @@ function AnswerBody({
       }
     } catch (caught) {
       if (requestWasReplaced(item)) return
-      onAnswerFailed?.(item.key)
+      onAnswerFailed?.(instance)
       if (errorCode(caught) === 'not_found' || answeredBy(caught) !== undefined) {
         const message =
           answeredBy(caught) !== undefined
@@ -959,14 +1016,13 @@ function AnswerBody({
         dismissStaleRequest(item.sessionId, item.entryId, permission?.requestId)
       } else toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
-      pendingAnswers.delete(item.key)
-      onSending?.(false)
+      pendingAnswers.delete(instance)
+      onSending?.(false, instance)
       setBusy(false)
     }
   }
   const respond = (option: PermissionOption, label: string) =>
-    permission &&
-    submit(() => respondToPermission(item.sessionId, permission.requestId, option.id), label)
+    permission && submit(() => respondWithInboxNote(item, permission, option), label)
   const submitSingleQuestionChoice = (index: number | null, label: string) =>
     permission &&
     submit(
@@ -992,6 +1048,10 @@ function AnswerBody({
       label,
       optionId,
     )
+  const choose = (option: { id: string; label: string; then: string }) => {
+    if (option.then?.trim()) setPickedId(option.id)
+    else void submitDecisionPick(option.id, option.label)
+  }
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
@@ -1031,7 +1091,7 @@ function AnswerBody({
         const option = decisionEntry.options[Number(event.key) - 1]
         if (option) {
           event.preventDefault()
-          void submitDecisionPick(option.id, option.label)
+          choose(option)
         }
         return
       }
@@ -1136,7 +1196,9 @@ function AnswerBody({
               type="button"
               className="k-ib-opt"
               disabled={busy}
-              onClick={() => void submitDecisionPick(opt.id, opt.label)}
+              aria-pressed={pickedId === opt.id}
+              data-picked={pickedId === opt.id ? '' : undefined}
+              onClick={() => choose(opt)}
             >
               <kbd className="k-ib-opt__kbd">{idx + 1}</kbd>
               {opt.preview && (
@@ -1160,6 +1222,11 @@ function AnswerBody({
             </button>
           ))}
         </div>
+        {picked && (
+          <p className="k-ib-q mt-3 whitespace-pre-wrap wrap-anywhere" dir="auto" role="status">
+            {ts('decision.ifPicked', { then: picked.then })}
+          </p>
+        )}
         <footer className="k-ib-pop__foot">
           <button
             type="button"
@@ -1178,6 +1245,17 @@ function AnswerBody({
           <button type="button" className="k-ib-btn" onClick={onClose}>
             {t('inbox.requests.openSession')}
           </button>
+          {picked && (
+            <button
+              type="button"
+              className="k-ib-btn"
+              data-kind="main"
+              disabled={busy}
+              onClick={() => void submitDecisionPick(picked.id, picked.label)}
+            >
+              {ts('decision.pickLabelAndGo', { label: picked.label })}
+            </button>
+          )}
         </footer>
       </div>
     )

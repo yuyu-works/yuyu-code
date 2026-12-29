@@ -1,10 +1,10 @@
 import {
   fields,
   sessionId,
-  time,
-  version,
   string,
   ID_CHARS,
+  nonNegInt,
+  optionalCardVersion,
   optionalString,
   optionalRequestId,
   optionalFlag,
@@ -164,8 +164,8 @@ export function botsValidators(
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
+        ...optionalCardVersion(o),
         kind: o.kind,
-        ...(o.version !== undefined ? { version: version(o, 'version') } : {}),
         ...(optionId !== undefined ? { optionId } : {}),
         ...(note !== undefined ? { note } : {}),
       }
@@ -175,8 +175,8 @@ export function botsValidators(
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
-        ...(o.version !== undefined ? { version: version(o, 'version') } : {}),
-        ...(o.answeredAt !== undefined ? { answeredAt: time(o, 'answeredAt') } : {}),
+        ...optionalCardVersion(o),
+        ...(o.answeredAt !== undefined ? { answeredAt: nonNegInt(o, 'answeredAt') } : {}),
       }
     },
     'agentInbox.list': (params) => {

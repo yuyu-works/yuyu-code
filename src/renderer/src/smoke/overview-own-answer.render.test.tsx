@@ -586,6 +586,7 @@ describe('Overview request receipts', () => {
     expect(rpc.params.note).toBe('Original')
     act(() => useInboxUiStore.getState().closeDecisionCompare())
     fireEvent.click(button('Binary')!)
+    fireEvent.click(button('Pick Binary and go')!)
     act(open)
     now.mockReturnValue(3000)
     fireEvent.change(note(), { target: { value: 'Updated while waiting' } })
@@ -640,6 +641,28 @@ describe('Overview request receipts', () => {
     expect(onAnswered).not.toHaveBeenCalled()
   })
 
+  // yuyu: Confirm options that describe a next step, including in the receipt tests below.
+  it('previews a next step on click and number keys and drops the selection on revision', async () => {
+    const entry = makeDecisionEntry('dec-preview')
+    const view = render(inlineCard(entry, vi.fn()))
+    await settle()
+    const binary = button('Binary')!
+    fireEvent.click(binary)
+    expect(document.body.textContent).toContain('Write binary snapshots')
+    binary.focus()
+    fireEvent.keyDown(binary, { key: '1' })
+    expect(document.body.textContent).toContain('Write JSON snapshots')
+    expect(document.body.textContent).not.toContain('Write binary snapshots')
+    expect(rpcsOf('decisions.answer')).toHaveLength(0)
+    act(() => view.rerender(inlineCard({ ...entry, version: 2 }, vi.fn())))
+    expect(document.body.textContent).not.toContain('Write JSON snapshots')
+    expect(button('Pick JSON and go')).toBeUndefined()
+    fireEvent.click(button('JSON')!)
+    fireEvent.click(button('Pick JSON and go')!)
+    expect(rpcsOf('decisions.answer')[0]?.params).toMatchObject({ version: 2, optionId: 'opt-json' })
+    await act(async () => rpcsOf('decisions.answer')[0]!.resolve({ answeredAt: NOW }))
+  })
+
   it('shows a new decision version while the previous summary is catching up', async () => {
     const first = makeDecisionEntry('dec-after-ack')
     const sessions = [useSessionsStore.getState().byId[SESSION_ID]!]
@@ -649,6 +672,7 @@ describe('Overview request receipts', () => {
     const visible = () => result.current.some((item) => item.key === requestItem(first).key)
     expect(visible()).toBe(true)
     fireEvent.click(button('Binary')!)
+    fireEvent.click(button('Pick Binary and go')!)
     await act(async () => rpcsOf('decisions.answer')[0]!.resolve({ answeredAt: NOW }))
     expect(visible()).toBe(false)
     act(() => showLiveEntry({ ...first, version: 2, title: 'Revised decision' }))
@@ -663,12 +687,14 @@ describe('Overview request receipts', () => {
     const view = render(inlineCard(first, onAnswered))
     await settle()
     fireEvent.click(button('Binary')!)
+    fireEvent.click(button('Pick Binary and go')!)
     const rpc = rpcsOf('decisions.answer')[0]!
     act(() => view.rerender(inlineCard(next, onAnswered)))
     await act(async () => rpc.resolve({ answeredAt: NOW }))
     expect(onAnswered).not.toHaveBeenCalled()
     expect(button('Binary')).toBeDefined()
     fireEvent.click(button('Binary')!)
+    fireEvent.click(button('Pick Binary and go')!)
     expect(rpcsOf('decisions.answer')).toHaveLength(2)
     await act(async () => rpcsOf('decisions.answer')[1]!.resolve({ answeredAt: NOW + 1 }))
     expect(onAnswered).toHaveBeenCalledOnce()
@@ -691,6 +717,7 @@ describe('Overview request receipts', () => {
     await settle()
     now.mockReturnValue(1800)
     fireEvent.click(button('Binary')!)
+    fireEvent.click(button('Pick Binary and go')!)
     const rpc = rpcsOf('decisions.answer')[0]!
     act(() => {
       showLiveEntry(
@@ -782,7 +809,8 @@ describe('Overview request receipts', () => {
     const entry = makeDecisionEntry()
     render(card(entry))
     await settle()
-    const pick = button('Binary')!
+    fireEvent.click(button('Binary')!)
+    const pick = button('Pick Binary and go')!
     fireEvent.click(pick)
     fireEvent.click(pick)
     expect(rpcsOf('decisions.answer')).toHaveLength(1)
@@ -812,6 +840,7 @@ describe('Overview request receipts', () => {
     render(card(entry))
     await settle()
     fireEvent.click(button('Binary')!)
+    fireEvent.click(button('Pick Binary and go')!)
     const rpc = rpcsOf('decisions.answer')[0]!
     await act(async () => rpc.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
     expect(button('Undo')).toBeDefined()
@@ -838,7 +867,8 @@ describe('Overview request receipts', () => {
     const onAnswered = vi.fn()
     render(inlineCard(entry, onAnswered))
     await settle()
-    const pick = button('Binary')!
+    fireEvent.click(button('Binary')!)
+    const pick = button('Pick Binary and go')!
     act(() => {
       showLiveEntry({
         ...entry,

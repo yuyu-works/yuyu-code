@@ -4786,10 +4786,7 @@ export class BotManager {
     await this.finishRequest(bot, request, prevStatus)
   }
 
-  /**
-   * Work that gave its slot up carries on where it stopped: with the answer held for it, back on
-   * its card while that still waits, or else from a short prompt.
-   */
+  /** Resume released work with held answers, a pending card, or a short prompt. */
   private async resumeReleased(bot: Bot, request: BotRequest): Promise<void> {
     delete request.releasedAt
     const held = this.heldAnswers.get(request.id)

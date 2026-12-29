@@ -2,7 +2,7 @@
 // patches, summaries, and turn-end callbacks always commit in strict order without tearing.
 
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
-import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-hidden'
 
 export type ThreadFlushMode = 'frame' | 'all'
 

@@ -39,6 +39,7 @@ it('loads what the web client starts with on a page over plain http', async () =
 
 it('keeps a slow dial on bandwidth changes and redials on online', async () => {
   const { HostLink } = await import('@shared/remote/link')
+  type HostLinkInstance = InstanceType<typeof HostLink>
   const { launchApp } = await import('@renderer/web/launch')
   const { WebSettings } = await import('@renderer/web/settings')
   const { runWebTeardown } = await import('@renderer/web/lock-lifecycle')
@@ -52,8 +53,7 @@ it('keeps a slow dial on bandwidth changes and redials on online', async () => {
   const dial = vi.fn<(signal?: AbortSignal) => Promise<never>>(() => new Promise(() => {}))
   const started = new Error('stop before mounting')
   const start = HostLink.prototype.start
-  type Link = InstanceType<typeof HostLink>
-  vi.spyOn(HostLink.prototype, 'start').mockImplementationOnce(function (this: Link) {
+  vi.spyOn(HostLink.prototype, 'start').mockImplementationOnce(function (this: HostLinkInstance) {
     start.call(this)
     throw started
   })

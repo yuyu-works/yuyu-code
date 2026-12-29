@@ -228,7 +228,7 @@ export function DecisionFullCard({
   const submitAnswer = useCallback(
     async (kind: 'pick' | 'revise' | 'none') => {
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
-      if (pendingAnswer(entryKey(sessionId, entry.id))) return
+      if (pendingAnswer(entryKey(sessionId, entry.id), entry.version)) return
       // The reader may still be opening. The shared send hook also guards revisions.
       if (canRespond?.() === false) return
       const trimmed = note.trim()
@@ -698,7 +698,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   const pickNow = async () => {
     if (
       pageIsKept(sessionId) ||
-      pendingAnswer(entryKey(sessionId, entry.id)) ||
+      pendingAnswer(entryKey(sessionId, entry.id), entry.version) ||
       !selectedOption ||
       away ||
       answering !== null ||

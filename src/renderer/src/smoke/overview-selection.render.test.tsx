@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { sessionKey } from '@shared/session-keys'
+import type { TaskSummary } from '@shared/workflow'
 import * as actions from '@renderer/app/actions'
 import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -51,6 +53,52 @@ async function showPage() {
 
 const bar = () => document.querySelector<HTMLElement>('[data-kettu-region="overview-batch-bar"]')!
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-overview-row]')]
+
+function workflow(rounds: number): TaskSummary {
+  const session = useSessionsStore.getState().byId.running!
+  const at = session.turnStartedAt!
+  return {
+    id: 'release',
+    title: 'Release',
+    workflowId: 'publish',
+    workflowName: 'Publish',
+    projectPath: session.projectPath,
+    status: 'running',
+    end: null,
+    steps: [
+      {
+        id: 'review',
+        name: 'Review',
+        state: 'running',
+        rounds,
+        agentId: session.agentId,
+        sessionId: 'review-session',
+        startedAt: at,
+        roundStartedAt: at + rounds - 1,
+        endedAt: null,
+      },
+    ],
+    at: 1,
+    needsYou: false,
+    error: false,
+    running: true,
+    branch: null,
+    worktreePath: null,
+    agents: [session.agentId],
+    pinnedAt: null,
+    archivedAt: null,
+    unread: false,
+    createdAt: at,
+    updatedAt: at + rounds,
+  }
+}
+
+function confirmStop() {
+  const confirm = [document.body, ...getProtectedOverlayRoots()]
+    .flatMap((root) => [...root.querySelectorAll('button')])
+    .find((button) => button.textContent?.trim() === 'Stop')
+  fireEvent.click(confirm!)
+}
 
 it('shows the unread Inbox count when the project list is empty', async () => {
   useSessionsStore.getState().setAll([])
@@ -146,15 +194,90 @@ it('stops only confirmed picks and names the one that failed', async () => {
   fireEvent.click(bar().querySelectorAll('button')[1]!)
   await settle()
   expect(stopped).toEqual([])
-  const confirm = [document.body, ...getProtectedOverlayRoots()]
-    .flatMap((root) => [...root.querySelectorAll('button')])
-    .find((button) => button.textContent?.trim() === 'Stop')
-  fireEvent.click(confirm!)
+  confirmStop()
   await settle()
   expect(stopped.sort()).toEqual(['offline', 'running'])
   expect(notify.mock.calls.map(([text]) => text)).toContain(
     'Stopped 1 of 2. Failed: Offline session',
   )
+  // yuyu: A failed selection stays available for another attempt.
+  expect(useOverviewUiStore.getState().pickedKeys).toEqual(['session:offline'])
+})
+
+it('excludes picked workflows hidden by the Sessions filter from batch stop', async () => {
+  vi.spyOn(narrow, 'useNarrowWindow').mockReturnValue(false)
+  const local = useSessionsStore.getState().byId.running!
+  useSessionsStore.getState().setAll([local])
+  useTasksStore.setState({ summaries: { release: workflow(1) } })
+  const stopped: string[] = []
+  const request = async (method: string) => {
+    if (method === 'sessions.cancel' || method === 'tasks.cancel') stopped.push(method)
+  }
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: { ...api, agents: { ...api.agents, request } },
+  })
+  await showPage()
+  fireEvent.click(document.querySelector('[data-overview-pick]')!)
+  fireEvent.click(screen.getByText('Select all'))
+  expect(bar().textContent).toContain('Stop 2')
+  fireEvent.click(document.querySelector('[data-overview-filter="chat"]')!)
+  expect(bar().textContent).toContain('Stop 1')
+  fireEvent.click(bar().querySelectorAll('button')[1]!)
+  await settle()
+  confirmStop()
+  await settle()
+  expect(stopped).toEqual(['sessions.cancel'])
+})
+
+it('leaves new remote turns and workflow rounds out of an open Stop confirmation', async () => {
+  const local = useSessionsStore.getState().byId.running!
+  const remote = {
+    ...local,
+    id: sessionKey('studio', local.id),
+    projectPath: `kettu-host:studio:${local.projectPath}`,
+  }
+  const sessions = useSessionsStore.getState()
+  sessions.setAll([local])
+  sessions.setAll([remote], 'studio')
+  onTestFinished(() => sessions.setAll([], 'studio'))
+  useTasksStore.setState({ summaries: { release: workflow(1) } })
+  const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  const stopped: string[] = []
+  const request = async (method: string, params: { sessionId: string }) => {
+    if (method === 'sessions.cancel') stopped.push(params.sessionId)
+    if (method === 'tasks.cancel') stopped.push('workflow')
+  }
+  const remoteRequest = async (_id: string, method: string) => {
+    if (method === 'sessions.cancel') stopped.push('remote')
+  }
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: {
+      ...api,
+      agents: { ...api.agents, request },
+      hosts: { ...api.hosts, request: remoteRequest },
+    },
+  })
+  await showPage()
+  fireEvent.click(document.querySelector('[data-overview-pick]')!)
+  fireEvent.click(screen.getByText('Select all'))
+  expect(bar().textContent).toContain('Stop 3')
+  fireEvent.click(bar().querySelectorAll('button')[1]!)
+  await settle()
+  await act(async () => {
+    sessions.setAll([{ ...local, updatedAt: local.updatedAt + 1 }])
+    sessions.setAll([{ ...remote, turnStartedAt: remote.turnStartedAt! + 1 }], 'studio')
+    useTasksStore.setState({ summaries: { release: workflow(2) } })
+  })
+  confirmStop()
+  await settle()
+  expect(stopped).toEqual([local.id])
+  expect(useOverviewUiStore.getState().pickedKeys.toSorted()).toEqual([
+    `session:${remote.id}`,
+    'task:release',
+  ])
+  expect(notify).toHaveBeenCalled()
 })
 
 it('asks before archiving, leaves unpicked children and undoes only successful rows', async () => {
@@ -205,8 +328,64 @@ it('asks before archiving, leaves unpicked children and undoes only successful r
   const result = notify.mock.calls.find(([text]) => text.includes('Host offline'))
   expect(result?.[0]).toContain('1')
   expect(result?.[0]).toContain('2')
+  // yuyu: The archive receipt only settles the rows it actually archived.
+  expect(useOverviewUiStore.getState().pickedKeys).toEqual(['session:other'])
   await act(async () => result![1]!.onClick(document.createElement('button')))
   expect(undo).toHaveBeenCalledExactlyOnceWith(parent.id)
+})
+
+it('skips a session that started a new turn during archive confirmation', async () => {
+  const first = useSessionsStore.getState().byId.finished!
+  const next = { ...first, id: 'other' }
+  useSessionsStore.getState().setAll([first, next])
+  vi.spyOn(runningWork, 'workAtStake').mockResolvedValue({
+    ...runningWork.EMPTY_WORK_AT_STAKE,
+    unverified: true,
+    unverifiedSessionIds: [first.id],
+  })
+  const archive = vi
+    .spyOn(actions, 'archiveMany')
+    .mockImplementation(async (ids) =>
+      ids.map(() => ({ status: 'fulfilled' as const, value: undefined })),
+    )
+  vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  await showPage()
+  fireEvent.click(document.querySelector('[data-overview-pick]')!)
+  fireEvent.click(screen.getByText('Select all'))
+  fireEvent.click(bar().querySelectorAll('button')[2]!)
+  await settle()
+  const question = useArchiveQuestion.getState().question
+  if (question?.kind !== 'running') throw new Error('Expected an archive question')
+  await act(async () => {
+    useSessionsStore.getState().setAll([
+      { ...first, status: 'running', attention: 'none', turnStartedAt: Date.now() },
+      next,
+    ])
+  })
+  await act(async () => question.answer(question.decided))
+  await settle()
+  expect(archive).toHaveBeenCalledExactlyOnceWith([next.id], false)
+  expect(useOverviewUiStore.getState().pickedKeys).toEqual([`session:${first.id}`])
+})
+
+it('keeps a pick added while the previous archive is still in flight', async () => {
+  const first = useSessionsStore.getState().byId.finished!
+  const next = { ...first, id: 'next' }
+  useSessionsStore.getState().setAll([first, next])
+  vi.spyOn(runningWork, 'workAtStake').mockResolvedValue(runningWork.EMPTY_WORK_AT_STAKE)
+  vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  const receipt = Promise.withResolvers<PromiseSettledResult<void>[]>()
+  const archive = vi.spyOn(actions, 'archiveMany').mockReturnValue(receipt.promise)
+  await showPage()
+  fireEvent.click(document.querySelector('[data-overview-pick]')!)
+  fireEvent.click(document.querySelector('[data-overview-row="session:finished"]')!)
+  fireEvent.click(bar().querySelectorAll('button')[2]!)
+  await settle()
+  expect(archive).toHaveBeenCalledExactlyOnceWith([first.id], false)
+  fireEvent.click(document.querySelector('[data-overview-row="session:next"]')!)
+  await act(async () => receipt.resolve([{ status: 'fulfilled', value: undefined }]))
+  expect(useOverviewUiStore.getState().pickedKeys).toEqual(['session:next'])
+  expect(bar().textContent).toContain('1 selected')
 })
 
 it('announces keyboard picks on a narrow window without projects', async () => {

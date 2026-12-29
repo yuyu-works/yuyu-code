@@ -158,6 +158,8 @@
       "pastDecisions": "Earlier decisions",
       "notePlaceholder": "Add a note…",
       "stepNotePlaceholder": "Add a note for \"{{step}}\"…",
+      "rerunStep": "Retrigger with input",
+      "confirmRerun": "This will rerun the step. Press again to confirm.",
       "stepRetriggerPlaceholder": "Send instructions to re-run \"{{step}}\"…",
       "promptExpand": "Show more",
       "promptCollapse": "Show less"
@@ -185,6 +187,7 @@
       "keepGoing": "Keep running"
     },
     "toast": {
+      "roundChanged": "Skipped {{names}} because the round changed. Review the selection and try again.",
       "sent": "Sent",
       "partialStopFailed": "Stopped {{done}} of {{total}}. Failed: {{names}}",
       "stopFailed": "Could not stop ({{names}}): {{error}}"
@@ -347,6 +350,8 @@
       "stoppedAt": "Paused at step {{done}} of {{total}}"
     },
     "requests": {
+      "workTarget": "Working on {{computer}} in {{project}}",
+      "unknownWorkProject": "an unknown project",
       "needYou_one": "{{count}} needs you",
       "needYou_other": "{{count}} need you",
       "moreInInbox_one": "{{count}} more in Inbox",
@@ -377,6 +382,7 @@
       "openTask": "Open task",
       "openRoutine": "Open routine",
       "retryLoad": "Retry",
+      "noteFailed": "Your answer went through, but the note could not be delivered.",
       "loadFailed": "Could not load request details",
       "toolKind": {
         "execute": "Run command",

@@ -61,7 +61,7 @@ import {
   formatInboxTime,
   formatLaterTime,
 } from '@renderer/features/inbox/time-format'
-import { openRequestSession, refreshSessionRequests } from '@renderer/features/inbox/use-requests'
+import { openRequestSession, refreshSessionRequests, requestInstance } from '@renderer/features/inbox/use-requests'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
@@ -483,7 +483,7 @@ export function OverviewInboxView({
     (record: RequestUndoRecord, item: OverviewInboxItem) => {
       // The host can advance the reader before its receipt arrives. Keep Undo for the
       // last submission, but never replace a newer submission's Undo or move its reader.
-      if (lastSubmitted.current !== record.key) return
+      if (lastSubmitted.current !== record.instance) return
       if (requestUndoTimerRef.current !== null) clearTimeout(requestUndoTimerRef.current)
       setRequestUndo(record)
       requestUndoTimerRef.current = setTimeout(() => {
@@ -495,13 +495,13 @@ export function OverviewInboxView({
       if (
         selectionChanged() ||
         visible?.key !== item.key ||
-        visible.primaryRequest?.key !== record.key
+        !visible.primaryRequest || requestInstance(visible.primaryRequest) !== record.instance
       )
         return
 
       // Stay on the same target if it still has another blocking request or open hand-off;
       // otherwise advance to the next waiting item automatically.
-      const remainingReqs = visible.allRequests.filter((r) => r.key !== record.key)
+      const remainingReqs = visible.allRequests.filter((r) => requestInstance(r) !== record.instance)
       const hasOpenSenderTodo = Boolean(visible.sender?.hasHandOff && !visible.sender.isMuted)
       if (remainingReqs.length === 0 && !hasOpenSenderTodo) {
         advanceWaitingFrom(item.key)
@@ -512,7 +512,7 @@ export function OverviewInboxView({
 
   const handleRequestAnswerFailed = useCallback((requestKey: string) => {
     setRequestUndo((prev) => {
-      if (prev?.key !== requestKey) return prev
+      if (prev?.instance !== requestKey) return prev
       if (requestUndoTimerRef.current !== null) {
         clearTimeout(requestUndoTimerRef.current)
         requestUndoTimerRef.current = null
@@ -806,8 +806,8 @@ export function OverviewInboxView({
           pager={waitingPager}
           replyInputRef={replyInputRef}
           onBack={closeNarrowMessage}
-          onSending={(sending) => {
-            if (sending) lastSubmitted.current = selectedItem.primaryRequest!.key
+          onSending={(sending, instance) => {
+            if (sending) lastSubmitted.current = instance
           }}
           onAnswered={(rec) => handleRequestAnswered(rec, selectedItem)}
           onAnswerFailed={handleRequestAnswerFailed}
@@ -1039,7 +1039,7 @@ function WaitingRequestReader({
   pager: InboxWaitingPager | null
   replyInputRef: React.RefObject<HTMLInputElement | null>
   onBack: () => void
-  onSending: (sending: boolean) => void
+  onSending: (sending: boolean, instance: string) => void
   onAnswered: (record: RequestUndoRecord) => void
   onAnswerFailed: (requestKey: string) => void
   onEnlargeDecision: (sessionId: string, entryId: string) => void
@@ -1332,15 +1332,16 @@ function WaitingTaskReader({
 
   const timeLabel = formatInboxDetailTime(item.timestamp, i18n.language, now)
   const reviewRoundMeta = useMemo(() => {
-    if (!taskView) return null
+    if (taskView?.needs.length !== 1 || task.steps.some((s) => s.state === 'error')) return null
     const reviewNeed = taskView.needs.find((n) => n.kind === 'review')
     if (!reviewNeed || reviewNeed.kind !== 'review') return null
+    if (task.steps.find((s) => s.state === 'needs_you')?.id !== reviewNeed.stepId) return null
     const round = taskView.rounds.find((r) => r.id === reviewNeed.roundId)
     if (!round) return null
     const roundLabel = t('overview.flow.round', { n: round.n })
     const who = round.by ? agentName(round.by.agentId, hostOfPath(taskView.projectPath)) : null
     return [roundLabel, who].filter(Boolean).join(t('inbox.meta.sep'))
-  }, [taskView, t])
+  }, [taskView, task.steps, t])
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-waiting-task">
@@ -1377,7 +1378,7 @@ function WaitingTaskReader({
                 view={taskView}
                 pauseOnShow
                 inlineDocumentPreview
-                compactReviewHeader
+                compactReviewHeader={reviewRoundMeta !== null}
                 onOpenArtifact={openArtifact}
               />
             ) : !settled ? (
