@@ -4322,13 +4322,12 @@ export interface HostContract
    * `ifUnused` refuses with `conflict` while someone may still go on with the session here.
    */
   'sessions.toolArchive': {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    params: { sessionId: string; subSessions?: boolean; ifUnused?: boolean }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    params: { sessionId: string; subSessions?: boolean }
-=======
-    params: { sessionId: string; subSessions?: boolean; summary?: AutoArchiveSummaryPayload }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    params: {
+      sessionId: string
+      subSessions?: boolean
+      ifUnused?: boolean
+      summary?: AutoArchiveSummaryPayload
+    }
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */

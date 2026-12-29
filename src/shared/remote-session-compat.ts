@@ -1,8 +1,9 @@
 // Cross-version compatibility helpers for remote session Auto-continue, Goal, and Steer RPCs
-// when a newer desktop client talks to an adjacent older remote host (e.g. v0.1.112 -> v0.1.111).
+// when a newer desktop client talks to an older remote host.
 
 import { formatPortErrorMessage, portErrorCode } from './port-rpc'
 import type { SessionGoalAction } from './session-goal'
+import { SINCE_KETTU_0_1_112 } from './yuyu/kettu-version'
 
 export type RemoteAutoContinueMethod =
   | 'sessions.planContinue'
@@ -11,14 +12,17 @@ export type RemoteAutoContinueMethod =
   | 'sessions.interruptSteer'
   | 'sessions.resumeInterrupted'
 
-/** First host version that introduced each session continuation RPC. */
+// Both cancellation and resuming interrupted sessions shipped in the first Yuyu Code release.
+const FIRST_YUYU_VERSION = '0.1.0'
+
+/** Yuyu Code releases for upgrade messages only. Determine support from the RPC response. */
 export const REMOTE_AUTO_CONTINUE_MIN_VERSION: Readonly<Record<RemoteAutoContinueMethod, string>> =
   {
-    'sessions.planContinue': '0.1.111',
-    'sessions.cancelContinue': '0.1.100',
-    'sessions.goalAction': '0.1.112',
-    'sessions.interruptSteer': '0.1.112',
-    'sessions.resumeInterrupted': '0.1.108',
+    'sessions.planContinue': SINCE_KETTU_0_1_112,
+    'sessions.cancelContinue': FIRST_YUYU_VERSION,
+    'sessions.goalAction': SINCE_KETTU_0_1_112,
+    'sessions.interruptSteer': SINCE_KETTU_0_1_112,
+    'sessions.resumeInterrupted': FIRST_YUYU_VERSION,
   }
 
 const RAW_UNKNOWN_METHOD_RE = /^unknown method\b/i
@@ -43,8 +47,8 @@ export interface CompatGoalActionInput {
 }
 
 /**
- * Runs a Goal control action with backwards-compatible fallback for remote hosts older than
- * v0.1.112 (which lack `sessions.goalAction`): `pause` and `cancel` degrade cleanly to
+ * Runs a Goal control action with backwards-compatible fallback for remote hosts that lack
+ * `sessions.goalAction`: `pause` and `cancel` degrade cleanly to
  * `sessions.cancel`, while `resume` rethrows so the caller can show a clear upgrade prompt.
  */
 export async function runCompatGoalAction(

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '../yuyu/brand'
 import { MARKETPLACE_CARDS } from '../yuyu/features'
 import type { ReplyCardMode } from './types'
 
@@ -38,7 +39,7 @@ const APP =
 
 const RULES_AUTO =
   'Put the conclusion in the title. At most one card in a reply (two only when two distinct ' +
-  'visuals truly earn their space). Never use a card for files edited in this turn (Kettu ' +
+  `visuals truly earn their space). Never use a card for files edited in this turn (${PRODUCT_NAME} ` +
   'already shows the turn diff). Keep routine prose, bullet lists, links, code snippets, and ' +
   'brief test/check recaps in plain Markdown unless an installed card above specifically fits ' +
   'and renders cleanly. Show each result once: do not repeat a card as a Markdown table or ' +
@@ -46,7 +47,7 @@ const RULES_AUTO =
   'Markdown reads cleaner.'
 
 const RULES_ASK =
-  'Put the conclusion in the title. Show each result once, never replace Kettu\u2019s native ' +
+  `Put the conclusion in the title. Show each result once, never replace ${PRODUCT_NAME}\u2019s native ` +
   'turn diff with a card, and skip a card whenever plain Markdown reads cleaner.'
 
 const EXAMPLE = `\`\`\`ui chart

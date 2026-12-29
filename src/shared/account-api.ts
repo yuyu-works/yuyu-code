@@ -785,7 +785,6 @@ export class AccountApi {
    */
   async relayToken(
     accessToken: string,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     rd = false,
   ): Promise<{
     token: string
@@ -794,14 +793,8 @@ export class AccountApi {
     /** What each listed relay node gets instead, by region id. */
     nodeTokens?: NodeTokens
   }> {
-    const body = await this.request(rd ? '/api/v1/relay/token?rd=1' : '/api/v1/relay/token', {
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  ): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
-    const body = await this.request('/api/v1/relay/token', {
-=======
-  ): Promise<{ token: string; expiresAt: number; relayGroups?: RelayGroup[] }> {
-    const { body, response } = await this.requestWithResponse('/api/v1/relay/token', {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    const path = rd ? '/api/v1/relay/token?rd=1' : '/api/v1/relay/token'
+    const { body, response } = await this.requestWithResponse(path, {
       method: 'POST',
       headers: { authorization: `Bearer ${accessToken}` },
     })
@@ -864,7 +857,7 @@ export class AccountApi {
     timeoutMs = TIMEOUT_MS,
     expectedStatus?: number,
   ): Promise<Record<string, unknown> | null> {
-    const { body } = await this.requestWithResponse(path, init, timeoutMs)
+    const { body } = await this.requestWithResponse(path, init, timeoutMs, expectedStatus)
     return body
   }
 
@@ -872,6 +865,7 @@ export class AccountApi {
     path: string,
     init: RequestInit,
     timeoutMs = TIMEOUT_MS,
+    expectedStatus?: number,
   ): Promise<{ body: Record<string, unknown> | null; response: Response }> {
     let response: Response
     try {
@@ -897,17 +891,9 @@ export class AccountApi {
     }
     const body = parseJson(text)
     if (response.ok) {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       if ((expectedStatus !== undefined && response.status !== expectedStatus) || (text && !body))
         throw this.unexpected(path)
-      return body
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      if (text && !body) throw this.unexpected(path)
-      return body
-=======
-      if (text && !body) throw this.unexpected(path)
       return { body, response }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     }
     const retryAfter = parseRetryAfterSeconds(body?.retryAfter, response.headers.get('retry-after'))
     const code = body?.error
