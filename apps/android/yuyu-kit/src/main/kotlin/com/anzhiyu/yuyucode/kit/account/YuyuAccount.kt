@@ -1002,7 +1002,7 @@ class YuyuAccount(
             val vault = store.keptRelays ?: return@withContext RelayVault.Read()
             val binding = mutex.withLock {
                 val current = relayBinding(owner, id) ?: return@withContext RelayVault.Read()
-                if (vault.needsRetry) {
+                if (vault.needsWrite) {
                     vault.retry()
                     return@withContext RelayVault.Read()
                 }

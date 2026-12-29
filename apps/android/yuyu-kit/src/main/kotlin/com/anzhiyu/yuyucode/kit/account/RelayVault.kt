@@ -67,7 +67,9 @@ internal class RelayVault(private val store: SecretStore) {
     private val invalidations = store as? RelayInvalidations
     private var reading = false
     @Volatile private var pending: Change? = null
-    val needsRetry get() = pending != null
+    @Volatile private var checkMarkedCopy = false
+    val needsWrite get() = pending != null
+    val needsRetry get() = needsWrite || checkMarkedCopy
 
     @Serializable
     private class Record(val binding: String, val grant: RelayGrant)
@@ -121,9 +123,14 @@ internal class RelayVault(private val store: SecretStore) {
 
     fun write(binding: String, grant: RelayGrant?, refused: Set<String> = emptySet(), discard: Boolean = true) {
         val rejected = refused.toSet()
-        if (grant == null && !discard) {
-            // A late refusal with no current copy must not erase a different grant on disk.
-            if (rejected.isNotEmpty()) mark(Invalid(binding, rejected, all = false))
+        val unsaved = pending?.record
+        if (grant == null && (!discard || unsaved != null && unsaved.binding == binding && unsaved.grant.without(rejected) == null)) {
+            // The refused token may never have made it to disk. Inspect the copy before erasing it.
+            if (discard) pending = null
+            if (rejected.isNotEmpty()) {
+                checkMarkedCopy = true
+                mark(Invalid(binding, rejected, all = false))
+            }
             return
         }
         val invalid = when {
@@ -139,6 +146,7 @@ internal class RelayVault(private val store: SecretStore) {
     }
 
     private fun replace(change: Change) {
+        checkMarkedCopy = false
         pending = change
         if (reading) change.invalid?.let(::mark) else retry()
     }

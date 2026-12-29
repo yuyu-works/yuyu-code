@@ -1,8 +1,11 @@
 package com.anzhiyu.yuyucode.kit.account
 
+import com.anzhiyu.yuyucode.kit.remote.Base64Url
+import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import com.anzhiyu.yuyucode.kit.remote.nodeToken
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +40,7 @@ class RelayVaultRecoveryTest {
     private var marker: String? = null
     private var afterRead: (() -> Unit)? = null
     private val saved = CompletableDeferred<Unit>()
+    private val erased = CompletableDeferred<Unit>()
     private val vault = object : SecretStore by disk, RelayInvalidations {
         override fun readInvalidation() = marker
         override fun writeInvalidation(value: String?) { marker = value }
@@ -57,6 +61,7 @@ class RelayVaultRecoveryTest {
         override fun delete(account: String) {
             if (readOnly) throw IOException()
             disk.delete(account)
+            erased.complete(Unit)
         }
     }
 
@@ -248,5 +253,89 @@ class RelayVaultRecoveryTest {
         assertNull(reopened.token())
         assertNull(disk.read(item))
         reopened.close()
+    }
+
+    @Test
+    fun refusingAnUnsavedReplacementDoesNotEraseADifferentCredentialOnDisk() = runTest {
+        seed()
+        locked = true
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val active = regions(dispatcher) { grant("new") }
+        active.setActive(true)
+        runCurrent()
+        assertEquals("kr1.new", active.token())
+        active.refusedMainToken("kr1.new")
+        runCurrent()
+        active.close()
+        locked = false
+        assertNotNull(disk.read(item))
+        val reopened = regions(dispatcher)
+        reopened.setActive(true)
+        runCurrent()
+        assertEquals("kr1.old", reopened.token())
+        reopened.close()
+    }
+
+    @Test
+    fun aFailedNodeRemovalKeepsTheOtherNodeAndAppliesOnlyToItsOwnLogin() = runTest {
+        seed()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val owner = account(dispatcher)
+        val tokens = listOf("gz-1", "jp-1").associateWith { RelayToken.NodeToken(nodeToken(it), wall + 3_600_000L) }
+        val original = RelayGrant(grant("old").copy(nodeTokens = tokens), wall, elapsed)
+        owner.keepRelay(owner.reportOwners.value, "reader", original, wall, elapsed)
+        val refused = nodeToken("gz-1")
+        val fingerprint = Base64Url.encode(CryptoPrimitives.sha256(refused.encodeToByteArray()))
+        readOnly = true
+        owner.keepRelay(
+            owner.reportOwners.value, "reader", original.withTokens(original.credentials.copy(nodeTokens = tokens - "gz-1")),
+            wall, elapsed, refused = setOf(fingerprint),
+        )
+        val previous = checkNotNull(marker)
+        assertFalse(previous.contains(refused))
+        assertTrue(previous.contains(fingerprint))
+        readOnly = false
+        val resumed = account(dispatcher)
+        val restored = resumed.restoreRelay(resumed.reportOwners.value, "reader", wall, elapsed)
+        assertEquals(setOf("jp-1"), restored?.grant?.credentials?.nodeTokens?.keys)
+        assertFalse(checkNotNull(disk.read(item)).decodeToString().contains(refused))
+        assertNull(marker)
+
+        val accounts = AccountStore(login)
+        accounts.write(checkNotNull(accounts.read()).copy(refreshToken = "unrelated"))
+        val next = account(dispatcher)
+        next.keepRelay(next.reportOwners.value, "reader", original, wall, elapsed)
+        marker = previous
+        val reopened = account(dispatcher)
+        val other = reopened.restoreRelay(reopened.reportOwners.value, "reader", wall, elapsed)
+        assertEquals(tokens.keys, other?.grant?.credentials?.nodeTokens?.keys)
+    }
+
+    @Test
+    fun signingOutWhileAReadIsUnderwayPreventsItsResultFromComingBack() = runBlocking {
+        runTest { seed() }
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        afterRead = {
+            started.complete(Unit)
+            check(release.await(10, TimeUnit.SECONDS))
+        }
+        val owner = account(Dispatchers.IO)
+        val active = regions(Dispatchers.IO, owner)
+        try {
+            active.setActive(true)
+            withTimeout(5_000L) {
+                started.await()
+                owner.signOut()
+                assertNotNull(marker)
+                release.countDown()
+                erased.await()
+            }
+            assertNull(disk.read(item))
+            assertNull(active.token())
+        } finally {
+            release.countDown()
+            active.close()
+        }
     }
 }
