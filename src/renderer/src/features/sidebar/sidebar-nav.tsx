@@ -22,14 +22,8 @@ import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sideba
 import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { useHasInboxMessages, useInboxBadge } from '@renderer/features/inbox/senders-model'
-=======
-import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
@@ -108,13 +102,7 @@ export function useSidebarNavModel(): SidebarNavModel {
   const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
   const pages = useSidebarPages()
   const routines = useRoutinesRow()
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   const overviewBadge = useOverviewBadge()
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  const inboxBadge = useInboxBadge()
-=======
-  const overviewBadge = useOverviewNavBadge()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
@@ -176,13 +164,6 @@ export function useSidebarNavModel(): SidebarNavModel {
     moreActive,
     newSessionDraftKey,
     overviewWaiting: overviewBadge.waiting,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    overviewWaiting: inboxBadge.handOffs,
-    overviewUnread: inboxBadge.unread,
-=======
-    overviewUnread: overviewBadge.unread,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     routineSignal: routines.signal,
     routineRunningCount: routines.runningCount,
     routines: { end: routines.end, name: routines.name },
