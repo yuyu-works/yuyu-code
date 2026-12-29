@@ -36703,6 +36703,10 @@ export class SessionManager {
     live.record.lastTurn = nextLastTurn
     if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
     const atLimitOutcome = this.atLimit.planContinue(live.record, { notify: true })
+    // A structured quota code can schedule a retry without a window in the error text.
+    if (nextLastTurn.reason === 'failed' && isProvisionalLimitWait(nextLastTurn)) {
+      markPause(live.record, this.deps.limitAccount?.(), nextLastTurn.endedAt)
+    }
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =

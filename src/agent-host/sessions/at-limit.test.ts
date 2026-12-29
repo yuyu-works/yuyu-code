@@ -201,6 +201,7 @@ async function createHarness(opts: {
   settings?: Partial<HostSettings>
   configs?: Partial<Record<AgentId, ConfigOption[]>>
   limits?: Partial<Record<AgentId, PlanLimit[]>>
+  limitAccount?: () => string | null
   storedThreads?: Map<string, StoredThread>
   failNextPrompt?: Partial<Record<AgentId, Error[]>>
 }) {
@@ -387,6 +388,7 @@ async function createHarness(opts: {
 
   const sessions = new SessionManager({
     platform: 'darwin',
+    limitAccount: opts.limitAccount ?? (() => null),
     agents: {
       has: (id: AgentId) => runtimes.has(id),
       name: (id: AgentId) => names[id] ?? id,
@@ -607,6 +609,33 @@ describe('per-agent atLimit host behavior', () => {
     const retryTurn = h.sessions.summary(sRetry.id).lastTurn
     expect(retryTurn?.failureReason).toBe('usage_limit')
     expect(retryTurn?.continuesAt).toBe(nowBefore + 45 * MIN)
+  })
+
+  it('binds a structured quota failure to the account that scheduled the retry', async () => {
+    vi.useFakeTimers()
+    let account = 'first'
+    const h = await createHarness({ limitAccount: () => account })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    h.failNext(
+      AGY_ID,
+      new AgentRequestError('agent_error', 'Request declined', null, { code: 'quota_exceeded' }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check the quota' }])
+    await vi.advanceTimersByTimeAsync(0)
+    const fallback = BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS
+    expect(h.sessions.summary(s.id).lastTurn).toMatchObject({
+      reason: 'failed',
+      failureReason: 'usage_limit',
+      continuesAt: fallback,
+    })
+    const reset = BASE_NOW + 5 * MIN
+    h.setLimits(AGY_ID, [reachedLimit(reset)])
+    account = 'second'
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(fallback)
+    account = 'first'
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
   })
 
   it('moves only matching provisional timers and respects cancellation', async () => {
