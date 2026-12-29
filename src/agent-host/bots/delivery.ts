@@ -2,7 +2,7 @@
 // session next, and what the user's choice on the delivery card sends into it. Kettu adds no rules
 // of its own: the steps are the ones the role file asks for.
 
-import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { cutText } from '@shared/whole-text'
 import { HostError, isHostError } from '../errors'
@@ -183,9 +183,16 @@ export function deliveryFromReport(
       : (previous?.steps ?? [])
   const known = new Map(previousSteps.map((step) => [step.kind, step]))
   const into = known.get('merge')?.into
+  const nextInto = report.steps.find((step) => step.kind === 'merge')?.into
+  const retargeted =
+    into !== undefined &&
+    nextInto !== undefined &&
+    normalizeWorktreeBaseBranch(into) !== normalizeWorktreeBaseBranch(nextInto)
   const pr = known.get('pr')?.pr
   const nextPr = report.steps.find((step) => step.kind === 'pr')?.pr
-  if (pr !== undefined && nextPr !== undefined && pr !== nextPr && known.has('ci')) {
+  if (retargeted) known.delete('pr')
+  const replaced = pr !== undefined && nextPr !== undefined && pr !== nextPr
+  if ((retargeted || replaced) && known.has('ci')) {
     known.set('ci', { kind: 'ci', state: 'todo' })
   }
   // A status-only report must not turn the old PR into a candidate for another branch.
@@ -384,6 +391,10 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
     }
     case 'merge': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
+      if (!delivery.base) {
+        const target = normalizeWorktreeBaseBranch(botDeliveryInto(delivery))
+        if (target && isValidBaseRef(target)) delivery.base = target
+      }
       const retargeted = deliveryChangesTarget(delivery)
       const existingPr = retargeted ? undefined : delivery.steps.find((step) => step.kind === 'pr')
       const existingCi = delivery.steps.find((step) => step.kind === 'ci')

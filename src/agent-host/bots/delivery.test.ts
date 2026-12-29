@@ -1051,6 +1051,34 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
     expect(deliveryNextText(next)).not.toContain('#42')
   })
 
+  it('uses the only known target when the worktree base could not be read', () => {
+    const previous = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        steps: [
+          { kind: 'pr', state: 'done', pr: 42 },
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'failed', into: 'origin/release' },
+        ],
+      },
+      null,
+      1000,
+    )
+    const retry = deliveryAfterAction(previous, 'merge')
+    expect(retry.steps).toContainEqual({ kind: 'merge', state: 'todo', into: 'release' })
+    expect(deliveryActionText('merge', retry)).toContain('pull request #42 into release')
+
+    const changed = deliveryFromReport(
+      previous,
+      { ...BASE_REPORT, steps: [{ kind: 'merge', state: 'failed', into: 'dev' }] },
+      { base: 'dev', added: 1, removed: 0, files: 1 },
+      1200,
+    )
+    expect(changed.steps).not.toContainEqual({ kind: 'pr', state: 'done', pr: 42 })
+    expect(changed.steps).toContainEqual({ kind: 'ci', state: 'todo' })
+  })
+
   it('preserves completed push, PR number, and CI steps when merging a stuck PR delivery', () => {
     const stuckWithPr: BotDelivery = {
       summary: 'Fix sync dotfiles',
