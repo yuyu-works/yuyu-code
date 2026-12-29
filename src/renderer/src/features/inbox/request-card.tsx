@@ -848,6 +848,8 @@ function AnswerBody({
   const [busy, setBusy] = useState(false)
   const permission = tool?.permission
   const decisionEntry = item.entry.kind === 'decision' ? item.entry : null
+  const [pickedId, setPickedId] = useState<string | null>(null)
+  const picked = decisionEntry?.options.find((option) => option.id === pickedId)
   const draftKey = JSON.stringify([
     'question',
     item.sessionId,
@@ -992,6 +994,10 @@ function AnswerBody({
       label,
       optionId,
     )
+  const choose = (option: { id: string; label: string; then: string }) => {
+    if (option.then?.trim()) setPickedId(option.id)
+    else void submitDecisionPick(option.id, option.label)
+  }
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
@@ -1031,7 +1037,7 @@ function AnswerBody({
         const option = decisionEntry.options[Number(event.key) - 1]
         if (option) {
           event.preventDefault()
-          void submitDecisionPick(option.id, option.label)
+          choose(option)
         }
         return
       }
@@ -1136,7 +1142,9 @@ function AnswerBody({
               type="button"
               className="k-ib-opt"
               disabled={busy}
-              onClick={() => void submitDecisionPick(opt.id, opt.label)}
+              aria-pressed={pickedId === opt.id}
+              data-picked={pickedId === opt.id ? '' : undefined}
+              onClick={() => choose(opt)}
             >
               <kbd className="k-ib-opt__kbd">{idx + 1}</kbd>
               {opt.preview && (
@@ -1160,6 +1168,11 @@ function AnswerBody({
             </button>
           ))}
         </div>
+        {picked && (
+          <p className="k-ib-q mt-3 whitespace-pre-wrap wrap-anywhere" dir="auto" role="status">
+            {ts('decision.ifPicked', { then: picked.then })}
+          </p>
+        )}
         <footer className="k-ib-pop__foot">
           <button
             type="button"
@@ -1178,6 +1191,17 @@ function AnswerBody({
           <button type="button" className="k-ib-btn" onClick={onClose}>
             {t('inbox.requests.openSession')}
           </button>
+          {picked && (
+            <button
+              type="button"
+              className="k-ib-btn"
+              data-kind="main"
+              disabled={busy}
+              onClick={() => void submitDecisionPick(picked.id, picked.label)}
+            >
+              {ts('decision.pickLabelAndGo', { label: picked.label })}
+            </button>
+          )}
         </footer>
       </div>
     )
