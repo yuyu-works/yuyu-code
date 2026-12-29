@@ -32,7 +32,7 @@ export class ShellNav {
   selectTab: (index: number) => void = () => {};
   openPage: (route: ParityRoute) => void = () => {};
   back: () => void = () => {};
-  newSession: (hostId?: string) => void = () => {};
+  newSession: (hostId?: string, projectPath?: string | null) => void = () => {};
   openSession: (hostId: string, fullId: string, entryId?: string) => void = () => {};
   openRoutineSession: (hostId: string, fullId: string) => void = () => {};
   openProject: (hostId: string, path: string) => void = () => {};
