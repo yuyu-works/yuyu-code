@@ -2,15 +2,27 @@
 // sessions do not fail with `Select a model before sending a message` when ZCode is configured
 // to run through a Kettu Model Provider or lacks a native sign-in/default model.
 
+import type { AgentStatus } from '@shared/agent-host'
 import { resolveProviderRoute, routedModel } from '@shared/agent-providers'
 import { harnessOf, type AgentId } from '@shared/agents'
 import { offeredProviderModels } from '@shared/providers'
 import type { SessionProviderView } from '@shared/thread'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
+import type { AgentProviderManager } from '../providers/manager'
 import type { SessionRecord } from '../storage'
-import type { SessionManagerDeps } from './deps'
 
-type ZCodeImportDeps = Pick<SessionManagerDeps, 'agentProviders' | 'agents'>
+interface ZCodeImportDeps {
+  agents: { status(agentId: AgentId): Pick<AgentStatus, 'isDefault' | 'signIn' | 'account'> }
+  agentProviders?: Pick<
+    AgentProviderManager,
+    | 'getConfig'
+    | 'library'
+    | 'isProviderClearedSync'
+    | 'pickUsableBindingSync'
+    | 'resolveBoundProviderForModelSync'
+    | 'canPassThroughBareModelSync'
+  >
+}
 
 /**
  * Picks the Kettu Model Provider a newly imported or previously imported ZCode session should
@@ -49,10 +61,14 @@ export function resolveImportedZCodeProvider(
     (binding) => !binding.auto && !agentProviders.isProviderClearedSync?.(binding.providerId),
   )
   const chosen = selected.find((binding) => binding.providerId === picked.providerId)
-  if (!chosen && (def || !library?.getProviderSync)) return null
+  const candidates = chosen ? [chosen] : []
+  // A routable provider can have no model left. Never switch away from an explicit default.
+  if (!def && library?.getProviderSync) {
+    candidates.push(...selected.filter((binding) => binding !== chosen))
+  }
 
   const bare = preferredModel?.trim() || ''
-  for (const binding of chosen ? [chosen] : selected) {
+  for (const binding of candidates) {
     const { providerId } = binding
     const provider = library?.getProviderSync?.(providerId)
     if (library?.getProviderSync && !provider) continue
@@ -69,7 +85,7 @@ export function resolveImportedZCodeProvider(
         return { providerId, model: bare }
       }
     }
-    let model = (chosen && picked.model?.trim()) || binding.mainModel?.trim() || ''
+    let model = (binding === chosen && picked.model?.trim()) || binding.mainModel?.trim() || ''
     if (provider && offered) {
       // Keep a custom model named by the user even when it has no catalog entry.
       const listed = provider.models.some((m) => m.id === model)

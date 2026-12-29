@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { providerModelsCleared, type ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { ZCODE } from '../agents/zcode'
 import type { ConnectionHooks } from '../connection'
@@ -248,38 +249,111 @@ describe('ZCode native model fallback & picker selection (#13488)', () => {
     connection.close()
   })
 
-  it('inherits a configured Kettu Model Provider for imported ZCode sessions and exposes initialModel for native ones', () => {
-    const mockAgents = (signIn: AgentStatus['signIn']) => ({
-      status: () =>
-        ({
-          id: 'zcode',
-          harnessId: 'zcode',
-          isDefault: true,
-          signIn,
-          account: signIn === 'required' ? { kind: 'none', label: '', email: null } : null,
-        }) as unknown as AgentStatus,
-    })
-    const mockProviders = (cfg: ReturnType<AgentProviderManager['getConfig']>) =>
-      ({
-        getConfig: () => cfg,
-        isProviderClearedSync: () => false,
-        pickUsableBindingSync: () =>
-          cfg.bindings[0]
-            ? {
-                providerId: cfg.bindings[0].providerId,
-                model: cfg.bindings[0].mainModel ?? 'glm-5',
-              }
-            : null,
-        resolveBoundProviderForModelSync: (_agentId: AgentId, model: string, preferred?: string) =>
-          model === 'GLM-5.4' && preferred ? { providerId: preferred, model } : null,
-        canPassThroughBareModelSync: () => false,
-      }) as unknown as AgentProviderManager
+  const mockAgents = (signIn: AgentStatus['signIn']) => ({
+    status: () => ({
+      isDefault: true,
+      signIn,
+      account: signIn === 'required' ? { kind: 'none' as const, label: '', email: null } : null,
+    }),
+  })
+  const mockProviders = (
+    cfg: ReturnType<AgentProviderManager['getConfig']>,
+    providers?: ModelProvider[],
+  ) => {
+    const get = (id: string) => providers?.find((provider) => provider.id === id) ?? null
+    const first = cfg.bindings[0]
+    return {
+      library: providers ? { getProviderSync: get } : {},
+      getConfig: () => cfg,
+      isProviderClearedSync: (id: string) => providerModelsCleared(get(id) ?? {}),
+      pickUsableBindingSync: () =>
+        first ? { providerId: first.providerId, model: first.mainModel ?? 'glm-5' } : null,
+      resolveBoundProviderForModelSync: (
+        _agentId: AgentId,
+        model: string,
+        preferred?: string | null,
+      ) => (model === 'GLM-5.4' && preferred ? { providerId: preferred, model } : null),
+      canPassThroughBareModelSync: () => false,
+    }
+  }
 
+  it('only inherits a selected and usable binding, and never replaces an explicit source', () => {
+    const model = {
+      id: 'glm-5',
+      enabled: true,
+      source: 'custom' as const,
+      contextWindow: null,
+      price: null,
+    }
+    const provider: ModelProvider = {
+      id: 'bound',
+      name: 'Bound',
+      icon: 'custom',
+      kind: 'local',
+      presetId: null,
+      followPresetUpdates: false,
+      isLocal: true,
+      endpoints: { chat: 'http://127.0.0.1:3425/v1' },
+      authKind: 'bearer',
+      headers: {},
+      key: { set: false, last4: null },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
+      models: [model],
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const first = { providerId: 'first', mainModel: model.id }
+    const bound = { providerId: provider.id }
+    const preferred = { kind: 'provider', providerId: first.providerId } as const
+    const pick = (
+      cfg: ReturnType<AgentProviderManager['getConfig']>,
+      overrides: Partial<ModelProvider> = {},
+    ) =>
+      resolveImportedZCodeProvider(
+        {
+          agents: mockAgents('required'),
+          agentProviders: mockProviders(cfg, [
+            { ...provider, id: first.providerId, ...overrides },
+            provider,
+          ]),
+        },
+        'zcode',
+        'GLM-5.4',
+      )
+    const bindings = [first, bound]
+    const fallback = { providerId: provider.id, model: model.id }
+    expect(pick({ bindings, defaultSelection: { kind: 'official' } })).toBeNull()
+    expect(pick({ bindings, defaultSelection: { ...preferred, providerId: 'gone' } })).toBeNull()
+    expect(pick({ bindings: [{ ...first, auto: true }, bound] })).toEqual(fallback)
+    expect(pick({ bindings: [{ ...first, auto: true }] })).toBeNull()
+    const retired = { ...model, id: 'retired', missingUpstream: true }
+    const stale = { bindings: [{ ...first, mainModel: retired.id }, bound] }
+    expect(pick(stale, { models: [retired] })).toEqual(fallback)
+    expect(pick({ ...stale, defaultSelection: preferred }, { models: [retired] })).toBeNull()
+    for (const unavailable of [
+      { endpoints: {} },
+      { disabled: true },
+      { modelsPicked: true, models: [{ ...model, enabled: false }] },
+    ]) {
+      expect(pick({ bindings, defaultSelection: preferred }, unavailable)).toBeNull()
+    }
+    const unchecked = { ...model, id: 'GLM-5.4', enabled: false }
+    expect(pick({ bindings, defaultSelection: preferred }, { models: [unchecked, model] })).toEqual({
+      providerId: first.providerId,
+      model: model.id,
+    })
+  })
+
+  it('inherits a configured Kettu Model Provider for imported ZCode sessions and exposes initialModel for native ones', () => {
     // Explicit provider defaultSelection is inherited on import and keeps matching model.
     expect(
       resolveImportedZCodeProvider(
         {
-          agents: mockAgents('signed-in') as never,
+          agents: mockAgents('signed-in'),
           agentProviders: mockProviders({
             bindings: [{ providerId: 'prov-z', mainModel: 'glm-5' }],
             defaultSelection: { kind: 'provider', providerId: 'prov-z', model: 'glm-5' },
@@ -298,17 +372,19 @@ describe('ZCode native model fallback & picker selection (#13488)', () => {
       imported: true,
       model: 'GLM-5.3',
     } as SessionRecord
-    expect(
-      applyImportedZCodeProviderFallback(
-        {
-          agents: mockAgents('required') as never,
-          agentProviders: mockProviders({
-            bindings: [{ providerId: 'prov-z', mainModel: 'glm-5' }],
-          }),
-        },
-        record,
-      ),
-    ).toBe(true)
+    const deps = {
+      agents: mockAgents('required'),
+      agentProviders: mockProviders({
+        bindings: [{ providerId: 'prov-z', mainModel: 'glm-5' }],
+      }),
+    }
+    const official = { ...record, explicitOfficial: true as const }
+    expect(applyImportedZCodeProviderFallback(deps, official)).toBe(false)
+    expect(official.provider).toBeUndefined()
+    const chosen = { ...record, provider: { providerId: 'existing', model: 'glm' } }
+    expect(applyImportedZCodeProviderFallback(deps, chosen)).toBe(false)
+    expect(chosen.provider).toEqual({ providerId: 'existing', model: 'glm' })
+    expect(applyImportedZCodeProviderFallback(deps, record)).toBe(true)
     expect(record.provider).toEqual({ providerId: 'prov-z', model: 'glm-5' })
 
     // Native ZCode sessions expose recorded config/model as initialModel; provider sessions do not.
