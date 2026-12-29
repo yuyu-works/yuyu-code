@@ -513,7 +513,7 @@ export const HOST_MESSAGES: Map<string, HostMessageWords> = new Map<string, Host
   ["permission.allowEdit", { en: "Allow this edit", zh: "允许这次修改" }],
   ["permission.allowOnce", { en: "Allow once", zh: "允许一次" }],
   ["permission.allowReadOnly", { en: "Don't ask again for read-only actions in this step", zh: "这一步里只看不改的不再问" }],
-  ["permission.allowReadOnlyDescription", { en: "Includes files outside the working folder. Commands that change things, file edits, and key or password files still ask", zh: "包括工作目录外的文件。会改东西的命令、改文件、钥匙和密码文件照旧问" }],
+  ["permission.allowReadOnlyDescription", { en: "Includes files outside the working folder. Commands that change things, file edits, and opening key or password files still ask", zh: "包括工作目录外的文件。会改东西的命令、改文件、直接打开钥匙和密码文件照旧问" }],
   ["permission.allowSession", { en: "Always allow in this session", zh: "本会话始终允许" }],
   ["permission.allowSessionDescription", { en: "Allow tool requests for the rest of this session", zh: "本会话中后续工具请求不再询问" }],
   ["permission.allowSessionMode", { en: "Switch this session to {{mode}}", zh: "将本会话切换为{{mode}}模式" }],

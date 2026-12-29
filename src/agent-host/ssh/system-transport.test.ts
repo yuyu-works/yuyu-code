@@ -1,5 +1,6 @@
 import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import type { Duplex } from 'node:stream'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -102,7 +103,10 @@ if (controlMaster === 'auto' && controlPath && controlPath !== 'none') {
 
 // Handle -W host:port stdio TCP forwarding.
 const wIdx = args.indexOf('-W')
-if (wIdx >= 0) {
+if (wIdx >= 0 && mode === 'burst') {
+  process.stdout.end(Buffer.alloc(30 * 1024, 42), () => process.exit(0))
+  return
+} else if (wIdx >= 0) {
   const target = args[wIdx + 1] || ''
   const lastColon = target.lastIndexOf(':')
   const host = target.slice(0, lastColon).replace(/^\[|\]$/g, '')
@@ -704,6 +708,43 @@ describe('SystemSshTransport and SSH problem classification', () => {
     })
     const resGit = await tGit.probe(server)
     expect(resGit.status).toBe('git_only')
+  })
+
+  it('retains unread bytes after the forwarding child exits', async () => {
+    const server = makeServer()
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('burst'),
+      resolve: makeResolver(path.join(dir, 'user_kh')),
+      home: dir,
+      platform: 'darwin',
+    })
+    try {
+      const lease = await transport.acquireForForward({
+        sessionId: 'burst',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets: { byId: {}, plainText: false },
+      })
+      const stream = await new Promise<Duplex>((resolve, reject) => {
+        lease.openForwardStream('127.0.0.1', 1234, '127.0.0.1', 8080, (error, channel) => {
+          if (channel) {
+            channel.on('error', () => {})
+            resolve(channel)
+          } else reject(error)
+        })
+      })
+      const [entry] = transport['entries'].values()
+      await vi.waitFor(() => expect(entry!.activeChildren.size).toBe(0))
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(chunk)
+      expect(Buffer.concat(chunks)).toEqual(Buffer.alloc(30 * 1024, 42))
+      lease.release()
+    } finally {
+      transport.disconnectAll()
+      await transport.flushTeardowns()
+    }
   })
 
   it('tunnels local TCP port forwards over ssh -W and tears down on session disconnect', async () => {

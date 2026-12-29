@@ -1,7 +1,7 @@
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tempFolder } from '../testing/temp'
 import {
   BRIDGE_TOKEN_HEADER,
@@ -467,11 +467,16 @@ describe('team egress bridge', () => {
     const { port } = server.address() as net.AddressInfo
     const socketPath = path.join(await tempFolder('te-hold-'), 'api.sock')
     const bridgeToken = 'bridge-token-hold-0123456789abcdef'
+    const create = vi.spyOn(http, 'createServer')
     const bridge = await startTeamEgressBridge({
       ...{ socketPath, bridgeToken, targetBaseUrl: `http://127.0.0.1:${port}/v1` },
       ...{ authKind: 'bearer', localApiKey: 'key' },
     })
     cleanups.push(() => bridge.close())
+    const listener = create.mock.results[0]!.value as http.Server
+    create.mockRestore()
+    const responses = new Map<string, http.ServerResponse>()
+    listener.on('request', (req, res) => responses.set(req.url!, res))
     const headers = { [BRIDGE_TOKEN_HEADER]: bridgeToken }
     const settled: string[] = []
     const ask = (name: string) => {
@@ -486,9 +491,9 @@ describe('team egress bridge', () => {
     const gone = http.get({ socketPath, path: '/v1/gone', headers })
     gone.on('error', () => {})
     expect((await udsRequest(socketPath, { path: '/v1/models' })).status).toBe(403)
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await vi.waitFor(() => expect(responses.has('/v1/gone')).toBe(true))
     gone.destroy()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await vi.waitFor(() => expect(responses.get('/v1/gone')?.destroyed).toBe(true))
     expect([hits, settled]).toEqual([[], []])
     bridge.setHeld(false)
     expect(await first).toEqual({ status: 200, body: 'ok' })
@@ -496,7 +501,7 @@ describe('team egress bridge', () => {
 
     bridge.setHeld(true)
     const last = ask('last')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await vi.waitFor(() => expect(responses.has('/v1/last')).toBe(true))
     await bridge.close()
     await last.catch(() => {})
     expect(settled).toEqual(['first', 'last'])

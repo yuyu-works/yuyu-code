@@ -128,18 +128,20 @@ export async function pushNow(
   const after = useGitStore.getState()
   if (after.running[projectPath]) return false
   const latest = after.status[projectPath]
-  if (!latest || latest.stale || latest.head.branch !== status.head.branch) return false
-  if (latest.head.oid !== status.head.oid) return false
-  const latestTarget = pushTargetOf(latest)
-  if (
-    !latestTarget ||
-    latestTarget.setUpstream ||
-    latestTarget.remote !== request.remote ||
-    latestTarget.branch !== request.branch
-  ) {
-    return false
+  if (latest) {
+    if (latest.head.branch !== status.head.branch) return false
+    const latestTarget = pushTargetOf(latest)
+    if (
+      !latestTarget ||
+      latestTarget.setUpstream ||
+      latestTarget.remote !== request.remote ||
+      latestTarget.branch !== request.branch
+    ) {
+      return false
+    }
   }
-  const toDefaultBranch = pushesToDefault(status, 'push') || pushesToDefault(latest, 'push')
+  const toDefaultBranch =
+    pushesToDefault(status, 'push') || (!!latest && pushesToDefault(latest, 'push'))
 
   if (toDefaultBranch || tags.length > 0) {
     options?.onBeforeDialog?.()

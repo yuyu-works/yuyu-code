@@ -652,11 +652,6 @@ export function PanoramaView({
             >
               <div className="k-ov-pulse-card__top">
                 <span>{t('workbench.panorama.pulse.review')}</span>
-                <span
-                  className="k-ov-dot"
-                  data-tone={reviewCounts.blocking > 0 ? 'waiting' : 'ok'}
-                  aria-hidden="true"
-                />
               </div>
               <div className="k-ov-pulse-card__val k-ov-num">
                 <span>{reviewCounts.total}</span>
@@ -687,9 +682,6 @@ export function PanoramaView({
             >
               <div className="k-ov-pulse-card__top">
                 <span>{t('workbench.panorama.pulse.live')}</span>
-                {atWork.length > 0 && (
-                  <span className="k-ov-dot" data-tone="running" aria-hidden="true" />
-                )}
               </div>
               <div className="k-ov-pulse-card__val k-ov-num">
                 <span>{atWork.length}</span>
@@ -750,11 +742,6 @@ export function PanoramaView({
             >
               <div className="k-ov-pulse-card__top">
                 <span>{hostsTitle}</span>
-                <span
-                  className="k-ov-dot"
-                  data-tone={hostMetrics.offlineCount > 0 ? 'waiting' : 'ok'}
-                  aria-hidden="true"
-                />
               </div>
               <div className="k-ov-pulse-card__val k-ov-num">
                 {hostMetrics.multiHost ? (
