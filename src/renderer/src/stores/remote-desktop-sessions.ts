@@ -1228,10 +1228,7 @@ function startConnection(
         break
       }
       case 'mode.changed':
-        commitSnapshot(entry, {
-          mode: msg.mode,
-          activeController: msg.activeController,
-        })
+        commitSnapshot(entry, { mode: msg.mode, activeController: msg.activeController })
         break
       case 'privacy.changed':
         if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
@@ -1706,8 +1703,11 @@ export async function setRemoteDesktopMode(
 async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promise<void> {
   const { activeController, viewerId } = entry.snapshot
   if (entry.hostId) useScreenWindowsStore.getState().cancelMove?.(entry.hostId)
-  if (mode === 'view') releaseEntryInputs(entry)
-  else if (activeController && activeController.viewerId !== viewerId) {
+  if (mode === 'view') {
+    releaseEntryInputs(entry)
+    // A handover or reconnect can start before the mode acknowledgement.
+    if (entry.binary) commitSnapshot(entry, { mode })
+  } else if (activeController && activeController.viewerId !== viewerId) {
     return takeOverRemoteDesktopSession(entry.hostId)
   }
   if (entry.binary) return entry.binary.send({ type: 'session.setMode', mode })

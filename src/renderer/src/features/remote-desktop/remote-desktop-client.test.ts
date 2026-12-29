@@ -5217,6 +5217,20 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   })
 
+  it('moves a screen as read-only before the mode reply arrives', async () => {
+    const w = await windowHandover()
+    const id = 'host-view'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'control' })
+      w.live()
+      await setRemoteDesktopMode(id, 'view')
+      w.screens.moveScreenOut(id)
+      expect(w.open.mock.calls[0]![0].mode).toBe('view')
+    } finally {
+      w.restore()
+    }
+  })
+
   it.each(['disconnect', 'cancel', 'read-only'] as const)(
     'cancels a pending window on %s and ignores its late takeover',
     async (action) => {
