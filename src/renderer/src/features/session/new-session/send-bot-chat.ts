@@ -147,24 +147,21 @@ export async function startNewSessionBotChat(
     },
     [chatId, null],
   )
-  const sendPromise = useBotsStore.getState().sendChat(botId, chatId, payload.text, {
-    content: payload.content,
-    requestId: made.pending.requestId,
-  })
   const stillHere = Boolean(from && currentDraftView() === from)
   const mainNow = useViewStore.getState().main
   const viewingSameBot = mainNow.kind === 'bot' && mainNow.botId === botId
   const userPickedChat = useBotsStore.getState().chatShown[botId] !== shownBefore
-  clearNewSessionBot(paneId)
   let trackingChat = false
-  if (stillHere) {
-    useBotsStore.getState().showChat(botId, chatId)
-    openBot(botId)
-    trackingChat = true
-  } else if (!viewingSameBot && !userPickedChat) {
+  if (stillHere || (!viewingSameBot && !userPickedChat)) {
     useBotsStore.getState().showChat(botId, chatId)
     trackingChat = true
   }
+  const sendPromise = useBotsStore.getState().sendChat(botId, chatId, payload.text, {
+    content: payload.content,
+    requestId: made.pending.requestId,
+  })
+  clearNewSessionBot(paneId)
+  if (stillHere) openBot(botId)
 
   try {
     const res = await sendPromise
