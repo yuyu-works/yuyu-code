@@ -27,7 +27,7 @@ import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { setDiffAskDraft, usePreviewChatStore } from '@renderer/stores/preview-chat'
 import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
-import { useNoteSendAvailability } from './file-note-send'
+import { fileMessageMethod, useNoteSendAvailability } from './file-note-send'
 import { nameOf } from './paths'
 
 const MAX_INPUT_HEIGHT = 96
@@ -109,7 +109,7 @@ export function DiffAskBar({
     void sendSessionMessage({
       sessionId,
       content,
-      method: 'queue',
+      method: fileMessageMethod(sessionId),
       place: 'diff-ask',
       sent: text,
       beforeSend: ({ again, switching }) => {

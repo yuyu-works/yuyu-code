@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { sendToSession } from '@renderer/features/artifacts/send-targets'
+import { DiffAskBar } from '@renderer/features/files/diff-ask-bar'
 import { sendFileSelectionNote } from '@renderer/features/files/file-note-send'
+import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { sendInboxNote } from '@renderer/features/inbox/send-note'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
@@ -23,7 +25,9 @@ import {
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { resetPreviewChatStore } from '@renderer/stores/preview-chat'
 import { useReplyCardsStore } from '@renderer/stores/reply-cards'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
@@ -124,6 +128,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetPreviewChatStore()
   dropStagedSwitch(SESSION)
   clearDraft(SESSION)
   useReplyCardsStore.setState({ byKey: {} })
@@ -248,6 +253,65 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
     })
     expect(useAgentSwitchStore.getState().pending[SESSION]).toBeUndefined()
   })
+
+  it.each(['running', 'awaiting_permission'] as const)(
+    'queues file notes, diff questions and preview chat while %s without consuming a switch',
+    async (status) => {
+      const summary = useSessionsStore.getState().byId.running
+      if (!summary) throw new Error('Missing running session')
+      useSessionsStore.getState().upsert({ ...summary, id: SESSION, status })
+      const next = { agentId: CODEX, values: {}, summarize: false }
+      setPendingSwitch(SESSION, next)
+      seedSession({ status })
+      requestOverride = (method) =>
+        method === 'sessions.queue' ? Promise.resolve({ itemId: 'queued' }) : undefined
+
+      const note = await sendFileSelectionNote({
+        sessionId: SESSION,
+        path: 'src/app.ts',
+        passage: { lines: [1, 1], text: 'const x = 1' },
+        note: 'Explain this line',
+      })
+      expect(note.outcome).toBe('queued')
+      const view = render(
+        <TooltipProvider>
+          <DiffAskBar
+            sessionId={SESSION}
+            draftKey="test-diff"
+            target={{
+              path: 'src/app.ts',
+              lines: [1, 1],
+              side: 'additions',
+              commitRef: null,
+              text: '+const x = 1',
+              source: 'change',
+            }}
+            focusTick={0}
+            maximized={false}
+            onClose={() => {}}
+            onSent={() => {}}
+          />
+          <PreviewFloatingChat
+            panel="test-preview"
+            sessionId={SESSION}
+            paneRef={{ current: document.createElement('div') }}
+          />
+        </TooltipProvider>,
+      )
+      for (const prefix of ['diff-ask', 'preview-chat']) {
+        const input = view.container.querySelector(`[data-${prefix}-input]`)
+        if (!input) throw new Error('Missing file input')
+        fireEvent.change(input, { target: { value: `Explain ${prefix}` } })
+        const send = view.container.querySelector(`[data-${prefix}-send]`)
+        if (!send) throw new Error('Missing file send action')
+        fireEvent.click(send)
+        await settle()
+      }
+      expect(calls.filter((c) => c.method === 'sessions.switchAgent')).toHaveLength(0)
+      expect(calls.filter((c) => c.method === 'sessions.queue')).toHaveLength(3)
+      expect(useAgentSwitchStore.getState().pending[SESSION]).toBe(next)
+    },
+  )
 
   it('routes sendInboxNote, sendFileSelectionNote, and sendToSession through sessions.switchAgent when staged', async () => {
     setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })

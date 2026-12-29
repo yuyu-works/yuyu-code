@@ -206,8 +206,8 @@ export function beginArchivedSend(sessionId: string, archivedRestore: boolean) {
 export interface SendSessionMessageOptions {
   sessionId: string
   content: UserContent[]
-  /** RPC used when no staged agent switch or provider handoff is active. */
-  method: 'prompt' | 'queue'
+  /** Queue-current keeps a staged handoff for the next idle turn. */
+  method: 'prompt' | 'queue' | 'queue-current'
   /** Deduplication place label passed to `sendOnce` when `requestId` is omitted. */
   place: string
   /** Deduplication payload passed to `sendOnce` when `requestId` is omitted. */
@@ -252,7 +252,7 @@ export async function sendSessionMessage(
     beforeSend,
     onArrived,
   } = options
-  const staged = stagedSwitchTarget(sessionId)
+  const staged = method === 'queue-current' ? null : stagedSwitchTarget(sessionId)
   const shouldUnarchive =
     explicitUnarchive === true || sessionArchived(useSessionsStore.getState().byId, sessionId)
 
@@ -316,6 +316,7 @@ export async function sendSessionMessage(
     )
     const itemId = result?.itemId ?? null
     if (
+      method !== 'queue-current' &&
       itemId === null &&
       useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol'
     ) {
