@@ -29,7 +29,7 @@ import {
   CONTINUE_STAGGER_MS,
 } from './constants'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
+import type { Failure, Live } from './live'
 import {
   canUpgradeTurnLimit,
   lastTurnLimit,
@@ -432,6 +432,7 @@ export class AtLimitController {
     const previous = record.lastTurn
     delete record.lastTurn
     delete record.limitRetryTarget
+    delete record.limitUnsentEntryId
     if (live.userTurn && !byAgent && !provisionalRetry) {
       delete record.cancelledLimit
       delete record.manualContinue
@@ -446,6 +447,18 @@ export class AtLimitController {
       const legacy = limitWindowOf(previous)
       if (legacy) record.cancelledLimit = legacy
     }
+  }
+
+  /** Closing the session drops live.failure. Never guess from the last visible user message. */
+  unsentPrompt(live: Live): Extract<Failure, { action: 'prompt' }> | null {
+    if (live.thread.session.status === 'failed' && live.failure?.action === 'prompt') {
+      return live.failure
+    }
+    const entryId = live.record.limitUnsentEntryId
+    if (!entryId) return null
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user' || entry.from || entry.kettu || entry.approval) return null
+    return { action: 'prompt', entryId, content: entry.content }
   }
 
   private ruleFor(record: SessionRecord, settings = this.host.deps.settings()) {

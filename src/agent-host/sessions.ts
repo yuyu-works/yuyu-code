@@ -35563,8 +35563,8 @@ export class SessionManager {
       return
     }
     const { status, queue } = live.thread.session
-    const unsent = status === 'failed' && live.failure?.action === 'prompt' ? live.failure : null
-    if (!canSend(status) && !unsent) {
+    const unsent = this.atLimit.unsentPrompt(live)
+    if ((!canSend(status) || live.record.limitUnsentEntryId) && !unsent) {
       this.atLimit.dropContinue(sessionId)
       return
     }
@@ -37239,6 +37239,9 @@ export class SessionManager {
       entryId: turn.entryId,
       ...(turn.interSession ? { interSession: turn.interSession } : {}),
     }, quiet)
+    if (turn.entryId && !turn.promptDispatched && isQuotaLimitLastTurn(nextConnectLastTurn)) {
+      live.record.limitUnsentEntryId = turn.entryId
+    }
     this.recordFailedTurn(live, nextConnectLastTurn, allowLimit)
     this.touch(live.id)
     this.reportRun(live, { stopReason: null, error: failure, usage: null, turn })

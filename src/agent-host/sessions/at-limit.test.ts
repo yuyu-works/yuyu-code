@@ -1098,6 +1098,37 @@ describe('per-agent atLimit host behavior', () => {
     expect(entries.filter((e) => e.kind === 'user')).toHaveLength(1)
   })
 
+  it.each(['connected', 'reopened'] as const)(
+    'keeps an undelivered user prompt during quota retries (%s)',
+    async (state) => {
+      vi.useFakeTimers()
+      const h = await createHarness({ configs })
+      const { id } = await h.sessions.create({ agentId: CLAUDE_ALT, projectPath: h.repoDir })
+      await h.sessions.prompt(id, [{ type: 'text', text: 'First turn' }])
+      await vi.advanceTimersByTimeAsync(0)
+      await h.sessions.close(id)
+      h.ensureReady.mockRejectedValueOnce(quotaError()).mockRejectedValueOnce(quotaError())
+      await h.sessions.prompt(id, [{ type: 'text', text: 'New work after reconnect' }])
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + 30 * MIN),
+      )
+      const ordinary = h.errorAttentions.length
+      if (state === 'reopened') await h.sessions.close(id)
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBe(BASE_NOW + HOUR),
+      )
+      expect(h.errorAttentions).toHaveLength(ordinary)
+      expect(h.planLimitNotices).toHaveLength(1)
+      h.advanceClock(30 * MIN)
+      await vi.advanceTimersByTimeAsync(30 * MIN)
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+      expect(h.prompts[1]?.text).toContain('New work after reconnect')
+      expect((await h.entriesOf(id)).filter((e) => e.kind === 'user')).toHaveLength(2)
+    },
+  )
+
   it('does not rearm a stopped retry when a late quota error arrives', async () => {
     const { h, id } = await waitingForRetry()
     const pending = Promise.withResolvers<PromptResult>()

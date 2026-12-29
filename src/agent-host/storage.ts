@@ -977,6 +977,8 @@ export interface SessionRecord {
   limitActivityOwner?: string
   /** Private binding of a provisional quota retry to its original agent, model and login. */
   limitRetryTarget?: string
+  /** Existing thread entry whose initial connection failed before the prompt went out. */
+  limitUnsentEntryId?: string
   /** True when the user explicitly clicked "continue at the reset" on a stopped session. */
   manualContinue?: true
   /** 用户主动点击「不自动继续」取消自动续跑的限额窗口签名；仅在用户主动发起新回合/重试或限额窗口变更时清除。 */
@@ -2482,6 +2484,9 @@ export function parseSessionsFile(
         : {}),
       ...(isString(item.limitRetryTarget) && /^[a-f0-9]{64}$/.test(item.limitRetryTarget)
         ? { limitRetryTarget: item.limitRetryTarget }
+        : {}),
+      ...(isString(item.limitUnsentEntryId) && item.limitUnsentEntryId
+        ? { limitUnsentEntryId: item.limitUnsentEntryId }
         : {}),
       ...(item.manualContinue === true ? { manualContinue: true as const } : {}),
       ...cancelledLimitOf(item.cancelledLimit),
