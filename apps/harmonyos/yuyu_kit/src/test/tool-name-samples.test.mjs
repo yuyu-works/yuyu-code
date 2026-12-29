@@ -492,6 +492,21 @@ test('yuyuActivityTitle follows Rule 1 across read, search, fetch, switch_mode, 
       `read + mcp__github__kettu_search (${lang})`,
     );
     assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__github__search_issues', toolKind: 'execute', detail: '' }, zh),
+      'github: search_issues',
+      `execute + mcp__github__search_issues (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__kettu__read_artifact, mcp__github__search_issues', toolKind: 'execute', detail: '' }, zh),
+      `${readArtifactLabel}, github: search_issues`,
+      `execute + mixed own and external (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'kettu.log', toolKind: 'execute', detail: '' }, zh),
+      'kettu.log',
+      `execute + kettu.log (${lang})`,
+    );
+    assert.equal(
       kit.yuyuActivityTitle({ title: 'mcp__kettu__terminal_run', toolKind: 'think', detail: '' }, zh),
       'mcp__kettu__terminal_run',
       `think + mcp__kettu__terminal_run (${lang})`,

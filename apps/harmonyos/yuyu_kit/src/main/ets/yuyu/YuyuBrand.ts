@@ -189,7 +189,7 @@ export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boo
   const title = activity.title;
   if (activity.toolKind === 'think' || /[\r\n\u2028\u2029]/.test(title)) return title;
   const allowAmbiguous = allowsAmbiguousYuyuToolTitle(activity.toolKind);
-  const isOther = activity.toolKind === 'other';
+  const formatExternal = activity.toolKind === 'other' || activity.toolKind === 'execute';
   const parts = title.split(',').map((part: string): string => part.trim());
   const script = allowAmbiguous && parts.some((part: string): boolean => part.startsWith('kettu.')) &&
     parts.every((part: string): boolean => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part));
@@ -206,14 +206,14 @@ export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boo
       const label = approvalToolLabel(tool);
       names.push(label !== undefined ? (zh ? label.zh : label.en) : builtinYuyuToolTitle(tool, zh));
     } else if (script) {
-      names.push(isOther ? call : part);
+      names.push(formatExternal ? call : part);
     } else {
       const external = CLAUDE_MCP_RE.exec(call);
       if (external === null || external[1] === KETTU_SERVER) return title;
-      names.push(isOther ? `${external[1]}: ${external[2]}` : call);
+      names.push(formatExternal ? `${external[1]}: ${external[2]}` : call);
     }
   }
-  if (!hasOwn && !isOther) return title;
+  if (!hasOwn && !formatExternal) return title;
   return names.join(', ');
 }
 
