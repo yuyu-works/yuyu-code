@@ -59,17 +59,26 @@ export function applySettingsChange(
 export function applyRemoteSettingsChange(
   settings: SettingsOwner['settings'],
   patch: Record<string, unknown>,
-  keys: Pick<MarketKeys, 'editedBy' | 'restoreTargets'>,
+  keys: Pick<MarketKeys, 'editedBy' | 'restoreTargets' | 'versions' | 'queueRestore'>,
   deviceId: string,
   platform: Platform,
 ): SettingsFile | Promise<SettingsFile> {
-  return applySettingsChange(
-    settings,
-    patch,
-    { restoreTargets: (servers, id) => keys.restoreTargets?.(servers, id) },
-    (apply) => keys.editedBy(deviceId, apply),
-    () => assertRemoteSettingsPatchAllowed(settings.get(), patch, platform),
-  )
+  const update = () =>
+    applySettingsChange(
+      settings,
+      patch,
+      {
+        versions: keys.versions,
+        restoreTargets: (servers, id) => keys.restoreTargets?.(servers, id),
+      },
+      (apply) => keys.editedBy(deviceId, apply),
+      () => assertRemoteSettingsPatchAllowed(settings.get(), patch, platform),
+    )
+  // A key write may already be saving to disk. Publish only once its result is known.
+  if (isRecord(patch.marketplace) && patch.marketplace.mcpExpectedRevision !== undefined) {
+    return keys.queueRestore(async () => update())
+  }
+  return update()
 }
 
 export async function answerSettingsCall(

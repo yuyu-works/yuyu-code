@@ -811,7 +811,7 @@ export class MarketKeys {
   private readonly moves = new Map<string, Move>()
   /** The device whose change of the settings is being made. */
   private editor: DeviceEdit | undefined
-  private readonly replacements = new MarketReplacementKeys()
+  private readonly replacements = new MarketReplacementKeys(this.versions)
   /** The keys and sign-in of servers uninstalled lately, by id. */
   private readonly held = new Map<string, HeldServer>()
 
@@ -1336,7 +1336,13 @@ export class MarketKeys {
   }
 
   restoreTargets(servers: MarketServer[], conditionalId?: string): void {
-    if (this.editor) this.replacements.restoreTargets(this.editor, servers, conditionalId)
+    if (!this.editor || !this.replacements.restoreTargets(this.editor, servers, conditionalId)) {
+      throw invalid(t('settings.mcpRestoreChanged'))
+    }
+  }
+
+  queueRestore<T>(update: () => Promise<T>): Promise<T> {
+    return this.run(update)
   }
 
   private move(serverId: string, isInput: boolean, by?: string): void {
@@ -1790,7 +1796,6 @@ export class MarketKeys {
     const now = (this.options.now ?? Date.now)()
     for (const server of uninstalled) {
       const { id } = server
-      this.versions.moved(id)
       this.holdServer(id, specOf(server), now)
       keys.delete(id)
       targets.delete(id)
@@ -1868,6 +1873,8 @@ export class MarketKeys {
   }
 
   private holdServer(id: string, spec: string, now: number): void {
+    this.versions.moved(id)
+    this.replacements.forget(id)
     const keys = this.contents.keys.get(id)
     const targets = this.contents.targets.get(id)
     const oauth = this.contents.oauth.get(id)
@@ -1885,10 +1892,7 @@ export class MarketKeys {
     const now = (this.options.now ?? Date.now)()
     const ids = new Set(servers.map((server) => server.id))
     for (const [id, spec] of this.known ?? []) {
-      if (!ids.has(id)) {
-        this.versions.moved(id)
-        this.holdServer(id, spec, now)
-      }
+      if (!ids.has(id)) this.holdServer(id, spec, now)
     }
     for (const [id, held] of this.held) {
       if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)

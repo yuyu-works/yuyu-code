@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketServer, McpValue } from '@shared/marketplace'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { mcpProjectRevision, mcpProjectsEdit } from '@shared/mcp-server-edit'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { parseMarketKeys } from '../agent-host/marketplace/servers'
 import { ProviderLibrary } from '../agent-host/providers/library'
@@ -1259,8 +1259,39 @@ describe('what the values of a server were given for', () => {
       await applyRemoteSettingsChange(settings, { marketplace }, keys, 'phone', 'darwin')
       await keys.flush()
     }
-    return { keys, put }
+    const revision = () =>
+      settingsWithKeyVersions(file, 'darwin', keys).mcpServerRevisions![original.id]!
+    return { keys, put, revision }
   }
+
+  it('preserves a replacement-only input saved before the phone cancels', async () => {
+    const original = at(ONE)
+    const { keys, put, revision } = await installed(original)
+    if (linear.spec.type !== 'http') throw new Error()
+    const replacement = { ...original, spec: { ...linear.spec, headers: [input('X-New', true)] } }
+    await put(replacement)
+    const installedRevision = revision()
+    await keys.set({ serverId: original.id, values: { 'X-New': TOKEN } })
+    expect(revision()).not.toBe(installedRevision)
+    await expect(put(original, installedRevision)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    await expect(put(original, revision())).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    expect(servers[0]?.spec.type === 'http' && !!servers[0].spec.oauth).toBe(true)
+    expect((await load()).values()[original.id]?.['X-New'] === TOKEN).toBe(true)
+  })
+
+  it.each(['sync', 'login'])('queues rollback behind a pending %s', async (change) => {
+    const original = at(ONE)
+    const { keys, put, revision } = await installed(original)
+    await put({ ...original, spec: linear.spec })
+    const previous = revision()
+    const writing =
+      change === 'sync'
+        ? keys.applySyncSecrets({ mcpValues: { [original.id]: null } })
+        : keys.setOAuth(original.id, SIGN_IN)
+    const refused = expect(put(original, previous)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    await Promise.all([writing, refused])
+    expect(revision()).not.toBe(previous)
+  })
 
   it('keeps a fixed header pending when restoring a required input', async () => {
     const original = at(ONE)
@@ -1269,14 +1300,13 @@ describe('what the values of a server were given for', () => {
       { name: 'Authorization', value: 'Bearer fixture-example' },
       { name: 'X-Required', input: true, secret: true, required: true },
     ]
-    const { keys, put } = await installed(original)
+    const { keys, put, revision } = await installed(original)
     const moved = { ...original, spec: { ...original.spec, url: TWO + '/mcp' } }
     await put(moved)
     await keys.set({ serverId: github.id, values: { 'X-Required': TOKEN } })
     expect(held(keys, servers[0]!)).toEqual(['Authorization'])
     await put({ ...original, spec: linear.spec })
-    const revision = mcpProjectRevision(servers[0]!)
-    await put({ ...moved, keyTargets: { Authorization: [TWO] } }, revision)
+    await put({ ...moved, keyTargets: { Authorization: [TWO] } }, revision())
     expect(keys.state()[github.id]).toEqual(['X-Required'])
     expect(held(keys, servers[0]!)).toEqual(['Authorization'])
   })

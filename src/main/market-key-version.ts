@@ -11,6 +11,18 @@ import type { MarketKeys } from './market-keys'
 export class MarketKeyVersions {
   private readonly destinations = new Map<string, string>()
 
+  private readonly edits = new Map<string, string>()
+
+  revision(server: MarketServer): string {
+    const marker = this.edits.get(server.id) ?? randomUUID()
+    this.edits.set(server.id, marker)
+    return createHash('sha256').update(marker).update(mcpProjectRevision(server)).digest('hex')
+  }
+
+  changed(id: string): void {
+    this.edits.delete(id)
+  }
+
   target(server: MarketServer): string {
     const marker = this.destinations.get(server.id) ?? randomUUID()
     this.destinations.set(server.id, marker)
@@ -31,7 +43,7 @@ export function settingsWithKeyVersions(
   const servers = part.marketplace.mcp
   if (servers.length > 0) {
     part.mcpServerRevisions = Object.fromEntries(
-      servers.map((server) => [server.id, mcpProjectRevision(server)]),
+      servers.map((server) => [server.id, keys.versions.revision(server)]),
     )
     part.mcpKeyTargetVersions = Object.fromEntries(
       servers.map((server) => [server.id, keys.versions.target(server)]),

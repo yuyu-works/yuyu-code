@@ -1,8 +1,10 @@
 import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectRevision } from '@shared/mcp-server-edit'
 import type { SettingsPatch } from '@shared/settings'
+import type { MarketKeyVersions } from './market-key-version'
 
 export interface RestoreOptions {
+  versions?: MarketKeyVersions
   restoreTargets?(servers: MarketServer[], conditionalId?: string): void
 }
 
@@ -25,9 +27,15 @@ export function checkedRestore(patch: Patch, expected: unknown): Patch | string 
 }
 
 /** Both the preview and the final synchronous update check the latest server. */
-export function canRestoreServer(servers: readonly MarketServer[], patch: Patch): boolean {
+export function canRestoreServer(
+  servers: readonly MarketServer[],
+  patch: Patch,
+  { versions }: RestoreOptions,
+): boolean {
   if (patch.mcpExpectedRevision === undefined) return true
   const id = patch.mcpEdit?.put?.[0]?.id
   const server = servers.find((item) => item.id === id)
-  return !!server && mcpProjectRevision(server) === patch.mcpExpectedRevision
+  if (!server) return false
+  const revision = versions ? versions.revision(server) : mcpProjectRevision(server)
+  return revision === patch.mcpExpectedRevision
 }

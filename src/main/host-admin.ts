@@ -445,7 +445,10 @@ export interface HostAdminDeps {
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
   /** The Marketplace's keys, which check an untrusted patch themselves. */
-  marketKeys: Pick<MarketKeys, 'set' | 'editedBy' | 'setAgentEnv' | 'restoreTargets' | 'versions'>
+  marketKeys: Pick<
+    MarketKeys,
+    'set' | 'editedBy' | 'setAgentEnv' | 'restoreTargets' | 'versions' | 'queueRestore'
+  >
   /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
   sshVault?: SshVault | null
   /** Host-local Managed SSH audit log; optional for hosts or tests without it. */
@@ -888,7 +891,8 @@ export class HostAdmin {
         }
         assertRemoteSettingsPatchAllowed(settings.get(), record, platform)
         const validated = validateSettingsPatch(record)
-        const merged = mergeSettings(settings.get(), validated)
+        const { versions } = this.deps.marketKeys
+        const merged = mergeSettings(settings.get(), validated, { versions })
         await assertSafeScratchSettingsOnDisk(merged, validated, {
           userDataPath: settings.dataPath,
         })

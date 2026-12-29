@@ -3084,7 +3084,7 @@ export function mergeSettings(
   }
   if (patch.marketplace?.mcpEdit) {
     const marketplace = edit('marketplace')
-    if (!canRestoreServer(marketplace.mcp, patch.marketplace)) {
+    if (!canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
       throw new SettingsError(t('settings.mcpRestoreChanged'))
     }
     marketplace.mcp = editedList(
