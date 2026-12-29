@@ -163,8 +163,12 @@ describe('Settings > Agents custom agent remove trash fallback (#13480)', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Remove…' }))
     const retry = await protectedDialog('Remove Agent?')
     const checkbox = retry.getByRole('checkbox')
-    if (checkbox.getAttribute('aria-checked') === 'true') fireEvent.click(checkbox)
-    expect(retry.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+    if (checkbox.getAttribute('aria-checked') === 'true') {
+      fireEvent.click(retry.getByText('Also move its config folder to Trash'))
+    }
+    await waitFor(() => {
+      expect(retry.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+    })
     fireEvent.click(retry.getByRole('button', { name: 'Remove' }))
     await waitFor(() => {
       expect(removeAgentMock).toHaveBeenCalledTimes(3)
