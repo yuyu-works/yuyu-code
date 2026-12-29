@@ -1665,7 +1665,12 @@ describe('OverviewPage render smoke', () => {
           .flatMap((root) => [...root.querySelectorAll('button')])
           .find((el) => el.textContent?.includes(label))
       expect(button('允许一次')).toBeUndefined()
+      // Loading the request and revealing the command each replace the active controls.
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
       fireEvent.click(button('查看完整请求')!)
+      expect(button('允许一次')).toBeDefined()
+      fireEvent.click(button('允许一次')!)
+      expect(calledMethods).not.toContain('permissions.respond')
       await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
       fireEvent.click(button('允许一次')!)
       await settle()
