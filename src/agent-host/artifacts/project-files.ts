@@ -633,21 +633,21 @@ export class ArtifactProjectFiles {
         const synced = existing?.path === requested ? existing : undefined
         const paused = this.data.pending?.[input.id]
         const confirmed = input.replace ? input.confirmedHash : undefined
-        // yuyu: Old dialogs send replace even for a normal save. Without proof of a
-        // confirmation they may only update an unchanged link or create a new file.
-        const legacy = input.replace && confirmed === undefined
+        // yuyu: Old dialogs send replace implicitly only for their linked path. At any
+        // other path it means the user clicked Replace after seeing a conflict.
+        const implicit = input.replace && confirmed === undefined && (!!synced || paused?.path === requested)
         let written: WriteVersionResult | undefined
         try {
           if (!confirmed && paused?.path === requested) {
             throw new ExternalChangeConflictError(requested, paused.reason)
           }
-          written = await this.writeVersion(found, requested, input.replace && !!synced, {
+          written = await this.writeVersion(found, requested, input.replace || !!synced, {
             synced,
             confirmed,
           })
         } catch (error) {
           if (!(error instanceof HostError && error.code === 'conflict')) throw error
-          if (!legacy) {
+          if (!implicit) {
             const reason =
               error instanceof ExternalChangeConflictError
                 ? error.reason
@@ -1301,12 +1301,13 @@ export class ArtifactProjectFiles {
     const folder = parentFolderOf(file)
     const { synced, confirmed } = options
     let expectedStamp = synced?.stamp
-    if (confirmed !== undefined) {
-      // A confirmed deletion permits only creation, never replacement of a file that reappears.
-      const current = await this.deps.exportStamp(project, file).catch(() => {
+    if (confirmed !== undefined || (replace && !synced)) {
+      // Pin even a legacy explicit replacement to the bytes present when the request arrives.
+      const current = await this.deps.exportStamp(project, file).catch((error: unknown) => {
+        if (confirmed === undefined) throw error
         throw new ExternalChangeConflictError(file, 'unverified')
       })
-      if ((current === null ? 'missing' : current.hash) !== confirmed) {
+      if (confirmed !== undefined && (current === null ? 'missing' : current.hash) !== confirmed) {
         throw new ExternalChangeConflictError(file)
       }
       expectedStamp = current ?? undefined
@@ -1335,11 +1336,6 @@ export class ArtifactProjectFiles {
         pictureHashes: synced?.pictureHashes,
         pictureParents: synced?.pictureParents,
       }
-    }
-    if (!expectedStamp && replace) {
-      // Fail before touching pictures when the Markdown target is a directory or leaves the project.
-      await this.deps.stamp(project, file)
-      if (options.shouldWrite && !options.shouldWrite()) return undefined
     }
     const { imagesDir, release } = await this.allocateImagesDir(
       found.artifact.id,
