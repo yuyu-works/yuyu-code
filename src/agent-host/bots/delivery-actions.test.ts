@@ -7,7 +7,8 @@ import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promise
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -22,8 +23,10 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
+import { fetchSessionWorktreeRepositories } from '../sessions/worktree-records'
 import { isWorktreeExternallyGone } from '../worktrees/held-work'
 import { WorktreeManager } from '../worktrees/manager'
+import { DeliveryActions } from './delivery-actions'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
 
@@ -65,6 +68,8 @@ async function startHost(
   repo: string,
   options: {
     autoArchiveFinishedBotWork?: boolean
+    extraFolders?: string[]
+    projectRepositories?: ConstructorParameters<typeof WorktreeManager>[0]['projectRepositories']
     fetchProject?: (projectPath: string) => Promise<void>
     gitFetch?: (projectPath: string) => Promise<void>
   } = {},
@@ -76,6 +81,11 @@ async function startHost(
   } as ConstructorParameters<typeof Projects>[0])
   await projects.load()
   await projects.add(repo)
+  if (options.extraFolders && options.extraFolders.length > 0) {
+    await projects.update(projects.matchPrimary(repo)!, {
+      folders: [repo, ...options.extraFolders],
+    })
+  }
 
   const exec = createExec(() => GIT_ENV).exec
   const worktrees = new WorktreeManager({
@@ -87,6 +97,7 @@ async function startHost(
     platform: PLATFORM,
     root: () => path.join(dir, 'worktrees'),
     settings: (folder) => projects.worktreeSettings(folder),
+    ...(options.projectRepositories ? { projectRepositories: options.projectRepositories } : {}),
     env: async () => GIT_ENV,
     log: () => {},
   })
@@ -218,6 +229,7 @@ async function startHost(
     addHandoffEntry: () => null,
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
+    worktreeRepositories: (id) => sessions.worktreeRepositories(id),
     isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
     recheckExternallyRemovedBotWorktree: (id, opts) =>
       sessions.recheckExternallyRemovedBotWorktree(id, opts),
@@ -334,6 +346,7 @@ async function startHost(
     bots,
     sessions,
     bot,
+    turns,
     inspectSpy,
     enableGitFetch: () => {
       gitFetchEnabled = true
@@ -636,3 +649,579 @@ describe('isWorktreeExternallyGone safety matrix', () => {
     ).toBe(false)
   })
 })
+
+describe('fetching repositories before checking merged work', () => {
+  function makeDeliveredRequest(
+    overrides: Partial<BotRequest> & Pick<BotRequest, 'id' | 'projectPath' | 'sessionId'>,
+  ): BotRequest {
+    const now = 1_700_000_000_000
+    return {
+      botId: 'bot-1',
+      title: overrides.id,
+      prompt: 'test',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Local',
+      targetPlatform: PLATFORM,
+      projectName: path.basename(overrides.projectPath),
+      agentId: 'codex',
+      model: null,
+      scope: { level: 'commands', web: true },
+      worktree: true,
+      branch: `bot/${overrides.id}`,
+      status: 'delivered',
+      summary: 'done',
+      error: null,
+      dedupKey: null,
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+      startedAt: now - 9_000,
+      endedAt: now - 5_000,
+      archivedAt: null,
+      delivery: {
+        summary: 'done',
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+        base: 'dev',
+        added: 1,
+        removed: 0,
+        files: 1,
+        reportedAt: now - 5_000,
+      },
+      ...overrides,
+    }
+  }
+
+  function makeHarness(options: {
+    requests: BotRequest[]
+    projects?: Project[]
+    projectsScanned?: () => Promise<Project[]>
+    platform?: Platform
+    worktreeRepositories?: (sessionId: string) => readonly string[] | null
+    fetchProject: (projectPath: string) => Promise<void>
+    log?: (level: 'info' | 'warn' | 'error', message: string) => void
+  }) {
+    const now = 1_700_000_000_000
+    const requestMap = new Map(options.requests.map((req) => [req.id, req]))
+    const actions = new DeliveryActions({
+      deps: {
+        platform: options.platform ?? PLATFORM,
+        settings: () => ({ ...DEFAULT_SETTINGS, autoArchiveFinishedBotWork: false }),
+        projects: () => options.projects ?? [],
+        ...(options.projectsScanned ? { projectsScanned: options.projectsScanned } : {}),
+        fetchProject: options.fetchProject,
+        log: options.log ?? (() => {}),
+        sessions: {
+          isSessionRunning: () => false,
+          worktreeState: () => 'active',
+          ...(options.worktreeRepositories
+            ? { worktreeRepositories: options.worktreeRepositories }
+            : {}),
+        },
+      },
+      bots: new Map(),
+      requests: requestMap,
+      pendingReports: new Map(),
+      disposed: () => false,
+      workUnread: () => false,
+      pendingRework: new Map(),
+      wakeBoundaries: new Map(),
+      deliveryCleaning: new Set(),
+      finishingRequests: new Map(),
+      reportingRequests: new Map(),
+      autoArchivingWork: new Set(),
+      cleanedUndeliveredWorktrees: new Set(),
+      deliveryCleanupFailures: new Map(),
+      goesOn: () => false,
+      now: () => now,
+      load: async () => {},
+      refreshReleaseForRequest: () => {},
+      findLatestRequestForSession: () => undefined,
+      emitBotChanged: async () => ({}) as never,
+      emitRequest: () => {},
+      persistRequests: async () => {},
+      callRemote: async () => ({ ok: false, code: 'failed', message: 'unused' }),
+      isStoppingSession: () => false,
+      sendDeliveryAction: async () => {},
+      syncDeliveryCard: () => {},
+      requestHasWorktree: () => true,
+      removeWorkWorktree: async () => 'kept',
+      recheckProjectDeliveries: async () => {},
+      syncRemoteDelivery: async () => {},
+      hasOpenChildWork: () => false,
+      saveRuntimeSoon: () => {},
+    } as unknown as ConstructorParameters<typeof DeliveryActions>[0])
+    return { actions }
+  }
+
+  it('fetches both repositories of a two-repository project instead of the non-git wrapper folder', async () => {
+    const projectPath = '/workspace'
+    const api = '/workspace/api'
+    const web = '/workspace/web'
+    const fetched: string[] = []
+    const { actions } = makeHarness({
+      platform: 'darwin',
+      requests: [makeDeliveredRequest({ id: 'req-1', projectPath, sessionId: 'sess-1' })],
+      worktreeRepositories: () => [api, web],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web])
+  })
+
+  it('uses worktree repositories without scanning, then falls back to registered project repositories, then projectPath', async () => {
+    const projectPath = '/workspace'
+    const api = '/workspace/packages/api'
+    const web = '/workspace/packages/web'
+    const project: Project = {
+      path: projectPath,
+      name: 'workspace',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+      sessionSort: 'activity',
+      repositories: [
+        { path: projectPath, name: 'workspace', source: 'root', git: false },
+        { path: api, name: 'api', source: 'discovered', git: true },
+        { path: web, name: 'web', source: 'discovered', git: true },
+        { path: '/workspace/gone', name: 'gone', source: 'discovered', git: true, missing: true },
+      ],
+    }
+
+    // 1. Worktree repositories win and avoid triggering projectsScanned().
+    const scannedWhenWorktreeKnown = vi.fn(async () => [project])
+    const worktreeFetched: string[] = []
+    const hWorktree = makeHarness({
+      platform: 'darwin',
+      requests: [makeDeliveredRequest({ id: 'req-wt', projectPath, sessionId: 'sess-wt' })],
+      projects: [{ ...project, repositories: undefined }],
+      projectsScanned: scannedWhenWorktreeKnown,
+      worktreeRepositories: () => [web],
+      fetchProject: async (target) => {
+        worktreeFetched.push(target)
+      },
+    })
+    await hWorktree.actions.sweepDeliveries()
+    expect(worktreeFetched).toEqual([web])
+    expect(scannedWhenWorktreeKnown).not.toHaveBeenCalled()
+
+    // 2. Without worktree records, scans at most once per pass and uses non-missing registered repos.
+    const scanOnce = vi.fn(async () => [project])
+    const registeredFetched: string[] = []
+    const hRegistered = makeHarness({
+      platform: 'darwin',
+      requests: [
+        makeDeliveredRequest({ id: 'req-reg-1', projectPath, sessionId: 'sess-1' }),
+        makeDeliveredRequest({ id: 'req-reg-2', projectPath, sessionId: 'sess-2' }),
+      ],
+      projects: [{ ...project, repositories: undefined }],
+      projectsScanned: scanOnce,
+      worktreeRepositories: () => null,
+      fetchProject: async (target) => {
+        registeredFetched.push(target)
+      },
+    })
+    await hRegistered.actions.sweepDeliveries()
+    expect(registeredFetched).toEqual([api, web])
+    expect(scanOnce).toHaveBeenCalledTimes(1)
+
+    // 3. When neither worktree nor registered Git repos exist, falls back to projectPath itself.
+    const fallbackFetched: string[] = []
+    const hFallback = makeHarness({
+      platform: 'darwin',
+      requests: [makeDeliveredRequest({ id: 'req-fb', projectPath, sessionId: 'sess-fb' })],
+      projects: [
+        {
+          ...project,
+          repositories: [{ path: projectPath, name: 'w', source: 'root', git: false }],
+        },
+      ],
+      worktreeRepositories: () => [],
+      fetchProject: async (target) => {
+        fallbackFetched.push(target)
+      },
+    })
+    await hFallback.actions.sweepDeliveries()
+    expect(fallbackFetched).toEqual([projectPath])
+  })
+
+  it('continues fetching remaining repositories when one fails and logs which repository failed', async () => {
+    const projectPath = '/workspace'
+    const api = '/workspace/api'
+    const web = '/workspace/web'
+    const fetched: string[] = []
+    const logs: string[] = []
+    const { actions } = makeHarness({
+      platform: 'darwin',
+      requests: [makeDeliveredRequest({ id: 'req-fail', projectPath, sessionId: 'sess-1' })],
+      worktreeRepositories: () => [api, web],
+      fetchProject: async (target) => {
+        fetched.push(target)
+        if (target === api) throw new Error('remote unreachable')
+      },
+      log: (_level, message) => {
+        logs.push(message)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web])
+    expect(logs.some((line) => line.includes(api) && line.includes('remote unreachable'))).toBe(
+      true,
+    )
+  })
+
+  it('fetches each shared repository only once across requests in the same sweep, including Windows pathKey dedup', async () => {
+    const projectPath = 'C:\\Users\\Dev\\Workspace'
+    const fetched: string[] = []
+    const reposBySession = new Map<string, string[]>([
+      ['sess-a', ['C:\\Users\\Dev\\Workspace\\api', 'C:\\Users\\Dev\\Workspace\\web']],
+      ['sess-b', ['c:/users/dev/workspace/WEB/', 'C:\\Users\\Dev\\Workspace\\docs']],
+    ])
+    const { actions } = makeHarness({
+      platform: 'win32',
+      requests: [
+        makeDeliveredRequest({
+          id: 'req-a',
+          projectPath,
+          sessionId: 'sess-a',
+          targetPlatform: 'win32',
+        }),
+        makeDeliveredRequest({
+          id: 'req-b',
+          projectPath,
+          sessionId: 'sess-b',
+          targetPlatform: 'win32',
+        }),
+      ],
+      worktreeRepositories: (sid) => reposBySession.get(sid) ?? null,
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([
+      'C:\\Users\\Dev\\Workspace\\api',
+      'C:\\Users\\Dev\\Workspace\\web',
+      'C:\\Users\\Dev\\Workspace\\docs',
+    ])
+  })
+
+  it('keeps single-repository project fetch behavior unchanged', async () => {
+    const projectPath = '/workspace/single'
+    const fetched: string[] = []
+    const project: Project = {
+      path: projectPath,
+      name: 'single',
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      order: null,
+      sessionSort: 'activity',
+      repositories: [{ path: projectPath, name: 'single', source: 'root', git: true }],
+    }
+    const { actions } = makeHarness({
+      platform: 'darwin',
+      requests: [
+        makeDeliveredRequest({ id: 'req-1', projectPath, sessionId: 'sess-1' }),
+        makeDeliveredRequest({ id: 'req-2', projectPath, sessionId: 'sess-2' }),
+      ],
+      projects: [project],
+      fetchProject: async (target) => {
+        fetched.push(target)
+      },
+    })
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([projectPath])
+  })
+
+  it('fetches each repository for recheckExternallyRemoved and left-alone undelivered work, sharing dedup across a sweep', async () => {
+    const projectPath = '/workspace'
+    const api = '/workspace/api'
+    const web = '/workspace/web'
+    const docs = '/workspace/docs'
+    const now = 1_700_000_000_000
+    const twoDaysAgo = now - 48 * 60 * 60 * 1000
+    const fetched: string[] = []
+    const reposBySession = new Map<string, string[]>([
+      ['sess-gone', [api, web]],
+      ['sess-left', [web, docs]],
+    ])
+    const reqGone: BotRequest = {
+      ...makeDeliveredRequest({ id: 'req-gone', projectPath, sessionId: 'sess-gone' }),
+      delivery: undefined,
+      endedAt: now - 5_000,
+      updatedAt: now - 5_000,
+    }
+    const reqLeft: BotRequest = {
+      ...makeDeliveredRequest({ id: 'req-left', projectPath, sessionId: 'sess-left' }),
+      delivery: undefined,
+      endedAt: twoDaysAgo,
+      updatedAt: twoDaysAgo,
+    }
+    const requests = new Map([
+      [reqGone.id, reqGone],
+      [reqLeft.id, reqLeft],
+    ])
+    const actions = new DeliveryActions({
+      deps: {
+        platform: 'darwin',
+        settings: () => ({ ...DEFAULT_SETTINGS, autoArchiveFinishedBotWork: true }),
+        projects: () => [],
+        fetchProject: async (target: string) => {
+          fetched.push(target)
+        },
+        log: () => {},
+        sessions: {
+          isSessionRunning: () => false,
+          worktreeState: () => 'active',
+          worktreeRepositories: (sid: string) => reposBySession.get(sid) ?? null,
+          recheckExternallyRemovedBotWorktree: async (
+            sessionId: string,
+            opts?: { beforeInspect?: () => Promise<void> },
+          ) => {
+            if (sessionId === 'sess-gone') await opts?.beforeInspect?.()
+            return 'kept' as const
+          },
+        },
+      },
+      bots: new Map(),
+      requests,
+      pendingReports: new Map(),
+      disposed: () => false,
+      workUnread: () => false,
+      pendingRework: new Map(),
+      wakeBoundaries: new Map(),
+      deliveryCleaning: new Set(),
+      finishingRequests: new Map(),
+      reportingRequests: new Map(),
+      autoArchivingWork: new Set(),
+      cleanedUndeliveredWorktrees: new Set(),
+      deliveryCleanupFailures: new Map(),
+      goesOn: () => false,
+      now: () => now,
+      load: async () => {},
+      refreshReleaseForRequest: () => {},
+      findLatestRequestForSession: (_hostId: string | null, sessionId: string) =>
+        [...requests.values()].find((item) => item.sessionId === sessionId),
+      readWorkStateProbe: async () => ({
+        kind: 'found' as const,
+        state: {
+          status: 'closed' as const,
+          permissionCount: 0,
+          error: null,
+          lastTurnEndedAt: twoDaysAgo,
+          lastTurnReason: 'end_turn' as const,
+          workPending: false,
+          interrupted: null,
+        },
+      }),
+      emitBotChanged: async () => ({}) as never,
+      emitRequest: () => {},
+      persistRequests: async () => {},
+      callRemote: async () => ({ ok: false, code: 'failed', message: 'unused' }),
+      isStoppingSession: () => false,
+      sendDeliveryAction: async () => {},
+      syncDeliveryCard: () => {},
+      requestHasWorktree: () => true,
+      removeWorkWorktree: async () => 'kept',
+      recheckProjectDeliveries: async () => {},
+      syncRemoteDelivery: async () => {},
+      hasOpenChildWork: () => false,
+      saveRuntimeSoon: () => {},
+    } as unknown as ConstructorParameters<typeof DeliveryActions>[0])
+
+    await actions.sweepDeliveries()
+    expect(fetched).toEqual([api, web, docs])
+  })
+
+  it('falls back to record.projectPath rather than projectOwner when a session has no readable worktree record', async () => {
+    const fetched: string[] = []
+    await fetchSessionWorktreeRepositories(
+      {
+        fetch: async (repoPath) => {
+          fetched.push(repoPath)
+        },
+      },
+      {
+        projectPath: '/sibling/extra',
+        worktree: undefined,
+      },
+      'darwin',
+    )
+    expect(fetched).toEqual(['/sibling/extra'])
+  })
+})
+describe(
+  'botWorkDelivery fetching for sessions in an additional project folder',
+  { timeout: 30_000 },
+  () => {
+    async function initRepoWithOrigin(dir: string, local: string, bareName: string) {
+      const bare = path.join(dir, bareName)
+      const peer = path.join(dir, `peer-${bareName}`)
+      await mkdir(local, { recursive: true })
+      git(dir, 'init', '-q', '--bare', '-b', 'dev', bare)
+      git(local, 'init', '-q', '-b', 'dev')
+      await writeFile(path.join(local, 'README.md'), 'base\n')
+      git(local, 'add', '.')
+      git(local, 'commit', '-q', '-m', 'init')
+      git(local, 'remote', 'add', 'origin', bare)
+      git(local, 'push', '-q', '-u', 'origin', 'dev')
+      git(dir, 'clone', '-q', '-b', 'dev', bare, peer)
+      return {
+        merge(branch: string) {
+          git(peer, 'fetch', '-q', 'origin')
+          git(peer, 'merge', '-q', '--no-ff', `origin/${branch}`, '-m', 'merge on remote')
+          git(peer, 'push', '-q', 'origin', 'dev')
+        },
+      }
+    }
+
+    it('fetches a single-repo additional project folder during merged and recheck_gone botWorkDelivery', async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-extra-single-')))
+      cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+      const primary = path.join(dir, 'primary')
+      const extra = path.join(dir, 'extra')
+      await mkdir(primary, { recursive: true })
+      const remote = await initRepoWithOrigin(dir, extra, 'origin-extra.git')
+
+      const fetched: string[] = []
+      const h = await startHost(dir, primary, {
+        extraFolders: [extra],
+        gitFetch: async (repoPath) => {
+          fetched.push(repoPath)
+          git(repoPath, 'fetch', '-q', 'origin')
+        },
+      })
+      h.enableGitFetch()
+
+      const created = await h.sessions.createBotWorkSession({
+        projectPath: extra,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Work in extra folder',
+        title: 'Extra single repo',
+        level: 'commands',
+        worktree: true,
+        bot: { botId: 'bot-remote', role: 'work', sourceKind: 'main', homeHostId: 'home-host' },
+      })
+      await vi.waitFor(() => expect(h.turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+      const wtPath = h.sessions.workFolder(created.sessionId)!
+      const branch = created.branch!
+      await writeFile(path.join(wtPath, 'change.txt'), 'single\n')
+      git(wtPath, 'add', '.')
+      git(wtPath, 'commit', '-q', '-m', 'single change')
+      git(wtPath, 'push', '-q', 'origin', branch)
+      h.turns.shift()!('end_turn')
+      await vi.waitFor(() => expect(h.sessions.sessionHoldReason(created.sessionId)).toBeNull(), {
+        timeout: 10_000,
+      })
+
+      // 1. op: 'clean', why: 'merged' must fetch the additional folder itself (not primary).
+      fetched.length = 0
+      expect(
+        await h.sessions.botWorkDelivery(
+          created.sessionId,
+          { op: 'clean', why: 'merged' },
+          'home-host',
+        ),
+      ).toEqual({ result: 'kept' })
+      expect(fetched).toEqual([extra])
+
+      // 2. op: 'recheck_gone' after remote merge + external folder removal must fetch extra and report gone.
+      remote.merge(branch)
+      git(extra, 'worktree', 'remove', wtPath)
+      fetched.length = 0
+      expect(
+        await h.sessions.botWorkDelivery(created.sessionId, { op: 'recheck_gone' }, 'home-host'),
+      ).toEqual({ result: 'gone' })
+      expect(fetched).toEqual([extra])
+      expect(h.sessions.worktreeState(created.sessionId)).toBe('removed')
+    })
+
+    it('fetches every repository of a multi-repo additional project folder during merged and recheck_gone botWorkDelivery', async () => {
+      const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-extra-multi-')))
+      cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+      const primary = path.join(dir, 'primary')
+      const extra = path.join(dir, 'extra')
+      const api = path.join(extra, 'api')
+      const web = path.join(extra, 'web')
+      await mkdir(primary, { recursive: true })
+      const remoteApi = await initRepoWithOrigin(dir, api, 'origin-api.git')
+      const remoteWeb = await initRepoWithOrigin(dir, web, 'origin-web.git')
+
+      const fetched: string[] = []
+      const h = await startHost(dir, primary, {
+        extraFolders: [extra],
+        projectRepositories: async () => ({
+          projectRoot: extra,
+          repositories: [api, web],
+        }),
+        gitFetch: async (repoPath) => {
+          fetched.push(repoPath)
+          git(repoPath, 'fetch', '-q', 'origin')
+        },
+      })
+      h.enableGitFetch()
+
+      const created = await h.sessions.createBotWorkSession({
+        projectPath: extra,
+        agentId: 'codex',
+        model: null,
+        prompt: 'Work in multi-repo extra folder',
+        title: 'Extra multi repo',
+        level: 'commands',
+        worktree: true,
+        bot: { botId: 'bot-remote', role: 'work', sourceKind: 'main', homeHostId: 'home-host' },
+      })
+      await vi.waitFor(() => expect(h.turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+      const wtPath = h.sessions.summary(created.sessionId).worktree!.path
+      const branch = created.branch!
+      for (const name of ['api', 'web']) {
+        const sub = path.join(wtPath, name)
+        await writeFile(path.join(sub, 'change.txt'), `${name}\n`)
+        git(sub, 'add', '.')
+        git(sub, 'commit', '-q', '-m', `${name} change`)
+        git(sub, 'push', '-q', 'origin', branch)
+      }
+      h.turns.shift()!('end_turn')
+      await vi.waitFor(() => expect(h.sessions.sessionHoldReason(created.sessionId)).toBeNull(), {
+        timeout: 10_000,
+      })
+
+      // 1. op: 'clean', why: 'merged' must fetch both repositories inside the additional folder.
+      fetched.length = 0
+      expect(
+        await h.sessions.botWorkDelivery(
+          created.sessionId,
+          { op: 'clean', why: 'merged' },
+          'home-host',
+        ),
+      ).toEqual({ result: 'kept' })
+      expect(fetched).toEqual([api, web])
+
+      // 2. op: 'recheck_gone' after remote merge + external folder removal must fetch both and report gone.
+      remoteApi.merge(branch)
+      remoteWeb.merge(branch)
+      git(api, 'worktree', 'remove', path.join(wtPath, 'api'))
+      git(web, 'worktree', 'remove', path.join(wtPath, 'web'))
+      await rm(wtPath, { recursive: true, force: true })
+      fetched.length = 0
+      expect(
+        await h.sessions.botWorkDelivery(created.sessionId, { op: 'recheck_gone' }, 'home-host'),
+      ).toEqual({ result: 'gone' })
+      expect(fetched).toEqual([api, web])
+      expect(h.sessions.worktreeState(created.sessionId)).toBe('removed')
+    })
+  },
+)

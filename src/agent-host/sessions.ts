@@ -1073,6 +1073,8 @@ import {
   isFrozenPromptPrefixCompatible,
   isFolder,
   isExternalWorktreeRecord,
+  fetchSessionWorktreeRepositories,
+  sessionWorktreeRepositories,
   worktreeRepositories,
 } from './sessions/worktree-records'
 import {
@@ -8073,6 +8075,12 @@ export class SessionManager {
     return worktree.removed === undefined ? 'active' : 'removed'
   }
 
+  worktreeRepositories(sessionId: string): string[] | null {
+    return sessionWorktreeRepositories(
+      this.live.get(sessionId)?.record ?? this.records.get(sessionId),
+    )
+  }
+
   /**
    * The change a Bot work session made in its worktree: the branch it merges into, without the
    * remote's name, and the lines and files it changes against it; null without a worktree.
@@ -8196,26 +8204,21 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
+    const fetchRepos = () =>
+      fetchSessionWorktreeRepositories(this.deps.git(), record, this.deps.platform, (level, msg) =>
+        this.deps.diagnostics.log(level, msg),
+      )
     if (op.op === 'recheck_gone') {
       const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
         ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
-        beforeInspect: async () => {
-          await this.deps
-            .git()
-            ?.fetch(record.projectPath)
-            .catch(() => {})
-        },
+        beforeInspect: fetchRepos,
       })
       return { result: outcome }
     }
     // A merge done on the remote shows once the project's remote is fetched. The home may ask again
     // for each of its ended work after a restart, so none is fetched for once its worktree is gone.
     const active = this.worktreeState(sessionId) === 'active'
-    if (op.why === 'merged' && active)
-      await this.deps
-        .git()
-        ?.fetch(record.projectPath)
-        .catch(() => {})
+    if (op.why === 'merged' && active) await fetchRepos()
     if (op.why !== 'merged' && record.botDelivery?.passedAt !== undefined) {
       return refusedDiscard(new DeliveryGoesOnError('reworked'))
     }
