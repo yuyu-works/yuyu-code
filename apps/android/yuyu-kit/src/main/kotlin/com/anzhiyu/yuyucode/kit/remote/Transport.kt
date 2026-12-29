@@ -497,6 +497,9 @@ class RelaySocketClosedException(
 
 /** 中继 WebSocket 连接抽象，便于单元测试替换模拟实现。 */
 interface RelaySocket {
+    /** Bytes waiting in the outgoing WebSocket queue. */
+    val queuedBytes: Long get() = 0L
+
     /** 建立连接并等待握手打开，失败抛出异常。 */
     suspend fun open()
 
@@ -621,6 +624,9 @@ class OkHttpRelaySocket(
         }
         throw RelaySocketClosedException(code = code, cause = cause, httpStatus = httpStatus)
     }
+
+    override val queuedBytes: Long
+        get() = synchronized(lock) { webSocket?.queueSize() ?: 0L }
 
     override suspend fun drained(below: Int) {
         while (true) {
