@@ -1405,6 +1405,54 @@ describe('archiving a session without its sub-sessions', () => {
     ).toBeUndefined()
   })
 
+  it('resumes only the original file card once, even when shutdown marked it declined', async () => {
+    const sessions = await loaded([record('files', null)])
+    await sessions.open('files')
+    const paths = ['/tmp/example']
+    const entryId = sessions.fileAccessAsked('files', 1, {
+      paths,
+      access: 'read',
+      reason: 'Read the example',
+      hasDirectory: false,
+    })!
+    sessions.fileAccessSettled(1, { outcome: 'declined' })
+    const queue = vi.spyOn(sessions, 'queue').mockResolvedValue({ itemId: 'one' })
+    const resume = (id: string) =>
+      sessions.reconcileFileAccessReopenOnStartup(
+        {
+          version: 1,
+          createdAt: Date.now(),
+          items: [{ sessionId: 'files', entryId: id, paths, access: 'read', source: 'tool' }],
+        },
+        true,
+      )
+    expect(await resume('different-card')).toEqual([])
+    expect(await resume(entryId)).toEqual(['files'])
+    expect(await resume(entryId)).toEqual([])
+    expect(queue).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not rearm stopped or dismissed sessions when the update file arrives late', async () => {
+    const ids = ['stopped', 'dismissed', 'waiting', 'resume']
+    const sessions = await loaded(ids.map((id) => record(id, null)))
+    const marker = {
+      version: 1 as const,
+      createdAt: Date.now(),
+      fromVersion: '0.2.17',
+      sessions: ids.map((sessionId) => ({ sessionId, waitingForUser: sessionId === 'waiting' })),
+    }
+    const read = Promise.withResolvers<typeof marker>()
+    const marking = sessions.reconcileInterruptedOnStartup(null, false, read.promise)
+    await sessions.cancel('stopped')
+    sessions.dismissInterrupted('dismissed')
+    read.resolve(marker)
+    expect(await marking).toEqual(['waiting', 'resume'])
+    expect(sessions.summary('waiting').interrupted?.waitingForUser).toBe(true)
+    expect(sessions.summary('resume').interrupted?.reason).toBe('update')
+    expect(sessions.summary('stopped').interrupted).toBeUndefined()
+    expect(sessions.summary('dismissed').interrupted).toBeUndefined()
+  })
+
   it('archives idle Bot work with only a provisional retry and cancels that retry', async () => {
     vi.useFakeTimers()
     try {

@@ -6206,21 +6206,28 @@ export class AgentHost {
         writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
       })
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
-    const { value: interruptedIds } = await startup.bounded(
+    const interrupted = await startup.bounded(
       'interrupted-sessions',
       () =>
         host.sessions.reconcileInterruptedOnStartup(
-          pendingUpdateResume,
+          pendingUpdateResume.value,
           given.replacesSilent === true,
+          pendingUpdateResume.timedOut ? pendingUpdateResume.completion : undefined,
         ),
       {
+        // A slow marker has already used its startup budget.
+        timeoutMs: pendingUpdateResume.timedOut ? 0 : undefined,
         fallback: [] as string[],
         onError: (error) =>
           writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`),
       },
     )
-    if (interruptedIds.length > 0) {
-      writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
+    if (interrupted.value.length > 0) {
+      writeLog(
+        'info',
+        'host',
+        `Flagged ${interrupted.value.length} interrupted session(s) on startup`,
+      )
     }
     const pendingFileAccessReopen = await readPendingFileAccessReopen(
       startup,
@@ -6390,7 +6397,7 @@ export class AgentHost {
       userDataPath,
       pre,
       providerRunsGate,
-      pendingFileAccessReopen,
+      pendingFileAccessReopen: pendingFileAccessReopen.completion,
       hooks: options.startup,
       log: startupLog,
       reconcileRoutines: () => host.routines.reconcileActiveRuns(),
@@ -6399,7 +6406,7 @@ export class AgentHost {
       },
       loadAutofix: () => host.autofix.load(),
       claimArtifactOwners: (owners) => host.artifacts.claimOwners(owners),
-      probeFileAccess: () => host.probeFileAccess(),
+      probeFileAccess: () => (host.stopping ? Promise.resolve('unknown') : host.probeFileAccess()),
       reconcileFileAccessReopen: (pending) =>
         host.sessions.reconcileFileAccessReopenOnStartup(pending, true),
     })
@@ -6428,10 +6435,14 @@ export class AgentHost {
         void host.sessions.importTitles.fill()
       },
       onWorktreesChecked: () => host.idleArchiver.start(),
-      ...(pendingUpdateResume && interruptedIds.length > 0
+      ...(pendingUpdateResume.value || pendingUpdateResume.timedOut
         ? {
             scheduleUpdateAutoResume: () =>
-              host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected),
+              host.scheduleUpdateAutoResume(
+                interrupted.completion,
+                worktreesChecked,
+                agentsDetected,
+              ),
           }
         : {}),
     })
@@ -9894,17 +9905,18 @@ export class AgentHost {
    * `update-resume.json`, waiting until worktree and agent detection finish first.
    */
   private scheduleUpdateAutoResume(
-    interruptedIds: readonly string[],
+    interruptedIds: Promise<readonly string[]>,
     worktreesChecked: Promise<void>,
     agentsDetected: Promise<void>,
   ): void {
     this.updateResumePromise = Promise.all([
+      interruptedIds,
       worktreesChecked.catch(() => {}),
       agentsDetected.catch(() => {}),
     ])
-      .then(() => {
-        if (this.stopping) return
-        return this.sessions.autoResumeAfterUpdate(interruptedIds)
+      .then(([ids]) => {
+        if (this.stopping || !ids.length) return
+        return this.sessions.autoResumeAfterUpdate(ids)
       })
       .catch((error: unknown) => {
         this.diagnostics.log('warn', `Post-update auto-resume failed: ${String(error)}`)
