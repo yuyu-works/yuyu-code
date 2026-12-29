@@ -404,7 +404,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     )
     const vault = await SshVault.load({
       file,
-      secrets: { isPlainText: () => false } as SshSecretsStore,
+      secrets: { isPlainText: () => false, hasLogin: () => true } as SshSecretsStore,
       changed: () => {},
       log: createLogger('ssh-probe-test'),
     })
