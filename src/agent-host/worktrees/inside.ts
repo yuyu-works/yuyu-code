@@ -245,6 +245,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
 
   /** Whether it is a mirror of its remote that nothing was put in since. */
   const isMirror = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
+    // A linked worktree uses the common repository's config.
+    if (entries.includes('commondir')) return false
     if (!MIRROR_RE.test(await readFile(p.join(gitDir, 'config'), 'utf8'))) return false
     if (entries.includes('worktrees') || !entries.includes('packed-refs')) return false
     const refs = await readdir(p.join(gitDir, 'refs'), { recursive: true, withFileTypes: true })

@@ -635,6 +635,23 @@ it('checks an upstream pin when only the worktree registration remains', async (
   expect(await isThere(gitDir)).toBe(false)
 })
 
+it.each([false, true])('checks a linked submodule worktree (local commit: %s)', async (local) => {
+  const work = await makeWork(['app'])
+  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+  const part = path.join(work.at, 'part')
+  const linked = path.join(work.inside, 'linked')
+  git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+  if (local) {
+    await commit(linked, 'only-here.txt')
+    const oid = git(linked, 'rev-parse', 'HEAD')
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(partGitDir(work.at), oid)).toBe(true)
+    return
+  }
+  await cleanUpHidden(work)
+  expect(await isThere(work.at)).toBe(false)
+})
+
 describe('a missing worktree with a submodule', () => {
   async function missing(names: readonly string[] = ['app'], pushed = false) {
     const work = await makeWork(names)
