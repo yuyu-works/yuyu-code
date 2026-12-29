@@ -4024,10 +4024,7 @@ export class SessionManager {
   private emitRestoredDescendants(root: SessionRecord): void {
     if (this.isArchived(root)) return
     const restored = this.descendants(root.id).filter((child) => !this.isArchived(child))
-    this.deps.agentInbox?.setSessionArchived?.(
-      [root.id, ...restored.map((item) => item.id)],
-      false,
-    )
+    this.deps.agentInbox?.setSessionArchived?.([root.id, ...restored.map((item) => item.id)], false)
     for (const child of restored) {
       if (this.live.get(child.id)?.prepared) continue
       // Force summary re-emission because child summaries may not have changed since archive.
@@ -16617,8 +16614,7 @@ export class SessionManager {
     live.unread = false
     live.used = true
     if (params.language !== undefined) live.titleLanguage = params.language
-    const rawRequestedMode =
-      trustedSource && typeof options.mode === 'string' ? options.mode : null
+    const rawRequestedMode = trustedSource && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
       this.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
@@ -16724,7 +16720,8 @@ export class SessionManager {
       params.from &&
       live.startedMode?.scope === 'same-scope' &&
       live.record.permissionPolicy?.level === 'full-access' &&
-      (live.startedMode.wanted === null || isFullAccessMode(live.startedMode.wanted, params.agentId))
+      (live.startedMode.wanted === null ||
+        isFullAccessMode(live.startedMode.wanted, params.agentId))
     ) {
       record.ownerDelegatedTraeEdits = {
         targetId: record.id,
@@ -20444,7 +20441,10 @@ export class SessionManager {
         (candidate) => candidate.category === 'mode' && candidate.type === 'select',
       )
       for (const option of modeOptions) {
-        if (typeof option.value !== 'string' || unrankedModeAllowed(option.value, ceiling, agentId)) {
+        if (
+          typeof option.value !== 'string' ||
+          unrankedModeAllowed(option.value, ceiling, agentId)
+        ) {
           continue
         }
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
@@ -30200,16 +30200,16 @@ export class SessionManager {
       source?: TurnSource
       madeAt?: number
       commentBatch?: CommentBatchMessage
+      unarchive?: boolean
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    const itemId = await this.sends.once(
-      sessionId,
-      options?.requestId,
-      async () =>
-        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
-    )
+    // A retry must not undo an archive made after the original send.
+    const itemId = await this.sends.once(sessionId, options?.requestId, async () => {
+      const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
+      return (await this.sendWithOptionalUnarchive(sessionId, options?.unarchive, send)).itemId
+    })
     return { itemId }
   }
 
@@ -43608,7 +43608,8 @@ export class SessionManager {
       ...(this.deps.options?.get(agentId)?.config ?? []),
     ].flatMap((option) => (option.category === 'mode' ? (option.choices ?? []) : []))
     return (
-      choices.length > 0 && !choices.some((choice) => isUnrankedFullAccessMode(choice.value, agentId))
+      choices.length > 0 &&
+      !choices.some((choice) => isUnrankedFullAccessMode(choice.value, agentId))
     )
   }
 
@@ -47962,7 +47963,10 @@ export class SessionManager {
             this.saveRecord(child.id)
           }
           await this.syncUpstreamArchive(tree, true).catch((error: unknown) => {
-            this.deps.diagnostics.log('warn', `Could not restore archive for ${record.id}: ${error}`)
+            this.deps.diagnostics.log(
+              'warn',
+              `Could not restore archive for ${record.id}: ${error}`,
+            )
           })
         }
       },

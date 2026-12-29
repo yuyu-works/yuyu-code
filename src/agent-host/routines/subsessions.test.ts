@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { BotManager } from '../bots/manager'
 import type { BotManagerDeps, BotSessionBridge } from '../bots/manager-deps'
 import { routineBots } from '../host/routine-bots'
+import { currentLocale, setLocale } from '../i18n'
 import { hasOpenReportingChildSessions } from '../sessions/routine-children'
 import type { Live } from '../sessions/live'
 import type { SessionRecord } from '../storage'
@@ -338,6 +339,99 @@ async function createBotRoutineHarness(options?: {
     getClock: () => clock,
   }
 }
+
+describe.each([
+  {
+    locale: 'en',
+    child: 'Delegated child work failed.',
+    auth: 'Routine session requires authentication.',
+    failed: 'Routine session failed.',
+  },
+  {
+    locale: 'zh-CN',
+    child: '委派的子任务失败了。',
+    auth: '定时任务所在的会话需要登录。',
+    failed: '定时任务所在的会话运行失败。',
+  },
+] as const)('waiting routine errors in $locale', ({ locale, child, auth, failed }) => {
+  const previous = currentLocale()
+  afterEach(() => void setLocale(previous === 'zh-CN' ? 'zh-CN' : 'en'))
+
+  it('localizes missing session and child errors while preserving reported errors', () => {
+    setLocale(locale)
+    const waiting = {
+      waitingChildren: true,
+      intent: null,
+      sessionIdleOrGone: true,
+      sessionArchived: false,
+      hasOpenChildWork: false,
+    }
+    for (const [sessionStatus, message] of [
+      ['auth_required', auth],
+      ['failed', failed],
+    ] as const) {
+      expect(settleWaitingRoutineRun({ ...waiting, sessionStatus })).toEqual({
+        status: 'failed',
+        end: { error: { message } },
+      })
+    }
+    for (const [error, message] of [
+      ['   ', child],
+      ['Worker build failed', 'Worker build failed'],
+    ] as const) {
+      const childOutcome = { status: 'failed', error } as const
+      expect(settleWaitingRoutineRun({ ...waiting, childOutcome })).toEqual({
+        status: 'failed',
+        end: { error: { message } },
+      })
+    }
+  })
+
+  it('stores the localized fallback when the Bot ledger has no failure detail', async () => {
+    const h = await createBotRoutineHarness()
+    const created = await h.routines.create({
+      name: 'Child failure',
+      prompt: 'Delegate a build.',
+      agentId: 'claude-code',
+      projectPath: null,
+      botId: h.bot.id,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 60, from: NOW } },
+      scope: { level: 'commands', web: false },
+      allowSubsessions: true,
+      timeLimitMinutes: 30,
+      keptRunSessions: 25,
+    })
+    const run = await h.routines.runNow(created.id)
+    const sid = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(sid)
+    h.sessionStates.set(sid, 'ready')
+    h.routines.hooks.turnEnded(sid, {
+      stopReason: 'end_turn',
+      error: null,
+      output: 'Waiting for a build.',
+      usage: null,
+      changedFiles: [],
+      openChildWork: true,
+    })
+    expect(h.store.runs.get(run.id)?.status).toBe('running')
+
+    // A dropped report can leave just the failed parent row in the ledger.
+    const parent = [...h.bots['requests'].values()].find((row) => row.sessionId === sid)
+    if (parent === undefined) throw new Error('Missing routine request')
+    parent.status = 'failed'
+    parent.error = 'Worker build failed'
+    setLocale(locale)
+    expect(h.bots.settledRoutineChildWorkOutcome(h.bot.id, run.id)).toEqual({
+      status: 'failed',
+      error: parent.error,
+    })
+    parent.error = null
+    h.routines.settleWaitingRun(sid)
+    await h.waitForRunSettled(run.id)
+    expect(h.store.runs.get(run.id)).toMatchObject({ status: 'failed', error: { message: child } })
+  })
+})
 
 describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
   it('keeps routine run and parent BotRequest open across Turn 1 while report:true children run, wakes via reportToFolderWork, and finishes on final summary turn', async () => {

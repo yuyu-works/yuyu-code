@@ -2,6 +2,7 @@
 
 import type { Routine, RoutineRun, RunStatus } from '@shared/routines'
 import type { TokenTotals } from '@shared/thread'
+import { t } from '../i18n'
 import type { RunTurnResult } from './hooks'
 
 /** Accumulated output, token usage, and changed files across turns of one routine run. */
@@ -165,7 +166,7 @@ export function settleWaitingRoutineRun(params: {
     ...savedTurnRunEnd(params.lastTurn),
   }
   if (params.childOutcome?.status === 'failed') {
-    const message = params.childOutcome.error?.trim() || 'Delegated child work failed.'
+    const message = params.childOutcome.error?.trim() || t('routines.childWorkFailed')
     return {
       status: 'failed',
       end: { ...baseEnd, error: { message } },
@@ -182,8 +183,8 @@ export function settleWaitingRoutineRun(params: {
         error: {
           message:
             params.sessionStatus === 'auth_required'
-              ? 'Routine session requires authentication.'
-              : 'Routine session failed.',
+              ? t('routines.sessionAuthRequired')
+              : t('routines.sessionFailed'),
         },
       },
     }

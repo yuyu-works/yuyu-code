@@ -35,6 +35,7 @@ import {
 } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { t } from '../i18n'
 import { samePath } from '../paths'
 import { leastTrusted } from '../turn-origin'
 import { attribute } from './channel-chats'
@@ -605,7 +606,7 @@ export class BotRoutineRuns {
       parent.status === 'expired' ||
       parent.status === 'approval_timeout'
     ) {
-      return { status: 'failed', error: parent.error ?? 'Delegated child work failed.' }
+      return { status: 'failed', error: parent.error ?? t('routines.childWorkFailed') }
     }
     if (parent.status === 'cancelled') return { status: 'cancelled' }
     if (parent.status === 'delivered') return { status: 'succeeded', output: parent.summary }

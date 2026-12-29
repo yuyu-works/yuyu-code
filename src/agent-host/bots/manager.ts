@@ -4108,6 +4108,22 @@ export class BotManager {
     }
   }
 
+  private nativeReassignLevel(handoff: BotHandoffRecord | null, sessionId: string): BotGrantLevel {
+    // A remote session ID can also name an unrelated local session.
+    if (
+      handoff &&
+      this.handoffs.get(handoff.id) === handoff &&
+      handoff.remoteSource === undefined &&
+      handoff.fromBotId === null &&
+      handoff.origin === 'owner' &&
+      handoff.sourceSessionId === sessionId &&
+      handoff.callerLevel
+    ) {
+      return minGrantLevel(handoff.callerLevel, this.safeNativeCallerLevel(sessionId) ?? 'read')
+    }
+    return 'read'
+  }
+
   /** The level of a plugin's job: how far its own sessions may go; reading for anything else. */
   private async pluginLevel(starterId: string, agentId: AgentId): Promise<BotGrantLevel> {
     const plugin = pluginOfStarter(starterId)
@@ -6276,6 +6292,11 @@ export class BotManager {
       parentWork && !BOT_TERMINAL_STATUSES.has(parentWork.status) && parentWork.archivedAt === null
         ? parentWork
         : undefined
+    // Keep the attempt that asked for the work, even if it retries during admission.
+    const sourceRequestAttempt = waitingWork ? (waitingWork.attempt ?? 1) : undefined
+    const sourceRequestGeneration = waitingWork
+      ? this.requestGenerationOf(waitingWork.id)
+      : undefined
 
     // The user picks who does the work now, but what it asks still came from where it came from.
     const works = sourceRequest
@@ -6399,7 +6420,7 @@ export class BotManager {
           )
         : starterRank !== null
           ? grantLevelOfModeRank(starterRank)
-          : 'read'
+          : this.nativeReassignLevel(liveHandoff, sourceSessionId)
       const chain =
         fromBotId && fromBotId !== targetBot.id ? [fromBotId, targetBot.id] : [targetBot.id]
 
@@ -6414,6 +6435,8 @@ export class BotManager {
           chain,
           origin: 'owner',
           sourceRequestId: waitingWork?.id,
+          sourceRequestAttempt,
+          sourceRequestGeneration,
           parentHandoffId: waitingHandoff?.id,
           reassignedFrom: fromRef,
         },
@@ -11588,7 +11611,8 @@ export class BotManager {
       const workLevel = resolveBotHandoffWorkspaceLevel({
         callerLevel: job.callerLevel,
         targetChatLevel: target.chatLevel,
-        targetConfiguredLevel: this.inheritedAgentStartLevel(target, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+        targetConfiguredLevel:
+          this.inheritedAgentStartLevel(target, null) ?? DEFAULT_BOT_CHAT_LEVEL,
         targetGrants: target.grants,
         targetAgentId: target.agentId,
         levelCap: lowestGrantLevel(params.keptCeiling, this.narrowTurn(params.sessionId)),

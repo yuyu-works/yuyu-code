@@ -42,12 +42,11 @@ export function runSessionSendRpc(
   const queueOptions = {
     ...(language !== undefined ? { language } : {}),
     ...(requestId !== undefined ? { requestId } : {}),
+    ...(unarchive ? { unarchive } : {}),
     source: 'user' as const,
   }
   return deps.runUserSend(sessionId, () =>
-    sessions.sendWithOptionalUnarchive(sessionId, unarchive, () =>
-      sessions.queue(sessionId, content, portId, deps.fromDevice(device), undefined, queueOptions),
-    ),
+    sessions.queue(sessionId, content, portId, deps.fromDevice(device), undefined, queueOptions),
   )
 }
 
@@ -71,6 +70,7 @@ export function runSessionQueueRpc(
     ...(language !== undefined ? { language } : {}),
     ...(requestId !== undefined ? { requestId } : {}),
     ...(commentBatch !== undefined ? { commentBatch } : {}),
+    ...(unarchive ? { unarchive } : {}),
     source: 'user' as const,
   }
   sessions.dropUnreadMark(sessionId)
@@ -78,9 +78,8 @@ export function runSessionQueueRpc(
     if (commentBatch && deps.isCommentBatchStopped(commentBatch.batchId)) {
       return Promise.resolve({ itemId: null })
     }
-    return sessions.sendWithOptionalUnarchive(sessionId, unarchive, () =>
-      sessions.queue(sessionId, content, portId, deps.fromDevice(device), comments, queueOptions),
-    )
+    const from = deps.fromDevice(device)
+    return sessions.queue(sessionId, content, portId, from, comments, queueOptions)
   })
 }
 
