@@ -98,7 +98,7 @@ extension TeamSync {
     guard renewing[id] == nil, next(held) != nil else { return }
     renewing[id] = Task {
       try? await time.sleep(time.now() + .seconds(8 + 12 * time.random()))
-      await renew(id)
+      if !Task.isCancelled { await renew(id) }
       renewing[id] = nil
     }
   }

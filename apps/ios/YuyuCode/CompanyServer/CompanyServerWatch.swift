@@ -22,6 +22,7 @@ final class CompanyServerWatch {
 
   @ObservationIgnored weak var app: AppModel?
   @ObservationIgnored private var loop: Task<Void, Never>?
+  @ObservationIgnored private var late: Task<Void, Never>?
   @ObservationIgnored private var failures = 0
 
   /// Another server is in use, or the same one runs with something new. `answered` when it just did.
@@ -33,15 +34,19 @@ final class CompanyServerWatch {
   }
 
   /// Checks now, then again: each minute while all is well, sooner after a failure.
-  func restart(asked: Bool = false) {
+  func restart(asked: Bool = false, refreshingTeams: Bool = false) {
     #if DEBUG
       if staged { return }
     #endif
     stop()
     guard app?.watchesCompanyServer == true else { return }
+    guard app?.online == true else { return learn(.offline) }
     self.asked = asked
     loop = Task { [weak self] in
-      while !Task.isCancelled, let wait = await self?.check() {
+      // The initial check may share its trigger with a team refresh. Later recoveries are independent.
+      var refreshOnRecovery = !refreshingTeams
+      while !Task.isCancelled, let wait = await self?.check(refreshOnRecovery: refreshOnRecovery) {
+        refreshOnRecovery = true
         try? await Task.sleep(for: .seconds(wait))
       }
     }
@@ -50,6 +55,7 @@ final class CompanyServerWatch {
   func stop() {
     loop?.cancel()
     loop = nil
+    late?.cancel()
     asked = false
     slow = false
   }
@@ -61,20 +67,25 @@ final class CompanyServerWatch {
   }
 
   /// One check; how long to wait for the next, or nil when another took its place.
-  private func check() async -> Double? {
+  private func check(refreshOnRecovery: Bool) async -> Double? {
     guard let app else { return nil }
     let began = ContinuousClock.now
     let late = Task { [weak self] in
       if (try? await Task.sleep(for: .seconds(10))) != nil { self?.slow = true }
     }
+    self.late = late
     let found = await app.checkCompanyServer()
+    guard !Task.isCancelled, app.online else {
+      late.cancel()
+      return nil
+    }
     // A renewal waits longer after each failure, but not once the server answers again or the user asks.
     if found == nil, asked || app.account.renewal.trouble == .unreachable { await app.account.wake() }
     late.cancel()
     // One the user asked for is seen to happen, however fast it fails.
     if asked { try? await Task.sleep(until: began + .seconds(0.6)) }
     guard !Task.isCancelled else { return nil }
-    if trouble != nil && found == nil { app.teams.restart() }
+    if refreshOnRecovery && trouble != nil && found == nil { app.teams.restart() }
     trouble = found
     answered = true
     asked = false

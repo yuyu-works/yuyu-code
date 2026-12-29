@@ -463,6 +463,26 @@ struct TeamRekeyingTests {
     #expect(await sync.renewing.isEmpty)
   }
 
+  @Test func pausingADelayedRenewalStillAllowsAForegroundRead() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let gate = AsyncStream.makeStream(of: Void.self)
+    var time = world.time
+    time.sleep = { _ in for await _ in gate.stream { break } }
+    let sync = setting.phone.start(time: time)
+    world.change { $0.wait(for: "wrap_limit") }
+    await sync.refresh(open: world.id)
+    #expect(await sync.renewing.count == 1)
+    world.change { $0.asked = [] }
+    await sync.stopWaiting()
+    gate.continuation.finish()
+    await sync.settle()
+    #expect(world.now.asked.isEmpty)
+    #expect(await sync.refresh(open: world.id) == .read)
+    await sync.settle()
+    #expect(setting.tries == 1)
+  }
+
   /// The team waits for a new key when somebody new wants to be let in.
   @Test func aDeviceIsLetInAfterTheNewKey() async throws {
     let setting = try Setting()

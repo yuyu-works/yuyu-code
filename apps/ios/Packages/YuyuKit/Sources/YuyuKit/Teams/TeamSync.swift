@@ -255,36 +255,45 @@ public actor TeamSync {
   /// - Returns: how the list of teams came. Until it was read, no teams here does not mean that there are none.
   @discardableResult
   public func refresh(open: String? = nil, timed: Bool = false) async -> Listing {
+    guard !Task.isCancelled, !isOver else { return .unreached }
     opened = open
-    if let next {
+    while let next {
       // An explicit refresh also takes precedence when it joins a queued poll.
       if !timed { nextIsTimed = false }
-      return await next.value
+      let answer = await next.value
+      // A new foreground read may have joined a poll that was just stopped.
+      if !next.isCancelled || Task.isCancelled || isOver { return answer }
     }
     nextIsTimed = timed
     let before = running
     let one = Task {
       _ = await before?.value
+      self.running = self.next
       self.next = nil
       return await self.pass(timed: self.nextIsTimed)
     }
     next = one
-    running = one
-    return await one.value
+    return await withTaskCancellationHandler {
+      await one.value
+    } onCancel: {
+      one.cancel()
+    }
   }
 
   /// Checks a paused team again from its first commit on. It goes on only when all of it passes. Nothing that is saved
   /// is given up for this, and an alarm stands until then.
   public func check(again id: String) async -> Recheck {
-    guard !isOver else { return .unreached }
+    guard !isOver, !Task.isCancelled else { return .unreached }
     if order == nil { load() }
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
+      guard !Task.isCancelled else { return .unreached }
       show(id, reach: TeamReach(error))
       return .unreached
     }
     return await inTurn(id) {
+      guard !isOver, !Task.isCancelled else { return .unreached }
       let look = await visit(id, api, listed, isRecheck: true)
       guard let held = teams[id], held.saved.scopes.values.contains(where: { $0.pause != nil }) else { return .passed }
       return look.failed.isEmpty && !look.gaps.isEmpty ? .unreached : .stillPaused
@@ -313,6 +322,7 @@ public actor TeamSync {
   /// Puts it behind that this phone was taken out of a team, so that it can ask to be let in again.
   public func startOver(_ team: String) {
     guard let held = teams[team], held.saved.detail.ending?.why == .revoked else { return }
+    held.restoreRetryAt = nil
     held.saved = held.saved.startingOver(name: held.saved.detail.name)
     save(held)
   }
@@ -346,7 +356,7 @@ public actor TeamSync {
   }
 
   /// Gives up on what is still on its way from the server, and on the keys that are being made.
-  func stopWaiting() {
+  public func stopWaiting() {
     running?.cancel()
     next?.cancel()
     for work in renewing.values { work.cancel() }
@@ -384,12 +394,13 @@ public actor TeamSync {
   }
 
   private func pass(timed: Bool) async -> Listing {
-    guard !isOver else { return .unreached }
+    guard !isOver, !Task.isCancelled else { return .unreached }
     load()
     let before = Set(order ?? [])
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
+      guard !Task.isCancelled else { return .unreached }
       // Also when the server itself will not say: only a list that was read tells who is not in it.
       for id in order ?? [] { show(id, reach: TeamReach(error)) }
       return switch error {
@@ -398,7 +409,7 @@ public actor TeamSync {
       case .refused: .refused
       }
     }
-    guard !isOver, let known = order else { return .unreached }
+    guard !isOver, !Task.isCancelled, let known = order else { return .unreached }
     // A leave can finish while the list is on its way.
     let removed = before.subtracting(known)
     let ids = listed.map(\.id).filter { !removed.contains($0) && TeamIDs.bytes($0) != nil }
@@ -407,8 +418,9 @@ public actor TeamSync {
       Logger.teams.error("Could not save which teams there are: \(error.localizedDescription)")
     }
     for id in all.filter({ $0 == opened }) + all.filter({ $0 != opened }) {
+      guard !isOver, !Task.isCancelled else { return .unreached }
       await inTurn(id) {
-        if timed && waitingForRestore(id) { return }
+        if Task.isCancelled || (timed && waitingForRestore(id)) { return }
         _ = await visit(id, api, listed)
       }
     }
@@ -425,10 +437,11 @@ public actor TeamSync {
     while true {
       let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
       await visit(id, look)
+      if Task.isCancelled { return look }
       if !look.isBehind {
         if let held = teams[id], held.saved[nil].departure == nil, !held.saved.detail.isRestoring {
           await report(held, api)
-          if look.gaps.isEmpty { renewLater(held) }
+          if !Task.isCancelled, look.gaps.isEmpty { renewLater(held) }
         }
         return look
       }
@@ -438,7 +451,7 @@ public actor TeamSync {
 
   /// Looks at one team: its record first, then this phone's place in it, and last what is in it.
   private func visit(_ id: String, _ look: Look) async {
-    guard !isOver, teams[id] != nil || order?.contains(id) != false else { return look.missed(nil) }
+    guard !isOver, !Task.isCancelled, teams[id] != nil || order?.contains(id) != false else { return look.missed(nil) }
     let held: Held
     do { held = try hold(id) } catch {
       // Neither the Keychain nor the disk says anything now, so nothing is known of the team.
@@ -521,7 +534,9 @@ public actor TeamSync {
     // A server with less of the record than this phone went back to a time before the rest. What it says of the team
     // is from then as well, such as who is in which project, so nothing goes by that until it has caught up.
     let isServerBehind = (pulled.end?.seq ?? -1) < record.commits.count - 1
-    if isServerBehind {
+    let hasUnverifiedHead =
+      held.saved.missedAt != nil && (pulled.end == nil || pulled.end?.seq != record.commits.last?.seq)
+    if isServerBehind || hasUnverifiedHead {
       look.missed(nil)
       held.saved.detail.reach = .current
       return save(held)
@@ -571,13 +586,15 @@ public actor TeamSync {
   private func checkRevokedPhone(_ held: Held, _ look: Look) async {
     do {
       _ = try await look.api.chain(held.place.team, from: 0)
+      guard !Task.isCancelled, held.saved.detail.ending?.why == .revoked else { return }
       held.restoreRetryAt = nil
     } catch {
+      guard !Task.isCancelled, held.saved.detail.ending?.why == .revoked else { return }
       if case .refused(let refusal) = error, refusal.status == 409, refusal.code == "restore_replay_mode" {
         held.restoreRetryAt = time.now() + Self.slowPace
         return
       }
-      guard error.deniesAccess, let restoring = await isRestoring(look), !isOver,
+      guard error.deniesAccess, let restoring = await isRestoring(look), !isOver, !Task.isCancelled,
         held.saved.detail.ending?.why == .revoked
       else { return }
       held.restoreRetryAt = restoring ? time.now() + Self.slowPace : nil
@@ -616,7 +633,7 @@ public actor TeamSync {
     let mayBeOut = owner != nil && owner != account.bytes
     let wasIn = held.device != nil || known?.state.members[account.bytes] != nil
     guard let isRestoring = await isRestoring(look) else { return show(held, .unreached, look) }
-    guard !isOver else { return }
+    guard !isOver, !Task.isCancelled else { return }
     if isRestoring {
       held.saved.missedAt = account.restoreClock.start(held.place, time: time)
     } else {

@@ -132,4 +132,32 @@ struct TeamRestoreClockTests {
     #expect(try await phone.look(restarted).ending?.why == .removed)
     #expect(try phone.keys == nil)
   }
+
+  @MainActor @Test func readingAnotherServersSavedTeamsKeepsTheOriginalStart() async throws {
+    let s = try TeamLeavingTests.Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let following = s.following()
+    let sync = try await s.follow(following, login)
+    _ = try await s.phone.look(sync)
+    let path = "\(s.world.id)/chain/from/\(s.world.chain().commits.count)"
+    s.world.change {
+      $0.standing[s.me.id] = nil
+      $0.once[path] = .refusal(409, "restore_replay_mode")
+    }
+    #expect(try await s.phone.look(sync).isRestoring)
+    following.reset()
+    await sync.end()
+    s.world.change { $0.drift = -8 * 86_400 }
+    let elsewhere = try #require(
+      TeamAccount(server: "s1", id: s.me.id, api: s.world.server(as: s.me), isOn: true) { nil })
+    #expect(await following.savedTeams(of: elsewhere).first?.isRestoring == true)
+    s.world.change { $0.drift = 0 }
+    let resumed = try await s.follow(following, login)
+    #expect(try await s.phone.look(resumed).isRestoring)
+    s.world.pass(600)
+    #expect(try await s.phone.look(resumed).isRestoring)
+    #expect(try s.phone.keys != nil)
+  }
 }

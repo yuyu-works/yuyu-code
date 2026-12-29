@@ -91,6 +91,13 @@ struct TeamRestoreTests {
     }
     #expect(try await phone.look(sync).pause == nil)
     #expect(try saved().missedAt == restoredAt)
+    // A newer head also has to be backed by the corresponding records.
+    world.change { $0.chains = complete }
+    _ = world.join("Hill")
+    world.change { $0.withheld = 1 }
+    _ = try await phone.look(sync)
+    #expect(try saved().missedAt == restoredAt)
+    world.change { $0.withheld = 0 }
     world.change { $0.standing[s.me.id] = nil }
     let waiting = try await phone.look(sync)
     #expect(waiting.isRestoring && waiting.ending == nil)
@@ -138,6 +145,23 @@ struct TeamRestoreTests {
     world.change { $0.asked = [] }
     #expect(try await phone.look(sync).ending?.why == .removed)
     #expect(world.now.asked.contains("GET \(path)") && world.now.asked.contains("POST "))
+  }
+
+  @Test func aNewApprovalHasItsOwnRetryTime() async throws {
+    let world = TeamWorld()
+    let member = world.join("River")
+    let phone = try TestPhone(world, member)
+    let sync = phone.start()
+    world.revoke(phone.device, by: member.device)
+    #expect(try await phone.look(sync).ending?.why == .revoked)
+    world.change {
+      $0.standing[member.id] = nil
+      $0.once["chain/from/0"] = .refusal(409, "restore_replay_mode")
+    }
+    #expect(try await phone.look(sync).ending?.why == .revoked)
+    #expect(await sync.waitingForRestore(world.id))
+    await sync.startOver(world.id)
+    #expect(await !sync.waitingForRestore(world.id))
   }
 
   @Test func aSignedRemovalStillCountsDuringTheRestoreGracePeriod() async throws {

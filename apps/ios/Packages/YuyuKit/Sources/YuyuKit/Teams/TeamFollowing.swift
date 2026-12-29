@@ -32,6 +32,16 @@ public final class TeamFollowing {
     owner === source?.owner && owner.isCurrent && owner.id?.lowercased() == id.lowercased()
   }
 
+  /// Looking up an inactive server shares the same clock as opening its teams.
+  public func savedTeams(of account: TeamAccount) async -> [TeamDetail] {
+    var account = account
+    account.restoreClock = restoreClock
+    let sync = makeSync(account)
+    let saved = await sync.load()
+    await sync.end()
+    return saved
+  }
+
   public func follow(
     _ status: AccountStatus, owner: PairingAccount, server: String, lastAccount: () -> String?,
     account: (String) -> TeamAccount?
