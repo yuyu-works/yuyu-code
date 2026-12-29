@@ -93,6 +93,84 @@ afterEach(async () => {
 })
 
 describe('Themes customize performance (#12897)', () => {
+  it('reloads synced custom CSS only when its content changes, without invalidating media', async () => {
+    const state = (cssHash: string, color: string): ThemesState => ({
+      installed: [],
+      chosen: BUILTIN_THEME_ID,
+      failed: null,
+      tweaks: {
+        [BUILTIN_THEME_ID]: {
+          tweak: { version: 1, light: { colors: { 'code-inline': color } } },
+          hasCss: true,
+          cssHash,
+        },
+      },
+    })
+    await act(async () => receiveThemes(state('first', '#123456')))
+    const revision = useThemesStore.getState().revision
+    const reads = readCss.mock.calls.length
+    await act(async () => receiveThemes(state('first', '#654321')))
+    expect(readCss).toHaveBeenCalledTimes(reads)
+
+    readCss.mockResolvedValue('.synced { opacity: 0.6; }')
+    const next = state('second', '#123456')
+    await act(async () => receiveThemes(next))
+    expect(readCss).toHaveBeenCalledTimes(reads + 1)
+    await waitFor(() => {
+      const custom = document.head.querySelector('style[data-kettu-theme-style="custom"]')
+      expect(custom?.textContent).toContain('.synced')
+    })
+    await act(async () => receiveThemes(next, { forceCssResync: true }))
+    expect(readCss).toHaveBeenCalledTimes(reads + 1)
+    await act(async () => receiveThemes(state('third', '#123456')))
+    expect(readCss).toHaveBeenCalledTimes(reads + 2)
+    expect(useThemesStore.getState().revision).toBe(revision)
+  })
+
+  it('keeps the explicit CSS refresh for hosts that report only its presence', async () => {
+    const legacy: ThemesState = {
+      installed: [],
+      chosen: BUILTIN_THEME_ID,
+      failed: null,
+      tweaks: { [BUILTIN_THEME_ID]: { tweak: { version: 1 }, hasCss: true } },
+    }
+    await act(async () => receiveThemes(legacy))
+    const reads = readCss.mock.calls.length
+    await act(async () => receiveThemes(legacy, { forceCssResync: true }))
+    expect(readCss).toHaveBeenCalledTimes(reads + 1)
+  })
+
+  it('refreshes an open CSS editor on sync without replacing a newer draft', async () => {
+    const push = async (cssHash: string) =>
+      act(async () =>
+        receiveThemes({
+          installed: [PACK_THEME],
+          chosen: PACK_THEME.id,
+          failed: null,
+          tweaks: { [PACK_THEME.id]: { tweak: { version: 1 }, hasCss: true, cssHash } },
+        }),
+      )
+    const read = vi.mocked(window.kettu.themes.readTweakCss)
+    read.mockResolvedValue('.first { opacity: 0.5; }')
+    await push('first')
+    const view = render(
+      <TooltipProvider>
+        <ThemeHome id={PACK_THEME.id} tab="installed" back={() => {}} />
+      </TooltipProvider>,
+    )
+    await settle()
+    const editor = view.container.querySelector<HTMLTextAreaElement>('.mx-tweak-css-editor')
+    if (editor === null) throw new Error('Missing CSS editor')
+    expect(editor.value).toContain('.first')
+    read.mockResolvedValue('.second { opacity: 0.6; }')
+    await push('second')
+    expect(editor.value).toContain('.second')
+    fireEvent.change(editor, { target: { value: '.draft { opacity: 0.7; }' } })
+    read.mockResolvedValue('.third { opacity: 0.8; }')
+    await push('third')
+    expect(editor.value).toContain('.draft')
+  })
+
   it('applies pure tweak edits without bumping asset revision or reloading unchanged CSS/components', async () => {
     const baseState: ThemesState = {
       installed: [PACK_THEME],

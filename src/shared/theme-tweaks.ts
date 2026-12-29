@@ -267,6 +267,8 @@ export interface ThemeTweak {
 export interface ThemeTweakRecord {
   tweak: ThemeTweak
   hasCss?: boolean
+  /** Digest of the custom CSS alone. Older hosts report only its presence. */
+  cssHash?: string
   /** Validated tweak asset paths under `assets/tweaks/`. */
   assets?: string[]
 }
