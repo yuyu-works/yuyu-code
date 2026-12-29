@@ -266,6 +266,26 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     },
   )
 
+  it.each(['archive', 'delete'] as const)(
+    'restores task actions when the user closes the chat after its summary (%s)',
+    async (close) => {
+      const { mgr, bot, work, main, finish, failPush, otherChat, delivery } = await startPush()
+      await otherChat()
+      await failPush()
+      await finish(main)
+      expect((await delivery()).passedInChat).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
+
+      if (close === 'archive') await mgr.archiveChat(bot.id, 'main')
+      else await mgr.deleteChat(bot.id, 'main')
+
+      expect(botDeliveryWaits(await delivery())).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+      const choice = close === 'archive' ? 'push_pr' : 'discard'
+      expect((await mgr.deliveryAction(work.id, choice)).delivery?.choice).toBe(choice)
+    },
+  )
+
   it('keeps the card and summary in the original open chat when the default changes', async () => {
     const { h, mgr, bot, main, finish, failPush, otherChat, delivery } = await startPush()
     const other = await otherChat()

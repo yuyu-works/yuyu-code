@@ -110,6 +110,7 @@ export class DeliveryTriage {
   reconcileOnStart(pendingReportIds: ReadonlySet<string>): boolean {
     let dirty = false
     for (const req of this.host.requests.values()) {
+      if (this.restoreClosedCard(req)) dirty = true
       if (req.delivery?.triaging !== true) continue
       if (
         req.status === 'delivered' &&
@@ -211,14 +212,40 @@ export class DeliveryTriage {
     if (read.length) await this.settleTriagedRequests(read)
   }
 
-  /** Escalates all triaging deliveries attached to a chat that was archived, deleted, or detached. */
+  /** The summary quieted the task, but its only action buttons were in the closed chat. */
+  private restoreClosedCard(req: BotRequest): boolean {
+    if (
+      !req.cardSessionId ||
+      req.status !== 'delivered' ||
+      req.archivedAt !== null ||
+      req.supersededBy ||
+      !req.delivery?.passedInChat ||
+      !botDeliveryCanAct(req.delivery)
+    ) {
+      return false
+    }
+    const bot = this.host.bots.get(req.botId)
+    if (!bot || this.host.chatSessionOfRequest(bot, req)) return false
+    const delivery = { ...req.delivery }
+    delete delivery.passedInChat
+    delete delivery.passedAt
+    if (!botDeliveryWaits(delivery)) return false
+    req.delivery = delivery
+    req.updatedAt = Math.max(req.updatedAt, this.host.now())
+    return true
+  }
+
+  /** Escalates deliveries attached to a chat that was archived, deleted, or detached. */
   async onChatUnavailable(sessionId: string): Promise<void> {
-    const queue = this.queues.get(sessionId)
-    if (!queue) return
-    const ids = queue.flatMap((batch) => batch.ids)
+    const ids = this.queues.get(sessionId)?.flatMap((batch) => batch.ids) ?? []
     this.queues.delete(sessionId)
     this.armed.delete(sessionId)
     if (ids.length > 0) await this.escalateRequests(ids)
+    const restored: BotRequest[] = []
+    for (const req of this.host.requests.values()) {
+      if (req.cardSessionId === sessionId && this.restoreClosedCard(req)) restored.push(req)
+    }
+    await this.commitSettled(restored)
   }
 
   /** Escalates any pending (not yet sent) triaging deliveries belonging to `botId`. */
