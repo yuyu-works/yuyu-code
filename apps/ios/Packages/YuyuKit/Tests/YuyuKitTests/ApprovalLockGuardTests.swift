@@ -456,8 +456,11 @@ struct ApprovalLockGuardTests {
   @Test("App Lock covers sharing", arguments: ["receiveShares", "flushOfflineBotShares", "performBotShareSend"])
   func appLockCoversSharing(_ entry: String) throws {
     let source = try read("YuyuCode/AppGroup/SharedInbox.swift")
-    let body = try slice(source, from: "func \(entry)(", to: "PendingShareStore.appGroup")
+    let body = try slice(source, from: "func \(entry)(", to: "let store = PendingShareStore.appGroup")
     #expect(body.contains("guard lock.canProcessShares"))
+    if let read = body.range(of: "PendingShareStore.appGroup") {
+      #expect(body[..<read.lowerBound].contains("canPlace(share, on: host)"))
+    }
   }
 
   @Test("App Lock covers sharing")
@@ -477,10 +480,10 @@ struct ApprovalLockGuardTests {
     #expect(readBack.contains("lock.canProcessShares"))
     let upload = try slice(inbox, from: "AttachmentFile.readBoundedBytes(at: url)", to: "host.client.addAttachment(")
     #expect(upload.contains("lock.canProcessShares"))
-    #expect(upload.contains("stillCurrent(sendingShare)"))
+    #expect(upload.contains("currentTarget(sendingShare)"))
     let send = try slice(inbox, from: "host.client.addAttachment(", to: "sendDispatched = true")
     #expect(send.contains("lock.canProcessShares"))
-    #expect(send.contains("stillCurrent(sendingShare)"))
+    #expect(send.contains("currentTarget(sendingShare)"))
 
     let responder = try read("YuyuCode/Notifications/BackgroundResponder.swift")
     let message = try slice(responder, from: "client.checkSend(", to: "went.mark()")
