@@ -988,11 +988,8 @@ function ServerRow({
   const { t } = useTranslation('settings')
   const { t: tSsh } = useTranslation('ssh')
   const configSignIn = serverSignInMode(server) === 'ssh_config'
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   const waiting = Boolean(server.syncCredentialIssue || server.missingCredentialSecret)
   const otherLogin = waiting ? null : formatSyncCredentialHint(server, t)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   const loginSummary = configSignIn
     ? null
     : formatLoginRowSummary(cred, sharedWith, t, server.syncCredentialIssue)
@@ -1108,11 +1105,7 @@ function ServerRow({
         <div className="ss-fix">
           <p>{formatProbeErrorSummary(server, t, tSsh)}</p>
           <span className="ss-acts">
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-            {configSignIn || Boolean(server.syncCredentialIssue) ? (
-=======
             {configSignIn || waiting || cred?.authType !== 'managed_password' ? (
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
               <SetButton type="button" variant="secondary" size="sm" onClick={onEdit}>
                 {t('sshServers.fix.changeSignIn')}
               </SetButton>
