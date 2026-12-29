@@ -37,6 +37,8 @@ data class PlanStatus(
     val subscription: Subscription? = null,
     val loginRequired: Boolean = false,
     val errors: Map<Pair<String, String>, PlanReadError> = emptyMap(),
+    /** Historical only. Never count these windows as available quota. */
+    val lastStoppedLimits: List<PlanLimit>? = null,
 ) {
     val unavailable: Boolean get() = loginRequired || subscription?.stopped != null
 
@@ -80,8 +82,10 @@ private fun safeReason(error: String): PlanReadError = when {
 internal fun PlanLimitSource.withPlanStatus(agents: Map<Pair<String, String>, AgentStatus>): PlanLimitSource {
     if (cardKey.startsWith("provider:")) return this
     val members = hostAgentRefs.mapNotNull(agents::get)
+    val subscription = mergeSubscriptions(members.mapNotNull { it.subscription })
     val status = PlanStatus(
-        subscription = mergeSubscriptions(members.mapNotNull { it.subscription }),
+        subscription = subscription,
+        lastStoppedLimits = limits.takeIf { subscription?.stopped != null && it.isNotEmpty() },
         loginRequired = members.any { it.needsPlanLogin },
         errors = hostAgentRefs.mapNotNull { ref ->
             agents[ref]?.limitsError?.let { ref to safeReason(it) }
