@@ -45,6 +45,17 @@ for (const language of ['en', 'zh-CN'] as const) {
       fireEvent.click(within(view.getByRole('alertdialog')).getByRole('button', { name: stay }))
       await settle()
       expect(keep).toHaveBeenLastCalledWith(bot.id, 'move', true)
+
+      const damaged = { ...local, damagedMove: 'damaged' }
+      useBotsStore.setState({ byId: { [bot.id]: damaged } })
+      view.rerender(<BotStateBanner bot={damaged} home={null} hostName="Desktop" />)
+      expect(view.getByRole('status').textContent).toContain(
+        zh ? '另一台电脑可能已经收到' : 'The other computer may already have received',
+      )
+      expect(view.queryByRole('button', { name: resume })).toBeNull()
+      fireEvent.click(view.getByRole('button', { name: zh ? '留在本机' : 'Keep here' }))
+      await settle()
+      expect(keep).toHaveBeenLastCalledWith(bot.id, 'damaged', true)
     },
   )
 }
