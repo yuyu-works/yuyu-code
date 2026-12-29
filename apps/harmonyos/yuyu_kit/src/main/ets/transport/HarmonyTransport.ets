@@ -1225,7 +1225,9 @@ class HarmonyRelayTransport extends BufferedTransport {
           if (sent === undefined) {
             fail('Relay upgrade failed');
           } else {
-            // The close callback can precede the send completion on the same socket.
+            // The socket has already closed. The race owns its deadline and may choose
+            // another winner, but only the native write result can settle this refusal.
+            if (signal !== undefined) cleanup();
             void sent.then((written: boolean): void => {
               fail('Relay closed before join', written ? code : undefined);
             }).catch((): void => fail('Relay connect message failed'));

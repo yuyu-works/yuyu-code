@@ -3640,6 +3640,39 @@ test('a WebSocket denial retires the credential only after connect was written',
   }
 });
 
+test('a native denial before send completion survives a competing join only if connect was written', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const code of [4401, 4403]) {
+    for (const written of [true, false, 'error']) {
+      const hooks = {};
+      const sent = Promise.withResolvers();
+      const ws = { on(key, handler) { hooks[key] = handler; }, off() {}, async connect() { return true; },
+        send() { return sent.promise; }, close() {} };
+      const wire = relayTransports({ webSocket: { createWebSocket: () => ws } });
+      const dialer = new wire.HarmonyTransportDialer();
+      const own = 'https://owner.example';
+      const denied = [];
+      const attempt = kit.dialRelays({
+        endpoints: [{ origin: main, pin: null, sendsToken: true }, { origin: own, pin: null, sendsToken: false }],
+        timeoutMs: 1000, staggerMs: 10,
+        open: (target, signal) => target.origin === main
+          ? dialer.dialRelay(main, 'a'.repeat(26), 'held', undefined, undefined, { signal, timeoutMs: 1000 })
+          : Promise.resolve({ close() {} }),
+        credentialRefused: endpoint => denied.push(endpoint.origin),
+      });
+      hooks.open(null);
+      hooks.close(null, { code });
+      t.mock.timers.tick(10);
+      assert.equal((await attempt).relay, own);
+      assert.deepEqual(denied, []);
+      if (written === 'error') sent.reject(new Error('send failed'));
+      else sent.resolve(written);
+      await turn();
+      assert.deepEqual(denied, written === true ? [main] : [], String(code));
+    }
+  }
+});
+
 test('joins recheck the credential after WebSocket open and pinned upgrade', async () => {
   const source = readFileSync(new URL('../../../yuyu_kit/src/main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
