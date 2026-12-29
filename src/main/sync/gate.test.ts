@@ -464,3 +464,77 @@ describe('updates of an approved executable', () => {
     expect((await gate.evaluate(inspect(incoming), { change })).allowed).toBe(allowed)
   })
 })
+
+describe('approvals saved before field checksums', () => {
+  const spec = { type: 'stdio', command: 'node', args: ['serve'], env: [{ name: 'A', value: 'a' }] }
+  const server = {
+    kind: 'server',
+    id: 'notes',
+    title: 'Notes',
+    source: 'kettu',
+    version: '1',
+    spec,
+    on: true,
+  }
+  const other = { ...spec, env: [{ name: 'A', value: 'b' }] }
+  const inspect = (value: unknown) => inspectExecutableCandidate('mcp', 'server:notes', value, 'a')!
+
+  it.each([
+    ['title', {}, server, 'approved', true],
+    ['catalog title and version', { version: '2' }, server, 'approved', true],
+    ['environment', { spec: other }, server, 'approved', false],
+    ['local mismatch', {}, { ...server, spec: other }, 'approved', false],
+    ['missing local record', {}, undefined, 'approved', false],
+    ['rejection', {}, server, 'rejected', false],
+    ['unreviewed', {}, server, 'pending', false],
+    ['changed command', { spec: { ...spec, command: 'other' } }, server, 'approved', false],
+  ] as const)('checks %s before upgrading an old approval', async (_, patch, local, status, ok) => {
+    const path = join(await makeTempDir(), 'approvals.json')
+    const gate = new ExecutableApprovalGate(path)
+    // This is the v0.2.17 shape. The old record did not pin environment values.
+    const old = {
+      ...inspect(server),
+      fieldChecksums: undefined,
+      payload: { command: 'node', args: ['serve'], runtime: null, envKeys: ['A'] },
+    }
+    const first = await gate.evaluate(old)
+    if (status === 'approved') await gate.approve([first.approval.id])
+    if (status === 'rejected') await gate.reject([first.approval.id])
+    const incoming = { ...server, title: 'New title', ...patch }
+    const change = { previous: server, local, incoming }
+    const reopened = new ExecutableApprovalGate(path)
+    const next = await reopened.evaluate(inspect(incoming), { change })
+    expect(next.allowed).toBe(ok)
+    if (ok) {
+      const again = new ExecutableApprovalGate(path)
+      expect((await again.evaluate(inspect(incoming))).allowed).toBe(true)
+      expect((await again.evaluate(inspect({ ...incoming, spec: other }))).allowed).toBe(false)
+    }
+  })
+})
+
+it.each([
+  ['title', {}, true],
+  ['version', { version: '2' }, false],
+  ['script', { agreedAccess: ['other-content'] }, false],
+  ['permissions', { permissions: ['network'] }, false],
+] as const)('validates legacy plugin approval on a change to %s', async (_, patch, allowed) => {
+  const payload = {
+    source: { kind: 'kettu', id: 'sample' },
+    version: '1',
+    revision: 'one',
+    hasScript: true,
+    hasNativeBinary: false,
+    permissions: ['tools'],
+  }
+  const previous = { ...payload, id: 'kettu:sample', title: 'Old', enabled: true }
+  const inspect = (item: unknown) => inspectExecutableCandidate('plugins', previous.id, item, 'a')!
+  const path = join(await makeTempDir(), 'approvals.json')
+  const gate = new ExecutableApprovalGate(path)
+  const first = await gate.evaluate({ ...inspect(previous), payload, fieldChecksums: undefined })
+  await gate.approve([first.approval.id])
+  const incoming = { ...previous, title: 'New', ...patch }
+  const change = { previous, local: previous, incoming }
+  const next = await new ExecutableApprovalGate(path).evaluate(inspect(incoming), { change })
+  expect(next.allowed).toBe(allowed)
+})

@@ -354,6 +354,26 @@ export interface GateEvaluationOptions {
   change?: { previous: unknown; local: unknown; incoming: unknown }
 }
 
+/** Reconstruct a v1 receipt before field checksums, only from a verified local baseline. */
+function legacyChecksum(before: ExecutableCandidate, item: unknown): string | null {
+  if (before.kind === 'mcp_stdio') {
+    const { spec } = item as Extract<PortableMcpItem, { kind: 'server' }>
+    if (spec.type !== 'stdio' || !Array.isArray(spec.env)) return null
+    const { command, args, runtime, env } = spec
+    return executableCandidateChecksum({
+      ...before,
+      payload: { command, args, runtime: runtime ?? null, envKeys: env.map((e) => e.name).sort() },
+    })
+  }
+  if (before.kind !== 'plugin_code') return null
+  const { source, version, revision, hasScript, hasNativeBinary, permissions } =
+    before.payload as Record<string, unknown>
+  return executableCandidateChecksum({
+    ...before,
+    payload: { source, version, revision, hasScript, hasNativeBinary, permissions },
+  })
+}
+
 /** Compare the approved version and what actually runs here before carrying a decision. */
 function canCarryApproval(
   entry: StoredApprovalEntry,
@@ -367,15 +387,27 @@ function canCarryApproval(
 
   const { previous, local, incoming } = change
   const before = inspectExecutableCandidate(domain, itemId, previous, null)
-  if (!before || before.kind !== kind || entry.checksum !== executableCandidateChecksum(before)) {
-    return false
-  }
+  if (!before || before.kind !== kind || !incoming || typeof incoming !== 'object') return false
   const old = previous as Record<string, unknown>
   const next = incoming as Record<string, unknown>
   if (!local || typeof local !== 'object') return false
   // Applying an MCP update always keeps this computer's own project paths.
   const here = kind === 'mcp_stdio' ? { ...local, projects: old.projects } : local
   if (canonicalJson(here) !== canonicalJson(old)) return false
+  if (entry.checksum !== executableCandidateChecksum(before)) {
+    if (entry.fieldChecksums || entry.checksum !== legacyChecksum(before, old)) return false
+    // Registry titles can travel with a catalog version. A plugin version identifies code.
+    const title = { ...old, title: next.title }
+    const renamed =
+      kind === 'mcp_stdio' && old.source === 'kettu' ? { ...title, version: next.version } : title
+    if (
+      typeof next.title === 'string' &&
+      next.title !== old.title &&
+      canonicalJson(renamed) === canonicalJson(next)
+    ) {
+      return true
+    }
+  }
   if (
     kind === 'mcp_stdio' &&
     canonicalJson(old.projects) !== canonicalJson(next.projects) &&
