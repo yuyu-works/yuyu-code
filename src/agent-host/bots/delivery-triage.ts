@@ -16,6 +16,7 @@ export interface DeliveryTriageHost {
   readonly bots: Map<string, Bot>
   readonly requests: RequestLedger
   isChatRunning(sessionId: string): boolean
+  awaitsTurn?(sessionId: string, text: string): boolean
   chatSessionOfRequest(bot: Bot, request: BotRequest): string | null
   persistRequests(): Promise<void>
   syncDeliveryCard(bot: Bot, request: BotRequest): void
@@ -25,11 +26,17 @@ export interface DeliveryTriageHost {
   noteDeliveryStuck(bot: Bot, request: BotRequest, waited: boolean): void
 }
 
+interface ReportBatch {
+  ids: string[]
+  report?: string
+  waitingAt?: string | number
+}
+
 export class DeliveryTriage {
   /** Triaging requests queued in `pendingReports` awaiting flush to a Bot chat. */
   private readonly pending = new Set<string>()
-  /** Per-chat FIFO queue of turns, each holding the triaging request IDs sent for that turn. */
-  private readonly queues = new Map<string, string[][]>()
+  /** Several report batches may reach the agent together in a single chat turn. */
+  private readonly queues = new Map<string, ReportBatch[]>()
   /** Chat sessions with a tracked turn running or just sent, ready to settle on `turnEnded`. */
   private readonly armed = new Set<string>()
 
@@ -48,7 +55,7 @@ export class DeliveryTriage {
     this.pending.delete(requestId)
     for (const [sessionId, queue] of this.queues) {
       let changed = false
-      for (const slot of queue) {
+      for (const { ids: slot } of queue) {
         const idx = slot.indexOf(requestId)
         if (idx >= 0) {
           slot.splice(idx, 1)
@@ -97,32 +104,19 @@ export class DeliveryTriage {
   beforeSend(
     sessionId: string,
     requestIds: readonly string[],
+    report: string,
   ): (options?: { requeue?: boolean }) => Promise<void> {
     const ids = requestIds.filter(
       (id) => this.pending.has(id) && this.host.requests.get(id)?.delivery?.triaging === true,
     )
     const queue = this.queues.get(sessionId) ?? []
-    const running = this.host.isChatRunning(sessionId)
-    if (ids.length === 0) {
-      if (queue.length === 0 && !running) return async () => {}
-      const addedPlaceholder = queue.length === 0 && running
-      if (addedPlaceholder) queue.push([])
-      queue.push([])
-      this.queues.set(sessionId, queue)
-      this.armed.add(sessionId)
-      return async () => {
-        const current = this.queues.get(sessionId)
-        if (current && current.length > 0 && current[current.length - 1]!.length === 0) {
-          current.pop()
-          if (addedPlaceholder && current.length === 1 && current[0]!.length === 0) current.pop()
-          this.pruneSession(sessionId, current)
-        }
-      }
-    }
+    // Only bridges without queue visibility need a placeholder for an earlier turn.
+    const running = !this.host.awaitsTurn && this.host.isChatRunning(sessionId)
+    if (!ids.length && (this.host.awaitsTurn || (!queue.length && !running))) return async () => {}
     for (const id of ids) this.pending.delete(id)
     const addedPlaceholder = queue.length === 0 && running
-    if (addedPlaceholder) queue.push([])
-    const slot = [...ids]
+    if (addedPlaceholder) queue.push({ ids: [] })
+    const slot = { ids, report }
     queue.push(slot)
     this.queues.set(sessionId, queue)
     this.armed.add(sessionId)
@@ -131,7 +125,7 @@ export class DeliveryTriage {
       if (current) {
         const idx = current.lastIndexOf(slot)
         if (idx >= 0) current.splice(idx, 1)
-        if (addedPlaceholder && current.length === 1 && current[0]!.length === 0) current.pop()
+        if (addedPlaceholder && current.length === 1 && !current[0]!.ids.length) current.pop()
         this.pruneSession(sessionId, current)
       }
       if (options?.requeue) {
@@ -154,7 +148,11 @@ export class DeliveryTriage {
    * deliveries as handled in chat (`passedAt`). On failure or cancellation (which pauses queued
    * prompts), escalates all queued triaging deliveries for that chat to Waiting for you.
    */
-  async onChatTurnEnded(sessionId: string, ok: boolean): Promise<void> {
+  async onChatTurnEnded(
+    sessionId: string,
+    ok: boolean,
+    turn?: string | number | null,
+  ): Promise<void> {
     if (!this.armed.has(sessionId)) return
     const queue = this.queues.get(sessionId)
     if (!queue || queue.length === 0) {
@@ -162,23 +160,33 @@ export class DeliveryTriage {
       return
     }
     if (!ok) {
-      const ids = queue.flat()
+      const ids = queue.flatMap((batch) => batch.ids)
       this.queues.delete(sessionId)
       this.armed.delete(sessionId)
       if (ids.length > 0) await this.escalateRequests(ids)
       return
     }
-    const slot = queue.shift() ?? []
-    this.pruneSession(sessionId, queue)
-    if (this.queues.has(sessionId)) this.armed.add(sessionId)
-    if (slot.length > 0) await this.settleTriagedRequests(slot)
+    const { awaitsTurn } = this.host
+    const read: string[] = []
+    const pending = queue.filter((batch, index) => {
+      // A duplicate end can arrive after the next turn has taken this report.
+      if (turn != null && batch.waitingAt === turn) return true
+      if (awaitsTurn ? batch.report && awaitsTurn(sessionId, batch.report) : index > 0) {
+        if (turn != null) batch.waitingAt = turn
+        return true
+      }
+      read.push(...batch.ids)
+      return false
+    })
+    this.pruneSession(sessionId, pending)
+    if (read.length) await this.settleTriagedRequests(read)
   }
 
   /** Escalates all triaging deliveries attached to a chat that was archived, deleted, or detached. */
   async onChatUnavailable(sessionId: string): Promise<void> {
     const queue = this.queues.get(sessionId)
     if (!queue) return
-    const ids = queue.flat()
+    const ids = queue.flatMap((batch) => batch.ids)
     this.queues.delete(sessionId)
     this.armed.delete(sessionId)
     if (ids.length > 0) await this.escalateRequests(ids)
@@ -316,8 +324,8 @@ export class DeliveryTriage {
     }
   }
 
-  private pruneSession(sessionId: string, queue: string[][]): void {
-    const hasIds = queue.some((slot) => slot.length > 0)
+  private pruneSession(sessionId: string, queue: ReportBatch[]): void {
+    const hasIds = queue.some((slot) => slot.ids.length > 0)
     if (queue.length === 0 || (!hasIds && !this.host.isChatRunning(sessionId))) {
       this.queues.delete(sessionId)
       this.armed.delete(sessionId)

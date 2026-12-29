@@ -196,6 +196,64 @@ const STUCK_CI_REPORT = {
 }
 
 describe('Bot-first triage for stuck rule-based deliveries', () => {
+  it('settles only reports read together in the completed chat turn', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-reports-'))
+    cleanups.push(() => rm(tmp, { recursive: true, force: true }))
+    const h = makeHarness()
+    const queued = new Set<string>()
+    h.bridge.awaitsTurn = (_, text) => queued.has(text)
+    const mgr = await h.startManager(tmp)
+    const bot = await mgr.create({
+      name: 'Coder',
+      handle: 'coder',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'full' }],
+    })
+    const main = await mgr.ensureMainSession(bot.id)
+    h.running.add(main)
+    const finish = (sessionId: string, lastTurnEndedAt = h.tick()) =>
+      mgr.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        workPending: false,
+        lastTurnEndedAt,
+        lastTurnReason: 'end_turn',
+      })
+    const ids: string[] = []
+    for (let i = 0; i < 6; ++i) {
+      const work = await mgr.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/local/repo',
+        title: 'Fix ' + i,
+        prompt: 'Fix',
+        source: { kind: 'main', sessionId: main, hostId: null },
+      })
+      ids.push(work.id)
+      await mgr.reportDelivery(work.sessionId!, STUCK_CI_REPORT)
+      await finish(work.sessionId!)
+      await vi.waitFor(() => expect(h.sent).toHaveLength(i + 1))
+      queued.add(h.sent[i]!.text)
+    }
+    await finish(main)
+    const pending = async () =>
+      (await mgr.workOf(bot.id)).filter((r) => r.delivery?.triaging).map((r) => r.id)
+    expect(await pending()).toHaveLength(6)
+    // The sixth report cannot share the first five reports' turn.
+    for (const item of h.sent.slice(0, 5)) queued.delete(item.text)
+    const ended = h.tick()
+    await finish(main, ended)
+    expect(await pending()).toEqual([ids[5]])
+    // The next turn takes the final report before a duplicate summary arrives.
+    queued.clear()
+    await finish(main, ended)
+    expect(await pending()).toEqual([ids[5]])
+    await finish(main)
+    expect(await pending()).toEqual([])
+    expect((await mgr.workOf(bot.id)).every((r) => botDeliveryCanAct(r.delivery))).toBe(true)
+  })
+
   it('keeps stuck rule-based delivery out of Waiting for you while Bot main chat handles it, then settles as handled in chat', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-triage-ok-'))
     cleanups.push(() => rm(tmp, { recursive: true, force: true }))

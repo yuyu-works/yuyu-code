@@ -1118,6 +1118,7 @@ export class BotManager {
       bots: this.bots,
       requests: this.requests,
       isChatRunning: (sessionId) => this.deps.sessions.isSessionRunning(sessionId),
+      awaitsTurn: deps.sessions.awaitsTurn,
       chatSessionOfRequest: (bot, request) => this.chatCards.sessionOf(bot, request),
       persistRequests: () => this.persistRequests(),
       syncDeliveryCard: (bot, request) => this.syncDeliveryCard(bot, request),
@@ -18136,6 +18137,13 @@ export class BotManager {
         const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
         if (turnEnded) this.siblingOpeningTurns.delete(update.sessionId)
         const answer = this.handoffAnswer(update.sessionId, endedTurn)
+        if (turnEnded) {
+          await this.deliveryTriage.onChatTurnEnded(
+            update.sessionId,
+            !turnFailed && update.lastTurnReason !== 'cancelled',
+            update.lastTurnId ?? update.lastTurnEndedAt,
+          )
+        }
         if (wasArmed && !this.isBotInFront(bot)) {
           await this.setBotUnread(mainBotId, true, { emit: false })
         }
@@ -18156,10 +18164,6 @@ export class BotManager {
               reason: t('session.botWork.autoEscalated'),
             })
           }
-          await this.deliveryTriage.onChatTurnEnded(
-            update.sessionId,
-            !turnFailed && update.lastTurnReason !== 'cancelled',
-          )
           await this.answerEndedTurn(bot, update, answer)
         }
       }
@@ -18220,6 +18224,8 @@ export class BotManager {
       archivedAt?: number | null
       origin?: string
       workPending?: boolean
+      lastTurnEndedAt?: number | null
+      lastTurnId?: string
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
     },
   ): Promise<void> {
@@ -18252,9 +18258,17 @@ export class BotManager {
     }
     const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
     const answer = this.handoffAnswer(update.sessionId, endedTurn)
+    // Both readers need the ending turn before the next queued prompt starts.
+    const triage =
+      turnEnded &&
+      this.deliveryTriage.onChatTurnEnded(
+        update.sessionId,
+        !turnFailed && update.lastTurnReason !== 'cancelled',
+        update.lastTurnId ?? update.lastTurnEndedAt,
+      )
     if (chat.kind === 'channel') {
-      await this.channelReplies.onChatTurn(bot, chat, update, turnEnded)
-    }
+      await Promise.all([this.channelReplies.onChatTurn(bot, chat, update, turnEnded), triage])
+    } else if (triage) await triage
     if (turnEnded && this.chatUnreadArmed.delete(update.sessionId) && !this.isBotInFront(bot)) {
       await this.setBotUnread(botId, true, { emit: false })
     }
@@ -18273,10 +18287,6 @@ export class BotManager {
           reason: t('session.botWork.autoEscalated'),
         })
       }
-      await this.deliveryTriage.onChatTurnEnded(
-        update.sessionId,
-        !turnFailed && update.lastTurnReason !== 'cancelled',
-      )
       await this.answerEndedTurn(bot, update, answer)
     }
     await this.emitBotChanged(this.bots.get(botId) ?? bot)
@@ -21503,6 +21513,7 @@ export class BotManager {
       const rollbackTriage = this.deliveryTriage.beforeSend(
         mainSessionId,
         items.map((r) => r.id),
+        reportText,
       )
       try {
         await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
@@ -21536,6 +21547,7 @@ export class BotManager {
     const rollbackTriage = this.deliveryTriage.beforeSend(
       mainSessionId,
       items.map((r) => r.id),
+      reportText,
     )
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
@@ -21594,6 +21606,7 @@ export class BotManager {
     const rollbackTriage = this.deliveryTriage.beforeSend(
       chatSessionId,
       items.map((r) => r.id),
+      reportText,
     )
     try {
       await this.deps.sessions.sendMessage(chatSessionId, [{ type: 'text', text: reportText }], {
@@ -21721,6 +21734,7 @@ export class BotManager {
     const rollbackTriage = this.deliveryTriage.beforeSend(
       fallbackSessionId,
       items.map((r) => r.id),
+      reportText,
     )
     try {
       await this.deps.sessions.sendMessage(
