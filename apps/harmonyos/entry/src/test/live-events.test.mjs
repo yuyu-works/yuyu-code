@@ -165,7 +165,7 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
   assert.equal(kit.botFaceKey({ ...bot, status: 'running' }), key);
   assert.notEqual(kit.botFaceKey({ ...bot, name: 'Other' }), key);
   assert.notEqual(kit.botFaceKey({ ...bot, avatar: { kind: 'image', file: 'avatar.2.png' } }), key);
-  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['components/OverviewPanoramaView', 1], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
+  for (const [file, lists] of [['components/HomeBotsStrip', 2], ['pages/ProjectPage', 1], ['pages/HostMemoryPage', 1]]) {
     const source = read(`${file}.ets`);
     assert.equal(source.split('${botFaceKey(bot)}').length - 1, lists, file);
   }

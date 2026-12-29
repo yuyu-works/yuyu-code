@@ -70,7 +70,8 @@ const need = (hostId, session, request, more = {}) => ({
   sessionId: `${hostId}/${session}`, folder: '', projectName: '', agentIds: [], ...more,
 });
 const sync = (controller, items, known, foreground = false) =>
-  controller.syncWaitingItems(items, 0, foreground, 'en', null, known);
+  controller.syncWaitingItems(items, 0, foreground, 'en', null, known,
+    item => NoticeSubjects.content(item, 'person', id => id));
 const waiting = (at) => [...at.shade.values()].filter((it) => it.id !== 900001).length;
 const settle = () => new Promise((done) => setTimeout(done, 0));
 
@@ -261,5 +262,6 @@ test('the page answers from a notification by its request, and says when that is
   assert.equal([...handler.matchAll(/noticedRequest\(items, sessionId, press\.requestId\)/g)].length, 1);
   assert.doesNotMatch(handler, /items\.find\(/);
   assert.match(handler, /if \(target === undefined && \(press\.action === 'allow' \|\| press\.action === 'deny' \|\| press\.action === 'reply'\)\) \{\s*this\.tellIfGone\(sessionId, press\.requestId\);/);
-  assert.match(page, /activeSessionId,\s*\(notice: PublishedNotice\): boolean => this\.store\.waitsKnown\(notice, items\)\);/);
+  assert.match(page, /activeSessionId,\s*\(notice: PublishedNotice\): boolean => this\.store\.waitsKnown\(notice, items\),/);
+  assert.match(page, /NoticeSubjects\.content\(item, this\.store\.workflowOwner\(\), id => this\.store\.hostPairingKey\(id\)\)/);
 });

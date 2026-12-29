@@ -268,7 +268,7 @@ for (const change of ['auto', 'closed', 'reopened', 'left']) {
 test('inbox notes follow their message across decline, failure and late receipts', async () => {
   const { store } = openApp();
   const msg = { id: 'm', kind: 'hand_off', renderKind: 'approval' };
-  const page = component('pages/OverviewDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
+  const page = component('yuyu/parity/YuyuInboxDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
     agentInboxRecommendedOption: () => undefined, reviewItemFullSessionId: () => undefined,
     resolveHomeMessageSentFeedback: () => '', overviewStrings: () => ({}),
     AnswerNotShown: Error,
@@ -356,6 +356,36 @@ for (const success of [true, false]) {
       });
     }
   }
+}
+
+for (const action of ['read', 'later', 'reopen']) {
+  test('a guarded inbox ' + action + ' keeps the displayed item until its own pairing confirms', async () => {
+    for (const replaced of [true, false]) {
+      let pairing = 'p1';
+      const { store } = openApp(new Map(), { LiveHost: { pairingKey: () => pairing } });
+      const original = { id: 'm', sessionId: 's', kind: 'hand_off', title: 'Message', createdAt: 1,
+        status: action === 'reopen' ? 'done' : 'open', unread: true };
+      store.agentInboxState = applyAgentInboxEvent(store.agentInboxState, 'h1', { item: original });
+      const current = () => store.agentInboxState.byKey['h1/m'].item;
+      const check = () => assert.equal(current(), original);
+      let canSend;
+      const done = Promise.withResolvers();
+      store.clients.get('h1').call = (_request, _timeout, valid) => { canSend = valid; return done.promise; };
+      const sending = action === 'read' ? store.markAgentInboxRead('h1', 'm', false, original)
+        : action === 'later' ? store.laterAgentInbox('h1', 'm', 99, check)
+          : store.reopenAgentInbox('h1', 'm', check);
+      check();
+      assert.equal(canSend(), true);
+      if (replaced) pairing = 'p2';
+      assert.equal(canSend(), !replaced);
+      const receipt = { ...original, status: 'open', unread: false, laterAt: action === 'later' ? 99 : undefined };
+      done.resolve({ agentInboxItem: receipt });
+      await sending;
+      if (replaced) assert.equal(current(), original);
+      else if (action === 'read') assert.equal(current().unread, false);
+      else assert.equal(current(), receipt);
+    }
+  });
 }
 
 test('an uncertain link answer rechecks the computer on the next tap without sending again', async t => {

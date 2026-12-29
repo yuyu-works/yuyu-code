@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { homeMessageSecondary, resolveHomeMessagePrimary } from '../../../yuyu_kit/src/main/ets/index.ts';
 
-const page = readFileSync(new URL('../main/ets/pages/OverviewDetailPage.ets', import.meta.url), 'utf8');
+const page = readFileSync(new URL('../main/ets/yuyu/parity/YuyuInboxDetailPage.ets', import.meta.url), 'utf8');
 
 /** The text from `start` to the brace that closes the first one opened after it. */
 function block(start) {

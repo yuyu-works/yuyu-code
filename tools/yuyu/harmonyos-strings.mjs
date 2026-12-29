@@ -195,8 +195,6 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/RoutineStrings.ets:zh:fieldAgent', '智能体'],
   ['entry/src/main/ets/theme/SshSessionStrings.ets:zh:prodBadge', '生产'],
   ['entry/src/main/ets/theme/Strings.ets:zh:ovModeInbox', '收件箱'],
-  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeFlow', '流程'],
-  ['entry/src/main/ets/theme/Strings.ets:zh:ovModeTimeline', '时间线'],
   ['entry/src/main/ets/theme/WorkflowStrings.ets:zh:worktreeChipNew', '新工作树'],
 ])
 
@@ -265,8 +263,12 @@ for (const [table, key, en, zh] of [
     'On hold until the agent’s plan limit resets.',
     '先停着，智能体的套餐额度恢复后接着跑。',
   ],
-  ['OverviewStrings', 'toastRoutineStarted', 'Started "{name}"', '「{name}」开始跑了'],
-  ['OverviewStrings', 'routinesRunNow', 'Run now', '现在跑'],
+  ['OverviewStrings', 'menuRefresh', 'Refresh inbox', '刷新收件箱'],
+  ['OverviewStrings', 'toastReopened', 'Returned to your inbox', '已放回收件箱'],
+  ['OverviewStrings', 'queueCaughtUpTitle', 'All caught up', '没有等你处理的事了'],
+  ['OverviewStrings', 'queueEmptyNoSelection', 'Select an item to see details', '选择一项查看详情'],
+  ['OverviewStrings', 'sheetNoDiff', 'No changes for this item', '这一项暂无代码改动'],
+  ['OverviewStrings', 'sheetNoArtifact', 'No artifacts for this item', '这一项没有关联产物'],
   [
     'SystemTabletStrings',
     'onbNotifRowErrorsSub',
@@ -659,7 +661,46 @@ const PROVIDERS_LABEL = [
   "case 'providers': return zh ? '模型服务商'",
 ]
 
+// The old review, panorama and resolved screens are gone. Apply the same edits to both
+// languages, their interfaces and the baseline after each mobile sync.
+function patchOverviewStrings(source) {
+  return source
+    .replace(/^\/\/ Bilingual [^\n]+\n\/\/ & Panorama [^\n]+\n\/\/ [^\n]+\n/, '')
+    .replace(/^ {2}\/\/ (?!Tag labels|Context preview).*\n/gm, '')
+    .replace(/^ {2}(?:title|subtitle\w+|separator|tab\w+|alert\w+|filter\w+|group\w+): .*\n/gm, '')
+    .replace(
+      /^ {2}(?:menu(?!Refresh)\w+|toast(?:ArchivedReports|Refreshed|Stopped|RoutineStarted)): .*\n/gm,
+      '',
+    )
+    .replace(/^ {2}queue(?!CaughtUpTitle|EmptyNoSelection)\w+: .*\n/gm, '')
+    .replace(/^ {2}(?:pulse|live(?!StatusWaiting)|delivery|bots|routines|resolved)\w+: .*\n/gm, '')
+    .replace(/^ {2}(?:detailSinceThen|detailReopen|detailFactHost|sheetClose): .*\n/gm, '')
+    .replace(/^export function fmt(?:OverviewDayHeading|ShortCountdown)\([\s\S]*?^}\n/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\{\n\n/g, '{\n')
+    .replace(/\n\n}/g, '\n}')
+    .trim()
+    .concat('\n')
+}
+
 function patchCode(source, path) {
+  if (path.endsWith('/OverviewStrings.ets')) {
+    const text = patchOverviewStrings(source)
+    return { text, changed: Number(text !== source) }
+  }
+  if (path.endsWith('/Strings.ets')) {
+    const text = source
+      .replace(/^ {2}\/\/ Overview screen .*Timeline modes\n/m, '')
+      .replace(
+        /^ {2}ov(?:ModeFlow|ModeTimeline|Ready|AllDone|StepsSuffix|EarlierWindow|Now): .*\n/gm,
+        '',
+      )
+      .replace(
+        /^ {2}ov(?:CollapsedRunning|CollapsedStopped|CaughtUpTitle|CaughtUpBody|EmptyTitle|EmptyBody): .*\n/gm,
+        '',
+      )
+    return { text, changed: Number(text !== source) }
+  }
   if (path.endsWith('/RoutineStrings.ets')) {
     let text = source
     for (const [from, to] of [
