@@ -326,6 +326,8 @@ enum VoiceIssueText {
       )
     case .volcengine(let err):
       return volcengineMessage(for: err)
+    case .cloudVoiceBlocked:
+      return String(localized: "Your company’s settings don’t allow cloud speech recognition.", table: "Yuyu")
     case .sampleModeBlocked:
       return String(
         localized: "Volcengine streaming is disabled in Example mode. Use system recognition instead.",
@@ -410,6 +412,11 @@ private struct VoiceInputModifier: ViewModifier {
     }
     .onChange(of: controller.phase.isActive ? coverage : VoiceInputCoverage(), initial: true) { _, next in
       next.cancelIfCovered(controller.cancel)
+    }
+    .onChange(of: ObjectIdentifier(app.account)) { _, _ in
+      // A composer can survive a server switch. Its next recording belongs to the new account.
+      controller.dismissAppleServerConsent()
+      controller.account = app.account
     }
     .onAppear {
       controller.account = app.account

@@ -17329,6 +17329,17 @@
         }
       }
     },
+    "Your company’s settings don’t allow cloud speech recognition.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司的设置不允许使用云端语音识别。"
+          }
+        }
+      }
+    },
     "Your company’s settings don’t allow this invite": {
       "extractionState": "manual",
       "localizations": {

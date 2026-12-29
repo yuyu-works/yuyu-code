@@ -550,6 +550,43 @@ private final class FakeVolcengineWebSocketServer: Sendable {
 
   // MARK: - End-to-end streaming client against fake loopback WebSocket server
 
+  @Test func companyVoiceAndCredentialCheckStayOffline() async throws {
+    let instance = ServerInstance(
+      id: "company", instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab",
+      origin: "https://company.example.com", mode: .selfHosted, name: "Company",
+      egress: .internalOnly, recovery: .companyOptional, minimumClientVersion: "1.0.0",
+      modules: ["account"], identityProviders: [], endpoints: InstanceEndpoints(account: "https://company.example.com"),
+      policyFlags: InstancePolicyFlags(allowPublicEgress: false))
+    let store = AccountStore(store: MemorySecrets(), scope: instance.storageScope)
+    try store.write(
+      AccountStore.Stored(
+        refreshToken: nil, accessToken: "fake-only", accessExpiresAt: Date.now.addingTimeInterval(600),
+        instanceId: instance.instanceId, origin: instance.origin,
+        account: SignedInAccount(
+          profile: AccountProfile(id: "emp_42", email: "", name: "Lin Xiao", avatarURL: nil),
+          subscription: "self-hosted", plan: nil, usage: nil)))
+    let account = YuyuAccount(
+      service: AccountService(instance: instance, fetch: SampleAccount.fetch), store: store,
+      client: AccountClientInfo(name: "iPhone", os: "iOS", arch: "arm64", version: "1.0.0"), language: { "en" })
+    let owner = account.pairingAccount
+    try #require(owner.id != nil)
+    let server = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "", finalText: "", logId: "test-company"))
+    defer { server.stop() }
+    let credentials = VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only")
+    let client = VolcengineAsrClient(credentials: credentials, endpointURL: server.url)
+    await #expect(throws: CancellationError.self) { try await client.start(account: owner) { _ in } }
+    await client.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await VolcengineAsrClient.testCredentials(credentials, account: owner, endpointURL: server.url)
+    }
+    #expect(server.captured.headers.isEmpty)
+    #expect(server.captured.frames.isEmpty)
+    #expect(owner.isCurrent)
+    await account.signOut()
+    #expect(account.pairingAccount.allowsCloudVoice)
+  }
+
   @Test func retriesVoiceDeletionOnSignOut() throws {
     let voice = InMemorySecretStore()
     let suite = UUID().uuidString
@@ -596,7 +633,35 @@ private final class FakeVolcengineWebSocketServer: Sendable {
     #expect(final.withLock { $0 } == nil)
   }
 
-  @Test func signOutStopsCredentialTest() async throws {
+  @Test func leavingServerStopsCloudVoiceWithoutEndingThePersonalSignIn() async throws {
+    let account = await AccountSetup().signedIn()
+    let owner = account.pairingAccount
+    let server = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "partial", finalText: "unexpected draft", logId: "test-switch"))
+    defer { server.stop() }
+    let client = VolcengineAsrClient(
+      credentials: VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only"), endpointURL: server.url)
+    let pcm = VolcengineTestAudio.generateSamplePcm(durationMs: 240)
+    try await client.start(account: owner) { _ in }
+    try await client.appendPcm(pcm)
+    try await waitFor { server.captured.frames.count == 2 }
+    let ended = Mutex(false)
+    let watch = UUID()
+    let registered = owner.observeEnd(watch) { ended.withLock { $0 = true } }
+    try #require(registered)
+    defer { owner.removeObserver(watch) }
+    owner.endCloudVoice()
+    try await client.appendPcm(pcm)
+    await #expect(throws: CancellationError.self) { try await client.finish() }
+    #expect(server.captured.frames.count == 2)
+    #expect(!owner.allowsCloudVoice)
+    #expect(owner.isCurrent)
+    #expect(ended.withLock { $0 } == false)
+    #expect(await account.status.account != nil)
+  }
+
+  @Test(arguments: [false, true])
+  func leavingAccountStopsCredentialTest(switchesServer: Bool) async throws {
     let account = await AccountSetup().signedIn()
     let server = try await FakeVolcengineWebSocketServer.start(
       mode: .streaming(partialText: "partial", finalText: "unexpected draft", logId: "test-probe")
@@ -613,7 +678,11 @@ private final class FakeVolcengineWebSocketServer: Sendable {
       try await Task.sleep(for: .milliseconds(10))
     }
     try #require(server.captured.frames.count >= 2)
-    await account.signOut()
+    if switchesServer {
+      owner.endCloudVoice()
+    } else {
+      await account.signOut()
+    }
     await #expect(throws: CancellationError.self) { try await probe.value }
     #expect(!server.captured.frames.contains { $0.readBigEndianInt32(at: 4) < 0 })
   }

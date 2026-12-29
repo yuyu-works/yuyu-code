@@ -13,6 +13,7 @@ enum VoiceInputIssue: Equatable {
   case volcengineNotConfigured
   case volcengine(VolcengineAsrError)
   case sampleModeBlocked
+  case cloudVoiceBlocked
   case audioSessionFailed(String)
 
   /// Whether the UI should offer a one-tap "Use system recognition this time" fallback.
@@ -101,6 +102,19 @@ final class VoiceInputController {
     cancel()
   }
 
+  private var canContinue: Bool {
+    backend == .onDeviceSystem ? owner?.isCurrent == true : owner?.allowsCloudVoice == true
+  }
+
+  private func observe(_ owner: PairingAccount, cloudVoice: Bool, id: Int) -> Bool {
+    owner.observeEnd(accountObserver, cloudVoice: cloudVoice) { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == id else { return }
+        self.cancel()
+      }
+    }
+  }
+
   func start(
     appLanguage: AppLanguage,
     engineOverride: VoiceInputEngine? = nil,
@@ -114,16 +128,9 @@ final class VoiceInputController {
     }
     generation += 1
     let id = generation
-    guard let owner = account?.pairingAccount,
-      owner.observeEnd(
-        accountObserver,
-        { [weak self] in
-          Task { @MainActor [weak self] in
-            guard let self, self.generation == id else { return }
-            self.cancel()
-          }
-        })
-    else { return cancel() }
+    guard let owner = account?.pairingAccount, owner.isCurrent else { return cancel() }
+    if engine == .volcengine && !owner.allowsCloudVoice { return fail(.cloudVoiceBlocked) }
+    guard observe(owner, cloudVoice: engine == .volcengine, id: id) else { return cancel() }
     self.owner = owner
     pendingLanguage = appLanguage
     pendingAppleServerConsent = nil
@@ -141,6 +148,7 @@ final class VoiceInputController {
   }
 
   func confirmAppleServerConsentAndStart(for locale: Locale) {
+    guard account?.pairingAccount.allowsCloudVoice == true else { return fail(.cloudVoiceBlocked) }
     VoiceInputPreferences.grantAppleServerConsent(for: locale.identifier)
     start(appLanguage: pendingLanguage, engineOverride: .system)
   }
@@ -167,7 +175,7 @@ final class VoiceInputController {
     do {
       let result = try await finishRecognition()
       guard generation == id else { return "" }
-      if owner?.isCurrent != true || isCoveredByModal?() == true {
+      if !canContinue || isCoveredByModal?() == true {
         cancel()
         return ""
       }
@@ -222,7 +230,7 @@ final class VoiceInputController {
   }
 
   private func failRecognition(_ error: Error) {
-    guard owner?.isCurrent == true else { return cancel() }
+    guard canContinue else { return cancel() }
     if backend == .volcengine {
       let failure = error as? VolcengineAsrError ?? VolcengineAsrError(kind: .network, message: "Voice stream failed")
       fail(.volcengine(failure))
@@ -284,7 +292,7 @@ final class VoiceInputController {
       do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
       guard generation == id else { return }
     }
-    guard owner?.isCurrent == true, UIApplication.shared.applicationState == .active,
+    guard canContinue, UIApplication.shared.applicationState == .active,
       isCoveredByModal?() != true
     else { return cancel() }
     observeResignActive(id: id)
@@ -348,12 +356,14 @@ final class VoiceInputController {
     case .installed:
       break
     case .supported, .downloading:
+      // Under an internal-only policy use an installed recognizer or try the local fallback.
+      guard owner?.allowsCloudVoice == true else { return false }
       statusNote = LocalizedStringResource("Downloading on-device speech model…", table: "Yuyu")
       do {
         _ = try await AssetInventory.reserve(locale: resolved)
-        guard generation == id else { return false }
+        guard generation == id, owner?.allowsCloudVoice == true else { return false }
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-          guard generation == id else { return false }
+          guard generation == id, owner?.allowsCloudVoice == true else { return false }
           try await request.downloadAndInstall()
         }
       } catch {
@@ -428,6 +438,11 @@ final class VoiceInputController {
       return fail(.systemUnavailable)
     }
     let local = recognizer.supportsOnDeviceRecognition
+    // Even a previously granted consent cannot authorize a cloud fallback for another server.
+    if !local {
+      guard let owner, owner.isCurrent else { return cancel() }
+      guard observe(owner, cloudVoice: true, id: id) else { return fail(.cloudVoiceBlocked) }
+    }
     if !local && !VoiceInputPreferences.hasAppleServerConsent(for: locale.identifier) {
       cancel()
       pendingAppleServerConsent = locale
@@ -448,7 +463,7 @@ final class VoiceInputController {
       let final = result?.isFinal == true
       let failed = error != nil
       Task { @MainActor [weak self] in
-        guard let self, self.generation == id else { return }
+        guard let self, self.generation == id, self.canContinue else { return }
         if let text { self.transcript = text }
         if final {
           continuation.yield(text ?? "")
@@ -474,6 +489,7 @@ final class VoiceInputController {
   // MARK: - Volcengine
 
   private func startVolcengine(id: Int) async {
+    guard owner?.allowsCloudVoice == true else { return fail(.cloudVoiceBlocked) }
     guard let credentials = try? VoiceInputSecretStore().load(), credentials.isConfigured else {
       return fail(.volcengineNotConfigured)
     }
@@ -482,7 +498,7 @@ final class VoiceInputController {
     do {
       try await client.start(account: owner) { [weak self] event in
         Task { @MainActor [weak self] in
-          guard let self, self.generation == id, self.owner?.isCurrent == true else { return }
+          guard let self, self.generation == id, self.canContinue else { return }
           switch event {
           case .connected: break
           case .transcript(let text, _): self.transcript = text
@@ -495,7 +511,7 @@ final class VoiceInputController {
       return
     }
 
-    guard generation == id, owner?.isCurrent == true, let engine = prepareEngine() else { return }
+    guard generation == id, canContinue, let engine = prepareEngine() else { return }
     guard
       let format = AVAudioFormat(
         commonFormat: .pcmFormatInt16, sampleRate: Double(VolcengineAsrProtocol.sampleRate),
@@ -572,14 +588,15 @@ final class VoiceInputController {
     speechRequest: SFSpeechAudioBufferRecognitionRequest? = nil,
     consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void = { _ in }
   ) {
-    guard owner?.isCurrent == true, UIApplication.shared.applicationState == .active,
+    guard canContinue, UIApplication.shared.applicationState == .active,
       isCoveredByModal?() != true
     else { return cancel() }
     let node = engine.inputNode
     let format = node.outputFormat(forBus: 0)
     guard format.sampleRate > 0, format.channelCount > 0,
       let tap = Self.makeTap(
-        format: format, target: target, request: speechRequest, consume: consume,
+        format: format, target: target, request: speechRequest,
+        cloudOwner: backend == .appleServerSystem ? owner : nil, consume: consume,
         level: { [weak self] rms in
           Task { @MainActor [weak self] in
             guard let self, self.generation == id else { return }
@@ -621,6 +638,7 @@ final class VoiceInputController {
   // runtime does not inherit its isolation. Each tap owns a single converter.
   private nonisolated static func makeTap(
     format: AVAudioFormat, target: AVAudioFormat?, request: SFSpeechAudioBufferRecognitionRequest?,
+    cloudOwner: PairingAccount?,
     consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void, level: @escaping @Sendable (CGFloat) -> Void
   ) -> AVAudioNodeTapBlock? {
     let converter: AVAudioConverter?
@@ -633,6 +651,7 @@ final class VoiceInputController {
     return { buffer, _ in
       level(normalizedLevel(from: buffer))
       if let request {
+        guard cloudOwner?.allowsCloudVoice != false else { return }
         request.append(buffer)
       } else if let converter, let target {
         if let pcm = convert(buffer: buffer, using: converter, to: target) { consume(pcm) }

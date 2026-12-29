@@ -279,6 +279,7 @@ final class AccountModel {
 
   /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
   func stop() {
+    pairingAccount.endCloudVoice()
     reportNotes.end()
     watching?.cancel()
     watching = nil

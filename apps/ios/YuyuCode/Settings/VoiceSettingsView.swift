@@ -9,7 +9,7 @@ struct VoiceSettingsView: View {
 
   var body: some View {
     // A server-side sign-out can leave this page open with a cached credential.
-    VoiceSettingsForm().id(app.account.account?.profile.id)
+    VoiceSettingsForm().id(app.account.account?.profile.id).id(ObjectIdentifier(app.account))
   }
 }
 
@@ -384,7 +384,9 @@ private struct VoiceSettingsForm: View {
           )
         }
       }
-      .disabled(isTesting || !pendingCredentialsToTest.isConfigured || app.isSample || storeUnavailable)
+      .disabled(
+        !app.account.pairingAccount.allowsCloudVoice || isTesting || !pendingCredentialsToTest.isConfigured
+          || app.isSample || storeUnavailable)
 
       if let testOutcome {
         switch testOutcome {
@@ -423,10 +425,14 @@ private struct VoiceSettingsForm: View {
       Text("Verification", tableName: "Yuyu")
     } footer: {
       FormFootnoteMark {
-        Text(
-          "Sends a 0.6-second built-in test clip directly to Volcengine to verify your credentials and account quota.",
-          tableName: "Yuyu"
-        )
+        if !app.account.pairingAccount.allowsCloudVoice {
+          Text(verbatim: VoiceIssueText.message(for: .cloudVoiceBlocked))
+        } else {
+          Text(
+            "Sends a 0.6-second built-in test clip directly to Volcengine to verify your credentials and account quota.",
+            tableName: "Yuyu"
+          )
+        }
       }
     }
   }
@@ -499,12 +505,14 @@ private struct VoiceSettingsForm: View {
   }
 
   private func runTest() {
+    let owner = app.account.pairingAccount
+    guard owner.allowsCloudVoice else { return }
     let creds = pendingCredentialsToTest
     guard creds.isConfigured && !app.isSample && !storeUnavailable else { return }
-    let owner = app.account.pairingAccount
     isTesting = true
     testOutcome = nil
     Task {
+      defer { isTesting = false }
       let polish = VolcenginePolishOptions(
         enablePunctuation: enablePunc,
         enableItn: enableItn,
@@ -513,18 +521,11 @@ private struct VoiceSettingsForm: View {
       )
       do {
         _ = try await VolcengineAsrClient.testCredentials(creds, polish: polish, account: owner)
-        await MainActor.run {
-          isTesting = false
-          testOutcome = .success
-        }
+        if owner.allowsCloudVoice { testOutcome = .success }
       } catch let err as VolcengineAsrError {
-        await MainActor.run {
-          isTesting = false
-          testOutcome = .failure(err)
-        }
+        if owner.allowsCloudVoice { testOutcome = .failure(err) }
       } catch {
-        await MainActor.run {
-          isTesting = false
+        if owner.allowsCloudVoice {
           testOutcome = .failure(VolcengineAsrError(kind: .network, message: error.localizedDescription))
         }
       }
@@ -550,6 +551,8 @@ private struct VoiceSettingsForm: View {
           "On-device speech recognition is supported for the current app language. Audio stays on this device.",
         table: "Yuyu"
       )
+    } else if !app.account.pairingAccount.allowsCloudVoice {
+      systemStatusLine = VoiceIssueText.message(for: .cloudVoiceBlocked)
     } else {
       systemStatusLine = String(
         localized:
