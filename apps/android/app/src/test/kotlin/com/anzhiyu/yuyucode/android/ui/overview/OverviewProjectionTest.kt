@@ -222,6 +222,16 @@ class OverviewProjectionTest {
     }
 
     @Test
+    fun aSecondActionOnDifferentWorkIsNotDroppedAsADoubleTap() {
+        val guard = OverviewActionGuard()
+        assertTrue(guard.start(OverviewAction.ARCHIVE, setOf("a", "b"), 1_000L))
+        assertFalse(guard.start(OverviewAction.ARCHIVE, setOf("b", "a"), 1_300L))
+        assertTrue(guard.start(OverviewAction.ARCHIVE, setOf("c"), 1_350L))
+        assertTrue(guard.start(OverviewAction.RESUME, setOf("d"), 1_400L))
+        assertTrue(guard.start(OverviewAction.RESUME, setOf("d"), 2_000L))
+    }
+
+    @Test
     fun queuedArchiveRechecksWaitingAndRunningDescendantsBeforeClosingTheTree() {
         val parent = SessionSummary(
             id = "parent", agentId = "codex", projectPath = "/work/app", status = SessionStatus.READY,

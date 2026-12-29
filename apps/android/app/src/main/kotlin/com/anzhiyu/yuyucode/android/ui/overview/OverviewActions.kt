@@ -149,11 +149,25 @@ internal fun scheduleOverviewAnswer(
 
 internal enum class OverviewAction { STOP, ARCHIVE, RESUME }
 
+internal class OverviewActionGuard {
+    private var lastAction: OverviewAction? = null
+    private var lastIds = emptySet<String>()
+    private var startedAt = 0L
+
+    fun start(action: OverviewAction, ids: Set<String>, now: Long): Boolean {
+        if (action == lastAction && ids == lastIds && now - startedAt < 600L) return false
+        lastAction = action
+        lastIds = ids
+        startedAt = now
+        return true
+    }
+}
+
 /** Keep a running action across tab or detail changes. Only confirmed archives enter the undo set. */
 internal object OverviewActions {
     var busy by mutableStateOf(false)
         private set
-    private var lastStarted: Long? = null
+    private val guard = OverviewActionGuard()
 
     fun apply(
         app: AppModel,
@@ -162,9 +176,7 @@ internal object OverviewActions {
         onFailure: (List<String>) -> Unit,
     ) {
         if (busy || selected.isEmpty()) return
-        val now = SystemClock.elapsedRealtime()
-        if (lastStarted?.let { now - it < 600L } == true) return
-        lastStarted = now
+        if (!guard.start(action, selected.mapTo(mutableSetOf()) { it.id }, SystemClock.elapsedRealtime())) return
         busy = true
         val account = app.account
         val login = account.sessionGeneration
