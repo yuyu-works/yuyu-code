@@ -4,12 +4,16 @@
 
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
+  capBotRoutinePermissionMode,
+  grantLevelOfScope,
   grantLevelOfWorkflowPermission,
+  isTrustedBotWorkSource,
   minGrantLevel,
+  remoteBotPermissionMode,
   requestedModeGrantLevel,
   scopeOfLevel,
 } from '@shared/bot-grants'
-import type { BotGrantLevel } from '@shared/bots'
+import type { BotGrantLevel, BotRequestSourceKind } from '@shared/bots'
 import {
   CODEX_COLLABORATION_OPTION_ID,
   effectiveModeOf,
@@ -17,11 +21,12 @@ import {
   modeOptionIdFor,
   type ModeRank,
   type TaskPermissionPolicy,
+  type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
-import type { ConfigOption, ToolEntry } from '@shared/thread'
+import type { ConfigOption, FromSession, ToolEntry } from '@shared/thread'
 import { workRequestContent, workRequestInput } from '../bots/work-permissions'
 import { isInside, pathKey, samePath } from '../paths'
 import { withinResolvedScope } from '../routines/scope'
@@ -34,6 +39,37 @@ import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from './deps'
 import type { Live } from './live'
 import { parentOrFormer } from './top-level'
 import { workDir } from './worktree-records'
+
+/** Match remote dispatch even when a peer supplied only one of the outside-origin fields. */
+export function trustedBotWorkSource(
+  kind: BotRequestSourceKind | undefined,
+  from?: FromSession,
+): BotRequestSourceKind | undefined {
+  if (
+    !isTrustedBotWorkSource(kind) ||
+    from?.outside ||
+    from?.turnOrigin === 'outside' ||
+    from?.ceiling != null ||
+    from?.webhookCall !== undefined ||
+    from?.channelMessage !== undefined
+  ) {
+    return undefined
+  }
+  return kind
+}
+
+/** Only the shared gate may grant Full access. A routine can also carry a narrower preset. */
+export function remoteBotWorkMode(
+  source: BotRequestSourceKind | undefined,
+  scope: PermissionScope | undefined,
+  mode: WorkflowPermissionMode | null | undefined,
+  requested: BotGrantLevel | null,
+): WorkflowPermissionMode | null {
+  const tier = remoteBotPermissionMode(source, scope, mode, requested)
+  if (tier || source !== 'routine' || !scope || requested === 'read') return tier
+  if (mode === 'full-access' && scope.level !== 'commands') return null
+  return capBotRoutinePermissionMode(mode, minGrantLevel(grantLevelOfScope(scope.level), requested))
+}
 
 /** Reads the permission mode string persisted in `record.config`, if any. */
 export function storedModeOfRecord(

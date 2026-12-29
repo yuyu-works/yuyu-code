@@ -10,8 +10,10 @@ import type { ConfigOption, ToolEntry } from '@shared/thread'
 import type { SessionRecord } from '../storage'
 import {
   buildBotWorkPermissionSnapshot,
+  remoteBotWorkMode,
   resolveBotWorkspaceAdditionalDirectories,
   resolveNativeCallerLevel,
+  trustedBotWorkSource,
   type NativeCallerLevelInput,
 } from './native-caller'
 
@@ -62,6 +64,39 @@ function makeNativeInput(
     ...overrides,
   }
 }
+
+describe('remote Bot routine permissions (#13479)', () => {
+  const commands = { level: 'commands', web: true } as const
+  const edit = { level: 'edit', web: false } as const
+
+  it('preserves native presets within both the grant and the requested mode', () => {
+    const source = trustedBotWorkSource('routine', { sessionId: 's', title: '', ceiling: null })
+    expect(remoteBotWorkMode(source, commands, 'auto', null)).toBe('auto')
+    expect(remoteBotWorkMode(source, commands, 'accept-edits', null)).toBe('accept-edits')
+    expect(remoteBotWorkMode(source, edit, 'auto', null)).toBe('accept-edits')
+    expect(remoteBotWorkMode(source, commands, 'full-access', 'write')).toBe('accept-edits')
+    expect(remoteBotWorkMode(source, commands, 'auto', 'full')).toBe('auto')
+    expect(remoteBotWorkMode(source, commands, 'full-access', null)).toBe('full-access')
+  })
+
+  it('keeps legacy, read-only and outside work under the scope gate', () => {
+    expect(remoteBotWorkMode('routine', commands, undefined, null)).toBeNull()
+    expect(remoteBotWorkMode('routine', undefined, 'auto', null)).toBeNull()
+    expect(remoteBotWorkMode('routine', edit, 'full-access', null)).toBeNull()
+    expect(remoteBotWorkMode('routine', commands, 'auto', 'read')).toBeNull()
+    for (const origin of [
+      { outside: true },
+      { turnOrigin: 'outside' },
+      { ceiling: 'commands' },
+      { webhookCall: 'w' },
+      { channelMessage: 'm' },
+    ] as const) {
+      const source = trustedBotWorkSource('routine', { sessionId: 's', title: '', ...origin })
+      expect(remoteBotWorkMode(source, commands, 'auto', null)).toBeNull()
+      expect(remoteBotWorkMode(source, commands, 'full-access', null)).toBeNull()
+    }
+  })
+})
 
 describe('resolveNativeCallerLevel (#13319)', () => {
   it('returns full for top-level Pi sessions when agents.pi.permissionModes is off (live or closed without explicit mode)', () => {
