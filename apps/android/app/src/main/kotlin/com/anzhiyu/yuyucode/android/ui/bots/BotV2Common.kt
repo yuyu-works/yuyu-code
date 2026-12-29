@@ -383,7 +383,8 @@ object BotV2Labels {
 
             ## Guidelines
             - Prioritize concrete findings with file and line references.
-            - Stay read-only unless explicitly asked to apply a fix.
+            - Review without editing files unless the user explicitly requests a fix.
+            - Include this constraint in review prompts and omit mode unless the user specifies one.
         """.trimIndent()
         "ci-oncall" -> """
             # Role
@@ -527,7 +528,7 @@ fun BotSshLevelPill(
     val colors = Palette.colors
     val (fg, bg) = when (level) {
         BotSshGrantLevel.READ -> colors.ink2 to colors.subtle
-        BotSshGrantLevel.EXEC -> colors.att to colors.attTint
+        BotSshGrantLevel.EXEC -> colors.warning to colors.warningTint
     }
     BotMiniTag(text = BotV2Labels.sshLevelLabel(level), fg = fg, bg = bg, modifier = modifier)
 }
@@ -542,7 +543,7 @@ fun BotWebhookAuthModePill(
     val (fg, bg) = when (mode) {
         BotWebhookAuthMode.SIGNATURE -> colors.ink2 to colors.subtle
         BotWebhookAuthMode.TOKEN -> colors.info to colors.infoTint
-        BotWebhookAuthMode.NONE -> colors.att to colors.attTint
+        BotWebhookAuthMode.NONE -> colors.warning to colors.warningTint
     }
     BotMiniTag(text = BotV2Labels.webhookAuthModeShortLabel(mode), fg = fg, bg = bg, modifier = modifier)
 }

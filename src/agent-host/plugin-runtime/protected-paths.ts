@@ -20,6 +20,7 @@ import { depthInTexts, grantAt, textAt, type AgentText } from './agent-texts'
 import {
   capturesOf,
   closedPlaces,
+  OPENCLAW_BACKUP,
   openClawFolders,
   placesFrom,
   profilePlaces,
@@ -263,16 +264,16 @@ export class Look {
    * Whether the real path `real` is closed. `own` is the folder of the project or session the call
    * works in, which may itself be inside a closed one.
    */
-  async closes(real: string, own: string | null = null): Promise<boolean> {
+  async closes(real: string, own: string | null = null, readWorkspace = false): Promise<boolean> {
     const root = this.openRoot(own)
-    if (this.closed(real, root)) return true
-    return (await this.every(real)).some((name) => this.closed(name, root))
+    if (this.closed(real, root, readWorkspace)) return true
+    return (await this.every(real)).some((name) => this.closed(name, root, readWorkspace))
   }
 
   /** The same without asking which file `real` itself is, for a long list of names alone. */
   async closesName(real: string, own: string | null = null): Promise<boolean> {
     const root = this.openRoot(own)
-    return (await this.fromAbove(real)).some((name) => this.closed(name, root))
+    return (await this.fromAbove(real)).some((name) => this.closed(name, root, true))
   }
 
   /** Whether a change at the real path `real` could have a program run that nobody started. */
@@ -489,14 +490,25 @@ export class Look {
     return false
   }
 
-  private closed(name: string, root: string | null): boolean {
+  private closed(name: string, root: string | null, readWorkspace = false): boolean {
     const { p } = this.names
     const { closed, beginnings, agents, open } = this.known
     const key = this.names.keyOf(name)
+    if (OPENCLAW_BACKUP.test(p.basename(key))) return true
     if (beginnings.some((start) => key.startsWith(start))) return true
     for (let at = key; ;) {
       if (at === root || open.has(at)) return false
-      if (closed.has(at)) return true
+      if (closed.has(at)) {
+        // Only the default workspace is readable. Check its real name separately, as for any link.
+        const workspace =
+          readWorkspace &&
+          this.known.homes.some(
+            (home) =>
+              at === this.names.keyOf(p.join(home, '.openclaw')) &&
+              this.names.under(p.join(at, 'workspace'), key),
+          )
+        if (!workspace) return true
+      }
       if (agents.has(at) && at !== key && keepsKeys(p.relative(at, key).split(p.sep))) return true
       const above = p.dirname(at)
       if (above === at) return false

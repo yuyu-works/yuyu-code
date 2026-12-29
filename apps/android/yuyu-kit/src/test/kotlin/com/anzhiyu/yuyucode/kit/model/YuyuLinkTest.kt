@@ -9,6 +9,32 @@ import org.junit.jupiter.api.Test
 class YuyuLinkTest {
 
     @Test
+    fun `marketplace decodes once after splitting and cannot invoke actions or OAuth`() {
+        val prefix = "yuyu://marketplace/"
+        for (path in listOf("@alex/weekly-report", "%40alex/weekly%2Dreport", "@%41lex/weekly-repor%74")) {
+            assertEquals(YuyuLink.Marketplace("alex", "weekly-report"), YuyuLink.parse(prefix + path))
+        }
+        assertEquals(YuyuLink.Marketplace("alex", "callback"), YuyuLink.parse(prefix + "@alex/callback"))
+        val paths = listOf(
+            "", "@alex", "alex/report", "@alex/report/", "@alex//report", "@-alex/report", "@alex/report-",
+            "@alex/" + "x".repeat(33), "%2540alex/report", "@alex/report%", "@alex/%FF",
+            "@alex/%E2%84%AA", "@alex/%2e%2e", "@alex/%2e%2e/@other/report", "@alex/a%2Fb", "@alex%2Freport",
+            "@alex/report%00", "@alex/report%3Finstall=1", "@alex/report?enable=1", "@alex/report#install",
+            "@alex/report?code=private", "@alex/report/install",
+        )
+        val bad = paths.map { prefix + it } + listOf(
+            "yuyu://marketplace", "yuyu://user@marketplace/@alex/report", "yuyu://marketplace:80/@alex/report",
+        )
+        for (uri in bad) {
+            assertTrue(YuyuLink.isMarketplaceUri(uri))
+            assertEquals(YuyuLink.Invalid("", YuyuLink.InvalidReason.INVALID_MARKETPLACE_LINK), YuyuLink.parse(uri))
+        }
+        assertFalse(YuyuLink.isMarketplaceUri("yuyu://marketplace.dev/@alex/report"))
+        assertFalse(YuyuLink.isMarketplaceUri("https://marketplace/@alex/report"))
+    }
+
+
+    @Test
     fun `detects kettu scheme case-insensitively and rejects control chars or other schemes`() {
         assertTrue(YuyuLink.isYuyuUri("kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW"))
         assertTrue(YuyuLink.isYuyuUri("  KETTU://artifact/art_01M8YG41KWYR99RSENN8EMKZHW  "))
@@ -139,15 +165,43 @@ class YuyuLinkTest {
     }
 
     @Test
-    fun `parses session links, oauth callbacks, and unknown routes with explicit reasons`() {
+    fun `parses artifact, session, and provider links containing callback or code without misrouting`() {
+        val id = "art_01M8YG41KWYR99RSENN8EMKZHW"
+
         assertEquals(
-            YuyuLink.OAuthCallback,
+            YuyuLink.Artifact(id, YuyuLink.Artifact.Place.Section("oauth-callback-handling")),
+            YuyuLink.parse("kettu://artifact/$id/section/oauth-callback-handling"),
+        )
+        assertEquals(
+            YuyuLink.Artifact(id, YuyuLink.Artifact.Place.File("docs/callback.html")),
+            YuyuLink.parse("kettu://artifact/$id/file/docs/callback.html"),
+        )
+        assertEquals(
+            YuyuLink.Artifact(id, null),
+            YuyuLink.parse("kettu://artifact/$id?code=1"),
+        )
+        assertEquals(
+            YuyuLink.Session(sessionId = "callback-debug-1", hostId = null),
+            YuyuLink.parse("kettu://session/callback-debug-1"),
+        )
+        assertEquals(
+            YuyuLink.Session(sessionId = "sess_1", hostId = null),
+            YuyuLink.parse("kettu://session/sess_1?code=abc"),
+        )
+        val provider = YuyuLink.parse("kettu://provider/import?preset=deepseek&name=callback")
+        assertTrue(provider is YuyuLink.ProviderImport)
+        assertEquals(
+            YuyuLink.Invalid("kettu://callback?code=abc&state=xyz", YuyuLink.InvalidReason.UNKNOWN_ROUTE),
             YuyuLink.parse("kettu://callback?code=abc&state=xyz"),
         )
         assertEquals(
-            YuyuLink.OAuthCallback,
+            YuyuLink.Invalid("kettu://auth/callback?state=123", YuyuLink.InvalidReason.UNKNOWN_ROUTE),
             YuyuLink.parse("kettu://auth/callback?state=123"),
         )
+    }
+
+    @Test
+    fun `parses session links and unknown routes with explicit reasons`() {
         assertEquals(
             YuyuLink.Session(sessionId = "sess_123", hostId = null),
             YuyuLink.parse("kettu://session/sess_123"),

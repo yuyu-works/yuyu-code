@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { displaySpeed } from '@shared/output-speed'
+import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
 import { limitsForModel } from '@shared/plan-limits'
 import { authoritativeExpiry, cacheExpiry } from '@shared/prompt-cache'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -15,7 +16,7 @@ import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { BranchTrayLink } from '@renderer/features/git/git-status'
+import { BranchTrayLink, BranchTrayTag } from '@renderer/features/git/git-status'
 import { useCacheLeft, useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
@@ -31,8 +32,10 @@ import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openUsage } from '@renderer/stores/view'
+import type { SubagentNames } from '../subagent/model'
+import { SubagentRanText } from '../subagent/ran'
 import { WORKTREE_ICON } from '../worktree/worktree-icon'
-import { WorktreeTrayTag } from '../worktree/worktree-tag'
+import { AgentWorktreeTrayTag, WorktreeTrayTag } from '../worktree/worktree-tag'
 import { TrayStyles } from './affect-styles'
 import { SessionPlace } from './session-place'
 import { SpeedButton } from './speed'
@@ -70,6 +73,10 @@ export interface ComposerFootProps {
   providerLimitModel: ConfigOption | undefined
   model: string | null
   subagent: boolean
+  /** On a page without a composer to name them, a sub-agent's or a Bot's work: what it runs on. */
+  ran?: SubagentNames
+  /** Read-only bar without a composer: branch stays static instead of a hand-off link. */
+  readOnly?: boolean
 }
 
 /** What the right side shows, read only here so that no reading re-renders the composer. */
@@ -84,6 +91,9 @@ function useReadings({
   limitModel,
   activeProviderId,
   providerLimitModel,
+  subagent,
+  ran,
+  activeRunning,
 }: ComposerFootProps) {
   const meters = useThreadsStore(
     useShallow((s) => {
@@ -96,6 +106,13 @@ function useReadings({
         context: session?.context,
       }
     }),
+  )
+  const subscriptionStopped = useAgentsStore(
+    (s) =>
+      SUBSCRIPTION_NOTICES &&
+      !activeProviderId &&
+      !!limitAgentId &&
+      !!agentsOn(s, hostId).byId[limitAgentId]?.subscription?.stopped,
   )
   const nativeLimits = useAgentNewestLimits(hostId, activeProviderId ? null : limitAgentId)
   const external = useComposerProviderLimits(hostId, activeProviderId, providerLimitModel)
@@ -112,9 +129,14 @@ function useReadings({
           ...(external.tier ? { tier: external.tier } : {}),
         }
       : null
-  const cache = cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
+  // Nothing is sent to a sub-agent once it ended, so the end of its cache says nothing then.
+  const cache =
+    subagent && ran && !activeRunning
+      ? null
+      : cacheExpiry({ agentId, config: [...config], usage: meters.usage }, agentAccount)
   return {
     ...meters,
+    subscriptionStopped,
     limits,
     holding,
     account,
@@ -150,11 +172,27 @@ const contextOf = (read: Readings, foot: ComposerFootProps) => ({
   lastRequest: read.lastRequest,
   context: read.context,
   limits: read.limits,
+  subscriptionStopped: read.subscriptionStopped,
   holding: read.holding,
   account: read.account,
   model: foot.model,
+  effort: foot.ran?.effort,
+  showsUsed: foot.subagent && !!foot.ran,
   subagent: foot.subagent,
 })
+
+function RanTag({ ran }: Pick<ComposerFootProps, 'ran'>) {
+  if (!ran?.model) return null
+  return (
+    <span
+      className="ui-as-tray-link kettu-tray-link--ran"
+      data-static=""
+      title={ran.label ?? undefined}
+    >
+      <SubagentRanText names={ran} />
+    </span>
+  )
+}
 
 const ComposerMeters = memo(function ComposerMeters(foot: ComposerFootProps) {
   const read = useReadings(foot)
@@ -163,6 +201,7 @@ const ComposerMeters = memo(function ComposerMeters(foot: ComposerFootProps) {
       <StatusSlot hostId={foot.hostId} sessionId={foot.sessionId} />
       <SpeedButton {...speedOf(read)} />
       <CacheButton {...cacheOf(read, foot)} />
+      <RanTag ran={foot.ran} />
       <AgentMarkHost.Provider value={foot.hostId}>
         <ContextButton {...contextOf(read, foot)} />
       </AgentMarkHost.Provider>
@@ -176,8 +215,17 @@ function FootBranch({
   isBotMain,
   swarmWorker,
   agentWorktree,
+  ran,
+  readOnly,
 }: ComposerFootProps): ReactNode {
   const { t } = useTranslation('session')
+  if (ran || readOnly) {
+    return agentWorktree ? (
+      <AgentWorktreeTrayTag worktree={agentWorktree} />
+    ) : (
+      <BranchTrayTag projectPath={folder} />
+    )
+  }
   if (!swarmWorker) {
     return isBotMain ? null : <BranchTrayLink projectPath={folder} sessionId={sessionId} />
   }
@@ -264,7 +312,7 @@ function useFootData(foot: ComposerFootProps, read: Readings): ComponentData<'co
           },
         }
       : {}),
-    ...limitsData(read.holding, now),
+    ...limitsData(read.subscriptionStopped ? NO_LIMITS : read.holding, now),
     ...(window
       ? {
           context: {
@@ -310,7 +358,12 @@ function ThemedFoot({
         parts={{
           place: <SessionPlace sessionId={foot.sessionId} projectPath={foot.projectPath} />,
           branch: <FootBranch {...foot} />,
-          plugins: <StatusSlot hostId={foot.hostId} sessionId={foot.sessionId} />,
+          plugins: (
+            <>
+              <StatusSlot hostId={foot.hostId} sessionId={foot.sessionId} />
+              <RanTag ran={foot.ran} />
+            </>
+          ),
           agent: (size) => (
             <AgentMarkHost.Provider value={foot.hostId}>
               <AgentMark agent={foot.agentId} size={size ?? 14} />

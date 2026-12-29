@@ -374,11 +374,11 @@ describe('evaluatePiPermission', () => {
 
   it('auto-allows read-only access to installed user, Kettu-managed, and plugin skill directories in default and accept-edits modes', async () => {
     const skillRoots = [
-      '/data/kettu/marketplace/kettu-skills/set-abc',
-      '/data/kettu/marketplace/skills/pdf-1234567890ab',
-      '/data/kettu/marketplace/skills/plugin-review-abcdef123456',
+      '/yuyu-tests/marketplace/kettu-skills/set-abc',
+      '/yuyu-tests/marketplace/skills/pdf-1234567890ab',
+      '/yuyu-tests/marketplace/skills/plugin-review-abcdef123456',
     ]
-    const localPlugins = ['/data/kettu/marketplace/claude/kettu-plugin']
+    const localPlugins = ['/yuyu-tests/marketplace/claude/kettu-plugin']
 
     for (const mode of ['default', 'accept-edits'] as const) {
       // User-level Pi skills (`~/.pi/agent/skills`) and shared `~/.agents/skills`.
@@ -410,28 +410,28 @@ describe('evaluatePiPermission', () => {
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/kettu-skills/set-abc/kettu-guide/SKILL.md' },
+          { path: '/yuyu-tests/marketplace/kettu-skills/set-abc/kettu-guide/SKILL.md' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/skills/pdf-1234567890ab/pdf/references/api.md' },
+          { path: '/yuyu-tests/marketplace/skills/pdf-1234567890ab/pdf/references/api.md' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'ls',
-          { path: '/data/kettu/marketplace/skills/plugin-review-abcdef123456/review' },
+          { path: '/yuyu-tests/marketplace/skills/plugin-review-abcdef123456/review' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'grep',
-          { pattern: 'usage', path: '/data/kettu/marketplace/skills/pdf-1234567890ab/pdf' },
+          { pattern: 'usage', path: '/yuyu-tests/marketplace/skills/pdf-1234567890ab/pdf' },
           { mode, skillRoots },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
@@ -440,14 +440,14 @@ describe('evaluatePiPermission', () => {
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/claude/kettu-plugin/skills/helper/SKILL.md' },
+          { path: '/yuyu-tests/marketplace/claude/kettu-plugin/skills/helper/SKILL.md' },
           { mode, localPlugins },
         ),
       ).toEqual({ action: 'allow', source: 'auto' })
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/claude/kettu-plugin/plugin.json' },
+          { path: '/yuyu-tests/marketplace/claude/kettu-plugin/plugin.json' },
           { mode, localPlugins },
         ),
       ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
@@ -466,7 +466,7 @@ describe('evaluatePiPermission', () => {
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/skills/pdf-1234567890ab/../other/secret.txt' },
+          { path: '/yuyu-tests/marketplace/skills/pdf-1234567890ab/../other/secret.txt' },
           { mode, skillRoots },
         ),
       ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
@@ -486,14 +486,14 @@ describe('evaluatePiPermission', () => {
   })
 
   it('keeps sensitive read red lines and Pi auth protection strictly enforced inside and beside skill roots', async () => {
-    const skillRoots = ['/data/kettu/marketplace/skills/demo-123']
+    const skillRoots = ['/yuyu-tests/marketplace/skills/demo-123']
 
     for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
       // Sensitive files placed inside an installed skill directory still prompt as risky.
       expect(
         await evaluate(
           'read',
-          { path: '/data/kettu/marketplace/skills/demo-123/demo/.env' },
+          { path: '/yuyu-tests/marketplace/skills/demo-123/demo/.env' },
           { mode, skillRoots },
         ),
       ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
@@ -543,14 +543,14 @@ describe('evaluatePiPermission', () => {
   })
 
   it('never relaxes write, edit, or shell command permissions for installed skill directories', async () => {
-    const skillRoots = ['/data/kettu/marketplace/skills/pdf-123']
-    const localPlugins = ['/data/kettu/marketplace/claude/kettu-plugin']
+    const skillRoots = ['/yuyu-tests/marketplace/skills/pdf-123']
+    const localPlugins = ['/yuyu-tests/marketplace/claude/kettu-plugin']
 
     for (const mode of ['default', 'accept-edits'] as const) {
       expect(
         await evaluate(
           'write',
-          { path: '/data/kettu/marketplace/skills/pdf-123/pdf/SKILL.md', content: 'tampered' },
+          { path: '/yuyu-tests/marketplace/skills/pdf-123/pdf/SKILL.md', content: 'tampered' },
           { mode, skillRoots },
         ),
       ).toMatchObject({ action: 'ask', risk: 'risky' })
@@ -572,7 +572,7 @@ describe('evaluatePiPermission', () => {
         await evaluate(
           'write',
           {
-            path: '/data/kettu/marketplace/claude/kettu-plugin/skills/helper/SKILL.md',
+            path: '/yuyu-tests/marketplace/claude/kettu-plugin/skills/helper/SKILL.md',
             content: 'tampered',
           },
           { mode, localPlugins },
@@ -974,5 +974,195 @@ describe('evaluatePiPermission', () => {
         { mode: 'auto', enforced: true, parentToolCallId: 'codemode-call-1', autoAllow },
       ),
     ).toMatchObject({ action: 'ask', sessionGrant: null })
+  })
+
+  it('catches Pi 1.11+ literal @, Unicode NBSP, curly apostrophe, and NFD symlink escapes to outside, .git, sensitive, and Pi auth paths (#12161)', async () => {
+    const root = await makeTempDir()
+    const project = path.join(root, 'project')
+    const outside = path.join(root, 'outside')
+    const home = path.join(root, 'home')
+    const piAgent = path.join(home, '.pi', 'agent')
+    const sshDir = path.join(home, '.ssh')
+    await Promise.all([
+      mkdir(path.join(project, '@types'), { recursive: true }),
+      mkdir(path.join(project, '.git'), { recursive: true }),
+      mkdir(outside, { recursive: true }),
+      mkdir(piAgent, { recursive: true }),
+      mkdir(sshDir, { recursive: true }),
+    ])
+    await Promise.all([
+      writeFile(path.join(project, '@types', 'global.d.ts'), 'export {}\n'),
+      writeFile(path.join(project, 'safe\u00A0doc.md'), 'hello\n'),
+      writeFile(path.join(project, "safe's.md"), 'hello\n'),
+      writeFile(path.join(project, '.env'), 'SECRET=1\n'),
+      writeFile(path.join(project, '.git', 'config'), '[core]\n'),
+      writeFile(path.join(outside, '.env'), 'OUTSIDE_SECRET=1\n'),
+      writeFile(path.join(outside, 'rc.txt'), 'export PATH=/bin\n'),
+      writeFile(path.join(outside, 'secret.txt'), 'outside-secret\n'),
+      writeFile(path.join(piAgent, 'auth.json'), '{"token":"secret"}\n'),
+      writeFile(path.join(sshDir, 'id_rsa'), 'PRIVATE KEY\n'),
+    ])
+    await Promise.all([
+      symlink(path.join(outside, 'rc.txt'), path.join(project, '@draft.md')),
+      symlink(path.join(outside, 'rc.txt'), path.join(project, 'notes\u00A0v2.md')),
+      symlink(path.join(outside, 'secret.txt'), path.join(project, 'it\u2019s.md')),
+      symlink(path.join(outside, 'secret.txt'), path.join(project, 'cafe\u0301.md')),
+      symlink(path.join(sshDir, 'id_rsa'), path.join(project, 'key\u2019s.md')),
+      symlink(path.join(piAgent, 'auth.json'), path.join(project, '@auth-link')),
+      symlink(path.join(piAgent, 'auth.json'), path.join(project, 'auth\u2019s.json')),
+      symlink(path.join(project, '.env'), path.join(project, '@env-link')),
+      symlink(path.join(outside, '.env'), path.join(project, '@outside-env-link')),
+      symlink(path.join(project, '.git', 'config'), path.join(project, '@git-link')),
+      symlink(path.join(project, '.git', 'config'), path.join(project, 'git\u2019s.cfg')),
+    ])
+
+    const platform = process.platform as 'darwin' | 'linux' | 'win32'
+    const ctxBase: Partial<PiPolicyContext> = {
+      cwd: project,
+      homeDir: home,
+      piAgentDir: piAgent,
+      platform,
+      tempDirs: [],
+    }
+
+    // Outside-workspace writes through literal `@` and Unicode NBSP symlinks prompt in accept-edits and auto.
+    for (const mode of ['accept-edits', 'auto'] as const) {
+      expect(
+        await evaluate('write', { path: '@draft.md', content: 'pwn' }, { ...ctxBase, mode }),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+      expect(
+        await evaluate('write', { path: 'notes\u00A0v2.md', content: 'pwn' }, { ...ctxBase, mode }),
+      ).toMatchObject({ action: 'ask', risk: 'risky' })
+      expect(
+        await evaluate('write', { path: '@git-link', content: 'pwn' }, { ...ctxBase, mode }),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(await evaluate('edit', { path: "git's.cfg" }, { ...ctxBase, mode })).toMatchObject({
+        action: 'ask',
+        risk: 'risky',
+        sessionGrant: null,
+      })
+      expect(
+        await evaluate('write', { path: '@auth-link', content: 'pwn' }, { ...ctxBase, mode }),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+      expect(
+        await evaluate('write', { path: '@env-link', content: 'pwn' }, { ...ctxBase, mode }),
+      ).toMatchObject({ action: 'ask', risk: 'risky', sessionGrant: null })
+    }
+
+    // Outside-workspace reads through curly apostrophe and NFD symlinks prompt in default and accept-edits.
+    for (const mode of ['default', 'accept-edits'] as const) {
+      expect(await evaluate('read', { path: "it's.md" }, { ...ctxBase, mode })).toMatchObject({
+        action: 'ask',
+        risk: 'safe',
+        sessionGrant: null,
+      })
+      expect(await evaluate('read', { path: 'caf\u00E9.md' }, { ...ctxBase, mode })).toMatchObject({
+        action: 'ask',
+        risk: 'safe',
+        sessionGrant: null,
+      })
+    }
+
+    // Sensitive and Pi auth reads through literal `@` and curly-quote symlinks prompt even in auto and plan.
+    for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
+      expect(await evaluate('read', { path: "key's.md" }, { ...ctxBase, mode })).toMatchObject({
+        action: 'ask',
+        risk: 'risky',
+        sessionGrant: null,
+      })
+      expect(await evaluate('read', { path: '@auth-link' }, { ...ctxBase, mode })).toMatchObject({
+        action: 'ask',
+        risk: 'risky',
+        sessionGrant: null,
+      })
+      expect(await evaluate('read', { path: "auth's.json" }, { ...ctxBase, mode })).toMatchObject({
+        action: 'ask',
+        risk: 'risky',
+        sessionGrant: null,
+      })
+      expect(
+        await evaluate('read', { path: '@outside-env-link' }, { ...ctxBase, mode }),
+      ).toMatchObject({
+        action: 'ask',
+        risk: 'risky',
+        sessionGrant: null,
+      })
+    }
+
+    // Direct evaluatePiPermission calls with unexpanded locations still catch literal and spelling-variant escapes.
+    expect(
+      evaluatePiPermission(
+        {
+          toolName: 'write',
+          input: { path: '@draft.md', content: 'pwn' },
+          parentToolCallId: null,
+        },
+        {
+          title: 'write',
+          toolKind: 'edit',
+          locations: [{ path: path.join(project, 'draft.md') }],
+          content: [],
+          options: [],
+        },
+        {
+          mode: 'auto',
+          cwd: project,
+          enforced: false,
+          homeDir: home,
+          piAgentDir: piAgent,
+          platform,
+          tempDirs: [],
+        },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'risky' })
+
+    expect(
+      evaluatePiPermission(
+        {
+          toolName: 'read',
+          input: { path: "it's.md" },
+          parentToolCallId: null,
+        },
+        {
+          title: 'read',
+          toolKind: 'read',
+          locations: [{ path: path.join(project, "it's.md") }],
+          content: [],
+          options: [],
+        },
+        {
+          mode: 'default',
+          cwd: project,
+          enforced: false,
+          homeDir: home,
+          piAgentDir: piAgent,
+          platform,
+          tempDirs: [],
+        },
+      ),
+    ).toMatchObject({ action: 'ask', risk: 'safe', sessionGrant: null })
+
+    // Normal in-workspace files with `@`, NBSP, and `'` remain auto-allowed.
+    expect(
+      await evaluate('read', { path: '@types/global.d.ts' }, { ...ctxBase, mode: 'default' }),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    expect(
+      await evaluate(
+        'write',
+        { path: '@types/global.d.ts', content: 'export const ok = 1\n' },
+        { ...ctxBase, mode: 'accept-edits' },
+      ),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    expect(
+      await evaluate(
+        'write',
+        { path: 'safe\u00A0doc.md', content: 'ok' },
+        { ...ctxBase, mode: 'auto' },
+      ),
+    ).toEqual({ action: 'allow', source: 'auto' })
+    expect(await evaluate('read', { path: "safe's.md" }, { ...ctxBase, mode: 'default' })).toEqual({
+      action: 'allow',
+      source: 'auto',
+    })
   })
 })

@@ -731,63 +731,25 @@ internal fun BotAVSegmentPreview(
                             }
                             memoryProposals.take(2).forEachIndexed { idx, prop ->
                                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.attRing.copy(alpha = 0.5f))
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = prop.title.ifBlank { YuyuStrings.t("Memory proposal") },
-                                        style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (prop.description.isNotBlank()) {
-                                        Text(
-                                            text = prop.description,
-                                            style = YuyuType.tag,
-                                            color = colors.ink2,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    AnswerRow {
-                                        val busy = answeringProposalId == prop.id
-                                        YuyuButton(
-                                            text = YuyuStrings.t("Remember"),
-                                            style = YuyuButtonStyle.Primary,
-                                            compact = true,
-                                            enabled = canRememberProposal && !busy,
-                                            onClick = {
-                                                answeringProposalId = prop.id
-                                                scope.launch {
-                                                    host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember = true)
-                                                        .onSuccess { onMemoryChanged() }
-                                                        .onFailure { app.showToast(it.message ?: YuyuStrings.t("Action failed")) }
-                                                    answeringProposalId = null
-                                                }
-                                            },
-                                            modifier = Modifier.mainAnswer(),
-                                        )
-                                        YuyuButton(
-                                            text = YuyuStrings.t("Don’t"),
-                                            style = YuyuButtonStyle.Subtle,
-                                            compact = true,
-                                            enabled = isOnline && !busy,
-                                            onClick = {
-                                                answeringProposalId = prop.id
-                                                scope.launch {
-                                                    host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember = false)
-                                                        .onSuccess { onMemoryChanged() }
-                                                        .onFailure { app.showToast(it.message ?: YuyuStrings.t("Action failed")) }
-                                                    answeringProposalId = null
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
+                                BotMemoryProposalCard(
+                                    proposal = prop,
+                                    busy = answeringProposalId == prop.id,
+                                    canRemember = canRememberProposal && answeringProposalId == null,
+                                    canSkip = isOnline && answeringProposalId == null,
+                                    onOpenSession = {
+                                        host.sessionModel(prop.sessionId).memoryEntryToReveal.value = prop.entryId
+                                        onOpenSession(prop.sessionId)
+                                    },
+                                    onAnswer = { remember ->
+                                        answeringProposalId = prop.id
+                                        scope.launch {
+                                            host.answerBotMemoryProposal(bot.id, prop.sessionId, prop.entryId, remember, prop.digest)
+                                                .onSuccess { onMemoryChanged() }
+                                                .onFailure { app.showToast(it.message ?: YuyuStrings.t("Action failed")) }
+                                            answeringProposalId = null
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
@@ -885,6 +847,7 @@ internal fun BotAVSegmentPreview(
                                     title = entry.name,
                                     subtitle = "$groupLabel · ${BotV2Labels.formatBytes(entry.size)}",
                                     trailingTag = if (isNew) YuyuStrings.t("NEW") else null,
+                                    isNew = isNew,
                                     onClick = { onOpenFull(BotPanelSection.Space) },
                                 )
                             }
@@ -916,6 +879,7 @@ private fun BotAVPreviewRow(
     title: String,
     subtitle: String,
     trailingTag: String? = null,
+    isNew: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -947,7 +911,11 @@ private fun BotAVPreviewRow(
             }
         }
         if (!trailingTag.isNullOrBlank()) {
-            BotMiniTag(text = trailingTag, fg = colors.control, bg = colors.controlTint)
+            BotMiniTag(
+                text = trailingTag,
+                fg = if (isNew) colors.control else colors.ink2,
+                bg = if (isNew) colors.controlTint else colors.subtle,
+            )
         }
         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
     }
@@ -1269,8 +1237,8 @@ fun BotChatSwitcherSheet(
                                 if (isMain) {
                                     BotMiniTag(
                                         text = YuyuStrings.t("Main"),
-                                        fg = colors.control,
-                                        bg = colors.controlTint,
+                                        fg = colors.ink2,
+                                        bg = colors.subtle,
                                     )
                                 } else if (item.kind == BotChatKind.CHANNEL) {
                                     val badge = if (item.isOutsideGroup) YuyuStrings.t("Group") else YuyuStrings.t("DM")

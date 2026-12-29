@@ -11,8 +11,10 @@ import {
   type InstalledCliProblem,
   type ProgramFailureCause,
 } from '@shared/agent-host'
+import { template, type MessageTemplate } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from './adapter-install'
+import { wingetPackageFolder } from './binary-install'
 import { failureDetails } from './failure-output'
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
@@ -487,8 +489,7 @@ function isWindowsProgram(file: string): boolean {
  */
 function wingetProgram(env: Env, id: string, name: string): string[] {
   const local = getEnv(env, 'LOCALAPPDATA', 'win32')
-  const folder = `${id}_Microsoft.Winget.Source_8wekyb3d8bbwe`
-  return local ? [path.win32.join(local, 'Microsoft', 'WinGet', 'Packages', folder, name)] : []
+  return local ? [path.win32.join(wingetPackageFolder(local, id), name)] : []
 }
 
 /** `~/.local/bin/<command>` off Windows, from the home folder the environment names. */
@@ -733,7 +734,7 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
   }
 }
 
-export type CliProbeStrategy = 'claude-code' | 'pi'
+export type CliProbeStrategy = 'claude-code' | 'pi' | 'profer'
 
 export interface CliProbeOptions {
   strategy?: CliProbeStrategy
@@ -750,6 +751,7 @@ export type CliVersion =
     }
   | {
       error: string
+      reasonTemplate?: MessageTemplate
       /** yuyu: It timed out or its file was busy, so it may run all the same. */
       inconclusive?: true
       output?: string
@@ -845,7 +847,9 @@ export class CliVersions {
             ? this.askClaude(program, words, env)
             : strategy === 'pi'
               ? this.askPi(program, words, env)
-              : this.ask(program, words, env))
+              : strategy === 'profer'
+                ? this.askProfer(program, words, env)
+                : this.ask(program, words, env))
           return { ...once, answer: await this.named(once.answer, program) }
         }
         const first = await askOnce()
@@ -907,6 +911,33 @@ export class CliVersions {
     const version = parseCliVersion(result.stdout)
     const answer = version ? { version } : { error: t('agent.program.noVersion', { name }) }
     return { answer, transient: null }
+  }
+
+  // Older desktop builds also ship a profer command and may print top-level help for
+  // unknown subcommands. A version alone cannot identify the standalone ACP CLI.
+  private async askProfer(
+    program: string,
+    words: readonly string[],
+    env: Env,
+  ): Promise<{ answer: CliVersion; transient: TransientFailure }> {
+    const timeoutMs = this.options.timeoutMs ?? 10_000
+    const help = await (this.options.run ?? runProgram)({
+      program,
+      args: [...words, 'acp', '--help'],
+      cwd: os.homedir(),
+      env,
+      platform: this.options.platform,
+      timeoutMs,
+      lingerMs: LINGER_MS,
+    })
+    const failure = programFailure('profer', help, timeoutMs)
+    const transient = transientOf(help)
+    if (failure && (transient || help.error)) return { answer: { error: failure }, transient }
+    if (failure || !/\bacp\b/i.test(help.output.toString())) {
+      const key = 'detect.proferNoAcp'
+      return { answer: { error: tYuyu(key), reasonTemplate: template(key) }, transient: null }
+    }
+    return this.ask(program, words, env)
   }
 
   /**

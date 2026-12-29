@@ -1,23 +1,201 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
-import type { AttachmentRecord, ContentRefItem } from '@yuyu/kit';
+import { legacyNewSessionDraftKey, NEW_SESSION_DRAFT_PREFIX } from '@yuyu/kit';
+import type { AccountViewState, AttachmentRecord, ContentRefItem } from '@yuyu/kit';
 import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftTypes';
 import { isDraftEmpty, serializeDraftForStorage } from './DraftTypes';
 import type { SentMark } from './OptimisticSend';
 
-import type { DraftStorage } from './ComposerDrafts';
+import type { DraftOptions, DraftStorage } from './ComposerDrafts';
+import { decodeDraft, recoverDraft } from './ComposerDrafts';
 
-export type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftTypes';
+export type { HeldMessage, SessionDraft, SessionSwitchPick };
 
 let storage: preferences.Preferences | undefined;
+// A separate preferences file holds only generation decisions the draft file could not flush.
+let recovery: preferences.Preferences | undefined;
 let writes: Promise<void> = Promise.resolve();
 
-export function initializeDrafts(context: common.Context): void {
+// The original pairing uses host/session. While old records remain, /host/
+// selects /host/generation/session, including its unreadable backup.
+interface DraftGeneration {
+  current: number;
+  pending: boolean;
+  // A rollback is a newer decision even though it selects an older generation.
+  revision?: number;
+}
+
+interface DraftCleanup {
+  step: 'rotate' | 'confirm' | 'collect';
+}
+
+const cleanups = new Map<string, DraftCleanup>();
+// Block new saves from the request onward. Reads stay on the original generation until commit.
+const removals = new Map<string, DraftGeneration | undefined>();
+
+function hostPrefix(id: string): string {
+  if (id.startsWith(NEW_SESSION_DRAFT_PREFIX)) return '';
+  return id.slice(0, id.indexOf('/') + 1);
+}
+
+function readGeneration(prefs: preferences.Preferences, key: string): DraftGeneration {
+  const raw = prefs.getSync(key, '');
+  if (typeof raw !== 'string') throw new Error('Invalid draft generation');
+  const value = JSON.parse(raw) as DraftGeneration;
+  if (!Number.isSafeInteger(value?.current) || value.current < 0 || (value.current === 0 && value.pending) ||
+    (value.revision !== undefined && (!Number.isSafeInteger(value.revision) || value.revision < 0)) ||
+    typeof value.pending !== 'boolean') {
+    throw new Error('Invalid draft generation');
+  }
+  return value;
+}
+
+function generation(prefs: preferences.Preferences, prefix: string): DraftGeneration {
+  if (recovery === undefined) throw new Error('Draft recovery unavailable');
+  const key = '/' + prefix;
+  const main: DraftGeneration = prefs.hasSync(key) ? readGeneration(prefs, key) : { current: 0, pending: false };
+  if (!recovery.hasSync(prefix)) return main;
+  const saved = readGeneration(recovery, prefix);
+  // Unversioned records used to give the recovery file precedence.
+  return (main.revision ?? 0) > (saved.revision ?? 0) ? main : saved;
+}
+
+function draftKey(prefs: preferences.Preferences, id: string): string {
+  const prefix = hostPrefix(id);
+  if (!prefix) return id;
+  if (cleanups.get(prefix)?.step === 'rotate') throw new Error('Draft generation unavailable');
+  const state = removals.get(prefix) ?? generation(prefs, prefix);
+  // Resume cleanup after a restart without scanning every draft at startup.
+  if ((state.pending || recovery?.hasSync(prefix)) && !cleanups.has(prefix)) cleanups.set(prefix, { step: 'collect' });
+  return state.current === 0 ? id : '/' + prefix + state.current + '/' + id.slice(prefix.length);
+}
+
+async function writeGeneration(prefs: preferences.Preferences, key: string, state: DraftGeneration): Promise<void> {
+  prefs.putSync(key, JSON.stringify(state));
+  await prefs.flush();
+}
+
+async function writeGenerationWithRetry(prefs: preferences.Preferences, key: string, state: DraftGeneration): Promise<void> {
+  try {
+    await writeGeneration(prefs, key, state);
+  } catch {
+    // The value visible through getSync is not evidence of a successful flush.
+    await writeGeneration(prefs, key, state);
+  }
+}
+
+// Either file can persist the next decision, even while the other holds an older one.
+async function recordDecision(prefs: preferences.Preferences, prefix: string, state: DraftGeneration): Promise<void> {
+  const journal = recovery;
+  if (journal === undefined) throw new Error('Draft recovery unavailable');
+  try {
+    await writeGenerationWithRetry(prefs, '/' + prefix, state);
+  } catch {
+    await writeGenerationWithRetry(journal, prefix, state);
+  }
+}
+
+async function restoreDecision(prefs: preferences.Preferences, prefix: string, state: DraftGeneration): Promise<void> {
+  const journal = recovery;
+  if (!journal?.hasSync(prefix)) return;
+  await writeGeneration(prefs, '/' + prefix, state);
+  journal.deleteSync(prefix);
+  try {
+    await journal.flush();
+  } catch (error) {
+    // A later rotation must still supersede the record that may be on disk.
+    journal.putSync(prefix, JSON.stringify(state));
+    throw error as Error;
+  }
+}
+
+function collectDrafts(prefix: string, cleanup: DraftCleanup): Promise<void> {
+  const write = writes.then(async (): Promise<void> => {
+    if (cleanups.get(prefix) !== cleanup) return;
+    const prefs = storage;
+    if (prefs === undefined) throw new Error('Session draft storage is unavailable');
+    const root = '/' + prefix;
+    let state = generation(prefs, prefix);
+    if (cleanup.step !== 'collect') {
+      // Local removal already advanced the generation before forgetting the host.
+      state = {
+        current: state.current + (cleanup.step === 'rotate' ? 1 : 0),
+        pending: true,
+        revision: (state.revision ?? 0) + 1,
+      };
+      await recordDecision(prefs, prefix, state);
+      cleanup.step = 'collect';
+      // Reconcile the two files on the next background flush, before deleting any drafts.
+      if (recovery?.hasSync(prefix)) return;
+    }
+    await restoreDecision(prefs, prefix, state);
+    if (state.pending) {
+      const active = root + state.current + '/';
+      let inUse = false;
+      for (const key of Object.keys(prefs.getAllSync())) {
+        if (key.startsWith(active)) inUse = true;
+        else if (key.startsWith(prefix) || (key.startsWith(root) && key !== root)) prefs.deleteSync(key);
+      }
+      if (inUse) {
+        state.pending = false;
+        prefs.putSync(root, JSON.stringify(state));
+      } else {
+        prefs.deleteSync(root);
+      }
+    }
+    await prefs.flush();
+    if (cleanups.get(prefix) === cleanup) cleanups.delete(prefix);
+  });
+  writes = write.catch((): void => {});
+  return write;
+}
+
+const LEGACY_DRAFT = 'new-session';
+const LEGACY_OWNER = 'new-session.owner';
+let legacyKey: string | undefined;
+let startupScope = '';
+let startupAccount = '';
+
+interface LegacyDraft {
+  options?: DraftOptions;
+}
+
+function bindLegacyDraft(prefs: preferences.Preferences): string {
+  if (!prefs.hasSync(LEGACY_DRAFT)) return '';
+  const owner = prefs.getSync(LEGACY_OWNER, '');
+  if (typeof owner !== 'string') throw new Error('Invalid draft owner');
+  if (owner.length > 0) return owner;
+  const raw = prefs.getSync(LEGACY_DRAFT, '');
+  if (typeof raw !== 'string' || !raw) throw new Error('Invalid session draft');
+  const draft = JSON.parse(raw) as LegacyDraft;
+  const key = legacyNewSessionDraftKey(startupScope, startupAccount, draft?.options?.workflowOwner);
+  prefs.putSync(LEGACY_OWNER, key);
+  writes = prefs.flush().catch((): void => {});
+  return key;
+}
+
+// A retry after sign-in must still bind the original record to the account restored at startup.
+export function initializeDrafts(context: common.Context, scope: string, state: AccountViewState): void {
+  legacyKey = undefined;
+  startupScope = scope;
+  startupAccount = state.status === 'signedIn' && state.error !== 'storage' ? state.reading?.account.id ?? '' : '';
   try {
     storage = preferences.getPreferencesSync(context, { name: 'kettu-session-drafts' });
   } catch {
     storage = undefined;
+    return;
+  }
+  try {
+    recovery = preferences.getPreferencesSync(context, { name: 'yuyu-draft-recovery' });
+  } catch {
+    // Paired drafts must wait for their generation. New-session drafts do not use it.
+    recovery = undefined;
+  }
+  try {
+    legacyKey = bindLegacyDraft(storage);
+  } catch {
+    // An ordinary draft read will retry. Until then its storage key is unknown.
   }
 }
 
@@ -47,7 +225,8 @@ function validSentMark(mark?: SentMark): boolean {
 }
 
 export function readDraft(id: string): SessionDraft {
-  const encoded = storage?.getSync(id, '');
+  if (storage === undefined || cleanups.get(hostPrefix(id))?.step === 'rotate') return { text: '', held: [] };
+  const encoded = storage.getSync(draftKey(storage, id), '');
   if (typeof encoded !== 'string' || encoded.length === 0) return { text: '', held: [] };
   const value = JSON.parse(encoded) as SessionDraft;
   if (typeof value.text !== 'string' || !Array.isArray(value.held) || !validRecords(value.attachments) ||
@@ -63,13 +242,15 @@ export function readDraft(id: string): SessionDraft {
 }
 
 export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
+  if (removals.has(hostPrefix(id))) return Promise.reject(new Error('Pairing removal in progress'));
   const clean = serializeDraftForStorage(draft);
   const encoded = JSON.stringify(clean);
   const empty = isDraftEmpty(clean);
   const write = writes.then(async (): Promise<void> => {
     if (storage === undefined) throw new Error('Session draft storage is unavailable');
-    if (empty) storage.deleteSync(id);
-    else storage.putSync(id, encoded);
+    const key = draftKey(storage, id);
+    if (empty) storage.deleteSync(key);
+    else storage.putSync(key, encoded);
     await storage.flush();
   });
   writes = write.catch((): void => {});
@@ -77,16 +258,82 @@ export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
 }
 
 export class PreferencesDraftStorage implements DraftStorage {
+  private record(key: string): string {
+    if (storage === undefined) throw new Error('Session draft storage is unavailable');
+    const encoded = storage.getSync(key, '');
+    if (typeof encoded !== 'string' || (!encoded && storage.hasSync(key))) throw new Error('Invalid session draft');
+    return encoded;
+  }
+
   read(id: string): string {
-    const encoded = storage?.getSync(id, '');
-    return typeof encoded === 'string' ? encoded : '';
+    if (storage === undefined) throw new Error('Session draft storage is unavailable');
+    if (cleanups.get(hostPrefix(id))?.step === 'rotate') return '';
+    if (!id.startsWith(NEW_SESSION_DRAFT_PREFIX)) return this.record(draftKey(storage, id));
+    if (legacyKey === undefined) legacyKey = bindLegacyDraft(storage);
+    if (id !== legacyKey) return this.record(id);
+    const original = this.record(LEGACY_DRAFT);
+    // A previous version could write a second record after a failed ownership lookup.
+    const scoped = this.record(id);
+    if (!original || !scoped) return original || scoped;
+    return JSON.stringify(recoverDraft(decodeDraft(original), decodeDraft(scoped)));
+  }
+
+  removePrefix(prefix: string): Promise<void> {
+    const cleanup: DraftCleanup = { step: 'rotate' };
+    cleanups.set(prefix, cleanup);
+    return collectDrafts(prefix, cleanup);
+  }
+
+  forgetPairing(prefix: string, forget: () => Promise<boolean>): Promise<boolean> {
+    if (removals.has(prefix)) return Promise.resolve(false);
+    removals.set(prefix, undefined);
+    const write = writes.then(async (): Promise<boolean> => {
+      const prefs = storage;
+      if (prefs === undefined) throw new Error('Session draft storage is unavailable');
+      const previous = generation(prefs, prefix);
+      removals.set(prefix, previous);
+      await restoreDecision(prefs, prefix, previous);
+      const revision = (previous.revision ?? 0) + 1;
+      let committed = false;
+      try {
+        // Isolate first, but never authorize cleanup until the host is actually gone.
+        await writeGeneration(prefs, '/' + prefix, { current: previous.current + 1, pending: false, revision });
+        committed = await forget();
+      } finally {
+        if (!committed) {
+          await recordDecision(prefs, prefix, {
+            current: previous.current, pending: previous.pending, revision: revision + 1,
+          });
+        }
+      }
+      if (committed && cleanups.get(prefix)?.step !== 'rotate') {
+        const cleanup: DraftCleanup = { step: 'confirm' };
+        cleanups.set(prefix, cleanup);
+        void collectDrafts(prefix, cleanup).catch((): void => {});
+      }
+      return committed;
+    }).finally((): void => { removals.delete(prefix); });
+    writes = write.then((): void => {}, (): void => {});
+    return write;
+  }
+
+  retryCleanup(failed: (prefix: string) => void): void {
+    cleanups.forEach((cleanup: DraftCleanup, prefix: string): void => {
+      void collectDrafts(prefix, cleanup).catch((): void => failed(prefix));
+    });
   }
 
   write(id: string, encoded: string | null): Promise<void> {
+    if (removals.has(hostPrefix(id))) return Promise.reject(new Error('Pairing removal in progress'));
+    if (id.startsWith(NEW_SESSION_DRAFT_PREFIX) && legacyKey === undefined) {
+      return Promise.reject(new Error('Session draft owner is unavailable'));
+    }
     const write = writes.then(async (): Promise<void> => {
       if (storage === undefined) throw new Error('Session draft storage is unavailable');
-      if (encoded === null) storage.deleteSync(id);
-      else storage.putSync(id, encoded);
+      const key = id === legacyKey ? LEGACY_DRAFT : draftKey(storage, id);
+      if (encoded === null) storage.deleteSync(key);
+      else storage.putSync(key, encoded);
+      if (id === legacyKey && storage.hasSync(id)) storage.deleteSync(id);
       await storage.flush();
     });
     writes = write.catch((): void => {});

@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// A project's page, or the page of the sessions without one: its files, changes, terminal and
 /// routines a tap away, then its sessions with what waits for the user first, what runs next and the
@@ -21,7 +21,7 @@ struct ProjectPage: View {
   @State private var onScreen = false
   /// What showed when another page covered it, drawn until it is back, so a session streaming in
   /// front does not draw this page again behind it.
-  @State private var covered: [HomeNode]?
+  @State private var covered: HomeProject?
   @State private var status: GitStatus?
   @State private var importing = false
   @State private var editingProject = false
@@ -30,7 +30,8 @@ struct ProjectPage: View {
   @State private var removing = false
   @State private var failure: String?
   @State private var pushed: Pushed?
-  @FocusState private var searching: Bool
+  @State private var expandedDates: Set<ProjectSessionGroup.Kind> = []
+  @State private var record = false
 
   init(host: HostModel, path: String?) {
     self.host = host
@@ -38,7 +39,7 @@ struct ProjectPage: View {
     _activePath = State(initialValue: path)
   }
 
-  private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived }
+  private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived, work(String) }
 
   private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
   private var online: Bool { host.state.isConnected }
@@ -76,46 +77,48 @@ struct ProjectPage: View {
       if activePath != nil && project == nil {
         ContentUnavailableView("This project is gone", image: .folderSearch)
       } else {
-        page(covered ?? item.nodes)
+        page(covered ?? projectList)
       }
     }
+    .onChange(of: activePath) { expandedDates = [] }
     .onChange(of: path) { _, next in
       switchProject(to: next)
     }
     .failureAlert($failure, title: "Couldn't remove the project")
   }
 
-  private func page(_ nodes: [HomeNode]) -> some View {
+  private func page(_ list: HomeProject) -> some View {
+    let nodes = list.nodes
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let shown = trimmed.isEmpty ? nodes : nodes.filter { $0.matches(trimmed) }
-    let bots = botsAtWork.filter { trimmed.isEmpty || $0.shownTitle.localizedCaseInsensitiveContains(trimmed) }
-    let asking = shown.filter(\.needsYou)
-    let running = shown.filter { !$0.needsYou && $0.running }
-    // A search lists every match by itself, not under its Bot.
-    let rest = groups(
-      shown.filter { !$0.needsYou && !$0.running }, foldingIn: trimmed.isEmpty ? project?.path : nil)
+    let shown = trimmed.isEmpty ? nodes : (nodes + recorded(list)).filter { $0.matches(trimmed) }
+    // Group a Bot's work before assigning its section, so one batch never splits across dates.
+    let sections = groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil)
     let archived = archivedCount
     return List {
-      Group {
-        if trimmed.isEmpty { tiles }
-        if !nodes.isEmpty { search(nodes.count) }
-        section(
-          Text("Needs you").foregroundStyle(Palette.att), .needsYou, asking, bots.filter(\.waits))
-        section(Text("Running"), .running, running, bots.filter { !$0.waits })
-        ForEach(rest) { group in
-          if let title = title(group.kind, titled: rest.count < 2 && asking.isEmpty && running.isEmpty) {
-            SectionTitle(text: title, count: nil) { EmptyView() }
-          }
-          ForEach(group.rows) { listed($0) }
-        }
-        if archived > 0 && trimmed.isEmpty { archivedRow(archived) }
-        if shown.isEmpty && bots.isEmpty { empty(trimmed) }
+      if !online { SessionListOffline(host: host) }
+      if trimmed.isEmpty { tiles.plainRow() }
+      if !nodes.isEmpty {
+        SessionListSearch(query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"))
       }
-      .plainRow()
+      listed(sections, searching: !trimmed.isEmpty)
+      if trimmed.isEmpty {
+        let ended = list.workflowHistory.count
+        if ended > 0 {
+          SessionListMore(
+            icon: .flow, title: Text("Stopped and finished workflows", tableName: "Yuyu"), count: ended
+          ) { record = true }
+          .plainRow()
+        }
+        if archived > 0 {
+          SessionListMore(
+            icon: .archive, title: Text("Archived sessions"), count: archived, apart: ended == 0
+          ) { pushed = .archived }
+          .plainRow()
+        }
+      }
+      if shown.isEmpty { empty(trimmed).plainRow() }
     }
-    .environment(\.defaultMinListRowHeight, 0)
-    .plainList()
-    .scrollDismissesKeyboard(.immediately)
+    .sessionCardList()
     .yuyuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) { newSessionBar }
     .navigationTitle(name)
     .navigationBarTitleDisplayMode(.inline)
@@ -127,6 +130,7 @@ struct ProjectPage: View {
     }
     .toolbar { toolbar }
     .navigationDestination(item: $pushed) { page in destination(page) }
+    .drawer(isPresented: $record) { WorkflowRecord(item: item) }
     .sheet(isPresented: $importing) {
       if let project { ImportSessionsSheet(host: host, project: project).popHost() }
     }
@@ -149,7 +153,7 @@ struct ProjectPage: View {
     }
     .onDisappear {
       onScreen = false
-      covered = nodes
+      covered = list
     }
     .task(id: onScreen ? runs.key(followed(nodes)) : nil) {
       if onScreen { await runs.follow(followed(nodes)) }
@@ -178,42 +182,18 @@ struct ProjectPage: View {
         }
         ProjectToolTile(icon: .routines, title: Text("Routines")) { app.open(.routines(hostId: host.id)) }
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 4)
+      .padding(.horizontal, 12)
+      .padding(.top, 4).padding(.bottom, 10)
       .buttonStyle(.plain)
+      .disabled(!online)
     }
   }
 
-  private func search(_ count: Int) -> some View {
-    HStack(spacing: 8) {
-      Image(icon: .search).font(Typography.icon(17)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
-      TextField(text: $query) {
-        Text("Search ^[\(count) session](inflect: true)").foregroundStyle(Palette.ink3)
-      }
-      .font(Typography.scaled(16, relativeTo: .callout))
-      .foregroundStyle(Palette.ink)
-      .submitLabel(.search)
-      .focused($searching)
-      .autocorrectionDisabled()
-      if !query.isEmpty {
-        Button {
-          query = ""
-        } label: {
-          Image(icon: .xCircle).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
-            .frame(width: 30, height: 38).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Clear")
-      }
+  /// The workflows in the record, which a search finds as well.
+  private func recorded(_ list: HomeProject) -> [HomeNode] {
+    list.workflowHistory.map { task in
+      HomeNode(host: host, core: HomeTreeBuilder.taskNode(task, summaries: host.summaries, index: host.homeIndex))
     }
-    .padding(.leading, 11)
-    .padding(.trailing, query.isEmpty ? 11 : 3)
-    .frame(minHeight: 38)
-    .background(Palette.selected, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .contentShape(Rectangle())
-    .onTapGesture { searching = true }
-    .padding(.horizontal, 16)
-    .padding(.top, 14)
   }
 
   @ViewBuilder private func empty(_ trimmed: String) -> some View {
@@ -243,66 +223,57 @@ struct ProjectPage: View {
 
   // MARK: Rows
 
+  private var sort: SessionSort {
+    (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
+  }
+
   private func groups(_ nodes: [HomeNode], foldingIn path: String?) -> [ProjectSessionGroup] {
-    let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
     return ProjectSessionOrder.groups(
       nodes, foldingIn: path, sort: sort, order: order, pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
       pinnedOrder: host.noProject?.pinnedSessionOrder)
   }
 
-  /// A group's title; sessions ordered by name or by hand take none when nothing else is listed.
-  private func title(_ kind: ProjectSessionGroup.Kind, titled alone: Bool) -> Text? {
-    switch kind {
-    case .pinned: Text("Pinned")
-    case .today: Text("Today")
-    case .yesterday: Text("Yesterday")
-    case .thisWeek: Text("Earlier this week")
-    case .month(let date):
-      Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
-        ? Text(date, format: .dateTime.month(.wide)) : Text(date, format: .dateTime.month(.wide).year())
-    case .all: alone ? nil : Text("Sessions")
-    }
-  }
-
-  /// What waits or runs: the sessions and tasks, then what Bots do here on their own.
-  @ViewBuilder private func section(
-    _ title: Text, _ part: ProjectPart, _ nodes: [HomeNode], _ bots: [SessionSummary]
-  ) -> some View {
-    if !nodes.isEmpty || !bots.isEmpty {
-      SectionTitle(text: title, count: nodes.count + bots.count) { EmptyView() }
-      ForEach(nodes) { row($0, part) }
-      ForEach(bots) { summary in
-        ProjectSessionRow(host: host, summary: summary, part: part, line: runs.line(host, summary), request: nil)
-          .equatable()
+  @ViewBuilder private func listed(_ groups: [ProjectSessionGroup], searching: Bool) -> some View {
+    let sections = ProjectListSections(groups, byHand: sort == .custom)
+    let dates = sections.rest.map(\.kind).filter(\.startsClosed)
+    let folds = SessionListFold.groups(dates, expanded: $expandedDates)
+    section(Text("Needs you").foregroundStyle(Palette.att), sections.waiting, state: .needsYou)
+    section(Text("Running"), sections.running, state: .running)
+    ForEach(sections.rest) { group in
+      SessionListSection(
+        title: group.kind.sectionTitle, count: group.rows.reduce(0) { $0 + $1.nodes.count },
+        fold: searching ? nil : folds[group.kind]
+      ) {
+        ForEach(group.rows) { row($0) }
       }
     }
   }
 
-  /// A session or a task, or a Bot's work sessions, which open under its row.
-  @ViewBuilder private func listed(_ item: HomeRow) -> some View {
+  private func section(_ title: Text, _ rows: [HomeRow], state: HomeGroup) -> some View {
+    SessionListSection(
+      title: title, count: rows.reduce(0) { total, row in total + row.nodes.count { HomeGroup($0) == state } }
+    ) {
+      ForEach(rows) { row($0) }
+    }
+  }
+
+  @ViewBuilder private func row(_ item: HomeRow) -> some View {
     if item.botId == nil {
-      ForEach(item.nodes) { row($0, .rest) }
+      ForEach(item.nodes) { node in
+        session(node)
+      }
     } else {
-      let open = app.folds.isOpen(key: item.id, defaultOpen: false)
-      ProjectBotWorkRow(host: host, row: item, open: open) {
-        withAnimation(.snappy(duration: 0.22)) { app.folds.set(key: item.id, open: !open) }
-      }
-      if open {
-        ForEach(item.nodes) { row($0, .rest, underBot: true).padding(.leading, 42) }
-      }
+      HomeBotWorkRow(row: item) { pushed = .work(item.id) }.plainRow()
     }
   }
 
-  @ViewBuilder private func row(_ node: HomeNode, _ part: ProjectPart, underBot: Bool = false) -> some View {
-    switch node.kind {
-    case .session(let summary):
-      ProjectSessionRow(
-        host: host, summary: summary, part: part, line: runs.line(host, summary),
-        request: part == .needsYou ? asker(node).flatMap(request) : nil, underBot: underBot
-      )
-      .equatable()
-    case .task(let task): ProjectTaskRow(host: host, task: task, part: part)
+  @ViewBuilder private func session(_ node: HomeNode) -> some View {
+    let row = SessionListNode(node: node, run: node.session.flatMap { runs.line(host, $0) })
+    if node.needsYou, let request = asker(node).flatMap(request) {
+      row.accessibilityHint(request.headline(computer: host.displayName, folder: node.projectPath, mono: 13))
+    } else {
+      row
     }
   }
 
@@ -311,28 +282,6 @@ struct ProjectPage: View {
       if let activePath { return !summary.scratch && summary.projectPath == activePath }
       return summary.scratch
     }
-  }
-
-  private func archivedRow(_ count: Int) -> some View {
-    Button {
-      pushed = .archived
-    } label: {
-      HStack(spacing: 12) {
-        Image(icon: .archive).font(Typography.icon(18)).foregroundStyle(Palette.iconInk).frame(width: 30)
-        Text("Archived sessions").font(Typography.body).foregroundStyle(Palette.ink)
-        Spacer(minLength: 8)
-        Text(count, format: .number).font(Typography.facts).foregroundStyle(Palette.ink3).monospacedDigit()
-        Image(icon: .chevronRight).font(Typography.icon(12)).foregroundStyle(.tertiary)
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 13)
-      .overlay(alignment: .top) {
-        Rectangle().fill(Palette.line).frame(height: 0.5).padding(.horizontal, 20)
-      }
-      .padding(.top, 14)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(RowPressStyle())
   }
 
   // MARK: Bars
@@ -359,9 +308,13 @@ struct ProjectPage: View {
   @ViewBuilder private var titleControl: some View {
     let choices = switcherChoices
     if choices.count > 1 {
-      PopButton(items: { switcher(choices) }) { titleLabel(caret: true) }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Switch project"))
+      PickButton(
+        title: Text("Switch project"), prompt: Text("Search projects"), items: switcher(choices)
+      ) {
+        titleLabel(caret: true)
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(Text("Switch project"))
     } else {
       titleLabel(caret: false)
     }
@@ -375,7 +328,8 @@ struct ProjectPage: View {
           art: ProjectIconMark(
             icon: choice.project?.icon, size: 18, fallback: .folder(repo: choice.project?.isRepository == true),
             dynamicType: false),
-          value: choice.nodes.isEmpty ? nil : choice.nodes.count.formatted(), on: choice.project?.path == activePath
+          value: choice.sessionCount == 0 ? nil : choice.sessionCount.formatted(),
+          on: choice.project?.path == activePath
         ) { switchProject(to: choice.project?.path) }
       }
   }
@@ -406,6 +360,7 @@ struct ProjectPage: View {
       .truncationMode(.middle)
     }
     .lineLimit(1)
+    .modifier(TitleGround())
     .frame(maxWidth: 238)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -451,26 +406,39 @@ struct ProjectPage: View {
       if let project { WorktreeSettingsPage(host: host, project: project) }
     case .worktrees:
       ProjectWorktreesPage(host: host, worktrees: worktrees)
+    case .work(let id):
+      if let row = groups(projectList.nodes, foldingIn: project?.path).lazy.flatMap(\.rows).first(where: { $0.id == id }
+      ) {
+        BotWorkSessionsPage(row: row)
+      } else {
+        ContentUnavailableView("No sessions yet", image: .chat)
+      }
     case .archived:
       ArchivedSessionsView(host: host, project: activePath, repo: repo, noProject: activePath == nil)
     }
   }
 
-  /// What Bots do here in sessions of their own, the latest first.
-  private var botsAtWork: [SessionSummary] {
-    guard let activePath else { return [] }
-    let listed = Set(item.nodes.compactMap(\.session?.id))
-    return host.summaries.values
-      .filter {
-        $0.origin == .botWork && $0.archivedAt == nil && ($0.working || $0.waits) && !$0.scratch
-          && $0.projectPath == activePath && !listed.contains($0.id)
-      }
-      .sorted { $0.updatedAt > $1.updatedAt }
-
+  /// Keep the project's live Bot work visible even when a Bot hides completed work from Home.
+  private var projectList: HomeProject {
+    let current = item
+    guard let activePath else { return current }
+    let listed = Set(current.nodes.compactMap(\.session?.id))
+    let work = host.summaries.values.filter {
+      $0.origin == .botWork && $0.archivedAt == nil && ($0.working || $0.waits) && !$0.scratch
+        && $0.projectPath == activePath && !listed.contains($0.id)
+    }
+    guard !work.isEmpty else { return current }
+    let extra = work.map { summary in
+      HomeNode(host: host, core: HomeTreeBuilder.sessionNode(summary, summaries: host.summaries, index: host.homeIndex))
+    }
+    var whole = HomeProject(
+      host: host, project: current.project, nodes: current.nodes + extra, sessionCount: current.sessionCount)
+    whole.workflowHistory = current.workflowHistory
+    return whole
   }
 
   private var newSessionBar: some View {
-    ProjectNewSessionBar(
+    SessionListBar(
       title: project.map { Text("New session in \($0.name)") } ?? Text("New session"),
       agent: startAgent,
       enabled: online && project?.missing != true
@@ -481,14 +449,11 @@ struct ProjectPage: View {
 
   /// The agent New session starts with here and its model: the last session's on this computer,
   /// else the first in its menu, as New session picks it.
-  private var startAgent: (id: String, model: String)? {
+  private var startAgent: String? {
     let agents = host.agents.menuAgents
     let last = app.lastSessionPlace
     let wanted = last?.host === host ? last?.agentId ?? "claude-code" : "claude-code"
-    guard let id = agents.contains(where: { $0.id == wanted }) ? wanted : agents.first?.id else { return nil }
-    let options = host.agentOptions.first { $0.agentId == id }?.startConfig(picks: [:]) ?? []
-    let model = options.first { $0.category == .model && !$0.isBoolean }?.valueName
-    return (id, model ?? host.agentName(id))
+    return agents.contains(where: { $0.id == wanted }) ? wanted : agents.first?.id
   }
 
   // MARK: What the rows read
@@ -562,47 +527,6 @@ struct ProjectPage: View {
     guard !Task.isCancelled, activePath == targetPath else { return }
     status = nextStatus
     if repo { await WorktreeChoice.shared.readTemplate(host.client, host: host.id, project: targetPath) }
-  }
-}
-
-/// The glass bar at the foot of a project's page that starts a session in it, naming the agent and
-/// model New session starts with.
-private struct ProjectNewSessionBar: View {
-  let title: Text
-  let agent: (id: String, model: String)?
-  let enabled: Bool
-  let action: () -> Void
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 10) {
-        Image(icon: .newSession).font(Typography.icon(19)).foregroundStyle(Palette.ink2)
-        title
-          .font(Typography.scaled(16, relativeTo: .callout))
-          .foregroundStyle(Palette.ink3)
-          .lineLimit(1)
-          .truncationMode(.middle)
-        Spacer(minLength: 8)
-        if let agent {
-          HStack(spacing: 6) {
-            AgentMark(agent.id, size: 15)
-            Text(verbatim: agent.model)
-              .font(Typography.scaled(14.5, .medium, relativeTo: .subheadline))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(1)
-          }
-        }
-      }
-      .padding(.horizontal, 18)
-      .frame(minHeight: 56)
-      .contentShape(Capsule())
-      .yuyuGlass(in: Capsule(), interactive: true, fallback: .tray)
-    }
-    .buttonStyle(.plain)
-    .disabled(!enabled)
-    .opacity(enabled ? 1 : 0.5)
-    .padding(.horizontal, 12)
-    .padding(.bottom, 4)
   }
 }
 

@@ -16,6 +16,8 @@ import {
   isRunActive,
   isSessionAtWork,
   orderOverviewQueueItems,
+  overviewAnswerMatches,
+  permissionAnswerKey,
   permissionRiskOf,
   requestTakes,
   workflowLocaleName,
@@ -36,7 +38,7 @@ import type {
   SessionSummary,
   TaskSummary,
 } from '@yuyu/kit';
-import type { AppStore, OverviewResolvedRecord } from '../state/AppStore';
+import type { AppStore, OverviewResolutionTarget, OverviewResolvedRecord } from '../state/AppStore';
 import { botWorkAskedInChats } from '../state/RequestStore';
 import type { NeedItem } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
@@ -48,12 +50,11 @@ import { inboxRequestRowTitle } from './RequestCopy';
 export type ReviewItemKind = 'blocking' | 'bot_delivery' | 'message';
 export type ReviewFilterCategory = 'permission' | 'plan' | 'delivery' | 'failure';
 
-export interface UnifiedReviewItem {
+export interface UnifiedReviewItem extends OverviewResolutionTarget {
   key: string;
   kind: ReviewItemKind;
   group: OverviewDecisionGroup;
   category: ReviewFilterCategory;
-  hostId: string;
   hostName: string;
   askedAt: number;
   deferred: boolean;
@@ -191,6 +192,18 @@ export function hostDisplayNameOf(store: AppStore, hostId: string): string {
   return hostId;
 }
 
+// The list and the last check before sending must agree even during a pending refresh.
+export function overviewAlreadyAnswered(store: AppStore, item: NeedItem,
+  records: OverviewResolvedRecord[] = store.overviewResolvedRecords): boolean {
+  const pending = item.sessionId ? store.pendingAsksBySession[item.sessionId] : undefined;
+  const request = item.request;
+  if (pending?.answeredHere || (request && pending?.answeredRequestIds?.includes(
+    permissionAnswerKey(item.sessionId, request) ?? request.id))) return true;
+  return overviewAnswerMatches(item.sessionId, request, item.id, item.askedAt,
+    (key: string): number | undefined => records.find(
+      (record: OverviewResolvedRecord): boolean => record.hostId === item.hostId && record.key === key)?.at);
+}
+
 /** Builds the unified three-tier review queue across blocking asks, Bot worktree deliveries, and agentInbox. */
 export function buildUnifiedReviewItems(
   store: AppStore,
@@ -202,6 +215,7 @@ export function buildUnifiedReviewItems(
 
   // 1. Blocking requests (Needs you)
   const rawNeeds = hostScope !== null ? store.globalNeedItems([hostScope]) : store.globalNeedItems();
+  const answered = store.overviewResolvedRecords;
   const orderedNeeds = orderOverviewQueueItems(
     rawNeeds,
     (n: NeedItem): string => n.id,
@@ -210,12 +224,14 @@ export function buildUnifiedReviewItems(
   );
   for (let i = 0; i < orderedNeeds.length; i++) {
     const need = orderedNeeds[i];
+    if (overviewAlreadyAnswered(store, need, answered)) continue;
     out.push({
       key: need.id,
       kind: 'blocking',
       group: classifyOverviewDecisionGroup({ source: 'blocking' }),
       category: blockingCategoryOf(need),
       hostId: need.hostId,
+      resolutionScope: store.overviewResolutionScope(need.hostId),
       hostName: need.hostName,
       askedAt: need.askedAt,
       deferred: deferredAt[need.id] !== undefined,
@@ -248,6 +264,7 @@ export function buildUnifiedReviewItems(
       group: classifyOverviewDecisionGroup({ source: 'bot_delivery' }),
       category: 'delivery',
       hostId: hid,
+      resolutionScope: store.overviewResolutionScope(hid),
       hostName: hostDisplayNameOf(store, hid),
       askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
       deferred: deferredAt[key] !== undefined,
@@ -268,6 +285,7 @@ export function buildUnifiedReviewItems(
       group: classifyOverviewDecisionGroup({ source: 'inbox', kind: msg.kind }),
       category: inboxCategoryOf(msg),
       hostId: scoped.hostId,
+      resolutionScope: store.overviewResolutionScope(scoped.hostId),
       hostName: hostDisplayNameOf(store, scoped.hostId),
       askedAt: msg.createdAt,
       deferred: isAgentInboxDeferred(msg, nowMs),
@@ -314,7 +332,7 @@ export function reviewItemTakes(item: UnifiedReviewItem, sentTo: string): boolea
  */
 export function reviewItemRevision(item: UnifiedReviewItem, lang: AppLanguage): string {
   const parts: string[] = [
-    item.key, reviewItemAnswerId(item), reviewItemTagLabel(item, lang), reviewItemTitle(item, lang),
+    item.key, item.resolutionScope, reviewItemAnswerId(item), reviewItemTagLabel(item, lang), reviewItemTitle(item, lang),
     reviewItemSubtitle(item, true), `${item.askedAt}`, `${item.deferred}`, `${item.batchEligible}`,
   ];
   if (item.needItem !== undefined) parts.push(`${item.needItem.hostOnline}`);
@@ -602,8 +620,9 @@ export function buildPanoramaLiveJobs(
       stepText,
       doneSteps: sess?.plan?.done ?? 0,
       totalSteps: sess?.plan?.total ?? 0,
-      startedAt: req.startedAt ?? req.updatedAt,
-      updatedAt: req.updatedAt,
+      // The dispatching computer timestamps the request even when another computer runs it.
+      startedAt: store.onPhoneClock(req.hostId, req.startedAt ?? req.updatedAt),
+      updatedAt: store.onPhoneClock(req.hostId, req.updatedAt),
       sessionId: fullSid,
       botRequestId: req.id,
       canStop: fullSid !== undefined && state === 'running',
@@ -659,8 +678,8 @@ export function buildPanoramaLiveJobs(
       stepText,
       doneSteps: done,
       totalSteps: task.steps.length,
-      startedAt: task.createdAt,
-      updatedAt: task.updatedAt,
+      startedAt: store.onPhoneClock(task.hostId, task.createdAt),
+      updatedAt: store.onPhoneClock(task.hostId, task.updatedAt),
       sessionId: frontSessionId,
       taskId: task.id,
       canStop: state === 'running',
@@ -723,8 +742,8 @@ export function buildPanoramaLiveJobs(
       stepText,
       doneSteps: sess.plan?.done ?? 0,
       totalSteps: sess.plan?.total ?? 0,
-      startedAt: sess.startedAt ?? sess.updatedAt,
-      updatedAt: sess.updatedAt,
+      startedAt: store.onPhoneClock(sess.hostId, sess.startedAt ?? sess.updatedAt),
+      updatedAt: store.onPhoneClock(sess.hostId, sess.updatedAt),
       sessionId: sess.id,
       canStop: running,
     });
@@ -759,8 +778,8 @@ export function buildPanoramaLiveJobs(
         : (state === 'needs-you' ? s.liveStatusWaiting : (state === 'queued' ? botV2Strings(lang).queued : s.liveStatusRunning)),
       doneSteps: 0,
       totalSteps: 0,
-      startedAt: run.startedAt ?? routine.updatedAt,
-      updatedAt: Math.max(run.startedAt ?? 0, routine.updatedAt),
+      startedAt: store.onPhoneClock(routine.hostId, run.startedAt ?? routine.updatedAt),
+      updatedAt: store.onPhoneClock(routine.hostId, Math.max(run.startedAt ?? 0, routine.updatedAt)),
       sessionId: fullSid,
       routineId: routine.id,
       routineRunId: run.id,
@@ -966,8 +985,9 @@ export function buildOverviewResolvedEntries(
   }
 
   // 2. Session-local resolved blocking requests & Bot worktree deliveries
-  for (let i = 0; i < store.overviewResolvedRecords.length; i++) {
-    const rec: OverviewResolvedRecord = store.overviewResolvedRecords[i];
+  const records = store.overviewResolvedRecords;
+  for (let i = 0; i < records.length; i++) {
+    const rec: OverviewResolvedRecord = records[i];
     if (hostScope !== null && rec.hostId !== hostScope) continue;
     entries.push({
       key: `blk:${rec.key}`,

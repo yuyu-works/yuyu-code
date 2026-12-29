@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import type {
-  RemoteDesktopHostToPluginControl,
-  RemoteDesktopInputEvent,
-  RemoteDesktopModifier,
+import {
+  RemoteDesktopKeyTracker,
+  type RemoteDesktopHostToPluginControl,
+  type RemoteDesktopInputEvent,
+  type RemoteDesktopModifier,
 } from '@shared/remote-desktop'
 import { MacInput } from './mac-input'
 
@@ -29,6 +30,7 @@ const move: RemoteDesktopInputEvent = { kind: 'mouseMove', x: 0.5, y: 0.5 }
 const brief = (message: RemoteDesktopHostToPluginControl): string => {
   if (message.type !== 'input') return message.type
   const { event } = message
+  if (event.kind === 'zoom') return [event.kind, event.phase].join(' ')
   if (event.kind === 'key') return [event.code, event.action, ...(event.modifiers ?? [])].join(' ')
   if (event.kind === 'mouseButton') {
     return [event.button, event.action, ...(event.modifiers ?? [])].join(' ')
@@ -57,6 +59,25 @@ function mac(): {
 }
 
 describe('MacInput', () => {
+  it('releases side buttons and ends an unfinished zoom exactly once on departure', async () => {
+    const { input, send, got } = mac()
+    await send(
+      { kind: 'mouseButton', button: 'back', action: 'down' },
+      { kind: 'mouseButton', button: 'forward', action: 'down' },
+      { kind: 'zoom', phase: 'begin', amount: 0 },
+    )
+    await input.release()
+    await input.release()
+    expect(got.map(({ what }) => what)).toEqual([
+      'back down',
+      'forward down',
+      'zoom begin',
+      'zoom end',
+      'back up',
+      'forward up',
+    ])
+  })
+
   it('lets go of a modifier once its shortcut is over', async () => {
     const { send } = mac()
     expect(await send(key('KeyV', 'press', 'meta'), key('Enter', 'press'))).toEqual([
@@ -121,18 +142,237 @@ describe('MacInput', () => {
     ])
   })
 
+  it.each(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])(
+    'keeps Ctrl on held %s through delayed repeats and maps subsequent copy and paste',
+    async (code) => {
+      // The helper queues a release on every map change and reads the map at injection time.
+      const pending: RemoteDesktopHostToPluginControl[] = []
+      let mapping = true
+      const input = new MacInput(async (message) => {
+        if (message.type === 'session.start' || message.type === 'session.setModifierMap') {
+          if (message.type === 'session.setModifierMap' && mapping !== message.mapPrimaryModifier) {
+            pending.push({ type: 'input.releaseAll' })
+          }
+          mapping = message.mapPrimaryModifier
+        } else pending.push(message)
+      })
+      await input.send(start(true))
+      const tracker = new RemoteDesktopKeyTracker()
+      const arrow = { code, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }
+      const capture = { mode: 'control', captureShortcuts: true } as const
+      const events = [
+        key('KeyA', 'down'),
+        ...tracker.plan('down', arrow, capture).events,
+        move,
+        ...tracker.plan('down', { ...arrow, repeat: true }, capture).events,
+        ...tracker.plan('up', arrow, capture).events,
+        key('KeyA', 'up'),
+        key('KeyC', 'press', 'ctrl'),
+        key('KeyV', 'press', 'ctrl'),
+      ]
+      await Promise.all(events.map((event) => input.send({ type: 'input', event })))
+      // Drain only after the last write, when a temporary mapping would already be gone.
+      const injected = pending.map((message) => {
+        if (message.type !== 'input' || message.event.kind !== 'key') return brief(message)
+        const { code, action, modifiers = [] } = message.event
+        const flags = modifiers.map((mod) => (mapping && mod === 'ctrl' ? 'meta' : mod))
+        return [code, action, ...flags].join(' ')
+      })
+      expect(injected).toEqual([
+        'KeyA down',
+        `${code} down ctrl`,
+        'mouseMove',
+        `${code} down ctrl`,
+        `${code} up ctrl`,
+        'ControlLeft up',
+        'KeyA up',
+        'KeyC press meta',
+        'MetaLeft up',
+        'KeyV press meta',
+        'MetaLeft up',
+      ])
+      expect(mapping).toBe(false)
+    },
+  )
+
+  it.each(['Left', 'Right'])(
+    'keeps Control%s down across arrows until its own release',
+    async (side) => {
+      const { input, send } = mac()
+      await input.send(start(true))
+      const control = `Control${side}`
+      const command = `Meta${side}`
+      expect(
+        await send(
+          key(control, 'down', 'ctrl'),
+          key('ArrowRight', 'down', 'ctrl'),
+          key('ArrowRight', 'down', 'ctrl'),
+          key('ArrowRight', 'up', 'ctrl'),
+          key('ArrowUp', 'press', 'ctrl'),
+          key(control, 'up'),
+        ),
+      ).toEqual([
+        `${command} down meta`,
+        `${command} up`,
+        `${control} down ctrl`,
+        'ArrowRight down ctrl',
+        'ArrowRight down ctrl',
+        'ArrowRight up ctrl',
+        'ArrowUp press ctrl',
+        `${control} up`,
+      ])
+    },
+  )
+
+  it('maps a held Ctrl back for copy, and releases the key actually sent', async () => {
+    const { input, send } = mac()
+    await input.send(start(true))
+    expect(
+      await send(
+        key('ControlRight', 'down', 'ctrl'),
+        key('ArrowLeft', 'press', 'ctrl'),
+        key('KeyC', 'press', 'ctrl'),
+        key('ControlRight', 'up'),
+      ),
+    ).toEqual([
+      'MetaRight down meta',
+      'MetaRight up',
+      'ControlRight down ctrl',
+      'ArrowLeft press ctrl',
+      'ControlRight up',
+      'MetaRight down meta',
+      'KeyC press meta',
+      'MetaRight up',
+    ])
+  })
+
+  it('keeps Ctrl while another arrow repeats and lets go on a display switch', async () => {
+    const { input, send, got } = mac()
+    await input.send(start(true))
+    await send(
+      key('ArrowUp', 'down', 'ctrl'),
+      key('ArrowRight', 'down', 'ctrl'),
+      key('ArrowRight', 'up', 'ctrl'),
+      key('ArrowUp', 'down', 'ctrl'),
+    )
+    await input.send({ type: 'session.selectDisplay', displayIndex: 1 })
+    await input.release()
+    expect(got.map(({ what }) => what)).toEqual([
+      'ArrowUp down ctrl',
+      'ArrowRight down ctrl',
+      'ArrowRight up ctrl',
+      'ArrowUp down ctrl',
+      'ControlLeft up',
+      'ArrowUp up',
+      'session.selectDisplay',
+    ])
+  })
+
+  it('keeps both modifiers when the viewer holds Command and Ctrl together', async () => {
+    const { input, send } = mac()
+    await input.send(start(true))
+    expect(
+      await send(
+        key('MetaLeft', 'down', 'meta'),
+        key('ControlLeft', 'down', 'meta', 'ctrl'),
+        key('ArrowRight', 'press', 'meta', 'ctrl'),
+        key('ControlLeft', 'up', 'meta'),
+        key('MetaLeft', 'up'),
+      ),
+    ).toEqual([
+      'MetaLeft down meta',
+      'ControlLeft down meta ctrl',
+      'ArrowRight press meta ctrl',
+      'ControlLeft up meta',
+      'MetaLeft up',
+    ])
+  })
+
+  it('resolves each queued shortcut before later changes to the viewer setting', async () => {
+    const received: string[] = []
+    const input = new MacInput(async (message) => {
+      if ('mapPrimaryModifier' in message) expect(message.mapPrimaryModifier).toBe(false)
+      else received.push(brief(message))
+    })
+    const click = { type: 'input', event: button('click', 'ctrl') } as const
+    await Promise.all([
+      input.send(start(true)),
+      input.send(click),
+      input.send({ type: 'session.setModifierMap', mapPrimaryModifier: false }),
+      input.send(click),
+      input.send({ type: 'session.setModifierMap', mapPrimaryModifier: true }),
+      input.send({ type: 'input', event: key('KeyV', 'press', 'ctrl') }),
+    ])
+    expect(received).toEqual([
+      'left click meta',
+      'MetaLeft up',
+      'left click ctrl',
+      'ControlLeft up',
+      'KeyV press meta',
+      'MetaLeft up',
+    ])
+  })
+
+  it('leaves a held Control key alone when mapping is disabled', async () => {
+    const { input, send } = mac()
+    await input.send(start(false))
+    expect(
+      await send(
+        key('ControlRight', 'down', 'ctrl'),
+        key('ArrowLeft', 'press', 'ctrl', 'shift'),
+        key('ControlRight', 'up'),
+        key('KeyC', 'press', 'ctrl'),
+      ),
+    ).toEqual([
+      'ControlRight down ctrl',
+      'ArrowLeft press ctrl shift',
+      // A key-up with no flags also tells the helper that Ctrl was released.
+      'ShiftLeft up ctrl',
+      'ControlRight up',
+      'KeyC press ctrl',
+      'ControlLeft up',
+    ])
+  })
+
   it('knows that Ctrl may have been entered as Cmd', async () => {
-    const copy = [key('ControlLeft', 'down', 'ctrl'), key('KeyC', 'press', 'ctrl')]
+    const copy = [
+      key('ControlLeft', 'down', 'ctrl'),
+      key('KeyC', 'press', 'ctrl'),
+      key('ControlLeft', 'up'),
+    ]
     const mapped = mac()
     await mapped.input.send(start(true))
     expect(await mapped.send(...copy)).toEqual([
-      'ControlLeft down ctrl',
-      'KeyC press ctrl',
+      'MetaLeft down meta',
+      'KeyC press meta',
       'MetaLeft up',
     ])
     const plain = mac()
     await plain.input.send(start(false))
-    expect(await plain.send(...copy)).toEqual(['ControlLeft down ctrl', 'KeyC press ctrl'])
+    expect(await plain.send(...copy)).toEqual([
+      'ControlLeft down ctrl',
+      'KeyC press ctrl',
+      'ControlLeft up',
+    ])
+  })
+
+  it('drops pending input for a previous display but still lets go of held keys', async () => {
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const got: string[] = []
+    const input = new MacInput(async (message) => {
+      got.push(brief(message))
+      started.resolve()
+      await gate.promise
+    })
+    const first = input.send({ type: 'input', event: key('KeyA', 'down') })
+    await started.promise
+    const stale = input.send({ type: 'input', event: key('Enter', 'press') })
+    const select = input.send({ type: 'session.selectDisplay', displayIndex: 1 })
+    gate.resolve()
+    await Promise.all([first, stale, select])
+    await input.send({ type: 'input', event: button('click') })
+    expect(got).toEqual(['KeyA down', 'KeyA up', 'session.selectDisplay', 'left click'])
   })
 
   it('lets go of everything held before the device can no longer enter anything', async () => {

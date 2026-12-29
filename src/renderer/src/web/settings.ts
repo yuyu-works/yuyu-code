@@ -3,6 +3,7 @@
 // stays in its localStorage, as a window's would stay with that window.
 
 import { readAgentIconImages, readAgentIcons } from '@shared/agent-icon'
+import { isInAppToastDuration } from '@shared/attention-toast'
 import { sanitizeHostWorkspaces } from '@shared/host-workspaces'
 import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import { readProjectSortMode } from '@shared/project-sort'
@@ -22,6 +23,7 @@ import {
   isPetChoice,
   isTerminalFontSize,
   isTokenUnit,
+  isTurnUsageDisplay,
   migrateCodeSize,
   normalizeAppIcon,
   normalizeTextSize,
@@ -346,6 +348,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     tokenUnit: isTokenUnit(next.usage.tokenUnit)
       ? next.usage.tokenUnit
       : DEFAULT_SETTINGS.usage.tokenUnit,
+    turnDisplay: isTurnUsageDisplay(next.usage.turnDisplay)
+      ? next.usage.turnDisplay
+      : DEFAULT_SETTINGS.usage.turnDisplay,
     indicators: readUsageIndicators(next.usage.indicators),
   }
   const givenSounds =
@@ -359,6 +364,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     soundTiming: isNotificationSoundTiming(next.notifications.soundTiming)
       ? next.notifications.soundTiming
       : DEFAULT_SETTINGS.notifications.soundTiming,
+    toastDuration: isInAppToastDuration(next.notifications.toastDuration)
+      ? next.notifications.toastDuration
+      : DEFAULT_SETTINGS.notifications.toastDuration,
     pluginKinds: readPluginNoticeChoices(next.notifications.pluginKinds),
     sounds: normalizeNotificationSounds(
       givenSounds

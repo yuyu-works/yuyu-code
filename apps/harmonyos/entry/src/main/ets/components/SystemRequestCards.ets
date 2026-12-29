@@ -556,6 +556,7 @@ export struct McpChangeCard {
   private approvalPalette(): ThemePalette {
     return resolveProtectedPalette(this.isDark);
   }
+  @Prop clockOffset: number = 0;
   /** How much of the commands is on the screen, for the buttons at the bottom of the session. */
   private sight: TargetSight = new TargetSight();
   @State private pendingTick: number = 0;
@@ -772,7 +773,7 @@ export struct McpChangeCard {
               if (this.entry.server.oauth === true) {
                 Text(requestStrings(this.lang).mcpAuthOAuth)
                   .fontSize(scaledFont(12, this.textSizeIndex))
-                  .fontColor(this.approvalPalette().control);
+                  .fontColor(this.approvalPalette().ink2);
               }
 
               if (this.entry.server.values.length > 0) {
@@ -889,6 +890,7 @@ export struct McpChangeCard {
           Divider().color(this.approvalPalette().lineSubtle).strokeWidth(0.5);
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt,
+            clockOffset: this.clockOffset,
             closes: true,
             palette: this.approvalPalette(),
             lang: this.lang,
@@ -921,6 +923,7 @@ export struct SettingsChangeCard {
     return resolveProtectedPalette(this.isDark);
   }
   @State private pendingTick: number = 0;
+  @Prop clockOffset: number = 0;
   @State expandedSettled: boolean = false;
   private sight: TargetSight = new TargetSight();
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
@@ -1174,6 +1177,7 @@ export struct SettingsChangeCard {
           Divider().color(this.approvalPalette().lineSubtle).strokeWidth(0.5);
           RequestWaitingFooter({
             expiresAt: this.entry.expiresAt ?? 0,
+            clockOffset: this.clockOffset,
             closes: true,
             palette: this.approvalPalette(),
             lang: this.lang,

@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.kit.client.builtinSkills
 import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
@@ -46,6 +47,15 @@ import com.anzhiyu.yuyucode.kit.model.McpStatus
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
 private val builtinSkillPrefix = Regex("^kettu-")
+
+/** Display-only heading for the built-in MCP server card in the current UI language. */
+internal fun builtinServerDisplayTitle(rawTitle: String?): String {
+    val trimmed = rawTitle?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.equals(YuyuBrand.MCP_SERVER, ignoreCase = true) || trimmed == YuyuBrand.NAME) {
+        return YuyuBrand.shownName(YuyuStrings.isChinese())
+    }
+    return trimmed
+}
 
 // ============================================================================
 // MarketBuiltinScreen: "Built into Kettu" management page (built-in MCP status
@@ -141,7 +151,7 @@ fun MarketBuiltinScreen(
                         MarketYuyuTile(size = 48.dp)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = builtinServer?.title?.takeIf { it.isNotBlank() } ?: YuyuBrand.shownName(YuyuStrings.isChinese()),
+                                text = builtinServerDisplayTitle(builtinServer?.title),
                                 style = YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.ink,
                             )
@@ -198,9 +208,27 @@ fun MarketBuiltinScreen(
                                 if (idx > 0) MarketCardDivider()
                                 val isOn = sk.disabledByGroup != true &&
                                     (if (settings == null) sk.isEnabled else sk.name !in offSet)
+                                val canToggle = settings != null && !loading && !busy && sk.disabledByGroup != true
+                                val onToggleSkill: (Boolean) -> Unit = { on ->
+                                    scope.launch {
+                                        busy = true
+                                        error = null
+                                        runCatching {
+                                            val nextOff = if (on) offSet - sk.name else offSet + sk.name
+                                            settings = host.client.setBuiltInSkillsOff(nextOff.toList().sorted())
+                                            host.marketplaceState.markInstalledDirty()
+                                        }.onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .kettuSwitchRow(
+                                            checked = isOn,
+                                            enabled = canToggle,
+                                            onCheckedChange = onToggleSkill,
+                                        )
                                         .padding(horizontal = 14.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -235,19 +263,9 @@ fun MarketBuiltinScreen(
                                     }
                                     YuyuSwitch(
                                         checked = isOn,
-                                        enabled = settings != null && !loading && !busy && sk.disabledByGroup != true,
-                                        onCheckedChange = { on ->
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                runCatching {
-                                                    val nextOff = if (on) offSet - sk.name else offSet + sk.name
-                                                    settings = host.client.setBuiltInSkillsOff(nextOff.toList().sorted())
-                                                    host.marketplaceState.markInstalledDirty()
-                                                }.onFailure { error = it.message }
-                                                busy = false
-                                            }
-                                        },
+                                        enabled = canToggle,
+                                        onCheckedChange = onToggleSkill,
+                                        decorative = true,
                                     )
                                 }
                             }

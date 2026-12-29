@@ -47,14 +47,16 @@ import {
   SIDE_TEXT_MS,
   type SideChatQueue,
   SideChatQueueFullError,
+  activeConfigModel,
   answerForkWithUsage,
-  answerHidden,
+  answerHiddenWithUsage,
   copySaw,
   effortOf,
   fastOf,
   forkPrompt,
   hiddenPrompt,
   ownSaw,
+  providerLaunchModel,
   questionText,
   sideHistory,
   sideOverridesDiffer,
@@ -718,7 +720,13 @@ export class SideQuestions {
         const agent = this.host.deps.agents.name(entry.agentId)
         ended({ status: 'failed', answer: '', error: t('session.side.noAnswer', { agent }) })
       } else {
-        ended({ status: 'answered', answer: cutAnswer(result.text), error: null })
+        const answeredModel = this.resolvedSideModel(result)
+        ended({
+          status: 'answered',
+          answer: cutAnswer(result.text),
+          error: null,
+          ...(answeredModel !== null ? { answeredModel } : {}),
+        })
         this.recordSideUsage(live, entry, result)
       }
     } catch (error) {
@@ -862,12 +870,26 @@ export class SideQuestions {
           }
         }
       }
+      const fallbackModel =
+        resolvedModel ??
+        providerLaunchModel(attach?.providerLaunch) ??
+        (live.record.provider?.model?.trim() || null) ??
+        activeConfigModel(live.thread.session.config)
       const nextAsk = {
         ...ask,
         ...(resolvedModel !== undefined ? { model: resolvedModel } : { model: undefined }),
         ...(attach ? { options: attach } : {}),
       }
-      return await connection.sideQuestion(live.record.acpSessionId, nextAsk, events, signal)
+      const answer = await connection.sideQuestion(
+        live.record.acpSessionId,
+        nextAsk,
+        events,
+        signal,
+      )
+      if (!answer.model && !answer.models?.length && fallbackModel) {
+        return { ...answer, model: fallbackModel }
+      }
+      return answer
     } finally {
       // Release only the ephemeral side-question lease; never disturb the main session's token.
       attach?.providerLaunch?.bridgeLease?.release()
@@ -981,7 +1003,7 @@ export class SideQuestions {
         text: result.text,
         synthetic: false,
         tokens: result.tokens,
-        model: result.model,
+        model: result.model ?? providerLaunchModel(providerLaunch),
         models: result.models,
         durationMs: result.durationMs,
         coldStartMs: result.coldStartMs,
@@ -1028,7 +1050,9 @@ export class SideQuestions {
     })
     // Kettu's own folder, never the project's: an agent without permissions could change it.
     await mkdir(this.host.deps.reportsDir, { recursive: true })
-    const runHidden = (providerLaunch?: SessionProviderLaunchSpec): Promise<string> => {
+    const runHidden = (
+      providerLaunch?: SessionProviderLaunchSpec,
+    ): Promise<{ text: string; model: string | null }> => {
       const model = decoded
         ? decoded.modelId
         : providerLaunch
@@ -1036,7 +1060,7 @@ export class SideQuestions {
             ? live.record.provider.model || null
             : null
           : (ask.model ?? (own ? modelOf(live.thread.session.config) : null))
-      return answerHidden(runtime, {
+      return answerHiddenWithUsage(runtime, {
         dir: this.host.deps.reportsDir,
         prompt: hiddenPrompt(carried?.text ?? null, ask),
         ...(ask.images ? { images: ask.images } : {}),
@@ -1055,7 +1079,7 @@ export class SideQuestions {
     const officialDisabled = agentProviders?.isOfficialDisabled(entry.agentId) === true
     const explicitOfficialChoice =
       Boolean(ask.model) && !decoded && !officialDisabled && !missingOfficialSignIn
-    const text =
+    const answer =
       agentProviders && !explicitOfficialChoice
         ? await agentProviders.runLightTaskWithProvider(
             {
@@ -1071,7 +1095,14 @@ export class SideQuestions {
             (providerLaunch) => runHidden(providerLaunch),
           )
         : await runHidden()
-    return { text, synthetic: false }
+    return { text: answer.text, synthetic: false, model: answer.model }
+  }
+
+  private resolvedSideModel(result: SideAnswer): string | null {
+    const raw = result.model ?? result.models?.[0]?.model ?? null
+    if (typeof raw !== 'string') return null
+    const trimmed = raw.trim()
+    return trimmed !== '' ? trimmed : null
   }
 
   private recordSideUsage(live: Live, entry: SideChatEntry, result: SideAnswer): void {

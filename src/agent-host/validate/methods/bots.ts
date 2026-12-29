@@ -22,7 +22,7 @@ import { invalidParams, personalAgentV1DisabledError } from '../../errors'
 import { isPersonalAgentV1Rpc } from '@shared/remote/protocol'
 import { MAX_BOT_ORDER } from '@shared/bot-order'
 import { DECISION_LIMITS } from '@shared/decision'
-import type { HostParams } from '@shared/agent-host'
+import { isHostPinScope, type HostParams, type HostPinScope } from '@shared/agent-host'
 import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbox'
 import {
   botDraft,
@@ -74,6 +74,7 @@ import {
   isBotChannelReplySend,
 } from '@shared/plugin-bot-channels'
 import { memoryDecision } from '../memory'
+import { externalBotValidators } from '../external-bots'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -408,6 +409,7 @@ export function botsValidators(
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    ...externalBotValidators,
     'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.prepareChat': (params) => {
       const o = fields(params)
@@ -434,7 +436,7 @@ export function botsValidators(
       const o = fields(params)
       return {
         botId: string(o, 'botId', ID_CHARS),
-        ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(o.agentId === undefined ? {} : botChatStart({ agentId: o.agentId })),
         ...(o.model === undefined
           ? {}
           : { model: o.model === null ? null : string(o, 'model', 200) }),
@@ -512,13 +514,13 @@ export function botsValidators(
     'bots.workRetry': (params) => {
       const o = fields(params)
       const action = o.action
-      if (action !== 'check' && action !== 'begin' && action !== 'rollback')
-        throw invalidParams('Invalid work retry action')
-      return {
-        sessionId: sessionId(o),
-        action,
-        ...(action === 'check' ? {} : { attempt: string(o, 'attempt', ID_CHARS) }),
-      }
+      const id = sessionId(o)
+      if (action === 'check') return { sessionId: id, action }
+      const attempt = string(o, 'attempt', ID_CHARS)
+      if (action === 'confirm' || action === 'start')
+        return { sessionId: id, action, attempt, level: grantLevel(o.level) }
+      if (action === 'prepare' || action === 'rollback') return { sessionId: id, action, attempt }
+      throw invalidParams('Invalid work retry action')
     },
     'bots.retryPending': (params) => ({ requestId: string(fields(params), 'requestId', ID_CHARS) }),
     'bots.cancelRequest': (params) => ({
@@ -546,6 +548,14 @@ export function botsValidators(
     'bots.moveHome': (params) => {
       const o = fields(params)
       const skipUnread = optionalString(o, 'skipUnread', 64)
+      if (o.keepHere !== undefined) {
+        return {
+          botId: string(o, 'botId', ID_CHARS),
+          hostId: string(o, 'hostId', ID_CHARS),
+          keepHere: string(o, 'keepHere', 64),
+          confirmOffline: optionalFlag(o, 'confirmOffline') === true,
+        }
+      }
       return {
         botId: string(o, 'botId', ID_CHARS),
         hostId: string(o, 'hostId', ID_CHARS),
@@ -650,6 +660,25 @@ export function botsValidators(
         botId: string(o, 'botId', ID_CHARS),
         groupId: o.groupId === null ? null : botGroupId(o.groupId),
       }
+    },
+    'bots.pin': (params) => {
+      const o = fields(params)
+      let scope: HostPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isHostPinScope(o.scope)) {
+          throw invalidParams('scope must be global or sidebar')
+        }
+        scope = o.scope
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        pinned: flag(o, 'pinned'),
+        ...(scope !== undefined ? { scope } : {}),
+      }
+    },
+    'bots.pinGroup': (params) => {
+      const o = fields(params)
+      return { id: botGroupId(o.id), pinned: flag(o, 'pinned') }
     },
     'bots.dismissIdle': (params) => {
       const o = fields(params)
@@ -973,6 +1002,14 @@ export function botsValidators(
       }
     },
     'bots.memoryProposals': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.answerRoleProposal': (params) => {
+      const o = fields(params)
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        proposalId: string(o, 'proposalId', ID_CHARS),
+        accept: flag(o, 'accept'),
+      }
+    },
     'bots.answerMemoryProposal': (params) => {
       const o = fields(params)
       return {
@@ -980,6 +1017,7 @@ export function botsValidators(
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
         decision: memoryDecision(o),
+        ...(typeof o.digest === 'string' && o.digest.length === 64 ? { digest: o.digest } : {}),
       }
     },
     'control.answerAsk': (params) => {

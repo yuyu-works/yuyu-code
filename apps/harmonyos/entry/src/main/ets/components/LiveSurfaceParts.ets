@@ -38,6 +38,13 @@ export function formatLiveCopy(template: string, key: string, value: string): st
   return template.split(`{${key}}`).join(value);
 }
 
+export function deviceDisconnectLabel(device: MobileDeviceInfo, copy: TerminalDevicesCopy): string {
+  if (device.state === 'shutdown' || device.state === 'unavailable') return copy.disconnect;
+  const effect = device.kind === 'physical' ? copy.deviceStaysConnected :
+    device.bootedByHost ? copy.kettuStartedShutsDown : copy.deviceStaysOn;
+  return copy.disconnect + ' (' + effect + ')';
+}
+
 // MARK: - Shared Terminal Close Confirmation Sheet
 
 @Component
@@ -156,14 +163,14 @@ export struct SurfaceTabPill {
 
   private pillBorderColor(): string {
     if (this.tabState === 'agent') return this.palette.fox;
-    if (this.tabState === 'asks') return this.palette.violet;
+    if (this.tabState === 'asks') return this.palette.attDot;
     if (this.tabState === 'you') return this.palette.control;
     return this.selected || this.tabState === 'on' ? this.palette.lineStrong : this.palette.lineSubtle;
   }
 
   private pillBg(): string {
     if (this.tabState === 'agent') return this.selected ? this.palette.attTint : this.palette.subtle;
-    if (this.tabState === 'asks') return this.selected ? this.palette.violetTint : this.palette.subtle;
+    if (this.tabState === 'asks') return this.selected ? this.palette.attTint : this.palette.subtle;
     if (this.tabState === 'you') return this.selected ? this.palette.controlTint : this.palette.subtle;
     return this.selected || this.tabState === 'on' ? this.palette.card : this.palette.subtle;
   }
@@ -173,7 +180,7 @@ export struct SurfaceTabPill {
       if (this.tabState === 'agent') {
         TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 12 });
       } else if (this.tabState === 'asks') {
-        TurnDots({ phase: 'think', color: this.palette.violet, dotGridSize: 12 });
+        TurnDots({ phase: 'think', color: this.palette.attDot, dotGridSize: 12 });
       } else if (this.busy) {
         TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 12 });
       } else {
@@ -354,7 +361,7 @@ export struct SurfaceOperatorCard {
 
   private accentBorder(): string {
     if (this.mode === 'agent') return this.palette.attRing;
-    if (this.mode === 'asks') return this.palette.violet;
+    if (this.mode === 'asks') return this.palette.attRing;
     return this.palette.line;
   }
 
@@ -363,7 +370,7 @@ export struct SurfaceOperatorCard {
       if (this.mode === 'agent') {
         TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 15 });
       } else if (this.mode === 'asks') {
-        TurnDots({ phase: 'think', color: this.palette.violet, dotGridSize: 15 });
+        TurnDots({ phase: 'think', color: this.palette.attDot, dotGridSize: 15 });
       } else {
         YuyuIcon({ icon: 'hand', iconSize: 16, tint: this.palette.control });
       }
@@ -387,7 +394,7 @@ export struct SurfaceOperatorCard {
       .layoutWeight(1);
 
       if (this.busy) {
-        Row() { TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 }); }
+        Row() { TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 }); }
           .padding({ left: 10, right: 10 });
       } else if (this.mode === 'agent') {
         Row({ space: 6 }) {

@@ -510,7 +510,7 @@ fun BotAvatarPickerSheet(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                         }
                     }
                 }

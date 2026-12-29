@@ -104,6 +104,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
+      processControlPath: message.processControlPath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
       appImagePath: message.appImagePath ?? null,
       settings: message.settings,
@@ -170,6 +171,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     switch (message.type) {
       case 'host:init':
         init(message)
+        break
+      case 'host:main-pong':
+        withCreatedHost((h) => h.mainAnswered())
         break
       case 'host:settings':
         withHost((h) => h.updateSettings(message.settings))
@@ -415,7 +419,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:external-mcp-status-request':
         withHost(
-          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+          (h) =>
+            void h.externalMcpStatusForHost(
+              message.requestId,
+              message.rotateToken === true,
+              message.retry === true,
+            ),
         )
         break
       case 'host:update-resume-request':
@@ -513,8 +522,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.format,
             Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
             message.results,
+            message.diagrams,
           ),
         )
+        break
+      case 'host:artifact-embedded-diagrams-request':
+        withHost((h) => h.artifactEmbeddedDiagrams(message.requestId, message.id, message.version))
         break
       case 'browser-result':
         if (Number.isSafeInteger(message.callId)) {

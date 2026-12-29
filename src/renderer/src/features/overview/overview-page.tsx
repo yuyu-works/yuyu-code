@@ -115,7 +115,8 @@ import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { basename, longAgo } from '@renderer/lib/format'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { hostPath } from '@renderer/lib/host-paths'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isMod } from '@renderer/lib/platform'
@@ -1759,7 +1760,7 @@ export default function OverviewPage() {
             undoNoteSendersRef.current.delete(senderKey)
           })
         },
-        errorMessage,
+        sendErrorMessage,
       )
       const nextHold = applyOverviewUndoResult(hold, summary)
       if (summary.status === 'ok') {
@@ -2092,7 +2093,10 @@ export default function OverviewPage() {
         sessionId: req.sessionId,
         workSessionId:
           req.source === 'entry' && req.entry.kind === 'bot_work_request'
-            ? req.entry.workSessionId
+            ? sessionKeyForHost(
+                req.entry.workSessionId,
+                resolveRecordTargetHost(req.hostId, req.entry.workHostId),
+              )
             : null,
         taskId: req.summary.task?.taskId ?? null,
         projectPath: req.projectPath,
@@ -2798,7 +2802,7 @@ export default function OverviewPage() {
                   onClick={() => setTab('panorama', true)}
                 >
                   {liveJobs.length > 0 ? (
-                    <Badge variant="info">
+                    <Badge variant="attention">
                       {t('workbench.queue.runningFooter', { count: liveJobs.length })}
                     </Badge>
                   ) : (

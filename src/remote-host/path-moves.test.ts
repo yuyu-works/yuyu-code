@@ -2002,6 +2002,7 @@ describe("the web client's link moving between relay regions", () => {
       const line = unevenLine()
       // Connecting and every comparison try the other route, which is down.
       const tries = { other: 0 }
+      const states: LinkState['kind'][] = []
       const link = new HostLink({
         dial: async () => {
           const [deviceEnd, hostEnd] = memoryTransports()
@@ -2031,6 +2032,9 @@ describe("the web client's link moving between relay regions", () => {
         key: browserKey,
         hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
         keepalive: PINGS,
+      })
+      link.onState((state) => {
+        if (state.kind !== states.at(-1)) states.push(state.kind)
       })
       cleanups.push(() => link.stop())
       link.start()
@@ -2070,6 +2074,7 @@ describe("the web client's link moving between relay regions", () => {
       link.drained('relay here', () => (left = true))
       await until(() => expect(compared()).toBe(3))
       await until(() => expect(left).toBe(true))
+      expect(states).toEqual(['connecting', 'connected'])
     },
   )
 

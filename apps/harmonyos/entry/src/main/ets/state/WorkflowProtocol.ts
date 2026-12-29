@@ -2,6 +2,7 @@
 // task delivery blocks, git branches, artifact comments, and session outputs.
 // Mirrors YuyuKit/WorkflowTypes.swift, HostClient+Tasks.swift, ProjectTypes.swift, HostClient+Overview.swift.
 
+import { parseSessionPinScope } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ApprovedWorkflow,
   ArrowView,
@@ -45,6 +46,7 @@ import type {
   WaitingView,
   WorkflowApproval,
   WorkflowDefinition,
+  UnreadableWorkflow,
   WorkflowEntry,
   WorkflowFile,
   WorkflowHandIn,
@@ -276,6 +278,10 @@ function parseLocalesMap(value: unknown): Record<string, WorkflowLocale> {
   return locales;
 }
 
+function positiveLimit(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -326,6 +332,8 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     description: str(raw.description),
     locales: parseLocalesMap(raw.locales),
     sendBackLimit: Math.max(1, Math.round(num(raw.sendBackLimit, 3))),
+    maxRounds: positiveLimit(optNum(raw.maxRounds)),
+    maxDurationMinutes: positiveLimit(optNum(raw.maxDurationMinutes)),
     steps,
   };
 }
@@ -386,11 +394,82 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   return entry;
 }
 
-export function parseWorkflowList(value: unknown, hostId: string): WorkflowEntry[] {
+// Library entries must be complete. Stored task snapshots use the more tolerant decoder above.
+function validWorkflowStep(step: WireObj): boolean {
+  const tools = asObj(step.tools);
+  if (str(step.id).length === 0 || typeof step.name !== 'string' || typeof step.prompt !== 'string' ||
+    typeof step.by !== 'string' || typeof step.handIn !== 'string' || typeof step.youReview !== 'boolean' ||
+    !Array.isArray(step.outcomes) || !Array.isArray(step.reviewOf) ||
+    !Array.isArray(tools?.skills) || !Array.isArray(tools?.mcp)) return false;
+  for (const item of step.outcomes) {
+    const outcome = asObj(item);
+    if (outcome === undefined || typeof outcome.name !== 'string' || !Array.isArray(outcome.to) ||
+      strArray(outcome.to).length !== outcome.to.length ||
+      (outcome.end != null && typeof outcome.end !== 'string') ||
+      (outcome.limit != null && positiveLimit(optNum(outcome.limit)) === undefined)) return false;
+  }
+  return true;
+}
+
+function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEntry | undefined {
+  if (raw === undefined || str(raw.id).trim().length === 0 || typeof raw.name !== 'string' ||
+    typeof raw.source !== 'string' || typeof raw.hash !== 'string' || typeof raw.approval !== 'string' ||
+    !Array.isArray(raw.problems) || asObj(raw.pins) === undefined ||
+    (raw.enabled != null && typeof raw.enabled !== 'boolean')) return undefined;
+  for (const problem of raw.problems) {
+    const p = asObj(problem);
+    if (p === undefined || typeof p.at !== 'string' || typeof p.message !== 'string') return undefined;
+  }
+  if (raw.workflow != null) {
+    const wf = asObj(raw.workflow);
+    if (wf === undefined || typeof wf.name !== 'string' || !Number.isInteger(wf.format) ||
+      typeof wf.description !== 'string' || asObj(wf.locales) === undefined ||
+      positiveLimit(optNum(wf.sendBackLimit)) === undefined ||
+      (wf.maxRounds != null && positiveLimit(optNum(wf.maxRounds)) === undefined) ||
+      (wf.maxDurationMinutes != null && positiveLimit(optNum(wf.maxDurationMinutes)) === undefined) ||
+      !Array.isArray(wf.steps) || wf.steps.length === 0) return undefined;
+    for (const item of wf.steps) {
+      const step = asObj(item);
+      if (step === undefined || !validWorkflowStep(step)) return undefined;
+    }
+  } else if (raw.problems.length === 0) {
+    return undefined;
+  }
+  return parseWorkflowEntry(raw, hostId);
+}
+
+export function parseWorkflowList(value: unknown, hostId: string, unreadable: UnreadableWorkflow[] = []): WorkflowEntry[] {
   const out: WorkflowEntry[] = [];
-  for (const item of asArr(value)) {
-    const parsed = parseWorkflowEntry(item, hostId);
-    if (parsed !== undefined) out.push(parsed);
+  const list = asArr(value);
+  for (let index = 0; index < list.length; index++) {
+    const raw = asObj(list[index]);
+    const parsed = parseLibraryEntry(raw, hostId);
+    if (parsed?.workflow !== undefined) {
+      out.push(parsed);
+    } else {
+      const id = str(raw?.id);
+      const source = parseWorkflowSource(raw?.source);
+      const usableId = /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? id : undefined;
+      const row: UnreadableWorkflow = { index, hostId, id: usableId, name: str(raw?.name), source };
+      const file = projectNameFromPath(str(raw?.file));
+      const problems: WorkflowProblem[] = [];
+      for (const item of asArr(raw?.problems)) {
+        const problem = asObj(item);
+        if (problem && str(problem.message).trim()) {
+          problems.push({ at: str(problem.at), message: str(problem.message),
+            hostMessage: hostMessage(problem.code, problem.params) });
+        }
+      }
+      if (file || problems.length > 0) {
+        row.name = file || row.name || id;
+        row.fileProblems = problems;
+        // Only a complete library record can identify a file for removal. Plugin files belong to their plugin.
+        row.removable = !!parsed && raw?.workflow === null && !!usableId && !!file &&
+          parsed.approval !== 'official' && parsed.approval !== 'unknown' && source !== 'official' &&
+          source !== 'unknown' && parsed.origin?.kind !== 'unknown';
+      }
+      unreadable.push(row);
+    }
   }
   return out;
 }
@@ -414,7 +493,7 @@ export function parseApprovedWorkflow(value: unknown): ApprovedWorkflow | undefi
 export function parseWorkflowFile(value: unknown, hostId: string): WorkflowFile | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
-  const entry = parseWorkflowEntry(raw.entry, hostId);
+  const entry = parseLibraryEntry(asObj(raw.entry), hostId);
   if (entry === undefined) return undefined;
   const file: WorkflowFile = { entry };
   if (typeof raw.text === 'string') file.text = raw.text;
@@ -433,11 +512,11 @@ export function parseWorkflowRefresh(value: unknown, hostId: string): WorkflowRe
 
 export function parseWorkflowSettings(value: unknown): WorkflowSettings | undefined {
   const raw = asObj(value);
-  if (raw === undefined) return undefined;
+  if (raw === undefined || typeof raw.suggest !== 'boolean') return undefined;
   const agents: WorkflowSettingsAgent[] = [];
   for (const item of asArr(raw.agents)) {
     const a = asObj(item);
-    if (a === undefined) continue;
+    if (a === undefined || typeof a.allowed !== 'boolean' || typeof a.byDefault !== 'boolean') continue;
     const agentId = str(a.agentId);
     if (agentId.length === 0) continue;
     agents.push({
@@ -447,7 +526,7 @@ export function parseWorkflowSettings(value: unknown): WorkflowSettings | undefi
     });
   }
   return {
-    suggest: raw.suggest !== false,
+    suggest: raw.suggest,
     agents,
   };
 }
@@ -467,10 +546,18 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   const sessionId = optStr(raw.sessionId);
   const startedAt = optNum(raw.startedAt);
   const endedAt = optNum(raw.endedAt);
+  const generatedTitle = optStr(raw.generatedTitle);
+  const question = optStr(raw.question);
+  const roundSessions = asArr(raw.roundSessions)
+    .map((round: unknown): string => str(asObj(round)?.sessionId))
+    .filter((session: string): boolean => session.length > 0);
+  if (roundSessions.length > 0) step.roundSessions = roundSessions;
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
   if (startedAt !== undefined) step.startedAt = startedAt;
   if (endedAt !== undefined) step.endedAt = endedAt;
+  if (generatedTitle !== undefined) step.generatedTitle = generatedTitle;
+  if (question !== undefined) step.question = question;
   return step;
 }
 
@@ -508,17 +595,21 @@ export function parseTaskSummary(value: unknown, hostId: string, hostName: strin
   };
   const end = parseTaskEnd(raw.end);
   const at = optNum(raw.at);
+  const needKinds = Array.isArray(raw.needKinds) ? strArray(raw.needKinds) : undefined;
   const branch = optStr(raw.branch);
   const worktreePath = optStr(raw.worktreePath);
   const pinnedAt = optNum(raw.pinnedAt);
+  const pinScope = pinnedAt !== undefined ? parseSessionPinScope(raw.pinScope) : undefined;
   const archivedAt = optNum(raw.archivedAt);
   const endedAt = optNum(raw.endedAt);
   const from = parseTaskFrom(raw.from);
   if (end !== undefined) summary.end = end;
   if (at !== undefined) summary.at = Math.round(at);
+  if (needKinds !== undefined) summary.needKinds = needKinds;
   if (branch !== undefined) summary.branch = branch;
   if (worktreePath !== undefined) summary.worktreePath = worktreePath;
   if (pinnedAt !== undefined) summary.pinnedAt = pinnedAt;
+  if (pinScope !== undefined) summary.pinScope = pinScope;
   if (archivedAt !== undefined) summary.archivedAt = archivedAt;
   if (endedAt !== undefined) summary.endedAt = endedAt;
   if (from !== undefined) summary.from = from;
@@ -764,6 +855,8 @@ export function parseTaskDeliveryEntry(value: unknown): TaskDeliveryEntry | unde
     if (parsed !== undefined) deliverables.push(parsed);
   }
   const entry: TaskDeliveryEntry = {
+    heldForUser: raw.heldForUser === true,
+    conclusion: optStr(raw.conclusion),
     id,
     taskId,
     title: str(raw.title),
@@ -878,6 +971,7 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   }
   const from = parseTaskFrom(raw.from) ?? summary.from;
   const view: TaskViewSummary = {
+    hasSourceRecord: raw.from !== undefined,
     summary,
     workflow,
     fullWorkflow,
@@ -897,6 +991,10 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
   const workflowHash = optStr(raw.workflowHash);
   if (workflowHash !== undefined) view.workflowHash = workflowHash;
   if (raw.pins !== undefined) view.pins = parsePinsMap(raw.pins);
+  if (raw.stepOverrides !== undefined) view.stepOverrides = parsePinsMap(raw.stepOverrides);
+  const stepModel = asObj(raw.stepModel);
+  const lockedPick = stepModel?.mode === 'locked' ? parseStepPick(stepModel.pick) : undefined;
+  if (lockedPick !== undefined) view.lockedPick = lockedPick;
   if (deliverables !== undefined) view.deliverables = deliverables;
   const keptWorktrees = parseTaskKeptWorktrees(raw.keptWorktrees);
   if (keptWorktrees !== undefined) view.keptWorktrees = keptWorktrees;

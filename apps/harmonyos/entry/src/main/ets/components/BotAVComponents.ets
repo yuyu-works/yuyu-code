@@ -46,8 +46,10 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { loadStoredStringPref, writeAppearancePref } from '../state/AppearancePrefs';
-import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
+import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff, prioritizeBotChats } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
+import { botActionFailedLead, botPauseActionKey } from '../state/BotActionFeedback';
+import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
@@ -69,9 +71,11 @@ import {
   botStatusSubtitle,
 } from './BotBadges';
 import type { BotAVStatusInfo } from './BotBadges';
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { MemorySourcePill, memoryStateSuffix } from './MemoryProviderParts';
 import { TurnDots } from './TurnDots';
+import { botWorkMetaText } from '../yuyu/YuyuBotStatus';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -132,7 +136,7 @@ export struct BotAVProfileHeader {
       case 'offline': return this.palette.warning;
       case 'paused': return this.palette.warning;
       case 'waiting': return this.palette.att;
-      case 'working': return this.palette.online;
+      case 'working': return this.palette.att;
       default: return this.palette.ink3;
     }
   }
@@ -183,7 +187,7 @@ export struct BotAVProfileHeader {
             if (this.statusInfo().kind === 'working') {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.online,
+                color: this.palette.fox,
                 dotGridSize: 10,
                 reduceMotion: this.store.reduceMotion,
               });
@@ -203,7 +207,7 @@ export struct BotAVProfileHeader {
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .borderRadius(999)
                 .backgroundColor(this.statusInfo().kind === 'waiting'
-                  ? this.palette.attTint : this.palette.successTint);
+                  ? this.palette.attTint : this.palette.subtle);
             } else {
               Text(this.statusInfo().text)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -248,7 +252,10 @@ export struct BotAVSegmentedBar {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  /** Whether the terminals of the chat can be opened from here, on a page of their own. */
+  @Prop showTerminal: boolean = false;
   onSelect: (tab: BotPanelTab) => void = () => {};
+  onOpenTerminal: () => void = () => {};
 
   private labelFor(tab: BotPanelTab): string {
     const s = botV2Strings(this.lang);
@@ -307,6 +314,21 @@ export struct BotAVSegmentedBar {
       this.SegmentItem('tasks');
       this.SegmentItem('memory');
       this.SegmentItem('space');
+      if (this.showTerminal) {
+        Row() {
+          Text(botV2Strings(this.lang).terminalTab)
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        .layoutWeight(1)
+        .height(34)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(10)
+        .onClick((): void => this.onOpenTerminal());
+      }
     }
     .width('100%')
     .padding(3)
@@ -416,12 +438,19 @@ export struct BotAVSegmentPreview {
     if (!this.hostOnline() || this.busyProposalId.length > 0 || remember) return;
     this.busyProposalId = prop.id;
     try {
-      await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember);
-      if (remember) {
-        this.onReloadMemory();
-      }
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      await this.store.runBotAction(
+        `bot:proposal:${this.hostId}/${this.bot.id}/${prop.id}`,
+        botActionFailedLead('bot_answer_request', this.lang),
+        this.lang,
+        async (): Promise<void> => {
+          await this.store.answerBotMemoryProposal(this.hostId, this.bot.id, prop.sessionId, prop.entryId, remember);
+        },
+        (): void => {
+          if (remember) {
+            this.onReloadMemory();
+          }
+        },
+      );
     } finally {
       this.busyProposalId = '';
     }
@@ -474,7 +503,7 @@ export struct BotAVSegmentPreview {
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.store.reduceMotion,
         });
@@ -538,8 +567,8 @@ export struct BotAVSegmentPreview {
 
         ForEach(this.grantAsks().slice(0, 2), (ask: BotGrantAsk) => {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
-            Text(ask.ssh !== undefined
+            YuyuIcon({ icon: ask.unregisterProjectOnly === true ? 'trash' : ask.ssh !== undefined ? 'server' : 'shield', iconSize: 13, tint: this.palette.att });
+            Text(ask.unregisterProjectOnly === true ? botRemovalTitle(this.lang) : ask.ssh !== undefined
               ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
               : (ask.projectName ?? ask.hostName))
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -555,7 +584,7 @@ export struct BotAVSegmentPreview {
           .backgroundColor(this.palette.attTint)
           .borderRadius(10)
           .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
-        }, (ask: BotGrantAsk): string => `pv-ga-${ask.id}`);
+        }, (ask: BotGrantAsk): string => `pv-ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
 
         ForEach(this.channelReplies().slice(0, 2), (rep: BotChannelReplyWait) => {
           Row({ space: 8 }) {
@@ -586,7 +615,7 @@ export struct BotAVSegmentPreview {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(`${req.projectName} · ${relativeTimeText(req.updatedAt, this.lang)}`)
+              Text(botWorkMetaText([req.projectName, relativeTimeText(req.updatedAt, this.lang)]))
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1);
@@ -623,7 +652,7 @@ export struct BotAVSegmentPreview {
           Row({ space: 8 }) {
             TurnDots({
               phase: 'chase',
-              color: this.palette.online,
+              color: this.palette.fox,
               dotGridSize: 11,
               reduceMotion: this.store.reduceMotion,
             });
@@ -634,7 +663,7 @@ export struct BotAVSegmentPreview {
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-              Text(`${req.projectName} · ${req.targetHostName}`)
+              Text(botWorkMetaText([req.projectName, req.targetHostName]))
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .maxLines(1);
@@ -931,8 +960,11 @@ export struct BotAVSegmentPreview {
 
       this.FooterAllRow(
         this.spaceLoaded
-          ? botV2Strings(this.lang).filesSummaryFooter
-              .replace('{n}', String(botSpaceTotalFileCount(this.space)))
+          ? formatBotCount(
+              botSpaceTotalFileCount(this.space),
+              botV2Strings(this.lang).fileSummaryFooter,
+              botV2Strings(this.lang).filesSummaryFooter,
+            )
               .replace('{size}', byteSizeText(this.space.totalBytes))
               .replace('{host}', this.hostName())
           : botV2Strings(this.lang).privateFilesHint,
@@ -973,6 +1005,8 @@ export struct BotStatusCapsuleButton {
   @Prop isDark: boolean = false;
   @Prop textSizeIndex: number = 2;
   @Prop reduceMotion: boolean = false;
+  /** Without its words, for when the title needs the room. */
+  @Prop iconOnly: boolean = false;
   onTap: () => void = () => {};
 
   private glassBorder(): string {
@@ -984,7 +1018,16 @@ export struct BotStatusCapsuleButton {
   }
 
   private hasLabelOrCount(): boolean {
-    return !this.online || this.paused || this.waitingCount > 0 || this.activeCount > 0;
+    return !this.iconOnly && (!this.online || this.paused || this.waitingCount > 0 || this.activeCount > 0);
+  }
+
+  /** What the button stands for, also while its words are left out. */
+  private spoken(): string {
+    const s = botV2Strings(this.lang);
+    if (!this.online) return s.statusOffline;
+    if (this.paused) return s.statusPaused;
+    if (this.waitingCount > 0) return s.waitingCountLabel.replace('{n}', String(this.waitingCount));
+    return this.activeCount > 0 ? String(this.activeCount) : '';
   }
 
   build() {
@@ -994,18 +1037,22 @@ export struct BotStatusCapsuleButton {
     Row({ space: 5 }) {
       if (!this.online) {
         YuyuIcon({ icon: 'wifi-off', iconSize: 13, tint: this.palette.warning });
-        Text(botV2Strings(this.lang).statusOffline)
-          .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.warning)
-          .maxLines(1);
+        if (!this.iconOnly) {
+          Text(botV2Strings(this.lang).statusOffline)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.warning)
+            .maxLines(1);
+        }
       } else if (this.paused) {
         YuyuIcon({ icon: 'pause', iconSize: 12, tint: this.palette.warning });
-        Text(botV2Strings(this.lang).statusPaused)
-          .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.warning)
-          .maxLines(1);
+        if (!this.iconOnly) {
+          Text(botV2Strings(this.lang).statusPaused)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.warning)
+            .maxLines(1);
+        }
       } else if (this.waitingCount > 0) {
         Text(String(this.waitingCount))
           .fontSize(scaledFont(12, this.textSizeIndex))
@@ -1018,14 +1065,16 @@ export struct BotStatusCapsuleButton {
       } else if (this.activeCount > 0) {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.reduceMotion,
         });
-        Text(String(this.activeCount))
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink);
+        if (!this.iconOnly) {
+          Text(String(this.activeCount))
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.ink);
+        }
         YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink });
       } else {
         YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink });
@@ -1044,6 +1093,7 @@ export struct BotStatusCapsuleButton {
     })
     .border({ width: 0.5, color: this.waitingCount > 0 ? this.palette.attRing : this.glassBorder() })
     .shadow(this.glassShadow())
+    .accessibilityText(this.spoken())
     .onClick((): void => this.onTap());
   }
 }
@@ -1101,7 +1151,10 @@ export struct BotArchivedChatsView {
         .borderRadius(12)
         .height('100%')
         .padding({ left: 14, right: 14 })
-        .onClick((): void => this.onDeleteChat(chat));
+        .enabled(this.hostOnline())
+        .onClick((): void => {
+          if (this.hostOnline()) this.onDeleteChat(chat);
+        });
     }
     .padding({ left: 8 })
     .height('100%');
@@ -1141,8 +1194,11 @@ export struct BotArchivedChatsView {
           YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink3 });
           TextInput({
             text: this.query,
-            placeholder: botV2Strings(this.lang).searchChatsPrompt
-              .replace('{n}', String(this.archivedChats().length)),
+            placeholder: formatBotCount(
+              this.archivedChats().length,
+              botV2Strings(this.lang).searchChatPrompt,
+              botV2Strings(this.lang).searchChatsPrompt,
+            ),
           })
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
@@ -1220,7 +1276,7 @@ export struct BotArchivedChatsView {
                 .border({ width: 0.5, color: this.palette.line });
               }
               .swipeAction({
-                end: { builder: (): void => { this.SwipeDelete(chat); } },
+                end: this.hostOnline() ? { builder: (): void => { this.SwipeDelete(chat); } } : undefined,
               });
             }, (chat: BotChat): string => `arch-${chat.id}-${chat.updatedAt}`);
           }
@@ -1290,19 +1346,17 @@ export struct BotChatSwitcherSheet {
 
   private directChats(): BotChat[] {
     const defId = defaultBotChat(this.bot)?.id ?? '';
-    return allBotChats(this.bot)
+    const chats = allBotChats(this.bot)
       .filter((c: BotChat): boolean => !c.archived && c.kind !== 'channel')
-      .sort((a: BotChat, b: BotChat): number => {
-        if (a.id === defId) return -1;
-        if (b.id === defId) return 1;
-        return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
-      });
+      .sort((a: BotChat, b: BotChat): number => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionFor(chat), defId);
   }
 
   private channelChats(): BotChat[] {
-    return allBotChats(this.bot)
+    const chats = allBotChats(this.bot)
       .filter((c: BotChat): boolean => !c.archived && c.kind === 'channel')
       .sort((a: BotChat, b: BotChat): number => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return prioritizeBotChats(chats, (chat: BotChat): SessionSummary | undefined => this.sessionFor(chat));
   }
 
   private archivedCount(): number {
@@ -1320,7 +1374,7 @@ export struct BotChatSwitcherSheet {
         if (this.sessionFor(chat)?.phase === 'running') {
           TurnDots({
             phase: 'chase',
-            color: this.palette.online,
+            color: this.palette.fox,
             dotGridSize: 12,
             reduceMotion: this.store.reduceMotion,
           });
@@ -1334,7 +1388,7 @@ export struct BotChatSwitcherSheet {
         } else if (chat.kind === 'channel') {
           YuyuIcon({ icon: chat.channel?.direct === true ? 'user' : 'users', iconSize: 14, tint: this.palette.ink2 });
         } else if (isBotDefaultChat(this.bot, chat)) {
-          YuyuIcon({ icon: 'star-filled', iconSize: 13, tint: this.palette.fox });
+          YuyuIcon({ icon: 'star-filled', iconSize: 13, tint: this.palette.control });
         } else {
           YuyuIcon({ icon: 'chat', iconSize: 14, tint: this.palette.ink3 });
         }
@@ -1635,6 +1689,8 @@ export struct BotColumnSheet {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  /** Whether the chat has a session, and the computer lets this phone use its terminals. */
+  @Prop showTerminal: boolean = false;
 
   @State selectedTab: BotPanelTab = 'tasks';
   @State memoryEntries: MemoryEntry[] = [];
@@ -1642,6 +1698,7 @@ export struct BotColumnSheet {
   @State spaceLoaded: boolean = false;
 
   onDismiss: () => void = () => {};
+  onOpenTerminal: () => void = () => {};
   onOpenPanel: (tab: BotPanelTab) => void = () => {};
   onOpenSettings: (tab: BotSettingsTab) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -1756,7 +1813,12 @@ export struct BotColumnSheet {
               palette: this.palette,
               lang: this.lang,
               textSizeIndex: this.store.textSizeIndex,
+              showTerminal: this.showTerminal,
               onSelect: (tab: BotPanelTab): void => this.selectTab(tab),
+              onOpenTerminal: (): void => {
+                this.onDismiss();
+                this.onOpenTerminal();
+              },
             });
 
             BotAVSegmentPreview({
@@ -1851,9 +1913,12 @@ export struct BotColumnSheet {
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
               .borderRadius(12)
-              .enabled(this.hostOnline())
+              .enabled(this.hostOnline() && !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.bot.id)))
+              .opacity(this.hostOnline() && !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.bot.id)) ? 1 : 0.45)
               .onClick((): void => {
-                void this.store.setBotPaused(this.hostId, this.bot.id, !this.bot.paused).catch(() => {});
+                if (this.hostOnline()) {
+                  void this.store.toggleBotPausedAction(this.hostId, this.bot.id, !this.bot.paused, this.lang);
+                }
               });
             }
             .width('100%');

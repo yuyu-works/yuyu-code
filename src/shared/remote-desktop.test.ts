@@ -13,6 +13,7 @@ import {
   isRemoteDesktopRemoteMethod,
   normalizeRemoteDesktopCoords,
   parseRemoteDesktopViewerControl,
+  remoteDesktopNoticeAfter,
   remoteDesktopSwitch,
   planRemoteDesktopKeyEvent,
   pluginSupportsRemoteDesktopInputReleaseAll,
@@ -20,6 +21,7 @@ import {
   REMOTE_DESKTOP_MAX_CONTROL_MESSAGE_BYTES,
   REMOTE_DESKTOP_MAX_TEXT_BYTES,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  REMOTE_DESKTOP_PICTURELESS_NOTICES,
   REMOTE_DESKTOP_PRE_OPEN_BUFFER_LIMIT,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION,
@@ -27,10 +29,12 @@ import {
   RemoteDesktopFrameKindByte,
   RemoteDesktopKeyTracker,
   RemoteDesktopOpenEventBuffer,
+  RemoteDesktopPictureTarget,
   RemoteDesktopVideoStreamDecoder,
   sanitizeRemoteDesktopInputEvent,
   type RemoteDesktopEvent,
   type RemoteDesktopHostStatus,
+  type RemoteDesktopNoticeCode,
   type RemoteDesktopVideoPacket,
 } from './remote-desktop'
 import { DEFAULT_SETTINGS } from './settings'
@@ -78,6 +82,321 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(isRemoteDesktopNoticeCode('uipi_blocked')).toBe(true)
     expect(isRemoteDesktopNoticeCode('encoder_fallback')).toBe(true)
     expect(isRemoteDesktopNoticeCode('unknown_notice')).toBe(false)
+  })
+
+  it('shows display_waiting only until this display has a picture or reports ready', () => {
+    type Notice = { code: RemoteDesktopNoticeCode; message: string }
+    const waiting: Notice = { code: 'display_waiting', message: 'From host' }
+    const ready: Notice = { code: 'display_ready', message: '' }
+    expect(isRemoteDesktopNoticeCode(waiting.code)).toBe(true)
+    expect(isRemoteDesktopNoticeCode(ready.code)).toBe(true)
+    expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has(waiting.code)).toBe(false)
+    expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has('display_asleep')).toBe(true)
+    expect(remoteDesktopNoticeAfter(null, waiting)).toBe(waiting)
+    expect(remoteDesktopNoticeAfter(waiting, ready)).toBeNull()
+    expect(remoteDesktopNoticeAfter(null, ready)).toBeNull()
+    expect(remoteDesktopNoticeAfter(null, waiting, true)).toBeNull()
+    expect(remoteDesktopNoticeAfter(waiting, { code: 'uipi_cleared', message: '' })).toBe(waiting)
+    const future = { code: 'future' as RemoteDesktopNoticeCode, message: 'New' }
+    expect(remoteDesktopNoticeAfter(waiting, future)).toBe(waiting)
+  })
+
+  it('prioritizes an outstanding display wait over the encoder fallback', () => {
+    const fallback = { code: 'encoder_fallback' } as const
+    const waiting = { code: 'display_waiting' } as const
+    expect(remoteDesktopNoticeAfter<{ code: RemoteDesktopNoticeCode }>(fallback, waiting)).toBe(
+      waiting,
+    )
+    expect(remoteDesktopNoticeAfter<{ code: RemoteDesktopNoticeCode }>(waiting, fallback)).toBe(
+      waiting,
+    )
+  })
+
+  it('keeps unrelated notices through display waits and recovery', () => {
+    for (const code of [
+      'screen_locked',
+      'permission_lost',
+      'display_asleep',
+      'no_active_display',
+      'screen_saver_protected',
+      'uipi_blocked',
+    ] as const) {
+      const shown: { code: RemoteDesktopNoticeCode } = { code }
+      expect(remoteDesktopNoticeAfter(shown, { code: 'display_waiting' })).toBe(shown)
+      expect(remoteDesktopNoticeAfter(shown, { code: 'display_ready' })).toBe(shown)
+    }
+  })
+
+  it('rejects late frames and display reports during a switch, even when switching back', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }]
+    expect(target.report(0, displays)).toBe(0)
+    const original = target.revision
+    target.select(1)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.report(0, displays)).toBe(1)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(1, displays)).toBe(1)
+    expect(target.accepts(1)).toBe(true)
+    target.select(0)
+    expect(target.revision).not.toBe(original)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(1, displays)).toBe(0)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(0, displays)).toBe(0)
+    expect(target.accepts(0)).toBe(true)
+    target.select(0)
+    expect(target.report(1, [{ index: 1 }])).toBe(1)
+    expect(target.accepts(0)).toBe(false)
+  })
+
+  it('blocks a quick switch back until confirmed even if the other display never replied', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }]
+    target.report(0, displays)
+    const old = target.select(1)
+    target.select(0)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.report(1, [])).toBe(0)
+    expect(target.report(1, displays)).toBe(0)
+    expect(target.reject(old)).toBeUndefined()
+    expect(target.accepts(0)).toBe(false)
+    target.report(0, displays)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('rolls back only the outstanding selection to the last confirmed display', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }, { index: 2 }]
+    target.report(1, displays)
+    target.select(0)
+    const old = target.revision
+    target.select(2)
+    expect(target.reject(old)).toBeUndefined()
+    expect(target.accepts(1)).toBe(false)
+    const current = target.revision
+    expect(target.reject(current)).toBe(1)
+    expect(target.accepts(1)).toBe(true)
+    expect(target.accepts(2)).toBe(false)
+    target.select(0)
+    const confirmed = target.revision
+    target.report(0, displays)
+    expect(target.reject(confirmed)).toBeUndefined()
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('accepts an unnumbered stream without a display list until an explicit switch', () => {
+    const target = new RemoteDesktopPictureTarget()
+    target.report(1, [])
+    expect(target.accepts(0)).toBe(true)
+    expect(target.accepts(1)).toBe(true)
+    expect(target.accepts(2)).toBe(false)
+    target.select(2)
+    expect(target.accepts(2)).toBe(false)
+    target.report(2, [])
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(2)).toBe(true)
+  })
+
+  it('does not treat a write receipt before a rapid reversal as a host report', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [
+      { index: 0, id: 10 },
+      { index: 1, id: 11 },
+    ]
+    target.report(0, displays)
+    target.select(1, displays)
+    expect(target.written(1, displays[1])).toBe(true)
+    target.select(0, displays)
+    target.written(0, displays[0])
+    expect(target.report(1, displays)).toBe(0)
+    expect(target.accepts(1)).toBe(false)
+    target.report(0, displays)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('rolls back to the last successful receipt before its first picture', async () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [{ index: 0 }, { index: 1 }]
+    target.report(0, displays)
+    target.select(1, displays)
+    const current = () => true
+    await target.writeSelection(async () => ({ activeDisplayIndex: 1 }), current)
+    target.select(0, displays)
+    expect(target.accepts(1)).toBe(false)
+    expect(await target.writeSelection(async () => undefined, current)).toBe(1)
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(1)).toBe(true)
+  })
+
+  it('keeps a successful write as the rollback point when a return is already queued', async () => {
+    const target = new RemoteDesktopPictureTarget()
+    const current = () => true
+    const writes: number[] = []
+    const send = async (index: number) => {
+      writes.push(index)
+      return index === 1 ? { activeDisplayIndex: index } : undefined
+    }
+    target.report(0, [])
+    target.select(1)
+    const writing = target.writeSelection(send, current)
+    target.select(0)
+    await target.writeSelection(send, current)
+    expect(await writing).toBe(1)
+    expect(writes).toEqual([1, 0])
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(1)).toBe(true)
+  })
+
+  it.each([
+    ['removed', 0],
+    ['removed after drawing', 0],
+    ['reused', 0],
+    ['moved', 2],
+    ['unchanged', 1],
+  ] as const)(
+    'checks a receipt against the display list before rolling back (%s)',
+    (change, active) => {
+      const a = { index: 0, id: 10 }
+      const b = { index: 1, id: 11 }
+      const replacement = { index: 1, id: 12 }
+      const displays = [a, b]
+      const target = new RemoteDesktopPictureTarget()
+      target.report(0, displays)
+      target.select(1, displays)
+      expect(target.written(1, b)).toBe(true)
+      if (change === 'removed after drawing') target.presented()
+      const back = target.select(0, displays)
+      const updated = [a]
+      if (change === 'unchanged') updated.push(b)
+      if (change === 'reused' || change === 'moved') updated.push(replacement)
+      if (change === 'moved') updated.push({ ...b, index: 2 })
+      target.status(updated)
+      expect(target.accepts(0)).toBe(false)
+      expect(target.accepts(1)).toBe(false)
+      expect(target.reject(back)).toBe(active)
+      expect([0, 1, 2].filter((index) => target.accepts(index))).toEqual([active])
+    },
+  )
+
+  it('checks a late queued receipt against a status received during the write', async () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    const current = () => true
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    const send = async (index: number) =>
+      index === 1 ? { activeDisplayIndex: 1, display: b } : undefined
+    const writing = target.writeSelection(send, current)
+    target.select(0, [a, b])
+    const back = target.writeSelection(send, current)
+    target.status([a, { index: 1, id: 12 }])
+    await back
+    expect(await writing).toBe(0)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it.each(['removed', 'reused'])(
+    'rechecks a failed return when the successful display is %s afterwards',
+    (change) => {
+      const target = new RemoteDesktopPictureTarget()
+      const a = { index: 0, id: 10 }
+      const b = { index: 1, id: 11 }
+      target.report(0, [a, b])
+      target.select(1, [a, b])
+      expect(target.written(1, b)).toBe(true)
+      const back = target.select(0, [a, b])
+      expect(target.reject(back)).toBe(1)
+      const displays = change === 'removed' ? [a] : [a, { index: 1, id: 12 }]
+      expect(target.status(displays)).toBe(0)
+      expect(target.accepts(1)).toBe(false)
+      expect(target.accepts(0)).toBe(true)
+    },
+  )
+
+  it('checks a reported display against the latest list before restoring input', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    target.report(1, [a, b])
+    const back = target.select(0, [a, b])
+    const reused = [a, { index: 1, id: 12 }]
+    target.status(reused)
+    expect(target.reject(back)).toBeUndefined()
+    expect(target.selecting).toBe(true)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.accepts(0)).toBe(false)
+    target.status([{ index: 0 }, { index: 1 }])
+    expect(target.selecting).toBe(true)
+    target.report(0, reused)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('rolls back to the new index if a display moved before its first picture', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    const moved = [a, { index: 1, id: 12 }, { ...b, index: 2 }]
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    expect(target.written(1, b)).toBe(true)
+    expect(target.status(moved)).toBe(2)
+    expect(target.accepts(1)).toBe(false)
+    const back = target.select(0, moved)
+    expect(target.reject(back)).toBe(2)
+    expect([0, 1, 2].filter((index) => target.accepts(index))).toEqual([2])
+  })
+
+  it('waits for a host report if both rollback indices were reused', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const displays = [
+      { index: 0, id: 10 },
+      { index: 1, id: 11 },
+    ]
+    target.report(0, displays)
+    target.select(1, displays)
+    expect(target.written(1, displays[1])).toBe(true)
+    const back = target.select(0, displays)
+    const replaced = displays.map((d) => ({ ...d, id: d.id + 2 }))
+    target.status(replaced)
+    expect(target.reject(back)).toBeUndefined()
+    expect(target.accepts(0)).toBe(false)
+    expect(target.accepts(1)).toBe(false)
+    target.report(0, replaced)
+    expect(target.accepts(0)).toBe(true)
+  })
+
+  it('distinguishes a moved ID from removal and an unnumbered host', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const a = { index: 0, id: 10 }
+    const b = { index: 1, id: 11 }
+    const c = { index: 1, id: 12 }
+    target.report(0, [a, b])
+    target.select(1, [a, b])
+    expect(target.written(1, c)).toBe(false)
+    expect(target.report(1, [a, c, { ...b, index: 2 }])).toBe(2)
+    expect(target.written(1, b)).toBe(false)
+    expect(target.accepts(1)).toBe(false)
+    expect(target.report(0, [a, c])).toBe(0)
+    expect(target.accepts(0)).toBe(true)
+    target.select(1, [a, c])
+    target.report(1, [])
+    expect(target.accepts(1)).toBe(true)
+  })
+
+  it('detects a replaced display at the same index using only valid IDs', () => {
+    const target = new RemoteDesktopPictureTarget()
+    const atZero = (id: number) => target.replaced(0, [{ index: 0, id }])
+    expect(atZero(0)).toBe(false)
+    expect(atZero(-1)).toBe(false)
+    expect(atZero(0)).toBe(false)
+    expect(atZero(99)).toBe(true)
+    expect(atZero(99)).toBe(false)
   })
 
   it('declares desktop.control as a high-risk plugin permission', () => {
@@ -235,6 +554,39 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(avcCodecFromConfig(new Uint8Array([0x01, 0x64, 0x00, 0x28]))).toBe('avc1.640028')
     expect(avcCodecFromConfig(new Uint8Array([0x01, 0x42, 0xe0, 0x1f]))).toBe('avc1.42e01f')
     expect(avcCodecFromConfig(new Uint8Array([0x01, 0x64]))).toBe('avc1.42e01e')
+  })
+
+  it('accepts side buttons without click counts and bounds each zoom change', () => {
+    for (const button of ['back', 'forward']) {
+      const press = { kind: 'mouseButton', button, action: 'down' }
+      expect(sanitizeRemoteDesktopInputEvent({ ...press, clicks: 2 })).toEqual(press)
+    }
+    const change = { kind: 'zoom', phase: 'change', amount: 0.05 }
+    const parse = (event: unknown) => parseRemoteDesktopViewerControl({ type: 'input', event })
+    expect(parse(change)).toEqual({ type: 'input', event: change })
+    expect(parse({ ...change, x: -1, y: 2, amount: 20 })).toEqual({
+      type: 'input',
+      event: { ...change, x: 0, y: 1, amount: 9 },
+    })
+    expect(parse({ ...change, amount: -1 })).toMatchObject({ event: { amount: -0.9 } })
+    for (const phase of ['begin', 'end']) {
+      expect(parse({ ...change, phase })).toEqual({
+        type: 'input',
+        event: { kind: 'zoom', phase, amount: 0 },
+      })
+    }
+    for (const bad of [
+      { phase: 'start' },
+      { phase: undefined },
+      { amount: NaN },
+      { amount: Infinity },
+      { phase: 'end', amount: '0' },
+      { x: 0.4 },
+      { y: 0.4 },
+      { x: 0, y: NaN },
+    ]) {
+      expect(parse({ ...change, ...bad })).toBeNull()
+    }
   })
 
   it('validates and clamps RemoteDesktopInputEvent variants strictly', () => {

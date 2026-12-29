@@ -310,6 +310,32 @@ struct BotTypesV2Tests {
     }
   }
 
+  @Test("What a Bot's chat offers follows whether it is the main, a channel's, archived or the only empty one")
+  func botChatChoices() {
+    let main = BotChat(id: "main", kind: .main, sessionId: "s-main", updatedAt: 1)
+    let other = BotChat(id: "c-1", kind: .user, sessionId: "s-1", updatedAt: 2)
+    let empty = BotChat(id: "c-2", kind: .user, updatedAt: 3)
+    let channel = BotChat(
+      id: "c-3", kind: .channel, sessionId: "s-3", updatedAt: 4,
+      channel: BotChatChannel(channelKey: "telegram", chatId: "1"))
+    let away = BotChat(id: "c-4", kind: .user, sessionId: "s-4", archived: true, updatedAt: 5)
+    let bot = BotView(
+      id: "b1", name: "Dev", handle: "dev", mainSessionId: "s-main", defaultChatId: "main",
+      chats: [main, other, empty, channel, away])
+    func offers(_ chat: BotChat) -> BotChatChoices { bot.choices(for: chat, sessionId: chat.sessionId) }
+
+    #expect(offers(main) == BotChatChoices(rename: true, archive: true, delete: true))
+    #expect(offers(other) == BotChatChoices(rename: true, makeMain: true, archive: true, delete: true))
+    #expect(offers(empty) == BotChatChoices(rename: true, makeMain: true, archive: true, delete: true))
+    #expect(offers(channel) == BotChatChoices(rename: true, archive: true, delete: true))
+    #expect(offers(away) == BotChatChoices(rename: true, delete: true))
+
+    // The only open chat offers nothing until something was said in it.
+    let sole = BotView(id: "b1", name: "Dev", handle: "dev", defaultChatId: "c-2", chats: [empty, away])
+    #expect(sole.choices(for: empty, sessionId: nil) == BotChatChoices())
+    #expect(sole.choices(for: empty, sessionId: "s-2") == BotChatChoices(rename: true, archive: true, delete: true))
+  }
+
   @Test func resolvesDynamicDefaultChatAndExcludesChannelChats() throws {
     let channelChat = BotChat(
       id: "c-tg", kind: .channel, sessionId: "s-tg", title: "Telegram DM", archived: false,
@@ -386,6 +412,77 @@ struct BotTypesV2Tests {
     #expect(archivedWithEmptyUser.allChats.count == 2)
     #expect(archivedWithEmptyUser.allChats.first?.id == "c-empty")
     #expect(archivedWithEmptyUser.allChats.first?.sessionId == nil)
+  }
+
+  @Test func resolvesBotChatTitlesByPriority() throws {
+    let decoder = JSONDecoder()
+    let encoder = JSONEncoder()
+
+    // Manually renamed main chat decodes titleManuallySet and shows its custom title.
+    let renamedMain = try decoder.decode(
+      BotChat.self,
+      from: Data(#"{"id":"main","kind":"main","sessionId":"s-1","title":"  Sprint 4  ","titleManuallySet":true}"#.utf8)
+    )
+    #expect(renamedMain.titleManuallySet == true)
+    #expect(renamedMain.resolvedTitle(summaryTitle: "Old title", isDefault: true) == "Sprint 4")
+    let roundTrippedMain = try decoder.decode(BotChat.self, from: try encoder.encode(renamedMain))
+    #expect(roundTrippedMain.titleManuallySet == true)
+
+    // Un-renamed default main chat with auto-generated title resolves to nil so UI shows "Main chat".
+    let autoTitledMain = try decoder.decode(
+      BotChat.self,
+      from: Data(#"{"id":"main","kind":"main","sessionId":"s-1","title":"First message auto title"}"#.utf8)
+    )
+    #expect(autoTitledMain.titleManuallySet == nil)
+    #expect(autoTitledMain.resolvedTitle(summaryTitle: "First message auto title", isDefault: true) == nil)
+    // Once archived or no longer default, its auto-title can still identify it in Archived chats.
+    #expect(
+      autoTitledMain.resolvedTitle(summaryTitle: "First message auto title", isDefault: false)
+        == "First message auto title")
+
+    // A promoted user chat follows the same default-chat rule.
+    let promotedAuto = BotChat(id: "c-promoted", kind: .user, sessionId: "s-p", title: "Auto topic")
+    #expect(promotedAuto.resolvedTitle(summaryTitle: "Auto topic", isDefault: true) == nil)
+    let promotedManual = BotChat(
+      id: "c-promoted", kind: .user, sessionId: "s-p", title: "Release thread", titleManuallySet: true)
+    #expect(promotedManual.resolvedTitle(summaryTitle: "Old", isDefault: true) == "Release thread")
+
+    let unnamedMain = BotChat(id: "main", kind: .main, sessionId: "s-1", title: "")
+    #expect(unnamedMain.resolvedTitle(summaryTitle: nil, isDefault: true) == nil)
+    #expect(unnamedMain.resolvedTitle(summaryTitle: "   ", isDefault: true) == nil)
+
+    // Manually renamed channel chat shows its custom title over channel.chatTitle.
+    let renamedChannel = try decoder.decode(
+      BotChat.self,
+      from: Data(
+        #"{"id":"c-tg","kind":"channel","sessionId":"s-tg","title":"Release sync","titleManuallySet":true,"channel":{"channelKey":"telegram","chatId":"42","chatTitle":"Dev Group"}}"#
+          .utf8
+      )
+    )
+    #expect(renamedChannel.resolvedTitle(summaryTitle: "Summary title") == "Release sync")
+
+    // Un-renamed channel chat keeps channel.chatTitle even when chat.title or summary.title is populated.
+    let unnamedChannel = try decoder.decode(
+      BotChat.self,
+      from: Data(
+        #"{"id":"c-tg","kind":"channel","sessionId":"s-tg","title":"Old fallback","channel":{"channelKey":"telegram","chatId":"42","chatTitle":"  Sam  ","direct":true}}"#
+          .utf8
+      )
+    )
+    #expect(unnamedChannel.resolvedTitle(summaryTitle: nil) == "Sam")
+    #expect(unnamedChannel.resolvedTitle(summaryTitle: "First message") == "Sam")
+
+    // Un-renamed channel DM without channel.chatTitle falls back to chat.title, then summaryTitle.
+    let dmChannel = BotChat(
+      id: "c-dm", kind: .channel, sessionId: "s-dm", title: "Telegram DM",
+      channel: BotChatChannel(channelKey: "telegram", chatId: "99", chatTitle: nil, direct: true))
+    #expect(dmChannel.resolvedTitle(summaryTitle: "Hello") == "Telegram DM")
+
+    let summaryOnly = BotChat(id: "c-user", kind: .user, sessionId: "s-2", title: "  ")
+    #expect(summaryOnly.resolvedTitle(summaryTitle: "  Draft notes  ") == "Draft notes")
+
+    let empty = BotChat(id: "c-empty", kind: .user, sessionId: nil, title: "")
+    #expect(empty.resolvedTitle(summaryTitle: nil) == nil)
   }
 
   @Test func validatesNativePermissionModesAgainstEntryCeilingsAndEncodesStartMode() throws {
@@ -900,6 +997,227 @@ struct BotTypesV2Tests {
     #expect(
       BotWorkApprovalRouting.executionLevel(agentId: "antigravity", request: nil, config: [fullModeOption]) == .full
     )
+  }
+
+  @Test func taskBoardCountsOnlyRunningRowsAcrossUpdates() {
+    let bot = BotView(
+      id: "b1", name: "Dev", handle: "dev", activeCount: 30, needsYouCount: 1,
+      handoffs: ["b1", "b2", "b3"].map { BotHandoffView(id: $0, fromBotId: "b1", toBotId: $0, status: .running) })
+    func board(_ rows: [BotRequest], handed: Bool = true) -> BotTaskBoard {
+      BotTaskBoard(
+        bot: bot, requests: rows, handed: handed ? .build(for: bot, requests: rows) : .init(), bots: [bot]
+      ) { _, _ in nil }
+    }
+    let running = (0..<18).map { BotRequest(id: String($0), botId: bot.id, title: "Run", status: .running) }
+    let ask = BotRequest(id: "ask", botId: bot.id, title: "Review", status: .waitingUser)
+    let other = [
+      BotRequest(id: "received", botId: bot.id, title: "", status: .received),
+      BotRequest(id: "queued", botId: bot.id, title: "", status: .queued),
+      BotRequest(id: "away", botId: bot.id, title: "", status: .waitingHost),
+      BotRequest(id: "late", botId: bot.id, title: "", status: .approvalTimeout),
+      BotRequest(id: "old", botId: bot.id, title: "", status: .running, taskId: "1", supersededBy: "1"),
+      BotRequest(id: "stale", botId: bot.id, title: "", status: .running, supersededBy: "missing"),
+      BotRequest(id: "archived", botId: bot.id, title: "", status: .running, archivedAt: 1),
+      BotRequest(id: "done", botId: bot.id, title: "", status: .delivered),
+    ]
+    #expect(board(running).runningCount == 20)
+    #expect(board(running).waitingCount == 0)
+    let mixed = board(running + other + [ask])
+    #expect(mixed.runningCount == 20)
+    #expect(mixed.current.queued.count == 2)
+    #expect(mixed.waitingCount == 1)
+    #expect(mixed.waitingTasks.map(\.id) == ["ask"])
+    #expect(board([ask], handed: false).runningCount == 0)
+    #expect(board([ask], handed: false).waitingCount == 1)
+    #expect(board([], handed: false).runningCount == 0)
+    #expect(board([], handed: false).waitingCount == 0)
+  }
+
+  @Test func taskBoardOnlyLinksWaitingSessionsThatBelongToTheBot() throws {
+    var bot = BotView(
+      id: "b1", name: "Dev", handle: "dev",
+      chats: [
+        BotChat(id: "main", kind: .main, sessionId: "s1"),
+        BotChat(id: "side", kind: .user, sessionId: "s2"),
+        BotChat(id: "hidden", kind: .user, sessionId: "s3", archived: true),
+      ])
+    let ask = BotRequest(
+      id: "ask", botId: bot.id, title: "Review", status: .waitingUser,
+      escalatedEntryId: "entry", escalatedSessionId: "s1")
+    let run = BotRequest(
+      id: "run", botId: bot.id, title: "Run", targetHostId: "other", sessionId: "w", status: .running)
+    let json: JSONValue = [
+      "id": "s1", "agentId": "codex", "projectPath": "/repo", "scratch": false, "status": "ready",
+      "attention": "permission", "permissionCount": 1, "createdAt": 1, "updatedAt": 2, "origin": "bot_main",
+      "missing": false,
+    ]
+    var summary: SessionSummary = try json.decode()
+    var work = summary
+    work.id = "w"
+    work.origin = .botWork
+    work.bot = BotSessionRef(botId: bot.id, role: .work, requestId: run.id)
+    func board() -> BotTaskBoard {
+      BotTaskBoard(bot: bot, requests: [ask, run], handed: .init(), bots: [bot]) { host, id in
+        if id == "w" { return host == "other" ? work : nil }
+        var item = summary
+        item.id = id
+        return item
+      }
+    }
+    #expect(board().waitingChats.map(\.id) == ["side"])
+    bot.channelReplies = [BotChannelReplyWait(id: "r", chatId: "side", sessionId: "s2", entryId: "e", channelKey: "c")]
+    #expect(board().waitingChats.map(\.id) == ["side"])
+    #expect(board().replies.count == 1)
+    bot.channelReplies = nil
+    bot.grantAsks = [BotGrantAsk(sessionId: "s2", entryId: "g")]
+    #expect(board().waitingChats.isEmpty)
+    #expect(board().grantAsks.count == 1)
+    bot.grantAsks = nil
+    // The Bot handles ordinary tool permissions. Only a direct request needs a second entry point.
+    #expect(board().waitingWork.isEmpty)
+    let direct: JSONValue = [
+      "id": "w", "agentId": "codex", "projectPath": "/repo", "scratch": false, "status": "ready",
+      "attention": "permission", "permissionCount": 1, "directPermissionCount": 1, "createdAt": 1, "updatedAt": 2,
+      "origin": "bot_work", "bot": ["botId": "b1", "role": "work", "requestId": "run"], "missing": false,
+    ]
+    work = try direct.decode()
+    #expect(board().waitingWork.map(\.id) == ["run"])
+    #expect(board().waitingCount == 3)
+    #expect(board().runningCount == 1)
+    work.bot?.requestId = "another"
+    #expect(board().waitingWork.isEmpty)
+    work.bot?.requestId = run.id
+    summary.permissionCount = 2
+    #expect(board().waitingChats.map(\.id) == ["main", "side"])
+    work.archivedAt = 3
+    summary.archivedAt = 3
+    #expect(board().waitingCount == 1)
+    summary.archivedAt = nil
+    summary.permissionCount = 0
+    summary.attention = .none
+    #expect(board().waitingCount == 1)
+  }
+
+  @Test func taskBoardLinksOpenGroupAndApprovalRequests() {
+    let bot = BotView(id: "b", name: "Dev", handle: "dev", chats: [BotChat(id: "chat", kind: .main, sessionId: "s")])
+    let group = BotChannelGroupView(chatId: "g", title: "Team", state: .asking)
+    let channel = BotChannelView(
+      channelKey: "key", pluginId: "plugin", channelId: "channel",
+      connections: [
+        BotChannelConnectionView(id: "other", botId: "other", groups: [group]),
+        BotChannelConnectionView(
+          id: "own", botId: bot.id,
+          groups: [group, BotChannelGroupView(chatId: "joined", title: "Joined", state: .joined)]),
+      ])
+    var request = BotRequest(
+      id: "late", botId: bot.id, title: "Review", status: .approvalTimeout,
+      escalatedEntryId: "open", escalatedSessionId: "s")
+    func board() -> BotTaskBoard {
+      BotTaskBoard(bot: bot, requests: [request], handed: .init(), bots: [bot], channels: [channel]) { _, _ in nil }
+    }
+    #expect(board().runningCount == 0)
+    #expect(board().waitingCount == 2)
+    #expect(board().groupAsks.map(\.channelKey) == ["key"])
+    #expect(board().groupAsks.map(\.group.chatId) == ["g"])
+    #expect(board().waitingTasks.map(\.escalatedEntryId) == ["open"])
+    #expect(board().waitingChats.isEmpty)
+    request.escalatedEntryId = nil
+    #expect(board().waitingCount == 1)
+    #expect(board().waitingChats.isEmpty)
+  }
+
+  private func waitingChatSummary() throws -> SessionSummary {
+    let json: JSONValue = [
+      "id": "s", "agentId": "codex", "projectPath": "/repo", "scratch": false, "status": "ready",
+      "attention": "permission", "permissionCount": 1, "createdAt": 1, "updatedAt": 2, "origin": "bot_main",
+      "missing": false,
+    ]
+    return try json.decode()
+  }
+
+  @Test func taskBoardKeepsIndependentQuestionsBesideRoutineApprovals() throws {
+    let bot = BotView(id: "b", name: "Dev", handle: "dev", chats: [BotChat(id: "side", kind: .user, sessionId: "s")])
+    var request = BotRequest(
+      id: "run", botId: bot.id, title: "Run", source: .init(kind: .routine), status: .waitingUser,
+      escalatedEntryId: "card", escalatedSessionId: "s")
+    var chat = try waitingChatSummary()
+    func board() -> BotTaskBoard {
+      BotTaskBoard(bot: bot, requests: [request], handed: .init(), bots: [bot]) { _, _ in chat }
+    }
+    #expect(board().waitingCount == 2)
+    #expect(board().waitingChats.map(\.id) == ["side"])
+    request.status = .approvalTimeout
+    #expect(board().waitingCount == 2)
+    chat.permissionCount = 0
+    chat.attention = .none
+    #expect(board().waitingCount == 1)
+    #expect(board().waitingTasks.map(\.escalatedEntryId) == ["card"])
+    #expect(board().runningCount == 0)
+    request.escalatedEntryId = nil
+    #expect(board().waitingCount == 0)
+    request.escalatedEntryId = "card"
+    request.status = .expired
+    #expect(board().waitingCount == 0)
+    request.status = .approvalTimeout
+    request.archivedAt = 4
+    #expect(board().waitingCount == 0)
+    request.archivedAt = nil
+    request.supersededBy = "new"
+    #expect(board().waitingCount == 0)
+  }
+
+  @Test func taskBoardShowsHandedApprovalsOnlyWhereAnswered() {
+    let assistant = BotView(
+      id: "a", name: "Assistant", handle: "assistant", chats: [BotChat(id: "side", kind: .user, sessionId: "s")],
+      handoffs: [BotHandoffView(id: "job", fromBotId: "a", toBotId: "b", status: .running)])
+    let worker = BotView(id: "b", name: "Dev", handle: "dev", mainSessionId: "own")
+    var request = BotRequest(
+      id: "task", botId: worker.id, title: "Task", source: .init(kind: .handoff, handoffId: "job"),
+      status: .waitingUser, escalatedEntryId: "card", escalatedSessionId: "s")
+    func board(_ bot: BotView) -> BotTaskBoard {
+      BotTaskBoard(
+        bot: bot, requests: bot.id == worker.id ? [request] : [],
+        handed: .build(for: bot, requests: [request]), bots: [assistant, worker]
+      ) { _, _ in nil }
+    }
+    #expect(board(assistant).handed.needsYou.map(\.id) == ["job"])
+    #expect(board(worker).waitingCount == 0)
+    #expect(board(worker).waitingTasks.isEmpty)
+    request.escalatedSessionId = "own"
+    #expect(board(assistant).waitingCount == 0)
+    #expect(board(worker).waitingCount == 1)
+    request.escalatedSessionId = "s"
+    request.status = .approvalTimeout
+    #expect(board(assistant).waitingCount == 1)
+    #expect(board(worker).waitingCount == 0)
+    request.escalatedEntryId = nil
+    #expect(board(assistant).waitingCount == 0)
+    #expect(board(worker).waitingCount == 0)
+  }
+
+  @Test func taskBoardRoutesWebhookApprovalsToWorkInsteadOfChat() throws {
+    let bot = BotView(id: "b", name: "Dev", handle: "dev", mainSessionId: "s")
+    var webhook = BotRequest(
+      id: "hook", botId: bot.id, title: "Hook", source: .init(kind: .webhook), targetHostId: "remote",
+      sessionId: "work", status: .waitingUser, escalatedEntryId: "permission")
+    let main = try waitingChatSummary()
+    func board() -> BotTaskBoard {
+      BotTaskBoard(bot: bot, requests: [webhook], handed: .init(), bots: [bot]) { _, id in id == main.id ? main : nil }
+    }
+    #expect(board().waitingCount == 2)
+    #expect(board().waitingChats.map(\.sessionId) == ["s"])
+    #expect(board().waitingTasks.isEmpty)
+    #expect(board().waitingWork.first?.targetHostId == "remote")
+    #expect(board().waitingWork.first?.sessionId == "work")
+    webhook.sessionId = nil
+    #expect(board().waitingCount == 1)
+    #expect(board().waitingTasks.isEmpty)
+    webhook.sessionId = "work"
+    webhook.status = .approvalTimeout
+    #expect(board().waitingWork.map(\.id) == ["hook"])
+    webhook.escalatedEntryId = nil
+    #expect(board().waitingWork.isEmpty)
+    #expect(board().waitingCount == 1)
   }
 
   @Test func botTodayCountLeavesCancelledAndRepeatedWorkOut() {

@@ -8,28 +8,13 @@ import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { combineMarketErrorDetails } from '@shared/marketplace-discover'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { communityScopeKey } from '@renderer/stores/marketplace'
 import type { SearchBuckets } from './discover-model'
 import { ErrorDetailsDisclosure } from './catalog-failure'
 
 function useClearSearch(): () => void {
   const { useMarketplaceStore } = useHostScope()
   return () => useMarketplaceStore.setState({ query: '' })
-}
-
-export function SearchNothing({ title, text }: { title: string; text: string }) {
-  const { t } = useTranslation('marketplace')
-  const clear = useClearSearch()
-  return (
-    <EmptyState
-      title={title}
-      text={text}
-      action={
-        <Button size="sm" variant="secondary" onClick={clear}>
-          {t('search.clear')}
-        </Button>
-      }
-    />
-  )
 }
 
 export function SearchFailed({ query, buckets }: { query: string; buckets: SearchBuckets }) {
@@ -45,30 +30,28 @@ export function SearchFailed({ query, buckets }: { query: string; buckets: Searc
     const store = useMarketplaceStore.getState()
     setBusy(true)
     try {
-      const tasks: Promise<unknown>[] = []
-      if (buckets.registry === 'failed' && search) tasks.push(store.find(search.query))
-      if (buckets.communityError !== null && buckets.communityScope) {
-        tasks.push(store.loadCommunity(buckets.communityScope, true))
-      }
-      if (buckets.registry === 'short') {
-        if (buckets.catalogError) tasks.push(store.loadCatalog(true))
-        if (buckets.skillsErrors.length > 0) {
-          const hasTop = buckets.skillsErrors.some((entry) => entry.repoId === null)
-          if (hasTop) {
-            tasks.push(store.loadSkills(true))
-          } else {
-            const failedRepos = [
-              ...new Set(
-                buckets.skillsErrors
-                  .map((entry) => entry.repoId)
-                  .filter((id): id is string => id !== null),
-              ),
-            ]
-            for (const repoId of failedRepos) tasks.push(store.loadSkillRepository(repoId, true))
-          }
-        }
-      }
-      await Promise.all(tasks)
+      const failedScopes = [buckets.scopedCommunityScope, buckets.communityScope].filter(
+        (scope): scope is NonNullable<typeof scope> =>
+          scope !== null && Boolean(store.communityPages[communityScopeKey(scope)]?.error),
+      )
+      const communityRetries =
+        failedScopes.length > 0
+          ? failedScopes
+          : buckets.communityError !== null
+            ? [buckets.scopedCommunityScope ?? buckets.communityScope].filter(
+                (scope): scope is NonNullable<typeof scope> => scope !== null,
+              )
+            : []
+      await Promise.allSettled([
+        buckets.registry === 'short' && buckets.catalogError ? store.loadCatalog(true) : null,
+        ...(buckets.registry === 'short'
+          ? buckets.skillsErrors.map(({ repoId }) =>
+              repoId ? store.loadSkillRepository(repoId, true) : store.loadSkills(true),
+            )
+          : []),
+        buckets.registry === 'failed' && search ? store.find(search.query) : null,
+        ...communityRetries.map((scope) => store.loadCommunity(scope, true)),
+      ])
     } finally {
       setBusy(false)
     }

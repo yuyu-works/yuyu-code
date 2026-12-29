@@ -152,6 +152,8 @@ public struct KnownHost: Codable, Hashable, Sendable, Identifiable {
       try container.decodeIfPresent(RelayRoutePreference.self, forKey: .relayRoutePreference) ?? .follow
   }
 
+  static func knowsField(_ name: String) -> Bool { CodingKeys(stringValue: name) != nil }
+
   /// Whether the host belongs to another Kettu account than `signedIn`, the one this device is
   /// signed in to now, so it is folded away rather than listed or dialed. A device signed in to
   /// none lists every host, since a host takes a device of no account on its own network.
@@ -207,14 +209,42 @@ public enum PairingsReadout: Equatable, Sendable {
   private struct State: Sendable {
     var readout: PairingsReadout = .unavailable
     var document = PairingFile()
-    var source: Data?
+    var revision = UUID()
+    var needsSpace = false
+
+    // Match the first valid pairing used by pairingID, without rewriting duplicate records.
+    var activeHosts: [KnownHost] {
+      var seen = Set<Data>()
+      return document.entries.compactMap { entry in
+        guard let host = entry.host, seen.insert(host.publicKey).inserted else { return nil }
+        return host
+      }
+    }
+    var source: Data? {
+      didSet { if oldValue != source { revision = UUID() } }
+    }
 
     mutating func show(_ file: PairingFile, source: Data?) {
       self.source = source
       document = file
+      needsSpace = false
       readout = .opened(damaged: file.entries.count { $0.host == nil })
     }
   }
+
+  /// What of the file could not be read.
+  public enum Issue: Hashable, Sendable {
+    /// This many records; the others are listed.
+    case records(Int)
+    /// The whole file, and whether a copy of it was kept beside it.
+    case file(copyKept: Bool)
+  }
+
+  /// A change was not written because the file has not been read. A failed pairing must be retried.
+  public struct Unread: Error {}
+
+  /// Starting over was refused because no copy of the file is kept.
+  public struct NoCopy: Error {}
 
   public let file: URL
   private let state = Mutex(State())
@@ -235,7 +265,36 @@ public enum PairingsReadout: Equatable, Sendable {
     return state.withLock { $0.readout }
   }
 
-  public var hosts: [KnownHost] { state.withLock { $0.document.entries.compactMap(\.host) } }
+  public var hosts: [KnownHost] { state.withLock { $0.activeHosts } }
+
+  /// An unreadable file is not an empty list of notification keys.
+  public var notificationHosts: [KnownHost]? {
+    state.withLock { $0.readout.opened ? $0.activeHosts : nil }
+  }
+
+  /// The revision changes whenever the source bytes change, even for the same damaged count.
+  public struct Recovery: Identifiable, Sendable {
+    public let id: UUID
+    public let readout: PairingsReadout
+    fileprivate let file: URL
+  }
+
+  public enum RecoveryError: Error, Equatable { case changed }
+
+  public var recovery: Recovery {
+    access(keyPath: \.readout)
+    return state.withLock { Recovery(id: $0.revision, readout: $0.readout, file: file) }
+  }
+
+  public var needsSpace: Bool {
+    access(keyPath: \.readout)
+    return state.withLock { $0.needsSpace }
+  }
+
+  public static func isOutOfSpace(_ error: any Error) -> Bool {
+    if (error as? CocoaError)?.code == .fileWriteOutOfSpace { return true }
+    return (error as? POSIXError)?.code == .ENOSPC
+  }
 
   func pairingID(for key: Data) -> UUID? {
     state.withLock { $0.document.entries.first { $0.host?.publicKey == key }?.pairing }
@@ -265,10 +324,22 @@ public enum PairingsReadout: Equatable, Sendable {
     try change { entries in
       guard let index = entries.firstIndex(where: { $0.pairing == pairing && $0.host?.publicKey == host.publicKey })
       else { return false }
-      entries[index] = try PairingFile.Entry(host, pairing: pairing)
+      entries[index] = try PairingFile.Entry(host, pairing: pairing, updating: entries[index])
       return true
     }
   }
+
+  public var issue: Issue? {
+    switch readout {
+    case .unavailable: .file(copyKept: false)
+    case .damagedFile(let copy): .file(copyKept: copy != nil)
+    case .opened(let count): count == 0 ? nil : .records(count)
+    }
+  }
+
+  public func reload() { open() }
+
+  func removeUnreadable() throws { try discardDamaged() }
 
   public func remove(_ id: String) throws {
     try change { entries in
@@ -277,27 +348,45 @@ public enum PairingsReadout: Equatable, Sendable {
     }
   }
 
-  public func discardDamaged() throws {
-    try change { entries in
-      entries.removeAll { $0.host == nil }
-      return true
+  public var recoveryRevision: UUID { state.withLock { $0.revision } }
+
+  func discardDamaged(confirmed revision: UUID? = nil) throws {
+    let snapshot = recovery
+    guard revision == nil || revision == snapshot.id else { throw RecoveryError.changed }
+    try discardDamaged(confirmed: snapshot)
+  }
+
+  public func discardDamaged(confirmed snapshot: Recovery) throws {
+    try withFile { state in
+      guard read(&state) else { throw Unread() }
+      guard case .opened(let count) = snapshot.readout, count > 0,
+        snapshot.file == file, snapshot.id == state.revision, snapshot.readout == state.readout
+      else { throw RecoveryError.changed }
+      var changed = state.document
+      changed.entries.removeAll { $0.host == nil }
+      try write(changed, to: &state)
     }
   }
 
-  public func startOver() throws {
+  func startOver(confirmed revision: UUID? = nil) throws {
+    let snapshot = recovery
+    guard revision == nil || revision == snapshot.id else { throw RecoveryError.changed }
+    try startOver(confirmed: snapshot)
+  }
+
+  public func startOver(confirmed snapshot: Recovery) throws {
     try withFile { state in
-      let confirmed = state.readout
-      let original = state.source
       guard !read(&state) else { return }
-      guard case .damagedFile(.some) = confirmed, confirmed == state.readout, original == state.source
-      else { throw CocoaError(.fileReadCorruptFile) }
+      guard case .damagedFile(.some) = state.readout else { throw NoCopy() }
+      guard snapshot.file == file, snapshot.id == state.revision, snapshot.readout == state.readout
+      else { throw RecoveryError.changed }
       try write(PairingFile(), to: &state)
     }
   }
 
   private func change(_ edit: (inout [PairingFile.Entry]) throws -> Bool) throws {
     try withFile { state in
-      guard read(&state) else { throw CocoaError(.fileReadUnknown) }
+      guard read(&state) else { throw Unread() }
       var changed = state.document
       guard try edit(&changed.entries) else { return }
       try write(changed, to: &state)
@@ -319,13 +408,20 @@ public enum PairingsReadout: Equatable, Sendable {
       return true
     } catch {
       state.readout = .unavailable
+      state.needsSpace = false
       return false
     }
     if case .opened = state.readout, data == state.source { return true }
     guard let document = PairingFile(data, previous: state.document.entries) else {
       state.source = data
       state.document = PairingFile()
-      state.readout = .damagedFile(copy: try? PairingFile.backup(data, beside: file))
+      do {
+        state.readout = .damagedFile(copy: try PairingFile.backup(data, beside: file))
+        state.needsSpace = false
+      } catch {
+        state.readout = .damagedFile(copy: nil)
+        state.needsSpace = Self.isOutOfSpace(error)
+      }
       return false
     }
     state.show(document, source: data)
@@ -334,9 +430,14 @@ public enum PairingsReadout: Equatable, Sendable {
 
   private func write(_ document: PairingFile, to state: inout State) throws {
     let data = document.data
-    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    state.show(document, source: data)
+    do {
+      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      state.show(document, source: data)
+    } catch {
+      state.needsSpace = Self.isOutOfSpace(error)
+      throw error
+    }
   }
 }
 
@@ -422,6 +523,7 @@ final class PendingHost: Sendable {
       return true
     }
   }
+
 }
 
 extension Logger {

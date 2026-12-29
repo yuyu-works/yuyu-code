@@ -14,19 +14,19 @@ const LANDSCAPE = [680, 120];
 // The page's own scroll code on a list that acts as ArkUI's Scroll does. A layout first draws the offset in to fit,
 // reports that as an idle step, and only then tells the page about the new area. scrollEdge glides, which is reported
 // like a fling by hand and is still under way at the next layout, unless the list is moved before.
-function openThread([width, view]) {
+function openThread([width, view], parity = false) {
   const timers = new Map();
   let nextTimer = 1;
-  const Page = new Function('ThreadPlace', 'ScrollState', 'Edge', 'setTimeout', 'clearTimeout',
+  const Page = new Function('ThreadPlace', 'ScrollState', 'Edge', 'IOS_PARITY_UI', 'setTimeout', 'clearTimeout',
     `${stripTypeScriptTypes(`class Page {
-      ${['cancelSearch', 'toBottom', 'toPlace', 'listLaidOut', 'contentLaidOut', 'didScroll',
+      ${['cancelSearch', 'holdSearch', 'toBottom', 'toPlace', 'listLaidOut', 'contentLaidOut', 'didScroll',
         'compactNow', 'async handleSwitchAgentSend', 'jumpToOutlineEntry', 'resolvedJumpEntryId'].map(method).join('\n')}
       ${source.includes('private followToEnd(') ? method('followToEnd') : ''}
       ${source.match(/^  searchChanged\([\s\S]*?^  }$/m)[0]}
       scheduleSearch() {}
       composerSend() { return ${onSend}; }
     }`)}\nreturn Page;`,
-  )(ThreadPlace, ScrollState, { Bottom: 'bottom' },
+  )(ThreadPlace, ScrollState, { Bottom: 'bottom' }, parity,
     run => { timers.set(nextTimer, run); return nextTimer++; }, id => timers.delete(id));
 
   const list = { width: 0, view: 0, height: 0, offset: 0, text: 2_000_000 };
@@ -141,12 +141,14 @@ test('a thread moved on the wide page stays where it was moved to', () => {
 });
 
 test('a jump to an earlier entry stops the thread from following', () => {
-  const thread = openThread(PORTRAIT);
-  thread.jump(1000);
-  assert.equal(thread.page.followReplies, false);
-  thread.reply();
-  assert.equal(thread.list.offset, 1000);
-  assert.equal(thread.page.hasNewBelow, true);
+  for (const parity of [false, true]) {
+    const thread = openThread(PORTRAIT, parity);
+    thread.jump(1000);
+    assert.equal(thread.page.followReplies, false);
+    thread.reply();
+    assert.equal(thread.list.offset, 1000);
+    assert.equal(thread.page.hasNewBelow, true);
+  }
 });
 
 test('an idle keyboard adjustment before the new end is measured keeps following', () => {

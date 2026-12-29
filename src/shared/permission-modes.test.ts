@@ -13,6 +13,7 @@ import {
   normalizeModeAlias,
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
+  stripReservedPermissionOptions,
   resolveStepPermissionPolicy,
   resolveWorkflowStepPermission,
 } from './permission-modes'
@@ -1083,4 +1084,188 @@ describe('resolveSessionAlwaysAllowAction (#3312)', () => {
     })
     expect(resolveSessionAlwaysAllowAction({ ...plainTool, allowFullAccess: false })).toBeNull()
   })
+
+  it('narrowTaskPermissionPolicy never widens null or unranked bases and preserves unranked agentId/mode', () => {
+    const cap = (c: 'read-only' | 'ask' | 'accept-edits' | 'auto') => ({
+      level: stepPermissionCapMode(c),
+      ...(c === 'read-only' ? { readOnly: true } : {}),
+    })
+
+    // 1. Null base + non-read-only ceiling records only `ceiling` (level stays null) so it
+    //    never turns into a granted mode on Claude Code or Codex.
+    const nullAuto = narrowTaskPermissionPolicy(null, cap('auto'))
+    expect(nullAuto).toEqual({ source: 'explicit', level: null, ceiling: 'auto' })
+    expect(isTaskPermissionPolicy(nullAuto)).toBe(true)
+    expect(isTaskPermissionPolicy({ source: 'explicit', level: null, ceiling: 'invalid' })).toBe(
+      false,
+    )
+    expect(
+      resolveWorkflowStepPermission({ policy: nullAuto, targetAgentId: 'claude-code' }),
+    ).toEqual({ mode: null, fullAccess: false })
+    expect(resolveWorkflowStepPermission({ policy: nullAuto, targetAgentId: 'codex' })).toEqual({
+      mode: null,
+      fullAccess: false,
+    })
+
+    // 2. Unranked base (OpenCode plan) preserves agentId and mode under every ceiling and never
+    //    widens on same-harness or cross-harness steps.
+    const opencodePlan = explicitTaskPermission({ agentId: 'opencode', mode: 'plan' })
+    expect(opencodePlan).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+    })
+    const planCapAsk = narrowTaskPermissionPolicy(opencodePlan, cap('ask'))
+    expect(planCapAsk).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+      ceiling: 'ask',
+    })
+    expect(
+      resolveWorkflowStepPermission({ policy: planCapAsk, targetAgentId: 'opencode' }),
+    ).toEqual({ mode: { optionId: 'mode', value: 'plan' }, fullAccess: false })
+    expect(
+      resolveWorkflowStepPermission({ policy: planCapAsk, targetAgentId: 'claude-code' }),
+    ).toEqual({ mode: null, fullAccess: false })
+
+    const planCapAuto = narrowTaskPermissionPolicy(opencodePlan, cap('auto'))
+    expect(planCapAuto).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+      ceiling: 'auto',
+    })
+    expect(
+      resolveWorkflowStepPermission({ policy: planCapAuto, targetAgentId: 'opencode' }),
+    ).toEqual({ mode: { optionId: 'mode', value: 'plan' }, fullAccess: false })
+    expect(
+      resolveWorkflowStepPermission({ policy: planCapAuto, targetAgentId: 'claude-code' }),
+    ).toEqual({ mode: null, fullAccess: false })
+
+    const planCapReadOnly = narrowTaskPermissionPolicy(opencodePlan, cap('read-only'))
+    expect(planCapReadOnly).toEqual({
+      source: 'explicit',
+      level: null,
+      agentId: 'opencode',
+      mode: 'plan',
+      ceiling: 'ask',
+      readOnly: true,
+    })
+    expect(
+      resolveWorkflowStepPermission({ policy: planCapReadOnly, targetAgentId: 'opencode' }),
+    ).toEqual({ mode: { optionId: 'mode', value: 'plan' }, fullAccess: false })
+    expect(
+      resolveWorkflowStepPermission({ policy: planCapReadOnly, targetAgentId: 'claude-code' }),
+    ).toEqual({ mode: { optionId: 'mode', value: 'default' }, fullAccess: false })
+
+    // 3. Repeated narrowing on a ceiling-only or unranked policy only narrows, never widens.
+    expect(narrowTaskPermissionPolicy(planCapAsk, cap('auto'))).toEqual(planCapAsk)
+    expect(narrowTaskPermissionPolicy(nullAuto, cap('accept-edits'))).toEqual({
+      source: 'explicit',
+      level: null,
+      ceiling: 'accept-edits',
+    })
+
+    // 4. An unranked full-access mode (`yolo`) is not carried over when capped below full-access.
+    const unrankedYolo = explicitTaskPermission({ agentId: 'opencode', mode: 'yolo' })
+    const yoloCapped = narrowTaskPermissionPolicy(unrankedYolo, cap('auto'))
+    expect(
+      resolveWorkflowStepPermission({ policy: yoloCapped, targetAgentId: 'opencode' }),
+    ).toEqual({ mode: null, fullAccess: false })
+
+    // 5. effectiveTaskPermissionLevel respects ceiling and readOnly without widening.
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'claude-code',
+        config: [modeSelect('default', CLAUDE_CHOICES)],
+        policy: nullAuto,
+      }),
+    ).toBe('ask')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'claude-code',
+        config: [modeSelect('bypassPermissions', CLAUDE_CHOICES)],
+        policy: nullAuto,
+      }),
+    ).toBe('auto')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'claude-code',
+        policy: nullAuto,
+      }),
+    ).toBeNull()
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'opencode',
+        config: [modeSelect('build', ['plan', 'build'])],
+        policy: { source: 'explicit', level: null, ceiling: 'ask' },
+      }),
+    ).toBe('ask')
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'opencode',
+        config: [modeSelect('build', ['plan', 'build'])],
+        policy: { source: 'explicit', level: null, readOnly: true },
+      }),
+    ).toBe('ask')
+  })
+})
+
+describe.each(['qoder', 'qoder-cn'] as const)('Qoder permissions for %s', (targetAgentId) => {
+  const choices = ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo']
+  const targetConfig = [modeSelect('default', choices, '__mode')]
+  it.each([
+    ['full-access', 'yolo', true],
+    ['auto', 'auto', true],
+    ['accept-edits', 'acceptEdits', true],
+    ['ask', 'default', true],
+    ['full-access', 'auto', false],
+  ] as const)('maps %s to %s', (level, value, allowFullAccess) => {
+    expect(
+      resolveWorkflowStepPermission({
+        targetAgentId,
+        targetConfig,
+        allowFullAccess,
+        policy: { source: 'explicit', level },
+      }),
+    ).toEqual({ mode: { optionId: '__mode', value }, fullAccess: value === 'yolo' })
+  })
+
+  it('maps read-only to default before the agent connects', () => {
+    expect(
+      resolveWorkflowStepPermission({
+        targetAgentId,
+        policy: { source: 'explicit', level: 'full-access', readOnly: true },
+      }).mode,
+    ).toEqual({ optionId: '__mode', value: 'default' })
+  })
+
+  it.each(['yolo', 'auto', 'acceptEdits', 'dontAsk', 'unknown'])(
+    'inherits %s by rank across editions',
+    (mode) => {
+      const parentAgentId = targetAgentId === 'qoder' ? 'qoder-cn' : 'qoder'
+      const parentConfig = [modeSelect(mode, choices, '__mode')]
+      expect(
+        resolveInheritedParentMode({
+          parentAgentId,
+          parentConfig,
+          targetAgentId,
+          targetConfig: [modeSelect('default', choices)],
+        }),
+      ).toEqual({
+        optionId: 'mode',
+        value: ['dontAsk', 'unknown'].includes(mode) ? 'default' : mode,
+      })
+    },
+  )
+})
+
+it('strips forged read-only step approvals', () => {
+  expect(
+    stripReservedPermissionOptions([{ id: '__kettu_allow_read_only__' }, { id: 'once' }]),
+  ).toEqual([{ id: 'once' }])
 })

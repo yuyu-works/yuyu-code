@@ -7,10 +7,10 @@ import { compareVersions, VERSION } from '../market-publish'
 // tools/yuyu/sync-upstream.mjs writes both constants when it merges a release.
 
 /** The release's version, without the `v` of its tag. */
-export const KETTU_VERSION = '0.1.107'
+export const KETTU_VERSION = '0.1.110'
 
 /** The commit that release was built from: `main` in tools/yuyu/upstream-bases.json. */
-export const KETTU_COMMIT = '32e74b384474c56b5d2bf8fb48285f23899c04e3'
+export const KETTU_COMMIT = '99d56daa6ee4b95e3397f98008198e5e4474fcc2'
 
 /**
  * The first Yuyu Code release with what came in after Kettu 0.1.96, up to 0.1.107. Kettu tells what
@@ -19,12 +19,16 @@ export const KETTU_COMMIT = '32e74b384474c56b5d2bf8fb48285f23899c04e3'
  */
 export const SINCE_KETTU_0_1_107 = '0.2.14'
 
+/** The first Yuyu Code release with the host capabilities added in Kettu 0.1.109. */
+export const SINCE_KETTU_0_1_109 = '0.2.18'
+
 /**
  * Whether a host reporting `version` is known to be at `since` or later. Missing versions,
  * dev/test `0.0.0` placeholders, and non-semver strings count as old (fail-closed), unlike
  * `hostIsSince`, which treats unknown versions as new for menu gating.
  */
-export function hostKnownSince(version: string | null | undefined, since: string): boolean {
+export function hostKnownSince(version: string | null | undefined, since: string | null): boolean {
+  if (since === null) return false
   if (typeof version !== 'string' || !VERSION.test(version)) return false
   if (version === '0.0.0' || version.startsWith('0.0.0-')) return false
   return compareVersions(version, since) >= 0

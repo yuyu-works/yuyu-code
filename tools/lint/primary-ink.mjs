@@ -73,7 +73,7 @@ const normalize = (/** @type {string} */ selector) =>
  * @param {string[]} [parents]
  * @returns {Rule[]}
  */
-function rulesOf(css, base = 0, parents = []) {
+export function rulesOf(css, base = 0, parents = []) {
   /** @type {Rule[]} */
   const rules = []
   /** @type {Declaration[]} */

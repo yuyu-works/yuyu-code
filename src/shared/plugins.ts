@@ -137,21 +137,15 @@ export interface PluginBase64DecodeResult {
   byteLength: number
 }
 
-const ITEM_PREFIX = 'plugin:'
+import { isPluginStarter, PLUGIN_ITEM_PREFIX, pluginStarter } from './plugin-starter'
+
+export { isPluginStarter, pluginStarter }
+
+const ITEM_PREFIX = PLUGIN_ITEM_PREFIX
 
 /** The id a plugin's skill or MCP server is kept by in the host's settings. */
 export function pluginItemId(pluginId: string, name: string): string {
   return `${ITEM_PREFIX}${pluginId}:${name}`
-}
-
-/** What a session's `startedBy` holds when a plugin started it: not the id of a session. */
-export function pluginStarter(pluginId: string): string {
-  return `${ITEM_PREFIX}${pluginId}`
-}
-
-/** Whether a session's `startedBy` names a plugin rather than a parent session id. */
-export function isPluginStarter(value: string): boolean {
-  return value.startsWith(ITEM_PREFIX)
 }
 
 /** The plugin and name a kept skill's or server's id names; null for any other source. */
@@ -252,6 +246,9 @@ export interface PluginServer {
   type: 'stdio' | 'streamable-http' | 'sse'
   /** The command line or URL it runs, as the package writes it. */
   runs: string
+  /** Host environment names only. Package folders are resolved by the plugin service. */
+  variables?: string[]
+  usesSecrets?: boolean
 }
 
 /** One argument of a plugin's tool: the part of JSON Schema Kettu checks a call against. */
@@ -452,8 +449,8 @@ export interface PluginContents extends DeclaredSettings {
 }
 
 /**
- * Why a package is refused, in the data of the error that says so. All but `app_too_new` and
- * `invalid_manifest` may pass with a newer app.
+ * Why a package is refused, in the data of the error that says so. A newer app may help
+ * with unsupported features, but cannot fix a missing approval or an invalid manifest.
  */
 export type PluginRefusalCode =
   | 'app_too_old'
@@ -464,6 +461,7 @@ export type PluginRefusalCode =
   | 'permission_unsupported'
   | 'value_unsupported'
   | 'invalid_manifest'
+  | 'review_failed'
 
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
@@ -515,7 +513,13 @@ function consentSignature(contents: PluginContents): string {
     script: contents.script,
     permissions: sorted(contents.permissions),
     events: sorted(contents.events),
-    servers: contents.servers.map((server) => [server.name, server.type, server.runs]),
+    servers: contents.servers.map((server) => [
+      server.name,
+      server.type,
+      server.runs,
+      server.variables ?? [],
+      server.usesSecrets === true,
+    ]),
     allows: sorted((contents.allows ?? []).map(allowanceKey)),
     tools: contents.tools,
     channels: contents.channels ?? [],
@@ -539,6 +543,8 @@ export interface PluginSkippedSkill {
 
 /** An MCP server added or modified by a held plugin update. */
 export interface PluginHeldServer extends PluginServer {
+  /** The complete installed address when an update changes a remote endpoint. */
+  previousUrl?: string
   /** Whether this server is newly added or modifies an installed server. */
   change: 'added' | 'changed'
   /** Canonical SHA-256 digest of the server definition and bundled executable(s) for approval checks. */
@@ -558,6 +564,8 @@ export interface PluginHeldUpdate {
   version: string | null
   /** The commit or listing version that names it. */
   revision: string
+  /** True when held from re-parsing the installed local package after a Kettu version change. */
+  local?: true
   script: boolean
   /** The permissions it asks for that the installed version does not have. */
   permissions: string[]

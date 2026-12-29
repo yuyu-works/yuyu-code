@@ -70,6 +70,7 @@ export struct AgentKeySheet {
       }
 
       TextInput({ text: this.draft, placeholder: hostAdminStrings(this.language).agentKeyPlaceholder })
+        .placeholderColor(this.palette.faint)
         .type(InputType.Password)
         .fontSize(scaledFont(14.5, this.textSizeIndex))
         .fontColor(this.palette.ink)
@@ -93,7 +94,7 @@ export struct AgentKeySheet {
         .borderRadius(14)
         .fontSize(scaledFont(15, this.textSizeIndex))
         .fontWeight(600)
-        .fontColor('#FFFFFF')
+        .fontColor(this.draft.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
         .backgroundColor(this.draft.trim().length > 0 ? this.palette.control : this.palette.disabled)
         .enabled(this.draft.trim().length > 0 && !this.saving)
         .onClick((): void => { void this.submit(); });
@@ -161,7 +162,7 @@ export struct HarnessLogSheet {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
         if (this.task?.status === 'running') {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
         }
         Text(this.agentName.length > 0
           ? `${this.agentName} · ${hostAdminStrings(this.language).agentTaskLogTitle}`
@@ -242,7 +243,7 @@ export struct HarnessLogSheet {
             .borderRadius(12)
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontWeight(600)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => { void this.run(this.onRetry!); });
         }

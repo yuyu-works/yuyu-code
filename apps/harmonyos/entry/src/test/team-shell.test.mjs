@@ -6,8 +6,12 @@ import { all, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { OFFICIAL, SHANQUE, soon, until } from '../../../yuyu_kit/src/test/team-app.mjs';
 import { askToJoin, COMPUTER } from '../../../yuyu_kit/src/test/team-world.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
-import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
+import { SystemColorMode } from '../main/ets/state/SystemColorMode.ts';
+import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
+import { routineCardsEnabled } from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
+import * as settingsTrail from '../main/ets/state/SettingsTrail.ts';
 import { calm } from './team-flows.mjs';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
 import { hexOf } from '../../../yuyu_kit/src/test/team-ids.mjs';
@@ -35,17 +39,19 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   };
   // What the page only tells the store is of no interest here.
   pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
-  const choose = (id, teamId) => { void app.desk.choose(id, teamId); };
+  const choose = (id, teamId) => { void app.desk.choose(id, teamId); return 'opened'; };
   Object.assign(pages.parts, {
-    openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    IOS_PARITY_UI: false, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
+    notificationController: {}, updateSessionCard() {}, systemColorMode: new SystemColorMode(),
     themeStore: { attachUIContext() {}, initialize() {} }, deviceCache: () => null, botAvatarImageStore: null,
     emptySecuritySnapshot: () => ({ locked: false }), stringsFor: (language) => ({ language }), $rawfile: () => '',
+    shareOwner: () => '', securityLock: { isLocked: false },
     resolvePalette: pages.parts.resolveProtectedPalette, resolveLanguage: () => pages.language,
     appUpdateStore: { checkForUpdates() {} }, $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
-    backSteps: new BackSteps(), settingsBack, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
-    artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' },
+    backSteps: new BackSteps(), formatCount, ...settingsTrail, SettingsScroll, handleActiveCertVerifyBackPress: () => false,
+    artifactTitles: undefined, deviceInfo: { marketName: 'Test phone' }, projectWaitingCount,
   });
   Object.assign(pages.parts.instanceStore, { activePolicy: () => pages.instance.policy, prepareUpdateCheck() {} });
   await before({ ...team, store });
@@ -486,4 +492,69 @@ test('The lock screen covers every page (28)', async () => {
   page.teamFlows.press = (...args) => pressed.push(args);
   press(page, '查看邀请');
   assert.deepEqual(pressed, [['preview-input', text]]);
+});
+
+test('workbench plugin actions stay with the computer that displayed the panel', async () => {
+  for (const screen of [PHONE, TABLET]) {
+    let panel;
+    const { page, store, pick, says } = await mainPage({
+      screen, before: ({ pages }) => {
+        pages.parts.SessionWorkbenchSheet = pages.parts.SessionWorkbenchPane = props => { panel = props; };
+      },
+    });
+    await pick('Mac mini');
+    store.activeSummary = { hostId: 'macbook', projectPath: '/project' };
+    page.openSessionInStack(SESSION);
+    says();
+    page.openSessionWorkbench();
+    says();
+    const old = panel;
+    assert.equal(old?.hostId, 'macbook', String(screen.windowWidthVp));
+    store.activeSummary = { hostId: 'mini', projectPath: '/project' };
+    page.openSessionInStack('mini/s-1');
+    says();
+    if (screen === PHONE) page.openSessionWorkbench();
+    says();
+    assert.equal(panel.hostId, 'mini');
+    const routes = page.navStack.slice();
+    old.onOpenPluginSettings('board');
+    old.onOpenMarketplace();
+    assert.deepEqual(page.navStack, routes);
+    if (screen === PHONE) assert.equal(page.phoneWorkbenchOpen, true);
+    panel.onOpenPluginSettings('board');
+    assert.equal(page.navStack.at(-1).hostId, 'mini');
+    assert.equal(page.navStack.at(-1).pluginId, 'board');
+  }
+});
+
+test('phone and tablet workbenches open this session’s plugin settings and plugin shelf', async () => {
+  for (const screen of [PHONE, TABLET]) {
+    let panel, settings, market;
+    const { page, store, pick, says, count } = await mainPage({
+      screen, before: ({ pages }) => {
+        pages.parts.SessionWorkbenchSheet = pages.parts.SessionWorkbenchPane = props => { panel = props; };
+        pages.parts.HostPluginsSettingsPage = props => { settings = props; };
+        pages.parts.SearchMarketplace = props => { market = props; };
+      },
+    });
+    await pick('Mac mini');
+    store.activeSummary = { hostId: 'macbook', projectPath: '/project' };
+    page.openSessionInStack(SESSION);
+    assert.equal(count('SessionDetailPage'), 1);
+    page.openSessionWorkbench();
+    says();
+    assert.equal(panel.hostId, 'macbook');
+    panel.onOpenPluginSettings('board');
+    says();
+    assert.equal(page.phoneWorkbenchOpen, false);
+    assert.equal(settings.hostId, 'macbook');
+    assert.equal(settings.pluginId, 'board');
+    settings.onBack();
+    if (screen === PHONE) page.openSessionWorkbench();
+    says();
+    panel.onOpenMarketplace();
+    says();
+    assert.equal(page.phoneWorkbenchOpen, false);
+    assert.deepEqual([market.hostId, market.initialSpace, market.initialCategory], ['macbook', 'discover', 'plugin']);
+  }
 });

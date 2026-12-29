@@ -40,6 +40,7 @@ import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from '@shared/re
 import { pushedAttention } from '@shared/attention'
 import type { BrowserForward } from '@shared/browser'
 import type { DeviceActivity } from '@shared/remote/activity'
+import { LimitActivityScope } from '@shared/remote/limit-activity'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import {
   isComputerLiveBinding,
@@ -69,7 +70,6 @@ import {
   type PairedDevice,
   type PortDevice,
 } from '@shared/remote/device'
-import { importKeyPair } from '@shared/remote/noise'
 import {
   foldedHost,
   parseClientRelayNodes,
@@ -115,7 +115,8 @@ import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
 import { onPageGone } from './page-cleanup'
 import type { StoredDevices } from './remote-devices'
-import type { RemoteIdentity } from './remote-identity'
+import { DeviceKeyDecryptionError, type RemoteIdentity } from './remote-identity'
+import { deriveDeviceId, OutboundDevice, type DeviceKeyResult } from './remote-device-key'
 import { UtilityHost } from './utility-host'
 
 const log = createLogger('remote-host')
@@ -206,7 +207,8 @@ export interface RemoteHostDeps {
   /** A listed relay node has no token, or did not take it; new ones are to be had. */
   nodeTokensMissing?(): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
-  deviceKey(): Promise<RemoteIdentity>
+  deviceKey(retry?: boolean): Promise<RemoteIdentity>
+  resetDeviceKey?(failure: DeviceKeyDecryptionError, active: () => boolean): Promise<RemoteIdentity>
   /** The system as this computer's hello names it, such as "macOS 26.1". */
   devicePlatform(): Promise<string>
   /** Whether the data folder lists any host this computer was added to; read once at launch. */
@@ -366,7 +368,6 @@ export class RemoteHost {
   private latest: RemoteHostStatus | null = null
   private ownKey: string | null = null
   private ownHostId: string | null = null
-  private ownDeviceId: string | null = null
   private direct: string | null = null
   /** Whether devices may use the terminal, as the running process was last told. */
   private terminal: boolean | null = null
@@ -410,9 +411,7 @@ export class RemoteHost {
   /** Whether the running process serves them, with `identity`'s key. */
   private serving = false
   private identity: RemoteIdentity | null = null
-  private device: RemoteIdentity | null = null
-  private deviceFailed = false
-  private platform = ''
+  private readonly outbound: OutboundDevice
   private launchRead: Promise<void> | null = null
   private hostsRead = false
   private known = false
@@ -462,8 +461,10 @@ export class RemoteHost {
   private paired: PairedDevice[] = []
   /** What waits for the user and whether they are at the computer, for each process to start with. */
   private waiting: Record<string, string[]> = {}
+  private expiry?: Extract<HostToMain, { kind: 'subscription-expiry' }>
   private liveActivity:
     Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'] | null = null
+  private readonly limitScope = new LimitActivityScope()
   private present: boolean | null = null
   private clientPaceMs = 0
   /** 已注册接收远端高频事件直连 MessagePort 的桌面窗口，随 remote-host 启动/重启自动补发。 */
@@ -471,7 +472,9 @@ export class RemoteHost {
   /** 各桌面窗口当前的远端补丁节拍，供进程启动与重启时同步。 */
   private readonly windowPaces = new Map<number, number>()
 
-  constructor(private readonly deps: RemoteHostDeps) {}
+  constructor(private readonly deps: RemoteHostDeps) {
+    this.outbound = new OutboundDevice(deps)
+  }
 
   /** What the remote host last reported of the devices, or null while it does not serve them. */
   get status(): RemoteHostStatus | null {
@@ -506,7 +509,7 @@ export class RemoteHost {
 
   /** This computer's client device id when connecting to paired remote hosts, once loaded. */
   get deviceId(): string | null {
-    return this.ownDeviceId
+    return this.outbound.id
   }
 
   /** Whether this computer is pairing with a host, listing the account's hosts, or measuring relays. */
@@ -538,7 +541,7 @@ export class RemoteHost {
     ) {
       return 'offline'
     }
-    if (!this.device || this.deviceFailed) return 'failed'
+    if (!this.outbound.identity || this.outbound.failure) return 'failed'
     const answer = await this.request(
       (requestId) => ({ type: 'remote-host:two-way', requestId, target }),
       TWO_WAY_TIMEOUT_MS,
@@ -611,12 +614,16 @@ export class RemoteHost {
 
   /** The device key is kept in a file only the user can read, without the system's encryption. */
   get plainTextDeviceKey(): boolean {
-    return this.device?.plainText ?? false
+    return this.outbound.identity?.plainText ?? false
   }
 
   /** The system cannot decrypt the device key. */
   get deviceKeyFailed(): boolean {
-    return this.deviceFailed
+    return this.outbound.failure !== null
+  }
+
+  get deviceKeyResettable(): boolean {
+    return this.outbound.failure instanceof DeviceKeyDecryptionError
   }
 
   /** Serves devices while the setting is on; the changes apply in the order they come. */
@@ -1049,9 +1056,11 @@ export class RemoteHost {
     const login = this.deps.daemonLogin?.() ?? null
     const switched = account !== this.accountOn
     if (!switched && login === this.daemonLoginOn) return
+    this.limitScope.changeAccount(account)
     this.accountOn = account
     this.daemonLoginOn = login
     this.epoch++
+    this.outbound.invalidateApproval()
     this.setTwoWayPrompt(null)
     for (const pending of this.reapprovals.values()) pending.answer(false)
     this.host?.post({ type: 'remote-host:account', account, daemonEpoch: this.daemonEpoch })
@@ -1113,7 +1122,7 @@ export class RemoteHost {
    * asked; this computer's device as that computer then adds it, or null when it could not be.
    */
   async addReverseHost(host: ReverseHost): Promise<ReverseGrant | null> {
-    if (!(await this.loadDevice()) || !this.host) return null
+    if (!(await this.outbound.load()) || !this.host) return null
     const answer = await this.request((requestId) => ({
       type: 'remote-host:add-reverse-host',
       requestId,
@@ -1128,7 +1137,7 @@ export class RemoteHost {
    * running; unavailable when the device key cannot be read or no relay answered.
    */
   async discover(): Promise<DiscoveredHosts> {
-    if (!(await this.loadDevice())) return { state: 'unavailable' }
+    if (!(await this.outbound.load())) return { state: 'unavailable' }
     this.discovering++
     try {
       await this.deps.relayTokenReady?.()
@@ -1156,7 +1165,7 @@ export class RemoteHost {
     group?: PairGroup,
     active: () => boolean = () => true,
   ): Promise<number | null> {
-    if (!active() || !(await this.loadDevice()) || !active()) return null
+    if (!active() || !(await this.outbound.load()) || !active()) return null
     const pairId = this.nextPair++
     this.hostPairings.set(pairId, listener)
     await this.deps.relayTokenReady?.()
@@ -1251,7 +1260,7 @@ export class RemoteHost {
    * the remote host temporarily when it is idle.
    */
   async measureClientRelays(): Promise<void> {
-    if (!this.host && !(await this.loadDevice())) return
+    if (!this.host && !(await this.outbound.load())) return
     this.measuring++
     try {
       if (!this.host) {
@@ -1285,8 +1294,10 @@ export class RemoteHost {
   }
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
-  resume(): void {
-    this.host?.post({ type: 'remote-host:resume' })
+  resume(options?: { retry?: boolean }): void {
+    this.host?.post(
+      options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
+    )
   }
 
   /** Renames a device, settled once persisted and reported; false when it could not. */
@@ -1328,6 +1339,8 @@ export class RemoteHost {
 
   /** What the agent host says needs the user, which devices may be notified of. */
   attention(message: Extract<HostToMain, { type: 'host:attention' }>): void {
+    if (message.kind === 'subscription-expiry')
+      this.expiry = message.items.length ? message : undefined
     const attention = pushedAttention(message)
     if (attention) this.toServer({ type: 'remote-host:attention', attention })
   }
@@ -1343,8 +1356,8 @@ export class RemoteHost {
     activity: Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'],
   ): void {
     if (!this.enabled) return
-    this.liveActivity = activity
-    this.host?.post({ type: 'remote-host:live-activity', activity })
+    this.liveActivity = this.limitScope.apply(activity, this.account)
+    this.host?.post({ type: 'remote-host:live-activity', activity: this.liveActivity })
   }
 
   /** A session was seen, which withdraws its turn's notifications. */
@@ -1487,9 +1500,15 @@ export class RemoteHost {
   }
 
   /** The answer to the device the code's listener was asked about. */
-  answerPairing(codeId: number, add: boolean, name: string): void {
+  answerPairing(codeId: number, add: boolean, name: string, attempt?: string): void {
     if (!this.askers.has(codeId)) return
-    this.host?.post({ type: 'remote-host:pair-answer', codeId, add, name })
+    this.host?.post({
+      type: 'remote-host:pair-answer',
+      codeId,
+      add,
+      name,
+      ...(attempt !== undefined ? { attempt } : {}),
+    })
   }
 
   /**
@@ -1507,7 +1526,7 @@ export class RemoteHost {
   ): Promise<number | null> {
     const epoch = this.daemonEpoch
     const payload = parsePairingLink(link)
-    if (!active() || !(await this.loadDevice()) || !active()) return null
+    if (!active() || !(await this.outbound.load()) || !active()) return null
     const pairId = this.nextPair++
     if (payload)
       this.daemonPairs.set(pairId, {
@@ -1547,7 +1566,7 @@ export class RemoteHost {
     retry?: DaemonRetry,
   ): Promise<number | null> {
     const epoch = this.daemonEpoch
-    if (!active() || !(await this.loadDevice()) || !active()) return null
+    if (!active() || !(await this.outbound.load()) || !active()) return null
     const pairId = this.nextPair++
     this.daemonPairs.set(pairId, { epoch, publicKey: null, active, retry })
     this.hostPairings.set(pairId, listener)
@@ -1572,7 +1591,7 @@ export class RemoteHost {
     model: string,
     listener: HostPairingListener,
   ): Promise<number | null> {
-    if (!(await this.loadDevice())) return null
+    if (!(await this.outbound.load())) return null
     const pairId = this.nextPair++
     this.hostPairings.set(pairId, listener)
     await this.reconcile()
@@ -1874,32 +1893,25 @@ export class RemoteHost {
     })
   }
 
-  /** The device key, loaded once; null when the system cannot decrypt it. */
-  private async loadDevice(): Promise<RemoteIdentity | null> {
-    if (this.device) return this.device
-    try {
-      this.device = await this.deps.deviceKey()
-      this.platform = await this.deps.devicePlatform()
-      this.deviceFailed = false
-      this.ownDeviceId = await this.deriveDeviceId(this.device.privateKey)
-    } catch (error) {
-      log.error('Cannot connect to other hosts without the device key', error)
-      this.deviceFailed = true
-      this.ownDeviceId = null
-    }
-    this.deps.hostsChanged?.()
-    return this.device
-  }
-
-  private async deriveDeviceId(privateKeyBase64: string): Promise<string | null> {
-    try {
-      const raw = Buffer.from(privateKeyBase64, 'base64')
-      if (raw.length !== 32) return null
-      const pair = await importKeyPair(raw)
-      return await derivePublicKeyDeviceId(pair.publicKey)
-    } catch {
-      return null
-    }
+  recoverDeviceKey(
+    active: () => boolean,
+    approved?: DeviceKeyDecryptionError,
+  ): Promise<DeviceKeyResult> {
+    const current = () => !this.quitting && active()
+    const run = this.changes.then(async (): Promise<DeviceKeyResult> => {
+      const result = await this.outbound.recover(current, approved)
+      if (result === 'recovered' || result === 'reset') {
+        // The utility process only takes a device identity at startup.
+        await this.end('stopping')
+        await this.apply()
+      }
+      return result
+    })
+    this.changes = run.then(
+      () => {},
+      () => {},
+    )
+    return run
   }
 
   private async derivePublicKeyHostId(publicKeyBase64: string): Promise<string | null> {
@@ -1917,7 +1929,7 @@ export class RemoteHost {
     try {
       this.identity = await this.deps.identity()
       this.failed = false
-      this.ownHostId = await this.deriveDeviceId(this.identity.privateKey)
+      this.ownHostId = await deriveDeviceId(this.identity.privateKey)
     } catch (error) {
       log.error('Remote access cannot start without its key', error)
       this.identity = null
@@ -1942,7 +1954,7 @@ export class RemoteHost {
   private async begin(): Promise<void> {
     if (this.host || this.quitting) return
     const identity = this.enabled ? await this.loadIdentity() : null
-    const device = await this.loadDevice()
+    const device = await this.outbound.load()
     const forHosts = device !== null && (this.known || this.pairingHosts)
     if (!identity && !forHosts) {
       this.deps.changed?.()
@@ -1989,6 +2001,7 @@ export class RemoteHost {
   /** What the process starts with, each time it starts. */
   private initMessage(): MainToRemoteHost {
     const identity = this.enabled ? this.identity : null
+    const account = this.initAccount()
     this.serving = identity !== null
     this.awaitingRelayProbe = this.relayNodesState !== undefined
     this.unmeasuredRelayNodes = undefined
@@ -2014,17 +2027,24 @@ export class RemoteHost {
       relay: this.initRelay(identity !== null),
       push: this.deps.pushUrl,
       waiting: this.waiting,
-      ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
+      ...(this.liveActivity
+        ? { liveActivity: this.limitScope.apply(this.liveActivity, account) }
+        : {}),
       ...(this.present === null ? {} : { present: this.present }),
       discoverable: this.initDiscoverable(),
-      account: this.initAccount(),
+      account,
       daemonEpoch: this.daemonEpoch,
       twoWay: true,
       directWindowEvents: true,
       ...(this.disconnectedHosts.length > 0 ? { disconnectedHosts: this.disconnectedHosts } : {}),
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
-      ...(this.device
-        ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
+      ...(this.outbound.identity
+        ? {
+            device: {
+              privateKey: this.outbound.identity.privateKey,
+              platform: this.outbound.platform,
+            },
+          }
         : {}),
     }
   }
@@ -2178,6 +2198,7 @@ export class RemoteHost {
   /** The process is gone: its codes, pairings, ports and unanswered requests with it. */
   private lost(): void {
     this.processGeneration++
+    this.outbound.invalidateApproval()
     this.voidCodes()
     for (const pairId of [...this.hostPairings.keys()]) {
       this.finishPairing(pairId, { state: 'failed', reason: 'unreachable' })
@@ -2601,6 +2622,7 @@ export class RemoteHost {
       case 'remote-host:status':
         if (this.host === host && this.serving && isStatus(message.status)) {
           const prevKey = this.ownKey
+          if (!this.latest && this.expiry) this.attention(this.expiry)
           this.latest = message.status
           this.paired = message.status.devices
           this.ownKey = message.status.publicKey

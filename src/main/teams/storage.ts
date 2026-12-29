@@ -129,12 +129,17 @@ export interface StoredList<T> {
   entries: T[]
 }
 
-/** What a list withdraws, by its number, and the digest of what that was once it was seen here. */
-export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string }
+/**
+ * The digest can be filled in while absent. Null means the original was unseen before a
+ * restore, so the withdrawal must stay tied to its number.
+ */
+export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string | null }
 
 export interface StoredOfflineTeamCache {
   /** What was last read, without invite links or safety codes. */
   detail: TeamDetailSnapshot
+  /** Signed chain sequence by resource digest, including versions no project has activated. */
+  resourceHeads?: Record<string, number>
   /** Keyed by `team` or a project id. */
   withdrawals: Record<string, StoredList<StoredWithdrawal>>
   /** Keyed by project id. */
@@ -193,6 +198,14 @@ export interface StoredTeamState {
   method4Confirmation: Method4PreviewConfirmation | null
   deviceResetNotices: TeamDeviceResetNotice[]
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
+  /** A voluntary departure keeps the task run directory but has no removal notice. */
+  leftVoluntarily?: true
+  /** Written before sending a leave. Null scopes it to the team. No receipt is implied. */
+  pendingLeave?: string | null
+  /** Missing after a lost reply. A lead's retained keys cannot grant access on their own. */
+  unconfirmedProjectLeaves?: string[]
+  /** The server confirmed this departure before the local keys could be rewritten. */
+  clearingProject?: string
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
   /** This computer dropped its keys here, so the server may not let it in again on its word. */

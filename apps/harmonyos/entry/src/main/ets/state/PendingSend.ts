@@ -1,6 +1,8 @@
 // A message on its way to a computer, and what is kept of it when no answer comes.
 
+import { HostResponseError } from '../../../../../yuyu_kit/src/main/ets/protocol/HostConnection';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import { withSessionChanges } from './SessionUpdates';
 
 /**
  * A message sent to a session or a Bot. Its `requestId` is kept with what was sent until an answer
@@ -16,6 +18,14 @@ export interface PendingSend {
   options: string;
   /** It went out and no answer came, so it is neither done nor failed. */
   unsure?: boolean;
+  /** The computer started replying. Check the receipt, even if an earlier check came back empty. */
+  replyStarted?: boolean;
+  /** The body is already queued. Only Send now can still be outstanding. */
+  queuedItemId?: string;
+  /** An older computer could not confirm this send. Only the user can put it back in the composer. */
+  needsReview?: boolean;
+  /** Text joined to the first Bot message. Absent for the original alone, null once cleared. */
+  firstFollowUp?: string | null;
 }
 
 /** A failed call's `code` is the computer's own, or the link's as the message. */
@@ -24,7 +34,7 @@ interface FailedCall {
   message: string;
 }
 
-const UNANSWERED: string[] = ['timeout', 'host_restarted', 'host_offline', 'unavailable', 'invalid_message'];
+const UNANSWERED: string[] = ['timeout', 'host_restarted', 'host_offline', 'unavailable'];
 const CHANGED = 'changed';
 
 /** How long to wait before each time the computer is asked, for half an hour in all. */
@@ -35,8 +45,10 @@ export const SEND_CHECK_WAITS_MS: number[] = [0, 2000, 5000, 10000, 30000].conca
  * anything is sent. An answer that cannot be read is one the computer gave.
  */
 export function mayHaveArrived(error: Error): boolean {
+  if (error instanceof HostResponseError) return true;
   const failed = error as FailedCall;
-  return UNANSWERED.includes(failed.code ?? failed.message);
+  return UNANSWERED.includes(failed.code ?? failed.message) ||
+    (failed.code === undefined && failed.message === 'invalid_message');
 }
 
 /** What the user wrote and put in a box: the text but for the white space around it, and the rest by id. */
@@ -51,8 +63,11 @@ export function sentMessage(text: string, attachments: AttachmentRecord[] = [], 
 /** The send of a message: the one without an answer when nothing of it changed, else a new one. */
 export function nextSend(before: PendingSend | undefined, scope: string, message: string, options: string,
   newId: () => string): PendingSend {
-  return before !== undefined && before.scope === scope && before.message === message && before.options === options
-    ? before : { requestId: newId(), scope, message, options };
+  if (!before || before.scope !== scope || before.message !== message || before.options !== options) {
+    return { requestId: newId(), scope, message, options };
+  }
+  // An explicit resend reuses the request ID but takes ownership of the current text again.
+  return before.firstFollowUp === undefined ? before : withSessionChanges(before, { firstFollowUp: undefined });
 }
 
 /**
@@ -61,6 +76,7 @@ export function nextSend(before: PendingSend | undefined, scope: string, message
  * ends with: the computer can refuse that one and still have run the first.
  */
 export function afterFailure(send: PendingSend, error: Error): PendingSend | undefined {
+  if (error instanceof HostResponseError) return { ...send, unsure: true, replyStarted: true };
   if (mayHaveArrived(error)) return { ...send, unsure: true };
   return send.unsure === true ? send : undefined;
 }
@@ -75,8 +91,15 @@ export function savedSend(value: unknown): PendingSend | undefined {
   const send = value as PendingSend;
   if (typeof send.requestId !== 'string' || send.requestId.length === 0 || typeof send.scope !== 'string' ||
     typeof send.message !== 'string' || typeof send.options !== 'string') return undefined;
-  return { requestId: send.requestId, scope: send.scope, message: send.message, options: send.options,
-    unsure: send.unsure === true };
+  const saved: PendingSend = { requestId: send.requestId, scope: send.scope, message: send.message,
+    options: send.options, unsure: send.unsure === true };
+  if (typeof send.queuedItemId === 'string' && send.queuedItemId.length > 0) saved.queuedItemId = send.queuedItemId;
+  if (saved.unsure && send.replyStarted === true) saved.replyStarted = true;
+  if (saved.unsure && send.needsReview === true) saved.needsReview = true;
+  if (saved.unsure && (send.firstFollowUp === null || typeof send.firstFollowUp === 'string')) {
+    saved.firstFollowUp = send.firstFollowUp;
+  }
+  return saved;
 }
 
 /** Asks the computer whether the message with this `requestId` arrived. */
@@ -99,12 +122,13 @@ export function cannotCheck(error: Error): boolean {
  * message is asked again, since it can still be on its way.
  */
 export async function confirmSend(send: PendingSend, check: SendCheck, isCurrent: () => boolean,
-  wait: Pause = pause): Promise<boolean> {
+  wait: Pause = pause, stillPending: () => boolean = isCurrent): Promise<boolean> {
   for (const millis of SEND_CHECK_WAITS_MS) {
     if (millis > 0) await wait(millis);
     if (!isCurrent()) return false;
     try {
-      if (await check(send.scope, send.requestId)) return isCurrent();
+      // A newer poll can stop this loop without invalidating proof for the same request.
+      if (await check(send.scope, send.requestId)) return stillPending();
     } catch (error) {
       if (cannotCheck(error as Error)) return false;
       // Not reached now; asked again.

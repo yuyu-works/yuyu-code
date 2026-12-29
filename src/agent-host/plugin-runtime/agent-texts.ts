@@ -93,6 +93,7 @@ const GRANTS: ReadonlySet<string> = new Set([
 
 /** A command that is run for its output, which takes its place. */
 const RUNS = /!`[^`]+`/g
+const SHELL_FENCE = /^[ \t]*```(!?)[ \t]*\r?$/gm
 /** A line that lets the commands of a workflow run without asking. */
 const RUNS_STEPS = /^[ \t]*\/\/[ \t]*(turbo(?:-all)?)\b/im
 
@@ -206,6 +207,20 @@ export function grantsOf({ kind, name, runs }: AgentText, bytes: Buffer): TextGr
       grants.push({ why, kind: 'runs', what: run.slice(2, -1), basis: run })
     }
   }
+  if (kind === 'skill') {
+    let start: RegExpMatchArray | undefined
+    for (const fence of text.matchAll(SHELL_FENCE)) {
+      if (fence[1]) {
+        start ??= fence
+      } else if (start) {
+        const what = text.slice(start.index! + start[0].length, fence.index).trim()
+        const basis = text.slice(start.index!, fence.index! + fence[0].length)
+        const why = `an agent runs ${short(what)} in it without asking`
+        if (what) grants.push({ why, kind: 'runs', what, basis })
+        start = undefined
+      }
+    }
+  }
   const steps = kind === 'command' ? RUNS_STEPS.exec(text) : null
   if (steps) {
     const why = `its line "// ${steps[1]}" lets an agent run commands without asking`
@@ -248,7 +263,7 @@ interface Field {
   key: string
   /** What follows the colon; '' when that is only a comment. */
   value: string
-  /** The lines that belong to it, without comments and empty ones. */
+  /** Indented lines, including literal text that begins with a hash. */
   below: string[]
 }
 
@@ -278,12 +293,13 @@ function fieldsOf(lines: readonly string[]): Field[] | null {
   const fields: Field[] = []
   for (const line of lines) {
     if (ODD.test(line)) return null
-    if (/^[ \t]*(?:#|$)/.test(line)) continue
+    if (/^[ \t]*$/.test(line) || line.startsWith('#')) continue
     const last = fields.at(-1)
     if (last && BELOW.test(line)) {
       last.below.push(line)
       continue
     }
+    if (line.trimStart().startsWith('#')) continue
     const found = KEY.exec(line)
     if (!found) return null
     fields.push({ key: found[2]!, value: found[3]!.trim().replace(/^#.*$/, ''), below: [] })

@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type Ref } from 'react'
+import { useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { Cancel01Icon, CheckmarkCircle02Icon, LockIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
+import { restoreQuestionCardDraft } from '@shared/card-drafts'
 import type { AgentId, AnsweredQuestion, PermissionOption, ToolEntry } from '@shared/thread'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { emitAppEvent } from '@renderer/app/events'
@@ -8,6 +10,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ExperimentCard, type ExperimentMetric } from '@renderer/components/affect/experiment-card'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { hintOf, useChoiceCard } from './choice-card'
 import { codeSpans, respondToPermission, respondToQuestions } from './helpers'
 import {
@@ -18,7 +21,6 @@ import {
   goTo,
   isAnswered,
   leaveReview,
-  startQuestions,
   toAnswers,
   typeText,
   withDraft,
@@ -82,12 +84,37 @@ export function QuestionCard({
   const guided = useSettingsStore(
     (s) => s.settings.thread.guidedQuestions ?? DEFAULT_SETTINGS.thread.guidedQuestions,
   )
-  const [state, setState] = useState(() => startQuestions(count))
+  const targetSessionId = respondSessionId ?? sessionId
+  const secretIndices = useMemo(
+    () => new Set(questions.flatMap((q, index) => (q.secret ? [index] : []))),
+    [questions],
+  )
+  const [state, setState] = useState<QuestionState>(() =>
+    restoreQuestionCardDraft(
+      readCardDraft(targetSessionId, permission.requestId, secretIndices),
+      count,
+    ),
+  )
+  const touchedRef = useRef(false)
+  const submittedRef = useRef(false)
+  const updateState = (next: QuestionState | ((s: QuestionState) => QuestionState)) => {
+    touchedRef.current = true
+    setState(next)
+  }
+  useEffect(() => {
+    if (!touchedRef.current || submittedRef.current) return
+    writeCardDraft(
+      targetSessionId,
+      permission.requestId,
+      { kind: 'question', ...state },
+      secretIndices,
+    )
+  }, [targetSessionId, permission.requestId, state, secretIndices])
+  useEffect(() => () => flushDraft(targetSessionId), [targetSessionId])
   if (!guided && state.review) setState(leaveReview)
   const review = guided && count > 1 && state.review
   // The question whose own answer row is picked while it is still empty.
   const [ownOpen, setOwnOpen] = useState<number | null>(null)
-  const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
@@ -99,7 +126,11 @@ export function QuestionCard({
     const sent = await send('submit', () =>
       respondToQuestions(targetSessionId, permission.requestId, toAnswers(from)),
     )
-    if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+    if (sent) {
+      submittedRef.current = true
+      clearCardDraft(targetSessionId, permission.requestId)
+      if (focused) emitAppEvent({ kind: 'focus-composer' })
+    }
   }
 
   // The card changes steps in place. Keep keyboard focus on the card (or jump into the own-answer
@@ -113,7 +144,7 @@ export function QuestionCard({
     setOwnOpen(null)
     refocus.current =
       mode === 'edit' || root.current?.contains(document.activeElement) ? mode : false
-    setState(next)
+    updateState(next)
   }
   useEffect(() => {
     const mode = refocus.current
@@ -245,7 +276,7 @@ export function QuestionCard({
               .sort((a, b) => a - b)
             const keepsOwn = ids.includes(OWN)
             setOwnOpen(keepsOwn ? state.step : null)
-            setState((s) =>
+            updateState((s) =>
               withDraft(s, { choices, text: keepsOwn ? (s.drafts[s.step]?.text ?? '') : '' }),
             )
           }}
@@ -261,17 +292,17 @@ export function QuestionCard({
           onWinnerChange={(id) => {
             if (id === OWN) {
               setOwnOpen(state.step)
-              setState((s) => chooseOwn(s, questions[s.step]!))
+              updateState((s) => chooseOwn(s, questions[s.step]!))
             } else if (id === null) {
               setOwnOpen(null)
-              setState((s) => withDraft(s, { choices: [], text: '' }))
+              updateState((s) => withDraft(s, { choices: [], text: '' }))
             } else {
               setOwnOpen(null)
               const chosen = Number(id)
               if (guided && count > 1) {
                 step((s) => advance(choose(s, questions[s.step]!, chosen), true))
               } else {
-                setState((s) => choose(s, questions[s.step]!, chosen))
+                updateState((s) => choose(s, questions[s.step]!, chosen))
               }
             }
           }}
@@ -284,7 +315,7 @@ export function QuestionCard({
                       ? t('question.otherPlaceholder')
                       : t('question.otherTell', { agent: agentName }),
                   value: draft.text,
-                  onChange: (text) => setState((s) => typeText(s, question, text)),
+                  onChange: (text) => updateState((s) => typeText(s, question, text)),
                   secret: question.secret,
                 }
               : undefined
@@ -412,14 +443,26 @@ export function OptionQuestionCard({
   const agentName = botName ?? agent
   const permission = entry.permission!
   const asking = splitQuestion(entry.question ?? '')
-  const [winner, setWinner] = useState<string | null>(null)
   const targetSessionId = respondSessionId ?? sessionId
-  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
-  const root = useRef<HTMLDivElement>(null)
-  const busy = away || answering !== null
   const choices = permission.options.filter(
     (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
   )
+  const [winner, setWinner] = useState<string | null>(() => {
+    const saved = readCardDraft(targetSessionId, permission.requestId)
+    return saved?.kind === 'option' && saved.winner && choices.some((o) => o.id === saved.winner)
+      ? saved.winner
+      : null
+  })
+  const touchedRef = useRef(false)
+  const submittedRef = useRef(false)
+  useEffect(() => {
+    if (!touchedRef.current || submittedRef.current) return
+    writeCardDraft(targetSessionId, permission.requestId, { kind: 'option', winner })
+  }, [targetSessionId, permission.requestId, winner])
+  useEffect(() => () => flushDraft(targetSessionId), [targetSessionId])
+  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
+  const root = useRef<HTMLDivElement>(null)
+  const busy = away || answering !== null
   const elsewhere = permission.options.find((o) => !choices.includes(o)) ?? null
 
   const respond = async (option: PermissionOption | undefined) => {
@@ -428,8 +471,12 @@ export function OptionQuestionCard({
     const sent = await send(option.id, () =>
       respondToPermission(targetSessionId, permission.requestId, option.id),
     )
-    // The answer of the user's own goes on in the composer.
-    if (sent && (focused || option === elsewhere)) emitAppEvent({ kind: 'focus-composer' })
+    if (sent) {
+      submittedRef.current = true
+      clearCardDraft(targetSessionId, permission.requestId)
+      // The answer of the user's own goes on in the composer.
+      if (focused || option === elsewhere) emitAppEvent({ kind: 'focus-composer' })
+    }
   }
 
   return (
@@ -455,7 +502,10 @@ export function OptionQuestionCard({
             description: option.description,
           }))}
           winner={winner}
-          onWinnerChange={setWinner}
+          onWinnerChange={(next) => {
+            touchedRef.current = true
+            setWinner(next)
+          }}
           hint={t('question.hint.one')}
           secondary={
             elsewhere
@@ -519,7 +569,7 @@ export function AnsweredAsk({
               ? t('question.answeredOne')
               : t('question.answered', { answered: given, total: questions.length })}
         </span>
-        {device && <span className="ks-answered__device">· {device}</span>}
+        {device && <span className="ks-answered__device">· {markHidden(device)}</span>}
       </div>
       <ul className="ks-answered__list">
         {questions.map((asked, i) => (

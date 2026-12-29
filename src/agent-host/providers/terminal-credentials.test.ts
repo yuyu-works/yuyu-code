@@ -508,7 +508,7 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     const id = await terminal.add(LOCAL, { authKind: 'none' })
     const moved = await terminal.add(REMOTE, { authKind: 'bearer', key: KEY })
     await terminal.write(id)
-    await terminal.manager().handleProviderMoved(id, moved)
+    await terminal.manager().handleProviderMoved({ fromId: id, toId: moved })
     expect((await terminal.read()).env.ANTHROPIC_AUTH_TOKEN).toBe(KEY)
     await terminal.takeBack(moved)
     expect(await terminal.read()).toEqual(OWN)
@@ -522,7 +522,7 @@ describe('a provider in the terminal configuration of Claude Code', () => {
     const manager = terminal.manager()
     await manager.setDefaultSelection('claude-code', { kind: 'provider', providerId: id })
     const before = await terminal.text()
-    await manager.handleProviderMoved(id, moved)
+    await manager.handleProviderMoved({ fromId: id, toId: moved })
     expect(manager.getConfig('claude-code')).toMatchObject({
       bindings: [{ providerId: moved, terminal: { enabled: true } }],
       defaultSelection: { kind: 'provider', providerId: moved },

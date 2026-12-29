@@ -40,16 +40,23 @@ public struct RemoteDesktopClipboardPart: Hashable, Sendable {
 
   /// Cuts a text to parts, never inside a character's surrogate pair.
   public static func parts(of text: String, id: Int, paste: Bool) -> [Self] {
+    let pieces = Self.pieces(of: text, limit: longestPart)
+    return pieces.enumerated().map {
+      Self(id: id, part: $0.offset, parts: pieces.count, text: $0.element, paste: paste)
+    }
+  }
+
+  fileprivate static func pieces(of text: String, limit: Int) -> [String] {
     let units = Array(text.utf16)
     var pieces: [String] = []
     var at = 0
     while at < units.count {
-      var end = min(at + longestPart, units.count)
+      var end = min(at + limit, units.count)
       if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
       pieces.append(String(decoding: units[at..<end], as: UTF16.self))
       at = end
     }
-    return pieces.enumerated().map { Self(id: id, part: $0.offset, parts: pieces.count, text: $0.element, paste: paste) }
+    return pieces
   }
 }
 
@@ -59,11 +66,13 @@ public struct RemoteDesktopClipboardShare: Sendable {
   public enum Paste: Hashable, Sendable {
     /// The computer pastes what its own clipboard holds.
     case shortcut
+    case type([String])
     case carry([RemoteDesktopClipboardPart])
     case tooLong
   }
 
   private var nextId = 0
+  private var screenLocked = false
   /// The `changeCount` of what the computer's clipboard has too.
   private var both: Int?
   private var comingId = -1
@@ -71,15 +80,33 @@ public struct RemoteDesktopClipboardShare: Sendable {
 
   public init() {}
 
+  /// A lock interrupts both directions, even if another notice replaces it on screen.
+  public mutating func notice(_ code: RemoteDesktopNoticeCode) {
+    switch code {
+    case .screenLocked:
+      screenLocked = true
+      both = nil
+      comingId = -1
+      coming = []
+    case .screenUnlocked:
+      screenLocked = false
+    default: break
+    }
+  }
+
   /// The user pasted. `change` counts what is copied here, and is nil without a text.
   public mutating func paste(change: Int?, read: () -> String?) -> Paste {
     guard let change, change != both else { return .shortcut }
-    // When the user does not let the app read it, they are not asked about the same text again.
+    // Only remember a declined read while sharing is active.
     guard let text = read(), !text.isEmpty else {
-      both = change
+      if !screenLocked { both = change }
       return .shortcut
     }
     guard text.utf16.count <= RemoteDesktopClipboardPart.longestText else { return .tooLong }
+    if screenLocked {
+      // Each UTF-16 unit can take three bytes of a text input's 4 KiB.
+      return .type(RemoteDesktopClipboardPart.pieces(of: text, limit: 1_300))
+    }
     both = change
     defer { nextId += 1 }
     return .carry(RemoteDesktopClipboardPart.parts(of: text, id: nextId, paste: true))
@@ -88,6 +115,7 @@ public struct RemoteDesktopClipboardShare: Sendable {
   /// A part came of what was copied there. Gives the text once it is complete. They come in order,
   /// and a new text ends one that is not complete.
   public mutating func receive(_ part: RemoteDesktopClipboardPart) -> String? {
+    guard !screenLocked else { return nil }
     if part.part == 0 {
       comingId = part.id
       coming = []

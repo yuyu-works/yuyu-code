@@ -72,7 +72,7 @@ struct MarketPublishFlowSheet: View {
           SheetCloseButton()
         }
         ToolbarItem(placement: .principal) {
-          stepHeader
+          stepHeader.modifier(TitleGround(color: Palette.desk))
         }
       }
       .sheet(isPresented: $showingFolderBrowser) {
@@ -238,7 +238,7 @@ struct MarketPublishFlowSheet: View {
       if checking {
         Section {
           HStack(spacing: 12) {
-            DotMatrix(phase: .chase, size: 18, tint: Palette.control)
+            DotMatrix(phase: .chase, size: 18, tint: Palette.ink3)
             Text("Checking \(InstalledList.homeShort(selectedPath ?? ""))…")
               .font(Typography.scaled(14.5, relativeTo: .subheadline))
               .foregroundStyle(Palette.ink2)

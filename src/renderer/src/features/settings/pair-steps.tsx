@@ -7,6 +7,7 @@
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { PAIRING_CONFIRM_TIMEOUT_MS } from '@shared/host-control'
 import { addressText } from '@shared/remote/address'
 import type { DiscoveredHost } from '@shared/remote/discovery'
@@ -18,7 +19,7 @@ import type { PairQuestion } from '@shared/yuyu/pair-approvals'
 import type { LinkTarget } from '@shared/yuyu/pair-link'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Trans } from '@renderer/components/trans'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { countdown } from '@renderer/lib/format'
 import { useSeconds } from '@renderer/lib/use-now'
 import { useAccountStore } from '@renderer/stores/account'
@@ -123,7 +124,8 @@ function Fact({
 
 /** Text from the other computer or a link, kept apart from the words around it. */
 function Given({ text }: { text: string }) {
-  return <bdi title={text}>{shortened(text)}</bdi>
+  const shown = markHidden(text)
+  return <bdi title={shown}>{shortened(shown)}</bdi>
 }
 
 /** The first address, and how many more there are, which opens the rest. */
@@ -632,7 +634,7 @@ export function LinkAddingStep({
   )
   const waiting = (text: string): ReactNode => (
     <span role="status" className="kettu-sd__status">
-      <TurnDots phase="working" className="size-3" />
+      <WaitDots className="size-3" />
       {text}
     </span>
   )
@@ -710,7 +712,7 @@ export function LinkAddingStep({
             <span role="alert">
               {reason === 'unreachable' || isOwnFailure(reason)
                 ? t(`yuyu:pair.failed.${reason}`)
-                : t(`hosts.add.${reason}`, { name: name ?? '' })}
+                : t(`hosts.add.${reason}`, { name: markHidden(name ?? '') })}
             </span>
           }
           actions={

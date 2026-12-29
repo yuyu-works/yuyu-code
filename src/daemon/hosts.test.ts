@@ -1,4 +1,4 @@
-// Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 17 种 BotRemoteCall
+// Headless Daemon Hosts Bot 跨机桥接单测：覆盖 runBotRemoteCall() 对全部 BotRemoteCall
 // 分支的真实 DaemonHostPool 套接字路由、结果映射、错误处理，以及 session.summary 事件转发。
 
 import { EventEmitter } from 'node:events'
@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BotMoveBundle, BotRemoteCall } from '@shared/bots'
+import { REMOTE_BOT_CALLS } from '../main/testing/bot-remote-calls'
 import {
   DEVICE_CALL_TIMEOUT_MS,
   type DeviceCall,
@@ -24,6 +25,7 @@ import type {
 } from '@shared/host-control'
 import type { PairedDevice } from '@shared/remote/device'
 import { encodeRelayBytes } from '@shared/remote/relay'
+import { BOT_MOVE_VERIFIED_SINCE } from '@shared/bot-move'
 import type { HostStatus } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
 import { LOAD_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
@@ -219,7 +221,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
           })
           return
         case 'bots.list':
-          remote.send({ type: 'response', id: msg.id, result: { requests: [] } })
+          remote.send({ type: 'response', id: msg.id, result: { bots: [], requests: [] } })
           return
         case 'bots.checkFolder':
           remote.send({
@@ -227,6 +229,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             id: msg.id,
             result: { ok: true, path: '/Users/dev/repo', name: 'repo' },
           })
+          return
+        case 'sessions.checkSend':
+          remote.send({ type: 'response', id: msg.id, result: { sent: false } })
           return
         case 'sessions.toolSend':
         case 'sessions.toolArchive':
@@ -279,6 +284,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         case 'bots.workRetry':
           remote.send({ type: 'response', id: msg.id, result: true })
           return
+        case 'sessions.botWorkFullAccess':
+          remote.send({ type: 'response', id: msg.id, result: null })
+          return
         case 'sessions.botWorkDelivery':
           remote.send({
             type: 'response',
@@ -306,7 +314,10 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     internal.receiveRemote({
       type: 'remote-host:hosts',
       hosts: [
-        makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+        {
+          ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+          version: BOT_MOVE_VERIFIED_SINCE ?? '99.0.0',
+        },
         makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline'),
       ],
     })
@@ -314,6 +325,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     await vi.waitFor(() => expect(internal.hostPool.openHosts()).toEqual([HOST_ONLINE]))
 
     const allCalls: Record<BotRemoteCall['kind'], BotRemoteCall> = {
+      confirm_full_access: {
+        kind: 'confirm_full_access',
+        hostId: HOST_ONLINE,
+        sessionId: 'work-1',
+        id: 'check-1',
+        holds: true,
+      },
       work_retry: { kind: 'work_retry', hostId: HOST_ONLINE, sessionId: 'work-1', action: 'check' },
       account_context: { kind: 'account_context' },
       list_targets: { kind: 'list_targets' },
@@ -337,6 +355,12 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         },
       },
       check_folder: { kind: 'check_folder', hostId: HOST_ONLINE, path: '/Users/dev/repo' },
+      check_send: {
+        kind: 'check_send',
+        hostId: HOST_ONLINE,
+        sessionId: 'work-remote-1',
+        requestId: 'send-1',
+      },
       send_session: {
         kind: 'send_session',
         hostId: HOST_ONLINE,
@@ -408,6 +432,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         botId: 'bot-1',
         requestId: 'req-1',
       },
+      has_bot: { kind: 'has_bot', hostId: HOST_ONLINE, botId: 'bot-1' },
       count_bot_requests: { kind: 'count_bot_requests', hostId: HOST_ONLINE },
       move_bot: {
         kind: 'move_bot',
@@ -424,11 +449,21 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(21)
+    expect([...kinds].sort()).toEqual(REMOTE_BOT_CALLS)
+    for (const kind of kinds) expect(allCalls[kind].kind).toBe(kind)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])
+      if (kind === 'move_bot' && BOT_MOVE_VERIFIED_SINCE === null) {
+        expect(answer).toMatchObject({ ok: false, code: 'outdated', unsent: true })
+        continue
+      }
       expect(answer.ok, `Daemon runBotRemoteCall(${kind}) 应成功`).toBe(true)
+      if (kind === 'has_bot') expect(answer).toEqual({ ok: true, data: false })
+      if (kind === 'confirm_full_access') expect(answer).toEqual({ ok: true, data: null })
+      if (kind === 'check_send') {
+        expect(answer).toEqual({ ok: true, data: { arrived: false } })
+      }
     }
 
     // 重点断言此前缺失的 7 种分支及对齐后的 send_session / archive_session 行为
@@ -464,13 +499,34 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       data: { id: 'work-copy-1', title: 'User Copy' },
     })
 
+    expect(
+      await hosts.runBotRemoteCall({
+        kind: 'confirm_full_access',
+        hostId: HOST_OFFLINE,
+        sessionId: 'work-1',
+        id: 'check-1',
+        holds: true,
+      }),
+    ).toMatchObject({ ok: false, code: 'offline' })
+    expect(received.filter((r) => r.method === 'sessions.botWorkFullAccess')).toEqual([
+      {
+        method: 'sessions.botWorkFullAccess',
+        params: { sessionId: 'work-1', id: 'check-1', holds: true },
+      },
+    ])
+
     const deliveryRes = await hosts.runBotRemoteCall(allCalls.work_delivery)
     expect(deliveryRes).toEqual({
       ok: true,
       data: { result: 'removed' },
     })
 
-    expect(received.find((r) => r.method === 'sessions.toolSend')?.params).toEqual({
+    expect(received.filter((r) => r.method === 'sessions.checkSend')).toEqual([
+      { method: 'sessions.checkSend', params: { scope: 'work-remote-1', requestId: 'send-1' } },
+    ])
+    const sends = received.filter((r) => r.method === 'sessions.toolSend')
+    expect(sends).toHaveLength(1)
+    expect(sends[0]?.params).toEqual({
       sessionId: 'work-remote-1',
       text: 'Resume task',
       from: { sessionId: 'bot-main-1', title: 'Ops' },
@@ -484,7 +540,9 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       sessionId: 'work-remote-1',
       cascade: true,
     })
-    expect(received.find((r) => r.method === 'bots.moveIn')?.params).toEqual(sampleMoveBundle)
+    expect(received.find((r) => r.method === 'bots.moveIn')?.params).toEqual(
+      BOT_MOVE_VERIFIED_SINCE === null ? undefined : sampleMoveBundle,
+    )
     expect(received.find((r) => r.method === 'sessions.botWorkDelivery')?.params).toEqual({
       sessionId: 'work-remote-1',
       op: 'clean',
@@ -1761,5 +1819,65 @@ describe('Daemon Hosts terminal-host and device-host exit cleanup and call timeo
         endedSessionIds: ['s-orphan'],
       }),
     )
+  })
+
+  it('waits for a starting agent host in externalMcpStatus and never sends rotateToken on timeout', async () => {
+    const hosts = makeDaemonHosts()
+    cleanups.push(() => hosts.stop())
+    const internal = hosts as unknown as HostsTestView
+    const agentView = internal.agent as unknown as ForkedHostTestView<MainToHost, HostToMain> & {
+      waiters: Array<{ resolve: () => void; reject: (err: Error) => void }>
+    }
+    vi.spyOn(agentView, 'spawn').mockResolvedValue(undefined)
+    const startSpy = vi.spyOn(internal.agent, 'start')
+
+    // Idle host must not be started prematurely when waiting for ready.
+    expect(await hosts.externalMcpStatus(false, 200, false, 100)).toBeNull()
+    expect(startSpy).not.toHaveBeenCalled()
+
+    // Starting host that becomes ready before waitForReadyMs succeeds and replies.
+    const child = new FakeForkedChild(4601)
+    agentView.child = child
+    agentView.status = 'starting'
+    const pendingLive = hosts.externalMcpStatus(false, 500, false, 500)
+
+    await Promise.resolve()
+    agentView.status = 'ready'
+    for (const waiter of agentView.waiters.splice(0)) waiter.resolve()
+
+    await vi.waitFor(() =>
+      expect(child.sent).toContainEqual(
+        expect.objectContaining({ type: 'host:external-mcp-status-request' }),
+      ),
+    )
+    const req = child.sent.find(
+      (m) => (m as { type?: string }).type === 'host:external-mcp-status-request',
+    ) as { requestId: number }
+    const liveStatus = {
+      enabled: true,
+      httpEnabled: true,
+      configuredPort: 18998,
+      httpUrl: 'http://127.0.0.1:18998/mcp',
+      httpPort: 18998,
+      httpToken: 'tok_test',
+      httpError: null,
+      bridgeCommand: 'kettu',
+      bridgeArgs: ['mcp', 'connect', 'kettu'],
+      toolCount: 5,
+      activeConnections: 0,
+    }
+    internal.receive({
+      type: 'host:external-mcp-status',
+      requestId: req.requestId,
+      status: liveStatus,
+    })
+    await expect(pendingLive).resolves.toEqual(liveStatus)
+
+    // Starting host that times out never receives rotateToken request.
+    child.sent.length = 0
+    agentView.status = 'starting'
+    const timedOut = await hosts.externalMcpStatus(true, 500, false, 30)
+    expect(timedOut).toBeNull()
+    expect(child.sent).toEqual([])
   })
 })

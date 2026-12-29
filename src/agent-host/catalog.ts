@@ -64,6 +64,7 @@ import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import { POOLSIDE } from './agents/poolside'
+import { PROFER } from './agents/profer'
 import { QODER } from './agents/qoder'
 import { QODER_CN } from './agents/qoder-cn'
 import { QWEN } from './agents/qwen'
@@ -82,8 +83,17 @@ import {
   type InstalledPackage,
 } from './chosen-program'
 import type { AdapterLookup } from './codex-binary'
+import type { AgentConnection } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
-import { findCommand, findCommands, needsShell, type Env } from './find-command'
+import type { HostedContext } from './driver'
+import type { OptionsFreshness } from './agent-manager/options-freshness'
+import {
+  findCommand,
+  findCommands,
+  needsShell,
+  type Env,
+  type FindCommandOptions,
+} from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, tCatalog, tYuyu, type CatalogKey, type HostKey } from './i18n'
 import {
@@ -178,6 +188,9 @@ export type LaunchKind =
 /** How Kettu talks to an agent; each protocol has its driver in `drivers.ts`. */
 export type { AgentProtocol }
 
+/** Whether a harness's model catalog is cached agent-wide or per `(agent, folder)`. */
+export type ModelCatalogScope = 'agent' | 'folder'
+
 /**
  * An interface of the harness's own that an agent runs on in place of the definition's protocol
  * whenever it can. The definition's protocol runs instead for a version of the program outside
@@ -199,6 +212,12 @@ export interface AgentDefinition {
   registryId: string
   /** The plugin that added it, for one that is not Kettu's own. */
   plugin?: NonNullable<AgentStatus['plugin']>
+  /** The account elsewhere an external Bot stands for; no list of agents shows one. */
+  external?: {
+    connect(context: HostedContext): AgentConnection
+    /** It listens for what the assistant sends on its own, so it does not stop while idle. */
+    keepRunning(): boolean
+  }
   /** Variables its process gets and no command line shows, since they may hold secrets. */
   launchEnv?: Readonly<Record<string, string>>
   /** The protocol it speaks; ACP when not given. */
@@ -297,6 +316,16 @@ export interface AgentDefinition {
   /** What Kettu knows of the models it lists, for an agent that picks who does a workflow step. */
   modelNotes?: readonly ModelNote[]
   /**
+   * Whether the harness's model catalog is shared agent-wide or scoped per `(agent, folder)`.
+   * Defaults to `'folder'` via `modelCatalogScopeOf`.
+   */
+  modelCatalogScope?: ModelCatalogScope
+  /**
+   * Custom model-options freshness policy for harnesses that watch external config files or read
+   * models outside a hidden session; defaults to `GENERIC_OPTIONS_FRESHNESS`.
+   */
+  optionsFreshness?: OptionsFreshness
+  /**
    * Shares its sign-in and session history with the vendor's own apps, so signing out and deleting
    * a session say what reaches them (agy 1.5.9 and the Antigravity app).
    */
@@ -376,6 +405,12 @@ export function protocolOf(def: AgentDefinition): AgentProtocol {
   return def.protocol ?? 'acp'
 }
 
+export function modelCatalogScopeOf(
+  def: Pick<AgentDefinition, 'modelCatalogScope'> | undefined,
+): ModelCatalogScope {
+  return def?.modelCatalogScope ?? 'folder'
+}
+
 // Re-exported so a definition is still read from the catalog that lists it.
 export {
   AMP,
@@ -422,6 +457,7 @@ export {
   OPENCODE,
   PI,
   POOLSIDE,
+  PROFER,
   QODER,
   QODER_CN,
   QWEN,
@@ -486,6 +522,7 @@ export function buildCatalog(
     JUNIE,
     MISTRAL_VIBE,
     POOLSIDE,
+    PROFER,
     STAKPAK,
     VTCODE,
     FAST_AGENT,
@@ -497,7 +534,33 @@ export function buildCatalog(
       ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli', needsInstallScript: true } }
       : DOUBAO,
   ]
-  if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
+  if (fakeAgentPath) {
+    // Dev/test override: back listed built-in harnesses with the fake agent while keeping each
+    // harness's own id and name so multi-agent scenarios can run without live credentials.
+    const fakeHarnesses = new Set(
+      (process.env.KETTU_FAKE_HARNESSES ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    )
+    if (fakeHarnesses.size > 0) {
+      const base = fakeAgent(fakeAgentPath)
+      for (let i = 0; i < catalog.length; i++) {
+        const def = catalog[i]!
+        if (fakeHarnesses.has(def.id)) {
+          catalog[i] = {
+            ...base,
+            id: def.id,
+            name: def.name,
+            registryId: def.registryId,
+            ...(def.modelCatalogScope ? { modelCatalogScope: def.modelCatalogScope } : {}),
+            ...(def.optionsFreshness ? { optionsFreshness: def.optionsFreshness } : {}),
+          }
+        }
+      }
+    }
+    catalog.push(fakeAgent(fakeAgentPath))
+  }
   return catalog
 }
 
@@ -784,9 +847,7 @@ export async function installedSpec(
   )
 }
 
-export interface DetectContext {
-  platform: Platform
-  env: Env
+export interface DetectContext extends FindCommandOptions {
   nodeRuntime: NodeRuntime
   binaryOverride: string | null
   node: NodeProbe
@@ -800,7 +861,6 @@ export interface DetectContext {
   manifestRule?: HarnessRule | null
   /** The session router every per-session agent launches through; null in a test without one. */
   sessionRouterPath?: string | null
-  isExecutable(file: string): Promise<boolean>
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
   isFile?(file: string): Promise<boolean>
@@ -1023,6 +1083,13 @@ function cliProblem(
         reason: { kind: 'cannot-run', why: t('detect.why.needsShell', { path: file }) },
       }
     case 'failed':
+      if (def.id === 'profer') {
+        return {
+          detail: problem.reason,
+          detailTemplate: problem.reasonTemplate,
+          reason: { kind: 'cannot-run', why: problem.reason },
+        }
+      }
       if (problem.wrongProgram) {
         return {
           detail: tYuyu('detect.cliWrongProgram', { agent, path: file }),
@@ -1073,7 +1140,9 @@ async function findUserCli(
     return {
       missing: {
         state: 'not-installed',
-        detail: t('detect.cliMissing', { agent: def.name, command: cli.command }),
+        ...(def.id === 'profer'
+          ? { detail: tCatalog(def.install.hint), detailTemplate: template('detect.hint.profer') }
+          : { detail: t('detect.cliMissing', { agent: def.name, command: cli.command }) }),
         reason: { kind: 'not-installed' },
       },
     }
@@ -1632,7 +1701,8 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
     case 'binary': {
       const env = { ...def.env }
       // A harness that runs the user's CLI itself, such as Codex, finds it as the SDK would.
-      if (def.cli && !ctx.binaryOverride) {
+      // An explicit Profer path still has to support the ACP subcommand.
+      if (def.cli && (!ctx.binaryOverride || def.cli.versionProbe === 'profer')) {
         const result = await userCli(def, def.cli, ctx, def.cli.oldest ?? null)
         if ('missing' in result) return result.missing
         const { installed, env: cliEnv, runner, runnerArgs } = result.found

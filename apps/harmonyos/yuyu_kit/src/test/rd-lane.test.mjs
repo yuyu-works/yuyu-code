@@ -432,6 +432,69 @@ test('RD node rejects a foreign viewer, video first, files and mismatched data w
   assert.equal(opened[0].messages.length, 1);
 });
 
+test('a desktop switch refuses a substituted grant before preparing or contacting the node', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, log, grant, rd } = await nodeFixture(t);
+  const target = { node: grant.node, authorization: {} };
+  rd.access.rdApproval = async () => ({ approved: () => true, remember: assert.fail });
+  await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, switchTo: target }),
+    { relay: 'no-node' }, 'reject replacement authorization');
+  assert.deepEqual(log, ['grant']);
+});
+
+test('a desktop switch cannot race a direct or peer path or use a missing approval', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, log, grant, rd } = await nodeFixture(t);
+  const switchTo = { node: grant.node, authorization: grant.authorization };
+  options.host.addresses = [{ host: '192.168.1.2', port: 80 }];
+  options.controlFeatures = [...features, 'p2p-data'];
+  options.openPeer = options.dialer.dialDirect = async () => { log.push('other'); throw new Error(); };
+  const request = { ...rdRequest, switchTo, consent: async () => false };
+  await assert.rejects(ClientDataLane.dial(options, request), { relay: 'declined' });
+  assert.deepEqual(log, ['grant'], 'only the approved node may be tried');
+  rd.access.rdApproval = async () => ({ approved: () => true, remember: assert.fail });
+  const acquire = rd.access.rdGrant;
+  rd.access.rdGrant = async (previous, preferred) => {
+    if (!previous) assert.equal(preferred, grant.node);
+    return acquire(previous);
+  };
+  const lane = await ClientDataLane.dial(options, request);
+  assert.equal(lane.route, 'rdRelay');
+  assert.equal(log.includes('other'), false);
+  lane.close();
+});
+
+test('a full switch target reports only that node in the failure and trace', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  for (const lastRoute of ['rdRelay', undefined]) {
+    const { options, grant, rd } = await nodeFixture(t);
+    const switchTo = { node: grant.node, authorization: grant.authorization };
+    const failures = [];
+    options.lastRoute = lastRoute;
+    options.host.addresses = [address('192.168.1.2')];
+    options.controlFeatures = [...features, 'p2p-data'];
+    options.openPeer = options.dialer.dialDirect = assert.fail;
+    options.trace = { mark() {}, failed: (route, reason) => failures.push([route, reason]) };
+    rd.access.rdApproval = async () => ({ approved: () => true });
+    rd.prepare = async () => 'busy';
+    await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, switchTo }), error => {
+      assert.equal(error.relay, 'busy');
+      assert.equal(error.nodeName, 'Test node');
+      assert.equal(error.direct, undefined, 'a switch did not try a direct connection');
+      assert.equal(error.peer, undefined, 'a switch did not try P2P');
+      return true;
+    });
+    assert.deepEqual(failures, [['rdRelay', 'busy']]);
+  }
+});
+
+test('a switch without node access cannot report an own relay failure', async t => {
+  const { options, grant } = await nodeFixture(t);
+  const switchTo = { node: grant.node, authorization: grant.authorization };
+  options.rd = undefined;
+  await assert.rejects(ClientDataLane.dial(options, { ...rdRequest, switchTo }), { relay: 'no-node' });
+});
+
 test('RD node never prepares without consent and never follows changed authorization', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
   const { rd, grant, options, opened, log } = await nodeFixture(t);

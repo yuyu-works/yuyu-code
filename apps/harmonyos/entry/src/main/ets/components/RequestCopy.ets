@@ -23,13 +23,27 @@ import type { OpenRequest, TaskViewSummary, WorkflowSuggestionItem } from '@yuyu
 import type { NeedItem, PendingSessionAskState } from '../state/RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
+import { formatCount } from '../state/CountWords';
+import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
+import { sessionStrings } from '../theme/SessionStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings';
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeadline, extensionChangeInboxKindLabel } from '../yuyu/YuyuExtensionChangeText';
+import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
+
+export function sessionReasonText(reason: string, lang: AppLanguage): string {
+  switch (reason) {
+    case 'awaiting_permission': return sessionStrings(lang).remoteStatusNeedsApproval;
+    case 'awaiting_question': return sessionStrings(lang).ask;
+    case 'plan_approval': return requestStrings(lang).planReady;
+    case 'auth_required': return homeNewSessionStrings(lang).signInNeeded;
+    default: return projectStrings(lang).needsYouTitle;
+  }
+}
 
 /** Concise one-line headline describing an OpenRequest (for RequestBar & project waiting rows). */
 export function openRequestHeadline(
@@ -72,8 +86,7 @@ export function openRequestHeadline(
       if (e.browserUpload !== undefined) {
         const match = e.browserUpload.url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]+)/);
         const host = match !== null ? match[1] : (e.browserUpload.url || e.targetName);
-        return s.browserUploadTitle
-          .replace('{count}', String(e.browserUpload.files.length))
+        return formatCount(e.browserUpload.files.length, s.browserUploadTitleOne, s.browserUploadTitle)
           .replace('{host}', host);
       }
       if (e.browserTarget === true) {
@@ -131,6 +144,7 @@ export function openRequestHeadline(
     case 'bot_target_access': {
       const e = req.entry?.botTargetAccess;
       if (e === undefined) return '';
+      if (e.unregisterProjectOnly === true) return botRemovalTitle(lang);
       if (e.handoff !== undefined) return handoffTitleText(e.handoff, lang);
       const botName = visibleInlineText(e.botName);
       const target = visibleInlineText(e.requestedProjectName ?? e.hostName);

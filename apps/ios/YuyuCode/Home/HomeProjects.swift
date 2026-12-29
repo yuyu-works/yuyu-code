@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A row of Home's Projects: a project on a computer, or the computer's sessions started without
 /// one, with its parents the latest first.
@@ -8,11 +8,25 @@ struct HomeProject: Identifiable, Equatable {
   /// Nil for No project.
   let project: Project?
   let nodes: [HomeNode]
+  /// The project total includes sessions that Home lists separately in Pinned.
+  let sessionCount: Int
+  var preview: HomePreview<HomeRow>?
+  /// Its workflows that were stopped or whose result went back, the latest first.
+  var workflowHistory: [TaskSummary] = []
+
+  init(host: HostModel, project: Project?, nodes: [HomeNode], sessionCount: Int? = nil) {
+    self.host = host
+    self.project = project
+    self.nodes = nodes
+    self.sessionCount = sessionCount ?? nodes.count
+  }
 
   var id: String { "\(host.id)/\(project?.path ?? ":none")" }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.project == rhs.project && lhs.nodes == rhs.nodes
+      && lhs.sessionCount == rhs.sessionCount && lhs.preview == rhs.preview
+      && lhs.workflowHistory == rhs.workflowHistory
   }
 
   /// Builds one host's project rows: `No project` fixed first (when scratch sessions or tasks exist),
@@ -24,13 +38,26 @@ struct HomeProject: Identifiable, Equatable {
       projects: host.projects,
       noProject: host.noProject
     )
-    return buckets.map { bucket in
-      HomeProject(
-        host: host,
-        project: bucket.project,
-        nodes: bucket.nodes.map { HomeNode(host: host, core: $0) }
-      )
+    let ended = host.tasks.values.filter { $0.archivedAt == nil && $0.inWorkflowHistory(host.summaries) }.map {
+      HomeTreeBuilder.taskNode($0, summaries: host.summaries, index: host.homeIndex)
     }
+    let records = HomeProjectGrouping.rows(homeTree: ended, projects: host.projects, noProject: host.noProject)
+    func record(_ project: Project?) -> [TaskSummary] {
+      (records.first { $0.project?.path == project?.path }?.nodes ?? []).compactMap(\.task)
+        .sorted { ($0.endedAt ?? $0.updatedAt, $0.id) > ($1.endedAt ?? $1.updatedAt, $1.id) }
+    }
+    var rows = buckets.map { bucket in
+      var item = HomeProject(
+        host: host, project: bucket.project, nodes: bucket.nodes.map { HomeNode(host: host, core: $0) })
+      item.workflowHistory = record(bucket.project)
+      return item
+    }
+    if !rows.contains(where: { $0.project == nil }) {
+      var scratch = HomeProject(host: host, project: nil, nodes: [])
+      scratch.workflowHistory = record(nil)
+      if !scratch.workflowHistory.isEmpty { rows.insert(scratch, at: 0) }
+    }
+    return rows
   }
 
   /// No project first, one for each computer that has such sessions, then each computer's
@@ -52,8 +79,20 @@ struct HomeProject: Identifiable, Equatable {
   /// 用于排序比较的纯文本名称（无项目返回空串，由 `isNoProject` 决定归位）。
   var sortName: String { project?.name ?? "" }
 
-  /// Whether this project is pinned on its computer.
-  var isPinned: Bool { project?.pinnedAt != nil }
+  /// When this project (or No project) was pinned; nil when not pinned.
+  var pinnedAt: Double? { project != nil ? project?.pinnedAt : host.noProject?.pinnedAt }
+
+  /// Pin scope for this project (or No project): `.sidebar` for global, else nil when pinned on its computer.
+  var pinScope: PinScope? { project != nil ? project?.pinScope : host.noProject?.pinScope }
+
+  /// Effective pin place when pinned (`nil` when unpinned; `.sidebar` for global, else `.global`).
+  var effectivePinScope: PinScope? {
+    guard pinnedAt != nil else { return nil }
+    return pinScope == .sidebar ? .sidebar : .global
+  }
+
+  /// Whether this project (or No project) is pinned.
+  var isPinned: Bool { pinnedAt != nil }
 
   /// Archived session count for this project (or No project).
   var archivedCount: Int {
@@ -104,7 +143,8 @@ struct HomeProject: Identifiable, Equatable {
 
   /// 展开树折叠态使用的独立运行中会话/任务计数（不受待审批优先级遮蔽）。
   var treeRunningCount: Int {
-    nodes.count { HomeGroup($0) == .running }
+    // Nobody knows how far a workflow is while its computer cannot be reached.
+    nodes.count { HomeGroup($0) == .running && !($0.isTask && host.isCutOff) }
   }
 
   /// 供 `HomeTreeExpansion.resolve` 使用的轻量元数据。
@@ -128,11 +168,12 @@ struct HomeProject: Identifiable, Equatable {
     .flatMap(\.rows)
   }
 
-  /// The rows Home shows of it: the first five, and any other that waits for the user or runs.
-  var visibleRows: [HomeRow] {
-    HomeTreeSessionLimiter.limit(rows) { row in
-      row.nodes.contains { $0.needsYou || HomeGroup($0) == .running }
-    }
+  /// `rows` as they are placed: a running workflow stays right below its conversation. An order set
+  /// by hand gives every row a place of its own.
+  var blocks: [[HomeRow]] { currentSessionSort == .custom ? rows.map { [$0] } : rows.blocks }
+
+  func visibleRows(_ folds: HomeFolds) -> [HomeRow] {
+    preview?.shown(shortened: folds.isShortened(key: foldKey)) ?? []
   }
 
   /// 打开该项目的项目会话页（无项目会话则进入无项目页）。
@@ -144,8 +185,14 @@ struct HomeProject: Identifiable, Equatable {
     }
   }
 
+  var canStartSession: Bool { host.state.isConnected && project?.missing != true }
+
   /// 预选当前主机与项目进入新建会话页。
   @MainActor func startNewSession(in app: AppModel) {
+    guard canStartSession, app.host(host.id) === host, !host.wasRemoved else { return }
+    if let project {
+      guard let current = host.project(project.path), !current.missing, current.archivedAt == nil else { return }
+    }
     app.startNewSession(
       NewSessionTarget(hostId: host.id, projectPath: project?.path, noProject: project == nil))
   }
@@ -159,18 +206,6 @@ struct HomeProject: Identifiable, Equatable {
         do { _ = try await host.client.updateTask(task.id, unread: false) } catch {
           host.actionError = host.words(for: error)
         }
-      }
-    }
-  }
-
-  /// Pins or unpins this project on its host.
-  @MainActor func togglePin() {
-    guard let project else { return }
-    let host = host
-    let nextPinned = project.pinnedAt == nil
-    Task {
-      do { try await host.client.pinProject(project.path, pinned: nextPinned) } catch {
-        host.actionError = host.words(for: error)
       }
     }
   }
@@ -324,7 +359,7 @@ struct HomeProjectContextMenu: View {
       } label: {
         Label("New session", image: .newSession)
       }
-      .disabled(!live || item.project?.missing == true)
+      .disabled(!item.canStartSession)
       Button {
         item.markAllRead()
       } label: {
@@ -334,17 +369,8 @@ struct HomeProjectContextMenu: View {
     }
 
     Section {
+      PinSystemMenuItem(target: PinPickerTarget(subject: .project(host, item.project)), disabled: !live)
       if let project = item.project {
-        Button {
-          item.togglePin()
-        } label: {
-          Label {
-            project.pinnedAt == nil ? Text("Pin project") : Text("Unpin project")
-          } icon: {
-            Image(icon: project.pinnedAt == nil ? .pin : .unpin)
-          }
-        }
-        .disabled(!live)
         FollowMenuItem(subject: .project(hostId: host.id, path: project.path))
       }
 

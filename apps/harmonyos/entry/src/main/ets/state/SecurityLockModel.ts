@@ -1,6 +1,9 @@
 // Pure security & biometric app-lock model shared between the HarmonyOS native store and Node tests.
 // Kept free of HarmonyOS kit imports so timeout, capability, and error-code rules are unit-testable.
 
+import { appLockLaunch } from '../../../../../yuyu_kit/src/main/ets/model/AppLockLaunch';
+export { appLockLaunch };
+
 export type BiometricStatus = 'available' | 'notEnrolled' | 'unsupported' | 'unknown';
 
 export type AuthMethodKind = 'face' | 'fingerprint' | 'pin';
@@ -9,7 +12,7 @@ export type PrimaryAuthKind = 'face' | 'fingerprint' | 'faceAndFingerprint' | 'p
 
 export type AuthAttemptOutcome =
   'success' | 'canceled' | 'failed' | 'timeout' | 'lockedOut' | 'notEnrolled' | 'unsupported' | 'busy' | 'pinExpired' |
-  'error';
+  'saveFailed' | 'privacyFailed' | 'error';
 
 export type ApprovalAuthDecision = 'authenticate' | 'fallback_unavailable' | 'not_enrolled';
 
@@ -55,6 +58,7 @@ export interface SecurityLockPrefs {
 
 export interface SecurityLockSnapshot {
   loaded: boolean;
+  readFailed: boolean;
   confirmFullAccess: boolean;
   enabled: boolean;
   locked: boolean;
@@ -62,6 +66,8 @@ export interface SecurityLockSnapshot {
   timeoutMs: number;
   allowPinFallback: boolean;
   hideInRecents: boolean;
+  windowPrivacyApplied: boolean;
+  windowPrivacyFailed: boolean;
   capability: BiometricCapability;
   lastErrorCode: number;
   /** Increments on every published change so ArkUI toggles resync after cancelled prompts. */
@@ -89,6 +95,7 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
   const prefs = defaultSecurityPrefs();
   return {
     loaded: false,
+    readFailed: false,
     confirmFullAccess: false,
     enabled: prefs.enabled,
     locked: false,
@@ -96,6 +103,8 @@ export function emptySecuritySnapshot(): SecurityLockSnapshot {
     timeoutMs: prefs.timeoutMs,
     allowPinFallback: prefs.allowPinFallback,
     hideInRecents: prefs.hideInRecents,
+    windowPrivacyApplied: false,
+    windowPrivacyFailed: false,
     capability: emptyCapability(),
     lastErrorCode: 0,
     rev: 0,
@@ -194,7 +203,7 @@ export function primaryAuthKind(cap: BiometricCapability, allowPinFallback: bool
 }
 
 export function shouldLockOnLaunch(prefs: SecurityLockPrefs, cap: BiometricCapability): boolean {
-  return prefs.enabled && !hasNoDeviceAuth(cap);
+  return appLockLaunch(prefs.enabled, hasNoDeviceAuth(cap)).locked;
 }
 
 export function shouldLockOnForeground(

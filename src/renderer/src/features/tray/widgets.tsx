@@ -31,7 +31,7 @@ import {
   type TrayWidgetKind,
   type TrayWidgetSize,
 } from '@shared/tray'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { pluginIcon } from '@renderer/features/slots/plugin-icon'
 import { MiniBars } from './bars'
@@ -220,6 +220,7 @@ function SwitchTile({
 
   const iconNode =
     view.tone === 'busy' ? (
+      // color-role: the switch being turned, in the color of switches
       <TurnDots phase="working" className="size-3.5 text-(--tray-accent)" />
     ) : (
       <Glyph icon={view.icon} size={16} />
@@ -336,7 +337,7 @@ function UsageWidget({
           <div className="tray-usage-2x2-head">
             <span>{t('usage.title')}</span>
             {showingLoading ? (
-              <TurnDots phase="working" className="size-2.5" />
+              <WaitDots className="size-2.5" />
             ) : (
               <Glyph icon={ArrowUpRight01Icon} size={12} />
             )}
@@ -382,7 +383,7 @@ function UsageWidget({
       return (
         <div className="tray-tile tray-usage-4x1">
           <div className="tray-bar-left">
-            <TurnDots phase="working" className="size-3" />
+            <WaitDots className="size-3" />
             <span className="tray-bar-title">{t('usage.scanning')}</span>
           </div>
           <div className="tray-skel" style={{ width: 64, height: 18 }} />
@@ -460,7 +461,7 @@ function UsageWidget({
         <div className="tray-card-head">
           <span className="tray-card-head-left">
             <span className="tray-card-title">{t('usage.title')}</span>
-            <TurnDots phase="working" className="size-2.5" />
+            <WaitDots className="size-2.5" />
             <span className="tray-card-age">{t('usage.scanning')}</span>
           </span>
           <button
@@ -569,7 +570,7 @@ function UsageWidget({
       <div className="tray-card-head">
         <span className="tray-card-head-left">
           <span className="tray-card-title">{t('usage.title')}</span>
-          {scanning && <TurnDots phase="working" className="size-2.5" />}
+          {scanning && <WaitDots className="size-2.5" />}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div className="tray-tabs">
@@ -799,13 +800,11 @@ function RoutinesWidget({
   }
 
   const pillClass =
-    summary.kind === 'waiting'
+    summary.kind === 'waiting' || summary.kind === 'running'
       ? 'tray-pill tray-pill--fox'
-      : summary.kind === 'running'
-        ? 'tray-pill tray-pill--accent'
-        : summary.kind === 'failed'
-          ? 'tray-pill tray-pill--danger'
-          : 'tray-pill tray-pill--muted'
+      : summary.kind === 'failed'
+        ? 'tray-pill tray-pill--danger'
+        : 'tray-pill tray-pill--muted'
 
   const iconNode =
     summary.kind === 'running' ? (
@@ -847,13 +846,11 @@ function RoutinesWidget({
           <span
             style={{
               color:
-                summary.kind === 'waiting'
+                summary.kind === 'waiting' || summary.kind === 'running'
                   ? 'var(--tray-fox)'
                   : summary.kind === 'failed'
                     ? 'var(--tray-danger)'
-                    : summary.kind === 'running'
-                      ? 'var(--tray-accent)'
-                      : undefined,
+                    : undefined,
               fontWeight: summary.kind === 'idle' ? undefined : 600,
             }}
           >

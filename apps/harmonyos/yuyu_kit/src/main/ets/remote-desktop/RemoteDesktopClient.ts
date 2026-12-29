@@ -1,6 +1,6 @@
 import type { RemoteDesktopClipboardPart } from './RemoteDesktopClipboard';
 import type { ViewerTrace } from './ViewerTrace';
-import type { RdNode } from '../protocol/RdCatalog';
+import type { RdNode, RdSwitch } from '../protocol/RdCatalog';
 import { encodeHex } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { ClientDataLane, DataLaneCancelled, DataLaneFailure, DataLaneForbidden, DataLaneUnsupported } from './ClientDataLane';
@@ -64,6 +64,43 @@ function displayIndex(value: unknown): value is number {
 
 export type DesktopEvent = Record<string, unknown>;
 
+/** Video only carries the index. A new ID at the same index invalidates the old decoder too. */
+export class RemoteDesktopDisplayTarget {
+  private index?: number;
+  private id?: number;
+  private numbered = false;
+
+  report(index: number, displays: unknown): boolean {
+    const switched = this.index !== index;
+    if (this.index !== undefined && switched) this.numbered = true;
+    if (switched) this.id = undefined;
+    this.index = index;
+    if (Array.isArray(displays) && displays.length) this.numbered = true;
+    const replaced = this.replaced(displays);
+    return switched || replaced;
+  }
+
+  // A status update can replace a monitor, but cannot confirm a selection.
+  replaced(displays: unknown): boolean {
+    if (this.index === undefined || !Array.isArray(displays)) return false;
+    for (const item of displays) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as DesktopEvent;
+      const id = row.id;
+      if (row.index !== this.index || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) continue;
+      const replaced = this.id !== undefined && this.id !== id;
+      this.id = id;
+      return replaced;
+    }
+    return false;
+  }
+
+  accepts(index: number): boolean {
+    // Older hosts may advertise a nonzero index but send the only stream on zero.
+    return this.index === undefined || this.index === index || (!this.numbered && index === 0);
+  }
+}
+
 export interface RemoteDesktopSink {
   trace?: ViewerTrace;
   language?: string;
@@ -71,11 +108,13 @@ export interface RemoteDesktopSink {
   withdraw?: () => void;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
+  onRecoveryDelay?: (ms: number) => void;
   onClose: (error?: Error, hasLine?: boolean) => void;
   attaching?: (id: string, replacing: boolean) => void;
   canReclaim?: (ready: DesktopEvent) => boolean;
   keepViewOnly?: () => void;
   preferred?: RdNode;
+  switchTo?: RdSwitch;
   decoderQueueDepth: () => number;
   nowUs: () => number;
   pluginVersion?: string;
@@ -216,13 +255,13 @@ export class RemoteDesktopBinarySession {
   private readonly lane: ClientDataLane;
   private readonly controlDecoder = new RemoteDesktopControlDecoder();
   private readonly videoDecoder = new RemoteDesktopVideoStreamDecoder();
-  private readonly gate = new RemoteDesktopFrameGate();
+  private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private control?: MuxStream;
   private pending?: PendingViewer;
   private ended = false;
   private mode: RemoteDesktopMode = 'view';
-  private display?: number;
+  private readonly display = new RemoteDesktopDisplayTarget();
   private previousUs = 0;
   private unsubscribe?: () => void;
 
@@ -275,7 +314,7 @@ export class RemoteDesktopBinarySession {
     };
     await ClientDataLane.dial(options, {
       viewerId: newViewerId(), freshId: newViewerId, consent: sink.consent, withdraw: sink.withdraw,
-      language: sink.language, preferred: sink.preferred, hostAnswers, attach,
+      language: sink.language, preferred: sink.preferred, switchTo: sink.switchTo, hostAnswers, attach,
     });
     if (!session) throw new DataLaneCancelled();
     session.activate();
@@ -351,10 +390,7 @@ export class RemoteDesktopBinarySession {
       if (type === 'session.ready' || type === 'displays.changed') {
         const index = message.activeDisplayIndex;
         if (!displayIndex(index)) throw new Error('Invalid desktop display');
-        if (index !== this.display) {
-          this.gate.lost(false);
-          this.display = index;
-        }
+        if (this.display.report(index, message.displays)) this.gate.lost(false);
       }
       if (type === 'session.ready' || type === 'mode.changed') {
         this.mode = message.mode === 'control' ? 'control' : 'view';
@@ -409,7 +445,7 @@ export class RemoteDesktopBinarySession {
       this.previousUs = Math.max(now, this.previousUs);
       this.sendAcks(this.acks.onPacketReceived(packet.seq, this.previousUs,
         REMOTE_DESKTOP_VIDEO_HEADER_BYTES + packet.payload.length, this.sink.decoderQueueDepth()));
-      if (this.display !== undefined && packet.displayIndex !== this.display) continue;
+      if (!this.display.accepts(packet.displayIndex)) continue;
       if (packet.kind === 'config' && !parseAvcConfiguration(packet.payload)) {
         this.gate.lost(false);
         this.requestRecovery();
@@ -421,14 +457,27 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  private requestRecovery(): void {
-    if (this.gate.shouldRequestKeyframe(this.sink.nowUs() / 1000)) {
+  requestRecovery(): void {
+    const now = this.sink.nowUs() / 1000;
+    if (this.gate.shouldRequestKeyframe(now)) {
       this.enqueue({ type: 'video.requestKeyframe' });
+    } else if (this.gate.waitingForKey) {
+      this.sink.onRecoveryDelay?.(this.gate.requestDelayMs(now));
     }
   }
 
   decoderDrained(): void {
     this.sendAcks(this.acks.onDecoderQueueDrained(this.sink.decoderQueueDepth()));
+  }
+
+  // A request made before confirmation could only recover the previous decoder.
+  requestDisplayPicture(): void {
+    this.gate = new RemoteDesktopFrameGate();
+    this.requestRecovery();
+  }
+
+  displayStatus(displays: unknown): void {
+    if (this.display.replaced(displays)) this.gate.lost(false);
   }
 
   decoded(seq: number, decodeMs: number): void {
@@ -482,6 +531,7 @@ export class RemoteDesktopBinarySession {
     await this.send({ type: 'session.setMode', mode });
   }
 
+  setPrivacy(on: boolean): Promise<void> { return this.send({ type: 'session.setPrivacy', on }); }
   takeOver(): Promise<void> { return this.send({ type: 'session.takeOver' }); }
   setQuality(quality: RemoteDesktopQuality): Promise<void> { return this.send({ type: 'session.setQuality', quality }); }
   setLocalCursor(localCursor: boolean): Promise<void> { return this.send({ type: 'session.setLocalCursor', localCursor }); }

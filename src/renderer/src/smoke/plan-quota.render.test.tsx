@@ -1,0 +1,410 @@
+import { OverviewAlertStrip } from '@renderer/features/overview/overview-alerts'
+import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import { SubscriptionControls } from '@renderer/features/usage/subscription-controls'
+import { usePlanQuota } from '@renderer/features/usage/use-plan-quota'
+import { SubscriptionEdits } from '@renderer/features/usage/use-subscription-edit'
+import { monthDay } from '@renderer/lib/format'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { setUsageHostFilter, type UsageViewMode } from '@renderer/stores/usage'
+import { seedStores, settle } from './fixtures'
+
+vi.mock('@shared/yuyu/features', async (original) => ({
+  ...(await original<typeof import('@shared/yuyu/features')>()),
+  SUBSCRIPTION_ACCOUNTS: true,
+}))
+
+const { refresh, list, save } = vi.hoisted(() => ({
+  refresh: vi.fn(),
+  list: vi.fn(),
+  save: vi.fn(),
+}))
+vi.mock('@renderer/lib/host', async (original) => ({
+  ...(await original<typeof import('@renderer/lib/host')>()),
+  hostAt: (hostId: string | null, method: string, params: unknown) => {
+    if (method === 'agents.refreshLimits') return refresh(hostId, params)
+    if (method === 'agents.list') return list(hostId)
+    if (method === 'agents.setSubscription') return save(hostId, params)
+    return new Promise(() => {})
+  },
+}))
+
+afterEach(() => {
+  cleanup()
+  refresh.mockReset()
+  list.mockReset()
+  save.mockReset()
+  setUsageHostFilter(null)
+})
+
+function windowAt(usedPercent: number, observedAt: number): PlanLimit {
+  return {
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent,
+    observedAt,
+    resetsAt: null,
+    state: 'ok',
+  }
+}
+
+it.each([
+  { localRead: 'backs off', fresh: false, expected: 42 },
+  { localRead: 'gets a new reading', fresh: true, expected: 61 },
+])('returns to quota when the local host $localRead', async ({ fresh, expected }) => {
+  seedStores()
+  const now = Date.now()
+  const agent: AgentStatus = {
+    ...useAgentsStore.getState().byId.codex!,
+    account: { kind: 'account', id: 'shared', email: 'team@example.com', label: 'Pro' },
+    subscription: { renews: false },
+  }
+  const local = { ...agent, limits: [windowAt(20, now - 30_000)], limitsError: 'Proxy unavailable' }
+  const remote = { ...agent, limits: [windowAt(42, now)] }
+  useAgentsStore.getState().setAll([local])
+  setHostAgents('studio', [
+    { ...agent, subscription: { renews: false, stopped: { at: now - 90_000 } } },
+  ])
+  refresh.mockResolvedValueOnce(undefined)
+  const { result, rerender } = renderHook((view: UsageViewMode) => usePlanQuota({}, view), {
+    initialProps: 'quota' as UsageViewMode,
+  })
+  await settle()
+  const card = () => result.current.cards[0]!.card
+  const target = card().accountPlan!.target
+  expect(target.hostId).toBe('studio')
+  expect(card().limitsError).toBe('Proxy unavailable')
+
+  refresh.mockImplementationOnce(async () => {
+    setHostAgents('studio', [remote])
+  })
+  await act(async () => result.current.retryCard(card().key, target))
+  expect(refresh).toHaveBeenLastCalledWith('studio', { agentId: agent.id, force: true })
+  expect(card()).toMatchObject({ state: 'ready', rings: [{ percent: 42 }] })
+
+  rerender('usage')
+  refresh.mockImplementationOnce(async () => {
+    if (fresh) useAgentsStore.getState().setOne({ ...agent, limits: [windowAt(61, now + 10_000)] })
+  })
+  rerender('quota')
+  await settle()
+  expect(refresh).toHaveBeenLastCalledWith(null, { agentId: agent.id })
+  // A real local read also takes over error reporting from the remote computer.
+  if (fresh) act(() => setHostAgents('studio', [{ ...remote, limitsError: 'Remote unavailable' }]))
+  expect(card()).toMatchObject({ state: 'ready', rings: [{ percent: expected }] })
+  expect(card().limitsError).toBeUndefined()
+  expect(card().failureTarget).toBeUndefined()
+})
+
+async function activate(button: HTMLElement) {
+  // Let the popover process focus before activation replaces the focused button.
+  await act(async () => button.focus())
+  fireEvent.click(button)
+}
+
+async function press(key: string) {
+  await act(async () => {
+    fireEvent.keyDown(document.activeElement!, { key })
+  })
+}
+
+async function openCalendar(locale: 'en' | 'zh-CN', initial?: string) {
+  seedStores()
+  await applyLanguage(locale)
+  const agent: AgentStatus = {
+    ...useAgentsStore.getState().byId.codex!,
+    account: { kind: 'account', id: 'sample', label: 'Pro', email: 'plan@example.com' },
+    subscription: {
+      renews: false,
+      date: initial ? { day: initial, source: 'user' } : undefined,
+    },
+  }
+  useAgentsStore.getState().setAll([agent])
+  const now = new Date(2028, 2, 10, 12).getTime()
+  const { container } = render(
+    <SubscriptionEdits>
+      <SubscriptionControls
+        plan={{ target: { agent, hostId: null }, subscription: agent.subscription }}
+        name="Sample"
+        now={now}
+        away={false}
+        onSettings={vi.fn()}
+      />
+    </SubscriptionEdits>,
+  )
+  const trigger = container.querySelector<HTMLButtonElement>(
+    initial ? '.k-sub-date' : '.k-sub-more',
+  )!
+  const editButton = () =>
+    screen.getByRole('button', {
+      name: i18n.t(initial ? 'usage:subscription.edit' : 'usage:subscription.fill'),
+    })
+  await activate(trigger)
+  await settle()
+  await activate(editButton())
+  await settle()
+  return { trigger, editButton, now, agent }
+}
+
+function expectDay(day: string) {
+  const button = document.activeElement
+  expect(button?.tagName).toBe('BUTTON')
+  expect(button?.hasAttribute('disabled')).toBe(false)
+  const cell = button?.closest('[role="gridcell"]')
+  expect(cell?.getAttribute('data-day')).toBe(day)
+  expect(cell?.hasAttribute('data-outside')).toBe(false)
+}
+
+it.each(['en', 'zh-CN'] as const)('moves focus through the plan calendar in %s', async (locale) => {
+  const { trigger, editButton } = await openCalendar(locale, '2028-03-01')
+  expectDay('2028-03-01')
+  await press('ArrowLeft')
+  expectDay('2028-02-29')
+  await press('ArrowUp')
+  expectDay('2028-02-22')
+  await press('ArrowDown')
+  expectDay('2028-02-29')
+  await press('ArrowRight')
+  expectDay('2028-03-01')
+  await press('ArrowRight')
+  expectDay('2028-03-02')
+  fireEvent.click(document.activeElement!)
+  expectDay('2028-03-02')
+  await activate(screen.getByRole('button', { name: i18n.t('usage:subscription.cancel') }))
+  expect(document.activeElement).toBe(editButton())
+  await activate(editButton())
+  expectDay('2028-03-01')
+  await press('Escape')
+  await settle()
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(trigger)
+})
+
+it.each(['en', 'zh-CN'] as const)(
+  'focuses today and keeps focus while saving in %s',
+  async (locale) => {
+    const { trigger, now, editButton, agent } = await openCalendar(locale)
+    const check = Promise.withResolvers<AgentStatus[]>()
+    list.mockReturnValue(check.promise)
+    expectDay('2028-03-10')
+    const name = i18n.t('usage:subscription.save', { date: monthDay(now) })
+    await activate(screen.getByRole('button', { name }))
+    expect(editButton().hasAttribute('disabled')).toBe(true)
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+    await press('Escape')
+    await settle()
+    expect(document.activeElement).toBe(trigger)
+    await act(async () => check.resolve([agent]))
+  },
+)
+
+it.each(['after failure', 'during verification'] as const)(
+  'keeps the remote retry when leaving Usage %s',
+  async (when) => {
+    seedStores()
+    await applyLanguage('en')
+    const agent: AgentStatus = {
+      ...useAgentsStore.getState().byId.codex!,
+      account: { kind: 'account', id: when, label: 'Pro', email: 'same@example.com' },
+      subscription: { renews: false },
+    }
+    useAgentsStore.getState().setAll([agent])
+    setHostAgents('studio', [agent])
+    const check = Promise.withResolvers<AgentStatus[]>()
+    list.mockImplementation((id) => (id === 'studio' ? check.promise : [agent]))
+    let offline = true
+    save.mockImplementation(async (id) => {
+      if (id === 'studio' && offline) throw new Error('Offline')
+    })
+
+    async function open(owner = agent, hostId: string | null = null) {
+      setUsageHostFilter(hostId)
+      const page = render(
+        <SubscriptionEdits>
+          <SubscriptionControls
+            plan={{ target: { agent: owner, hostId }, subscription: owner.subscription }}
+            name="Sample"
+            now={Date.now()}
+            away={false}
+            onSettings={vi.fn()}
+          />
+        </SubscriptionEdits>,
+      )
+      await activate(page.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+      await settle()
+      return page
+    }
+
+    const page = await open()
+    await activate(screen.getByRole('switch'))
+    await settle()
+    expect(list).toHaveBeenCalledWith('studio')
+    expect(save.mock.calls).toEqual([[null, { agentId: agent.id, renews: true }]])
+    const row = () => document.querySelector('.k-sub-date')!.textContent
+    expect(row()).toContain('Saving…')
+    if (when === 'during verification') page.unmount()
+    await act(async () => check.resolve([agent]))
+    if (when === 'after failure') {
+      expect(screen.getByRole('alert').textContent).toContain('Studio')
+      page.unmount()
+    }
+
+    const back = await open()
+    expect(screen.getByRole('alert').textContent).toContain('Studio')
+    expect(screen.getByRole('alert').textContent).toContain('Not saved on: Studio.')
+    await activate(back.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+    expect(row()).toContain('Not saved on: Studio')
+    await activate(back.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+    const retry = () => screen.getByRole('button', { name: i18n.t('usage:error.retry') })
+    expect(retry().hasAttribute('disabled')).toBe(false)
+    expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'studio'])
+    back.unmount()
+
+    const other = { ...agent, account: { ...agent.account!, id: 'other' } }
+    useAgentsStore.getState().setAll([other])
+    const switched = await open(other)
+    expect(screen.queryByRole('alert')).toBeNull()
+    switched.unmount()
+    useAgentsStore.getState().setAll([agent])
+    const remote = await open(agent, 'studio')
+    expect(screen.queryByRole('alert')).toBeNull()
+    remote.unmount()
+
+    const original = await open()
+    if (when === 'after failure') {
+      offline = false
+      await activate(retry())
+      await settle()
+      expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'studio', 'studio'])
+    } else {
+      await activate(screen.getByRole('button', { name: i18n.t('usage:banner.dismiss') }))
+      expect(save).toHaveBeenCalledTimes(2)
+    }
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(row()).not.toContain('Not saved')
+    original.unmount()
+    await open()
+    expect(screen.queryByRole('alert')).toBeNull()
+  },
+)
+
+it('names a disconnected computer without sending it a request', async () => {
+  seedStores()
+  await applyLanguage('zh-CN')
+  const agent: AgentStatus = {
+    ...useAgentsStore.getState().byId.codex!,
+    account: { kind: 'account', id: 'pending', label: 'Pro', email: null },
+    subscription: { renews: false },
+  }
+  useAgentsStore.getState().setAll([agent])
+  const status = useHostsStore.getState().status!
+  const connect = (online: boolean) =>
+    useHostsStore.setState({
+      status: {
+        ...status,
+        hosts: status.hosts!.map((host) =>
+          host.id === 'build'
+            ? {
+                ...host,
+                name: 'MacBook Air',
+                deviceName: 'MacBook Air',
+                connection: online ? { state: 'online', peer: true } : { state: 'offline' },
+              }
+            : host,
+        ),
+      },
+    })
+  connect(false)
+  setHostAgents('build', [agent])
+  list.mockResolvedValue([agent])
+  const page = render(
+    <SubscriptionEdits>
+      <SubscriptionControls
+        plan={{ target: { agent, hostId: null }, subscription: agent.subscription }}
+        name="Sample"
+        now={Date.now()}
+        away={false}
+        onSettings={vi.fn()}
+      />
+    </SubscriptionEdits>,
+  )
+  const toggle = () => activate(page.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+  await toggle()
+  await activate(screen.getByRole('switch'))
+  await settle()
+  expect(list).not.toHaveBeenCalledWith('build')
+  expect(screen.getByRole('alert').textContent).toContain(
+    '没连上，没存到：MacBook Air。连上以后再重试。',
+  )
+  expect(
+    screen.getByRole('button', { name: i18n.t('usage:error.retry') }).hasAttribute('disabled'),
+  ).toBe(true)
+  await toggle()
+  const row = () => page.container.querySelector('.k-sub-date')!.textContent
+  expect(row()).toContain('没存到：MacBook Air')
+  act(() => connect(true))
+  await toggle()
+  const retry = screen.getByRole('button', { name: i18n.t('usage:error.retry') })
+  expect(retry.hasAttribute('disabled')).toBe(false)
+  expect(save).toHaveBeenCalledTimes(1)
+  await activate(retry)
+  await settle()
+  expect(save.mock.calls.map(([id]) => id)).toEqual([null, 'build'])
+  expect(row()).not.toContain('没存到')
+})
+
+it('keeps the sidebar and overview clear when subscription notices are off', async () => {
+  seedStores()
+  await applyLanguage('en')
+  useAgentsStore.getState().setAll([
+    {
+      ...useAgentsStore.getState().byId.codex!,
+      name: 'Codex',
+      account: { kind: 'account', id: 'off', label: 'Pro', email: null },
+      subscription: { renews: false, stopped: { at: Date.now() } },
+    },
+  ])
+  expect(renderHook(() => useSubscriptionNotices()).result.current).toEqual([])
+  expect(render(<OverviewAlertStrip hostFilter={null} />).container.textContent).not.toContain(
+    'Codex’s subscription stopped',
+  )
+})
+
+it('formats English days remaining and separates simultaneous save errors', async () => {
+  seedStores()
+  await applyLanguage('en')
+  const agent: AgentStatus = {
+    ...useAgentsStore.getState().byId.codex!,
+    account: { kind: 'account', id: 'mixed', label: 'Pro', email: null },
+    subscription: { renews: false, date: { day: '2028-04-05', source: 'estimated' } },
+  }
+  useAgentsStore.getState().setAll([agent])
+  setHostAgents('studio', [agent])
+  setHostAgents('build', [agent])
+  list.mockResolvedValue([agent])
+  save.mockImplementation(async (id) => {
+    if (id === 'studio') throw new Error('Unavailable')
+  })
+  const page = render(
+    <SubscriptionEdits>
+      <SubscriptionControls
+        plan={{ target: { agent, hostId: null }, subscription: agent.subscription }}
+        name="Sample"
+        now={new Date(2028, 2, 10, 12).getTime()}
+        away={false}
+        onSettings={vi.fn()}
+      />
+    </SubscriptionEdits>,
+  )
+  expect(page.container.querySelector('.k-sub-date small')?.textContent).toBe('26 days left')
+  await activate(page.container.querySelector<HTMLButtonElement>('.k-sub-more')!)
+  await activate(screen.getByRole('switch'))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toContain(
+    'Not saved on: Studio. Not connected, so not saved on: Build box.',
+  )
+})

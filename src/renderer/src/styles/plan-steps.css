@@ -7,7 +7,7 @@
 .ui-atrc.ks-plan-trail {
   --ui-atrc-card: var(--popover);
   --ui-atrc-hover: transparent;
-  --ui-atrc-accent: var(--thread-trail);
+  --ui-atrc-accent: var(--thread-fox);
   --ui-atrc-badge: var(--attention);
   --ks-steps-quiet: var(--text-tertiary);
   cursor: default;
@@ -177,7 +177,7 @@
   font-weight: var(--weight-medium);
 }
 .ks-plan-ring {
-  --ks-steps-now: var(--thread-trail);
+  --ks-steps-now: var(--thread-fox);
 }
 .ks-plan-ring[data-tone='waiting'] {
   --ks-steps-now: var(--attention-dot);

@@ -12,10 +12,12 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -26,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 
 // ============================================================================
@@ -239,7 +242,11 @@ sealed class BotGrant {
             is Folder -> name?.takeIf { it.isNotEmpty() } ?: lastPathComponent(path)
             is Computer -> hostName?.takeIf { it.isNotEmpty() } ?: hostId.orEmpty()
             is Ssh -> name?.takeIf { it.isNotEmpty() } ?: serverId
-            is McpTool -> if (server.isNotBlank()) "$server · $tool" else tool
+            is McpTool -> when {
+                server == YuyuBrand.MCP_SERVER -> YuyuBrand.builtinToolTitle(tool, HostMessage.showsChinese())
+                server.isNotBlank() -> "$server · $tool"
+                else -> tool
+            }
         }
 
     val isFullAccess: Boolean
@@ -1697,8 +1704,18 @@ data class BotMemoryProposal(
     val title: String = "",
     val description: String = "",
     val createdAt: Double = 0.0,
+    val body: String? = null,
+    val bodyIncomplete: Boolean = false,
+    val action: String? = null,
+    val targetTitle: String? = null,
+    val digest: String? = null,
 ) {
     val id: String get() = "$sessionId:$entryId"
+    val reviewBody: String?
+        get() = body?.takeIf {
+            !bodyIncomplete && it.isNotBlank() && !digest.isNullOrBlank() &&
+                (action == "remember" || (action == "update" && !targetTitle.isNullOrBlank()))
+        }
 }
 
 /** Archive returned by `bots.export` containing Bot config, ROLE.md, chats, memory, and space. */
@@ -1886,6 +1903,7 @@ data class BotTargetAccessEntry(
     val existingProjects: List<String> = emptyList(),
     val reason: String = "",
     val level: BotGrantLevel? = null,
+    @Serializable(with = HandoffAskSerializer::class)
     val handoff: HandoffAsk? = null,
     val expiresAt: Double = 0.0,
     val outcome: BotTargetAccessOutcome? = null,
@@ -1906,6 +1924,9 @@ data class BotTargetAccessEntry(
         val name: String = "",
         val handle: String = "",
         val text: String = "",
+        /** UTF-16 units in the whole job. Only older hosts omit this. */
+        val textLength: Int? = null,
+        val external: JsonElement? = null,
     ) {
         val targetLabel: String
             get() {
@@ -1921,6 +1942,18 @@ data class BotTargetAccessEntry(
     }
 
     val requestedLevel: BotGrantLevel get() = level ?: BotGrantLevel.READ
+}
+
+// Keep malformed lengths distinct from an old card, without losing the ability to decline it.
+private object HandoffAskSerializer : JsonTransformingSerializer<BotTargetAccessEntry.HandoffAsk>(
+    BotTargetAccessEntry.HandoffAsk.serializer(),
+) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject) return element
+        val length = element["textLength"] ?: return element
+        if (length is JsonPrimitive && !length.isString && length.content.toIntOrNull() != null) return element
+        return JsonObject(element + ("textLength" to JsonPrimitive(-1)))
+    }
 }
 
 /** Decision sent to `sessions.answerBotSshAccess`. */
@@ -2051,6 +2084,7 @@ data class BotWorkRequestEntry(
     val toolKind: ToolEntry.Kind = ToolEntry.Kind.OTHER,
     val locations: List<ToolEntry.Location> = emptyList(),
     val rawInput: String? = null,
+    val commandInput: String? = null,
     /** The lists of the access it asks for; empty where it asks for none or its computer sent no list. */
     val content: List<ToolContent> = emptyList(),
     val permission: PendingPermission? = null,

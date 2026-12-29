@@ -86,7 +86,10 @@ import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlace
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
 import java.util.Locale
 import kotlin.math.abs
@@ -255,7 +258,7 @@ fun BotAvatarView(
             !showStatusDot -> null
             offline -> colors.disabled
             status == BotStatus.NEEDS_YOU -> colors.attDot
-            status == BotStatus.RUNNING -> colors.online
+            status == BotStatus.RUNNING -> colors.fox
             status == BotStatus.PAUSED -> colors.disabled
             status == BotStatus.IDLE && unread -> colors.control
             status == BotStatus.IDLE && showReadyDot -> colors.online
@@ -581,16 +584,16 @@ fun BotWorkAttributionChip(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(5.dp))
-                .background(colors.primaryBg)
+                .background(colors.subtle)
                 .padding(horizontal = 5.dp, vertical = 1.5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Bot, size = 10.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Bot, size = 10.dp, tint = colors.ink2)
             Text(
                 text = handleText,
                 style = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                color = colors.primaryInk,
+                color = colors.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -626,7 +629,7 @@ fun botRequestStatusColors(status: BotRequestStatus): Triple<String, Color, Colo
     val colors = Palette.colors
     return when (status) {
         BotRequestStatus.WaitingUser -> Triple(YuyuStrings.t("Needs approval"), colors.attTint, colors.att)
-        BotRequestStatus.Running -> Triple(YuyuStrings.t("Running"), colors.primaryBg, colors.primaryInk)
+        BotRequestStatus.Running -> Triple(YuyuStrings.t("Running"), colors.attTint, colors.att)
         BotRequestStatus.Received,
         BotRequestStatus.Queued,
         -> Triple(YuyuStrings.t("Queued"), colors.subtle, colors.ink2)
@@ -850,8 +853,8 @@ fun BotDispatchCard(
 
             // Optional brief error or summary note
             val errorText = request?.shownError?.takeIf { it.isNotBlank() } ?: entry.error?.takeIf { it.isNotBlank() }
-            val noteText = errorText ?: request?.shownSummary?.takeIf { it.isNotBlank() }
-                ?: entry.summary?.takeIf { it.isNotBlank() }
+            val noteText = errorText ?: (request?.shownSummary?.takeIf { it.isNotBlank() } ?: entry.summary)
+                ?.let { ReplyCard.plain(it) }?.takeIf { it.isNotBlank() }
             if (noteText != null) {
                 if (errorText != null) {
                     SelectionContainer {
@@ -908,10 +911,10 @@ fun BotHandoffRow(
             modifier = Modifier
                 .size(26.dp)
                 .clip(RoundedCornerShape(percent = 26))
-                .background(colors.primaryBg),
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.primaryInk)
+            YuyuIconView(icon = YuyuIcon.Bot, size = 14.dp, tint = colors.iconInk)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
@@ -939,7 +942,7 @@ fun BotHandoffRow(
                     color = statusTint,
                 )
             }
-            val body = entry.summary?.takeIf { it.isNotBlank() } ?: entry.prompt
+            val body = entry.summary?.let { ReplyCard.plain(it) }?.takeIf { it.isNotBlank() } ?: entry.prompt
             if (body.isNotBlank()) {
                 Text(
                     text = body,
@@ -1062,9 +1065,9 @@ fun BotChangeTimelineCard(
                 if (model.widerThanProposer) {
                     BotMiniTag(
                         text = YuyuStrings.t("Wider than proposer"),
-                        fg = colors.att,
-                        bg = colors.attTint,
-                        border = colors.attRing,
+                        fg = colors.warning,
+                        bg = colors.warningTint,
+                        border = colors.warning.copy(alpha = 0.3f),
                     )
                 }
             }
@@ -1293,8 +1296,10 @@ private fun BotSortChoiceItem(
 @Composable
 internal fun BotActionSheet(
     item: ScopedBotItem,
+    pinSpec: PinMenuSpec,
     onDismiss: () -> Unit,
-    onTogglePin: () -> Unit,
+    onOpenPinPlaces: () -> Unit,
+    onPinDirect: (PinPlace?) -> Unit,
     onTogglePersonalAgent: (() -> Unit)? = null,
     onOpenChat: () -> Unit,
     onOpenChannels: (() -> Unit)? = null,
@@ -1354,15 +1359,31 @@ internal fun BotActionSheet(
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
 
-            BotSheetActionRow(
-                icon = if (item.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
-                label = if (item.isPinned) YuyuStrings.t("Unpin Bot") else YuyuStrings.t("Pin Bot"),
-                iconTint = if (item.isPinned) colors.ink2 else colors.usageOrange,
-                onClick = {
-                    onTogglePin()
-                    onDismiss()
-                },
-            )
+            when (pinSpec) {
+                is PinMenuSpec.PlainToggle -> {
+                    BotSheetActionRow(
+                        icon = if (pinSpec.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
+                        label = if (pinSpec.isPinned) YuyuStrings.t("Unpin") else YuyuStrings.t("Pin"),
+                        iconTint = colors.ink2,
+                        onClick = {
+                            onDismiss()
+                            onPinDirect(if (pinSpec.isPinned) null else pinSpec.targetPlace)
+                        },
+                    )
+                }
+                is PinMenuSpec.Places -> {
+                    BotSheetActionRow(
+                        icon = YuyuIcon.Pin,
+                        label = YuyuStrings.t("Pin"),
+                        iconTint = if (item.isPinned) colors.control else colors.ink2,
+                        trailingIcon = YuyuIcon.ChevronRight,
+                        onClick = {
+                            onDismiss()
+                            onOpenPinPlaces()
+                        },
+                    )
+                }
+            }
             if (isOnline && onTogglePersonalAgent != null) {
                 BotSheetActionRow(
                     icon = YuyuIcon.Sparkles,
@@ -1371,7 +1392,6 @@ internal fun BotActionSheet(
                     } else {
                         YuyuStrings.t("Set as Personal Assistant")
                     },
-                    iconTint = if (item.isPersonalAgent) colors.ink2 else colors.primaryInk,
                     onClick = {
                         onTogglePersonalAgent()
                         onDismiss()
@@ -1444,8 +1464,10 @@ private fun BotSheetActionRow(
     label: String,
     iconTint: Color = Palette.colors.ink2,
     textColor: Color = Palette.colors.ink,
+    trailingIcon: YuyuIcon? = null,
     onClick: () -> Unit,
 ) {
+    val colors = Palette.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1456,6 +1478,14 @@ private fun BotSheetActionRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         YuyuIconView(icon = icon, size = 18.dp, tint = iconTint)
-        Text(text = label, style = YuyuType.body, color = textColor)
+        Text(
+            text = label,
+            style = YuyuType.body,
+            color = textColor,
+            modifier = Modifier.weight(1f),
+        )
+        if (trailingIcon != null) {
+            YuyuIconView(icon = trailingIcon, size = 14.dp, tint = colors.faint)
+        }
     }
 }

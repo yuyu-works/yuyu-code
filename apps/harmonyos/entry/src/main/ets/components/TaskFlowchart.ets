@@ -1,291 +1,415 @@
-// Interactive pan/zoom DAG flowchart for Workflow Tasks, ported 1:1 from
-// Kettu for iOS TaskFlowchart.swift.
-// Uses computeTaskFlowLayout & computeTaskStepFacts from @yuyu/kit to draw
-// dotted grid, rounded orthogonal arrows, dashed back-loop arrows, join dots,
-// early-end stubs, end caps, positioned step cards with halos & TurnDots,
-// and liquid-glass zoom/fit controls.
+// A workflow's steps as a chart on a dotted card, from the conversation that started it down to
+// where its result goes: who does each and how it stands, with the arrows between them, those back
+// dashed at the side with how often they may be taken. It is as high as it needs, since the page
+// scrolls; one wider than the page moves sideways, and a pinch sizes it. A step opens its session,
+// and one that has not started the choice of who does it.
 
 import {
-  computeTaskFlowLayout,
-  computeTaskStepFacts,
-  isNoteOnlyReview,
-  TASK_FLOW_BACK_LABEL_GAP,
-  TASK_FLOW_BACK_LABEL_WIDTH,
-  TASK_FLOW_END_SIZE,
-  taskFlowBackLabelHeight,
-  workflowOutcomeDisplayName,
-  workflowOutcomeName,
-  workflowStepDisplayName,
+  computeTaskFlowLayout, computeTaskStepFacts, modelNameOnly, isNoteOnlyReview, latestWorkflowRound, TASK_FLOW_BACK_LABEL_WIDTH, TASK_FLOW_END_SIZE,
+  taskFlowEdgeLabelRect, taskFlowPageMetrics, workflowOutcomeName,
 } from '@yuyu/kit';
 import type {
-  ArrowView,
-  RoundView,
-  TaskEnd,
-  TaskFlowEdge,
-  TaskFlowEndBox,
-  TaskFlowLayoutResult,
-  TaskFlowNodeBox,
-  TaskFlowOut,
-  TaskFlowPoint,
-  TaskNeedSummary,
-  TaskStepFacts,
-  TaskViewSummary,
-  WorkflowStep,
+  ModelWords, RoundView, TaskEnd, TaskFlowEdge, TaskFlowEndBox, TaskFlowLayoutResult, TaskFlowNodeBox, TaskFlowOut, TaskFlowPoint,
+  TaskNeedSummary, TaskViewSummary, WorkflowStep,
 } from '@yuyu/kit';
-import type { AppStore } from '../state/AppStore';
+import { SYSTEM_REDUCE_MOTION_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
+import { withAlpha } from '../theme/PullColors';
 import type { AppLanguage } from '../theme/Strings';
-import {
-  formatCompactDuration,
-  workflowCopy,
-} from '../theme/WorkflowStrings';
-import { YuyuIcon } from './YuyuIcon';
+import { edgeName, workflowBackWords, workflowStepEnd } from '../yuyu/YuyuWorkflowPage';
+import type { WorkflowBackWords, WorkflowStepEnd, WorkflowStepRow } from '../yuyu/YuyuWorkflowPage';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { workflowSourceIcon, workflowSourceName } from '../yuyu/YuyuWorkflowSource';
+import type { WorkflowSource } from '../yuyu/YuyuWorkflowSource';
+import { DottedGround } from './DottedGround';
 import { TurnDots } from './TurnDots';
+import type { AppStore } from '../state/AppStore';
+import { ModelNameLine } from './ComposerParts';
+import { WorkflowWhoMark } from './WorkflowCardParts';
+import { YuyuIcon } from './YuyuIcon';
 
-const MIN_SCALE: number = 0.45;
-const MAX_SCALE: number = 1.65;
-const CORNER_RADIUS: number = 8;
+const NODE_HEIGHT: number = 96;
+const CORNER: number = 10;
+/** The middle of the pill the chart starts at, and its lower edge. */
+const START_Y: number = 38;
+const START_FOOT: number = 56;
+const PILL_WIDE: number = 262;
 
-function drawRoundedPolyline(ctx: CanvasRenderingContext2D, pts: TaskFlowPoint[]): void {
-  if (pts.length < 2) return;
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length - 1; i++) {
-    const prev = pts[i - 1];
-    const curr = pts[i];
-    const next = pts[i + 1];
-    const dx1 = curr.x - prev.x;
-    const dy1 = curr.y - prev.y;
-    const len1 = Math.hypot(dx1, dy1);
-    const dx2 = next.x - curr.x;
-    const dy2 = next.y - curr.y;
-    const len2 = Math.hypot(dx2, dy2);
-    if (len1 < 0.5 || len2 < 0.5) {
-      ctx.lineTo(curr.x, curr.y);
-      continue;
-    }
-    const r = Math.min(CORNER_RADIUS, len1 / 2, len2 / 2);
-    const p1x = curr.x - (dx1 / len1) * r;
-    const p1y = curr.y - (dy1 / len1) * r;
-    const p2x = curr.x + (dx2 / len2) * r;
-    const p2y = curr.y + (dy2 / len2) * r;
-    ctx.lineTo(p1x, p1y);
-    ctx.quadraticCurveTo(curr.x, curr.y, p2x, p2y);
+@Component
+struct FlowNode {
+  @Prop row: WorkflowStepRow;
+  @Prop model: ModelWords;
+  @Prop place: number = 1;
+  @Prop now: number = 0;
+  @Prop hint: string = '';
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
+  @Prop reduceMotion: boolean = false;
+  onTap: () => void = () => {};
+
+  private ahead(): boolean {
+    return this.row.look === 'ahead';
   }
-  const last = pts[pts.length - 1];
-  ctx.lineTo(last.x, last.y);
-  ctx.stroke();
+
+  private current(): boolean {
+    return !this.ahead() && this.row.look !== 'done';
+  }
+
+  private end(): WorkflowStepEnd {
+    return workflowStepEnd(this.row, this.now, this.lang);
+  }
+
+  private words(): string {
+    return this.ahead() ? returnCopy(this.lang).unstarted : this.end().text;
+  }
+
+  private tagInk(): string {
+    switch (this.end().tone) {
+      case 'ok': return this.palette.success;
+      case 'att': return this.palette.att;
+      case 'danger': return this.palette.danger;
+      default: return this.palette.ink2;
+    }
+  }
+
+  private tagGround(): string {
+    switch (this.end().tone) {
+      case 'ok': return this.palette.successTint;
+      case 'att': return this.palette.attTint;
+      case 'danger': return this.palette.dangerTint;
+      default: return this.palette.subtle;
+    }
+  }
+
+  build() {
+    Row({ space: 11 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        WorkflowWhoMark({
+          who: this.row.who, markSize: 15, faded: this.ahead(), palette: this.palette, isDark: this.isDark,
+        });
+      }
+      .width(28)
+      .height(28)
+      .borderRadius(8)
+      .backgroundColor(this.palette.subtle);
+      Column() {
+        Text(String(this.place).padStart(2, '0') + ' ' + this.row.name)
+          .fontSize(15)
+          .maxFontScale(1)
+          .lineHeight(24)
+          .fontWeight(this.ahead() ? FontWeight.Medium : 600)
+          .fontColor(this.ahead() ? this.palette.ink3 : this.palette.ink)
+          .fontFeature("'tnum' 1")
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.model.name.length > 0) {
+          ModelNameLine({
+            words: this.model, agentName: this.row.under, textSize: 13,
+            nameColor: this.palette.ink3, originColor: this.palette.ink3, dotted: true,
+          });
+        } else {
+          Text(this.row.under)
+            .fontSize(13)
+            .maxFontScale(1)
+            .lineHeight(18)
+            .fontColor(this.palette.ink3)
+            .fontFeature("'tnum' 1")
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        Row({ space: 4 }) {
+          if (this.row.look === 'done') {
+            YuyuIcon({ icon: 'check', iconSize: 13, lineWidth: 2.2, tint: this.tagInk() });
+          }
+          if (this.end().dots) {
+            TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 12, reduceMotion: this.reduceMotion });
+          }
+          if (this.words().length > 0) {
+            Text(this.words())
+              .fontSize(12)
+              .maxFontScale(1)
+              .fontWeight(this.ahead() ? FontWeight.Normal : 600)
+              .fontColor(this.tagInk())
+              .fontFeature("'tnum' 1")
+              .maxLines(1);
+          }
+        }
+        .height(22)
+        .padding({ left: 8, right: 8 })
+        .borderRadius(7)
+        .backgroundColor(this.tagGround())
+        .margin({ top: 5 });
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Top)
+    // The border lies inside, so the words stay where they are as it grows.
+    .padding(this.current() ? 10 : 11.5)
+    .backgroundColor(this.palette.card)
+    .border({ width: this.current() ? 2 : 0.5, color: this.current() ? this.palette.control : this.palette.line })
+    .borderRadius(15)
+    .enabled(this.hint.length > 0)
+    .accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityDescription(this.hint)
+    .onClick((): void => this.onTap());
+  }
 }
 
-function drawArrowHead(ctx: CanvasRenderingContext2D, from: TaskFlowPoint, tip: TaskFlowPoint, color: string): void {
-  const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
-  const size = 6;
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.lineTo(tip.x - size * Math.cos(angle - Math.PI / 6), tip.y - size * Math.sin(angle - Math.PI / 6));
-  ctx.lineTo(tip.x - size * Math.cos(angle + Math.PI / 6), tip.y - size * Math.sin(angle + Math.PI / 6));
-  ctx.closePath();
-  ctx.fill();
+/** An end of the chart: the conversation with what it does there, or how the workflow ends. */
+@Component
+struct FlowPill {
+  @Prop icon: string = '';
+  @Prop who: string = '';
+  @Prop name: string = '';
+  @Prop does: string = '';
+  @Prop widest: number = PILL_WIDE;
+  @Prop opens: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
+  onTap: () => void = () => {};
+
+  build() {
+    Row({ space: 7 }) {
+      if (this.icon.length > 0) {
+        YuyuIcon({ icon: this.icon, iconSize: 16, tint: this.palette.ink2 });
+      } else if (this.who.length > 0) {
+        WorkflowWhoMark({ who: this.who, markSize: 16, palette: this.palette, isDark: this.isDark });
+      }
+      Text(this.name)
+        .fontSize(15)
+        .maxFontScale(1)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
+      if (this.does.length > 0) {
+        Text(this.does)
+          .fontSize(13.5)
+          .maxFontScale(1)
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .flexShrink(0);
+      }
+    }
+    .height(36)
+    .constraintSize({ maxWidth: this.widest })
+    .padding({ left: 13, right: 15 })
+    .borderRadius(18)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .enabled(this.opens)
+    .accessibilityGroup(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
+    .onClick((): void => this.onTap());
+  }
+}
+
+/** Where a workflow ends that returns to no conversation: a ring with its word under it, filled once it got there. */
+@Component
+struct FlowEnd {
+  @Prop end: string = 'done';
+  @Prop reached: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop lang: AppLanguage = 'en';
+
+  private done(): boolean {
+    return this.end === 'done';
+  }
+
+  build() {
+    Column({ space: 4 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        YuyuIcon({
+          icon: this.done() ? 'check' : 'minus', iconSize: 14, tint: this.reached ? '#FFFFFF' : this.palette.ink3,
+        });
+      }
+      .width(TASK_FLOW_END_SIZE)
+      .height(TASK_FLOW_END_SIZE)
+      .borderRadius(TASK_FLOW_END_SIZE / 2)
+      .backgroundColor(!this.reached ? this.palette.card : this.done() ? this.palette.ok : this.palette.ink3)
+      .border({ width: this.reached ? 0 : 0.5, color: this.palette.line });
+      Text(this.done() ? returnCopy(this.lang).finishedAll : returnCopy(this.lang).cutShort)
+        .fontSize(12)
+        .maxFontScale(1)
+        .lineHeight(16)
+        .fontColor(this.palette.ink3)
+        .maxLines(1);
+    }
+    .width(80)
+    .alignItems(HorizontalAlign.Center)
+    .accessibilityGroup(true);
+  }
 }
 
 @Component
 export struct TaskFlowchart {
   @ObjectLink store: AppStore;
-  @Prop @Watch('onTaskChanged') taskView: TaskViewSummary;
   @Prop hostId: string = '';
-  @Prop hostOnline: boolean = true;
-  @Prop palette: ThemePalette;
+  @Prop @Watch('draw') taskView: TaskViewSummary;
+  @Prop rows: WorkflowStepRow[] = [];
+  @Prop source: WorkflowSource;
+  @Prop now: number = 0;
+  @Prop @Watch('draw') palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @Prop bottomInset: number = 0;
-  onOpenSession?: (sessionId: string) => void;
-  onPickStep?: (step: WorkflowStep) => void;
+  @Prop reduceMotion: boolean = false;
+  @StorageProp(SYSTEM_REDUCE_MOTION_KEY) private still: boolean = false;
+  /** By its id on its own computer or in full. */
+  onOpenSession: (sessionId: string) => void = () => {};
+  onOpenSource: () => void = () => {};
+  onPickStep: (step: WorkflowStep) => void = () => {};
   /** Shows what waits for the person on a step, in the dock. */
-  onOpenNeed?: (need: TaskNeedSummary) => void;
+  onOpenNeed: (need: TaskNeedSummary) => void = () => {};
+  @State private wide: number = 0;
+  @State private zoom: number = 1;
+  private pinchFrom: number = 1;
+  private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private ready: boolean = false;
+  private laidOut: TaskFlowLayoutResult | undefined = undefined;
+  private laidFor: TaskViewSummary | undefined = undefined;
+  private laidEnds: boolean = false;
 
-  @State scaleVal: number = 1;
-  @State panX: number = 0;
-  @State panY: number = 0;
-  @State viewportW: number = 360;
-  @State viewportH: number = 480;
+  /** It starts at a conversation and leads back to it. */
+  private ends(): boolean {
+    return this.source.kind !== 'none';
+  }
 
-  private dragStartX: number = 0;
-  private dragStartY: number = 0;
-  private pinchStartScale: number = 1;
-  private hasAutoFit: boolean = false;
-  private canvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
-  private canvasReady: boolean = false;
-
-  onTaskChanged(): void {
-    this.redrawCanvas();
+  private lost(): boolean {
+    return this.source.kind === 'deleted' || this.source.kind === 'missing';
   }
 
   private layout(): TaskFlowLayoutResult {
-    const wf = this.taskView.fullWorkflow;
-    if (wf === undefined || wf.steps.length === 0) {
-      return { width: 280, height: 180, nodes: [], ends: [], edges: [], outs: [] };
-    }
-    return computeTaskFlowLayout(wf, (stepId: string): number => {
-      const f = computeTaskStepFacts(this.taskView, stepId);
-      return f !== undefined ? f.height : 64;
-    });
+    const ends = this.ends();
+    if (this.laidOut !== undefined && this.laidFor === this.taskView && this.laidEnds === ends) return this.laidOut;
+    const workflow = this.taskView.fullWorkflow;
+    this.laidOut = workflow === undefined || workflow.steps.length === 0
+      ? { width: 280, height: 180, nodes: [], ends: [], edges: [], outs: [] }
+      : computeTaskFlowLayout(workflow, (): number => NODE_HEIGHT, taskFlowPageMetrics(ends));
+    this.laidFor = this.taskView;
+    this.laidEnds = ends;
+    return this.laidOut;
   }
 
-  private fitToViewport(): void {
-    const lay = this.layout();
-    if (lay.width <= 0 || lay.height <= 0 || this.viewportW <= 0 || this.viewportH <= 0) return;
-    const availW = Math.max(120, this.viewportW - 24);
-    const availH = Math.max(120, this.viewportH - 40);
-    const sx = availW / lay.width;
-    const sy = availH / lay.height;
-    const nextScale = Math.max(MIN_SCALE, Math.min(1.0, Math.min(sx, sy)));
-    this.scaleVal = nextScale;
-    this.panX = Math.round((this.viewportW - lay.width * nextScale) / 2);
-    this.panY = 16;
+  private ratio(): number {
+    const fit = this.wide > 0 ? Math.min(1, Math.max(0.8, this.wide / this.layout().width)) : 1;
+    return fit * this.zoom;
   }
 
-  private zoomBy(factor: number): void {
-    const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, this.scaleVal * factor));
-    const cx = this.viewportW / 2;
-    const cy = this.viewportH / 2;
-    const ratio = next / this.scaleVal;
-    this.panX = cx - (cx - this.panX) * ratio;
-    this.panY = cy - (cy - this.panY) * ratio;
-    this.scaleVal = next;
+  /** The steps stand in the middle, as far as the arrows beside them leave room. */
+  private shift(): number {
+    const nodes = this.layout().nodes;
+    if (nodes.length === 0) return 0;
+    const middle = (nodes[0].x + nodes[0].width / 2) * this.ratio();
+    return Math.max(0, Math.min(this.wide - this.layout().width * this.ratio(), this.wide / 2 - middle));
   }
 
-  private isEdgeTaken(edge: TaskFlowEdge): boolean {
-    const arrows = this.taskView.arrows ?? [];
-    for (let i = 0; i < arrows.length; i++) {
-      const a: ArrowView = arrows[i];
-      if (a.from === edge.from && a.taken > 0 && edge.outcomes.includes(a.outcome)) {
-        return true;
+  // MARK: Arrows
+
+  private line(points: TaskFlowPoint[]): void {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+      const at = points[i];
+      if (i === points.length - 1) {
+        ctx.lineTo(at.x, at.y);
+        continue;
       }
+      const before = points[i - 1];
+      const next = points[i + 1];
+      const into = Math.hypot(at.x - before.x, at.y - before.y);
+      const out = Math.hypot(next.x - at.x, next.y - at.y);
+      if (into < 0.5 || out < 0.5) continue;
+      const round = Math.min(CORNER, into / 2, out / 2);
+      ctx.lineTo(at.x - (at.x - before.x) / into * round, at.y - (at.y - before.y) / into * round);
+      ctx.quadraticCurveTo(at.x, at.y, at.x + (next.x - at.x) / out * round, at.y + (next.y - at.y) / out * round);
     }
-    return false;
+    ctx.stroke();
   }
 
-  private redrawCanvas(): void {
-    if (!this.canvasReady) return;
-    const lay = this.layout();
-    const ctx = this.canvasCtx;
-    const w = Math.max(1, lay.width);
-    const h = Math.max(1, lay.height);
-    ctx.clearRect(0, 0, w, h);
+  private arrow(points: TaskFlowPoint[], back: boolean): void {
+    if (points.length < 2) return;
+    const last = points[points.length - 1];
+    const before = points[points.length - 2];
+    const angle = Math.atan2(last.y - before.y, last.x - before.x);
+    // The head stops just short of the card it points at.
+    const tip: TaskFlowPoint = { x: last.x - Math.cos(angle), y: last.y - Math.sin(angle) };
+    this.ctx.setLineDash(back ? [4, 5] : []);
+    this.line(points.slice(0, -1).concat([tip]));
+    this.ctx.setLineDash([]);
+    const side = Math.atan2(4.5, 5.5);
+    const reach = Math.hypot(4.5, 5.5);
+    this.line([
+      { x: tip.x - Math.cos(angle - side) * reach, y: tip.y - Math.sin(angle - side) * reach },
+      tip,
+      { x: tip.x - Math.cos(angle + side) * reach, y: tip.y - Math.sin(angle + side) * reach },
+    ]);
+  }
 
-    // Subtle dotted grid
-    ctx.fillStyle = this.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
-    for (let gx = 16; gx < w; gx += 20) {
-      for (let gy = 16; gy < h; gy += 20) {
-        ctx.beginPath();
-        ctx.arc(gx, gy, 1, 0, Math.PI * 2);
-        ctx.fill();
-      }
+  draw(): void {
+    if (!this.ready) return;
+    const layout = this.layout();
+    this.ctx.clearRect(0, 0, layout.width, layout.height);
+    this.ctx.strokeStyle = withAlpha(this.palette.faint, 0.62);
+    this.ctx.lineWidth = 1.4;
+    this.ctx.lineCap = 'round';
+    this.ctx.lineJoin = 'round';
+    if (this.ends() && layout.nodes.length > 0) {
+      const middle = layout.nodes[0].x + layout.nodes[0].width / 2;
+      this.arrow([{ x: middle, y: START_FOOT }, { x: middle, y: layout.nodes[0].y }], false);
     }
-
-    // Draw edges (orthogonal rounded polylines + dashed back arrows + join dots)
-    for (let i = 0; i < lay.edges.length; i++) {
-      const edge = lay.edges[i];
-      const taken = this.isEdgeTaken(edge);
-      const stroke = taken
-        ? (edge.back ? this.palette.fox : this.palette.control)
-        : (this.isDark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.20)');
-      ctx.save();
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = taken ? 2 : 1.35;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (edge.back) {
-        ctx.setLineDash([4, 4]);
-      } else {
-        ctx.setLineDash([]);
-      }
-      drawRoundedPolyline(ctx, edge.points);
-      ctx.setLineDash([]);
-      if (edge.points.length >= 2) {
-        const pPrev = edge.points[edge.points.length - 2];
-        const pTip = edge.points[edge.points.length - 1];
-        drawArrowHead(ctx, pPrev, pTip, stroke);
-      }
-      if (edge.join && edge.points.length >= 1) {
-        const startPt = edge.points[0];
-        ctx.fillStyle = stroke;
-        ctx.beginPath();
-        ctx.arc(startPt.x, startPt.y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
-    // Draw early-end stubs
-    for (let i = 0; i < lay.outs.length; i++) {
-      const out: TaskFlowOut = lay.outs[i];
-      const stroke = this.isDark ? 'rgba(255,255,255,0.24)' : 'rgba(0,0,0,0.22)';
-      ctx.save();
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1.35;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(out.start.x, out.start.y);
-      ctx.lineTo(out.center.x - 10, out.center.y);
-      ctx.stroke();
-      ctx.restore();
+    for (let i = 0; i < layout.edges.length; i++) this.arrow(layout.edges[i].points, layout.edges[i].back);
+    for (let i = 0; i < layout.outs.length; i++) {
+      const out = layout.outs[i];
+      this.ctx.setLineDash([4, 5]);
+      this.line([out.start, { x: out.center.x - TASK_FLOW_END_SIZE / 2, y: out.center.y }]);
+      this.ctx.setLineDash([]);
     }
   }
 
-  private cardBorderColor(facts: TaskStepFacts | undefined): string {
-    if (facts === undefined) return this.palette.line;
-    if (facts.waiting !== undefined || facts.live || facts.state === 'running' || facts.state === 'waiting' || facts.state === 'needs_you') {
-      return this.palette.fox;
-    }
-    if (facts.state === 'done') return this.palette.successEdge;
-    if (facts.state === 'error') return this.palette.dangerBorder;
-    return this.palette.line;
+  // MARK: Words
+
+  private back(edge: TaskFlowEdge): WorkflowBackWords {
+    return workflowBackWords(this.taskView, edge, this.lang);
   }
 
-  private cardBgColor(facts: TaskStepFacts | undefined): string {
-    if (facts === undefined) return this.palette.card;
-    if (facts.waiting !== undefined || facts.state === 'needs_you') return this.isDark ? '#2B1F19' : '#FFF7F2';
-    if (facts.state === 'error') return this.palette.dangerTint;
-    return this.palette.card;
+  private backInk(edge: TaskFlowEdge): string {
+    return this.back(edge).usedUp ? this.palette.warning : this.palette.ink2;
   }
 
-  private edgeOutcomeLabel(edge: TaskFlowEdge): string {
-    if (edge.outcomes.length === 0) return '';
-    const wf = this.taskView.fullWorkflow;
-    // Omit boilerplate single default outcome labels unless it's a back-loop or branch decision.
-    if (!edge.back && edge.outcomes.length === 1 && edge.outcomes[0].toLowerCase() === 'done') {
-      if (wf !== undefined) {
-        const src = wf.steps.find((s: WorkflowStep): boolean => s.id === edge.from);
-        if (src !== undefined && src.outcomes.length <= 1) return '';
-      }
-    }
-    return edge.outcomes
-      .map((o: string): string => wf !== undefined ? workflowOutcomeDisplayName(wf, edge.from, o, this.lang) : o)
-      .join(' / ');
+  /** Forward arrows say their outcome where a step has more than one way on. */
+  private named(): TaskFlowEdge[] {
+    const edges = this.layout().edges;
+    return edges.filter((edge: TaskFlowEdge): boolean => edge.back ||
+      edges.filter((one: TaskFlowEdge): boolean => !one.back && one.from === edge.from).length > 1);
   }
 
-  private stepActorText(facts: TaskStepFacts, narrow: boolean = false): string {
-    if (facts.step.by === 'you') {
-      return this.lang === 'zh-CN' ? '由你处理' : 'You';
-    }
-    if (facts.pick !== undefined) {
-      const name = this.store.agentDisplayName(this.hostId, facts.pick.agentId);
-      if (!narrow) {
-        const modelLabel = this.store.formatModelChoiceLabel(
-          this.hostId,
-          facts.pick.agentId,
-          facts.pick.model,
-          false,
-        );
-        if (modelLabel !== null) {
-          return `${name} · ${modelLabel}`;
-        }
-      }
-      return name;
-    }
-    return workflowCopy(this.lang).taskStepsAuto;
+  private outName(out: TaskFlowOut): string {
+    return out.outcomes.map((outcome: string): string =>
+      workflowOutcomeName(this.taskView, out.from, outcome, this.lang)).join(' / ');
+  }
+
+  private reached(end: TaskEnd, from: string): boolean {
+    if (this.taskView.summary.end !== end) return false;
+    if (from.length === 0) return true;
+    const ended = (this.taskView.fullRounds ?? []).filter((round: RoundView): boolean => round.endedAt !== undefined);
+    return ended.length > 0 && ended[ended.length - 1].stepId === from;
+  }
+
+  // MARK: Steps
+
+  private rowOf(stepId: string): WorkflowStepRow | undefined {
+    return this.rows.find((row: WorkflowStepRow): boolean => row.id === stepId);
+  }
+
+  private placeOf(stepId: string): number {
+    return this.rows.findIndex((row: WorkflowStepRow): boolean => row.id === stepId) + 1;
   }
 
   /** A review with only a note, or a step the person does: there is nothing else to open for these. */
@@ -296,381 +420,253 @@ export struct TaskFlowchart {
         isNoteOnlyReview(rounds.find((round: RoundView): boolean => round.id === need.roundId)))));
   }
 
-  private handleStepTap(node: TaskFlowNodeBox): void {
-    const facts = computeTaskStepFacts(this.taskView, node.id);
-    if (facts === undefined) return;
-    const need = this.needToAnswer(node.id);
-    if (need !== undefined && this.onOpenNeed !== undefined) {
-      this.onOpenNeed(need);
-      return;
+  /** The words for a step's own model, which a narrow box leaves out. */
+  private stepModelWords(stepId: string, narrow: boolean): ModelWords {
+    const pick = computeTaskStepFacts(this.taskView, stepId)?.pick;
+    if (narrow || pick === undefined || pick.model === null || pick.model.length === 0) {
+      return modelNameOnly('');
     }
-    const sid = facts.round?.sessionId;
-    if (sid !== undefined && sid.length > 0 && this.onOpenSession !== undefined) {
-      const fullId = sid.includes('/') ? sid : `${this.hostId}/${sid}`;
-      this.onOpenSession(fullId);
-      return;
-    }
-    if (facts.step.by !== 'you' && this.hostOnline && this.onPickStep !== undefined) {
-      this.onPickStep(facts.step);
+    const words = this.store.modelWordsFor(this.hostId, pick.agentId, pick.model);
+    const name = this.store.formatModelChoiceLabel(this.hostId, pick.agentId, pick.model, false);
+    if (words.source.length === 0 && words.upstream.length === 0 && name !== null) return modelNameOnly(name);
+    return words;
+  }
+
+  /** What a tap on a step does; nothing while its computer is away. */
+  private tapOf(stepId: string): 'need' | 'session' | 'pick' | '' {
+    const row = this.rowOf(stepId);
+    if (row?.look === 'unseen') return '';
+    if (this.needToAnswer(stepId) !== undefined) return 'need';
+    if (latestWorkflowRound(this.taskView, stepId)?.sessionId) return 'session';
+    return row?.tap === 'pick' ? 'pick' : '';
+  }
+
+  private hintOf(stepId: string): string {
+    switch (this.tapOf(stepId)) {
+      case 'need': return returnCopy(this.lang).needsYou;
+      case 'session': return returnCopy(this.lang).readStep;
+      case 'pick': return returnCopy(this.lang).choose;
+      default: return '';
     }
   }
 
-  private endIcon(end: TaskEnd): string {
-    if (end === 'done') return 'check';
-    if (end === 'dropped') return 'stop';
-    return 'minus';
+  private openStep(stepId: string): void {
+    const step = this.taskView.fullWorkflow?.steps.find((one: WorkflowStep): boolean => one.id === stepId);
+    switch (this.tapOf(stepId)) {
+      case 'need': this.onOpenNeed(this.needToAnswer(stepId)!); break;
+      case 'session': this.onOpenSession(latestWorkflowRound(this.taskView, stepId)!.sessionId!); break;
+      case 'pick': if (step !== undefined) this.onPickStep(step); break;
+      default: break;
+    }
   }
 
-  private endTint(end: TaskEnd): string {
-    if (end === 'done') return this.palette.ok;
-    if (end === 'dropped') return this.palette.warning;
-    return this.palette.ink3;
+  // MARK: Views
+
+  @Builder
+  private BackLabel(edge: TaskFlowEdge) {
+    if (edge.laneLabel !== undefined) {
+      Column() {
+        if (this.back(edge).name.length > 0) {
+          Text(this.back(edge).name)
+            .fontSize(12).maxFontScale(1).lineHeight(17).fontColor(this.backInk(edge)).textAlign(TextAlign.Center)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        if (this.back(edge).times.length > 0) {
+          Text(this.back(edge).times)
+            .fontSize(12).maxFontScale(1).lineHeight(17).fontColor(this.backInk(edge)).textAlign(TextAlign.Center)
+            .fontFeature("'tnum' 1").maxLines(2);
+        }
+      }
+      .width(edge.laneLabel)
+      .padding({ top: 3, bottom: 3 })
+      .borderRadius(7)
+      .backgroundColor(this.back(edge).usedUp ? this.palette.warningTint : this.palette.card)
+      .position({ x: edge.label.x, y: edge.label.y })
+      .markAnchor({ x: '50%', y: '50%' });
+    } else {
+      Row() {
+        Text(edge.labelCompact === true || this.back(edge).times.length === 0 ? this.back(edge).short
+          : [this.back(edge).name, this.back(edge).times].filter((part: string): boolean => part.length > 0).join('\n'))
+          .fontSize(12)
+          .maxFontScale(1)
+          .lineHeight(17)
+          .fontColor(this.backInk(edge))
+          .fontFeature("'tnum' 1")
+          .textAlign(edge.rightLane ? TextAlign.Start : TextAlign.End)
+          .maxLines(edge.labelCompact === true ? 1 : 2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .width(TASK_FLOW_BACK_LABEL_WIDTH)
+      .height(taskFlowEdgeLabelRect(edge).height)
+      .justifyContent(edge.rightLane ? FlexAlign.Start : FlexAlign.End)
+      .position({ x: taskFlowEdgeLabelRect(edge).x, y: Math.max(4, taskFlowEdgeLabelRect(edge).y) });
+    }
+  }
+
+  @Builder
+  private WayLabel(edge: TaskFlowEdge) {
+    Text(edgeName(this.taskView, edge, this.lang))
+      .fontSize(11)
+      .maxFontScale(1)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.ink2)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .height(19)
+      .constraintSize({ maxWidth: TASK_FLOW_BACK_LABEL_WIDTH })
+      .padding({ left: 7, right: 7 })
+      .borderRadius(9.5)
+      .backgroundColor(this.palette.card)
+      .border({ width: 0.5, color: this.palette.line })
+      .position({ x: edge.label.x, y: edge.label.y })
+      .markAnchor({ x: '50%', y: '50%' });
+  }
+
+  @Builder
+  private EarlyEnd(out: TaskFlowOut) {
+    Text(this.outName(out))
+      .fontSize(12)
+      .maxFontScale(1)
+      .lineHeight(16)
+      .fontColor(this.palette.ink2)
+      .maxLines(2)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .width(80)
+      .height(34)
+      .align(Alignment.BottomStart)
+      .position({ x: out.start.x + 7, y: out.start.y - 38 });
+    Column() {
+      FlowEnd({ end: out.end, reached: this.reached(out.end, out.from), palette: this.palette, lang: this.lang });
+    }
+    .position({ x: out.center.x - 40, y: out.center.y - TASK_FLOW_END_SIZE / 2 });
+  }
+
+  @Builder
+  private End(end: TaskFlowEndBox) {
+    Row() {
+      if (!this.ends()) {
+        FlowEnd({ end: end.end, reached: this.reached(end.end, ''), palette: this.palette, lang: this.lang });
+      } else if (end.end !== 'done') {
+        FlowPill({ icon: 'minus', name: returnCopy(this.lang).cutShort, palette: this.palette, isDark: this.isDark });
+      } else if (this.lost()) {
+        FlowPill({ icon: 'check', name: returnCopy(this.lang).finishedAll, palette: this.palette, isDark: this.isDark });
+      } else {
+        FlowPill({
+          icon: workflowSourceIcon(this.source.kind), who: this.source.session?.agentId ?? '',
+          name: workflowSourceName(this.source, this.lang),
+          does: this.taskView.summary.status === 'done' && this.source.kind === 'here'
+            ? returnCopy(this.lang).got : returnCopy(this.lang).takes,
+          widest: this.layout().ends.length > 1 ? 232 : PILL_WIDE, opens: this.source.session !== undefined,
+          palette: this.palette, isDark: this.isDark, onTap: (): void => this.onOpenSource(),
+        });
+      }
+    }
+    .width(PILL_WIDE)
+    .justifyContent(FlexAlign.Center)
+    .position({ x: end.x - PILL_WIDE / 2, y: end.y - (this.ends() ? 18 : TASK_FLOW_END_SIZE / 2) });
+  }
+
+  @Builder
+  private Start(node: TaskFlowNodeBox) {
+    Row() {
+      FlowPill({
+        icon: workflowSourceIcon(this.source.kind), who: this.source.session?.agentId ?? '',
+        name: this.source.kind === 'missing' ? returnCopy(this.lang).noSource : workflowSourceName(this.source, this.lang),
+        does: this.source.kind === 'missing' ? '' : returnCopy(this.lang).starts,
+        opens: this.source.session !== undefined, palette: this.palette, isDark: this.isDark,
+        onTap: (): void => this.onOpenSource(),
+      });
+    }
+    .width(PILL_WIDE)
+    .justifyContent(FlexAlign.Center)
+    .position({ x: node.x + node.width / 2 - PILL_WIDE / 2, y: START_Y - 18 });
+  }
+
+  private pillKey(): string {
+    return JSON.stringify(this.source) + this.taskView.summary.status + this.lang + this.isDark;
   }
 
   build() {
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      // Interactive pan/zoom canvas surface
-      Stack({ alignContent: Alignment.TopStart }) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      DottedGround({ gap: 18, dot: 0.8, palette: this.palette, isDark: this.isDark });
+      Scroll() {
         Stack({ alignContent: Alignment.TopStart }) {
-          // Underlying Canvas for grid & edges
-          Canvas(this.canvasCtx)
-            .width(this.layout().width)
-            .height(this.layout().height)
-            .onReady((): void => {
-              this.canvasReady = true;
-              this.redrawCanvas();
-            });
-
-          // Outcome labels positioned along branch / back-loop arrows
-          ForEach(
-            this.layout().edges.filter((e: TaskFlowEdge): boolean => this.edgeOutcomeLabel(e).length > 0),
-            (edge: TaskFlowEdge) => {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Canvas(this.ctx)
+              .width(this.layout().width)
+              .height(this.layout().height)
+              .accessibilityLevel('no')
+              .onReady((): void => {
+                this.ready = true;
+                this.draw();
+              });
+            ForEach(this.named(), (edge: TaskFlowEdge) => {
               if (edge.back) {
-                Row() {
-                  Text(this.edgeOutcomeLabel(edge))
-                    .fontSize(10.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.isEdgeTaken(edge) ? this.palette.fox : this.palette.ink3)
-                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                    .borderRadius(5)
-                    .backgroundColor(this.palette.desk)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: TASK_FLOW_BACK_LABEL_WIDTH });
-                }
-                .width(TASK_FLOW_BACK_LABEL_WIDTH)
-                .height(taskFlowBackLabelHeight(edge.labelLines ?? 1))
-                .justifyContent(edge.rightLane ? FlexAlign.Start : FlexAlign.End)
-                .alignItems(VerticalAlign.Center)
-                .position({
-                  x: edge.rightLane
-                    ? edge.label.x + TASK_FLOW_BACK_LABEL_GAP
-                    : edge.label.x - TASK_FLOW_BACK_LABEL_GAP - TASK_FLOW_BACK_LABEL_WIDTH,
-                  y: Math.max(4, edge.label.y - taskFlowBackLabelHeight(edge.labelLines ?? 1) / 2),
-                });
+                this.BackLabel(edge);
               } else {
-                Text(this.edgeOutcomeLabel(edge))
-                  .fontSize(10.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.isEdgeTaken(edge) ? this.palette.control : this.palette.ink3)
-                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                  .borderRadius(5)
-                  .backgroundColor(this.palette.desk)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: TASK_FLOW_BACK_LABEL_WIDTH })
-                  .position({ x: Math.max(4, edge.label.x - 28), y: Math.max(4, edge.label.y - 9) });
+                this.WayLabel(edge);
               }
-            },
-            (edge: TaskFlowEdge): string => `lbl:${edge.id}:${edge.label.x}:${edge.label.y}:${edge.labelLines ?? 1}:${this.edgeOutcomeLabel(edge)}`,
-          );
-
-          // Positioned step cards
-          ForEach(
-            this.layout().nodes,
-            (node: TaskFlowNodeBox) => {
-              this.StepCard(node);
-            },
-            (node: TaskFlowNodeBox): string => `${node.id}:${node.x}:${node.y}:${node.height}`,
-          );
-
-          // Early-end stub badges
-          ForEach(
-            this.layout().outs,
-            (out: TaskFlowOut) => {
-              Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: this.endIcon(out.end), iconSize: 12, tint: this.endTint(out.end) });
+            }, (edge: TaskFlowEdge): string => JSON.stringify(edge) + this.lang + this.isDark +
+              (edge.back ? JSON.stringify(this.back(edge)) : ''));
+            ForEach(this.layout().outs, (out: TaskFlowOut) => {
+              this.EarlyEnd(out);
+            }, (out: TaskFlowOut): string => JSON.stringify(out) + this.lang + this.isDark +
+              this.reached(out.end, out.from));
+            ForEach(this.layout().nodes, (node: TaskFlowNodeBox) => {
+              Column() {
+                if (this.rowOf(node.id) !== undefined) {
+                  FlowNode({
+                    model: this.stepModelWords(node.id, node.width <= 190),
+                    row: this.rowOf(node.id)!, place: this.placeOf(node.id), now: this.now, hint: this.hintOf(node.id),
+                    palette: this.palette, lang: this.lang, isDark: this.isDark,
+                    reduceMotion: this.reduceMotion || this.still, onTap: (): void => this.openStep(node.id),
+                  });
+                }
               }
-              .width(22)
-              .height(22)
-              .borderRadius(11)
-              .backgroundColor(this.palette.card)
-              .border({ width: 1, color: this.endTint(out.end) })
-              .position({ x: out.center.x - 11, y: out.center.y - 11 });
-            },
-            (out: TaskFlowOut): string => out.id,
-          );
-
-          // Terminal end nodes
-          ForEach(
-            this.layout().ends,
-            (eb: TaskFlowEndBox) => {
-              Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: this.endIcon(eb.end), iconSize: 14, tint: this.endTint(eb.end) });
-              }
-              .width(TASK_FLOW_END_SIZE)
-              .height(TASK_FLOW_END_SIZE)
-              .borderRadius(TASK_FLOW_END_SIZE / 2)
-              .backgroundColor(this.palette.card)
-              .border({ width: 1.5, color: this.endTint(eb.end) })
-              .position({ x: eb.x - TASK_FLOW_END_SIZE / 2, y: eb.y - TASK_FLOW_END_SIZE / 2 });
-            },
-            (eb: TaskFlowEndBox): string => eb.end,
-          );
+              .width(node.width)
+              .height(node.height)
+              .position({ x: node.x, y: node.y });
+            }, (node: TaskFlowNodeBox): string => JSON.stringify(node));
+            ForEach(this.ends() ? this.layout().nodes.slice(0, 1) : [], (node: TaskFlowNodeBox) => {
+              this.Start(node);
+            }, (node: TaskFlowNodeBox): string => JSON.stringify(node) + this.pillKey());
+            ForEach(this.layout().ends, (end: TaskFlowEndBox) => {
+              this.End(end);
+            }, (end: TaskFlowEndBox): string => JSON.stringify(end) + this.pillKey());
+          }
+          .width(this.layout().width)
+          .height(this.layout().height)
+          .scale({ x: this.ratio(), y: this.ratio(), centerX: 0, centerY: 0 });
         }
-        .width(this.layout().width)
-        .height(this.layout().height)
-        .scale({ x: this.scaleVal, y: this.scaleVal, centerX: 0, centerY: 0 })
-        .translate({ x: this.panX, y: this.panY });
+        .width(this.layout().width * this.ratio())
+        .height(this.layout().height * this.ratio())
+        .margin({ left: this.shift() });
       }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
       .width('100%')
       .height('100%')
-      .clip(true)
-      .onAreaChange((_oldArea: Area, newArea: Area): void => {
-        const w = Number(newArea.width);
-        const h = Number(newArea.height);
-        if (w > 0 && h > 0) {
-          this.viewportW = w;
-          this.viewportH = h;
-          if (!this.hasAutoFit) {
-            this.hasAutoFit = true;
-            this.fitToViewport();
-          }
-        }
-      })
-      .gesture(
-        GestureGroup(
-          GestureMode.Parallel,
-          PanGesture({ distance: 4 })
-            .onActionStart((): void => {
-              this.dragStartX = this.panX;
-              this.dragStartY = this.panY;
-            })
-            .onActionUpdate((ev: GestureEvent): void => {
-              this.panX = this.dragStartX + ev.offsetX;
-              this.panY = this.dragStartY + ev.offsetY;
-            }),
-          PinchGesture()
-            .onActionStart((): void => {
-              this.pinchStartScale = this.scaleVal;
-            })
-            .onActionUpdate((ev: GestureEvent): void => {
-              this.scaleVal = Math.max(MIN_SCALE, Math.min(MAX_SCALE, this.pinchStartScale * ev.scale));
-            }),
-        ),
-      );
-
-      // Liquid-glass Zoom Out / Zoom In / Fit controls
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .borderRadius(18)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
-            policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-            colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-            inactiveColor: this.palette.card,
-          });
-
-        Row({ space: 2 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'minus', iconSize: 15, tint: this.palette.ink2 });
-          }
-          .width(34)
-          .height(34)
-          .onClick((): void => this.zoomBy(0.84));
-
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.ink2 });
-          }
-          .width(34)
-          .height(34)
-          .onClick((): void => this.zoomBy(1.18));
-
-          Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'fit', iconSize: 15, tint: this.palette.ink2 });
-          }
-          .width(34)
-          .height(34)
-          .onClick((): void => this.fitToViewport());
-        }
-        .padding({ left: 4, right: 4 });
-      }
-      .width(114)
-      .height(36)
-      .borderRadius(18)
-      .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
-      .shadow({ radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
-      .margin({ right: 14, bottom: 14 + this.bottomInset })
-      .clip(true);
+      .align(Alignment.TopStart);
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.desk);
-  }
-
-  @Builder
-  private StepCard(node: TaskFlowNodeBox) {
-    Column({ space: 4 }) {
-      Row({ space: 7 }) {
-        this.StepStateIcon(node.id);
-        Text(this.stepTitleOf(node.id))
-          .fontSize(13.5)
-          .fontWeight(600)
-          .fontColor(this.palette.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1);
-
-        if (this.roundCountOf(node.id) > 1) {
-          Text(`×${this.roundCountOf(node.id)}`)
-            .fontSize(10.5)
-            .fontWeight(600)
-            .fontColor(this.palette.ink3)
-            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-            .borderRadius(6)
-            .backgroundColor(this.palette.subtle);
-        }
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
-
-      Row({ space: 6 }) {
-        Text(this.actorOf(node.id, node.width <= 190))
-          .fontSize(11.5)
-          .fontColor(this.palette.ink3)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1);
-
-        if (this.durationOf(node.id).length > 0) {
-          Text(this.durationOf(node.id))
-            .fontSize(11)
-            .fontColor(this.palette.faint);
-        }
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
-
-      if (this.footerTagOf(node.id).length > 0) {
-        Text(this.footerTagOf(node.id))
-          .fontSize(10.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.fox)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-      }
-    }
-    .width(node.width)
-    .height(node.height)
-    .padding({ left: 11, right: 11, top: 9, bottom: 9 })
-    .borderRadius(13)
-    .backgroundColor(this.cardBgColor(computeTaskStepFacts(this.taskView, node.id)))
-    .border({
-      width: this.isHighlightedStep(node.id) ? 1.5 : 0.85,
-      color: this.cardBorderColor(computeTaskStepFacts(this.taskView, node.id)),
+    .height(this.layout().height * this.ratio())
+    .borderRadius(20)
+    .backgroundColor(this.palette.card)
+    .outline({ width: 0.5, color: this.palette.lineSubtle, radius: 20 })
+    .clip(true)
+    .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+      if (typeof next.width === 'number' && Math.abs(next.width - this.wide) > 0.5) this.wide = next.width;
     })
-    .shadow({
-      radius: this.isHighlightedStep(node.id) ? 10 : 4,
-      color: this.isHighlightedStep(node.id)
-        ? (this.isDark ? '#44F2581B' : '#26F2581B')
-        : (this.isDark ? '#24000000' : '#0E000000'),
-      offsetY: 2,
-    })
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Start)
-    .position({ x: node.x, y: node.y })
-    .onClick((): void => this.handleStepTap(node));
-  }
-
-  @Builder
-  private StepStateIcon(stepId: string) {
-    if (this.isStepRunning(stepId)) {
-      TurnDots({
-        phase: 'chase',
-        color: this.palette.fox,
-        dotGridSize: 13,
-        reduceMotion: this.store.reduceMotion,
-      });
-    } else if (this.isStepWaiting(stepId)) {
-      Column()
-        .width(9)
-        .height(9)
-        .borderRadius(4.5)
-        .backgroundColor(this.palette.fox);
-    } else if (this.stepStateOf(stepId) === 'done') {
-      YuyuIcon({ icon: 'check-circle', iconSize: 14, tint: this.palette.ok });
-    } else if (this.stepStateOf(stepId) === 'error') {
-      YuyuIcon({ icon: 'x-circle', iconSize: 14, tint: this.palette.danger });
-    } else {
-      Column()
-        .width(8)
-        .height(8)
-        .borderRadius(4)
-        .border({ width: 1.5, color: this.palette.faint });
-    }
-  }
-
-  private stepTitleOf(stepId: string): string {
-    if (this.taskView.fullWorkflow !== undefined) {
-      return workflowStepDisplayName(this.taskView.fullWorkflow, stepId, this.lang);
-    }
-    return stepId;
-  }
-
-  private stepStateOf(stepId: string): string {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    return f !== undefined ? f.state : 'not_reached';
-  }
-
-  private isStepRunning(stepId: string): boolean {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    return f !== undefined && (f.live || f.state === 'running');
-  }
-
-  private isStepWaiting(stepId: string): boolean {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    return f !== undefined && (f.waiting !== undefined || f.state === 'waiting' || f.state === 'needs_you');
-  }
-
-  private isHighlightedStep(stepId: string): boolean {
-    return this.isStepRunning(stepId) || this.isStepWaiting(stepId);
-  }
-
-  private roundCountOf(stepId: string): number {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    return f?.round?.n ?? 0;
-  }
-
-  private actorOf(stepId: string, narrow: boolean = false): string {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    return f !== undefined ? this.stepActorText(f, narrow) : '';
-  }
-
-  private durationOf(stepId: string): string {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    if (f?.round === undefined) return '';
-    if (f.round.startedAt !== undefined && f.round.endedAt !== undefined && f.round.endedAt > f.round.startedAt) {
-      return formatCompactDuration(f.round.endedAt - f.round.startedAt, this.lang);
-    }
-    return '';
-  }
-
-  private footerTagOf(stepId: string): string {
-    const f = computeTaskStepFacts(this.taskView, stepId);
-    if (f === undefined) return '';
-    if (f.sees) return this.lang === 'zh-CN' ? '需你审阅' : 'Review gate';
-    if (f.reportedBack !== undefined) return `↩ ${workflowOutcomeName(this.taskView, stepId, f.reportedBack, this.lang)}`;
-    return '';
+    .parallelGesture(
+      PinchGesture({ fingers: 2 })
+        .onActionStart((): void => { this.pinchFrom = this.zoom; })
+        .onActionUpdate((event: GestureEvent): void => {
+          this.zoom = Math.min(1.5, Math.max(0.45, this.pinchFrom * event.scale));
+        })
+        .onActionEnd((): void => {
+          if (Math.abs(this.zoom - 1) < 0.08) this.zoom = 1;
+        }),
+    );
   }
 }

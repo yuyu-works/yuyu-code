@@ -22,7 +22,6 @@ import {
   buildPersonalAgentNotificationSpec,
   isQuietTurnNotice,
   parseHostSoundScenario,
-  permissionHeadline,
   botWorkEditMissing,
   permissionNotice,
   permissionRiskOf,
@@ -50,9 +49,14 @@ import { notificationPermissionOption } from './NotificationActions';
 import type { NotificationApprovalPolicy } from './NotificationActions';
 import { noticeActionOf, NoticeSubjects, typedReply } from './NotificationAnswers';
 import type { NoticePress, NoticeSubject } from './NotificationAnswers';
+import { PublishedNotices } from './PublishedNotices';
+import type { PublishedNotice } from './PublishedNotices';
 import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
+import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
+import { activeSubscriptionKeys, subscriptionNotice } from './SubscriptionNotices';
+import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
@@ -72,6 +76,7 @@ const KEY_SHOW_DETAILS: string = 'notifShowDetails';
 const KEY_REQUIRE_AUTH_ALLOW: string = 'notifRequireAuthAllow';
 const KEY_REQUESTED_ONCE: string = 'notifRequestedOnce';
 const KEY_SUBJECTS: string = 'notifSubjects';
+const KEY_PUBLISHED: string = 'notifPublished';
 
 const GROUP_WAITING: string = 'kettu.waiting';
 const GROUP_EVENTS: string = 'kettu.events';
@@ -96,6 +101,7 @@ export interface LocalNotificationPrefs extends NotificationApprovalPolicy {
 }
 
 export interface NotificationSnapshot {
+  approvalReadFailed: boolean;
   loaded: boolean;
   enabled: boolean;
   permissionRequested: boolean;
@@ -146,6 +152,7 @@ export function defaultLocalNotificationPrefs(): LocalNotificationPrefs {
 export function emptyNotificationSnapshot(): NotificationSnapshot {
   return {
     loaded: false,
+    approvalReadFailed: false,
     enabled: false,
     permissionRequested: false,
     activeWaitingCount: 0,
@@ -177,15 +184,26 @@ class NotificationController {
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
+  private expiryEvents: Set<string> = new Set();
+  private pendingExpiry: Set<SubscriptionNotice> = new Set();
+  private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
+  private approvalReadFailed: boolean = false;
+  private savingApproval: boolean = false;
+  private deferredPrefs: Map<string, boolean | string> = new Map();
   private enabled: boolean = false;
   private permissionRequested: boolean = false;
   private activeWaitingCount: number = 0;
+  private waitingRevision: number = 0;
+  private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
+  /** The same across restarts, so that what an earlier run left in the shade can be taken away. */
+  private notices: PublishedNotices = new PublishedNotices((text: string): void => this.writePref(KEY_PUBLISHED, text));
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
-  private summaryPublished: boolean = false;
+  /** True at first: an earlier run may have left it in the shade. */
+  private summaryPublished: boolean = true;
   private lastPairingCardKey: string = '';
   private lastPublishedLanguage: AppLanguage | null = null;
   private lastPairingLanguage: AppLanguage | null = null;
@@ -201,10 +219,7 @@ class NotificationController {
     } catch {
       this.prefsStore = undefined;
     }
-    this.prefs = this.readPrefs();
-    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
-    this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
-    this.restoreSubjects();
+    this.loadPreferences();
     this.loaded = true;
     this.syncEnabledSync();
     this.publishState();
@@ -214,6 +229,7 @@ class NotificationController {
   snapshot(): NotificationSnapshot {
     return {
       loaded: this.loaded,
+      approvalReadFailed: this.approvalReadFailed,
       enabled: this.enabled,
       permissionRequested: this.permissionRequested,
       activeWaitingCount: this.activeWaitingCount,
@@ -304,23 +320,67 @@ class NotificationController {
     }
   }
 
+  onDetailsChanged: (() => void) | null = null;
+
   setShowDetails(on: boolean): void {
     const next = this.clonePrefs();
     next.showDetails = on;
     this.updatePrefs(next);
+    this.onDetailsChanged?.();
   }
 
-  setRequireAuthBeforeAllow(on: boolean): void {
-    const next = this.clonePrefs();
-    next.requireAuthBeforeAllow = on;
-    this.updatePrefs(next);
+  retryApprovalPreference(): void {
+    if (!this.approvalReadFailed || this.savingApproval) return;
+    if (!this.prefsStore) {
+      if (!this.context) return;
+      try {
+        this.prefsStore = preferences.getPreferencesSync(this.context, { name: PREFS_NAME });
+      } catch {
+        return;
+      }
+      // Saving a sound or switch writes a group of values, so restore the full snapshot first.
+      this.loadPreferences();
+    } else {
+      this.prefs.requireAuthBeforeAllow = this.readApprovalPreference();
+    }
+    this.publishState();
+  }
+
+  async setRequireAuthBeforeAllow(on: boolean): Promise<boolean> {
+    const store = this.prefsStore;
+    if (!store || this.approvalReadFailed || this.savingApproval) return false;
+    this.savingApproval = true;
+    try {
+      const existed = store.hasSync(KEY_REQUIRE_AUTH_ALLOW);
+      const previous = this.prefs.requireAuthBeforeAllow;
+      store.putSync(KEY_REQUIRE_AUTH_ALLOW, on);
+      try {
+        await store.flush();
+      } catch {
+        // Restore the shared cache before any unrelated preference can flush it.
+        if (existed) store.putSync(KEY_REQUIRE_AUTH_ALLOW, previous);
+        else store.deleteSync(KEY_REQUIRE_AUTH_ALLOW);
+        await store.flush();
+        return false;
+      }
+      this.prefs.requireAuthBeforeAllow = on;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.savingApproval = false;
+      this.deferredPrefs.forEach((value: boolean | string, key: string): void => this.writePref(key, value));
+      this.deferredPrefs.clear();
+      this.publishState();
+    }
   }
 
   /**
    * Reconciles active waiting NeedItems and pending pairing requests against HarmonyOS
    * local notifications and app icon badge count.
    * - Publishes new approval/question notifications (Deny first, then Allow once; inline reply on questions)
-   * - Withdraws resolved notifications immediately
+   * - Withdraws resolved notifications immediately, and those an earlier run left once `known` says that
+   *   what waits there has been read
    * - Updates unified waiting count badge & live summary notification
    */
   async syncWaitingItems(
@@ -329,6 +389,7 @@ class NotificationController {
     isForeground: boolean,
     language: AppLanguage,
     activeSessionId: string | null = null,
+    known: (notice: PublishedNotice) => boolean = (): boolean => false,
   ): Promise<void> {
     const totalWaiting = unifiedWaitingCount(items.length, pendingPairingCount);
     if (totalWaiting !== this.activeWaitingCount) {
@@ -340,20 +401,44 @@ class NotificationController {
       return;
     }
 
-    void this.syncBadgeNumber(totalWaiting);
-
+    // Capture which requests are known before the queue can advance to a different account or list.
     const activeKeys = new Set<string>();
     for (let i = 0; i < items.length; i++) {
       activeKeys.add(items[i].id);
+    }
+    const leftBehind = this.notices.gone(activeKeys, known);
+
+    // A new account can arrive while the system is still accepting the previous notification.
+    // Reconcile in order so the next pass can withdraw every completed publication.
+    const revision = ++this.waitingRevision;
+    const sync = this.waitingSync.then((): Promise<void> =>
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind));
+    this.waitingSync = sync.catch((): void => {});
+    await sync;
+  }
+
+  private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
+    isForeground: boolean, language: AppLanguage, activeSessionId: string | null,
+    activeKeys: Set<string>, leftBehind: PublishedNotice[]): Promise<void> {
+    if (revision !== this.waitingRevision) return;
+    await this.syncBadgeNumber(totalWaiting);
+
+    for (const notice of leftBehind) {
+      if (revision !== this.waitingRevision) return;
+      if (this.publishedWaitingIds.has(notice.key)) continue;
+      this.notices.remove(notice.key);
+      await this.cancelById(notice.id);
     }
 
     // Withdraw any notifications whose waiting request was already answered or dismissed.
     const existingEntries = Array.from(this.publishedWaitingIds.entries());
     for (let i = 0; i < existingEntries.length; i++) {
+      if (revision !== this.waitingRevision) return;
       const key = existingEntries[i][0];
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
         this.publishedWaitingIds.delete(key);
+        this.notices.remove(key);
         this.untrackSessionNotification(key);
         await this.cancelById(notifId);
       }
@@ -368,6 +453,7 @@ class NotificationController {
 
     if (this.prefs.requests) {
       for (let i = 0; i < items.length; i++) {
+        if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
         if (alreadyPublished && !languageChanged) {
@@ -380,6 +466,7 @@ class NotificationController {
         await this.publishWaitingItem(item, language, copy, alreadyPublished);
       }
     }
+    if (revision !== this.waitingRevision) return;
     this.lastPublishedLanguage = language;
 
     // Live summary notification groups waiting counts in the shade when >= 2 items wait (or liveUpdates enabled).
@@ -556,6 +643,19 @@ class NotificationController {
     this.publishState();
   }
 
+  resetSoundChoices(): boolean {
+    if (!this.prefsStore) return false;
+    try {
+      this.prefsStore.putSync(KEY_SOUNDS, '');
+      void this.prefsStore.flush().catch((): void => {});
+    } catch {
+      return false;
+    }
+    this.sounds.clear();
+    this.publishState();
+    return true;
+  }
+
   private soundPlan(scenario: NotificationSoundScenario): NotificationSoundPlan {
     return notificationSoundPlan(this.soundChoice(scenario), themeSoundPlayer.hasSound(scenario));
   }
@@ -589,6 +689,7 @@ class NotificationController {
     request: notificationManager.NotificationRequest,
     scenario: NotificationSoundScenario,
     silent: boolean,
+    stillCurrent?: () => boolean,
   ): Promise<boolean> {
     const plan = this.soundPlan(scenario);
     if (plan.source === 'app') {
@@ -598,6 +699,7 @@ class NotificationController {
         return true;
       }
       // A device that refuses the tone still shows the notification.
+      if (stillCurrent && !stillCurrent()) return false;
       request.sound = undefined;
     }
     const ok = await this.publishRequest(request);
@@ -606,7 +708,34 @@ class NotificationController {
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
-  handleHostSoundEvent(eventType: string, raw: Object | null | undefined): boolean {
+  handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
+    if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
+      if (!SUBSCRIPTION_DATES || !source?.hostId || !canIUse('SystemCapability.Notification.Notification')) return false;
+      const id = stableNotificationId('subscription/' + source.hostId);
+      const active = activeSubscriptionKeys(raw);
+      if (active !== undefined) {
+        for (const pending of this.pendingExpiry) {
+          if (pending.link.hostId === source.hostId && pending.keys.some((key: string): boolean => !active.has(key))) {
+            this.pendingExpiry.delete(pending);
+          }
+        }
+      }
+      if (active?.size === 0) {
+        // Cancel after any publish already handed to the system, before a replacement can post.
+        this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
+        return false;
+      }
+      if (!this.enabled) return false;
+      const seen = new Set<string>(this.expiryEvents);
+      for (const pending of this.pendingExpiry) {
+        for (const key of pending.keys) seen.add(key);
+      }
+      const notice = subscriptionNotice(raw, source, this.prefs.showDetails, seen);
+      if (!notice || (notice.stopped ? !this.prefs.errors : !this.prefs.turnEnded)) return false;
+      this.pendingExpiry.add(notice);
+      void this.publishSubscription(notice, id);
+      return true;
+    }
     const scenario = parseHostSoundScenario(eventType, raw);
     if (scenario === null) return false;
     if (scenario === 'approval' && !this.prefs.requests) return false;
@@ -616,6 +745,29 @@ class NotificationController {
     }
     this.playSound(scenario);
     return true;
+  }
+
+  // Only live alerts from a connected computer. Let the notification deliver the tone once.
+  private async publishSubscription(notice: SubscriptionNotice, id: number): Promise<void> {
+    const tap = await this.createWantAgent(notice.link, id);
+    if (!this.pendingExpiry.has(notice)) return;
+    const request: notificationManager.NotificationRequest = {
+      id, notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+      groupName: GROUP_EVENTS, tapDismissed: true, wantAgent: tap,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: notice.title, text: notice.text, additionalText: notice.additionalText },
+      },
+    };
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      const current = (): boolean => this.pendingExpiry.has(notice);
+      if (!current()) return;
+      // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
+      const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
+      if (!this.pendingExpiry.delete(notice) || !sent) return;
+      for (const key of notice.keys) this.expiryEvents.add(key);
+      if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+    });
   }
 
   /** Publishes or withdraws the local notification for incoming remote device pairing requests. */
@@ -678,6 +830,7 @@ class NotificationController {
       const id = this.publishedWaitingIds.get(list[i]);
       if (id !== undefined) {
         this.publishedWaitingIds.delete(list[i]);
+        this.notices.remove(list[i]);
         await this.cancelById(id);
       }
     }
@@ -690,6 +843,7 @@ class NotificationController {
     if (notice === undefined) return null;
     const subject = this.subjects.take(notice, action);
     if (subject === null || action === undefined) return null;
+    this.notices.removeId(subject.id);
     void this.cancelById(subject.id);
     const rawOption = params[PARAM_OPTION];
     const parsedOption = rawOption !== undefined && rawOption.length > 0 ? Number(rawOption) : NaN;
@@ -714,6 +868,7 @@ class NotificationController {
 
   async cancelAll(): Promise<void> {
     this.publishedWaitingIds.clear();
+    this.notices.clear();
     this.publishedSessionKeys.clear();
     this.subjects.clear();
     this.summaryPublished = false;
@@ -739,6 +894,7 @@ class NotificationController {
     copy: SystemTabletStrings,
     silent: boolean = false,
   ): Promise<void> {
+    const revision = this.waitingRevision;
     const zh = language === 'zh-CN';
     const notifId = stableNotificationId(`need:${item.id}`);
     const openReq = item.request?.asks ?? item.request;
@@ -783,6 +939,7 @@ class NotificationController {
 
     const tapParams = this.deepLinkForNeedItem(item);
     const tapAgent = await this.createWantAgent(tapParams, notifId);
+    if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
     const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
       ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
@@ -905,10 +1062,17 @@ class NotificationController {
       actionButtons: actionButtons.length > 0 ? actionButtons : undefined,
     };
 
+    if (revision !== this.waitingRevision) {
+      if (!this.publishedWaitingIds.has(item.id)) this.subjects.forget(notifId);
+      return;
+    }
     const scenario = resolveWaitingItemSoundScenario(item.kind, item.session?.origin);
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
       this.publishedWaitingIds.set(item.id, notifId);
+      const hostIds: string[] = [item.hostId];
+      if (item.botHomeHostId !== undefined && item.botHomeHostId !== item.hostId) hostIds.push(item.botHomeHostId);
+      this.notices.add({ key: item.id, id: notifId, hostIds, sessionId: item.sessionId ?? '' });
       if (item.sessionId !== undefined && item.sessionId.length > 0) {
         let set = this.publishedSessionKeys.get(item.sessionId);
         if (set === undefined) {
@@ -926,18 +1090,22 @@ class NotificationController {
     copy: SystemTabletStrings,
     zh: boolean = false,
   ): Promise<void> {
-    const title = copy.notifNeedYouCount.replace('{n}', String(totalWaiting));
-    let body = copy.notifHiddenSummary.replace('{n}', String(totalWaiting));
+    const title = (totalWaiting === 1 ? copy.notifNeedsYouCountOne : copy.notifNeedYouCount)
+      .replace('{n}', String(totalWaiting));
+    let body = (totalWaiting === 1 ? copy.notifHiddenSummaryOne : copy.notifHiddenSummary)
+      .replace('{n}', String(totalWaiting));
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
       const firstReq = first.request?.asks ?? first.request;
       const firstPermission = firstReq?.kind === 'permission' ? firstReq.entry?.permission : undefined;
       const permCmd = firstPermission !== undefined
-        ? permissionHeadline(firstPermission, first.folder, zh)
+        ? permissionNotice(firstPermission, first.folder, zh).body
         : firstReq?.entry?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
+    const revision = this.waitingRevision;
     const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
       buttons.push({ title: copy.notifActionViewAll, wantAgent: overviewAgent });
@@ -1008,10 +1176,15 @@ class NotificationController {
         bundleName: this.context?.abilityInfo?.bundleName ?? BUNDLE_NAME,
         abilityName: ABILITY_NAME,
       };
-      // Standard page link + NoticeSubjects button path: URI safely opens the page when the notice token is gone.
-      const uri = buildNotificationDeepLinkUri(params);
       const wantParams: Record<string, Object> = {};
-      if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      if (params.kind === 'usage' && params.hostId) {
+        // The usage card path checks the current owner and pairing after unlock. A URI takes precedence over it.
+        wantParams['homeCard'] = 'usage/' + params.hostId;
+      } else {
+        // A button without a valid notice token can still open its page.
+        targetWant.uri = buildNotificationDeepLinkUri(params);
+        if (params.hostId !== undefined) wantParams['kettuHostId'] = params.hostId;
+      }
       if (params.sessionId !== undefined) wantParams['kettuSessionId'] = params.sessionId;
       if (params.entryId !== undefined) wantParams['kettuEntryId'] = params.entryId;
       if (params.taskId !== undefined) wantParams['kettuTaskId'] = params.taskId;
@@ -1023,7 +1196,6 @@ class NotificationController {
         wantParams[PARAM_ACTION] = button.action;
         if (button.optionIndex !== undefined) wantParams[PARAM_OPTION] = String(button.optionIndex);
       }
-      targetWant.uri = uri;
       targetWant.parameters = wantParams;
       const requestCode: number = requestCodeOrButtonIndex;
       const info: wantAgent.WantAgentInfo = {
@@ -1141,8 +1313,15 @@ class NotificationController {
     this.writePref(KEY_ERRORS, next.errors);
     this.writePref(KEY_LIVE_UPDATES, next.liveUpdates);
     this.writePref(KEY_SHOW_DETAILS, next.showDetails);
-    this.writePref(KEY_REQUIRE_AUTH_ALLOW, next.requireAuthBeforeAllow);
     this.publishState();
+  }
+
+  private loadPreferences(): void {
+    this.prefs = this.readPrefs();
+    this.sounds = parseNotificationSounds(this.readText(KEY_SOUNDS), NOTIFICATION_SOUND_SCENARIOS);
+    this.permissionRequested = this.readBoolean(KEY_REQUESTED_ONCE, false);
+    this.restoreSubjects();
+    this.restoreNotices();
   }
 
   private readPrefs(): LocalNotificationPrefs {
@@ -1153,8 +1332,23 @@ class NotificationController {
       errors: this.readBoolean(KEY_ERRORS, d.errors),
       liveUpdates: this.readBoolean(KEY_LIVE_UPDATES, d.liveUpdates),
       showDetails: this.readBoolean(KEY_SHOW_DETAILS, d.showDetails),
-      requireAuthBeforeAllow: this.readBoolean(KEY_REQUIRE_AUTH_ALLOW, d.requireAuthBeforeAllow),
+      requireAuthBeforeAllow: this.readApprovalPreference(),
     };
+  }
+
+  private readApprovalPreference(): boolean {
+    if (this.savingApproval) return this.prefs.requireAuthBeforeAllow;
+    try {
+      const value = this.prefsStore?.getSync(KEY_REQUIRE_AUTH_ALLOW, false);
+      if (typeof value === 'boolean') {
+        this.approvalReadFailed = false;
+        return value;
+      }
+    } catch {
+      // A missing key defaults to off, but an unreadable setting must require verification.
+    }
+    this.approvalReadFailed = true;
+    return true;
   }
 
   private readBoolean(key: string, fallback: boolean): boolean {
@@ -1176,13 +1370,7 @@ class NotificationController {
   }
 
   private writeText(key: string, value: string): void {
-    if (this.prefsStore === undefined) return;
-    try {
-      this.prefsStore.putSync(key, value);
-      void this.prefsStore.flush().catch((): void => {});
-    } catch {
-      // Ignore transient preference flush failures.
-    }
+    this.writePref(key, value);
   }
 
   private restoreSubjects(): void {
@@ -1194,7 +1382,31 @@ class NotificationController {
     }
   }
 
+  private restoreNotices(): void {
+    try {
+      const saved = this.prefsStore?.getSync(KEY_PUBLISHED, '');
+      if (typeof saved === 'string' && saved.length > 0) this.notices.restore(saved);
+    } catch {
+      return;
+    }
+    void this.forgetDismissed();
+  }
+
+  private async forgetDismissed(): Promise<void> {
+    if (!canIUse('SystemCapability.Notification.Notification')) return;
+    try {
+      const shown = await notificationManager.getActiveNotifications();
+      this.notices.keepShown(shown.map((request: notificationManager.NotificationRequest): number => request.id ?? 0));
+    } catch {
+      // They stay listed; taking one away that is not shown does nothing.
+    }
+  }
+
   private writePref(key: string, value: boolean | string): void {
+    if (this.savingApproval) {
+      this.deferredPrefs.set(key, value);
+      return;
+    }
     if (this.prefsStore === undefined) {
       return;
     }

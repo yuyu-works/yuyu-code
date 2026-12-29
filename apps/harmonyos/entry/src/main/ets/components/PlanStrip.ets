@@ -61,7 +61,7 @@ export struct PlanProgressRing {
       this.ctx.strokeStyle = allDone
         ? this.palette.ok
         : activeCount > 0 && !ended
-          ? this.palette.control
+          ? this.palette.fox
           : this.palette.ringTrack;
       this.ctx.stroke();
       return;
@@ -79,7 +79,7 @@ export struct PlanProgressRing {
         if (step.status === 'done') {
           this.ctx.strokeStyle = ended ? this.palette.faint : this.palette.ok;
         } else if (step.status === 'in_progress' && !ended) {
-          this.ctx.strokeStyle = this.palette.control;
+          this.ctx.strokeStyle = this.palette.fox;
         } else {
           this.ctx.strokeStyle = this.palette.ringTrack;
         }

@@ -11,6 +11,7 @@ import { kettuId, listingIdOf } from '@shared/market-community'
 import { LISTING_ID, type ListingVisibility, type PublishableKind } from '@shared/market-publish'
 import {
   catalogSkillId,
+  displayTitle,
   type BuiltinSkillInfo,
   type CatalogServer,
   type CatalogSkill,
@@ -28,6 +29,7 @@ import {
   type PluginSource,
 } from '@shared/plugins'
 import { allowanceRows, allowanceText } from '@shared/plugin-allowances'
+import { partsOf } from '@shared/yuyu/shown-parts'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
@@ -991,8 +993,9 @@ export class ExtensionTools {
         if (source === 'community' && trust !== 'community') continue
         if (needle) {
           const hay =
-            `${skill.id} ${skill.name} ${skill.description} ${skill.publisher} ${skill.category ?? ''}`.toLowerCase()
-          if (!hay.includes(needle)) continue
+            `${skill.id} ${skill.name} ${displayTitle(skill.name)} ${skill.description} ${skill.publisher} ${skill.category ?? ''}`.toLowerCase()
+          const tokens = needle.trim().split(/\s+/).filter(Boolean)
+          if (!tokens.every((token) => hay.includes(token))) continue
         }
         push({
           id: skill.id,
@@ -1312,6 +1315,9 @@ export class ExtensionTools {
       pluginSource = { kind: 'kettu', id: listingId }
     } else {
       const gh = githubSource(source!)
+      if (!gh && /^https?:\/\//i.test(source!.trim())) {
+        throw new Refusal('Enter a valid GitHub repository URL or a local folder path.')
+      }
       pluginSource = gh ? { kind: 'github', url: source! } : { kind: 'local', path: source! }
     }
 
@@ -1415,6 +1421,8 @@ export class ExtensionTools {
               name: s.name,
               type: s.type,
               runs: s.runs,
+              ...(s.variables?.length ? { variables: s.variables } : {}),
+              ...(s.usesSecrets ? { usesSecrets: true } : {}),
             })),
           }
         : {}),
@@ -1445,7 +1453,10 @@ export class ExtensionTools {
       },
       apply: async (asked) => {
         consumed = true
-        const installed = await this.deps.installPlugin(plan.token)
+        const installed = await this.deps.installPlugin(
+          plan.token,
+          asked ? partsOf({ kind: 'extension_change', install: preview }) : undefined,
+        )
         const workflowIds = installed.kept.workflows
         const { approved: approvedWorkflows, held } =
           workflowIds.length > 0
@@ -1627,6 +1638,9 @@ export class ExtensionTools {
       }
     } else {
       const gh = githubSource(source!)
+      if (!gh && /^https?:\/\//i.test(source!.trim())) {
+        throw new Refusal('Enter a valid GitHub repository URL or a local folder path.')
+      }
       if (gh) {
         const expectedId = `github:${gh.owner}/${gh.repo}${gh.path ? `/${gh.path}` : ''}`
         const existing = installed.find((s) => s.id.toLowerCase() === expectedId.toLowerCase())

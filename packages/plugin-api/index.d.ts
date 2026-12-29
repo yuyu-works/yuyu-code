@@ -518,6 +518,8 @@ export interface SyncBackendListResult {
 export interface SyncBackendGetRequest {
   domain: string
   itemId: string
+  /** Only callers with this flag accept 'blob_pending' for content not yet visible. */
+  supportsBlobPending?: true
 }
 
 /** One item with its content, from `sync.getItem`; null when there is none. */
@@ -3222,7 +3224,7 @@ export interface KettuHookResults {
   'botChannel.test': BotChannelTestResult | void
   'sync.getStatus': SyncBackendStatus
   'sync.listItems': SyncBackendListResult
-  'sync.getItem': SyncBackendItem | null
+  'sync.getItem': SyncBackendItem | 'blob_pending' | null
   'sync.putItem': SyncBackendPutResult
   'sync.deleteItem': SyncBackendDeleteResult
   'sync.resetVault': SyncBackendResetResult
@@ -5008,11 +5010,15 @@ export interface SlotRunRequest {
   artifact?: { id: string; title: string; type: ArtifactKind }
   /** For `browser.action`: always an http or https address, without a name or password in it. */
   page?: { url: string; title: string }
-  /** For a project's menu. */
+  /**
+   * For a project's menu. In New session, `composer.action` and the composer's menu can
+   * also receive the selected project with `workspace.read`. A session summary alone
+   * never grants access to the draft's project. Check for a project before using it.
+   */
   project?: {
     projectKey: string
     projectName: string | null
-    /** With `projects.paths`. */
+    /** Only with `projects.paths`. */
     projectPath?: string
   }
   /** For an item or a result: the `id` the script gave it; left out for an item without one. */

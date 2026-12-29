@@ -236,6 +236,8 @@ export interface GuidePromptOptions {
   hasGatewayTools?: boolean
   /** 当前会话暴露了 `list_skills` 工具。 */
   hasSkillsTool?: boolean
+  /** What to say of the cards an agent can draw in a reply; empty or absent while they are off. */
+  replyCards?: string
 }
 
 /**
@@ -363,7 +365,8 @@ export function guidePrompt(
       : `${intro}.${skillsHint}`
   const updates =
     'Tell the user what you are doing in plain language without naming skills, tools or the MCP server.'
-  return [head, TOOL_PREFERENCE, updates, reach, check, diagrams].filter(Boolean).join(' ')
+  const guide = [head, TOOL_PREFERENCE, updates, reach, check, diagrams].filter(Boolean).join(' ')
+  return options.replyCards ? `${guide}\n\n${options.replyCards}` : guide
 }
 
 /** 分级列表折叠在网关后面的能力组清单（仅包含当前有效启用的分组）。 */

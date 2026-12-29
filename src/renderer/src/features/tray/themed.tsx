@@ -321,7 +321,7 @@ function UsagePart({ item, usageRange, onUsageRange, now, editing, ...props }: P
         large && (name === 'today' || name === '7d') ? () => onUsageRange(name) : null
       }
       parts={{
-        icon: iconPart(Coins01Icon, busy || scanning),
+        icon: iconPart(Coins01Icon, busy || scanning, 'text-tertiary'),
         chart: (
           <MiniBars
             bars={chart.bars}

@@ -31,7 +31,7 @@ extension BotDisplay {
     }
     let listed =
       rows.count + host.handedOut(by: bot).needsYou.count
-      + (bot.channelReplies?.count ?? 0) + looseAsks(bot, waiting: rows, bots: host.bots).count
+      + (bot.channelReplies?.count ?? 0) + BotTaskBoard.looseAsks(bot, waiting: rows, bots: host.bots).count
     return max(bot.needsYouCount, listed)
   }
 
@@ -40,24 +40,11 @@ extension BotDisplay {
     (try? AttributedString(markdown: words)) ?? AttributedString(words)
   }
 
-  /// Access a Bot asks for that no waiting job shows already.
-  @MainActor static func looseAsks(_ bot: BotView, waiting: [BotRequest], bots: [BotView] = []) -> [BotGrantAsk] {
-    var asks = bot.grantAsks ?? []
-    for request in waiting where request.status == .waitingUser {
-      let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: bots)
-      // A job that does not name its request shows the first one of its chat.
-      if let shown = asks.firstIndex(where: {
-        target.entryId == nil ? $0.sessionId == target.chatSessionId : $0.entryId == target.entryId
-      }) {
-        asks.remove(at: shown)
-      }
-    }
-    return asks
-  }
-
   /// "2 working · MacBook Pro", "Needs you · MacBook Pro", or only the computer when nothing goes
   /// on. The computer's name is left out when there is one computer.
-  @MainActor static func stateLine(for bot: BotView, on host: HostModel, computers: Int) -> BotStateLine {
+  @MainActor static func stateLine(
+    for bot: BotView, on host: HostModel, computers: Int, board: BotTaskBoard? = nil
+  ) -> BotStateLine {
     let name = host.displayName
     guard host.state.isConnected else {
       switch host.signal {
@@ -69,10 +56,11 @@ extension BotDisplay {
     }
     func with(_ words: String) -> String { computers > 1 ? "\(words) · \(name)" : words }
     if bot.paused { return BotStateLine(text: with(String(localized: "Paused"))) }
-    if bot.status == .needsYou || waitingCount(bot, on: host) > 0 {
+    let waiting = board.map { $0.waitingCount > 0 } ?? (bot.status == .needsYou || waitingCount(bot, on: host) > 0)
+    if waiting {
       return BotStateLine(text: with(String(localized: "Needs you")), warm: true)
     }
-    let working = workingCount(bot, on: host)
+    let working = board?.runningCount ?? workingCount(bot, on: host)
     if working > 0 { return BotStateLine(text: with(String(localized: "\(working) working")), working: true) }
     return BotStateLine(text: computers > 1 ? name : "")
   }
@@ -86,12 +74,13 @@ extension BotDisplay {
     return date.formatted(.dateTime.month(.abbreviated).day())
   }
 
-  /// A chat's name: its channel's, its own, its session's, else what kind of chat it is.
+  /// A chat's name: its manual title when renamed, its channel's or session's title otherwise,
+  /// else what kind of chat it is.
   @MainActor static func chatTitle(_ chat: BotChat, bot: BotView, on host: HostModel) -> String {
-    if let title = chat.channel?.chatTitle, !title.isEmpty { return title }
-    if !chat.title.isEmpty { return chat.title }
-    if let id = chat.sessionId, let title = host.summary(id)?.title, !title.isEmpty { return title }
-    return bot.isDefaultChat(chat) ? String(localized: "Main chat") : String(localized: "New chat")
+    let summaryTitle = chat.sessionId.flatMap { host.summary($0)?.title }
+    let isDefault = bot.isDefaultChat(chat)
+    if let resolved = chat.resolvedTitle(summaryTitle: summaryTitle, isDefault: isDefault) { return resolved }
+    return isDefault ? String(localized: "Main chat") : String(localized: "New chat")
   }
 }
 
@@ -103,14 +92,26 @@ extension HostModel {
     return cachedAt
   }
 
-  /// Saves a change to a Bot; what went wrong shows as the computer's error.
+  /// Saves a change to a Bot that builds on nothing; what went wrong shows as the computer's error.
   func saveBot(_ botId: String, _ changes: BotChanges) {
+    editBot(botId) { _ in changes }
+  }
+
+  /// Saves a change built on the Bot as the saves before it left it.
+  func editBot(_ botId: String, _ change: @escaping @MainActor (BotView) -> BotChanges) {
     Task {
       do {
-        _ = try await updateBot(botId, changes: changes)
+        try await editBotInTurn(botId, change)
       } catch {
         actionError = words(for: error)
       }
+    }
+  }
+
+  func editBotInTurn(_ botId: String, _ change: @escaping @MainActor (BotView) -> BotChanges) async throws {
+    try await saves.run("bot/\(botId)") { [self] in
+      guard !wasRemoved, app?.lock.locked != true, let bot = bot(botId) else { throw CancellationError() }
+      _ = try await updateBot(botId, changes: change(bot))
     }
   }
 }
@@ -121,18 +122,29 @@ extension EnvironmentValues {
   @Entry var openBotPage: ((AppRoute) -> Void)?
 }
 
+/// The Bot's picture and name, shown under the title of a page that belongs to it.
+struct BotNavSubtitle: View {
+  let bot: BotView
+  let host: HostModel
+  var ground: Color = Palette.desk
+
+  var body: some View {
+    HStack(spacing: 4) {
+      BotAvatarView(
+        avatar: bot.avatar, size: 15, host: host, botId: bot.id, fallbackName: bot.name, ground: ground,
+        showStatusDot: false, quiet: true)
+      Text(verbatim: bot.name).lineLimit(1)
+    }
+    .font(Typography.scaled(12.5, relativeTo: .caption))
+    .foregroundStyle(Palette.ink3)
+  }
+}
+
 extension View {
   /// One of a Bot's settings pages: the title with the Bot's picture and name under it.
   func botPage(_ title: Text, bot: BotView, on host: HostModel) -> some View {
     formPage(title) {
-      HStack(spacing: 4) {
-        BotAvatarView(
-          avatar: bot.avatar, size: 15, host: host, botId: bot.id, fallbackName: bot.name, ground: Palette.desk,
-          showStatusDot: false, quiet: true)
-        Text(verbatim: bot.name).lineLimit(1)
-      }
-      .font(Typography.scaled(12.5, relativeTo: .caption))
-      .foregroundStyle(Palette.ink3)
+      BotNavSubtitle(bot: bot, host: host, ground: Palette.desk)
     }
     .toggleStyle(.soft)
   }
@@ -277,14 +289,21 @@ extension BotDisplay {
 /// Copies a short text, and says so for a moment.
 struct BotCopyButton: View {
   let text: String
+  var sensitive = false
+  var onCopied: (() -> Void)? = nil
   @State private var copied = false
 
   var body: some View {
     Button {
-      UIPasteboard.general.string = text
+      if sensitive {
+        SensitiveClipboard.copy(text)
+      } else {
+        UIPasteboard.general.string = text
+      }
+      onCopied?()
       copied = true
       Task {
-        try? await Task.sleep(for: .seconds(1.6))
+        try? await Task.sleep(for: .seconds(sensitive ? 4.0 : 1.6))
         copied = false
       }
     } label: {

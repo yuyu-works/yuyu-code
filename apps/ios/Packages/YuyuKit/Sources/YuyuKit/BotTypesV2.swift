@@ -325,7 +325,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       let grantedAt: Int64?
       switch obj["grantedAt"] {
       case .int(let intVal)?: grantedAt = Int64(intVal)
-      case .double(let doubleVal)?: grantedAt = Int64(doubleVal.rounded())
+      case .double(let doubleVal)?: grantedAt = GeometrySafety.finiteInt64(doubleVal, rounding: .toNearestOrAwayFromZero)
       default: grantedAt = nil
       }
       return .mcpTool(server: server, tool: tool, grantedAt: grantedAt)
@@ -654,6 +654,8 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
   /// 对应会话 ID；新建空白对话尚未发首条消息时为 nil。
   public var sessionId: String?
   public var title: String
+  /// True when the user manually renamed this chat; absent/nil when auto-titled or untitled.
+  public var titleManuallySet: Bool?
   public var archived: Bool
   public var createdAt: Double
   public var updatedAt: Double
@@ -671,8 +673,38 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind == .channel && channel?.direct != true
   }
 
+  /// Resolves the chat's display title, honoring `titleManuallySet`:
+  /// - Default (main) chats return a title only when manually renamed; otherwise `nil` so callers
+  ///   show the localized "Main chat" label even if an auto-title is present.
+  /// - Channel chats prefer `channel.chatTitle` unless manually renamed, in which case `title`
+  ///   and `summaryTitle` win.
+  /// - Non-default personal chats (and archived chats) prefer `title`, then `summaryTitle`, then
+  ///   `channel.chatTitle`.
+  public func resolvedTitle(summaryTitle: String? = nil, isDefault: Bool = false) -> String? {
+    let manual = titleManuallySet == true
+    if isDefault {
+      guard manual else { return nil }
+      return Self.firstNonEmpty([title, summaryTitle])
+    }
+    if kind == .channel && !manual {
+      return Self.firstNonEmpty([channel?.chatTitle, title, summaryTitle])
+    }
+    return Self.firstNonEmpty([title, summaryTitle, channel?.chatTitle])
+  }
+
+  private static func firstNonEmpty(_ candidates: [String?]) -> String? {
+    for candidate in candidates {
+      guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        continue
+      }
+      return trimmed
+    }
+    return nil
+  }
+
   public init(
     id: String, kind: BotChatKind, sessionId: String? = nil, title: String = "",
+    titleManuallySet: Bool? = nil,
     archived: Bool = false, createdAt: Double = 0, updatedAt: Double = 0,
     level: BotGrantLevel? = nil, channel: BotChatChannel? = nil
   ) {
@@ -680,6 +712,7 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     self.kind = kind
     self.sessionId = sessionId
     self.title = title
+    self.titleManuallySet = titleManuallySet
     self.archived = archived
     self.createdAt = createdAt
     self.updatedAt = updatedAt
@@ -693,11 +726,28 @@ public struct BotChat: Codable, Hashable, Sendable, Identifiable {
     kind = try c.decodeIfPresent(BotChatKind.self, forKey: .kind) ?? .user
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    titleManuallySet = try c.decodeIfPresent(Bool.self, forKey: .titleManuallySet)
     archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0
     level = try c.decodeIfPresent(BotGrantLevel.self, forKey: .level)
     channel = try c.decodeIfPresent(BotChatChannel.self, forKey: .channel)
+  }
+}
+
+/// What the menus offer for one of a Bot's chats.
+public struct BotChatChoices: Equatable, Sendable {
+  public var rename: Bool
+  /// Make it the Bot's main chat.
+  public var makeMain: Bool
+  public var archive: Bool
+  public var delete: Bool
+
+  public init(rename: Bool = false, makeMain: Bool = false, archive: Bool = false, delete: Bool = false) {
+    self.rename = rename
+    self.makeMain = makeMain
+    self.archive = archive
+    self.delete = delete
   }
 }
 
@@ -1046,14 +1096,16 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
   public var registerProjectOnly: Bool
   /// Sidebar removal can only be confirmed on a computer.
   public var unregisterProjectOnly: Bool = false
+  public var unregisterProjectCount: Int?
   public var ssh: SshAsk?
+  public var handoff: BotTargetAccessEntry.Handoff?
 
   public var id: String { "\(sessionId):\(entryId)" }
 
   public init(
     sessionId: String, entryId: String, projectName: String? = nil, hostName: String = "",
     level: BotGrantLevel = .read, expiresAt: Double = 0, registerProjectOnly: Bool = false,
-    ssh: SshAsk? = nil
+    ssh: SshAsk? = nil, handoff: BotTargetAccessEntry.Handoff? = nil
   ) {
     self.sessionId = sessionId
     self.entryId = entryId
@@ -1063,6 +1115,7 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     self.expiresAt = expiresAt
     self.registerProjectOnly = registerProjectOnly
     self.ssh = ssh
+    self.handoff = handoff
   }
 
   public init(from decoder: any Decoder) throws {
@@ -1075,7 +1128,9 @@ public struct BotGrantAsk: Codable, Hashable, Sendable, Identifiable {
     expiresAt = try c.decodeIfPresent(Double.self, forKey: .expiresAt) ?? 0
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
+    unregisterProjectCount = try? c.decode(Int.self, forKey: .unregisterProjectCount)
     ssh = try c.decodeIfPresent(SshAsk.self, forKey: .ssh)
+    handoff = try c.decodeIfPresent(BotTargetAccessEntry.Handoff.self, forKey: .handoff)
   }
 }
 
@@ -1264,9 +1319,20 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     steps.contains { $0.kind != .cleanup }
   }
 
+  /// Whether something may still be decided on it: the user has not gone on in the chat, and it is not
+  /// merged, discarded or cleaned up.
+  private var isOpen: Bool {
+    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && !isMerged
+  }
+
+  /// Whether the user went on in the chat, or its session is back at work, so nothing is answered on it any more.
+  public var isPassed: Bool {
+    passedAt != nil && choice != .discard && cleanedAt == nil && !isMerged
+  }
+
   /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
   public var stuckStep: (step: BotDeliveryStep, failed: Bool)? {
-    guard empty != true, choice != .discard, cleanedAt == nil, passedAt == nil, !isMerged else { return nil }
+    guard isOpen else { return nil }
     let nonCleanup = steps.filter { $0.kind != .cleanup }
     if let failed = nonCleanup.first(where: { $0.state == .failed }) {
       return (failed, true)
@@ -1283,22 +1349,28 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     stuckStep != nil
   }
 
-  /// Whether the user still picks what happens to the change. The steps tell, not `rule`: a work
-  /// session can push and open a pull request in a project whose role file says nothing.
+  /// Whether no step delivers the change by itself and the user has not picked what happens to it.
   public var awaitsChoice: Bool {
-    !hasSteps && choice == nil && empty != true && cleanedAt == nil && passedAt == nil
+    isOpen && choice == nil && !hasSteps
   }
 
-  /// Whether the delivery waits for the user, by the computer's own rule (`botDeliveryWaits`).
-  public var waitsForUser: Bool {
-    guard !isMerged, passedAt == nil else { return false }
-    return awaitsChoice || isUnfinished
+  /// Whether the delivery waits for the user, as the desktop's `botDeliveryWaits` says. The cards,
+  /// the tasks, the counts and the marks of references all go by this.
+  public var waits: Bool {
+    awaitsChoice || isUnfinished
+  }
+
+  public var waitsForUser: Bool { waits }
+
+  /// Whether the user holds it before its merge.
+  public var isHeld: Bool {
+    isOpen && held == true
   }
 
   /// Whether the delivery is auto-advancing and can still be held before merging.
   public var canHold: Bool {
-    !isMerged && rule != nil && held != true && stoppedAt == nil && cleanedAt == nil && passedAt == nil
-      && empty != true && steps.contains { $0.state == .todo || $0.state == .running }
+    isOpen && rule != nil && held != true && stoppedAt == nil
+      && steps.contains { $0.state == .todo || $0.state == .running }
   }
 
   public init(
@@ -1890,9 +1962,25 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
   public var entryId: String
   public var title: String
   public var description: String
+  public var body: String?
+  public var bodyIncomplete: Bool?
+  public var action: String?
+  public var targetTitle: String?
+  public var digest: String?
   public var createdAt: Double
 
   public var id: String { "\(sessionId):\(entryId)" }
+
+  public var reviewBody: String? {
+    let hasTarget = targetTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    guard action == "remember" || (action == "update" && hasTarget),
+      digest?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+      bodyIncomplete != true, let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      return nil
+    }
+    return body
+  }
 
   public init(sessionId: String, entryId: String, title: String, description: String = "", createdAt: Double = 0) {
     self.sessionId = sessionId
@@ -1908,6 +1996,11 @@ public struct BotMemoryProposal: Codable, Hashable, Sendable, Identifiable {
     entryId = try c.decode(String.self, forKey: .entryId)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+    body = try c.decodeIfPresent(String.self, forKey: .body)
+    bodyIncomplete = try c.decodeIfPresent(Bool.self, forKey: .bodyIncomplete)
+    action = try c.decodeIfPresent(String.self, forKey: .action)
+    targetTitle = try c.decodeIfPresent(String.self, forKey: .targetTitle)
+    digest = try c.decodeIfPresent(String.self, forKey: .digest)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
   }
 }
@@ -2321,6 +2414,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var toolKind: ToolEntry.Kind
   public var locations: [ToolEntry.Location]
   public var rawInput: String?
+  public var commandInput: String?
   /// The lists of the access it asks for; empty where it asks for none or its computer sent no list.
   public var content: [ToolContent]
   public var permission: PendingPermission?
@@ -2375,6 +2469,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       permission: asked,
       permissionResult: permissionResult,
       rawInput: rawInput,
+      commandInput: commandInput,
       rawInputDigest: nil,
       description: nil,
       label: nil,
@@ -2424,6 +2519,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     toolKind = try c.decodeIfPresent(ToolEntry.Kind.self, forKey: .toolKind) ?? .other
     locations = try c.decodeIfPresent([ToolEntry.Location].self, forKey: .locations) ?? []
     rawInput = try c.decodeIfPresent(String.self, forKey: .rawInput)
+    commandInput = try c.decodeIfPresent(String.self, forKey: .commandInput)
     content = try c.decodeIfPresent([ToolContent].self, forKey: .content) ?? []
     permission = try c.decodeIfPresent(PendingPermission.self, forKey: .permission)
     permissionResult = try c.decodeIfPresent(PermissionResult.self, forKey: .permissionResult)

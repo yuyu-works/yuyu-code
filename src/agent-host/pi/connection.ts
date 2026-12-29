@@ -46,6 +46,7 @@ import {
   type RequeuedMessage,
   type RewindPoint,
   type RewoundSession,
+  type HistoryOptions,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
@@ -53,6 +54,7 @@ import {
 } from '../connection'
 import { recheckLaunchCwd } from '../mapped-paths'
 import type { HostedContext } from '../driver'
+import { embeddedTextRef } from '../embedded-text'
 import { named, t } from '../i18n'
 import { pathKey, samePath } from '../paths'
 import {
@@ -74,7 +76,13 @@ import {
   statsMessage,
   type ParsedCommand,
 } from './commands'
-import { buildPiBranches, readPiSessionEntries, resolveEffectiveLeaf } from './branches'
+import { readBefore, writtenBefore, type Before } from './before'
+import {
+  buildPiBranches,
+  readPiSessionEntries,
+  replayPiBranch,
+  resolveEffectiveLeaf,
+} from './branches'
 import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
 import {
@@ -208,8 +216,6 @@ const PENDING_EVENTS = 2_000
 const STDERR_TAIL = 2_000
 const PAGE_SIZE = 50
 const CHANGELOG_CHARS = 20_000
-/** A file larger than this is not read to show what a `write` replaced. */
-const BEFORE_BYTES = 1024 * 1024
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
 export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
@@ -364,9 +370,6 @@ interface PendingGate {
   pluginChecked: boolean
   rechecking: boolean
 }
-
-/** The text a file held before a `write` call: null for a new file, undefined when unknown. */
-type Before = string | null | undefined
 
 /** Original payload of a steered message waiting in Pi's steering queue. */
 interface PendingSteer {
@@ -538,10 +541,10 @@ export function promptMessage(blocks: readonly PromptBlock[]): {
         if (block.uri) line(fileLink(null, block.uri))
         break
       case 'resource': {
-        const { uri } = block.resource
+        const { uri, name } = embeddedTextRef(block.resource, 'link')
         line(
           'text' in block.resource
-            ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+            ? `${fileLink(name, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
             : fileLink(null, uri),
         )
         break
@@ -769,6 +772,11 @@ export class PiConnection implements AgentConnection {
 
   // Sessions.
 
+  /** Whether its tools go past the host before they run. */
+  private watchesTools(session: Session): boolean {
+    return session.options.watchTools === true || this.context.toolPlugins?.() === true
+  }
+
   /** Maps `SessionOptions.enforcePermissions` / `enforcedPermissionMode` to Pi's policy tier. */
   private enforcedModeOf(options: SessionOptions): PiMode | null {
     if (!options.enforcePermissions) return null
@@ -972,6 +980,20 @@ export class PiConnection implements AgentConnection {
     await this.replayEntries(session, history.entries, history.leafId, options.signal)
     await this.readStats(session, proc)
     return this.setup(session)
+  }
+
+  async replayHistory(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: HistoryOptions,
+  ): Promise<void> {
+    this.assertOpen()
+    const file = await this.fileOf(sessionId, cwd)
+    if (!file) return
+    const preferred =
+      options.branchLeafId === undefined ? this.selectedLeaves.get(sessionId) : options.branchLeafId
+    await replayPiBranch(file, cwd, preferred, target, options.promptAlias)
   }
 
   /** The session with a process of its own on its file, started anew with `options`. */
@@ -1856,7 +1878,7 @@ export class PiConnection implements AgentConnection {
         extra[PERMISSION_ENFORCED_VARIABLE] = '1'
         if (session.mode !== null) extra[PERMISSION_MODES_VARIABLE] = '1'
         extra[PERMISSION_NONCE_VARIABLE] = nonce
-        if (this.context.toolPlugins?.()) extra[TOOL_CHECK_VARIABLE] = '1'
+        if (this.watchesTools(session)) extra[TOOL_CHECK_VARIABLE] = '1'
         extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
           piAutoAllowTools(session.options.mcpServers ?? []),
         )
@@ -1894,11 +1916,7 @@ export class PiConnection implements AgentConnection {
               piAutoAllowTools(session.options.mcpServers ?? []),
             )
           }
-          if (
-            !session.hidden &&
-            this.since(EXTENSION_SINCE) &&
-            this.context.toolPlugins?.() === true
-          ) {
+          if (!session.hidden && this.since(EXTENSION_SINCE) && this.watchesTools(session)) {
             permissionNonce ??= randomBytes(32).toString('hex')
             extra[PERMISSION_NONCE_VARIABLE] = permissionNonce
             extra[TOOL_CHECK_VARIABLE] = '1'
@@ -3224,7 +3242,7 @@ export class PiConnection implements AgentConnection {
     const args = session.mapper.call(callId)?.args
     const file = toolPath(args, session.cwd)
     const content = (args as { content?: unknown } | undefined)?.content
-    const text: Before = name === 'write' && typeof content === 'string' ? content : undefined
+    const text: Before = name === 'write' ? writtenBefore(content) : undefined
     for (const [id, noted] of proc.befores) {
       if (id !== callId && (file === null || noted.file === file)) {
         proc.befores.set(id, { file: noted.file, text: Promise.resolve(text) })
@@ -3904,6 +3922,12 @@ export class PiConnection implements AgentConnection {
       ...(meta?.risk ? { risk: meta.risk } : {}),
       ...(meta?.reason ? { reason: meta.reason } : {}),
       ...(meta?.pluginChecked ? { pluginChecked: true } : {}),
+      ...(payload.toolName === 'grep' && typeof payload.input.glob === 'string'
+        ? { searchGlob: payload.input.glob }
+        : {}),
+      ...(payload.toolName === 'find' && typeof payload.input.pattern === 'string'
+        ? { searchGlob: payload.input.pattern }
+        : {}),
       ...(permission.shell ? { shell: permission.shell } : {}),
       ...(mcpOrigin
         ? {
@@ -4739,16 +4763,6 @@ function sameNonce(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8')
   const b = Buffer.from(actual, 'utf8')
   return a.length === b.length && timingSafeEqual(a, b)
-}
-
-async function readBefore(file: string): Promise<Before> {
-  try {
-    const info = await stat(file)
-    if (!info.isFile() || info.size > BEFORE_BYTES) return undefined
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
-  }
 }
 
 /** Pi's changelog, in the package the program belongs to; null when it is not found there. */

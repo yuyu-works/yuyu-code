@@ -7,6 +7,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import {
   buildFixListingPrompt,
   formatItemKindFull,
+  marketplaceListingUrl,
   formatShortMarketDate,
   marketplaceReviewStatusLabel,
 } from '@yuyu/kit';
@@ -47,6 +48,8 @@ function copyListingLink(text: string): void {
 export struct MarketplaceListingManagePage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
+  revision: number = 0;
+  verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop listing: MarketplacePublishedItem;
@@ -104,7 +107,7 @@ export struct MarketplaceListingManagePage {
     const st = this.listing.reviewStatus;
     if (st === 'published') return this.palette.success;
     if (st === 'not_approved' || st === 'taken_down') return this.palette.danger;
-    if (st === 'in_review') return this.palette.att;
+    if (st === 'in_review') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -112,7 +115,7 @@ export struct MarketplaceListingManagePage {
     const st = this.listing.reviewStatus;
     if (st === 'published') return this.palette.successTint;
     if (st === 'not_approved' || st === 'taken_down') return this.palette.dangerTint;
-    if (st === 'in_review') return this.palette.attTint;
+    if (st === 'in_review') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -121,6 +124,7 @@ export struct MarketplaceListingManagePage {
     this.saving = true;
     try {
       const patch: ListingChangePayload = { visibility: nextVis };
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
       this.listingVisibility = nextVis;
       this.onChanged();
@@ -141,6 +145,7 @@ export struct MarketplaceListingManagePage {
         description: this.editDesc.trim(),
         about: this.editAbout.trim(),
       };
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
       this.editSheetOpen = false;
       this.onChanged();
@@ -170,6 +175,7 @@ export struct MarketplaceListingManagePage {
     if (this.saving) return;
     this.saving = true;
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.withdrawListingVersion(this.hostId, this.listing.id, ver);
       this.onChanged();
       this.store.showToast(this.ms().manageWithdrawnToast);
@@ -184,6 +190,7 @@ export struct MarketplaceListingManagePage {
     if (this.saving) return;
     this.saving = true;
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.deleteMarketListing(this.hostId, this.listing.id);
       this.deleteConfirmOpen = false;
       this.store.showToast(this.ms().manageDeletedToast);
@@ -278,7 +285,7 @@ export struct MarketplaceListingManagePage {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(!this.saving && this.editName.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
           .backgroundColor(!this.saving && this.editName.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(!this.saving && this.editName.trim().length > 0)
           .onClick((): void => {
@@ -326,7 +333,7 @@ export struct MarketplaceListingManagePage {
 
       if (this.filesLoading) {
         Row() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
@@ -442,11 +449,7 @@ export struct MarketplaceListingManagePage {
   }
 
   private listingShareUrl(): string {
-    const slug = this.listing.slug.trim();
-    if (slug.length > 0) {
-      return `https://code.anzhiyu.com/marketplace/${slug}`;
-    }
-    return `https://code.anzhiyu.com/marketplace/${this.listing.id}`;
+    return marketplaceListingUrl(this.listing.handle, this.listing.slug);
   }
 
   @Builder
@@ -456,11 +459,13 @@ export struct MarketplaceListingManagePage {
         .onClick((): void => {
           this.editSheetOpen = true;
         });
-      MenuItem({ content: this.ms().itemCopyLink })
-        .onClick((): void => {
-          copyListingLink(this.listingShareUrl());
-          this.store.showToast(this.ms().actionCopied);
-        });
+      if (this.listingShareUrl().length > 0) {
+        MenuItem({ content: this.ms().itemCopyLink })
+          .onClick((): void => {
+            copyListingLink(this.listingShareUrl());
+            this.store.showToast(this.ms().actionCopied);
+          });
+      }
       if (this.listingVisibility !== 'unlisted') {
         MenuItem({ content: this.ms().manageUnlistAction })
           .onClick((): void => {
@@ -561,7 +566,7 @@ export struct MarketplaceListingManagePage {
                 .height(40)
                 .fontSize(scaledFont(15, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+                .fontColor(this.palette.onFill)
                 .backgroundColor(this.palette.control)
                 .onClick((): void => {
                   const prompt = buildFixListingPrompt(
@@ -765,7 +770,7 @@ export struct MarketplaceListingManagePage {
             .height(42)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .onClick((): void => {
               this.onPublishNewVersion(this.listing.originPath ?? '');

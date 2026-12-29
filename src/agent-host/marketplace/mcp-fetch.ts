@@ -28,9 +28,17 @@ const DEFAULT_MAX_OAUTH_REDIRECTS = 5
  * Kept as a plain `Error` (never `TypeError`) so the MCP SDK's CORS retry helper never swallows it.
  */
 export class McpEndpointError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
+  readonly problem?: 'invalid' | 'scheme' | 'private' | 'redirect'
+  readonly status?: number
+
+  constructor(
+    message: string,
+    options?: ErrorOptions & { problem?: McpEndpointError['problem']; status?: number },
+  ) {
     super(message, options)
     this.name = 'McpEndpointError'
+    this.problem = options?.problem
+    this.status = options?.status
   }
 }
 
@@ -64,7 +72,9 @@ export function assertMcpUrl(url: URL, allowLocalFetch: boolean, context = 'MCP 
     return
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new McpEndpointError(`The ${context} must use an http or https address.`)
+    throw new McpEndpointError(`The ${context} must use an http or https address.`, {
+      problem: 'scheme',
+    })
   }
 }
 
@@ -75,7 +85,7 @@ export function parseMcpUrl(
   context = 'MCP endpoint',
 ): URL {
   const url = input instanceof URL ? input : URL.parse(input)
-  if (!url) throw new McpEndpointError(`The ${context} is not a valid URL.`)
+  if (!url) throw new McpEndpointError(`The ${context} is not a valid URL.`, { problem: 'invalid' })
   assertMcpUrl(url, allowLocalFetch, context)
   return url
 }
@@ -190,7 +200,7 @@ export function createGuardedOAuthFetch(
         if (isPrivateDnsError(error)) {
           const message =
             error instanceof Error ? error.message : 'OAuth host resolved to a private address.'
-          fail(new McpEndpointError(message, { cause: error }))
+          fail(new McpEndpointError(message, { cause: error, problem: 'private' }))
         }
         throw error
       }
@@ -203,15 +213,28 @@ export function createGuardedOAuthFetch(
 
       void response.body?.cancel()
       if (init?.redirect === 'error') {
-        fail(new McpEndpointError('OAuth endpoint redirected unexpectedly.'))
+        fail(
+          new McpEndpointError('OAuth endpoint redirected unexpectedly.', {
+            problem: 'redirect',
+            status,
+          }),
+        )
       }
       if (hops >= maxRedirects) {
-        fail(new McpEndpointError('OAuth endpoint exceeded the redirect limit.'))
+        fail(
+          new McpEndpointError('OAuth endpoint exceeded the redirect limit.', {
+            problem: 'redirect',
+            status,
+          }),
+        )
       }
 
       const next = URL.parse(location, url.href)
       if (!next) {
-        const error = new McpEndpointError('OAuth redirect target is not a valid URL.')
+        const error = new McpEndpointError('OAuth redirect target is not a valid URL.', {
+          problem: 'redirect',
+          status,
+        })
         options.onBlocked?.(error)
         throw error
       }

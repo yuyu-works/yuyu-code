@@ -14,7 +14,7 @@
 //
 //   node tools/yuyu/ios-strings.mjs           # write them
 //   node tools/yuyu/ios-strings.mjs --check   # exit 1 while one says Kettu or lacks our Chinese,
-//                                             # or two keys of a table would stop Xcode's build
+//                                             # a routine uses a retired key, or symbols clash
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -157,15 +157,34 @@ const MISSING_APP_KEYS = [
   "You don't need an account to browse or install. Sign in to Kettu on %@ to publish your own skills, plugins, MCP servers, or workflows.",
 ]
 
+// Both mobile catalogs name the desktop setting in the update failure hint.
+export function updateProxyHint(text) {
+  return text
+    .replace(
+      /(Check Advanced › )Proxy(?= on %@ if the network is the problem\.)/g,
+      '$1Network proxy',
+    )
+    .replace(/(%@ 上的 高级 › )代理(?=。)/g, '$1网络代理')
+}
+
 // Android also imports these old pairing prompts from the iOS catalog.
 export const OLD_DEVICE_LIMIT_KEYS = [
   'Your Kettu account has reached its signed-in device limit. Sign out an unused device or upgrade your plan to add this host.',
   'Your plan allows up to %lld signed-in devices (%lld used). Sign out an unused device or upgrade your plan to add this host.',
 ]
 
+export const OLD_ROUTINE_LIMIT_KEYS = [
+  'A run asks you before anything else. It stops at the time limit, not counting the time it waits for you.',
+  'What its runs may do without asking. A run stops at the time limit, not counting the time it waits for you.',
+  'A run is already going. Runs due meanwhile are skipped, and the time it waits doesn’t count toward its time limit.',
+]
+
 // Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
+  ...OLD_ROUTINE_LIMIT_KEYS,
+  "Ask before anything that isn't only reading",
+  'Each time still asks you',
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
   // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
   'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
@@ -175,7 +194,7 @@ const STALE_APP_KEYS = [
 // for the desktop. A phone does not say which version a computer runs, so it gives every name.
 export const MAC_CONTROL = {
   en: 'Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override)',
-  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖）',
+  zh: '辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖）',
 }
 export const MAC_SCREEN = { en: 'Screen & System Audio Recording', zh: '录屏与系统录音' }
 
@@ -243,6 +262,11 @@ export const MOBILE_ACCOUNT_TEXT = [
 ]
 const SHARED_MOBILE_TEXT = [...MAC_PERMISSION_TEXT, ...MOBILE_ACCOUNT_TEXT]
 
+function englishPlural(one, other) {
+  const form = (value) => ({ stringUnit: { state: 'translated', value } })
+  return { variations: { plural: { one: form(one), other: form(other) } } }
+}
+
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
   ['Subscription plan', 'Account limits'],
@@ -271,7 +295,10 @@ const OWN_IOS_EN = new Map([
   ['Paused near plan limit', 'On hold near the plan limit'],
   [
     'Skipped %lld times · Paused near plan limit',
-    'Skipped %lld times · On hold near the plan limit',
+    englishPlural(
+      'Skipped %lld time · On hold near the plan limit',
+      'Skipped %lld times · On hold near the plan limit',
+    ),
   ],
   ['It is off, so nothing runs.', 'This routine is off and won’t run on schedule.'],
   ['Routines paused', 'Routines on hold'],
@@ -577,7 +604,10 @@ function brandEntry(key, entry, chinese) {
   }
   const iosEnglish = OWN_IOS_EN.get(key)
   if (iosEnglish) {
-    localizations.en = { stringUnit: { state: 'translated', value: iosEnglish } }
+    localizations.en =
+      typeof iosEnglish === 'string'
+        ? { stringUnit: { state: 'translated', value: iosEnglish } }
+        : iosEnglish
   } else {
     const english = brand(key)
     if (!localizations.en && english !== key) {
@@ -600,7 +630,9 @@ export function brandCatalogs({ check = false } = {}) {
   let changed = 0
   for (const path of CATALOGS) {
     const file = join(IOS, path)
-    const raw = readFileSync(file, 'utf8')
+    const source = readFileSync(file, 'utf8')
+    const raw = updateProxyHint(source)
+    if (source !== raw) changed++
     const catalog = JSON.parse(raw)
     if (`${JSON.stringify(catalog, null, 2)}\n` !== raw) {
       throw new Error(`${path} is not laid out as Xcode writes it; open it in Xcode once`)
@@ -665,36 +697,51 @@ export function sameSymbolKeys(catalog) {
   return [...bySymbol.values()].filter((keys) => keys.length > 1)
 }
 
-/** What `sameSymbolKeys` finds in every table under apps/ios, upstream's and ours. */
-function symbolClashes() {
+/** Check Swift symbols and references to routine keys removed during catalog sync. */
+function catalogErrors() {
+  const paths = ['*.xcstrings', 'YuyuCode/Routines/*.swift']
   const listed = execFileSync(
     'git',
-    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.xcstrings'],
+    ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...paths],
     { cwd: IOS, encoding: 'utf8' },
   )
   return listed.split('\0').flatMap((path) => {
     const file = join(IOS, path)
     if (!path || !existsSync(file)) return []
-    const clashes = sameSymbolKeys(JSON.parse(readFileSync(file, 'utf8')))
-    return clashes.map((keys) => `${path}: ${keys.map((key) => JSON.stringify(key)).join(', ')}`)
+    const source = readFileSync(file, 'utf8')
+    if (path.endsWith('.swift')) {
+      return OLD_ROUTINE_LIMIT_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+        (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+      )
+    }
+    const catalog = JSON.parse(source)
+    const errors = sameSymbolKeys(catalog).map(
+      (keys) => `${path}: same symbol for ${keys.map((key) => JSON.stringify(key)).join(', ')}`,
+    )
+    if (path.endsWith('/Yuyu.xcstrings')) {
+      for (const [key, entry] of Object.entries(catalog.strings)) {
+        if (entry.extractionState === 'manual' && !/\p{L}/u.test(key.replace(PLACEHOLDER, ''))) {
+          errors.push(`${path}: no letter for a symbol in ${JSON.stringify(key)}`)
+        }
+      }
+    }
+    return errors
   })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandCatalogs({ check })
-  const clashes = check ? symbolClashes() : []
+  const errors = check ? catalogErrors() : []
   if (check && changed) {
     console.error(
       `${changed} strings in the iOS catalogs say Kettu or lack our Chinese: run node tools/yuyu/ios-strings.mjs`,
     )
   }
-  if (clashes.length) {
-    console.error(
-      `Xcode stops at keys it would give the same symbol. Word one of them another way:\n  ${clashes.join('\n  ')}`,
-    )
+  if (errors.length) {
+    console.error(`iOS string catalog errors:\n  ${errors.join('\n  ')}`)
   }
-  if (check && (changed || clashes.length)) process.exit(1)
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The iOS catalogs say Yuyu Code.' : `Branded ${changed} strings in the iOS catalogs.`,
   )

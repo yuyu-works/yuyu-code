@@ -188,6 +188,7 @@ test('unified BotGrant merging, display names, ceilings, and legacy derivation',
   assert.equal(botGrantIsFullAccess(merged[0]), true);
   assert.equal(merged[3].kind, 'ssh');
   assert.equal(merged[3].level, 'exec');
+  assert.equal(botGrantIsFullAccess(merged[3]), true);
 
   // Legacy authorizedHosts + extraFolders derivation when grants is absent.
   const legacyBot = makeBot({
@@ -883,7 +884,8 @@ test('resolves bot_work direct approval routing, restricted fallback, and execut
     id: 'req-1',
     botId: 'bot-dev',
     hostId: 'h1',
-    targetHostId: 'h2',
+    targetHostId: null,
+    waitingTitle: 'Review change',
     sessionId: 's-work',
     status: 'waiting_user',
     level: 'commands',
@@ -920,7 +922,7 @@ test('resolves bot_work direct approval routing, restricted fallback, and execut
     requestKind: 'permission',
     workHostId: 'h2',
     workSessionId: 's-work',
-    workRequest: makeRequest({ ...req, escalatedSessionId: 's-esc' }),
+    workRequest: makeRequest({ ...req, targetHostId: 'h2', escalatedSessionId: 's-esc' }),
     botHomeHostId: 'h1',
     botHomeHostOnline: true,
     botMainSessionId: 's-main',

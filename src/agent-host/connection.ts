@@ -28,6 +28,7 @@ import type {
   ToolAutoReview,
   UserContent,
 } from '@shared/thread'
+import type { GatewayModelList } from './agent-gateway/listing'
 import type { Shell } from './command-safety'
 import type { AgySuggestMode, CodexSuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
@@ -67,6 +68,12 @@ export interface PermissionRequest {
    * has no single configured server: no lasting grant is offered or applied.
    */
   mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
+  /** The agent's own name of the tool, from an agent whose names say more than its kind. */
+  toolName?: string
+  /** Native search filter, kept inside the host for permission checks. */
+  searchGlob?: string
+  /** The call starts a subagent in a worktree of its own. */
+  isolated?: true
   /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.
@@ -217,6 +224,8 @@ export interface ConnectionHooks {
   codexCredits?(state: 'available' | 'unavailable', observedAt: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
+  /** The models of the gateway the agent's own configuration names; null leaves the agent's own. */
+  gatewayModels?(): Promise<GatewayModelList | null>
   /**
    * The sign-in method an answer shows, for an agent that names it only that way, such as Google
    * Antigravity by its plan; null when the answer shows none.
@@ -244,6 +253,8 @@ export interface ConnectionHooks {
    * Returns whether that was done; a report nothing acted on is made again.
    */
   unresponsive?(reason: string): boolean
+  /** Codex refused to resume a thread that another process has loaded; who does is only logged. */
+  threadHeld?(threadId: string, codexHome: string): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -571,6 +582,12 @@ export type McpServer =
       command: string
       args: string[]
       env: { name: string; value: string }[]
+      /** Tools of the server that an agent runs without asking, where its own settings can say so. */
+      autoAllow?: string[]
+      /** Reversible built-in tools allowed automatically in Auto permission mode. */
+      autoModeAllow?: string[]
+      /** A paragraph for the agent's own instructions, where it takes one. */
+      prompt?: string
       secret?: boolean
       replaces?: string[]
     }
@@ -746,6 +763,8 @@ export interface PromptOptions {
    *   subordinating them to round 1.
    */
   interSessionKind?: InterSessionKind
+  /** A Bot directive's native mode ceiling (null if unrestricted), shared by its continuations. */
+  botTurn?: { mode: string | null; onReadOnly(): void }
   /**
    * Original structured user content (carrying sent attachment/blob references) for steered
    * messages so a driver that returns unconsumed items from its own queue can restore them
@@ -795,6 +814,11 @@ export interface SessionOptions {
   skillRoots?: readonly string[]
   /** Plugin folders Kettu adds, for an agent that loads local plugins. */
   localPlugins?: readonly string[]
+  /**
+   * Skill folders Kettu linked into the user's own skill folders for the terminal, which this
+   * session's project is not to get: Claude Code and Codex turn them off for the session.
+   */
+  skillsOff?: readonly string[]
   /**
    * The session's Bot takes nothing the user installed on the computer: the agent leaves out the
    * skills and servers of the user's own configuration, as far as its harness can. The project's
@@ -863,6 +887,10 @@ export interface SessionOptions {
    * Codex thread onto a newly selected model so `thread/start` opens directly on that model).
    */
   initialModel?: string
+  /** A managed Codex thread must respect an explicit speed choice from thread/start onward. */
+  initialServiceTier?: string | boolean
+  /** Recheck the current relay before restoring an automatically selected speed. */
+  followRelayTier?: boolean
   /** Ask the agent for a guess at the user's next message after each turn, where it offers one. */
   suggestions?: boolean
   /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
@@ -884,6 +912,11 @@ export interface SessionOptions {
    * permissions through Kettu's extension hook).
    */
   enforcePermissions?: boolean
+  /**
+   * Every tool goes past `SessionTarget.beforeTool` although no plugin looks at any, for an agent
+   * that is told so as it starts: a side chat's.
+   */
+  watchTools?: true
   /**
    * Authoritative permission tier Kettu enforces inside the adapter's permission gate when
    * `enforcePermissions` is true and opt-in interactive permission modes are off (such as Pi
@@ -951,6 +984,11 @@ export interface SessionOptions {
    * readable state if the harness cannot reattach live on a fallback model.
    */
   allowDetachedModelFallback?: boolean
+}
+
+export interface HistoryOptions extends Pick<SessionOptions, 'searchAllProjects' | 'branchLeafId'> {
+  /** An alternate reference recorded at send time for this native prompt. */
+  promptAlias?(reference: string, alias: string): void
 }
 
 /** Kettu's memory as a session starts with it. */
@@ -1051,6 +1089,8 @@ export interface AgentConnection {
    * Antigravity restarts for full access; null when it stays in the one it is in.
    */
   nextModeOf?(sessionId: string): string | null
+  /** Applies the new mode to an already dispatched turn. False if any part stays wider. */
+  holdTurn?(sessionId: string, signal: AbortSignal): Promise<boolean>
   /**
    * How an open session titles itself, when a specific session differs from the connection-wide
    * `capabilities.ownTitles` (for example, a Claude Code session on a custom gateway whose model
@@ -1066,6 +1106,13 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /** Reads only the native history into a separate target, without opening or resuming a session. */
+  replayHistory?(
+    sessionId: string,
+    cwd: string,
+    target: Pick<SessionTarget, 'context' | 'apply'>,
+    options: HistoryOptions,
+  ): Promise<void>
   /**
    * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
    * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。
@@ -1174,6 +1221,10 @@ export interface AgentConnection {
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void
   /** Updates for a session Kettu closed wait for its next register again, like early ones. */
   reopen(sessionId: string): void
+  /** True when the user explicitly disabled or denied Kettu's MCP server in the agent's own config. */
+  readonly kettuMcpDisabled?: boolean
+  /** Re-reads the agent's own config to verify whether Kettu's MCP server is disabled by the user. */
+  refreshKettuMcpDisabled?(): Promise<boolean>
   /** The session `id` runs under: its own if Kettu has it, else the one the agent named. */
   rootOf(id: string): string
 
@@ -1313,6 +1364,14 @@ export interface AgentConnection {
     signal: AbortSignal,
     options?: SideQuestionOverrides,
   ): Promise<string>
+  /** Same as `answerQuestion`, also returning the concrete model that produced the answer. */
+  answerQuestionWithUsage?(
+    dir: string,
+    prompt: readonly PromptBlock[],
+    onText: (text: string) => void,
+    signal: AbortSignal,
+    options?: SideQuestionOverrides,
+  ): Promise<{ text: string; model: string | null }>
 
   /**
    * The current use of the agent's plan limits, answered by the agent itself. Without it the host

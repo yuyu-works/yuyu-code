@@ -150,7 +150,6 @@ import type {
   PermissionScope,
   PermissionScopeLevel,
   PluginSetting,
-  PluginSettingOption,
   FromHandoff,
   SessionConfig,
   SshVaultSnapshot,
@@ -175,10 +174,11 @@ import {
   isBotRoutingMode,
   isBotWebhookAuthMode,
   parseHostMessage,
+  parseMcpToolRef,
   parsePendingConfig,
   parsePermissionRisk,
   parsePermissionRuleMeta,
-  parseRequestTexts,
+  hasOtherRequestContent, parseRequestTexts,
   permissionCommandOf,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
@@ -975,6 +975,7 @@ function parseBotGrantAsk(value: unknown): BotGrantAsk | undefined {
     level: parseGrantLevel(raw.level, 'read'),
     expiresAt: num(raw.expiresAt, 0),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     ssh,
   };
 }
@@ -1313,6 +1314,11 @@ export function parseBotMemoryProposal(value: unknown): BotMemoryProposal | unde
     entryId,
     title: str(raw.title),
     description: str(raw.description),
+    body: optStr(raw.body),
+    bodyIncomplete: optBool(raw.bodyIncomplete),
+    action: optStr(raw.action),
+    targetTitle: optStr(raw.targetTitle),
+    digest: optStr(raw.digest),
     createdAt: num(raw.createdAt, 0),
   };
 }
@@ -1547,6 +1553,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     model: optStr(raw.model),
     effort: optStr(raw.effort),
     grants: parseBotGrants(raw.grants),
+    showWorkInProjects: optBool(raw.showWorkInProjects),
     authorizedHosts: parseBotAuthorizedHosts(raw.authorizedHosts),
     unassignedTargetPolicy: optStr(raw.unassignedTargetPolicy),
     targetMode: optStr(raw.targetMode),
@@ -1655,6 +1662,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     summary: optStr(raw.summary),
     error: optStr(raw.error),
     errorMessage: hostMessage(raw.errorCode, raw.errorParams),
+    failureSeen: optBool(raw.failureSeen),
     dedupKey: optStr(raw.dedupKey),
     createdAt: num(raw.createdAt, 0),
     updatedAt: num(raw.updatedAt, 0),
@@ -1768,6 +1776,8 @@ export function parseBotHostTargets(value: unknown): BotHostTarget[] {
       online: bool(obj.online, false),
       isSelf,
       projects,
+      // A partial or missing list cannot establish that a granted project was removed.
+      projectsUnavailable: !Array.isArray(obj.projects) || projects.length !== obj.projects.length,
       extraFolders: parseBotAuthorizedFolders(obj.extraFolders),
       agents,
       load,
@@ -1874,6 +1884,8 @@ export function parseBotSessionRef(value: unknown): BotSessionRef | undefined {
   return {
     botId,
     role: str(raw.role) === 'main' ? 'main' : 'work',
+    visibility: raw.visibility === 'project' ? 'project' :
+      raw.visibility === undefined ? undefined : 'bot_private',
     requestId: optStr(raw.requestId),
     homeHostId: optStr(raw.homeHostId),
     botName: optStr(raw.botName),
@@ -2407,6 +2419,7 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     requestedProjectName: optStr(raw.requestedProjectName),
     requestedFolder: optBool(raw.requestedFolder),
     registerProjectOnly: optBool(raw.registerProjectOnly),
+    unregisterProjectOnly: optBool(raw.unregisterProjectOnly),
     availableProjects,
     existingProjects: strArray(raw.existingProjects),
     reason: str(raw.reason),
@@ -2561,10 +2574,9 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const rawPerm = asObj(raw.permission);
   if (rawPerm !== undefined) {
     const requestId = str(rawPerm.requestId) || id;
-    const rawTool = asObj(rawPerm.mcpTool);
-    const toolServer = str(rawTool?.server);
-    const toolName = str(rawTool?.tool);
-    const mcpTool = toolServer.length > 0 && toolName.length > 0 ? { server: toolServer, tool: toolName } : undefined;
+    const reason = str(rawPerm.reason);
+    const mcpTool = parseMcpToolRef(rawPerm.mcpTool);
+    const displayMcpTool = parseMcpToolRef(rawPerm.displayMcpTool);
     const options: PermissionOption[] = [];
     for (const item of asArr(rawPerm.options)) {
       const opt = asObj(item);
@@ -2592,17 +2604,22 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       toolKind,
       title: toolTitle,
       titleMessage: toolTitleMessage,
-      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool),
+      command: permissionCommandOf(toolKind, toolTitle, str(raw.rawInput), mcpTool ?? displayMcpTool),
       filePath: locations.length > 0 ? locations[0].path : undefined,
       locationPaths: locations.length > 0 ? locations.map((loc: BotWorkRequestLocation): string => loc.path) : undefined,
       mcpTool,
+      displayMcpTool,
       rawInput: optStr(raw.rawInput),
+      commandPreview: optStr(rawPerm.commandPreview),
+      commandInput: raw.commandInput == null ? undefined : typeof raw.commandInput === 'string' ? raw.commandInput : '',
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
-      reason: optStr(rawPerm.reason),
+      reason: reason.trim().length > 0 ? reason : optStr(raw.reason),
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
+      hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
       options,
+      ownAnswers: rawPerm.questions != null || rawPerm.plan != null || rawPerm.elicitation != null ? true : undefined,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)
         : undefined,
@@ -2973,12 +2990,12 @@ function encodeTargets(targets: BotTargetRef[]): WireObj[] {
   });
 }
 
-function encodeBotLimits(limits: BotLimits): WireObj {
+function encodeBotLimits(limits: Partial<BotLimits>): WireObj {
   const out: WireObj = {};
-  out.maxConcurrent = limits.maxConcurrent;
-  out.maxDaily = limits.maxDaily;
-  out.timeLimitMinutes = limits.timeLimitMinutes;
-  out.maxUnattendedRounds = limits.maxUnattendedRounds;
+  if (limits.maxConcurrent !== undefined) out.maxConcurrent = limits.maxConcurrent;
+  if (limits.maxDaily !== undefined) out.maxDaily = limits.maxDaily;
+  if (limits.timeLimitMinutes !== undefined) out.timeLimitMinutes = limits.timeLimitMinutes;
+  if (limits.maxUnattendedRounds !== undefined) out.maxUnattendedRounds = limits.maxUnattendedRounds;
   if (limits.inactivityLimitMinutes !== undefined) {
     out.inactivityLimitMinutes = limits.inactivityLimitMinutes;
   }

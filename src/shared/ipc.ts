@@ -22,13 +22,13 @@ import type {
 } from './teams'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
-import type { ArtifactPlace } from './artifact-links'
 import type {
   ArtifactImportKind,
   ArtifactImportResult,
   ThumbnailPage,
   ThumbnailPart,
 } from './artifacts'
+import type { DeepLinkAppCommand } from './deep-links'
 import type { PageErrorMessage, SelectMessage } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat } from './artifact-types'
 import type { GrantedAttachment } from './attachments'
@@ -37,6 +37,7 @@ import type {
   BrowserConsoleError,
   BrowserConsoleErrorsEvent,
   BrowserDevToolsFreezeResult,
+  BrowserFreezeResult,
   BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
@@ -70,10 +71,10 @@ import type {
 } from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
-import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
+import type { ComputerInvokes, ComputerPart } from './computer-use'
 import type { FileAccessStatus, StartAccessRecovery } from './file-access'
 import type { EditorApp, EditorList } from './editors'
-import type { AttentionNotice, AttentionReminder } from './attention'
+import type { AttentionNotice, SessionAttentionCommand } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
 import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
@@ -91,11 +92,13 @@ import type {
 } from './remote/discovery'
 import type {
   AddConfirmation,
+  DeviceKeyPrompt,
   AddDecision,
   ReapprovalDecision,
   HostPairingState,
   HostPairStart,
   HostRelayRoute,
+  HostStartupMode,
   HostsStatus,
   SshAddress,
   SshConfigHosts,
@@ -184,6 +187,7 @@ import type {
   RemoteDesktopBinaryViewerOpenParams,
   RemoteDesktopRemoteMethod,
 } from './remote-desktop'
+import type * as gitMenu from './git-menu'
 import type * as screens from './screen-window'
 import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -200,13 +204,7 @@ import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
-import type {
-  TrayHostAgents,
-  TraySwitch,
-  TraySwitchAction,
-  TrayTarget,
-  TrayWidgetItem,
-} from './tray'
+import type * as tray from './tray'
 import type { CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { WindowMainKind, WindowSideKind } from './window-content'
@@ -343,26 +341,19 @@ export type AppCommand =
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
   | { kind: 'toggle-side-panel' }
-  | {
-      kind: 'open-session'
-      sessionId: string
-      entryId?: string
-      hostId?: string
-      fromDeepLink?: boolean
-      /** The reminder this handles, whose notice was opened. */
-      reminderId?: string
-    }
-  /** Put a due reminder off: its notice shows in the window, with the times to pick from. */
-  | { kind: 'snooze-reminder'; sessionId: string; reminder: AttentionReminder; title: string }
-  /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
-  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
-  | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
+  | SessionAttentionCommand
+  | DeepLinkAppCommand
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
   | { kind: 'open-usage' }
+  | {
+      kind: 'open-subscription'
+      group?: string | null
+      agentId?: AgentId
+      hostId?: string | null
+      notice?: { title: string; body: string }
+    }
   | { kind: 'open-artifacts' }
-  /** An artifact in its viewer, at a place in it, from a `yuyu://artifact/` deep link. */
-  | { kind: 'open-artifact'; artifactId: string; place: ArtifactPlace | null }
   | { kind: 'open-team-server-add'; initialUrl?: string }
   | { kind: 'open-team-invite'; initialLink?: string }
   | { kind: 'open-marketplace' }
@@ -373,8 +364,8 @@ export type AppCommand =
   | { kind: 'open-plugin-line'; entry: PluginSlotKey; item?: string }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
-  | { kind: 'go-back' }
-  | { kind: 'go-forward' }
+  | { kind: 'go-back'; appCommand?: boolean }
+  | { kind: 'go-forward'; appCommand?: boolean }
   | { kind: 'show-history' }
   /** The first Mod+Q (Cmd+Q on macOS, Ctrl+Q on Windows/Linux): say a second one quits. */
   | { kind: 'quit-hint'; countdown: { expiresAt: number; duration: number } | null }
@@ -396,6 +387,8 @@ export type AppCommand =
   | { kind: 'import-provider'; draft: ProviderImportLink }
   /** External `kettu://provider/import` link was malformed and could not be imported. */
   | { kind: 'import-provider-invalid'; reason: ProviderImportLinkErrorReason }
+  /** An item of the macOS Git menu bar, sent to the focused window. */
+  | gitMenu.GitMenuCommand
 
 /**
  * `artifact:open`: the artifact's origin URL, without a query, or why it cannot be shown:
@@ -500,7 +493,8 @@ export interface IpcInvokeContract
     screens.ScreenWindowInvokes,
     unread.UnreadFilesInvokes,
     SharingPageInvokes,
-    CrashInvokes {
+    CrashInvokes,
+    ComputerInvokes {
   'plugin-profiles:acknowledge': { args: [requestId: string, opened: boolean]; result: void }
   'plugin-profiles:read': { args: [pluginId: string]; result: ProfileView }
   'plugin-profiles:save': {
@@ -520,6 +514,7 @@ export interface IpcInvokeContract
     args: [id: number, answer: boolean | 'background' | 'when-idle']
     result: void
   }
+  'app:restart': { args: []; result: void }
   'settings:get': { args: []; result: SettingsFile }
   'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
@@ -646,7 +641,8 @@ export interface IpcInvokeContract
   'report:view': { args: [id: string, path: string]; result: ReportFileView }
   'report:save': { args: [id: string]; result: string | null }
   'report:discard': { args: [id: string]; result: void }
-  'report:submit': { args: [id: string]; result: ReportSubmitResult }
+  'report:assistant-offer': { args: [accountId: string]; result: string | null }
+  'report:submit': { args: [id: string, offer: string | null]; result: ReportSubmitResult }
   'report:recording': { args: []; result: ReportRecording | null }
   'report:record': { args: [on: boolean]; result: ReportRecording | null }
   'shell:show-data-folder': { args: []; result: void }
@@ -702,6 +698,7 @@ export interface IpcInvokeContract
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
   'update:download': { args: []; result: void }
+  'update:download-only': { args: []; result: void }
   'update:cancel': { args: []; result: void }
   'update:restart': { args: []; result: void }
   'update:running-work': { args: []; result: RunningWork }
@@ -915,6 +912,10 @@ export interface IpcInvokeContract
     args: [teamId: string]
     result: Awaited<ReturnType<TeamsApi['replayRestoreHistory']>>
   }
+  'teams:leave': {
+    args: [input: Parameters<NonNullable<TeamsApi['leave']>>[0]]
+    result: Awaited<ReturnType<NonNullable<TeamsApi['leave']>>>
+  }
   'teams:project-create': {
     args: [input: Parameters<TeamsApi['createProject']>[0]]
     result: Awaited<ReturnType<TeamsApi['createProject']>>
@@ -1042,7 +1043,10 @@ export interface IpcInvokeContract
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
-  'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
+  'remote:pair-answer': {
+    args: [codeId: number, add: boolean, name: string, attempt?: string]
+    result: void
+  }
   // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
   'remote:short-code-create': {
     args: [link: string, expiresAt: number]
@@ -1167,9 +1171,22 @@ export interface IpcInvokeContract
     result: ConfigSyncState
   }
   'config-sync:restore-snapshot': { args: [snapshotId: string]; result: ConfigSyncState }
+  'config-sync:retry-snapshot': {
+    args: [snapshotId: string, token: string]
+    result: ConfigSyncState
+  }
   'config-sync:reset-cloud-vault': { args: []; result: ConfigSyncState }
   'config-sync:leave-pending-reset': { args: [pendingResetId: string]; result: ConfigSyncState }
   'hosts:status': { args: []; result: HostsStatus }
+  'hosts:set-device-key-view': { args: [visible: boolean]; result: void }
+  'hosts:retry-device-key': {
+    args: [prepareReset: boolean]
+    result: 'recovered' | 'failed' | DeviceKeyPrompt
+  }
+  'hosts:answer-device-key-reset': {
+    args: [answer: AddDecision]
+    result: 'recovered' | 'reset' | 'failed' | 'cancelled'
+  }
   'session-pages:list': { args: [hostId: string]; result: KeptPageInfo[] }
   'session-pages:read': { args: [hostId: string, sessionId: string]; result: string | null }
   'session-pages:save': { args: [hostId: string, page: PageToKeep]; result: boolean }
@@ -1238,6 +1255,8 @@ export interface IpcInvokeContract
   'hosts:update-ssh': { args: [id: string]; result: SshManageResult }
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
+  'hosts:set-ssh-startup': { args: [id: string, startup: HostStartupMode]; result: SshManageResult }
+  'hosts:set-ssh-idle-timeout': { args: [id: string, minutes: number]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
   // Local WSL 2 distributions on Windows: discovery, onboarding, lifecycle, updates, and uninstall.
   'hosts:wsl-distros': { args: []; result: WslDistros }
@@ -1305,7 +1324,7 @@ export interface IpcInvokeContract
   // Clears captured console errors for the selected tab.
   'browser:clear-console-errors': { args: [sessionId: string]; result: void }
   // The page as it looks now, for the pane to show while an overlay would cover the view.
-  'browser:freeze': { args: [sessionId: string]; result: string | null }
+  'browser:freeze': { args: [sessionId: string]; result: BrowserFreezeResult | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
   'browser:thaw': { args: [sessionId: string]; result: void }
   // The docked DevTools view as it looks now, for the dock to show while an overlay covers it.
@@ -1360,12 +1379,6 @@ export interface IpcInvokeContract
   'sign-ins:remove': { args: [site: string]; result: void }
   /** The sign-in another browser has for a page's site, when Kettu's browser lacks one. */
   'sign-ins:offer': { args: [url: string]; result: SignInOffer | null }
-  /** This computer as computer use sees it: the driver, and the permissions on macOS. */
-  'computer:status': { args: []; result: ComputerUseStatus }
-  /** Asks macOS for a permission computer use needs, or opens its pane in System Settings. */
-  'computer:request-permission': { args: [kind: ComputerPermissionKind]; result: void }
-  /** The icon of an app a session uses, as a data URL; null when the system has none. */
-  'computer:app-icon': { args: [path: string]; result: string | null }
   /** Read-only probe of macOS Full Disk Access from a fresh child process. */
   'file-access:status': { args: []; result: FileAccessStatus }
   /** What fixes a local agent start that failed with this error, when macOS privacy blocked it. */
@@ -1466,11 +1479,11 @@ export interface IpcInvokeContract
     result: BrowserExtensionUpdateStatus
   }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
-  'tray:host-agents': { args: []; result: TrayHostAgents[] }
+  'tray:host-agents': { args: []; result: tray.TrayHostAgents[] }
   /** A switch tile's action in the menu bar panel. */
-  'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
+  'tray:switch': { args: [which: tray.TraySwitch, action: tray.TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
-  'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
+  'tray:save-widgets': { args: [widgets: tray.TrayWidgetItem[]]; result: void }
   /** Current OS registration status of a desktop global shortcut. */
   'shortcuts:global-status': { args: [id: GlobalShortcutId]; result: GlobalShortcutStatus }
   /** Retries OS registration of a configured desktop global shortcut after a failure. */
@@ -1574,7 +1587,7 @@ export interface IpcEventContract
   /** A desktop global shortcut's registration status changed. */
   'shortcuts:global-status-changed': { id: GlobalShortcutId; status: GlobalShortcutStatus }
   /** To the menu bar panel: another connected host's agents changed. */
-  'tray:host-agents-changed': TrayHostAgents[]
+  'tray:host-agents-changed': tray.TrayHostAgents[]
   /** Server instances, per-instance account sessions, or effective policy changed. */
   'instances:changed': InstancesSnapshot
   /** A new sign-in failed in the browser. The snapshot has the one from before, which still holds. */
@@ -1596,7 +1609,8 @@ export interface RemotePairingEvent {
 }
 
 /** Messages the renderer sends to main without waiting for an answer. */
-export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
+export interface IpcSendContract
+  extends screens.ScreenWindowSends, CrashSends, gitMenu.GitMenuSends, tray.TraySends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1613,6 +1627,8 @@ export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
   'diagnostics:actions': [actions: ActionReport[]]
   /** The page has no `onConfirmQuit` listener, so main asks with a native dialog instead. */
   'app:confirm-quit-unhandled': [id: number]
+  /** The page received `app:confirm-quit` and is showing the confirmation dialog. */
+  'app:confirm-quit-shown': [id: number]
   /** Every file with unsaved edits, whenever that changes, so quitting can ask without a round trip. */
   'app:set-unsaved': [files: UnsavedFile[]]
   /** Dirty shared unsaved-guard editor names (e.g. Role editor, Bot memory) for close/quit checks. */
@@ -1633,11 +1649,6 @@ export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
   'browser:sessions': [sessionIds: string[]]
   /** 渲染进程同步当前聚焦的会话摘要，供桌面浏览器扩展定位共享目标。 */
   'browser:active-session': [active: ExternalActiveSession | null]
-  /** The menu bar panel's calls, which main takes from the panel's own page alone. */
-  'tray:open': [target: TrayTarget]
-  'tray:quit': []
-  'tray:hide': []
-  'tray:resize': [height: number]
 }
 
 /** Payload of `agent-host:reset`, `terminal-host:reset`, and `device-host:reset`. */
@@ -1691,7 +1702,13 @@ export interface WebLockApi {
 export type ResultFile =
   { kind: 'artifact'; id: string; version: number } | { kind: 'file'; botId: string; path: string }
 
-export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPart, CaretPart {
+export interface YuyuApi
+  extends
+    screens.ScreenWindowsPart,
+    unread.UnreadFilesPart,
+    CaretPart,
+    gitMenu.GitMenuPart,
+    ComputerPart {
   pluginProfiles: {
     read(pluginId: string): Promise<ProfileView>
     save(pluginId: string, version: string, change: ProfileChange): Promise<ProfileView>
@@ -1729,6 +1746,8 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
     respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
+    /** Restarts this desktop copy of Kettu through the main quit/restart flow. */
+    restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void
@@ -1943,7 +1962,7 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     /** Add device closed, which voids its code. */
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */
-    answerPairing(codeId: number, add: boolean, name: string): Promise<void>
+    answerPairing(codeId: number, add: boolean, name: string, attempt?: string): Promise<void>
     /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
     createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
     /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
@@ -2052,6 +2071,11 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
   /** Other hosts this computer connects to as a device. */
   hosts: {
     status(): Promise<HostsStatus>
+    setDeviceKeyView?(visible: boolean): Promise<void>
+    retryDeviceKey?(prepareReset: boolean): Promise<IpcInvokeResult<'hosts:retry-device-key'>>
+    answerDeviceKeyReset?(
+      answer: AddDecision,
+    ): Promise<IpcInvokeResult<'hosts:answer-device-key-reset'>>
     /**
      * Pairs with the host of a pasted link, unless it is no link or this computer's own. When
      * `hostId` is given, rejects links belonging to any other host.
@@ -2098,6 +2122,10 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     changeSsh(id: string, address: SshAddress): Promise<SshManageResult>
     /** Tries a host now, one the user disconnected too; settles once the try did. */
     reconnect(id: string): Promise<SshManageResult>
+    /** Updates the startup policy (`on_launch`, `on_demand`, `manual`) of a host added over SSH. */
+    setSshStartup(id: string, startup: HostStartupMode): Promise<SshManageResult>
+    /** Updates the idle auto-disconnect timeout in minutes (`0` = off) of a host added over SSH. */
+    setSshIdleTimeout(id: string, minutes: number): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
     /** Lists local WSL distributions on Windows via `wsl.exe`. */
@@ -2253,6 +2281,8 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     chooseMcpbFile(): Promise<string | null>
     /** Picks a local extension file (.zip, .json, .yaml, .yml, .mcpb) for smart auto-detection. */
     chooseExtensionFile(): Promise<string | null>
+    /** Where a dropped file or folder is; null for one with nothing on this computer behind it. */
+    droppedPath(file: File): string | null
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
     /** Picks a folder or file for a setting, starting at the one it holds now. */
@@ -2304,8 +2334,10 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     /** Asks where to save the zip; resolves to the path, or null if cancelled. */
     save(id: string): Promise<string | null>
     discard(id: string): Promise<void>
+    /** The option for this sign-in, passed back only if the user selects it for this upload. */
+    assistantOffer(accountId: string): Promise<string | null>
     /** Submits a bundle as the user reviewed it, with the sign-in of the host that built it. */
-    submit(id: string): Promise<ReportSubmitResult>
+    submit(id: string, offer?: string | null): Promise<ReportSubmitResult>
     recording(): Promise<ReportRecording | null>
     /** Starts or stops recording steps to reproduce; stopping opens the dialog. */
     record(on: boolean): Promise<ReportRecording | null>
@@ -2400,7 +2432,9 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     check(): Promise<UpdateStatus>
     /** Update: downloads, then restarts once the download is ready. */
     download(): Promise<void>
-    /** Stops a download that `download()` started. */
+    /** Desktop only. Leave the update ready until an explicit restart. */
+    downloadOnly?(): Promise<void>
+    /** Stops a running download. */
     cancel(): Promise<void>
     /** Restart into the ready update, asking first about the work it would stop. */
     restart(): Promise<void>
@@ -2433,13 +2467,6 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     snoozeBetaPrompt(): Promise<BetaVerificationSnapshot>
     onChanged(listener: (status: UpdateStatus) => void): () => void
     onBetaChanged(listener: (snapshot: BetaVerificationSnapshot) => void): () => void
-  }
-  /** Agents using the desktop apps of this computer. */
-  computer: {
-    status(): Promise<ComputerUseStatus>
-    requestPermission(kind: ComputerPermissionKind): Promise<void>
-    /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
-    appIcon(path: string): Promise<string | null>
   }
   /** macOS Full Disk Access status, System Settings deep link, and Kettu.app drag helper. */
   fileAccess: {
@@ -2506,7 +2533,7 @@ export interface YuyuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPa
     /** Clears captured console errors for the selected tab. */
     clearConsoleErrors(sessionId: string): Promise<void>
     /** A still of the page for the pane to show, after which main hides the view. */
-    freeze(sessionId: string): Promise<string | null>
+    freeze(sessionId: string): Promise<BrowserFreezeResult | null>
     thaw(sessionId: string): Promise<void>
     /** A still of the docked DevTools view, after which main hides the native view. */
     freezeDevTools(sessionId: string): Promise<BrowserDevToolsFreezeResult | null>

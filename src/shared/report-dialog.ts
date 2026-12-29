@@ -41,6 +41,7 @@ export interface ReportFormSnapshot {
   prepared: PreparedBundle | null
   viewing: boolean
   busy: ReportAction | null
+  checkFeedback: boolean
   error: ReportFormError | null
   submitted: Extract<ReportSubmitResult, { ok: true }> | null
 }
@@ -101,9 +102,15 @@ export interface ReportFormControllerOptions {
   isDialogActive: (key: number) => boolean
   closeDialog: (key: number) => boolean
   prepare: (request: ReportRequest) => Promise<ReportPrepareOutcome>
-  submit: (bundle: { report: PreparedReport; ref: string | null }) => Promise<ReportSubmitResult>
+  submit: (bundle: {
+    report: PreparedReport
+    ref: string | null
+    offer?: string
+  }) => Promise<ReportSubmitResult>
   save: (reportId: string) => Promise<string | null>
   discard: (reportId: string) => Promise<void> | void
+  isOwnerCurrent?: () => boolean
+  onDraftReplaced?: () => void
   onSettle?: () => void
   onAction?: (name: 'report.save' | 'report.submit', fileCount: number) => void
   onEntryAnswered?: (outcome: ReportEntryOutcome) => void
@@ -122,7 +129,8 @@ export interface ReportFormController {
   setExtra(extra: ReportExtra, checked: boolean): boolean
   applyAgentDraft(draft: string): boolean
   setViewing(viewing: boolean): void
-  run(action: ReportAction): Promise<void>
+  confirmReportMissing(): void
+  run(action: ReportAction, offer?: string): Promise<void>
 }
 
 function normalizeExtras(
@@ -163,11 +171,13 @@ export function createReportFormController(
     prepared: null,
     viewing: false,
     busy: null,
+    checkFeedback: false,
     error: null,
     submitted: null,
   }
 
-  const isAlive = (): boolean => mounted && options.isDialogActive(dialogKey)
+  const isAlive = (): boolean =>
+    mounted && options.isDialogActive(dialogKey) && options.isOwnerCurrent?.() !== false
 
   const update = (patch: Partial<ReportFormSnapshot>, notify = mounted): void => {
     snapshot = { ...snapshot, ...patch }
@@ -238,6 +248,7 @@ export function createReportFormController(
     },
     applyAgentDraft(draft) {
       if (!canEdit() || settled) return false
+      if (snapshot.description !== draft) options.onDraftReplaced?.()
       update({ description: draft })
       return true
     },
@@ -247,8 +258,12 @@ export function createReportFormController(
       if (snapshot.viewing === viewing) return
       update({ viewing })
     },
-    async run(what) {
+    confirmReportMissing() {
+      if (canEdit() && snapshot.checkFeedback) update({ checkFeedback: false, error: null })
+    },
+    async run(what, offer) {
       if (!isAlive() || snapshot.busy !== null || snapshot.submitted !== null) return
+      if (what === 'submit' && snapshot.checkFeedback) return
       if (snapshot.description.trim() === '') return
 
       settle()
@@ -289,14 +304,27 @@ export function createReportFormController(
         if (what === 'submit') {
           options.onAction?.('report.submit', report.files.length)
           inFlightReportId = report.id
-          const result = await options.submit({ report, ref: made.ref })
+          const result = await options.submit({
+            report,
+            ref: made.ref,
+            ...(offer ? { offer } : {}),
+          })
           inFlightReportId = null
+          if (options.isOwnerCurrent?.() === false) return
           if (result.ok) {
             options.onEntryAnswered?.({ kind: 'sent', reportId: result.id })
             if (!isAlive()) return
             update({ submitted: result })
           } else if (isAlive()) {
-            update({ error: { kind: 'submit', reason: result.reason } })
+            if (
+              offer &&
+              !result.notSent &&
+              (result.reason === 'network' || result.reason === 'failed')
+            ) {
+              update({ checkFeedback: true })
+            } else {
+              update({ error: { kind: 'submit', reason: result.reason } })
+            }
           }
           return
         }
@@ -317,9 +345,11 @@ export function createReportFormController(
           options.onSaved?.(savedPath)
         }
       } catch (error) {
+        const lostReply = what === 'submit' && !!offer && inFlightReportId !== null
         inFlightReportId = null
         if (isAlive()) {
-          update({ error: { kind: 'unexpected', error } })
+          if (lostReply) update({ checkFeedback: true })
+          else update({ error: { kind: 'unexpected', error } })
         }
       } finally {
         inFlightReportId = null

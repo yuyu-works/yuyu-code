@@ -8,7 +8,7 @@ enum TaskPanel: String, Identifiable, CaseIterable, Hashable {
 
   var id: String { rawValue }
 
-  var title: LocalizedStringKey {
+  var name: LocalizedStringResource {
     switch self {
     case .files: "Files"
     case .changes: "Changes"
@@ -78,7 +78,7 @@ struct TaskPanelPage: View {
               note: Text("\(TaskWords.step(view, round.stepId)) · Round \(round.n) · Version \(document.version)")
             ) {
               Bubble {
-                Image(icon: .doc).font(Typography.icon(14)).foregroundStyle(Palette.control)
+                Image(icon: .doc).font(Typography.icon(14)).foregroundStyle(Palette.iconInk)
               }
             }
           }
@@ -97,7 +97,7 @@ struct TaskPanelPage: View {
         }
       }
     }
-    .navigationTitle("Documents")
+    .yuyuNavigationTitle(Text("Documents"))
     .navigationBarTitleDisplayMode(.inline)
   }
 }

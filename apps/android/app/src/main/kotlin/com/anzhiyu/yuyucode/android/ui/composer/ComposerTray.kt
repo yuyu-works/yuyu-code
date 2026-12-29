@@ -63,6 +63,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key as compositionKey
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +93,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +126,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.SessionProviderNotice
 import com.anzhiyu.yuyucode.android.app.SessionUiState
+import com.anzhiyu.yuyucode.android.app.modelOrigin
 import com.anzhiyu.yuyucode.android.app.resolvePendingSwitchOptions
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -146,9 +150,12 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuRaise
 import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
+import com.anzhiyu.yuyucode.android.ui.common.ModelWithOrigin
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconBadge
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
@@ -157,6 +164,7 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuRaised
 import com.anzhiyu.yuyucode.android.ui.common.rememberBottomRowHorizontalPadding
 import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketIconTile
+import com.anzhiyu.yuyucode.android.ui.requests.usesBlockingBottomDock
 import com.anzhiyu.yuyucode.android.ui.session.formatRewoundTurnsLabel
 import com.anzhiyu.yuyucode.android.voice.VoiceMicButton
 import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
@@ -174,6 +182,7 @@ import com.anzhiyu.yuyucode.kit.model.ComposerGitHubChip
 import com.anzhiyu.yuyucode.kit.model.ComposerTrayFoldPolicy
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.GitHubIssue
@@ -201,17 +210,25 @@ import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionBrowserTab
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionUsage
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.anzhiyu.yuyucode.android.ui.board.BoardWorkButton
+import com.anzhiyu.yuyucode.kit.model.SessionBoardWork
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.activeSpeed
 import com.anzhiyu.yuyucode.kit.model.filterMentionBots
+import com.anzhiyu.yuyucode.kit.model.latestWorkflow
 import com.anzhiyu.yuyucode.kit.model.lengthMs
 import com.anzhiyu.yuyucode.kit.model.matchLeadingBotHandoff
 import com.anzhiyu.yuyucode.kit.model.mergedWithFileCommands
 import com.anzhiyu.yuyucode.kit.model.model
+import com.anzhiyu.yuyucode.kit.model.modelName
+import com.anzhiyu.yuyucode.kit.model.modelWords
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import com.anzhiyu.yuyucode.kit.model.scope
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
@@ -401,6 +418,18 @@ fun YuyuGlassComposerTray(
     }
 }
 
+// The parent has already removed the IME and system insets. Use the remaining
+// height at measurement time, including during the keyboard animation.
+private fun Modifier.leaveRoomBelow(height: Dp) = layout { measurable, constraints ->
+    val available = if (constraints.hasBoundedHeight) {
+        (constraints.maxHeight - height.roundToPx()).coerceAtLeast(constraints.minHeight)
+    } else {
+        constraints.maxHeight
+    }
+    val child = measurable.measure(constraints.copy(maxHeight = available))
+    layout(child.width, child.height) { child.placeRelative(0, 0) }
+}
+
 /**
  * Session bottom Liquid Glass composer tray:
  * - Concentric `30dp` frosted outer tray wrapping a `25dp` input card and nested footer info row
@@ -411,6 +440,8 @@ fun YuyuGlassComposerTray(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ComposerTray(
+    board: SessionBoardWork,
+    openBoard: () -> Unit,
     sessionModel: SessionModel,
     host: HostModel,
     onNavigate: (AppRoute) -> Unit,
@@ -418,6 +449,7 @@ fun ComposerTray(
     modifier: Modifier = Modifier,
     onOpenLink: (String) -> Unit = {},
     applyBottomInsets: Boolean = true,
+    topStrip: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -441,6 +473,9 @@ fun ComposerTray(
     val isRunning = sessionState.isRunning
     val isOnline = host.isOnline
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionState.ref.sessionId)
+    val workflowRuns = remember(hostState.tasks, sessionState.ref.sessionId) {
+        latestWorkflow(hostState.tasks, sessionState.ref.sessionId)?.status == TaskStatus.RUNNING
+    }
     val isBotSession = view?.origin == SessionOrigin.BOT_MAIN ||
         summary?.isBotMain == true ||
         view?.bot?.role == BotSessionRef.Role.MAIN ||
@@ -455,9 +490,6 @@ fun ComposerTray(
     val activeProvider = sessionState.effectiveProvider
     val activeProviderRecord = remember(activeProvider, hostState.providers) {
         activeProvider?.let { ap -> hostState.providers.firstOrNull { it.id == ap.providerId } }
-    }
-    val activeProviderName = remember(activeProvider, activeProviderRecord) {
-        activeProvider?.let { activeProviderRecord?.name ?: it.providerId }
     }
     val activeProviderModelName = remember(activeProvider, activeProviderRecord) {
         activeProvider?.let { ap ->
@@ -542,10 +574,13 @@ fun ComposerTray(
     var showFilePickerSheet by remember { mutableStateOf(false) }
     var showCommandsSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var queuePresentation by remember(sessionState.ref.sessionId) {
+    var queuePresentation by rememberSaveable(
+        sessionState.ref,
+        stateSaver = Saver<QueuePresentationState, Boolean>({ it.expanded }, { QueuePresentationState(it) }),
+    ) {
         mutableStateOf(QueuePresentationState(expanded = false))
     }
-    LaunchedEffect(sessionState.queuedPrompts.size) {
+    LaunchedEffect(sessionState.ref, sessionState.queuedPrompts.size) {
         queuePresentation = queuePresentation.onQueueSizeChanged(sessionState.queuedPrompts.size)
     }
 
@@ -612,6 +647,12 @@ fun ComposerTray(
         }
     }
     val draft = effectiveTextFieldValue.text
+    var asksSeen by remember(sessionState.ref.sessionId) { mutableIntStateOf(sessionState.composerAsks) }
+    LaunchedEffect(sessionState.composerAsks) {
+        if (sessionState.composerAsks == asksSeen) return@LaunchedEffect
+        asksSeen = sessionState.composerAsks
+        runCatching { editorFocusRequester.requestFocus() }
+    }
 
     fun applyProgrammaticDraftValue(nextValue: TextFieldValue, requestFocus: Boolean = false) {
         textFieldValue = nextValue
@@ -765,11 +806,12 @@ fun ComposerTray(
         hostState.agents.firstOrNull { it.id == effectiveAgentId }
     }
 
-    val promptCacheSnapshot = remember(view, summary, currentAgent?.account) {
+    val promptCacheSnapshot = remember(view, summary, currentAgent?.account, hostState.clockOffsetMs) {
         resolvePromptCacheSnapshot(
             session = view,
             summary = summary,
             account = currentAgent?.account,
+            clockOffsetMs = hostState.clockOffsetMs,
         )
     }
     var cacheNowMs by remember(promptCacheSnapshot.expiry) {
@@ -901,8 +943,9 @@ fun ComposerTray(
     ) {
 
         // 1. 「Reply instead」返回请求卡片提示条
+        val hasBlockingPendingRequests = sessionState.pendingRequests.any { it.usesBlockingBottomDock }
         AnimatedVisibility(
-            visible = sessionState.replyInsteadMode && sessionState.pendingRequests.isNotEmpty(),
+            visible = sessionState.replyInsteadMode && hasBlockingPendingRequests,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -950,30 +993,47 @@ fun ComposerTray(
             )
         }
 
-        // 3. Message queue preview above the composer (default collapsed, expand on tap).
-        AnimatedVisibility(
-            visible = sessionState.queuedPrompts.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+        val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
+        val draftLine = with(density) { 26.sp.toDp().coerceAtLeast(26.dp) }
+        val fieldMinimum = 40.dp + 8.dp + draftLine + if (hasSecondaryChips) 40.dp else 0.dp
+        val hasCards = sessionState.attachments.isNotEmpty() || uploading
+        // Tray and card padding (33dp), then one attachment row and its gap if present.
+        val trayMinimum = 33.dp + fieldMinimum + if (hasCards) 72.dp else 0.dp
+        Column(
+            modifier = Modifier.fillMaxWidth().leaveRoomBelow(trayMinimum).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            QueuedPromptsStrip(
-                prompts = sessionState.queuedPrompts,
-                paused = view?.queuePaused == true,
-                isRunning = sessionState.isRunning,
-                expanded = queuePresentation.expanded,
-                imeVisible = imeVisible,
-                sendingPromptId = sessionState.sendingQueuedPromptId,
-                supportsQueueReorder = hostState.supportsQueueReorder,
-                ownDeviceName = hostState.deviceName,
-                sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
-                onToggleExpanded = { queuePresentation = queuePresentation.toggle() },
-                onCollapse = { queuePresentation = queuePresentation.collapse() },
-                onResumeQueue = { sessionModel.resumeQueue() },
-                onSendNow = { sessionModel.sendQueuedNow(it) },
-                onEditPrompt = { sessionModel.editQueuedPrompt(it) },
-                onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
-                onReorderPrompt = { plan, onSettled -> sessionModel.moveQueuedPrompt(plan, onSettled) },
-            )
+            val shareHeader = sessionState.queuedPrompts.isNotEmpty() &&
+                (view?.queuePaused == true || (sessionState.queuedPrompts.size > 1 && queuePresentation.expanded))
+            if (!shareHeader) BoardWorkButton(board, imeVisible, openBoard, Modifier.fillMaxWidth())
+
+            // 3. Message queue preview above the composer (default collapsed, expand on tap).
+            AnimatedVisibility(
+                visible = sessionState.queuedPrompts.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                QueuedPromptsStrip(
+                    board = board,
+                    openBoard = openBoard,
+                    prompts = sessionState.queuedPrompts,
+                    paused = view?.queuePaused == true,
+                    isRunning = sessionState.isRunning,
+                    expanded = queuePresentation.expanded,
+                    imeVisible = imeVisible,
+                    sendingPromptId = sessionState.sendingQueuedPromptId,
+                    supportsQueueReorder = hostState.supportsQueueReorder,
+                    ownDeviceName = hostState.deviceName,
+                    sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
+                    onToggleExpanded = { queuePresentation = queuePresentation.toggle() },
+                    onCollapse = { queuePresentation = queuePresentation.collapse() },
+                    onResumeQueue = { sessionModel.resumeQueue() },
+                    onSendNow = { sessionModel.sendQueuedNow(it) },
+                    onEditPrompt = { sessionModel.editQueuedPrompt(it) },
+                    onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
+                    onReorderPrompt = { plan, onSettled -> sessionModel.moveQueuedPrompt(plan, onSettled) },
+                )
+            }
         }
 
         // 3.9 Pending next-turn or handoff provider switch banner
@@ -1001,8 +1061,12 @@ fun ComposerTray(
         ) {
             if (switchTargetId != null) {
                 val targetName = hostState.agents.firstOrNull { it.id == switchTargetId }?.name ?: switchTargetId
-                val targetSummary = remember(pendingSwitchConfig) {
-                    formatPendingSwitchConfigSummary(pendingSwitchConfig)
+                val targetSummary = remember(pendingSwitchConfig, hostState, activeProvider, activeProviderModelName) {
+                    formatPendingSwitchConfigSummary(
+                        options = pendingSwitchConfig,
+                        origin = hostState.modelOrigin(switchTargetId, activeProvider, pendingSwitchConfig)?.text,
+                        providerModel = activeProviderModelName,
+                    )
                 }
                 SwitchAgentBanner(
                     targetAgentId = switchTargetId,
@@ -1027,7 +1091,7 @@ fun ComposerTray(
         ) {
             HandoverBanner(
                 agentId = effectiveAgentId,
-                name = providerNotice?.let { "${it.targetProviderName} \u00B7 ${it.targetModelName}" }
+                name = providerNotice?.let { modelWords(it.targetOrigin, it.targetModelName) }
                     ?: hostState.agents.firstOrNull { it.id == effectiveAgentId }?.name ?: effectiveAgentId,
                 slowNotice = hostState.slowNotice,
             )
@@ -1248,6 +1312,8 @@ fun ComposerTray(
             )
         }
 
+        topStrip?.invoke()
+
         YuyuGlassComposerTray(
             modifier = Modifier.padding(top = 4.dp),
             folded = foldFooterForSoftIme,
@@ -1257,6 +1323,7 @@ fun ComposerTray(
                     hostPlatform = hostState.platform,
                     linkVisual = hostState.linkVisual,
                     isOnline = isOnline,
+                    asWritten = draft.isNotEmpty() && draft == sessionState.offeredDraft,
                     projectIcon = resolvedProjectIcon,
                     isRepository = resolvedProjectIsRepo,
                     isScratch = isScratch,
@@ -1297,15 +1364,15 @@ fun ComposerTray(
                         },
                     )
                 },
-                modifier = Modifier.padding(horizontal = 4.dp),
+                modifier = Modifier.padding(horizontal = 4.dp)
+                    .leaveRoomBelow(fieldMinimum + 8.dp)
+                    .verticalScroll(rememberScrollState()),
             )
             if (sessionState.pendingSend != null) {
                 UnsureSendNotice(words = host.unsureWords, modifier = Modifier.padding(horizontal = 4.dp))
             }
 
             // 7.1b Annotations, collapsed long pastes, mentioned files, plugin mentions, browser pages, and GitHub PR/Issue chips
-            val hasSecondaryChips = sessionState.hasContextChips || draftGitHubChips.isNotEmpty()
-
             if (hasSecondaryChips) {
                 ComposerContextChips(sessionState = sessionState, sessionModel = sessionModel) { maxChipWidth ->
                     draftGitHubChips.forEach { chip ->
@@ -1351,7 +1418,7 @@ fun ComposerTray(
                     hasAttachments = sessionState.attachments.isNotEmpty() || hasSecondaryChips,
                     isRunning = isRunning,
                     isDisabled = isArchived || !isOnline,
-                    hasPendingRequests = sessionState.pendingRequests.isNotEmpty() && !sessionState.replyInsteadMode,
+                    hasPendingRequests = hasBlockingPendingRequests && !sessionState.replyInsteadMode,
                     isHeldOut = view?.heldOutside == true,
                     isSwitchingAgent = switchTargetId != null,
                     isRewound = sessionState.rewound != null,
@@ -1370,6 +1437,8 @@ fun ComposerTray(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // Measure the action row first. The editor scrolls in the space left over.
+                    .weight(1f, fill = false)
                     .padding(horizontal = 6.dp)
                     .heightIn(min = 26.dp, max = 148.dp)
                     .then(
@@ -1494,6 +1563,7 @@ fun ComposerTray(
                         switchTargetId != null -> YuyuStrings.t("Message for new agent…")
                         isRunning && steersByDefault -> YuyuStrings.t("Send into this turn…")
                         isRunning -> YuyuStrings.t("Queue a follow-up…")
+                        workflowRuns -> YuyuStrings.t("Keep chatting, the workflow carries on")
                         else -> YuyuStrings.t("Message…")
                     }
                     Text(
@@ -1506,7 +1576,7 @@ fun ComposerTray(
                 }
             }
 
-            // 7.3 Control row: bare +, bare icon-only mode, right-aligned bare model chip, and trailing actions
+            // 7.3 Control row: bare +, bare mode, right-aligned bare model chip, and trailing actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1521,19 +1591,6 @@ fun ComposerTray(
                     },
                 )
 
-                if (modeOption != null) {
-                    ComposerModeIconButton(
-                        option = modeOption,
-                        open = showModePicker,
-                        enabled = !isArchived && !sessionState.switchTaken,
-                        showShortLabel = true,
-                        onClick = {
-                            haptics.contextClick()
-                            showModePicker = true
-                        },
-                    )
-                }
-
                 // Right-aligned bare model chip (follows target agent and active custom provider)
                 val effectiveOfficialDisabled = hostState.isOfficialDisabled(effectiveAgentId)
                 val hideOfficialModelLabel = effectiveOfficialDisabled &&
@@ -1546,7 +1603,7 @@ fun ComposerTray(
                         modelOption?.let { opt ->
                             val curVal = (opt.value as? ConfigValue.Text)?.value
                             val choice = opt.choices?.firstOrNull { it.value == curVal }
-                            if (choice != null) splitModelChoice(choice).first else opt.valueName
+                            choice?.modelName?.short ?: opt.valueName
                         } ?: (composerAgent?.name ?: effectiveAgentId)
                     }
                 val effortSuffix = if (ultracodeOn || hideOfficialModelLabel) {
@@ -1554,18 +1611,32 @@ fun ComposerTray(
                 } else {
                     effortOption?.let(::shownEffortLabel)
                 }
-                val chipSpeed = if (activeProviderName != null || hideOfficialModelLabel) null else activeSpeed
+                val chipSpeed = if (activeProvider != null || hideOfficialModelLabel) null else activeSpeed
+                val modelOrigin = remember(hostState, effectiveAgentId, activeProvider, effectiveOptions) {
+                    hostState.modelOrigin(effectiveAgentId, activeProvider, effectiveOptions)
+                }.takeUnless { hideOfficialModelLabel }
 
-                BoxWithConstraints(
+                ComposerModeAndModel(
                     modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    val availableWidth = maxWidth
-                    val modelChip: @Composable (Boolean) -> Unit = { compactSpeed ->
+                    mode = { label ->
+                        if (modeOption != null) {
+                            ComposerModeIconButton(
+                                option = modeOption,
+                                open = showModePicker,
+                                enabled = !isArchived && !sessionState.switchTaken,
+                                showShortLabel = label,
+                                onClick = {
+                                    haptics.contextClick()
+                                    showModePicker = true
+                                },
+                            )
+                        }
+                    },
+                    model = { compactSpeed ->
                         ModelComposerPill(
                             agentId = effectiveAgentId,
                             modelName = currentModelName,
-                            providerName = activeProviderName,
+                            origin = modelOrigin,
                             activeSpeed = chipSpeed,
                             effortLabel = effortSuffix,
                             ultracodeOn = ultracodeOn,
@@ -1575,17 +1646,8 @@ fun ComposerTray(
                             enabled = !sessionState.switchTaken,
                             onClick = { showModelPicker = true },
                         )
-                    }
-                    if (chipSpeed?.isSelect == true) {
-                        HorizontalFitOrCompact(
-                            availableWidth = availableWidth,
-                            full = { modelChip(false) },
-                            compact = { modelChip(true) },
-                        )
-                    } else {
-                        modelChip(false)
-                    }
-                }
+                    },
+                )
 
                 VoiceMicButton(voice, enabled = !isArchived)
 
@@ -1819,7 +1881,7 @@ internal fun UnsentMessagesStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                DotMatrix(size = 14.dp, color = colors.warning)
+                DotMatrix(size = 14.dp, color = colors.ink3)
                 Column(
                     modifier = Modifier.weight(1f).padding(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -1981,12 +2043,15 @@ private fun RewoundBanner(
  * Formats the target agent's effective model, speed tier, and reasoning effort summary displayed
  * in [SwitchAgentBanner] before the handoff message is sent.
  */
-internal fun formatPendingSwitchConfigSummary(options: List<ConfigOption>): String? {
+internal fun formatPendingSwitchConfigSummary(
+    options: List<ConfigOption>,
+    origin: String? = null,
+    providerModel: String? = null,
+): String? {
     val modelOpt = options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
-    val modelName = modelOpt?.let { opt ->
+    val modelName = providerModel ?: modelOpt?.let { opt ->
         val curVal = (opt.value as? ConfigValue.Text)?.value
-        val choice = opt.choices?.firstOrNull { it.value == curVal }
-        if (choice != null) splitModelChoice(choice).first else opt.valueName
+        opt.choices?.firstOrNull { it.value == curVal }?.modelName?.short ?: opt.valueName
     }?.takeIf { it.isNotBlank() }
     val ultracodeOn = options.switches().any {
         it.id.contains("ultra", ignoreCase = true) && it.isBooleanOn
@@ -1998,7 +2063,7 @@ internal fun formatPendingSwitchConfigSummary(options: List<ConfigOption>): Stri
         effortOpt?.let(::shownEffortLabel)?.takeIf { it.isNotBlank() }
     }
     val speedLabel = options.activeSpeed()?.label?.takeIf { it.isNotBlank() }
-    val parts = listOfNotNull(modelName, speedLabel, effortLabel)
+    val parts = listOfNotNull(origin.takeIf { modelName != null }, modelName, speedLabel, effortLabel)
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
@@ -2094,7 +2159,12 @@ internal fun SwitchAgentBanner(
             )
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .kettuSwitchRow(
+                    checked = summarize,
+                    onCheckedChange = onToggleSummarize,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2110,7 +2180,7 @@ internal fun SwitchAgentBanner(
                     color = colors.ink3,
                 )
             }
-            YuyuSwitch(checked = summarize, onCheckedChange = onToggleSummarize)
+            YuyuSwitch(checked = summarize, onCheckedChange = onToggleSummarize, decorative = true)
         }
     }
 }
@@ -2749,7 +2819,7 @@ private fun PastedBlockChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.File, size = 13.dp, tint = colors.control)
+        YuyuIconView(icon = YuyuIcon.File, size = 13.dp, tint = colors.iconInk)
         Text(
             text = YuyuStrings.tf("Pasted text · %@ chars", sizeLabel),
             style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -2979,9 +3049,10 @@ internal fun ComposerModeIconButton(
         }
         Box(
             modifier = modifier
-                .height(40.dp)
+                .heightIn(min = 40.dp)
+                .widthIn(min = 40.dp)
                 .alpha(if (enabled) 1f else 0.45f)
-                .semantics(mergeDescendants = true) {
+                .clearAndSetSemantics {
                     contentDescription = a11yLabel
                     role = Role.Button
                 }
@@ -2995,7 +3066,7 @@ internal fun ComposerModeIconButton(
         ) {
             Row(
                 modifier = Modifier
-                    .height(34.dp)
+                    .heightIn(min = 34.dp)
                     .yuyuPressScale(
                         pressedScale = 0.94f,
                         enabled = enabled,
@@ -3003,7 +3074,7 @@ internal fun ComposerModeIconButton(
                     )
                     .clip(RoundedCornerShape(10.dp))
                     .background(bg)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -3036,9 +3107,9 @@ internal fun ComposerModeIconButton(
 
     Box(
         modifier = modifier
-            .size(width = 34.dp, height = 40.dp)
+            .size(width = 40.dp, height = 40.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics {
+            .clearAndSetSemantics {
                 contentDescription = a11yLabel
                 role = Role.Button
             }
@@ -3087,6 +3158,38 @@ internal fun ComposerModeIconButton(
     }
 }
 
+/**
+ * Shared composer middle row (used identically across Session, New Session, and Bot Chat):
+ * mode button at the start and model trigger at the end. When width is tight, mode collapses to
+ * icon-only first (preserving its touch target and full accessibility label), then the model
+ * trigger compacts speed/padding and lets [ModelWithOrigin] shorten effort and trim origin before
+ * truncating the model name last.
+ */
+@Composable
+internal fun ComposerModeAndModel(
+    mode: @Composable (label: Boolean) -> Unit,
+    model: @Composable (compact: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        contents = listOf({ mode(true) }, { mode(false) }, { model(false) }, { model(true) }),
+        modifier = modifier,
+    ) { (labelled, icon, whole, compact), constraints ->
+        val gap = 4.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        fun List<Measurable>.width() = firstOrNull()?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        val modeFits = labelled.width() + gap + whole.width() <= loose.maxWidth
+        val start = (if (modeFits) labelled else icon).firstOrNull()?.measure(loose)
+        val room = (loose.maxWidth - (start?.let { it.width + gap } ?: 0)).coerceAtLeast(0)
+        val end = (if (whole.width() <= room) whole else compact).firstOrNull()?.measure(loose.copy(maxWidth = room))
+        val height = maxOf(start?.height ?: 0, end?.height ?: 0)
+        layout(loose.maxWidth, height) {
+            start?.placeRelative(0, (height - start.height) / 2)
+            end?.placeRelative(loose.maxWidth - end.width, (height - end.height) / 2)
+        }
+    }
+}
+
 /** Agent mark with a crisp bottom-end green online indicator dot while its computer is connected. */
 @Composable
 internal fun OnlineAgentMark(
@@ -3115,12 +3218,20 @@ internal fun OnlineAgentMark(
     }
 }
 
-/** Shortens verbose effort labels for the compact composer model trigger (e.g. "Extra high" -> "Extra"). */
+/** Shortens verbose effort labels when the composer model trigger is width-constrained. */
 internal fun compactComposerEffortLabel(raw: String): String {
     val trimmed = raw.trim()
     return when {
-        trimmed.equals("Extra high", ignoreCase = true) -> "Extra"
-        trimmed.equals("Extra-high", ignoreCase = true) -> "Extra"
+        trimmed.equals("Extra high", ignoreCase = true) -> "XHigh"
+        trimmed.equals("Extra-high", ignoreCase = true) -> "XHigh"
+        trimmed.equals("Xhigh", ignoreCase = true) -> "XHigh"
+        trimmed.equals("Medium", ignoreCase = true) -> "Med"
+        trimmed.equals("Minimal", ignoreCase = true) -> "Min"
+        trimmed.equals("Maximum", ignoreCase = true) -> "Max"
+        trimmed.equals("Standard", ignoreCase = true) -> "Std"
+        trimmed.equals("Balanced", ignoreCase = true) -> "Bal"
+        trimmed.equals("Extended", ignoreCase = true) -> "Ext"
+        trimmed == "中等" -> "中"
         else -> trimmed
     }
 }
@@ -3312,7 +3423,7 @@ internal fun ComposerActionControls(
                                         Text(
                                             text = YuyuStrings.t("Send now"),
                                             style = YuyuType.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                            color = colors.fox,
+                                            color = colors.control,
                                         )
                                         Text(
                                             text = YuyuStrings.t("Sends it into this turn straight away"),
@@ -3321,7 +3432,7 @@ internal fun ComposerActionControls(
                                         )
                                     }
                                 },
-                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = colors.fox) },
+                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = colors.control) },
                                 onClick = {
                                     showRunningMenu = false
                                     onSendExplicit(true)
@@ -3358,18 +3469,18 @@ internal fun ComposerActionControls(
 }
 
 /**
- * Formats the TalkBack accessibility label for the composer model trigger, naming the active
- * speed tier (and optional effort/mode label) alongside the model name.
+ * Formats the TalkBack accessibility label for the composer model trigger: where the model comes from,
+ * its name, and the active speed tier (and optional effort/mode label).
  */
 internal fun formatModelAccessibilityLabel(
     modelName: String,
     activeSpeed: ActiveSpeed? = null,
     effortLabel: String? = null,
-    providerName: String? = null,
+    origin: String? = null,
 ): String {
     val detail = buildList {
+        origin?.takeIf { it.isNotBlank() }?.let { add(it) }
         add(modelName)
-        providerName?.takeIf { it.isNotBlank() }?.let { add(it) }
         activeSpeed?.label?.takeIf { it.isNotBlank() }?.let { add(it) }
         effortLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
     }.joinToString(", ")
@@ -3378,8 +3489,8 @@ internal fun formatModelAccessibilityLabel(
 
 /**
  * Bare composer model trigger (transparent at rest, subtle `colors.hover` fill only when pressed
- * or open): online agent mark, medium ink model name, optional provider label, speed indicator,
- * muted effort or Ultracode suffix, and always-visible trailing chevron.
+ * or open): online agent mark, muted [origin] before the medium ink model name, speed indicator, muted effort
+ * or Ultracode suffix, and always-visible trailing chevron. [ModelWithOrigin] says what gives way in a narrow one.
  */
 @Composable
 internal fun ModelComposerPill(
@@ -3391,7 +3502,7 @@ internal fun ModelComposerPill(
     compactSpeed: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    providerName: String? = null,
+    origin: ModelOrigin? = null,
     online: Boolean = true,
     open: Boolean = false,
     enabled: Boolean = true,
@@ -3403,9 +3514,10 @@ internal fun ModelComposerPill(
         modelName = modelName,
         activeSpeed = activeSpeed,
         effortLabel = if (ultracodeOn) "Ultracode" else effortLabel,
-        providerName = providerName,
+        origin = origin?.text,
     )
-    val displayEffort = effortLabel?.takeIf { it.isNotBlank() }?.let(::compactComposerEffortLabel)
+    val fullEffort = effortLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val shortEffort = fullEffort?.let(::compactComposerEffortLabel)?.takeIf { it != fullEffort }
     val modelTextStyle = YuyuType.facts.copy(
         fontSize = 14.sp,
         lineHeight = 18.sp,
@@ -3416,10 +3528,12 @@ internal fun ModelComposerPill(
         lineHeight = 18.sp,
         fontWeight = FontWeight.Normal,
     )
+    val horizontalPad = if (compactSpeed) 4.dp else 8.dp
+    val itemSpacing = if (compactSpeed) 4.dp else 6.dp
 
     Row(
         modifier = modifier
-            .height(34.dp)
+            .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isPressed || open) colors.hover else Color.Transparent)
             .alpha(if (enabled) 1f else 0.5f)
@@ -3433,52 +3547,37 @@ internal fun ModelComposerPill(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = horizontalPad, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(itemSpacing),
     ) {
         OnlineAgentMark(agentId = agentId, size = 16.dp, online = online)
-        Row(
+        ModelWithOrigin(
+            origin = origin,
+            name = modelName,
+            nameStyle = modelTextStyle,
+            quietStyle = effortTextStyle,
+            quietColor = colors.threadMuted,
             modifier = Modifier.weight(1f, fill = false),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            effort = fullEffort?.takeUnless { ultracodeOn },
+            shortEffort = shortEffort?.takeUnless { ultracodeOn },
         ) {
-            Text(
-                text = modelName,
-                style = modelTextStyle,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (!providerName.isNullOrBlank()) {
-                Text(
-                    text = "\u00B7 $providerName",
-                    style = effortTextStyle,
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            if (activeSpeed != null) {
-                SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
-            }
-            if (ultracodeOn) {
-                Text(
-                    text = "Ultracode",
-                    style = modelTextStyle,
-                    color = colors.ultra,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else if (!displayEffort.isNullOrBlank()) {
-                Text(
-                    text = displayEffort,
-                    style = effortTextStyle,
-                    color = colors.threadMuted,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            if (activeSpeed != null || ultracodeOn) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (activeSpeed != null) SpeedTierIndicator(speed = activeSpeed, compact = compactSpeed)
+                    if (ultracodeOn) {
+                        Text(
+                            text = if (compactSpeed) "Ultra" else "Ultracode",
+                            style = modelTextStyle,
+                            color = colors.ultra,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
         YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.threadFaint)
@@ -3540,7 +3639,7 @@ private fun ProviderSwitchBanner(
     onUndo: () -> Unit,
 ) {
     val colors = Palette.colors
-    val targetLabel = "${notice.targetProviderName} \u00B7 ${notice.targetModelName}"
+    val targetLabel = modelWords(notice.targetOrigin, notice.targetModelName)
     val message = if (notice.mode == SessionProviderNotice.Mode.HANDOFF) {
         YuyuStrings.tf("Next message hands off to %@.", targetLabel)
     } else {
@@ -3885,7 +3984,7 @@ internal fun TraySignalDot(
         val center = Offset(this.size.width / 2f, this.size.height / 2f)
         when (state) {
             HostLinkVisual.Online -> drawCircle(color = colors.online, radius = r, center = center)
-            HostLinkVisual.Connecting -> drawCircle(color = colors.control, radius = r, center = center)
+            HostLinkVisual.Connecting -> drawCircle(color = colors.ink3, radius = r, center = center)
             HostLinkVisual.Reconnecting -> drawCircle(color = colors.warning, radius = r, center = center)
             HostLinkVisual.Failed -> drawCircle(color = colors.dangerStrong, radius = r, center = center)
             HostLinkVisual.Offline -> {
@@ -3947,14 +4046,14 @@ internal fun TrayConnectionBadge(
         HostLinkVisual.Online -> YuyuStrings.t("Online")
     }
     val fg = when (signal) {
-        HostLinkVisual.Connecting -> colors.primaryInk
+        HostLinkVisual.Connecting -> colors.ink3
         HostLinkVisual.Reconnecting -> colors.warning
         HostLinkVisual.Offline -> colors.ink3
         HostLinkVisual.Failed -> colors.danger
         HostLinkVisual.Online -> colors.online
     }
     val bg = when (signal) {
-        HostLinkVisual.Connecting -> colors.primaryBg
+        HostLinkVisual.Connecting -> colors.subtle
         HostLinkVisual.Reconnecting -> colors.warningTint
         HostLinkVisual.Offline -> colors.selected
         HostLinkVisual.Failed -> colors.dangerTint
@@ -4090,6 +4189,8 @@ internal fun ComposerFooterRow(
     hostPlatform: String?,
     linkVisual: HostLinkVisual,
     isOnline: Boolean,
+    /** The draft is still what the app wrote for the user to send. */
+    asWritten: Boolean,
     projectIcon: ProjectIcon?,
     isRepository: Boolean,
     isScratch: Boolean,
@@ -4123,9 +4224,9 @@ internal fun ComposerFooterRow(
         val plan: ComposerFooterTierPlan
         val totalWidth: Int
 
-        if (!isOnline) {
+        if (!isOnline || asWritten) {
             val badgePlaceables = subcompose("trailing_offline") {
-                TrayConnectionBadge(signal = linkVisual)
+                if (isOnline) WrittenNotSent() else TrayConnectionBadge(signal = linkVisual)
             }.map { it.measure(unconstrained) }
             val badgeWidth = badgePlaceables.maxOfOrNull { it.width } ?: 0
             totalWidth = if (constraints.hasBoundedWidth) {
@@ -4623,6 +4724,7 @@ private fun MentionFilePickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 120.dp, max = 380.dp)
+                    .sheetProtectedBody()
                     .verticalScroll(rememberScrollState()),
             ) {
                 when {
@@ -4703,6 +4805,7 @@ internal fun SlashCommandsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 380.dp)
+                    .sheetProtectedBody()
                     .verticalScroll(rememberScrollState()),
             ) {
                 filtered.forEachIndexed { idx, cmd ->
@@ -4766,6 +4869,7 @@ private fun SentHistorySheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 380.dp)
+                    .sheetProtectedBody()
                     .verticalScroll(rememberScrollState()),
             ) {
                 items.forEachIndexed { idx, text ->
@@ -4896,7 +5000,7 @@ internal fun compactModeLabel(name: String, shown: String): String {
         "bypass" in lower || "full" in lower || "danger" in lower -> YuyuStrings.t("Bypass")
         "accept" in lower && "edit" in lower -> YuyuStrings.t("Auto-edit")
         "plan" in lower -> YuyuStrings.t("Plan")
-        "default" in lower || "ask" in lower -> YuyuStrings.t("Ask")
+        "default" in lower || "ask" in lower -> YuyuStrings.t("Ask (permission)")
         else -> shown
     }
 }
@@ -4989,6 +5093,10 @@ private fun CacheExpiredNoticeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .kettuSwitchRow(
+                    checked = summarizeFirst,
+                    onCheckedChange = onSummarizeFirstChange,
+                )
                 .padding(start = 27.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -5011,6 +5119,7 @@ private fun CacheExpiredNoticeCard(
             YuyuSwitch(
                 checked = summarizeFirst,
                 onCheckedChange = onSummarizeFirstChange,
+                decorative = true,
             )
         }
     }

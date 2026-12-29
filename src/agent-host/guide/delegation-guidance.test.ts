@@ -113,6 +113,29 @@ async function initInstructions(
   return initServerInstructions(server)
 }
 
+it('keeps review constraints in the prompt in both session guides', () => {
+  const skill = yuyuSkills(ALL_ON).find((item) => item.name === 'yuyu-sessions')
+  for (const text of [guideText('sessions', ALL_ON), skill?.text]) {
+    expect(text).toContain('omit `mode` to inherit your effective permission level')
+    expect(text).toMatch(/review.*`prompt`.*do not edit/i)
+    expect(text).toMatch(/workspace-write.*agent.*reduce Full access/)
+    expect(text).not.toContain('`"read-only"` for reviews')
+  }
+})
+
+it('explains owner dispatch and its limits in the Bot and session guides', () => {
+  const skills = yuyuSkills(ALL_ON)
+  for (const topic of ['bots', 'sessions'] as const) {
+    const skill = skills.find((item) => item.name === `yuyu-${topic}`)
+    for (const text of [guideText(topic, ALL_ON), skill?.text]) {
+      expect(text).toMatch(/active target grant.*revoked grant cannot authorize/i)
+      expect(text).toMatch(/owner.*higher of.*chat level.*target grant.*mode.*source limits/i)
+      expect(text).toMatch(/external requests.*restricted handoffs/i)
+      expect(text).not.toMatch(/lower of its grant|within the target grant/i)
+    }
+  }
+})
+
 describe('named-agent delegation and tool-priority guidance (#1444)', () => {
   it('guides both skill-loading and non-skill prompts to delegate named agents instead of running their CLI in shell when start_session is available', () => {
     const skillGuide = guidePrompt(ALL_ON, true)

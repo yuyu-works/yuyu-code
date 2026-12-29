@@ -5,11 +5,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { mergeComposerCommands } from '../main/ets/state/ComposerInput.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import * as swarmProtocol from '../main/ets/state/SwarmProtocol.ts';
 import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 import { joinDraftText } from '../main/ets/state/DraftTypes.ts';
+import { transcriptHit } from '../main/ets/components/TranscriptSearch.ts';
+import { ownAnswers } from '../main/ets/state/HostSessions.ts';
 import { ThreadPlace } from '../main/ets/state/ThreadPlace.ts';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
@@ -26,19 +29,23 @@ const palette = {
 
 const noop = () => {};
 
-function loadHarness() {
+function loadHarness(enabled = kit.IOS_PARITY_UI) {
   let lastSessionProps = null;
   const parts = {
     ...kit,
-    ...botHelpers,
+    ...botHelpers, ownAnswers, LengthMetrics: { vp: n => n },
+    IOS_PARITY_UI: enabled, securityLock: { lockCount: 0, isLocked: false, snapshot() { return { locked: this.isLocked }; } },
+    accountSession: { sessionGeneration: 1 },
+    text: { RectWidthStyle: { TIGHT: 0 }, RectHeightStyle: { MAX: 1 } },
     firstMessageDraftId,
     joinDraftText,
-    ThreadPlace,
+    ThreadPlace, transcriptHit,
     ThreadRefDirectory: class { sync() {} find() { return null; } dispose() {} },
     PendingActionTracker,
     pendingErrorMessage,
     personalAgentCopy,
     scaledFont: (size) => size,
+    LengthMetrics: { vp: n => n },
     MONO_FONT_FAMILY: 'monospace',
     BOTTOM_INSET_KEY: 'bottomInset',
     ATTACHMENT_COUNT: 10,
@@ -74,7 +81,6 @@ function loadHarness() {
     prStateColor: () => '#666',
     signalColor: () => '#0a0',
     codexSignInText: () => ({}),
-    YuyuIcon: noop,
     TurnDots: noop,
     BotAvatarView: noop,
     BotSourceBadge: noop,
@@ -119,7 +125,6 @@ function loadHarness() {
     SessionDelegateSheet: noop,
     SessionExportSheet: noop,
     SessionInfoSheet: noop,
-    SessionOutlineSheet: noop,
     SideChatSheet: noop,
     SessionViewersSheet: noop,
     WorktreeSheet: noop,
@@ -146,7 +151,8 @@ function loadHarness() {
   ]) {
     Object.assign(parts, load(path, parts));
   }
-  const detailParts = { ...parts };
+  parts.SessionOutlineSheet = load('components/SessionSheets.ets', parts).SessionOutlineSheet;
+  const detailParts = { ...parts, mergeComposerCommands };
   const { SessionDetailPage: RealSessionDetailPage } = load('pages/SessionDetailPage.ets', detailParts);
   return { parts, RealSessionDetailPage, getLastSessionProps: () => lastSessionProps };
 }
@@ -190,6 +196,68 @@ const makeEntries = (pairs) => pairs.map(([id, text], idx) => ({
   content: [{ type: 'text', text }],
   timestamp: 1000 + idx * 100,
 }));
+
+test('Session outline keeps its content until dismissal on close, jump and system back', (t) => {
+  const { parts, RealSessionDetailPage } = loadHarness();
+  const { store } = openApp(new Map(), { ...botHelpers, ...swarmProtocol });
+  const sessionId = 'h1/sess-main';
+  store.activeSessionId = sessionId;
+  store.activeThread = { sessionId, entries: makeEntries([['prompt', 'Check the build']]) };
+  store.isLive = () => false;
+  store.openSession = noop;
+  store.ensureSessionLimits = noop;
+  store.refreshSwarmMemberAsks = noop;
+  store.refreshAgentOptions = async () => {};
+  const page = open(RealSessionDetailPage, {
+    store, sessionId, palette, strings: { language: 'en' }, hideHeader: true,
+    getUIContext: () => ({ getFocusController: () => ({ clearFocus: noop }) }),
+  });
+  t.after(() => page.aboutToDisappear());
+  const jumps = [];
+  page.searchChanged = () => jumps.push(page.findTargetEntryId);
+  for (const action of ['close', 'back', 'jump', 'close']) {
+    page.openSheet('outline');
+    const sheet = mountedComponent(page, parts.SessionOutlineSheet);
+    const binding = all(page, 'Stack').find(set => set.bindSheet)?.bindSheet;
+    assert.equal(binding[0], true);
+    assert.ok(textOn(sheet).includes('Check the build'));
+    if (action === 'close') all(sheet, 'Stack').find(set => set.onClick).onClick[0]();
+    if (action === 'jump') controls(sheet).find(c => c.label.includes('Check the build')).press();
+    if (action !== 'back') assert.equal(page.sheetOpen, false);
+    assert.equal(page.activeSheetKind, 'outline', action);
+    binding[2].onDisappear();
+    assert.equal(page.sheetOpen, false);
+    assert.equal(page.activeSheetKind, 'none');
+    assert.equal(mountedComponent(page, parts.SessionOutlineSheet), undefined);
+  }
+  assert.deepEqual(jumps, ['prompt']);
+});
+
+test('Bot chat lists keep the main chat first and group working and waiting sessions by recency', () => {
+  const { parts } = loadHarness();
+  const bot = makeBot();
+  const sessions = new Map();
+  const add = (id, kind, updatedAt, state, archived = false) => {
+    bot.chats.push({ id, kind, updatedAt, createdAt: 1, sessionId: id, title: id, archived });
+    sessions.set('h1/' + id, { updatedAt, ...state });
+  };
+  add('busy', 'user', 10, { phase: 'running' });
+  add('ask', 'user', 20, { pendingRequestCount: 1 });
+  add('closed', 'user', 400, { phase: 'running' }, true);
+  add('recent', 'channel', 300, { phase: 'idle' });
+  add('waiting', 'channel', 30, { phase: 'needs_you' });
+  const props = { bot, hostId: 'h1', store: { findSession: id => sessions.get(id) } };
+  const sheet = Object.assign(new parts.BotChatSwitcherSheet.struct(), props);
+  const { BotPage } = load('pages/BotPage.ets', parts);
+  const page = Object.assign(new BotPage.struct(), props);
+  const ids = list => list.map(chat => chat.id);
+  assert.deepEqual(ids(sheet.directChats()), ['main', 'ask', 'busy', 'side', 'blank']);
+  assert.deepEqual(ids(page.yourChats(bot)), ['ask', 'busy', 'side', 'blank']);
+  assert.deepEqual(ids(sheet.channelChats()), ['waiting', 'recent']);
+  assert.deepEqual(ids(page.channelChats(bot)), ['waiting', 'recent']);
+  sessions.clear();
+  assert.deepEqual(ids(sheet.directChats()), ['main', 'side', 'blank', 'ask', 'busy']);
+});
 
 test('BotChatPage opens Find in session from the chat switcher menu, searches this chat, and jumps between matches (#1279)', async () => {
   const { parts, RealSessionDetailPage, getLastSessionProps } = loadHarness();
@@ -386,4 +454,217 @@ test('BotChatPage opens Find in session from the chat switcher menu, searches th
 
   detailPage.aboutToDisappear();
   chatPage.aboutToDisappear();
+});
+
+function searchChat(props) {
+  const { parts, getLastSessionProps } = loadHarness(props.fromParitySearch === true);
+  const { store } = openApp(new Map(), { ...botHelpers, ...swarmProtocol });
+  const bot = makeBot();
+  store.bots = [bot];
+  const opened = [];
+  store.openSession = id => opened.push(id);
+  store.botAppear = store.refreshAgentOptions = store.refreshPendingBotAsks = store.botDisappear = noop;
+  const page = open(parts.BotChatPage, {
+    store, hostId: 'h1', botId: bot.id, chatId: 'side', palette, strings: { language: 'en' }, ...props,
+  });
+  const detail = () => { textOn(page); return getLastSessionProps(); };
+  return { page, detail, opened, bot };
+}
+
+test('searchEntryId stays with the exact Bot chat and never opens its default chat for a missing target', () => {
+  const { page, detail } = searchChat({ searchEntryId: 'entry' });
+  assert.equal(detail().sessionId, 'h1/sess-side');
+  assert.equal(detail().searchEntryId, 'entry');
+  page.switchToChat('main');
+  assert.equal(detail().searchEntryId, '');
+  const missing = searchChat({ chatId: 'gone', searchEntryId: 'entry' });
+  assert.ok(!missing.opened.includes('h1/sess-main'));
+  assert.equal(missing.detail(), null);
+});
+
+test('Bot searchPos forwards zero and a second hit without switching chats or disturbing the quote', () => {
+  const { page, detail } = searchChat({ fromParitySearch: true, searchEntryId: 'entry', searchPos: 0 });
+  assert.equal(detail().fromParitySearch, true);
+  assert.equal(detail().searchPos, 0);
+  page.searchPos = 23;
+  assert.equal(detail().searchPos, 23);
+  assert.equal(detail().sessionId, 'h1/sess-side');
+  assert.equal(page.draftQuote, '');
+  page.switchToChat('main');
+  assert.equal(detail().searchPos, -1);
+  assert.equal(detail().fromParitySearch, false);
+});
+
+test('onAbout belongs to the heading only, with the original switcher as the default', () => {
+  const visits = [];
+  const links = [];
+  const { page, detail } = searchChat({ onAbout: (...args) => visits.push(args), onOpenBot: (...args) => links.push(args) });
+  const title = p => controls(p).find(c => c.label.includes('Side chat'));
+  title(page).press();
+  assert.deepEqual(visits, [['h1', 'bot-1']]);
+  assert.equal(page.switcherOpen, false);
+  detail().onOpenBot('h2', 'other');
+  assert.deepEqual(links, [['h2', 'other']]);
+  assert.equal(visits.length, 1);
+  const original = searchChat({}).page;
+  title(original).press();
+  assert.equal(original.switcherOpen, true);
+});
+
+function jumpFixture(enabled, fromParitySearch) {
+  const { RealSessionDetailPage, parts } = loadHarness(enabled);
+  const { securityLock, accountSession } = parts;
+  const entry = { id: 'match', kind: 'assistant', text: 'hello' };
+  const scrolls = [], notices = [], scheduled = [];
+  const store = {
+    activeHost: { signal: 'online' }, activeSessionId: 'h/s', activeThread: { sessionId: 'h/s', entries: [entry] },
+    workflowOwner: () => 'account', workflowSuggestionsFor: () => [], isLive: () => true,
+    conversation: [{ id: 'row', entries: [entry] }], showToast: message => notices.push(message),
+  };
+  const page = Object.assign(new RealSessionDetailPage.struct(), {
+    sessionId: 'h/s', searchEntryId: entry.id, searchPos: -1, fromParitySearch, strings: { language: 'en' }, store,
+    syncThreadRefs: noop, syncDockPlace: noop, cardsPause: { showCards: noop },
+    scheduleSearch() { scheduled.push(this.scrollGeneration); },
+    scroller: { currentOffset: () => ({ yOffset: 0 }), scrollTo: options => scrolls.push(options.yOffset) },
+    getUIContext: () => ({ px2vp: px => px, getComponentUtils: () => ({
+      getRectangleById: id => ({ size: { height: 100 }, windowOffset: { y: id.endsWith(':row') ? 80 : 0 } }),
+    }) }),
+  });
+  const lock = locked => {
+    if (locked) securityLock.lockCount++;
+    securityLock.isLocked = locked;
+    page.onStoreChanged();
+  };
+  const seek = () => page.seekSearchEntry(scheduled.at(-1));
+  return { page, store, notices, scrolls, scheduled, seek, lock, accountSession, parts };
+}
+
+test('only a new search reports a missing entry, both offline and at the end of history', () => {
+  for (const [enabled, marked] of [[false, false], [false, true], [true, false], [true, true]]) {
+    const { page, store, notices, seek, parts } = jumpFixture(enabled, marked);
+    for (const signal of ['offline', 'online']) {
+      store.activeHost.signal = signal;
+      page.searchEntryId = 'missing';
+      page.searchChanged();
+      seek();
+      assert.equal(page.searching, false);
+      assert.deepEqual(notices.splice(0), enabled && marked ? [parts.sessionStrings('en').mentionEmpty] : []);
+    }
+  }
+});
+
+test('a lock between layout and measurement does not invalidate a legacy jump', () => {
+  for (const enabled of [false, true]) {
+    const { page, seek, lock, scrolls } = jumpFixture(enabled, false);
+    page.searchChanged();
+    seek();
+    lock(true);
+    lock(false);
+    seek();
+    assert.deepEqual(scrolls, [64]);
+  }
+});
+
+test('a new search pauses across a long lock and resumes only for the same account, session and hit', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  for (const change of ['none', 'account', 'owner', 'session', 'entry', 'position']) {
+    const { page, store, seek, lock, scrolls, notices, scheduled, accountSession } = jumpFixture(true, true);
+    page.searchChanged();
+    seek();
+    lock(true);
+    const before = scheduled.length;
+    seek();
+    assert.deepEqual(scrolls, []);
+    assert.equal(scheduled.length, before);
+    t.mock.timers.tick(60000);
+    if (change === 'account') accountSession.sessionGeneration++;
+    if (change === 'owner') store.workflowOwner = () => 'another';
+    if (change === 'session') store.activeSessionId = 'h/other';
+    if (change === 'entry') page.searchEntryId = 'changed';
+    if (change === 'position') page.searchPos = 0;
+    lock(false);
+    assert.equal(scheduled.length, before + Number(change === 'none'), change);
+    seek();
+    assert.deepEqual(scrolls, change === 'none' ? [64] : [], change);
+    assert.deepEqual(notices, []);
+    assert.equal(page.searching, false);
+  }
+});
+
+test('Session searchPos scrolls by the laid-out line, including zero and a new hit in the same entry', () => {
+  const { RealSessionDetailPage } = loadHarness(true);
+  const entry = { id: 'one', kind: 'assistant', text: 'Hello **world**!' };
+  const row = { id: entry.id, work: false, entries: [entry], markdown: kit.parseMarkdown(entry.text) };
+  const offsets = [];
+  const ranges = [];
+  const page = Object.assign(new RealSessionDetailPage.struct(), {
+    sessionId: 'h1/s', fromParitySearch: true, searchEntryId: 'one', searchPos: 0, strings: { language: 'en' },
+    store: {
+      activeSessionId: 'h1/s', activeThread: { sessionId: 'h1/s', entries: [entry] },
+      workflowOwner: () => 'account', isLive: () => true, conversation: [row],
+    },
+    scroller: { currentOffset: () => ({ yOffset: 5 }), scrollTo: opts => offsets.push(opts.yOffset) },
+    scheduleSearch: noop,
+    getUIContext: () => ({
+      px2vp: px => px / 2,
+      getComponentUtils: () => ({
+        getRectangleById: id => ({
+          size: { height: 200 }, windowOffset: { y: id === 'transcript:h1%2Fs' ? 100 : id.endsWith(':hit') ? 320 : 240 },
+        }),
+      }),
+    }),
+  });
+  const watch = name => RealSessionDetailPage.struct.watches.find(([key]) => key === name)?.[1];
+  const seek = () => {
+    page.seekSearchEntry(page.scrollGeneration);
+    page.searchText = { getLayoutManager: () => ({
+      getRectsForRange: range => { ranges.push(range.start); return [{ rect: { top: range.start * 10 } }]; },
+    }) };
+    page.seekSearchEntry(page.scrollGeneration);
+  };
+  page[watch('searchEntryId')]();
+  seek();
+  assert.equal(offsets.at(-1), 99);
+  page.searchPos = 8;
+  page[watch('searchPos')]();
+  seek();
+  assert.deepEqual(ranges, [0, 6]);
+  assert.equal(offsets.at(-1), 129);
+  page.searchPos = -1;
+  page[watch('searchPos')]();
+  seek();
+  assert.equal(offsets.at(-1), 59);
+});
+
+test('a hit in a split reply attaches to just its own Markdown text or expanded code line', () => {
+  const controller = {};
+  const parts = {
+    ...kit, ...load('theme/SessionStrings.ets'), scaledFont: n => n, themeProseFontFamily: () => '', themeUiFontFamily: () => '', themeCodeFontFamily: () => '',
+    resolveMathContainerWidthVp: () => 320, maxInlineMathWidthVp: () => 300, computeEffectiveFontVp: n => n,
+    appendInlineMathWidthBucket: token => token, inlineMathStore: { ensureStorageInitialized() {} },
+    ThreadRefPress: class { controller = controller; },
+  };
+  Object.assign(parts, load('components/MarkdownText.ets', parts));
+  const { ThreadEntryView } = load('components/ThreadEntryView.ets', parts);
+  const code = Array.from({ length: 36 }, (_, i) => 'line ' + i).join('\n');
+  const source = 'first paragraph '.repeat(320) + '\n\nA **second** paragraph.\n\n```js\n' + code + '\n```';
+  const rows = new kit.ConversationRows().build([{ id: 'entry', kind: 'assistant', text: source }]);
+  assert.ok(rows.length > 1);
+  for (const term of ['second', 'line 32']) {
+    const searchHit = transcriptHit(rows, 'entry', source.indexOf(term), 'h/s');
+    assert.notEqual(searchHit.rowId, rows[0].id);
+    const observed = [];
+    const view = open(ThreadEntryView, {
+      row: rows.find(row => row.id === searchHit.rowId), searchHit, palette: { ...palette, radii: {} },
+      strings: { language: 'en' }, onSearchText: ref => observed.push(ref),
+    });
+    assert.equal(all(view, 'Text').filter(node => node.id?.[0] === searchHit.anchor).length, 1);
+    if (term === 'second') {
+      assert.equal(searchHit.column, 2);
+      assert.deepEqual(observed, [controller]);
+    } else {
+      assert.equal(searchHit.line, 32);
+      assert.equal(observed.length, 0);
+    }
+  }
 });

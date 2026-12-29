@@ -6,8 +6,10 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { shouldRepublishNotificationForLanguage } from '../main/ets/state/LanguagePreferenceSync.ts';
 import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
+import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
 import * as lockRules from '../main/ets/state/SecurityLockModel.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 
 const at = (path) => new URL(`../main/ets/${path}`, import.meta.url);
 const read = (path) => readFileSync(at(path), 'utf8');
@@ -48,7 +50,7 @@ const question = (requestId = 'ask-1', session = 's1', more = {}) =>
   need(session, 'questions', { requestId, prompt: 'Which branch?', choices: [{ label: 'dev' }], multiSelect: false }, more);
 
 /** A phone with the app on it: its shade and its storage stay when the app is closed. */
-function phone() {
+function phone(overrides = {}, beforeOpen = () => {}) {
   const shade = new Map();
   const stored = new Map();
   const logged = [];
@@ -65,14 +67,19 @@ function phone() {
     const AppStorage = { setOrCreate: (key, value) => pending.set(key, value) };
     const hilog = { info: (...args) => logged.push(args), warn: (...args) => logged.push(args) };
     const controller = run(strip(read('state/NotificationController.ets')), {
-      ...kit, ...answers, AppStorage, hilog, notificationManager: manager, canIUse: () => true,
+      ...kit, ...answers, PublishedNotices, AppStorage, hilog, notificationManager: manager, canIUse: () => true,
       util: { generateRandomUUID: () => randomUUID() },
-      preferences: { getPreferencesSync: () => ({
-        getSync: (key, fallback) => stored.get(key) ?? fallback,
-        putSync: (key, value) => stored.set(key, value), flush: async () => {},
-      }) },
+      preferences: { getPreferencesSync() {
+        beforeOpen();
+        return {
+          getSync: (key, fallback) => stored.get(key) ?? fallback,
+          hasSync: key => stored.has(key), deleteSync: key => stored.delete(key),
+          putSync: (key, value) => stored.set(key, value), flush: async () => {},
+          ...overrides,
+        };
+      } },
       wantAgent: { getWantAgent: async (info) => info.wants[0], OperationType: {}, WantAgentFlags: {} },
-      notificationPermissionOption, shouldRepublishNotificationForLanguage, personalAgentCopy,
+      notificationPermissionOption, shouldRepublishNotificationForLanguage, personalAgentCopy, waitingNotification,
       systemTabletStrings: () => new Proxy({}, { get: (_t, name) => String(name) }),
       themeSoundPlayer: { hasSound: () => false, playScenario() {} },
     }, 'notificationController');
@@ -95,21 +102,41 @@ function phone() {
     const items = [...waiting];
     const store = {
       online: true,
+      known: false,
+      waitsKnown: () => store.known,
+      showToast: (text) => done.push(['toast', text]),
       globalNeedItems: () => items,
       isHostConnected: () => store.online,
-      resolvePermission: async (...args) => { done.push(['permission', ...args]); },
+      resolvePermissionOutcome: async (...args) => { done.push(['permission', ...args]); return { status: 'answered' }; },
+      submitNoticeAnswer: async (id, requestId, given) => {
+        assert.deepEqual(given, [{ question: 0, choices: given[0].choices }]);
+        done.push(['question', id, requestId, given[0].choices]);
+        return store.taken;
+      },
       taken: true,
       submitTypedReply: async (id, requestId, text) => { done.push(['question', id, requestId, text]); return store.taken; },
-      submitQuestion: async (id, requestId, questionAnswers) => { done.push(['question_choices', id, requestId, questionAnswers]); },
       setSessionMuted: async (id, muted) => { if (store.online) done.push(['mute', id, muted]); return store.online; },
+      toggleSessionMutedAction: async (id, muted, lang) => {
+        if (!store.online) return false;
+        if (!store.taken) {
+          done.push(['toast', `mute failed (${lang})`]);
+          return false;
+        }
+        done.push(['mute', id, muted]);
+        return true;
+      },
       draftText: (id) => drafts.get(id) ?? '', setDraft: (id, text) => drafts.set(id, text),
       dropArtifactLink() {}, setDesktopLocked() {},
     };
     const Page = part('pages/Index.ets', '  private qualifyDeepLinkSessionId', '  private stepAdjacentSession', {
       ...kit, ...answers, notificationController: controller, notificationPermissionOption, securityLock: fakeLock,
+      NOTICE_ANSWER_MS: 60000, resolveLanguage: () => 'en',
+      systemTabletStrings: () => ({ notifRequestGone: 'gone', notifChoiceChanged: 'changed' }),
+      shareOwner: () => '',
     });
     const page = Object.assign(new Page(), {
-      store, security: { locked: false }, pendingDeepLink: '', pendingNotificationAction: '',
+      store, security: { locked: false }, pendingDeepLink: '', pendingNotificationAction: '', inboxOwner: '',
+      noticeSessionId: '', noticeRequestId: '', noticeAt: 0,
       strings: () => ({ language: 'en' }), nextRouteId: () => 1, pushRoute: (route) => done.push(['page', route.kind]),
       openSessionWithExternalPlan: (id, entry) => done.push(['open', id, entry]),
     });
@@ -174,6 +201,19 @@ test('a reply goes to no other question of the session, and its words are kept',
   await app.press(reply, 'the dev branch');
   assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-ask-1']]);
   assert.equal(app.drafts.get('mac/s1'), 'Half a message\nthe dev branch');
+});
+
+test('a button whose request is gone says so once that is known', async () => {
+  const on = phone();
+  const app = on.start([permission()]);
+  await app.post(app.items);
+  app.items.length = 0;
+  await app.press(on.button('notifActionAllowOnce'));
+  assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-req-1']], 'nothing has been read yet');
+  app.store.known = true;
+  app.page.tellGoneRequest();
+  app.page.tellGoneRequest();
+  assert.deepEqual(app.done.slice(1), [['toast', 'gone']]);
 });
 
 test('a reply the computer did not take opens the session with its words', async () => {
@@ -269,7 +309,7 @@ test('a button answers what its own notification shows and offers', async () => 
 
   const careful = phone();
   const asking = careful.start([permission()]);
-  asking.controller.setRequireAuthBeforeAllow(true);
+  await asking.controller.setRequireAuthBeforeAllow(true);
   await asking.post(asking.items);
   const only = careful.button('notifActionDeny');
   await asking.press({ ...only, parameters: { ...only.parameters, kettuNotifAction: 'allow' } });
@@ -299,6 +339,13 @@ test('Mute of a finished turn mutes that session, once, and opens it while its c
   app.store.online = false;
   await app.press(on.button('notifActionMute'));
   assert.deepEqual(app.done.map((it) => it.slice(0, 2)), [['open', 'mac/s1']]);
+
+  await app.controller.publishTurnEvent(turn, 'en');
+  app.done.length = 0;
+  app.store.online = true;
+  app.store.taken = false;
+  await app.press(on.button('notifActionMute'));
+  assert.deepEqual(app.done.map((it) => it.slice(0, 2)), [['toast', 'mute failed (en)'], ['open', 'mac/s1']]);
 });
 
 test('after a restart the buttons still work, or open the session while nothing has been read yet', async () => {
@@ -428,6 +475,75 @@ test('a request without an id is no request of a notification', () => {
   assert.equal(answers.noticedRequest([permission()], 'mac/s1', 'req-1')?.sessionId, 'mac/s1');
 });
 
+const asking = (labels, more = {}, requestId = 'ask-1', item = {}) => need('s1', 'questions', {
+  requestId, prompt: 'Which branch?', choices: labels.map((label) => ({ label })), multiSelect: false, ...more,
+}, item);
+
+test('a choice on the notification of a question gives that answer', async () => {
+  for (const [title, index] of [['dev', 0], ['main', 1]]) {
+    const on = phone();
+    const app = on.start([asking([' dev ', 'main', 'next'])]);
+    await app.post(app.items);
+    await app.press(on.button(title));
+    assert.deepEqual(app.done, [['question', 'mac/s1', 'ask-1', [index]]]);
+    assert.equal(waitingIn(on), 0, 'and it leaves the shade');
+    app.items.length = 0;
+    app.done.length = 0;
+    await app.press(on.button(title) ?? { parameters: {} });
+    assert.ok(app.done.every((it) => it[0] !== 'question'), 'once');
+  }
+});
+
+test('a choice answers nothing and says once why, when its question is gone or has other choices', async () => {
+  const now = [
+    ['gone', []], ['gone', [asking(['dev', 'main'], {}, 'ask-2')]],
+    ['changed', [asking(['main', 'dev'])]], ['changed', [asking(['main'])]],
+    ['changed', [asking(['dev', 'main'], { multiSelect: true })]],
+    ['changed', [asking(['dev', 'main'], { prompts: [{}, {}] })]], ['changed', [permission('ask-1')]],
+  ];
+  for (const [why, items] of now) {
+    const on = phone();
+    const app = on.start([asking(['dev', 'main'])]);
+    app.store.known = true;
+    await app.post(app.items);
+    const dev = on.button('dev');
+    app.items.splice(0, 1, ...items);
+    await app.press(dev);
+    assert.deepEqual(app.done, [['toast', why], ['open', 'mac/s1', 'entry-ask-1']], JSON.stringify(items));
+  }
+});
+
+test('a choice the computer did not take opens the session', async () => {
+  const on = phone();
+  const app = on.start([asking(['dev', 'main'])]);
+  app.store.taken = false;
+  await app.post(app.items);
+  await app.press(on.button('main'));
+  assert.deepEqual(app.done, [['question', 'mac/s1', 'ask-1', [1]], ['open', 'mac/s1', 'entry-ask-1']]);
+});
+
+test('a choice drawn before the choices changed does not give the one that took its place', async () => {
+  const on = phone();
+  await on.start().post([asking(['dev', 'main'])]);
+  const drawn = on.button('dev');
+  const app = on.start([asking(['main', 'dev'])]);
+  await app.post(app.items);
+  await app.press(drawn);
+  assert.ok(app.done.every((it) => it[0] !== 'question'));
+  app.done.length = 0;
+  await app.press(on.button('dev'));
+  assert.deepEqual(app.done, [['question', 'mac/s1', 'ask-1', [1]]]);
+});
+
+test('a choice opens the session while its computer is away, without saying the question is gone', async () => {
+  const on = phone();
+  const app = on.start([asking(['dev', 'main'], {}, 'ask-1', { hostOnline: false })]);
+  await app.post(app.items);
+  app.store.online = false;
+  await app.press(on.button('dev'));
+  assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-ask-1']]);
+});
+
 const MINUTE = 60_000;
 const ANSWER = [['permission', 'mac/s1', 'req-1', 'no']];
 
@@ -479,12 +595,12 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
     },
   };
   const lock = run(strip(read('state/SecurityLockStore.ets').replace(/^export \{.*\};$/gm, '')), names, 'securityLock');
-  const Page = part('pages/Index.ets', '  onSecurityChange', '  private lastDemoSeq', {});
+  const Page = part('pages/Index.ets', '  onSecurityChange', '  private lastDemoSeq', { ...kit });
   const Pairing = part('pages/Index.ets', '  consumePairingLink', '  private qualifyDeepLinkSessionId', {
     instanceStore: { activePolicy: () => ({ allowPairing: true }) },
   });
   Object.assign(page, {
-    pendingPairingLink: '', pendingSystemShare: '', syncActiveMainTab() {}, isGated() { return false; },
+    navStack: [], pendingPairingLink: '', pendingSystemShare: '', syncActiveMainTab() {}, isGated() { return false; },
     consumeTeamInvite() {},
     onSecurityChange: Page.prototype.onSecurityChange, consumePairingLink: Pairing.prototype.consumePairingLink,
   });
@@ -634,7 +750,7 @@ test('a notification quick-option button submits the matching choice and refuses
     const mainBtn = on.button('main');
     assert.ok(mainBtn, 'short choice button is offered');
     await app.press(mainBtn);
-    assert.deepEqual(app.done, [['question_choices', 'mac/s1', 'ask-1', [{ question: 0, choices: [1] }]]]);
+    assert.deepEqual(app.done, [['question', 'mac/s1', 'ask-1', [1]]]);
     assert.equal(waitingIn(on), 0);
   }
 
@@ -649,7 +765,7 @@ test('a notification quick-option button submits the matching choice and refuses
     assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-ask-1']]);
   }
 
-  // 3. Index out of bounds -> opens session only
+  // 3. Index out of bounds -> explains the change and opens the session
   {
     const on = phone();
     const app = on.start([twoChoices('ask-1')]);
@@ -657,10 +773,10 @@ test('a notification quick-option button submits the matching choice and refuses
     const mainBtn = on.button('main');
     app.items.splice(0, 1, twoChoices('ask-1', [{ id: 'c0', label: 'dev' }]));
     await app.press(mainBtn);
-    assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-ask-1']]);
+    assert.deepEqual(app.done, [['toast', 'changed'], ['open', 'mac/s1', 'entry-ask-1']]);
   }
 
-  // 4. Question became multi-select -> opens session only
+  // 4. Question became multi-select -> explains the change and opens the session
   {
     const on = phone();
     const app = on.start([twoChoices('ask-1')]);
@@ -668,10 +784,10 @@ test('a notification quick-option button submits the matching choice and refuses
     const devBtn = on.button('dev');
     app.items.splice(0, 1, twoChoices('ask-1', [{ id: 'c0', label: 'dev' }, { id: 'c1', label: 'main' }], { multiSelect: true }));
     await app.press(devBtn);
-    assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-ask-1']]);
+    assert.deepEqual(app.done, [['toast', 'changed'], ['open', 'mac/s1', 'entry-ask-1']]);
   }
 
-  // 5. Option label at that index changed -> opens session only
+  // 5. Option label at that index changed -> explains the change and opens the session
   {
     const on = phone();
     const app = on.start([twoChoices('ask-1')]);
@@ -679,7 +795,7 @@ test('a notification quick-option button submits the matching choice and refuses
     const devBtn = on.button('dev');
     app.items.splice(0, 1, twoChoices('ask-1', [{ id: 'c0', label: 'prod' }, { id: 'c1', label: 'main' }]));
     await app.press(devBtn);
-    assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-ask-1']]);
+    assert.deepEqual(app.done, [['toast', 'changed'], ['open', 'mac/s1', 'entry-ask-1']]);
   }
 });
 
@@ -740,7 +856,7 @@ test('Allow opens the session without resolving when showDetails or requireAuthB
     await app.post(app.items);
     const allow = on.button('notifActionAllowOnce');
     assert.ok(allow, 'Allow once is offered before settings tighten');
-    tighten(app.controller);
+    await tighten(app.controller);
     await app.press(allow);
     assert.deepEqual(app.done, [['open', 'mac/s1', 'entry-req-1']]);
   }
@@ -979,4 +1095,179 @@ test('Use the normal notification action with the app lock off', async () => {
   app.lock.lockNow();
   assert.equal(app.page.security.locked, false);
   assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'yes']]);
+});
+
+test('an unreadable Allow preference still verifies Allow once and survives unrelated notification changes', async () => {
+  const { openApp } = await import('./app-store.mjs');
+  const key = 'notifRequireAuthAllow';
+  let fail = true;
+  const reads = [];
+  const on = phone({
+    getSync(k, fallback) {
+      reads.push(k);
+      if (k === key && fail) throw new Error('read');
+      return on.stored.get(k) ?? fallback;
+    },
+  });
+  on.stored.set(key, true);
+  const app = on.start([permission()]);
+  let verifies = 0;
+  const { store, calls } = openApp(new Map(), {
+    swarmFullSnapshotOf: () => undefined, swarmBadgeSummaryOf: () => undefined, swarmMemberInfoOf: () => undefined,
+    notificationController: app.controller,
+    securityLock: { verifySensitiveAction: async () => { verifies++; return 'canceled'; } },
+  });
+  const entry = { id: 'e', kind: 'permission', permission: {
+    requestId: 'p', options: [{ optionId: 'one', kind: 'allow_once' }],
+  } };
+  store.installThread('h1/s', { sessionId: 'h1/s', status: 'ready', entries: [entry] });
+  const result = await store.resolvePermissionOutcome('h1/s', 'p', 'one');
+  assert.deepEqual([verifies, calls.length, result.status], [1, 0, 'failed']);
+  await app.post(app.items);
+  assert.equal(on.button('notifActionAllowOnce'), undefined);
+  app.controller.setLiveUpdatesEnabled(false);
+  assert.equal(on.stored.get(key), true);
+  assert.equal(app.controller.snapshot().approvalReadFailed, true);
+  assert.equal(await app.controller.setRequireAuthBeforeAllow(false), false);
+  fail = false;
+  reads.length = 0;
+  app.controller.retryApprovalPreference();
+  assert.deepEqual(reads, [key]);
+  assert.equal(app.controller.snapshot().approvalReadFailed, false);
+  assert.equal(app.controller.snapshot().prefs.requireAuthBeforeAllow, true);
+  assert.equal(app.controller.snapshot().prefs.liveUpdates, false);
+});
+
+test('approval preference changes only after a successful flush and rolls back cached writes', async () => {
+  const key = 'notifRequireAuthAllow';
+  for (const previous of [undefined, true, false]) {
+    const pending = Promise.withResolvers();
+    const puts = [];
+    let first = true;
+    const on = phone({
+      putSync(k, value) { puts.push(k); on.stored.set(k, value); },
+      flush: async () => { if (first) { first = false; await pending.promise; } },
+    });
+    if (previous !== undefined) on.stored.set(key, previous);
+    const { controller } = on.start();
+    assert.equal(controller.snapshot().prefs.requireAuthBeforeAllow, previous ?? false);
+    const saving = controller.setRequireAuthBeforeAllow(!previous);
+    assert.equal(controller.snapshot().prefs.requireAuthBeforeAllow, previous ?? false);
+    assert.deepEqual(puts, [key]);
+    assert.equal(await controller.setRequireAuthBeforeAllow(!previous), false);
+    controller.setLiveUpdatesEnabled(false);
+    assert.deepEqual(puts, [key], 'no other flush can commit the unconfirmed change');
+    pending.reject(new Error('disk full'));
+    assert.equal(await saving, false);
+    assert.equal(on.start().controller.snapshot().prefs.liveUpdates, false);
+    assert.equal(on.stored.get(key), previous);
+    assert.equal(on.start().controller.snapshot().prefs.requireAuthBeforeAllow, previous ?? false);
+    assert.equal(await controller.setRequireAuthBeforeAllow(!previous), true);
+    assert.equal(controller.snapshot().prefs.liveUpdates, false);
+    assert.equal(on.start().controller.snapshot().prefs.requireAuthBeforeAllow, !previous);
+  }
+});
+
+for (const state of ['muted', 'visible', 'preparing', 'publishing']) {
+  test('account changes reconcile waiting alerts and the badge while ' + state, async () => {
+    const enabled = state !== 'muted';
+    const { openApp } = await import('./app-store.mjs');
+    const { buildGlobalNeedItems } = await import('../main/ets/state/RequestStore.ts');
+    const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'a' } } } };
+    const { store } = openApp(new Map(), { accountSession, buildGlobalNeedItems, SUBSCRIPTION_DATES: false,
+      relayRegions: { accountChanged() {} } });
+    store.botShareQueue = () => ({ accountChanged() {} });
+    store.closePairingSheet = store.refreshDevices = () => {};
+    const host = { id: 'h1', hostKey: 'h1', name: 'Mac', platform: 'darwin', route: 'direct', addresses: [], account: 'a' };
+    store.connections.get('h1').accountChanged = () => {
+      if (accountSession.state.reading.account.id === 'a') store.showHost(host, 'connected');
+      else store.showHost(host, 'unreachable', 'other_account');
+    };
+    store.accountChanged();
+    const id = 'h1/work';
+    store.sessions = [{ id, hostId: 'h1', hostName: 'Mac', agentId: 'pi', title: 'Work', updatedAt: 12,
+      phase: 'needs_you', pendingRequestCount: 1, projectPath: '/app', projectName: 'App' }];
+    store.hostNotificationsByHost.h1 = { signedIn: true, choices: { permission: enabled, turnEnded: false, errors: false } };
+    const device = phone();
+    const { controller } = device.start();
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const published = [];
+    for (const method of ['createWantAgent', 'publishRequest']) {
+      const original = controller[method].bind(controller);
+      controller[method] = async (...args) => {
+        if (method === 'publishRequest') published.push(args[0].id);
+        if (state === (method === 'createWantAgent' ? 'preparing' : 'publishing')) {
+          entered.resolve();
+          await release.promise;
+        }
+        return original(...args);
+      };
+    }
+    let posted;
+    store.onNotificationStateChanged = (items, count) => {
+      posted = controller.syncWaitingItems(items, count, false, 'en');
+    };
+    store.syncNotificationsNow();
+    const first = posted;
+    if (state === 'preparing' || state === 'publishing') {
+      await entered.promise;
+    } else {
+      await first;
+      assert.equal(device.shade.size > 0, enabled);
+    }
+    assert.equal(controller.snapshot().activeWaitingCount, enabled ? 1 : 0);
+    accountSession.state.reading.account.id = 'b';
+    store.accountChanged();
+    release.resolve();
+    await Promise.all([first, posted]);
+    if (state === 'preparing') assert.equal(published.length, 0);
+    assert.equal(store.hosts[0].connectionReason, 'other_account');
+    assert.equal(controller.snapshot().activeWaitingCount, 0);
+    assert.equal(device.shade.size, 0);
+    store.syncNotificationsNow();
+    await posted;
+    assert.equal(controller.snapshot().activeWaitingCount, 0);
+    assert.equal(device.shade.size, 0);
+    assert.equal(store.globalNeedItems().length, 1);
+  });
+}
+
+test('reopening notification storage restores saved sounds before another choice is saved', () => {
+  let unavailable = false;
+  const device = phone({}, () => { if (unavailable) throw new Error('not ready'); });
+  const initial = device.start().controller;
+  initial.setSoundChoice('approval', 'none');
+  initial.setSoundChoice('turnEnded', 'none');
+  unavailable = true;
+  const current = device.start().controller;
+  assert.equal(current.snapshot().approvalReadFailed, true);
+  assert.equal(current.snapshot().prefs.requireAuthBeforeAllow, true);
+  current.retryApprovalPreference();
+  assert.equal(current.snapshot().approvalReadFailed, true);
+  unavailable = false;
+  current.retryApprovalPreference();
+  assert.equal(current.snapshot().approvalReadFailed, false);
+  current.setSoundChoice('error', 'none');
+  const saved = device.start().controller;
+  assert.deepEqual(['approval', 'turnEnded', 'error'].map(key => saved.soundChoice(key)), ['none', 'none', 'none']);
+});
+
+test('reopening notification storage restores switches and existing notification buttons', async () => {
+  let unavailable = false;
+  const device = phone({}, () => { if (unavailable) throw new Error('not ready'); });
+  const original = device.start([permission()]);
+  original.controller.setTurnEndedEnabled(false);
+  await original.post(original.items);
+  const deny = device.button('notifActionDeny');
+  unavailable = true;
+  const app = device.start([permission()]);
+  unavailable = false;
+  app.controller.retryApprovalPreference();
+  app.controller.setLiveUpdatesEnabled(false);
+  const prefs = device.start().controller.snapshot().prefs;
+  assert.equal(prefs.turnEnded, false);
+  assert.equal(prefs.liveUpdates, false);
+  await app.press(deny);
+  assert.deepEqual(app.done, [['permission', 'mac/s1', 'req-1', 'no']]);
 });

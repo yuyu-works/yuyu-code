@@ -9,7 +9,10 @@ import { readJsonFile, UnreadFileError } from './json-file'
 import { createLogger } from './log'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import {
+  DeviceKeyDecryptionError,
   loadAccessKeys,
+  loadDeviceKey,
+  resetDeviceKey,
   loadIdentity,
   loadRelayKey,
   OwnRelayAccessKeysStore,
@@ -55,7 +58,7 @@ vi.mock('node:fs/promises', async (original) => {
       return Promise.reject(Object.assign(new Error('EPERM: not permitted'), { code: 'EPERM' }))
     }) as typeof real.readFile,
     rename: async (from: string, to: string) => {
-      if (!stuck.has(from)) return real.rename(from, to)
+      if (!stuck.has(from) && !stuck.has(to)) return real.rename(from, to)
       throw Object.assign(new Error('EPERM: not permitted'), { code: 'EPERM' })
     },
   }
@@ -125,10 +128,21 @@ describe('readJsonFile', () => {
   })
 })
 
+it('keeps parse errors out of the warning for an invalid account file', async () => {
+  const path = accountFile(dir)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, '{"token":refresh-1}')
+  const warn = vi.fn()
+  expect(await readAccount(path, warn)).toBeNull()
+  expect(warn).toHaveBeenNthCalledWith(1, `${path} is invalid; signed out`)
+})
+
 describe('settings.json that could not be read', () => {
   it('stays as it is, whatever changes', async () => {
     const path = join(dir, 'settings.json')
     const text = await savedSettings()
+    const backupPath = join(dir, 'settings.preferences.json')
+    const backup = await readFile(backupPath, 'utf8')
     failing.set(path, Infinity)
     const store = await SettingsStore.load(dir)
     expect(store.unread).toBe(true)
@@ -141,7 +155,10 @@ describe('settings.json that could not be read', () => {
     expect(store.get().appearance.theme).toBe('light')
     expect(store.hasPendingWrite).toBe(false)
     await store.flush()
-    expect(await contents(path)).toEqual({ text, beside: ['settings.json'] })
+    const after = await contents(path)
+    expect(after.text).toBe(text)
+    expect(after.beside.sort()).toEqual(['settings.json', 'settings.preferences.json'])
+    expect(await readFile(backupPath, 'utf8')).toBe(backup)
   })
 
   it('gives its settings back, and saves again, once it reads', async () => {
@@ -189,7 +206,7 @@ describe('the other files that could not be read', () => {
     const sharingPath = join(dir, 'published-artifacts.json')
     const vaultPath = join(dir, 'ssh-servers.json')
     const before = await AppStateStore.load(dir)
-    before.update({ lastRunVersion: '0.1.100' })
+    before.update({ lastRunVersion: '0.1.100', skippedUpdate: '0.1.99' })
     await before.flush()
     const stateText = await readFile(statePath, 'utf8')
     failing.set(statePath, Infinity)
@@ -235,13 +252,120 @@ describe('the other files that could not be read', () => {
 
     failing.clear()
     expect(await retryUnread()).toEqual([])
-    expect(state.get().lastRunVersion).toBe('0.1.100')
+    expect(state.get().lastRunVersion).toBe('0.1.104')
+    expect(state.get().skippedUpdate).toBe('0.1.99')
     expect(origins.origins('/p')).toEqual(['https://a.example'])
     expect(sharing.account()).toBeNull()
     expect(vault.snapshot().enabled).toBe(true)
     origins.add('/p', 'https://b.example')
-    await origins.flush()
+    await Promise.all([state.flush(), origins.flush()])
+    expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({
+      lastRunVersion: '0.1.104',
+      skippedUpdate: '0.1.99',
+    })
     expect(JSON.parse(await readFile(originsPath, 'utf8')).projects['/p']).toHaveLength(2)
+  })
+
+  it('merges held AppStateStore updates and rolloutSeed over reloaded disk state and persists them after release (#12474)', async () => {
+    const statePath = join(dir, 'app-state.json')
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.100',
+        dismissedUpdate: null,
+        skippedUpdate: '0.1.98',
+        windowsPinnedAppId: 'kettu.pinned.id',
+        askedClients: ['client-disk'],
+        lastSignedOut: { reason: 'expired', at: 1_700_000_000_000 },
+        rolloutSeed: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      }),
+      'utf8',
+    )
+    const beforeText = await readFile(statePath, 'utf8')
+    failing.set(statePath, Infinity)
+
+    const store = await AppStateStore.load(dir)
+    const heldSeed = store.get().rolloutSeed
+    expect(heldSeed).toMatch(/^[0-9a-f]{32}$/)
+    expect(heldSeed).not.toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+
+    store.update({
+      dismissedUpdate: '0.1.110',
+      notifiedUpdate: '0.1.110',
+      askedClients: ['client-held'],
+      lastSignedOut: null,
+    })
+    await store.flush()
+    expect((await contents(statePath)).text).toBe(beforeText)
+
+    // Still unreadable: retry keeps held updates intact and writes nothing to disk.
+    expect(await retryUnread()).toEqual(['app-state.json'])
+    expect(store.get().dismissedUpdate).toBe('0.1.110')
+    expect(store.get().rolloutSeed).toBe(heldSeed)
+    expect((await contents(statePath)).text).toBe(beforeText)
+
+    // Readable again: held fields and rolloutSeed win over disk, unmutated disk fields return,
+    // and persistence is scheduled after writer.release().
+    failing.clear()
+    expect(await retryUnread()).toEqual([])
+    expect(store.get()).toMatchObject({
+      lastRunVersion: '0.1.100',
+      skippedUpdate: '0.1.98',
+      windowsPinnedAppId: 'kettu.pinned.id',
+      dismissedUpdate: '0.1.110',
+      notifiedUpdate: '0.1.110',
+      askedClients: ['client-disk', 'client-held'],
+      lastSignedOut: null,
+      rolloutSeed: heldSeed,
+    })
+
+    await store.flush()
+    const persisted = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>
+    expect(persisted).toMatchObject({
+      lastRunVersion: '0.1.100',
+      skippedUpdate: '0.1.98',
+      windowsPinnedAppId: 'kettu.pinned.id',
+      dismissedUpdate: '0.1.110',
+      notifiedUpdate: '0.1.110',
+      askedClients: ['client-disk', 'client-held'],
+      lastSignedOut: null,
+      rolloutSeed: heldSeed,
+    })
+  })
+
+  it('persists held AppStateStore updates when app-state.json had null rolloutSeed or disappears before retry (#12474)', async () => {
+    const statePath = join(dir, 'app-state.json')
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        lastRunVersion: '0.1.95',
+        dismissedUpdate: null,
+        rolloutSeed: null,
+      }),
+      'utf8',
+    )
+    failing.set(statePath, Infinity)
+
+    const store = await AppStateStore.load(dir)
+    const heldSeed = store.get().rolloutSeed
+    expect(heldSeed).toMatch(/^[0-9a-f]{32}$/)
+    store.update({ dismissedUpdate: '0.1.111' })
+
+    // Remove the file before retry so holdUnread takes the missing-file release path.
+    failing.clear()
+    await rm(statePath)
+    expect(await retryUnread()).toEqual([])
+    expect(store.get().dismissedUpdate).toBe('0.1.111')
+    expect(store.get().rolloutSeed).toBe(heldSeed)
+
+    await store.flush()
+    const persisted = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>
+    expect(persisted).toMatchObject({
+      dismissedUpdate: '0.1.111',
+      rolloutSeed: heldSeed,
+    })
   })
 
   it('are not replaced by a new key or sign-in', async () => {
@@ -656,5 +780,180 @@ describe('teams repo-bindings.json that could not be read', () => {
     expect(await readTeamRepoBindings(dir, storageKey, accountId, teamId)).toEqual({})
     const beside = await readdir(teamFolder)
     expect(beside.some((name) => name.startsWith('repo-bindings.corrupt-'))).toBe(true)
+  })
+})
+
+describe('outbound device key recovery', () => {
+  async function setup() {
+    let locked = false
+    const secure: IdentityCipher = {
+      ...cipher,
+      available: async () => true,
+      plainText: () => false,
+      decrypt: async (data) => {
+        if (locked && data.toString() === original.privateKey) throw new Error('locked')
+        return cipher.decrypt(data)
+      },
+    }
+    const original = await loadDeviceKey(dir, secure)
+    const path = join(dir, 'remote', 'device-key.json')
+    const saved = await readFile(path, 'utf8')
+    locked = true
+    const failure = await loadDeviceKey(dir, secure).catch((error: unknown) => error)
+    if (!(failure instanceof DeviceKeyDecryptionError))
+      throw new Error('Expected decryption failure')
+    return { secure, original, path, saved, failure, unlock: () => (locked = false) }
+  }
+
+  it('reuses the unlocked key without rewriting or creating files on retry', async () => {
+    const { secure, original, path, saved, unlock } = await setup()
+    unlock()
+    const encrypt = vi.fn(secure.encrypt)
+    const retry = {
+      ...secure,
+      encrypt,
+      decrypt: async () => ({ result: original.privateKey, shouldReEncrypt: true }),
+    }
+    expect(await loadDeviceKey(dir, retry, true)).toEqual(original)
+    expect(encrypt).not.toHaveBeenCalled()
+    expect(await contents(path)).toEqual({ text: saved, beside: ['device-key.json'] })
+  })
+
+  it.each(['', '{', '{}'])(
+    'quarantines a damaged desktop device key on startup (%j)',
+    async (text) => {
+      const path = join(dir, 'remote', 'device-key.json')
+      await mkdir(dirname(path))
+      await writeFile(path, text)
+      const secure = { ...cipher, available: async () => true, plainText: () => false }
+      const key = await loadDeviceKey(dir, secure)
+      expect(key.plainText).toBe(false)
+      expect(Buffer.from(key.privateKey, 'base64')).toHaveLength(32)
+      expect(await loadDeviceKey(dir, secure)).toEqual(key)
+      const beside = await readdir(dirname(path))
+      const copy = beside.find((name) => /^device-key\.corrupt-\d+\.json$/.test(name))
+      expect(copy).toBeDefined()
+      expect(await readFile(join(dirname(path), copy!), 'utf8')).toBe(text)
+    },
+  )
+
+  it('preserves a directory, read failure or future desktop device key on startup', async () => {
+    const path = join(dir, 'remote', 'device-key.json')
+    await mkdir(path, { recursive: true })
+    await expect(loadDeviceKey(dir, cipher)).rejects.toBeInstanceOf(UnreadFileError)
+    expect(await readdir(path)).toEqual([])
+    await rm(path, { recursive: true })
+    const text = await unreadable(path, { version: 2 })
+    await expect(loadDeviceKey(dir, cipher)).rejects.toBeInstanceOf(UnreadFileError)
+    failing.clear()
+    await expect(loadDeviceKey(dir, cipher)).rejects.toThrow('newer version')
+    expect(await contents(path)).toEqual({ text, beside: ['device-key.json'] })
+  })
+
+  it('never quarantines malformed files or offers a reset on retry', async () => {
+    const { secure, path, saved, failure } = await setup()
+    for (const text of [
+      '',
+      '{',
+      '{}',
+      JSON.stringify({ ...JSON.parse(saved), privateKey: '!' }),
+      JSON.stringify({ ...JSON.parse(saved), privateKey: Buffer.from('bad').toString('base64') }),
+      JSON.stringify({ ...JSON.parse(saved), version: 2 }),
+    ]) {
+      await writeFile(path, text)
+      const error = await loadDeviceKey(dir, secure, true).catch((reason: unknown) => reason)
+      expect(error).toBeInstanceOf(Error)
+      expect(error).not.toBeInstanceOf(DeviceKeyDecryptionError)
+      await expect(resetDeviceKey(dir, secure, failure, () => true)).rejects.toThrow()
+      expect(await contents(path)).toEqual({ text, beside: ['device-key.json'] })
+    }
+  })
+
+  it('keeps the old file on unlock, stale approval, unsafe storage or failed rename', async () => {
+    const { secure, path, saved, failure, unlock } = await setup()
+    const reset = (overrides: Partial<IdentityCipher> = {}, active = true) =>
+      resetDeviceKey(dir, { ...secure, ...overrides }, failure, () => active)
+    for (const overrides of [
+      { available: async () => false },
+      { plainText: () => true },
+      { encrypt: async () => Promise.reject(new Error('locked')) },
+      { decrypt: async () => Promise.reject(new Error('locked')) },
+    ]) {
+      await expect(reset(overrides)).rejects.toThrow()
+      expect(await readFile(path, 'utf8')).toBe(saved)
+    }
+    await expect(reset({}, false)).rejects.toThrow()
+    stuck.add(path)
+    await expect(reset()).rejects.toThrow()
+    stuck.clear()
+    expect(await readFile(path, 'utf8')).toBe(saved)
+    unlock()
+    await expect(reset()).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(saved)
+    const changed = JSON.stringify({ ...JSON.parse(saved), privateKey: 'Y2hhbmdlZA==' })
+    await writeFile(path, changed)
+    await expect(reset()).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(changed)
+  })
+
+  it('keeps a file restored while the system is trying to decrypt the old key', async () => {
+    const { secure, path, saved, failure, original } = await setup()
+    const replacement = Buffer.alloc(32, 7).toString('base64')
+    const restored = JSON.stringify({
+      ...JSON.parse(saved),
+      privateKey: (await secure.encrypt(replacement)).toString('base64'),
+    })
+    const slow: IdentityCipher = {
+      ...secure,
+      decrypt: async (data) => {
+        if (data.toString() === original.privateKey) await writeFile(path, restored)
+        return secure.decrypt(data)
+      },
+    }
+    await expect(resetDeviceKey(dir, slow, failure, () => true).then(() => true)).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(restored)
+    expect((await loadDeviceKey(dir, secure, true)).privateKey).toBe(replacement)
+  })
+
+  it('never replaces an unreadable, missing, malformed or future file on retry', async () => {
+    const { secure, path, saved, failure } = await setup()
+    failing.set(path, Infinity)
+    await expect(loadDeviceKey(dir, secure, true)).rejects.toBeInstanceOf(UnreadFileError)
+    failing.clear()
+    expect(await readFile(path, 'utf8')).toBe(saved)
+    for (const text of ['{', JSON.stringify({ ...JSON.parse(saved), version: 2 })]) {
+      await writeFile(path, text)
+      await expect(loadDeviceKey(dir, secure, true)).rejects.toThrow()
+      await expect(resetDeviceKey(dir, secure, failure, () => true)).rejects.toThrow()
+      expect(await readFile(path, 'utf8')).toBe(text)
+    }
+    await rm(path)
+    await expect(loadDeviceKey(dir, secure, true)).rejects.toThrow()
+    expect(await readdir(dirname(path))).toEqual([])
+  })
+
+  it('replaces only the approved outbound key once and reads it after restart', async () => {
+    const { secure, original, path, failure } = await setup()
+    await loadIdentity(dir, secure)
+    await loadRelayKey(dir, secure)
+    for (const name of ['devices.json', 'hosts.json', 'relay-access-key.json']) {
+      await writeFile(join(dirname(path), name), 'preserved')
+    }
+    const others = async () => {
+      const names = (await readdir(dirname(path)))
+        .sort()
+        .filter((name) => name !== 'device-key.json')
+      return Promise.all(names.map((name) => readFile(join(dirname(path), name), 'utf8')))
+    }
+    const before = await others()
+    const reset = () => resetDeviceKey(dir, secure, failure, () => true)
+    const results = await Promise.allSettled([reset(), reset()])
+    const kept = await loadDeviceKey(dir, secure)
+    expect(results.filter((result) => result.status === 'fulfilled')).toEqual([
+      { status: 'fulfilled', value: kept },
+    ])
+    expect(kept.privateKey === original.privateKey).toBe(false)
+    expect(kept.plainText).toBe(false)
+    expect(await others()).toEqual(before)
   })
 })

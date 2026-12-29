@@ -5,7 +5,8 @@
   /// Tasks on fixtures for the task page's states a test host cannot make. `-KettuGallery flow`
   /// with `-KettuFlowTask` set to `review` (Design waits for its review), `reviews` (two parallel
   /// steps wait for theirs, each with only a note), `timeline` (the next step is being picked),
-  /// `yours` (a person's step), `stuck`, `blocked` or `done` lists that task on Home; `step` and
+  /// `yours` (a person's step), `stuck`, `blocked` or `done` lists that task on Home, and `quick`,
+  /// `active`, `stopped` or `past` (stopped at once) one its conversation goes on beside; `step` and
   /// `refused` have Build's second round at work, its session reporting or picking;
   /// `pin` has Build's first round at work, with Codex's 5-hour window nearly full.
   /// None of it is in a Release build.
@@ -30,6 +31,15 @@
         summary.removeValue(forKey: key)
       }
       answers["tasks.list"] = [.object(summary)]
+      if state == "past" {
+        var old = summary
+        old["id"] = "previous-run"
+        old["title"] = "Collect examples"
+        old["endedAt"] = .double(now - 86_400_000)
+        old["archivedAt"] = .double(now - 86_400_000)
+        answers["tasks.list"] = [.object(summary), .object(old)]
+        answers["tasks.get#previous-run"] = .object(fields.merging(old) { _, new in new })
+      }
       answers["tasks.get#\(taskId)"] = view
       answers["tasks.get"] = view
       answers["tasks.watch"] = .null
@@ -449,6 +459,28 @@
         "comments": [], "by": "person", "count": 1, "limit": 3,
       ]
       switch state {
+      case "quick", "past":
+        title = "Prepare export"
+        at = 1
+        if state == "past" { status = "cancelled" }
+        rounds = [
+          round(
+            "research", state: state == "past" ? "cancelled" : "working", by: by("claude-code", "opus"),
+            pickedBy: ["kind": "first"], start: start, minutes: nil, outcome: nil)
+        ]
+        states = ["research": state == "past" ? "waiting" : "running"]
+      case "active", "stopped":
+        title = "Prepare export"
+        let stopped = state == "stopped"
+        if stopped { status = "cancelled" }
+        rounds = [
+          research,
+          round(
+            "design", state: stopped ? "cancelled" : "working", by: by("claude-code", "fable"),
+            pickedBy: picked("research"), start: start + 7 * 60_000, minutes: nil, outcome: nil),
+        ]
+        states = ["research": "done", "design": stopped ? "waiting" : "running"]
+        deliverables = [["kind": "file", "title": "Research report", "path": "docs/report.md"]]
       case "reviews":
         steps = parallel
         at = 3
@@ -665,7 +697,8 @@
       return [
         "id": .string(taskId), "projectPath": .string(tracker), "title": .string(title),
         "workflowId": "feature-development", "workflowName": .string(workflowName), "status": .string(status),
-        "end": ended ? "done" : nil, "steps": summarySteps(steps, states: states, rounds: rounds), "at": .int(at),
+        "end": status == "done" ? "done" : nil, "steps": summarySteps(steps, states: states, rounds: rounds),
+        "at": .int(at),
         "needsYou": .bool(!needs.isEmpty), "error": .bool(state == "stuck"), "running": .bool(!ended && needs.isEmpty),
         "branch": .string(branch), "worktreePath": nil, "agents": ["claude-code", "codex"], "pinnedAt": nil,
         "archivedAt": nil, "unread": false, "createdAt": .double(start), "updatedAt": .double(now - 60_000),

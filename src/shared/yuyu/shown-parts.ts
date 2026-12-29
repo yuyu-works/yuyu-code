@@ -2,6 +2,7 @@
 // names they actually rendered in `shown`; the host refuses confirmation when a required part is
 // absent so an unupdated client can never approve something it did not show.
 
+import { HANDOFF_REASON_CHARS, type BotHandoffAsk } from '../bot-handoff-ask'
 import type { BotToolItem } from '../bot-tools'
 import { permissionRisk } from '../plugin-permissions'
 import type { PluginContents, PluginHeldUpdate } from '../plugins'
@@ -18,8 +19,10 @@ export const SHOWN_PARTS = [
   'files',
   'tools',
   'handoff',
+  'handoffFullText',
   'folderTrust',
   'allowedTools',
+  'serverInputs',
   'access',
   'hold',
 ] as const
@@ -87,6 +90,13 @@ function botToolsChanged(before: BotChangeEntry['before'], after: BotChangeEntry
   return left.some((item, index) => item !== right[index])
 }
 
+// Keep reporting the extra marker to hosts that require it for long jobs.
+export function handoffParts(ask: BotHandoffAsk): ShownPart[] {
+  return ask.textLength !== undefined && ask.textLength > HANDOFF_REASON_CHARS
+    ? ['handoff', 'handoffFullText']
+    : ['handoff']
+}
+
 /** Card parts an approval card contains that older clients cannot render. */
 export function partsOf(entry: ThreadEntry | ShownCardEntry): ShownPart[] {
   switch (entry.kind) {
@@ -95,13 +105,18 @@ export function partsOf(entry: ThreadEntry | ShownCardEntry): ShownPart[] {
     case 'bot_change':
       return entry.action !== 'delete' && botToolsChanged(entry.before, entry.bot) ? ['tools'] : []
     case 'bot_target_access':
+      // The host checks the complete text on its own card. Older clients report only handoff.
       return entry.handoff ? ['handoff'] : []
     case 'project_mcp':
       return entry.folderTrust === true ? ['folderTrust'] : []
-    case 'extension_change':
-      return entry.install?.kind === 'plugin' && (entry.install.allowedTools?.length ?? 0) > 0
-        ? ['allowedTools']
-        : []
+    case 'extension_change': {
+      if (entry.install?.kind !== 'plugin') return []
+      const parts: ShownPart[] = []
+      if (entry.install.allowedTools?.length) parts.push('allowedTools')
+      if (entry.install.servers?.some((server) => server.variables?.length || server.usesSecrets))
+        parts.push('serverInputs')
+      return parts
+    }
     default:
       return []
   }

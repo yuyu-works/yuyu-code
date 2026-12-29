@@ -155,20 +155,20 @@ private struct RemoteDelegationStartedRow: View {
     case .needsApproval:
       Text("Needs you")
         .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
-      .foregroundStyle(Palette.att)
-      .padding(.horizontal, 7)
-      .padding(.vertical, 3)
-      .background(Palette.attTint, in: Capsule())
+        .foregroundStyle(Palette.att)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Palette.attTint, in: Capsule())
     case .running:
       HStack(spacing: 4) {
         DotMatrix(phase: .chase, size: 9)
         Text("Running")
       }
       .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
-      .foregroundStyle(Palette.primaryInk)
+      .foregroundStyle(Palette.att)
       .padding(.horizontal, 7)
       .padding(.vertical, 3)
-      .background(Palette.primaryBg, in: Capsule())
+      .background(Palette.attTint, in: Capsule())
     case .done:
       HStack(spacing: 3) {
         Image(icon: .checkCircle).font(Typography.icon(11))
@@ -208,6 +208,7 @@ private struct RemoteDelegationStartedRow: View {
 private struct RemoteDelegationReportCard: View {
   let entry: RemoteDelegationEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @Environment(AppModel.self) private var app
   @State private var expanded = false
 
@@ -321,7 +322,7 @@ private struct RemoteDelegationReportCard: View {
       if let summaryText {
         Button {
           guard summaryMayTruncate else { return }
-          withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+          openInPlace { expanded.toggle() }
         } label: {
           VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: summaryText)

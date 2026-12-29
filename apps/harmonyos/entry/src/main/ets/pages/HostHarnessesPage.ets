@@ -3,11 +3,14 @@
 // - Per-harness CLI & package versions, Install / Reinstall / Update CLI / Update Package / Task Log
 
 import { LengthMetrics } from '@kit.ArkUI';
+import { manualSetupHint } from '@yuyu/kit';
 import type { AgentInstallMethod, HostEnvironmentInfo, RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
-import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { agentUpdateLabel, hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HarnessLogSheet, retryAgentTask } from '../components/AgentKeySheet';
 import { HostIcon } from '../components/HostIcon';
@@ -16,7 +19,6 @@ import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuAgentText } from '../yuyu/YuyuAgentText';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 
 @Component
 export struct HostHarnessesPage {
@@ -64,8 +66,14 @@ export struct HostHarnessesPage {
       await this.store.reloadHostEnvironment(this.hostId);
       await this.store.checkHostAgents(this.hostId);
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
-    } catch (err) {
-      showAppToast(rpcFailureWords(err, this.strings.language));
+    } catch (error) {
+      showAppToast(
+        formatAppActionFailure('host_reload_env', error as BotActionError, this.strings.language),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
     } finally {
       this.reloadingEnv = false;
     }
@@ -116,7 +124,8 @@ export struct HostHarnessesPage {
   /** A card is drawn again only when this changes. */
   private cardKey(agent: RichAgentStatus): string {
     const methods = agent.installMethods.map((m: AgentInstallMethod): string => `${m.id}=${m.available}`).join();
-    return `${agent.id}:${agent.installed}:${this.versions(agent)}:${agent.task?.status ?? ''}:${methods}`;
+    const hint = manualSetupHint(agent, this.strings.language);
+    return `${agent.id}:${agent.installed}:${this.versions(agent)}:${agent.updateAvailable}:${agent.updateRoute ?? ''}:${agent.task?.status ?? ''}:${methods}:${hint}`;
   }
 
   /** Each version that is there, and the one its update on offer brings. */
@@ -124,7 +133,7 @@ export struct HostHarnessesPage {
     const next = (version?: string): string => version !== undefined ? `→ ${version}` : '';
     const cli = [agent.cli?.version ? `CLI ${agent.cli.version}` : '', next(agent.cli?.latest)];
     const own = agent.pkg?.version ?? agent.releaseVersion;
-    const pkg = [own ? `Pkg ${own}` : '', next(agent.latestVersion)];
+    const pkg = [own ? `Pkg ${own}` : '', next(agent.updateRoute === 'cli' ? undefined : agent.latestVersion)];
     return [cli, pkg].map((part: string[]): string => part.join(' ').trim())
       .filter((part: string): boolean => part.length > 0).join(' · ');
   }
@@ -196,36 +205,31 @@ export struct HostHarnessesPage {
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
                 if (agent.task?.status === 'running') {
-                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
                 }
               }.width('100%');
 
               this.InstallMethods(agent);
 
               Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-                if (!agent.installed) {
+                if (agent.manualSetup !== undefined) {
+                  Text(manualSetupHint(agent, this.strings.language))
+                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                } else if (!agent.installed) {
                   Button(hostAdminStrings(this.strings.language).agentInstallAction)
                     .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => toastFailure(
                       this.store.installHostAgentMethod(this.hostId, agent.id), this.strings.language));
                 } else {
                   if (agent.updateAvailable) {
-                    Button(hostAdminStrings(this.strings.language).agentUpdateAction)
+                    Button(agentUpdateLabel(agent, this.strings.language))
                       .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
-                      .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                       .onClick((): void => toastFailure(
                         this.store.updateHostAgent(this.hostId, agent.id), this.strings.language));
-                  }
-                  if (agent.cli?.latest !== undefined) {
-                    Button(hostAdminStrings(this.strings.language).agentUpdateCliAction)
-                      .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
-                      .fontSize(scaledFont(12, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                      .onClick((): void => toastFailure(
-                        this.store.updateHostAgentCli(this.hostId, agent.id), this.strings.language));
                   }
                   Button(hostAdminStrings(this.strings.language).agentReinstallAction)
                     .height(32).padding({ left: 10, right: 10 }).borderRadius(12)

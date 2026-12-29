@@ -272,6 +272,17 @@ export class AccountNetworkError extends Error {
   }
 }
 
+/** How long a sign-out waits before it asks a service that was away once more. */
+export const REVOKE_RETRY_DELAY_MS = 1_500
+
+/** Whether the service could not be reached or failed, so that asking again can help. */
+export function isServiceAway(error: unknown): boolean {
+  return (
+    error instanceof AccountNetworkError ||
+    (error instanceof AccountServiceError && error.status >= 500)
+  )
+}
+
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 
 /** The longest relay token taken, as long as a relay message carries. */
@@ -498,10 +509,11 @@ export class AccountApi {
   }
 
   /** Signs the client out at the service, revoking the token's whole family (RFC 7009). */
-  async revoke(clientId: string, token: string): Promise<void> {
+  async revoke(clientId: string, token: string, signal?: AbortSignal): Promise<void> {
     await this.request('/api/oauth/revoke', {
       method: 'POST',
       body: new URLSearchParams({ token, token_type_hint: 'refresh_token', client_id: clientId }),
+      signal,
     })
   }
 
@@ -673,13 +685,37 @@ export class AccountApi {
     )
   }
 
+  async supportsReportAssistant(accessToken: string): Promise<boolean> {
+    if (this.base !== ACCOUNT_URL) return false
+    try {
+      const body = await this.request(
+        '/api/v1/reports/capabilities',
+        { method: 'GET', headers: { authorization: `Bearer ${accessToken}` }, cache: 'no-store' },
+        5000,
+        200,
+      )
+      return body?.assistantConsent === 'v1'
+    } catch {
+      return false
+    }
+  }
+
   /** Submits a problem report; the id it was given, such as KR-7F3K2Q. */
-  async submitReport(accessToken: string, upload: ReportUpload): Promise<string> {
+  async submitReport(
+    accessToken: string,
+    upload: ReportUpload,
+    assistantConsent = false,
+    submissionId?: string,
+  ): Promise<string> {
     const form = new FormData()
     form.set('bundle', new Blob([upload.bundle], { type: 'application/zip' }), 'report.zip')
     form.set('description', upload.description)
     form.set('version', upload.version)
     form.set('platform', upload.platform)
+    if (submissionId && this.base === ACCOUNT_URL) {
+      form.set('submissionId', submissionId)
+      if (assistantConsent === true) form.set('assistantConsent', 'v1')
+    }
     const body = await this.request(
       '/api/v1/reports',
       { method: 'POST', headers: { authorization: `Bearer ${accessToken}` }, body: form },
@@ -794,11 +830,12 @@ export class AccountApi {
   ): Promise<Record<string, unknown> | null> {
     let response: Response
     try {
+      const timeout = AbortSignal.timeout(timeoutMs)
       response = await this.fetch(`${this.base}${path}`, {
         ...init,
         headers: { accept: 'application/json', ...init.headers },
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       })
     } catch (error) {
       throw new AccountNetworkError(`Could not reach ${this.base}: ${(error as Error).message}`)
@@ -827,6 +864,10 @@ export class AccountApi {
         response.status,
       )
     }
+    if (path === '/api/v1/reports' && code !== 'report_quota_exceeded') {
+      const safeCode = reportErrorCode(code)
+      throw new AccountServiceError(safeCode, safeCode, response.status)
+    }
     // For report quotas only message is localized. error_description just spells out the code.
     const description = code === 'report_quota_exceeded' ? undefined : body?.error_description
     const message = description ?? body?.message
@@ -851,6 +892,31 @@ export class AccountApi {
       200,
     )
   }
+}
+
+function reportErrorCode(code: string): string {
+  return /^[a-z_]{1,48}$/.test(code) ? code : 'server_error'
+}
+
+/** Service messages may include text from the report. */
+export function reportFailureLog(error: unknown): string {
+  const detail =
+    error instanceof AccountServiceError
+      ? `${reportErrorCode(error.code)} (${error.status})`
+      : error instanceof AccountNetworkError
+        ? 'network'
+        : 'failed'
+  return `Could not submit a problem report: ${detail}`
+}
+
+/** A timeout, a gateway error or an unreadable success can hide a completed upload. */
+export function isReportRefused(error: unknown): boolean {
+  return (
+    error instanceof AccountServiceError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  )
 }
 
 /** Only a refused access token warrants another upload with a fresh token. */

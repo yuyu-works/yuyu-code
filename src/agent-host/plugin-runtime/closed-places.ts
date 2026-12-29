@@ -49,6 +49,10 @@ const HOME_SIGN_INS: readonly string[] = [
   '.augment/session.json',
   '.codebuddy/local_storage',
   '.deepagents/.state',
+  '.profer-cli',
+  '.profer-tui',
+  '.profer-dev',
+  '.profer',
   // Some agents read their keys from here.
   '.env',
 ]
@@ -60,6 +64,8 @@ const HOME_SIGN_INS: readonly string[] = [
 const OPENCLAW_FOLDERS: readonly string[] = ['.openclaw', '.clawdbot', '.moltbot', '.moldbot']
 /** The folder of an OpenClaw profile is beside those, and has the name of the profile after this. */
 const OPENCLAW_PROFILE = '.openclaw-'
+/** The default archive may be written in any working directory. */
+export const OPENCLAW_BACKUP = /^\d{4}-\d\d-\d\dT[\d.:+Z-]+-openclaw-backup\.tar\.gz$/i
 /** Where a variable puts OpenClaw's folder or its sign-ins. */
 const OPENCLAW_MOVED: readonly string[] = [
   'OPENCLAW_STATE_DIR',
@@ -343,6 +349,7 @@ export function closedPlaces(of: PlacesOf): string[] {
     ...appData.flatMap((base) => (BROWSER_DATA[platform] ?? []).map((name) => below(base, name))),
     ...(BROWSER_HOME[platform] ?? []).map((folder) => below(home, folder)),
     ...HOME_SIGN_INS.map((file) => below(home, file)),
+    ...variables(of, 'PROFER_CONFIG_DIR'),
     ...variables(of, 'DEEPAGENTS_HOME').map((base) => below(base, '.state')),
     ...openClawFolders(of),
     ...configs.map((base) => below(base, 'openclaw')),

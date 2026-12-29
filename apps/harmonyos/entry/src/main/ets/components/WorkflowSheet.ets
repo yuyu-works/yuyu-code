@@ -2,7 +2,6 @@
 // ported 1:1 from Kettu for iOS WorkflowSheet.swift and TaskSteps.swift.
 
 import {
-  workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
   workflowStepDisplayName,
@@ -14,6 +13,7 @@ import type {
   WorkflowStep,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { appStoreFallbackError } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -22,6 +22,8 @@ import {
 } from '../theme/WorkflowStrings';
 import { YuyuIcon } from './YuyuIcon';
 import { Scrim } from './Scrim';
+import { sessionStrings } from '../theme/SessionStrings';
+import { noStartableWorkflows } from '../yuyu/YuyuSessionText';
 
 const PACE_OPTIONS: WorkflowPace[] = ['quick', 'balanced', 'thorough'];
 
@@ -35,13 +37,11 @@ export struct WorkflowSheet {
   @Prop lang: AppLanguage = 'en';
   onClose: () => void = () => {};
   onPickChat: () => void = () => {};
-  onPickWorkflow: (workflow: WorkflowEntry) => void = () => {};
+  onPickWorkflow: (workflow: WorkflowEntry) => boolean = () => false;
   onOpenLibrary?: () => void;
 
   private availableWorkflows(): WorkflowEntry[] {
-    return this.store.workflowsForHost(this.hostId).filter((wf: WorkflowEntry): boolean =>
-      wf.problems.length === 0 && !workflowAwaitsApproval(wf) && wf.workflow !== undefined,
-    );
+    return this.store.hostOnline(this.hostId) ? this.store.startableWorkflows(this.hostId) : [];
   }
 
   build() {
@@ -73,12 +73,12 @@ export struct WorkflowSheet {
             // Regular chat session option
             Row({ space: 12 }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.control });
+                YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.iconInk });
               }
               .width(34)
               .height(34)
               .borderRadius(10)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
 
               Column({ space: 2 }) {
                 Text(workflowCopy(this.lang).workflowPickerChat)
@@ -109,18 +109,30 @@ export struct WorkflowSheet {
               this.onClose();
             });
 
-            // Approved workflows on this host
+            if (!this.store.hostOnline(this.hostId)) {
+              Text(sessionStrings(this.lang).remoteHostOffline).fontColor(this.palette.ink3);
+            } else if (this.store.workflowsLoadedByHost[this.hostId] === false || this.store.workflowsErrorByHost[this.hostId]) {
+              Text(this.store.workflowsErrorByHost[this.hostId] ?? appStoreFallbackError('load_workflows', this.lang))
+                .fontColor(this.palette.ink2);
+              Button(workflowCopy(this.lang).retry)
+                .onClick((): void => { void this.store.refreshWorkflows(this.hostId); });
+            } else if (!this.store.workflowsLoadedByHost[this.hostId]) {
+              Text(sessionStrings(this.lang).loading).fontColor(this.palette.ink3);
+            } else if (this.availableWorkflows().length === 0) {
+              Text(noStartableWorkflows(this.lang)).fontColor(this.palette.ink3);
+            }
+
             ForEach(
               this.availableWorkflows(),
               (wf: WorkflowEntry) => {
                 Row({ space: 12 }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.fox });
+                    YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.ink2 });
                   }
                   .width(34)
                   .height(34)
                   .borderRadius(10)
-                  .backgroundColor(this.palette.attTint);
+                  .backgroundColor(this.palette.subtle);
 
                   Column({ space: 2 }) {
                     Text(workflowEntryShownName(wf, this.lang))
@@ -153,11 +165,12 @@ export struct WorkflowSheet {
                   color: this.selectedWorkflowId === wf.id ? this.palette.control : this.palette.lineSubtle,
                 })
                 .onClick((): void => {
-                  this.onPickWorkflow(wf);
-                  this.onClose();
+                  if (wf.hostId === this.hostId && this.store.hostOnline(this.hostId) && this.onPickWorkflow(wf)) {
+                    this.onClose();
+                  }
                 });
               },
-              (wf: WorkflowEntry): string => wf.id,
+              (wf: WorkflowEntry): string => JSON.stringify([wf.hostId, wf.id]),
             );
           }
           .width('100%');
@@ -215,12 +228,12 @@ export struct TaskStepsCard {
       // Workflow header + dismiss
       Row({ space: 10 }) {
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.fox });
+          YuyuIcon({ icon: 'flowchart', iconSize: 17, tint: this.palette.ink2 });
         }
         .width(32)
         .height(32)
         .borderRadius(9)
-        .backgroundColor(this.palette.attTint);
+        .backgroundColor(this.palette.subtle);
 
         Column({ space: 2 }) {
           Text(workflowEntryShownName(this.workflow, this.lang))
@@ -314,8 +327,10 @@ export struct TaskStepsCard {
                   Text(this.actorLabel(step))
                     .fontSize(12.5)
                     .fontColor(this.effectivePick(step) !== undefined ? this.palette.control : this.palette.ink3)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    .maxLines(2)
+                    .textAlign(TextAlign.End)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '60%' });
                   if (step.by !== 'you') {
                     YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.palette.faint });
                   }

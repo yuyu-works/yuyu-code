@@ -74,6 +74,7 @@ napi_value Poll(napi_env env, napi_callback_info info)
     number("width", status.width);
     number("height", status.height);
     number("rendered", status.rendered);
+    number("completed", status.completed);
     napi_get_boolean(env, status.needsKeyframe, &value);
     napi_set_named_property(env, result, "needsKeyframe", value);
     napi_get_boolean(env, status.unavailable, &value);
@@ -91,14 +92,17 @@ napi_value Close(napi_env env, napi_callback_info info)
     return result;
 }
 
-napi_value Create(napi_env env, napi_callback_info info)
+napi_value CreateVideo(napi_env env, napi_callback_info info, bool device)
 {
     char id[21];
-    size_t argc = 1, size = 0;
-    napi_value arg;
-    if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
-        napi_get_value_string_utf8(env, arg, nullptr, 0, &size) != napi_ok || !size || size >= sizeof(id) ||
-        napi_get_value_string_utf8(env, arg, id, sizeof(id), &size) != napi_ok) {
+    const size_t count = device ? 2 : 1;
+    size_t argc = count, size = 0;
+    napi_value args[2];
+    bool hevc = false;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != count ||
+        (device && napi_get_value_bool(env, args[1], &hevc) != napi_ok) ||
+        napi_get_value_string_utf8(env, args[0], nullptr, 0, &size) != napi_ok || !size || size >= sizeof(id) ||
+        napi_get_value_string_utf8(env, args[0], id, sizeof(id), &size) != napi_ok) {
         return Error(env, "Expected a surface ID");
     }
     uint64_t surfaceId = 0;
@@ -112,7 +116,9 @@ napi_value Create(napi_env env, napi_callback_info info)
         {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_value result;
-    auto decoder = std::make_unique<VideoDecoder>(surfaceId);
+    const auto input = device ? (hevc ? DecoderInput::DeviceHevc : DecoderInput::DeviceAvc)
+                              : DecoderInput::DesktopAvcc;
+    auto decoder = std::make_unique<VideoDecoder>(surfaceId, input);
     auto finalize = [](napi_env, void* ptr, void*) { delete static_cast<VideoDecoder*>(ptr); };
     if (napi_create_object(env, &result) != napi_ok ||
         napi_define_properties(env, result, 3, methods) != napi_ok ||
@@ -123,13 +129,24 @@ napi_value Create(napi_env env, napi_callback_info info)
     return result;
 }
 
+napi_value Create(napi_env env, napi_callback_info info)
+{
+    return CreateVideo(env, info, false);
+}
+
+napi_value CreateDeviceDecoder(napi_env env, napi_callback_info info)
+{
+    return CreateVideo(env, info, true);
+}
+
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
         {"createDecoder", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"createDeviceDecoder", nullptr, CreateDeviceDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"createPeer", nullptr, CreatePeer, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    napi_define_properties(env, exports, 2, methods);
+    napi_define_properties(env, exports, 3, methods);
     return exports;
 }
 

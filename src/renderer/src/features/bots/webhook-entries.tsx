@@ -122,9 +122,7 @@ export function WebhookRows({
             <Icon icon={Add01Icon} size={15} />
             <span>{t('manage.webhookAdd')}</span>
             {bot.webhookSource === 'own-relay' && (
-              <Pill tone="primary" className="ml-auto">
-                {t('manage.webhookSelfHostedRelay')}
-              </Pill>
+              <Pill className="ml-auto">{t('manage.webhookSelfHostedRelay')}</Pill>
             )}
           </button>
         </div>

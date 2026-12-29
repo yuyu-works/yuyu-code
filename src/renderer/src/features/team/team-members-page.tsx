@@ -30,6 +30,7 @@ import {
 } from '@renderer/stores/teams'
 import { openTeamDevices } from '@renderer/stores/view'
 import { useConfirmDialog } from './confirm-dialog'
+import { LeaveMembership } from './leave-membership'
 import { TeamConnectionNotice } from './team-connection'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { TeamPausedNotice, TeamPeopleNotices, TeamWebNotice } from './team-notices'
@@ -353,7 +354,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
 
   const memberStatusPill = (status: string) => {
     if (status === 'suspended') {
-      return <Pill tone="attention">{t('teamWorkspace.common.statusSuspended')}</Pill>
+      return <Pill tone="warning">{t('teamWorkspace.common.statusSuspended')}</Pill>
     }
     if (status === 'waiting-key' || status === 'pending-confirm') {
       return <Pill tone="neutral">{t('teamWorkspace.common.statusPending')}</Pill>
@@ -902,13 +903,20 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    {isSelf && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">{roleLabel(member.role)}</Pill>
                     {memberStatusPill(member.status)}
                   </span>
                 }
               >
                 <div className="yy-team-buttons">
+                  {isSelf && !isWebShrinkOnly && (
+                    <LeaveMembership
+                      key={`${detail.summary.instanceId}/${teamId}`}
+                      detail={detail}
+                      disabled={away || busyKey !== null}
+                    />
+                  )}
                   {canEscalate && member.role !== 'owner' && !isSelf && (
                     <Button
                       size="sm"

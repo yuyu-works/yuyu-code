@@ -175,11 +175,11 @@ export function SshAccessCard({
                 <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
                   {t('ssh.access.subtitle', {
                     count: entry.targets.length,
-                    host: hostLabel ?? 'localhost',
+                    host: markHidden(hostLabel ?? 'localhost'),
                   })}
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-attention">
                 {t('status.needsApproval')}
               </span>
             </div>
@@ -432,7 +432,7 @@ function SshAccessLine({
           <span className="truncate">{summary}</span>
           {entry.device && (
             <span className="text-[calc(11px*var(--ui-scale))] text-tertiary">
-              · {t('ssh.approvedFrom', { device: entry.device.name })}
+              · {t('ssh.approvedFrom', { device: markHidden(entry.device.name) })}
             </span>
           )}
           <HugeiconsIcon

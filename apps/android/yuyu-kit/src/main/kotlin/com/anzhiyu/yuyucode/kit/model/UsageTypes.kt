@@ -1403,12 +1403,88 @@ data class PlanLimitSource(
     val readAt: Double?,
     val primaryHostId: String,
     val hostAgentRefs: List<Pair<String, String>>,
+    val status: PlanStatus = PlanStatus(),
 )
 
-/** 从全部可用套餐限额来源中挑出的最紧张（最满）限额窗口。 */
+/** One limit pool of a plan, by the window of it that is used the most. */
+data class PlanPool(
+    /** The models or the provider the pool is for, such as `"Claude/GPT"`; null for the plan's own limit. */
+    val name: String?,
+    val window: CardWindow,
+)
+
+/** What a plan's limits come to in one line: a ring for each pool, and whether nothing is left. */
+data class PlanLimitSummary(
+    /** The pools to show, the fullest first: one, or [MAX_POOLS] when the plan has independent ones. */
+    val pools: List<PlanPool>,
+    /** Whether the whole plan is known to be used up, and not only one of its pools. */
+    val usedUp: Boolean,
+) {
+    val lead: PlanPool get() = pools.first()
+
+    companion object {
+        const val MAX_POOLS: Int = 2
+    }
+}
+
+private val TRAILING_MODELS_REGEX = Regex("""\s+models?$""", RegexOption.IGNORE_CASE)
+private val AND_REGEX = Regex("""\s+and\s+""", RegexOption.IGNORE_CASE)
+private val FULLEST_WINDOW = compareBy<CardWindow>({ it.reached }, { it.percent })
+
+/** The pool a window counts for: null for the plan's own windows. */
+private data class PoolId(val key: String, val name: String)
+
+private val PlanLimit.isPlansOwn: Boolean
+    get() = scope == null && (isWholePlanLength(window) || lengthMs != null)
+
+private fun PlanLimit.poolId(): PoolId? {
+    if (isPlansOwn) return null
+    val named = scope ?: matchingScope?.replace(TRAILING_MODELS_REGEX, "")
+    // An agent with several providers sends each one's windows as `<provider>:<window>`.
+    val provider = window.substringBefore(':', "").takeIf { it.isNotEmpty() }
+    // Without a scope or a provider a window, such as extra usage, is counted on its own.
+    val name = named ?: if (provider != null) label.substringBefore(" · ") else label
+    val key = "${provider.orEmpty()}:${named ?: if (provider != null) "" else window}"
+    return PoolId(key.lowercase(Locale.ROOT), name.replace(AND_REGEX, "/"))
+}
+
+/**
+ * Sums a plan up by its pools. When the plan has a limit of its own, that one decides whether it is
+ * used up, and a model's narrower limit is only named. When it has none, its pools are independent:
+ * it is used up once every one of them is known to be, so a pool without a reading keeps it open.
+ * Null without any reading.
+ */
+fun List<PlanLimit>.planSummary(now: Double): PlanLimitSummary? {
+    val all = map { it.poolId() }.distinctBy { it?.key }
+    val windows = cardWindows(now).groupBy { it.limit.poolId()?.key }
+    // Kept in upstream order, which decides between pools that are as full.
+    val pools = all
+        .mapNotNull { id -> windows[id?.key]?.let { PlanPool(name = id?.name, window = it.maxWith(FULLEST_WINDOW)) } }
+        .sortedWith(compareByDescending(FULLEST_WINDOW) { it.window })
+    if (pools.isEmpty()) return null
+    if (null in all) {
+        val usedUp = pools.firstOrNull { it.name == null && it.window.reached }
+        return PlanLimitSummary(pools = listOf(usedUp ?: pools.first()), usedUp = usedUp != null)
+    }
+    if (all.size == 1) {
+        // A model's pool may be one of several, the others not reported; a lone window is the plan.
+        val sole = pools.single()
+        val isPlan = none { it.scope != null || it.matchingScope != null }
+        return PlanLimitSummary(
+            pools = listOf(if (isPlan) sole.copy(name = null) else sole),
+            usedUp = isPlan && sole.window.reached,
+        )
+    }
+    return PlanLimitSummary(
+        pools = pools.take(PlanLimitSummary.MAX_POOLS),
+        usedUp = pools.size == all.size && pools.all { it.window.reached },
+    )
+}
+
+/** The plan among all sources that is the most used up, by [planSummary]. */
 data class FullestPlanLimit(
     val label: String,
-    val window: CardWindow,
+    val summary: PlanLimitSummary,
 )
 
 /**
@@ -1421,6 +1497,7 @@ data class FullestPlanLimit(
 fun summarizePlanLimitSources(
     hosts: List<HostPlanSnapshot>,
     hostFilter: String? = null,
+    subscriptions: Boolean = subscriptionPlansEnabled,
 ): List<PlanLimitSource> {
     val scopedHosts = if (hostFilter == null) {
         hosts
@@ -1429,6 +1506,12 @@ fun summarizePlanLimitSources(
     }
     val listedHosts = scopedHosts.map { it.hostId to it.agents.listedAgents() }
     val readings = PlanReadings(listedHosts)
+    val agentsByRef = if (subscriptions) listedHosts.flatMap { (host, agents) ->
+        agents.map { (host to it.id) to it }
+    }.toMap() else emptyMap()
+    val planKeys = agentsByRef.values.mapNotNull {
+        if (it.subscription != null || it.needsPlanLogin || it.limitsError != null) it.accountKey else null
+    }.toSet()
     val byKey = LinkedHashMap<String, PlanLimitSource>()
 
     for ((hostId, listed) in listedHosts) {
@@ -1439,7 +1522,9 @@ fun summarizePlanLimitSources(
             val resolvedBalances = agent.balances.orEmpty().ifEmpty { agent.balance?.balances.orEmpty() }
 
             // 1. 常规 Agent（带限额、余额或 Reset Credits）
-            if (resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
+            val hasStatus = subscriptions && (agent.subscription != null || agent.needsPlanLogin ||
+                agent.limitsError != null || (accKey != null && accKey in planKeys))
+            if (hasStatus || resolvedLimits.isNotEmpty() || resolvedBalances.isNotEmpty() || resolvedResets != null) {
                 val cardKey = if (accKey != null) "account:$accKey" else "agent:$hostId:${agent.id}"
                 val hostAgentRef = hostId to agent.id
                 val existing = byKey[cardKey]
@@ -1503,33 +1588,20 @@ fun summarizePlanLimitSources(
         }
     }
 
-    return byKey.values.toList()
+    return if (subscriptions) byKey.values.map { it.withPlanStatus(agentsByRef) } else byKey.values.toList()
 }
 
-/**
- * 复用 [summarizePlanLimitSources] 与 [List.tightest]（基于 [List.cardWindows] 过滤 `usedPercent != null`
- * 并将 `isStale(nowMs)` 的过期窗口归零为 0% / `reached = false`），选出最紧张的单个限额窗口。
- */
+/** Picks the plan closest to its limit from [summarizePlanLimitSources]: one that is used up, then the fullest pool. */
 fun pickFullestPlanLimit(
     hosts: List<HostPlanSnapshot>,
     nowMs: Double,
     hostFilter: String? = null,
-): FullestPlanLimit? {
-    val sources = summarizePlanLimitSources(hosts = hosts, hostFilter = hostFilter)
-    var best: FullestPlanLimit? = null
-    for (source in sources) {
-        val candidate = source.limits.tightest(nowMs) ?: continue
-        val current = best?.window
-        val isTighter = current == null || when {
-            candidate.reached != current.reached -> candidate.reached
-            else -> candidate.percent > current.percent
-        }
-        if (isTighter) {
-            best = FullestPlanLimit(label = source.previewLabel, window = candidate)
-        }
-    }
-    return best
-}
+): FullestPlanLimit? =
+    summarizePlanLimitSources(hosts = hosts, hostFilter = hostFilter)
+        .mapNotNull { source -> source.limits.planSummary(nowMs)?.let { FullestPlanLimit(source.previewLabel, it) } }
+        .maxWithOrNull(
+            compareBy<FullestPlanLimit> { it.summary.usedUp }.thenBy(FULLEST_WINDOW) { it.summary.lead.window },
+        )
 
 // ============================================================================
 // 日期范围、指标、趋势柱状图、热力图与连续活跃天数（UsageCalendar）

@@ -200,6 +200,30 @@ public struct SlideElement: Decodable, Hashable, Sendable {
   }
 }
 
+/// Font sizing rules for slide tables, matching desktop (`ELEMENT_TABLE_SIZE = 20` for freeform
+/// table elements; `25` or dense `20` above 10 rows for layout tables) and Android.
+public enum SlideTableSizing {
+  public static let defaultFreeElementFontSize: Double = 20
+  public static let defaultLayoutFontSize: Double = 25
+  public static let denseLayoutFontSize: Double = 20
+  public static let denseLayoutRowThreshold: Int = 10
+
+  /// Resolves the cell font size (in slide logical CSS pixels) for a layout or freeform table.
+  public static func fontSize(
+    explicitSize: Double? = nil,
+    bodyRowCount: Int,
+    isFreeElement: Bool
+  ) -> Double {
+    if let explicitSize, explicitSize.isFinite, explicitSize > 0 {
+      return explicitSize
+    }
+    if isFreeElement {
+      return defaultFreeElementFontSize
+    }
+    return bodyRowCount > denseLayoutRowThreshold ? denseLayoutFontSize : defaultLayoutFontSize
+  }
+}
+
 public struct Slide: Decodable, Hashable, Sendable {
   public enum Layout: Hashable, Sendable {
     case title(title: String, subtitle: String?)

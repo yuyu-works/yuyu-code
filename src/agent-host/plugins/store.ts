@@ -93,6 +93,7 @@ const MAX_ITEMS = 500
 
 /** Canonical SHA-256 digests of an installed package's MCP servers and native declaration/files. */
 export interface PluginAccessDigests {
+  version?: 2
   servers: Record<string, string>
   native: string | null
 }
@@ -125,6 +126,10 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** Which allowance reader produced the installed baseline. */
+  allowanceVersion?: 2
+  /** The host version that last parsed `contents` from the unpacked package; absent in older files. */
+  parsedAppVersion?: string
   /** The program of the version in place that runs on this computer; absent when it has none. */
   program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
@@ -636,7 +641,7 @@ function contentsOf(value: unknown): PluginContents | null {
             PLUGIN_ITEM_NAME.test(raw.name) &&
             (raw.type === 'stdio' || raw.type === 'streamable-http' || raw.type === 'sse') &&
             text(raw.runs, 1_000_000)
-              ? [{ name: raw.name, type: raw.type, runs: raw.runs }]
+              ? [{ name: raw.name, type: raw.type, runs: raw.runs, ...serverInputs(raw) }]
               : [],
           )
       : [],
@@ -749,11 +754,25 @@ function heldServersOf(value: unknown): PluginHeldServer[] {
         name: raw.name,
         type: raw.type,
         runs: raw.runs,
+        ...serverInputs(raw),
         change: raw.change,
+        ...(text(raw.previousUrl, 2_000) ? { previousUrl: raw.previousUrl } : {}),
         ...(digest ? { digest } : {}),
       },
     ]
   })
+}
+
+function serverInputs(raw: Record<string, unknown>) {
+  const variables = Array.isArray(raw.variables)
+    ? raw.variables.filter(
+        (name): name is string => typeof name === 'string' && /^[a-zA-Z_]\w*$/.test(name),
+      )
+    : []
+  return {
+    ...(variables.length ? { variables } : {}),
+    ...(raw.usesSecrets === true ? { usesSecrets: true } : {}),
+  }
 }
 
 /** What a stored package or update allows; undefined when any of it does not read. */
@@ -782,7 +801,7 @@ function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
   }
   const native =
     typeof value.native === 'string' && SHA256_HEX.test(value.native) ? value.native : null
-  return { servers, native }
+  return { ...(value.version === 2 ? { version: 2 as const } : {}), servers, native }
 }
 
 function heldOf(value: unknown): PluginHeldUpdate | null {
@@ -795,8 +814,9 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
       ? value.updateToken
       : undefined
   if (
-    (value.contents !== undefined || value.updateToken !== undefined) &&
-    (!contents || !updateToken)
+    (value.local === true && (!contents || !updateToken)) ||
+    (value.contents !== undefined && (!contents || !updateToken)) ||
+    (value.updateToken !== undefined && !updateToken)
   )
     return null
   const servers = heldServersOf(value.servers)
@@ -809,7 +829,9 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   return {
     version: nullableText(value.version),
     revision: value.revision,
-    ...(updateToken && contents ? { updateToken, contents } : {}),
+    ...(updateToken ? { updateToken } : {}),
+    ...(contents ? { contents } : {}),
+    ...(value.local === true ? { local: true as const } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
       ? value.permissions.filter(
@@ -956,6 +978,10 @@ export function parsePluginsFile(
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(raw.allowanceVersion === 2 ? { allowanceVersion: 2 as const } : {}),
+      ...(text(raw.parsedAppVersion, 100) && raw.parsedAppVersion !== ''
+        ? { parsedAppVersion: raw.parsedAppVersion }
+        : {}),
       ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }

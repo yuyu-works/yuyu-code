@@ -1,3 +1,4 @@
+import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@shared/remote-desktop'
@@ -37,8 +38,16 @@ interface MediaControls extends Attached {
 export function viewerCapabilities(
   capabilities: string[],
   sink?: DataLaneOutputSink | null,
+  privacy = false,
 ): string[] {
-  return capabilities.filter((name) => name !== 'video.rate' || sink?.media)
+  const offered = capabilities.filter(
+    (name) =>
+      name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
+      name !== 'screen.cover' &&
+      (name !== 'video.rate' || sink?.media),
+  )
+  if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
+  return offered
 }
 
 type MediaRoute = 'direct' | 'p2p' | 'rd-relay'

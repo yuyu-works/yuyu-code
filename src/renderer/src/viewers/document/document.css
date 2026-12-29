@@ -2,6 +2,7 @@
 @import 'katex/dist/katex.min.css';
 @import '../common/viewer.css';
 @import './reader.css';
+@import '../common/embedded-diagram.css';
 
 /* Driven as a sheet, the window scrolls it, so the page is as tall as the document and no taller.
    Use overflow: clip so drag-selection cannot scroll the embedded frame's own viewport out of view. */
@@ -37,7 +38,8 @@ html[data-embed] {
   border-top-color: var(--text-primary);
 }
 
-/* What a new version changed: a bar in the left margin, a changed section's heading tagged. */
+/* What a new version changed: a bar in the left margin, a changed section's heading tagged.
+   color-role: the next rule gives the passage being written its orange. */
 .kd-prose > [data-changed]::before,
 .kd-prose > [data-step]::before,
 .kd-gone::before,
@@ -154,6 +156,20 @@ html[data-embed] {
   color: var(--artifact-writing-ink, var(--artifact-writing));
   user-select: none;
 }
+.kd-writer-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.kd-writer-mark > svg,
+.kd-writer-mark > img {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
 .kd-writer-dots {
   width: 12px;
   height: 3px;
@@ -184,6 +200,7 @@ html[data-embed] {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
+/* color-role: the caret of an agent at work, not the user's */
 .kd-agent-caret {
   position: relative;
   display: inline-block;

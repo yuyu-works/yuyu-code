@@ -37,7 +37,10 @@ if (process.platform === 'darwin') {
         '-o',
         output,
         join(here, 'Sources/Window.swift'),
-        ...(test ? [] : [join(here, 'Sources/Input.swift')]),
+        join(here, 'Sources/SystemShortcuts.swift'),
+        ...(test
+          ? []
+          : [join(here, 'Sources/Input.swift'), join(here, 'Sources/SystemKeys.swift')]),
         join(here, test ? 'Tests/WindowTests.swift' : 'Sources/Capture.swift'),
       ],
       { stdio: 'inherit' },

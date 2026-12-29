@@ -317,6 +317,8 @@ export const PAGES_COMPONENTS = {
       more: 'Everything else, in a menu',
     },
   },
+  // The current Marketplace sends `card` without `why`. Keep the older layout names and
+  // optional field in the theme contract so existing templates still validate.
   'market.card': {
     about:
       'Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme or an avatar pack. A press on it opens its page, where it has one.',

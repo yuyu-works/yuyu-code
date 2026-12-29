@@ -76,7 +76,7 @@ export function PluginBadgeMark({ badge }: { badge: PluginBadge }) {
 
 /**
  * Marketplace nav row end (dual-tier):
- * - Fox-orange count pill when blocking/review items exist (`attention`)
+ * - Yellow count pill when something needs a sign-in, a setting or a look (`attention`)
  * - Single quiet 7px Kettu-blue dot when only routine updates are available (`updates`)
  */
 export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSignal }) {
@@ -86,10 +86,15 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
     const label = t('nav.marketplaceAttention', { count: signal.count })
     return (
       <>
-        <span className="kettu-overview-badge__pill" title={label} aria-label={label}>
+        <span
+          className="kettu-overview-badge__pill"
+          data-tone="warning"
+          title={label}
+          aria-label={label}
+        >
           {formatBadgeCount(signal.count)}
         </span>
-        <span aria-hidden className="kettu-overview-badge__dot" />
+        <span aria-hidden className="kettu-overview-badge__dot" data-tone="warning" />
       </>
     )
   }
@@ -226,10 +231,12 @@ const ROW_END =
   'ml-auto shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums'
 
 /** A row's shortcut, a hint for the eye; the shortcut sheet lists it for everyone. */
-export function NavShortcut({ keys }: { keys: string }) {
+export function NavShortcut({ keys, formatted }: { keys?: string; formatted?: string }) {
+  const text = formatted ?? (keys ? formatShortcut(keys) : '')
+  if (!text) return null
   return (
     <kbd aria-hidden className={cn('kettu-nav-shortcut font-sans phone:hidden', ROW_END)}>
-      {formatShortcut(keys)}
+      {text}
     </kbd>
   )
 }

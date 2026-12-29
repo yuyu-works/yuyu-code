@@ -2,6 +2,7 @@
 // host.info, settings.*, diagnostics.*, host.report, computer.*, updates.*, host.load.*,
 // sharing.*, plugins.*, remote.*, notifications.*, sessions.idleRelease.
 
+import { PLUGIN_NOTICE_KINDS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type {
   CloudflareAccountChoice,
   CloudflareConnectionResult,
@@ -27,6 +28,7 @@ import type {
   HostNotificationChoices,
   HostNotificationsPatch,
   HostNotificationsState,
+  HostLightModelConfig,
   HostSettings,
   HostSettingsPatch,
   HostUpdateStateKind,
@@ -38,6 +40,7 @@ import type {
   OwnRelayConfig,
   PluginAllowanceItem,
   PluginContents,
+  PluginChannelDecl,
   PluginHeldUpdate,
   PluginItem,
   PluginServer,
@@ -53,6 +56,7 @@ import type {
   ReportRange,
   ShareAccess,
   SharingAutoBlocked,
+  UnansweredArtifact,
   SharingStatus,
   SharingTarget,
   SubmittedReport,
@@ -76,6 +80,7 @@ import {
   normalizeRelayOrder,
   parseComputerPermission,
   parseHttpOrigin,
+  validAutoFixLimit,
   RELAY_URL,
   safeOfficialRegionName,
   sanitizePowerLoad,
@@ -182,15 +187,24 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
 // settings.get / settings.update / settings.changed
 // ---------------------------------------------------------------------------
 
+function lightModel(value: WireObject | undefined): HostLightModelConfig | undefined {
+  if (value?.mode === 'small' || value?.mode === 'session') return { mode: value.mode };
+  if (value?.mode !== 'pinned') return undefined;
+  const agentId = str(value.agentId);
+  const model = str(value.model);
+  if (!agentId || !model.trim()) return undefined;
+  return { mode: 'pinned', agentId, model };
+}
+
 export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
   const gen = obj(o.general) ?? {};
-  const lightObj = obj(gen.lightModel);
   const har = obj(o.harness) ?? {};
   const proxy = obj(o.proxy) ?? {};
   const term = obj(o.terminal) ?? {};
   const git = obj(o.git) ?? {};
+  const limit = optNum(git.autoFixMaxFailures);
   const mcp = obj(o.mcp) ?? {};
   const upd = obj(o.updates) ?? {};
   const usage = obj(o.usage) ?? {};
@@ -198,6 +212,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
   const direct = obj(rem.direct) ?? {};
   const idle = obj(o.idleSessions);
   const wf = obj(o.workflow);
+  const steps = optNum(wf?.maxWorkingSteps);
   const cloud = obj(o.cloud);
   const cua = obj(o.computerUse);
   const diag = obj(o.diagnostics);
@@ -225,13 +240,13 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       locale: str(gen.locale),
       theme: str(gen.theme) || 'system',
       themeId: str(gen.themeId),
-      shellPath: str(gen.shellPath),
-      defaultAgent: str(gen.defaultAgent),
+      defaultAgent: gen.defaultAgent === null ? '' : optStr(gen.defaultAgent),
+      defaultAgentUnset: optStr(gen.defaultAgentUnset),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
-      lightModel: lightObj !== undefined
-        ? { agent: optStr(lightObj.agent), model: optStr(lightObj.model) }
-        : undefined,
+      lightModel: lightModel(obj(gen.lightModel)),
+      strictPermissions: optBool(gen.strictPermissions),
+      agentPasswords: optBool(gen.agentPasswords),
       promptSuggestions: optBool(gen.promptSuggestions),
       sessionTitles: optBool(gen.sessionTitles),
       routinePausePercent: optNum(gen.routinePausePercent),
@@ -250,20 +265,25 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     },
     addedAgents,
     agentOrder: Array.isArray(o.agentOrder) ? strArray(o.agentOrder) : undefined,
+    startModes: strMap(o.startModes),
     disabledAgents: Array.isArray(o.disabledAgents) ? strArray(o.disabledAgents) : undefined,
     proxy: {
-      mode: str(proxy.mode) || 'system',
+      mode: str(proxy.mode) || 'environment',
       url: str(proxy.url),
+      noProxy: str(proxy.noProxy),
+      applyToBrowser: bool(proxy.applyToBrowser, false),
     },
     terminal: {
       shell: str(term.shell),
+      shellPath: str(term.shellPath),
       fontSize: num(term.fontSize, 13),
     },
     git: {
       commitStyle: str(git.commitStyle),
       prStyle: str(git.prStyle),
-      worktreeDirectory: str(git.worktreeDirectory),
-      defaultBranch: str(git.defaultBranch),
+      worktreeRoot: str(git.worktreeRoot),
+      backgroundFetch: optBool(git.backgroundFetch),
+      autoFixMaxFailures: validAutoFixLimit(limit) ? limit : undefined,
     },
     mcp: {
       enabled: bool(mcp.enabled, true),
@@ -271,6 +291,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     },
     updates: {
       autoDownload: bool(upd.autoDownload, true),
+      automatic: str(upd.automatic),
       channel: str(upd.channel) || 'stable',
     },
     usage: {
@@ -310,9 +331,13 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     idleSessions: idle !== undefined ? {
       enabled: bool(idle.enabled, true),
       minutes: Math.round(num(idle.minutes, 30)),
+      release: str(idle.release),
       maxLive: optNum(idle.maxLive),
     } : undefined,
-    workflow: wf !== undefined ? { enabled: bool(wf.enabled, true) } : undefined,
+    workflow: wf !== undefined ? {
+      enabled: bool(wf.enabled, true),
+      maxWorkingSteps: steps !== undefined && Number.isInteger(steps) && steps >= 1 && steps <= 12 ? steps : undefined,
+    } : undefined,
     cloud: cloud !== undefined ? { enabled: bool(cloud.enabled, true) } : undefined,
     computerUse: cua !== undefined ? {
       enabled: bool(cua.enabled, false),
@@ -331,11 +356,13 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.locale !== undefined) g.locale = patch.general.locale;
     if (patch.general.theme !== undefined) g.theme = patch.general.theme;
     if (patch.general.themeId !== undefined) g.themeId = patch.general.themeId;
-    if (patch.general.shellPath !== undefined) g.shellPath = patch.general.shellPath;
-    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent;
+    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent || null;
+    if (patch.general.defaultAgentUnset !== undefined) g.defaultAgentUnset = patch.general.defaultAgentUnset;
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;
     if (patch.general.lightModel !== undefined) g.lightModel = patch.general.lightModel;
+    if (patch.general.strictPermissions !== undefined) g.strictPermissions = patch.general.strictPermissions;
+    if (patch.general.agentPasswords !== undefined) g.agentPasswords = patch.general.agentPasswords;
     if (patch.general.promptSuggestions !== undefined) g.promptSuggestions = patch.general.promptSuggestions;
     if (patch.general.sessionTitles !== undefined) g.sessionTitles = patch.general.sessionTitles;
     out.general = g;
@@ -355,18 +382,25 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (Object.keys(agents).length > 0) out.agents = agents;
   }
   if (patch.disabledAgents !== undefined) out.disabledAgents = patch.disabledAgents;
+  if (patch.startModes !== undefined) out.startModes = patch.startModes;
+  if (patch.terminal !== undefined) out.terminal = { shellPath: patch.terminal.shellPath };
   if (patch.proxy !== undefined) {
     const p: WireObject = {};
     if (patch.proxy.mode !== undefined) p.mode = patch.proxy.mode;
-    if (patch.proxy.url !== undefined) p.url = patch.proxy.url;
+    if (patch.proxy.mode === 'custom') {
+      p.url = patch.proxy.url ?? '';
+      p.noProxy = patch.proxy.noProxy ?? '';
+      if (patch.proxy.applyToBrowser === true) p.applyToBrowser = true;
+    }
     out.proxy = p;
   }
   if (patch.git !== undefined) {
     const g: WireObject = {};
     if (patch.git.commitStyle !== undefined) g.commitStyle = patch.git.commitStyle;
     if (patch.git.prStyle !== undefined) g.prStyle = patch.git.prStyle;
-    if (patch.git.worktreeDirectory !== undefined) g.worktreeDirectory = patch.git.worktreeDirectory;
-    if (patch.git.defaultBranch !== undefined) g.defaultBranch = patch.git.defaultBranch;
+    if (patch.git.worktreeRoot !== undefined) g.worktreeRoot = patch.git.worktreeRoot;
+    if (patch.git.backgroundFetch !== undefined) g.backgroundFetch = patch.git.backgroundFetch;
+    if (validAutoFixLimit(patch.git.autoFixMaxFailures)) g.autoFixMaxFailures = patch.git.autoFixMaxFailures;
     out.git = g;
   }
   if (patch.mcp !== undefined) {
@@ -378,6 +412,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.updates !== undefined) {
     const u: WireObject = {};
     if (patch.updates.autoDownload !== undefined) u.autoDownload = patch.updates.autoDownload;
+    if (patch.updates.automatic !== undefined) u.automatic = patch.updates.automatic;
     if (patch.updates.channel !== undefined) u.channel = patch.updates.channel;
     out.updates = u;
   }
@@ -413,6 +448,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.idleSessions !== undefined) {
     const idle: WireObject = {};
     if (patch.idleSessions.enabled !== undefined) idle.enabled = patch.idleSessions.enabled;
+    if (patch.idleSessions.release !== undefined) idle.release = patch.idleSessions.release;
     if (patch.idleSessions.minutes !== undefined) idle.minutes = patch.idleSessions.minutes;
     if (patch.idleSessions.maxLive !== undefined) idle.maxLive = patch.idleSessions.maxLive;
     out.idleSessions = idle;
@@ -420,6 +456,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.workflow !== undefined) {
     const wf: WireObject = {};
     if (patch.workflow.enabled !== undefined) wf.enabled = patch.workflow.enabled;
+    if (patch.workflow.maxWorkingSteps !== undefined) wf.maxWorkingSteps = patch.workflow.maxWorkingSteps;
     out.workflow = wf;
   }
   if (patch.cloud !== undefined) {
@@ -430,6 +467,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.diagnostics !== undefined) {
     const d: WireObject = {};
     if (patch.diagnostics.verbose !== undefined) d.verbose = patch.diagnostics.verbose;
+    if (patch.diagnostics.verboseUntil !== undefined) d.verboseUntil = patch.diagnostics.verboseUntil;
     out.diagnostics = d;
   }
   return out;
@@ -469,6 +507,7 @@ export function parseHostDiagnosticsStatus(raw: unknown): HostDiagnosticsStatus 
       ? { startedAt: num(rec.startedAt), sessionId: optStr(rec.sessionId) }
       : undefined,
     verboseUntil: optNum(o.verboseUntil),
+    canClearVerbose: o.canClearVerbose === true,
     logsPath: optStr(o.logsPath),
     debugMode,
   };
@@ -772,16 +811,20 @@ export function parseHostLoad(raw: unknown): HostLoad | undefined {
 // sharing.* & sharing.changed
 // ---------------------------------------------------------------------------
 
+function shareAccess(value: unknown): ShareAccess {
+  if (value === 'private' || value === 'code' || value === 'public') return value;
+  throw new Error('Invalid sharing access');
+}
+
 function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
   const id = optStr(o.id);
   const url = optStr(o.url);
-  if (id === undefined || url === undefined) return undefined;
+  if (!id?.trim() || !url?.trim()) return undefined;
   const rawTarget = str(o.target);
   const target: SharingTarget = rawTarget === 'cloudflare' ? 'cloudflare' : rawTarget === 'kettu' || rawTarget.length === 0 ? 'kettu' : 'other';
-  const rawAccess = str(o.access);
-  const access: ShareAccess = rawAccess === 'private' ? 'private' : rawAccess === 'code' ? 'code' : 'public';
+  const uncertain = optStr(o.unconfirmed);
   return {
     id,
     url,
@@ -790,25 +833,43 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
     target,
     otherAccount: bool(o.otherAccount, false),
     accountEmail: optStr(o.accountEmail),
-    access,
-    code: optStr(o.code),
+    access: shareAccess(o.access),
+    takenDown: optBool(o.takenDown),
+    unconfirmed: uncertain === 'private' || uncertain === 'code' || uncertain === 'public' ? uncertain : undefined,
+    code: uncertain === undefined && o.takenDown !== true ? optStr(o.code) : undefined,
     codeLocked: bool(o.codeLocked, false),
   };
 }
 
 export function parseSharingStatus(raw: unknown): SharingStatus {
-  const o = obj(raw) ?? {};
-  const kObj = obj(o.kettu) ?? {};
+  const o = obj(raw);
+  const kObj = obj(o?.kettu);
+  if (!o || !kObj || !Array.isArray(o.published)) throw new Error('Missing sharing status');
   const accObj = obj(kObj.account);
   const storObj = obj(kObj.storage);
   const cfObj = obj(o.cloudflare);
   const autoObj = obj(o.auto);
 
   const published: PublishedArtifact[] = [];
-  if (Array.isArray(o.published)) {
-    for (let i = 0; i < o.published.length; i++) {
-      const item = parsePublishedArtifact(o.published[i]);
-      if (item !== undefined) published.push(item);
+  for (let i = 0; i < o.published.length; i++) {
+    const item = parsePublishedArtifact(o.published[i]);
+    if (!item) throw new Error('Missing published page');
+    published.push(item);
+  }
+
+  const unanswered: UnansweredArtifact[] = [];
+  if (o.unanswered !== undefined) {
+    if (!Array.isArray(o.unanswered)) throw new Error('Invalid unanswered list');
+    for (let i = 0; i < o.unanswered.length; i++) {
+      const entry = obj(o.unanswered[i]);
+      const id = optStr(entry?.id);
+      if (!entry || !id?.trim()) throw new Error('Missing unanswered page');
+      unanswered.push({
+        id,
+        access: entry.access === undefined ? undefined : shareAccess(entry.access),
+        otherAccount: optBool(entry.otherAccount),
+        unmatched: optBool(entry.unmatched),
+      });
     }
   }
 
@@ -824,7 +885,10 @@ export function parseSharingStatus(raw: unknown): SharingStatus {
   }
 
   return {
+    unanswered: unanswered.length > 0 ? unanswered : undefined,
     kettu: {
+      offered: optBool(kObj.offered),
+      unreached: optBool(kObj.unreached),
       accountEmail: optStr(accObj?.email),
       storage: storObj !== undefined ? { used: num(storObj.used, 0), limit: num(storObj.limit, 0) } : undefined,
     },
@@ -917,7 +981,21 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     }
   }
   const scriptObj = obj(cObj.script);
+  const channels: PluginChannelDecl[] = [];
+  const channelKinds: Record<string, string[]> = {};
+  const choices = obj(o.channelKinds);
+  if (Array.isArray(cObj.channels)) {
+    for (const rawChannel of cObj.channels) {
+      const channel = obj(rawChannel);
+      const key = optStr(channel?.id);
+      if (!channel || !key || key === '__proto__' || channels.some((c: PluginChannelDecl): boolean => c.id === key)) continue;
+      channels.push({ id: key, title: strMap(channel.title), description: strMap(channel.description) });
+      const selected = strArray(choices?.[key]);
+      channelKinds[key] = PLUGIN_NOTICE_KINDS.filter((kind: string): boolean => selected.includes(kind));
+    }
+  }
   const contents: PluginContents = {
+    channels,
     name: str(cObj.name) || id,
     title: str(cObj.title) || str(cObj.name) || id,
     description: str(cObj.description),
@@ -946,6 +1024,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const prevObj = obj(o.previous);
   const heldObj = obj(o.held);
+  const available = obj(o.availableUpdate);
   let heldAllows: PluginAllowanceItem[] | undefined = undefined;
   if (heldObj !== undefined && Array.isArray(heldObj.allows)) {
     const parsedAllows: PluginAllowanceItem[] = [];
@@ -972,6 +1051,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     version: optStr(heldObj.version),
     revision: str(heldObj.revision),
     updateToken: optStr(heldObj.updateToken),
+    hasContents: heldObj.contents !== undefined,
     hasServerChanges: Array.isArray(heldObj.servers) && heldObj.servers.length > 0,
     script: bool(heldObj.script, false),
     permissions: strArray(heldObj.permissions),
@@ -998,6 +1078,7 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
 
   const plugin: InstalledYuyuPlugin = {
     id,
+    channelKinds,
     source,
     development: bool(o.development, false),
     enabled: bool(o.enabled, true),
@@ -1009,6 +1090,10 @@ export function parseInstalledPlugin(raw: unknown): InstalledYuyuPlugin | undefi
     previousVersion: optStr(prevObj?.version),
     previousRevision: optStr(prevObj?.revision),
     held,
+    availableUpdate: available !== undefined ? {
+      revision: str(available.revision),
+      version: optStr(available.version),
+    } : undefined,
     updateError: optStr(o.updateError),
     values,
     secretsSet: strArray(o.secretsSet),
@@ -1044,6 +1129,7 @@ export function parseDeviceActivityList(raw: unknown): DeviceActivityEntry[] | u
     out.push({
       at: num(item.at, 0),
       kind: str(item.kind),
+      from: optStr(item.from),
       to: optStr(item.to),
       title: optStr(item.title),
       projectPath: optStr(item.projectPath),
@@ -1151,15 +1237,16 @@ export function parseHostNotificationsState(raw: unknown): HostNotificationsStat
   const hostObj = obj(o.host);
 
   const choices: HostNotificationChoices = {
-    permission: bool(c.permission, true),
-    turnEnded: bool(c.turnEnded, true),
-    errors: bool(c.errors, true),
-    routines: bool(c.routines, false),
+    permission: optBool(c.permission),
+    turnEnded: optBool(c.turnEnded),
+    errors: optBool(c.errors),
+    routines: optBool(c.routines),
     onlyAway: bool(c.onlyAway, true),
     details: bool(c.details, true),
     muted: strArray(c.muted),
     updates: optBool(c.updates),
     planLimits: optBool(c.planLimits),
+    subscriptionExpiry: optBool(c.subscriptionExpiry),
     liveActivityProgress: optBool(c.liveActivityProgress),
     tasks: optBool(c.tasks),
     device: optBool(c.device),
@@ -1184,6 +1271,7 @@ export function encodeNotificationsPatch(patch: HostNotificationsPatch): WireObj
   if (patch.muted !== undefined) choices.muted = patch.muted;
   if (patch.updates !== undefined) choices.updates = patch.updates;
   if (patch.planLimits !== undefined) choices.planLimits = patch.planLimits;
+  if (patch.subscriptionExpiry !== undefined) choices.subscriptionExpiry = patch.subscriptionExpiry;
   if (patch.liveActivityProgress !== undefined) choices.liveActivityProgress = patch.liveActivityProgress;
   if (patch.tasks !== undefined) choices.tasks = patch.tasks;
   if (patch.device !== undefined) choices.device = patch.device;
@@ -1196,6 +1284,7 @@ export function encodeNotificationsPatch(patch: HostNotificationsPatch): WireObj
 
 export function parseIdleReleaseState(raw: unknown): IdleReleaseState {
   const o = obj(raw) ?? {};
+  const rule = obj(o.rule);
   const rules: IdleReleaseRule[] = [];
   if (Array.isArray(o.rules)) {
     for (let i = 0; i < o.rules.length; i++) {
@@ -1215,5 +1304,8 @@ export function parseIdleReleaseState(raw: unknown): IdleReleaseState {
     liveCount: Math.max(0, Math.round(num(o.liveCount, 0))),
     releasedCount: Math.max(0, Math.round(num(o.releasedCount, 0))),
     rules,
+    rule: rule === undefined ? undefined : {
+      outOfView: num(rule.outOfView, 0), inView: num(rule.inView, 0), limit: optNum(rule.limit) ?? null,
+    },
   };
 }

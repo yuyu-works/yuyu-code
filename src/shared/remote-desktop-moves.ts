@@ -103,8 +103,7 @@ export class PointerMoves {
 }
 
 export function roundedPosition(event: RemoteDesktopInputEvent): RemoteDesktopInputEvent {
-  if (event.kind !== 'mouseMove' && event.kind !== 'mouseButton' && event.kind !== 'wheel')
-    return event
+  if (!('x' in event || 'y' in event)) return event
   return {
     ...event,
     ...(event.x !== undefined ? { x: Math.round(event.x * 100000) / 100000 } : {}),

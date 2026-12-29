@@ -22,6 +22,8 @@ public struct CachedLists: Codable, Hashable, Sendable {
   /// Whether the host has Personal Agent, which its Bots alone do not say. Nil in what a version
   /// from before it saved.
   public var personalAgent: Bool?
+  /// Nil in what a version from before Bot pins saved.
+  public var botPins: [String: BotPin]?
   /// Nil in what a version from before it saved, and for a host that does not keep one.
   public var botOrder: [String]?
   public var noProject: NoProject?
@@ -33,7 +35,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
     botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [],
     personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil, personalAgent: Bool? = nil,
-    botOrder: [String]? = nil, noProject: NoProject? = nil, known: Set<HostList>? = nil
+    botOrder: [String]? = nil, botPins: [String: BotPin]? = nil, noProject: NoProject? = nil, known: Set<HostList>? = nil
   ) {
     self.savedAt = savedAt
     self.sessions = sessions
@@ -48,6 +50,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.botRoutingMode = botRoutingMode
     self.personalAgent = personalAgent
     self.botOrder = botOrder
+    self.botPins = botPins
     self.noProject = noProject
     self.known = known
   }
@@ -105,7 +108,7 @@ extension HostCache {
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
       botRequests: Array(botRequests.values), botChannels: botChannels,
       personalBotId: personalBotId, botRoutingMode: botRoutingMode, personalAgent: personalAgent,
-      botOrder: botOrder, noProject: noProject, known: known)
+      botOrder: botOrder, botPins: botPins, noProject: noProject, known: known)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.
@@ -116,6 +119,7 @@ extension HostCache {
       bots: BotList(
         bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? [],
         personalBotId: cached.personalBotId, routingMode: cached.botRoutingMode, order: cached.botOrder))
+    load(botPins: cached.botPins ?? [:])
     load(noProject: cached.noProject)
     known = cached.known ?? Set(HostList.allCases)
     // Disk cache does not persist the host's live revision, so the first live sync fetches a full baseline (since=0).
@@ -343,6 +347,27 @@ public final class DeviceCache: Sendable {
 
   // MARK: Saving
 
+  /// A copy must be recorded before the request can leave the device. Unlike
+  /// cached lists, these small writes cannot wait for the next scheduled save.
+  func importCopies(
+    on hostId: String, updating change: @Sendable (inout [String: SessionImportCopy]) -> Void
+  ) throws -> [String: SessionImportCopy] {
+    try queue.sync {
+      guard !isDiscarded else { throw CancellationError() }
+      let file = hostFolder(hostId).appending(path: "import-copies.json")
+      let saved: [String: SessionImportCopy]
+      do {
+        saved = try JSONDecoder().decode([String: SessionImportCopy].self, from: Data(contentsOf: file))
+      } catch CocoaError.fileReadNoSuchFile {
+        saved = [:]
+      }
+      var copies = saved
+      change(&copies)
+      if copies != saved { try write(JSONEncoder().encode(copies), to: file) }
+      return copies
+    }
+  }
+
   public func save(_ lists: CachedLists, for hostId: String) {
     put(.lists(lists), at: listsFile(hostId), for: hostId)
   }
@@ -529,6 +554,46 @@ public final class DeviceCache: Sendable {
     }
   }
 
+  // MARK: Bots' pictures
+
+  /// A Bot's avatar file as this device last read it from the host.
+  public func avatar(_ file: String, of botId: String, on hostId: String) -> Data? {
+    try? Data(contentsOf: avatarFile(file, of: botId, on: hostId))
+  }
+
+  /// Keeps a Bot's avatar file, so the next launch draws it before the host answers.
+  public func save(avatar data: Data, as file: String, of botId: String, on hostId: String) {
+    let target = avatarFile(file, of: botId, on: hostId)
+    let (generation, cleared) = state.withLock { ($0.generations[hostId, default: 0], $0.cleared) }
+    queue.async {
+      guard self.state.withLock({
+        !$0.discarded && $0.generations[hostId, default: 0] == generation && $0.cleared == cleared
+      }) else {
+        return
+      }
+      do {
+        try self.write(data, to: target)
+      } catch {
+        Logger.cache.error("Could not write a Bot's picture: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// Deletes a Bot's avatar files but `kept`, the ones its avatar still uses.
+  public func removeAvatars(of botId: String, on hostId: String, except kept: Set<String> = []) {
+    let target = avatarFolder(of: botId, on: hostId)
+    let names = Set(kept.map(Self.fileName))
+    queue.async {
+      guard !self.state.withLock({ $0.discarded }) else { return }
+      let files = try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+      for file in files ?? [] where !names.contains(file.lastPathComponent) {
+        try? FileManager.default.removeItem(at: file)
+      }
+    }
+  }
+
+  // MARK: Removing
+
   /// Deletes all this device saved of the host, and what was still waiting to be written.
   public func remove(_ hostId: String) {
     state.withLock { state in
@@ -589,7 +654,7 @@ public final class DeviceCache: Sendable {
     }
   }
 
-  /// The bytes the saved lists and threads take on disk.
+  /// The bytes the saved lists, threads and pictures take on disk.
   public func size() -> Int64 {
     KeptCopies(folders: [folder]).size()
   }
@@ -840,6 +905,14 @@ public final class DeviceCache: Sendable {
   }
 
   private static func name(of file: URL) -> String { file.deletingPathExtension().lastPathComponent }
+
+  private func avatarFolder(of botId: String, on hostId: String) -> URL {
+    hostFolder(hostId).appending(path: "avatars/\(Self.fileName(botId))", directoryHint: .isDirectory)
+  }
+
+  private func avatarFile(_ file: String, of botId: String, on hostId: String) -> URL {
+    avatarFolder(of: botId, on: hostId).appending(path: Self.fileName(file))
+  }
 
   /// Ids come from the host, so they name no file directly.
   private static func fileName(_ id: String) -> String {

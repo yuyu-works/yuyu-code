@@ -25,6 +25,7 @@ import {
 import type { HostSummary } from '@yuyu/kit';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import { connectionSponsorStrings } from '../yuyu/ConnectionStrings';
+import { accountUnreachableText } from '../yuyu/YuyuRemoteText';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
@@ -231,6 +232,9 @@ export struct ConnectionSettings {
     if (!this.regions.relayOn && relayStatus !== null && relayStatus.usesOfficial && relayStatus.ownOrigin === null) {
       return this.strings.connPausedLanOnly;
     }
+    if (host.signal === 'unreachable' && host.connectionReason === 'account_unreachable') {
+      return accountUnreachableText(this.strings.language);
+    }
     return this.strings.connectionOffline;
   }
 
@@ -240,6 +244,10 @@ export struct ConnectionSettings {
     const relayed = hosts.some((host: HostSummary): boolean => host.connection === 'relay');
     if (relayed) {
       return strings.connStatusConnected;
+    }
+    if (snapshot.relayOn && account.status === 'signedIn' && hosts.some((host: HostSummary): boolean =>
+      host.connection === 'offline' && host.signal === 'unreachable' && host.connectionReason === 'account_unreachable')) {
+      return accountUnreachableText(strings.language);
     }
     const unreachable = hosts.some((host: HostSummary): boolean => {
       if (host.connection !== 'offline' || host.signal !== 'unreachable') {
@@ -313,7 +321,7 @@ export struct ConnectionSettings {
             Text(localizedRegionName(node.name, node.names, this.strings.language))
               .fontSize(14).fontColor(this.palette.ink).layoutWeight(1)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.control);
+            Text(desktopStrings(this.strings.language).rdBadge).fontSize(12).fontColor(this.palette.ink3);
           }.width('100%');
         }, (node: RdNode): string => node.id + JSON.stringify(node.names) + node.name);
         Text(desktopStrings(this.strings.language).rdHint).fontSize(13).fontColor(this.palette.ink2);
@@ -426,7 +434,7 @@ export struct ConnectionSettings {
               Row({ space: 5 }) {
                 if (this.regions.measuring && this.regions.relayOn) {
                   TurnDots({
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 12,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -618,7 +626,7 @@ export struct ConnectionSettings {
         Row({ space: 6 }) {
           if (this.regions.measuring) {
             TurnDots({
-              color: this.palette.control,
+              color: this.palette.ink3,
               dotGridSize: 13,
               reduceMotion: this.store.reduceMotion,
             });
@@ -673,12 +681,12 @@ export struct ConnectionSettings {
                   .fontSize(scaledFont(YuyuType.section.size, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3);
-                Text(relayComboStrings(this.strings.language).officialBadgePro)
+                Text(this.strings.language === 'zh-CN' ? '专属' : 'Dedicated')
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
+                  .fontColor(this.palette.ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .backgroundColor(this.palette.controlTint)
+                  .backgroundColor(this.palette.subtle)
                   .borderRadius(999);
               }
               .width('100%')

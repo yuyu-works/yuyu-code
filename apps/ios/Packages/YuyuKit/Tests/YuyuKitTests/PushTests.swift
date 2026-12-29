@@ -196,6 +196,54 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
 }
 
 @Suite struct PushNotifications {
+  @Test func subscriptionAlertsKeepTheirRouteAndHidePrivateDetails() throws {
+    let file = try #require(PushVectors.file)
+    var data: JSONObject = [
+      "v": 1, "host": .string(file.keys.hostId), "hostName": "Studio", "at": 100, "tag": "test",
+      "kind": "subscription-expiry", "level": "soon", "key": "one", "agentId": "codex~work",
+      "title": "Work ends tomorrow", "body": "New sessions will stop.",
+    ]
+    #expect(PushContent(json: .object(data), subscriptions: false) == nil)
+    let single = try #require(PushContent(json: .object(data)))
+    let shown = try #require(PushPresentation(single))
+    #expect(shown.title == "Work ends tomorrow")
+    #expect(shown.subtitle == ty("Subscription expiry") + " · Studio")
+    #expect(shown.interruptionLevel == .active)
+    let route = try #require(PushNotice(userInfo: shown.notice.userInfo))
+    #expect(route.kind == .subscriptionExpiry && route.agentId == "codex~work")
+    #expect(route.sessionId == nil && route.category == nil)
+    var seen = SubscriptionEvents()
+    let first = seen.insert(route)
+    #expect(first)
+    var replay = route
+    replay.host = "another"
+    replay.tag = "another-tag"
+    let duplicate = seen.insert(replay)
+    #expect(!duplicate)
+    data["redacted"] = true
+    data["agentId"] = Optional<JSONValue>.none
+    data["keys"] = ["one", "two"]
+    data["key"] = "group"
+    data["level"] = "stopped"
+    let many = try #require(PushContent(json: .object(data), subscriptions: true))
+    let hidden = try #require(PushPresentation(many))
+    #expect(hidden.notice.kind == .subscriptionExpiry && hidden.notice.agentId == nil)
+    #expect(hidden.title == ty("Subscription expiry"))
+    #expect(hidden.subtitle == "Studio")
+    #expect(hidden.body == ty("A subscription needs your attention"))
+    #expect(hidden.interruptionLevel == .timeSensitive)
+    let group = seen.insert(hidden.notice)
+    #expect(group)
+    let repeatGroup = seen.insert(hidden.notice)
+    #expect(!repeatGroup)
+    data["redacted"] = false
+    data["title"] = "one@example.com"
+    let privateName = try #require(PushContent(json: .object(data), subscriptions: true))
+    #expect(PushPresentation(privateName)?.title == ty("Subscription expiry"))
+    data["level"] = "other"
+    #expect(PushContent(json: .object(data), subscriptions: true) == nil)
+  }
+
   @Test func showsWhatTheHostSealed() throws {
     let file = try #require(PushVectors.file)
     let permission = try #require(file.sealed.first { $0.name == "permission" })
@@ -213,7 +261,8 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       shown.notice
         == PushNotice(
           host: file.keys.hostId, hostName: "Studio", tag: "37pgYdiTlBTQktcCV9qP7g", kind: .permission,
-          sessionId: "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11", requestId: "req-7", allow: "allow", deny: "reject"))
+          sessionId: "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11", requestId: "req-7", allow: "allow", deny: "reject",
+          requestText: "Wants to run pnpm test"))
     // The app reads back what the extension leaves in the notification.
     #expect(PushNotice(userInfo: shown.notice.userInfo) == shown.notice)
     #expect(PushNotice(userInfo: ["sealed": permission.envelope]) == nil)
@@ -332,6 +381,15 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(freeShown.notice.allowsTextReply == true)
     #expect(PushNotice(userInfo: freeShown.notice.userInfo) == freeShown.notice)
 
+    // An answer that wasn't used keeps what was typed, apart from the request's own notification.
+    let kept = freeShown.notice.unanswered(typed: "Monday")
+    #expect(kept.typed == "Monday")
+    #expect(kept.category == nil)
+    #expect(kept.sessionId == "s-q1")
+    #expect(kept.unansweredId != kept.tag)
+    #expect(PushNotice(userInfo: kept.userInfo) == kept)
+    #expect(freeShown.notice.unanswered().unansweredId == freeShown.notice.tag)
+
     // Redacted questions never expose inline reply or quick choices.
     var redactedQuestion = freeText
     redactedQuestion.title = nil
@@ -340,6 +398,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     #expect(redactedShown.category == "")
     #expect(redactedShown.notice.allowsTextReply == nil)
     #expect(redactedShown.notice.quickOptionIds == nil)
+    #expect(redactedShown.notice.requestText == nil)
 
     // Multi-question or multi-select asks route into the app instead of inline text reply.
     var multiQuestion = freeText
@@ -455,6 +514,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
   @Test func readsTheNewerKindsOnlyFromAHostThatSendsThem() throws {
     let file = try #require(PushVectors.file)
     let older = try #require(NotificationsState(json: state(id: file.keys.hostId, key: file.keys.hostPublicKey)))
+    #expect(older.choices.subscriptionExpiry == nil)
     #expect(older.choices.updates == nil && older.choices.planLimits == nil && older.choices.tasks == nil)
     var json = state(id: file.keys.hostId, key: file.keys.hostPublicKey)
     guard case .object(var object) = json, case .object(var choices)? = object["choices"] else {
@@ -462,6 +522,13 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       return
     }
     choices["updates"] = false
+    for value in [true, false] {
+      choices["subscriptionExpiry"] = .bool(value)
+      object["choices"] = .object(choices)
+      let state = try #require(NotificationsState(json: .object(object)))
+      #expect(state.choices.subscriptionExpiry == value)
+      #expect(NotificationsUpdate(subscriptionExpiry: value).json == ["choices": ["subscriptionExpiry": .bool(value)]])
+    }
     choices["planLimits"] = true
     choices["tasks"] = true
     object["choices"] = .object(choices)

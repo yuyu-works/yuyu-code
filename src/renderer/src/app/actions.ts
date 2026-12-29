@@ -1,10 +1,12 @@
 import {
   REMOVED_WHILE_STARTING,
+  type HostResult,
   type RetrySwitchAgentParams,
   type ReturnedMessage,
   type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
+import { retryContext, type RetryTarget } from '@shared/continue-turn'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
@@ -13,8 +15,6 @@ import { referencedDraftQuotes, referencedDraftSessionMentions } from '@shared/p
 import { randomId } from '@shared/random-id'
 import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from '@shared/rewound-draft'
 import {
-  failedAfterTurnEnd,
-  retryableTurn,
   stripLegacyBotContext,
   type AgentId,
   type QueuedPrompt,
@@ -28,6 +28,7 @@ import {
 import { removeStashedPromptsForDeletedSession } from '@renderer/features/session/composer/use-prompt-stash'
 import {
   clearDraft,
+  clearSessionDrafts,
   draftedSessions,
   flushDraft,
   NEW_SESSION_DRAFT,
@@ -142,6 +143,8 @@ import {
 } from '@renderer/stores/agent-options'
 import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
+import { withBotStashRestore } from '@renderer/stores/bots'
+import { botStashAccountId } from '@renderer/stores/prompt-stash'
 import {
   draftAttachments,
   setDraftAttachments,
@@ -205,8 +208,10 @@ import {
 } from '@renderer/stores/pending-sessions'
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
+import { forgetFilePanel } from '@renderer/stores/files'
 import { clearReplyCommentsSession, commentsOf } from '@renderer/stores/reply-comments'
 import { clearSideChatSession } from '@renderer/stores/side-chat'
+import { clearSideWindow } from '@renderer/stores/sides'
 import {
   chooseNewSessionHost,
   clearFloatingBoardAutoHidden,
@@ -244,6 +249,7 @@ import {
   useWorkflowChoice,
 } from '@renderer/features/session/new-session/workflow-choice'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
+export { regenerateSessionTitle } from './session-title'
 
 export {
   usePendingSession,
@@ -602,6 +608,9 @@ export async function createSession(
     const createParams = {
       agentId,
       projectPath: startFolder,
+      ...(!parentId && submittedDraft?.projectOwner
+        ? { projectOwner: submittedDraft.projectOwner }
+        : {}),
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
       ...(provider !== undefined ? { provider } : {}),
@@ -1003,19 +1012,15 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
 
-/**
- * Retries the session's failed or limit-stopped turn. Consumes an explicit `switchAgent` override
- * (e.g. from the limit card's backup account button) or any staged bottom-bar `pendingSwitch` so
- * context handoff happens before re-running the failed turn. If the failed message was returned to
- * an untouched draft, clears that draft so it is not sent twice.
- */
+/** Consume the chosen handoff only when the host accepts this retry. */
 export async function retrySession(
   sessionId: string,
   options?: {
     content?: readonly UserContent[]
     switchAgent?: RetrySwitchAgentParams
+    failure?: RetryTarget
   },
-): Promise<void> {
+): Promise<HostResult<'sessions.retry'>> {
   const pending = options?.switchAgent
     ? null
     : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
@@ -1035,21 +1040,21 @@ export async function retrySession(
         }
       : undefined)
   const state = useThreadsStore.getState().replicas[sessionId]?.state
-  const failed = state ? retryableTurn(state) : null
-  const continuesInPlace =
-    state !== null && state !== undefined && failed !== null && failedAfterTurnEnd(state, failed)
-  const retryContent = options?.content ?? failed?.prompt.content
-  await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
-  if (pending || options?.switchAgent) {
-    setPendingSwitch(sessionId, null)
-  }
-  if (continuesInPlace || !retryContent || retryContent.length === 0) return
+  const retry = retryContext(state, useSessionsStore.getState().byId[sessionId], options?.failure)
+  if (!retry) return 'skipped'
+  const retryContent = options?.content ?? retry.content
+  const result = await host('sessions.retry', { sessionId, switchAgent, failure: retry.failure })
+  if (result === 'skipped') return result
+  if (pending || options?.switchAgent) setPendingSwitch(sessionId, null)
+  // Only a confirmed resend may clear the matching draft.
+  if (result !== 'resent' || retry.keepDraft || !retryContent?.length) return result
   clearReturnedDraft(
     sessionId,
     promptText(retryContent),
     contentAttachments(retryContent).map((a) => a.id),
     retryContent,
   )
+  return result
 }
 
 /**
@@ -1097,10 +1102,7 @@ export function clearReturnedDraft(
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
 
-/**
- * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
- * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
- */
+/** Retry with the content of the returned draft. */
 export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
   await retrySession(sessionId, { content })
 }
@@ -1280,11 +1282,22 @@ export async function pinSession(
   pinned: boolean,
   scope?: SessionPinScope,
 ): Promise<void> {
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const hostId = summary ? hostOfSession(summary) : sessionHost(sessionId)
+  const supportsSidebar = useProjectsStore.getState().noProjects[hostId ?? '']?.sidebarPins === true
+  const wireScope =
+    pinned && scope !== undefined
+      ? scope === 'sidebar' && !supportsSidebar
+        ? undefined
+        : scope
+      : undefined
   await host(
     'sessions.pin',
-    pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
+    pinned && wireScope !== undefined
+      ? { sessionId, pinned, scope: wireScope }
+      : { sessionId, pinned },
   )
-  if (pinned && scope !== 'project') {
+  if (pinned && wireScope !== 'project') {
     expandPinnedGroup()
   }
 }
@@ -1420,9 +1433,20 @@ export async function archiveMany(
   return results
 }
 
-export async function unarchiveSession(sessionId: string): Promise<void> {
+export async function unarchiveSession(
+  session: string | SessionSummary,
+  owner = botStashAccountId(),
+): Promise<void> {
+  // Lazy archive rows may have a summary that has not been opened in the session store yet.
+  const summary = typeof session === 'string' ? useSessionsStore.getState().byId[session] : session
+  const sessionId = typeof session === 'string' ? session : session.id
   const targetHost = sessionHost(sessionId)
-  await followSessionChange('unarchive', host('sessions.unarchive', { sessionId }))
+  const restore = () => followSessionChange('unarchive', host('sessions.unarchive', { sessionId }))
+  if (summary?.origin === 'bot_main' && summary.bot && !summary.bot.homeHostId) {
+    await withBotStashRestore(summary.bot.botId, { sessionId }, restore, owner)
+  } else {
+    await restore()
+  }
   scheduleArchivedStatsRefresh(targetHost)
 }
 
@@ -1618,38 +1642,11 @@ export async function renameSession(sessionId: string, title: string | null): Pr
   await host('sessions.rename', { sessionId, title })
 }
 
-/**
- * Regenerates a session's title with the host's configured lightweight model using its latest
- * conversation context and the client's current UI language.
- */
-export async function regenerateSessionTitle(sessionId: string): Promise<string | null> {
-  const store = useSessionsStore.getState()
-  if (store.regeneratingTitles[sessionId]) return null
-  store.setRegeneratingTitle(sessionId, true)
-  const language = i18n.language || undefined
-  try {
-    const result = await host('sessions.regenerateTitle', {
-      sessionId,
-      ...(language ? { language } : {}),
-    })
-    if (result.fallbackFrom && result.agent) {
-      toast(
-        i18n.t('sidebar:row.regenerateTitleFallback', {
-          from: result.fallbackFrom,
-          agent: result.agent,
-        }),
-      )
-    }
-    return result.title
-  } finally {
-    useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
-  }
-}
-
 /** Releases ephemeral renderer caches held for a session that left active view on archive. */
 function cleanupArchivedSession(sessionId: string): void {
   forgetSession(sessionId)
   clearSideChatSession(sessionId)
+  clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
   clearReplyCommentsSession(sessionId)
   clearFloatingBoardAutoHidden(sessionId)
@@ -1660,7 +1657,9 @@ function cleanupDeletedSession(sessionId: string): void {
   noteSessionMentionDeleted(sessionId)
   forgetSession(sessionId)
   clearSideChatSession(sessionId)
+  clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
+  forgetFilePanel(sessionId)
   clearFloatingBoardAutoHidden(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
@@ -1668,8 +1667,8 @@ function cleanupDeletedSession(sessionId: string): void {
   setDraftMentions(sessionId, [])
   setDraftSessionMentions(sessionId, [])
   setDraftDelegateTarget(sessionId, null)
-  clearDraft(sessionId)
-  // Clear reply comments after `clearDraft` so any still-mounted selector reading `storedComments`
+  clearSessionDrafts(sessionId)
+  // Clear reply comments after `clearSessionDrafts` so any still-mounted selector reading `storedComments`
   // sees an empty draft and cannot repopulate the module-level `stored` cache.
   clearReplyCommentsSession(sessionId)
   clearSessionCancelRestore(sessionId)
@@ -1713,10 +1712,10 @@ export function sessionRemoved(sessionId: string): void {
 }
 
 /** Takes a session its own host no longer has off the list, as when the host removes it. */
-export function removeGone(sessionId: string): void {
+export function removeGone(sessionId: string, hostId?: string | null): void {
   noteGoneSession(sessionId)
   sessionRemoved(sessionId)
-  forgetSessionHost(sessionId)
+  forgetSessionHost(sessionId, hostId)
 }
 
 /**
@@ -1777,7 +1776,8 @@ export function closeUnlistedPanes(waiting: Set<string>): void {
  */
 export async function removeEmptySessions(): Promise<void> {
   try {
-    await host('sessions.removeEmpty', { keep: draftedSessions() })
+    const localDrafts = draftedSessions().filter((id) => !id.startsWith('kettu-host:'))
+    await host('sessions.removeEmpty', { keep: localDrafts })
   } catch (error) {
     console.warn(`Could not remove the sessions with no message: ${errorMessage(error)}`)
   }

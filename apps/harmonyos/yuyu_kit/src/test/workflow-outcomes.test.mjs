@@ -3,16 +3,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../main/ets/index.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import {
   parseTaskView,
   parseWorkflowDefinition,
 } from '../../../entry/src/main/ets/state/WorkflowProtocol.ts';
+import { workflowParts } from '../../../entry/src/test/workflow-parts.mjs';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const workflowStrings = load('theme/WorkflowStrings.ets', { ...kit });
-const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', { ...kit, ...workflowStrings, resolveProtectedPalette: () => ({}) });
-const { TaskFlowchart } = load('components/TaskFlowchart.ets', { ...kit, ...workflowStrings });
-const { TaskTimeline } = load('components/TaskTimeline.ets', { ...kit, ...workflowStrings });
+const pageParts = workflowParts({ resolveProtectedPalette: () => ({}) });
+const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', pageParts);
+const { TaskFlowchart } = load('components/TaskFlowchart.ets', pageParts);
+const { WorkflowStepDetails } = load('components/WorkflowStepCard.ets', pageParts);
+/** Of a workflow that no conversation started. */
+const chartProps = { rows: [], source: { kind: 'none', tied: false }, palette: {}, isDark: false };
 
 const FRONTEND_BACKEND_RAW = {
   format: 1,
@@ -151,7 +156,8 @@ test('WorkflowProtocol parses locales.outcomes and workflowOutcomeDisplayName lo
   assert.equal(kit.workflowOutcomeDisplayName(wf, 'constructor', 'toString', 'zh-CN'), 'toString');
 });
 
-test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while keeping raw names for matching and answers', () => {
+test('the dock, a step\'s earlier rounds and the chart display localized outcomes while keeping raw names for matching and answers', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const personWorkflow = {
     ...FRONTEND_BACKEND_RAW,
     locales: {
@@ -201,8 +207,9 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
       ],
       rounds: [
         { id: 'r1', stepId: 'integration', n: 1, state: 'reviewing', outcome: 'Frontend problem', note: 'Button misaligned' },
-        { id: 'r2', stepId: 'code-review', n: 1, state: 'done', outcome: 'Changes needed', note: 'Fix edge case' },
+        { id: 'r2', stepId: 'code-review', sessionId: 'old-review', n: 1, state: 'done', outcome: 'Changes needed', note: 'Fix edge case' },
         { id: 'r3', stepId: 'decide', n: 1, state: 'person' },
+        { id: 'r4', stepId: 'code-review', n: 2, state: 'done', outcome: 'Done' },
       ],
       arrows: [
         { from: 'code-review', outcome: 'Changes needed', to: ['split'], back: true, taken: 1, limit: 3 },
@@ -246,40 +253,34 @@ test('TaskDock, TaskTimeline and TaskFlowchart display localized outcomes while 
   assert.match(dockText, /现在修复/);
   assert.match(dockText, /保留报告/);
   assert.doesNotMatch(dockText, /Fix them now/);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS);
   controls(personPage).find(({ label }) => label.includes('现在修复')).press();
   assert.deepEqual(answers, [['r3', 'Fix them now', undefined]]);
 
-  // TaskTimeline: shows localized outcomes on round cards.
-  const timelinePage = open(TaskTimeline, {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: view,
+  // A step unfolded: each round before the last one shows its localized outcome.
+  const opened = [];
+  const details = open(WorkflowStepDetails, {
+    onOpenSession: id => opened.push(id),
+    store: { textSizeIndex: 2, taskViewFor: () => view, readStepThread: async () => undefined },
     hostId: 'mac',
+    taskId: 't1',
+    stepId: 'code-review',
     palette: {},
     lang: 'zh-CN',
   });
-  const timelineText = String(textOn(timelinePage));
-  assert.match(timelineText, /前端有问题/);
-  assert.match(timelineText, /需要修改/);
-  assert.doesNotMatch(timelineText, /Frontend problem/);
-  assert.doesNotMatch(timelineText, /Changes needed/);
+  const detailText = String(textOn(details));
+  assert.match(detailText, /第 1 轮 · 需要修改/);
+  assert.doesNotMatch(detailText, /Changes needed/);
+  controls(details).find(c => c.label.includes('第 1 轮')).press();
+  assert.deepEqual(opened, ['mac/old-review']);
 
-  // TaskFlowchart: edge labels and footer reportedBack show localized outcomes while edge matching keeps raw names.
-  const chart = Object.assign(new TaskFlowchart.struct(), {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: view,
-    hostId: 'mac',
-    hostOnline: true,
-    palette: {},
-    lang: 'zh-CN',
-    isDark: false,
-  });
+  // TaskFlowchart: edge labels show localized outcomes while edge matching keeps raw names.
+  const chart = Object.assign(new TaskFlowchart.struct(), { ...chartProps, taskView: view, lang: 'zh-CN' });
   const layout = chart.layout();
   const reviewBack = layout.edges.find((e) => e.from === 'code-review' && e.back);
   assert.ok(reviewBack !== undefined);
   assert.deepEqual(reviewBack.outcomes, ['Changes needed']);
-  assert.equal(chart.isEdgeTaken(reviewBack), true);
-  assert.equal(chart.edgeOutcomeLabel(reviewBack), '需要修改');
-  assert.equal(chart.footerTagOf('code-review'), '↩ 需要修改');
+  assert.deepEqual([chart.back(reviewBack).name, chart.back(reviewBack).times], ['需要修改', '已用 1/3 次']);
 });
 
 test('computeTaskFlowLayout separates overlapping right-side back-arrow labels without hitting step boxes', () => {
@@ -435,19 +436,12 @@ test('computeTaskFlowLayout keeps 1 and 2 left-side back-arrow labels inside can
     pins: {},
   });
   assert.ok(view !== undefined);
-  const chartPage = open(TaskFlowchart, {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: view,
-    hostId: 'mac',
-    hostOnline: true,
-    palette: {},
-    lang: 'zh-CN',
-    isDark: false,
-  });
+  const chartPage = open(TaskFlowchart, { ...chartProps, taskView: view, lang: 'zh-CN' });
   const labelRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
   assert.equal(labelRows.length, 2);
   const renderedXs = labelRows.map((set) => set.position[0].x).sort((a, b) => a - b);
-  const expectedXs = twoLeftBacks.map((e) => kit.taskFlowEdgeLabelRect(e).x).sort((a, b) => a - b);
+  const expectedXs = chartPage.layout().edges.filter((e) => e.back && !e.rightLane)
+    .map((e) => kit.taskFlowEdgeLabelRect(e).x).sort((a, b) => a - b);
   assert.deepEqual(renderedXs, expectedXs);
   for (const x of renderedXs) {
     assert.ok(x >= 0);
@@ -551,19 +545,14 @@ test('workflow localization matches zh, zh-Hans, zh_CN, ranks simplified ahead o
 });
 
 test('TaskFlowchart updates back-arrow label position and text when layout or language changes', () => {
-  const makeView = (splitNeedsReview) => parseTaskView({
+  const view = parseTaskView({
     id: 't-move',
     title: 'Frontend + Backend',
     status: 'running',
     text: 'Test dynamic flowchart updates.',
-    workflow: {
-      ...FRONTEND_BACKEND_RAW,
-      steps: FRONTEND_BACKEND_RAW.steps.map((s) =>
-        s.id === 'split' ? { ...s, youReview: splitNeedsReview } : s,
-      ),
-    },
+    workflow: FRONTEND_BACKEND_RAW,
     steps: [
-      { id: 'split', name: 'Split', state: splitNeedsReview ? 'needs_you' : 'done', rounds: 1 },
+      { id: 'split', name: 'Split', state: 'done', rounds: 1 },
       { id: 'frontend', name: 'Frontend', state: 'done', rounds: 1 },
       { id: 'backend', name: 'Backend', state: 'done', rounds: 1 },
       { id: 'integration', name: 'Integration test', state: 'done', rounds: 1 },
@@ -577,17 +566,8 @@ test('TaskFlowchart updates back-arrow label position and text when layout or la
     pins: {},
   });
 
-  const firstView = makeView(false);
-  assert.ok(firstView !== undefined);
-  const chartPage = open(TaskFlowchart, {
-    store: { reduceMotion: true, agentDisplayName: () => 'Codex' },
-    taskView: firstView,
-    hostId: 'mac',
-    hostOnline: true,
-    palette: {},
-    lang: 'zh-CN',
-    isDark: false,
-  });
+  assert.ok(view !== undefined);
+  const chartPage = open(TaskFlowchart, { ...chartProps, taskView: view, lang: 'zh-CN' });
 
   const firstLayout = chartPage.layout();
   const firstShipBack = firstLayout.edges.find((e) => e.from === 'ship' && e.back);
@@ -602,17 +582,112 @@ test('TaskFlowchart updates back-arrow label position and text when layout or la
   assert.match(langOnlyText, /Changes needed/);
   assert.doesNotMatch(langOnlyText, /需要修改/);
 
-  // 2) Shifting layout downward by making the top card taller moves the rendered label with its line.
-  const secondView = makeView(true);
-  assert.ok(secondView !== undefined);
-  chartPage.taskView = secondView;
+  // 2) The conversation it came from, once known, stands above the first step and moves each label with its line.
+  chartPage.source = { kind: 'here', tied: true, session: { id: 'mac/source', title: 'Plan', agentId: 'codex' } };
 
   const secondLayout = chartPage.layout();
   const secondShipBack = secondLayout.edges.find((e) => e.from === 'ship' && e.back);
   assert.ok(secondShipBack !== undefined);
-  assert.ok(secondShipBack.label.y > firstShipBack.label.y, 'expected taller top card to move ship back-arrow down');
+  assert.ok(secondShipBack.label.y > firstShipBack.label.y, 'expected the conversation above to move ship back-arrow down');
 
   const secondRows = all(chartPage, 'Row').filter((set) => set.width?.[0] === kit.TASK_FLOW_BACK_LABEL_WIDTH && set.position);
   const secondMaxY = Math.max(...secondRows.map((set) => set.position[0].y));
   assert.ok(secondMaxY > firstMaxY, `expected rendered back-arrow label y (${secondMaxY}) to move past ${firstMaxY}`);
+});
+
+test('the library and step review explain limits and localized endings before approval', async () => {
+  const raw = structuredClone(FRONTEND_BACKEND_RAW);
+  delete raw.steps[3].outcomes[1].limit;
+  raw.maxRounds = 12;
+  raw.maxDurationMinutes = 45;
+  raw.steps.at(-1).prompt = '  \n Ship safely\nMore instructions';
+  raw.steps.at(-1).hint = 'Pick an agent';
+  raw.steps.at(-1).outcomes.push({ name: 'Skip', to: [], end: 'dropped' }, { name: '', to: [], end: 'future' });
+  const workflow = parseWorkflowDefinition(raw);
+  assert.equal(workflow.maxRounds, 12);
+  assert.equal(workflow.maxDurationMinutes, 45);
+  const copy = await import('../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts');
+  const parts = { ...kit, ...workflowStrings, ...copy, marketplaceStrings: () => ({}) };
+  const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
+  const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
+  const entry = { hostId: 'h', id: 'id', name: 'Workflow', source: 'user', workflow, problems: [],
+    approval: 'pending', pins: {}, hash: 'abc' };
+  const store = {
+    hosts: [{ id: 'h', signal: 'connected' }], isHostConnected: () => true,
+    workflowsLoadedByHost: {}, workflowsErrorByHost: {}, tasks: [],
+    unreadableWorkflows: [], refreshWorkflows() {}, workflowsForHost: () => [entry], workflowFor: () => entry,
+    readWorkflowFile: async () => ({ entry }),
+  };
+  const props = { lang: 'en', hostId: 'h', initialHostId: 'h', workflowId: 'id', palette: {}, store };
+  const library = open(WorkflowLibraryPage, props);
+  const detail = open(WorkflowDetailPage, props);
+  await Promise.resolve();
+  for (const page of [library, detail]) {
+    const words = String(textOn(page));
+    assert.match(words, /12 rounds/);
+    assert.match(words, /45 minutes/);
+    assert.match(words, /Default send-back limit.*3/);
+    assert.match(words, /Done · Ends the task as Done/);
+    assert.match(words, /Skip · Ends the task as Not worth doing/);
+    assert.match(words, /Ends the task early/);
+    page.lang = 'zh-CN';
+    const chinese = String(textOn(page));
+    assert.match(chinese, /12 轮/);
+    assert.match(chinese, /45 分钟/);
+    assert.match(chinese, /完成 · 任务完成/);
+  }
+  const review = String(textOn(detail));
+  assert.match(review, /Ship safely/);
+  assert.doesNotMatch(review, /More instructions|Pick an agent/);
+  assert.match(review, /需要修改 · 退回到拆分，最多 2 次/);
+  assert.match(review, /前端有问题 · 退回到前端，最多 3 次/);
+  const simple = parseWorkflowDefinition({ name: 'Old', steps: [{ id: 'a', outcomes: [] }] });
+  assert.equal(copy.workflowLimitsText(simple, 'en'), '');
+  assert.equal(copy.workflowEndingsText(simple, 'en'), '');
+});
+
+test('a wide workflow step displays the model selected on its own host', () => {
+  const models = [];
+  const { TaskFlowchart } = load('components/TaskFlowchart.ets', {
+    ...pageParts, ModelNameLine: props => models.push(props.words.name),
+  });
+  const view = parseTaskView({
+    id: 't', title: 'Review', status: 'running', workflow: FRONTEND_BACKEND_RAW,
+    steps: FRONTEND_BACKEND_RAW.steps.map(s => ({ id: s.id, name: s.name, state: 'not_reached', rounds: 0 })),
+    rounds: [], needs: [], arrows: [], waiting: [], pins: {},
+  });
+  const store = {
+    modelWordsFor(hostId, agentId, model) {
+      assert.deepEqual([hostId, agentId, model], ['mac', 'codex', 'demo']);
+      return kit.modelNameOnly('Demo');
+    },
+    formatModelChoiceLabel: () => null,
+  };
+  const chart = open(TaskFlowchart, { ...chartProps, store, taskView: view, hostId: 'mac' });
+  const id = chart.layout().nodes.find(node => node.width > 190).id;
+  view.pins = { [id]: { agentId: 'codex', model: 'demo' } };
+  chart.rows = [{ id, who: 'codex', name: 'Check', under: 'Review', look: 'ahead' }];
+  textOn(chart);
+  assert.deepEqual(models, ['Demo']);
+  assert.equal(chart.stepModelWords(id, true).name, '');
+});
+
+test('each round opens its own conversation from the workflow step', () => {
+  const opened = [];
+  const view = {
+    summary: { hostId: 'mac', id: 'run', from: { sessionId: 'source' }, steps: [{ id: 'check' }] },
+    fullRounds: [1, 2, 3].map(n => ({
+      id: 'round-' + n, n, stepId: 'check', sessionId: 'check-' + n, state: 'done',
+    })),
+  };
+  const details = open(WorkflowStepDetails, {
+    store: { textSizeIndex: 2, taskViewFor: () => view, readStepThread: async () => undefined },
+    hostId: 'mac', taskId: 'run', stepId: 'check', lang: 'en', palette: {},
+    onOpenSession: id => opened.push(id),
+  });
+  const rows = controls(details);
+  for (const n of [1, 2]) rows.find(c => c.label.includes(pageParts.returnCopy('en').round.replace('{n}', n))).press();
+  rows.find(c => c.label.includes(pageParts.returnCopy('en').readStep)).press();
+  assert.deepEqual(opened, ['mac/check-1', 'mac/check-2', 'mac/check-3']);
+  details.aboutToDisappear();
 });

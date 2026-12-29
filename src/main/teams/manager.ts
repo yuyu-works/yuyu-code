@@ -123,7 +123,10 @@ import {
   type CreateProjectInput,
   type CreateTeamInput,
   type DecryptedResourceVersion,
+  type LeaveMembershipInput,
+  type LeaveMembershipResult,
   type LocalRepoBindingRecord,
+  type MembershipScope,
   type MyPendingEnrollmentView,
   type PreparedRecoveryCode,
   type ProjectRole,
@@ -143,7 +146,6 @@ import {
   type TeamPostRemovalChecklist,
   type TeamProjectSummary,
   type TeamRecoveryMode,
-  type TeamResourceScope,
   type TeamResourceWithdrawalInfo,
   type TeamRestoreReport,
   type TeamRole,
@@ -177,6 +179,18 @@ import {
   type WireTeamSummary,
   type WireTransferAccept,
 } from './http'
+import {
+  computerRefusal,
+  isServerRefusal,
+  isShutOut,
+  isSignInOver,
+  mapDeviceError,
+  mapHttpError,
+  mapQuotaError,
+  whyLeft,
+  type TeamFailure,
+} from './failures'
+import { DepartureCleanup, isRestoring, matchesMembership, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
   deleteTeamLocalDirectory,
@@ -200,7 +214,9 @@ import {
   type StoredTeamDeviceKey,
   type StoredTeamSecrets,
   type StoredTeamState,
+  type StoredWithdrawal,
 } from './storage'
+import { noteDigests, resourceKey } from './withdrawals'
 
 export interface TeamLogger {
   info(message: string, meta?: Record<string, unknown>): void
@@ -315,6 +331,8 @@ export interface TeamManagerOptions {
   wiped?: (teamId: string, teamDir: string) => void
   /** The server no longer lists the project as one of the member's. Said again with every sync. */
   leftProject?: (teamId: string, projectId: string, teamDir: string) => void
+  /** Stop and lock runs without discarding tasks while a leave is unconfirmed. */
+  holdProject?: (teamDir: string, projectId: string) => void
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
@@ -409,62 +427,6 @@ function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
 }
 
-/** The server wants this computer enrolled or its user signed in again, whatever was asked for. */
-const REFUSED_COMPUTER = ['device_not_allowed', 'reauth_required'] as const
-
-function computerRefusal(err: TeamHttpError): (typeof REFUSED_COMPUTER)[number] | null {
-  return (err.fromServer && REFUSED_COMPUTER.find((code) => code === err.errorCode)) || null
-}
-
-/** Whether the server says that what was asked for is not there, or not for this account. */
-function isServerRefusal(err: TeamHttpError): boolean {
-  return err.fromServer && (err.status === 403 || err.status === 404) && !computerRefusal(err)
-}
-
-/** Why the server does not take a record. Null when that is not about the record at all. */
-function whyLeft(err: TeamHttpError): TeamRestoreReport['left'][number]['reason'] | null {
-  if (!err.fromServer || computerRefusal(err)) return null
-  if (err.errorCode === 'chain_conflict') return 'conflict'
-  if (err.status === 404 || err.errorCode === 'not_initialized') return 'absent'
-  return err.status === 400 || err.status === 403 ? 'refused' : null
-}
-
-const isShutOut = (err: TeamHttpError) => computerRefusal(err) === 'device_not_allowed'
-const isSignInOver = (err: TeamHttpError) =>
-  err.fromServer && (err.status === 401 || err.errorCode === 'reauth_required')
-
-type TeamFailure = Extract<TeamActionResult, { ok: false }>
-
-function mapHttpError(err: TeamHttpError): TeamFailure {
-  if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
-  if (err.errorCode === 'rekey_pending')
-    return { ok: false, code: 'rekey_pending', message: err.message }
-  if (err.errorCode === 'restore_replay_mode') {
-    return { ok: false, code: 'restore_replay_mode', message: err.message }
-  }
-  if (err.errorCode === 'chain_conflict')
-    return { ok: false, code: 'chain_conflict', message: err.message }
-  if (err.errorCode === 'not_in_restore_mode') return { ok: false, code: 'restore_over' }
-  if (err.errorCode === 'last_lead') {
-    return { ok: false, code: 'last_lead', projectIds: err.projectIds, message: err.message }
-  }
-  const refusal = computerRefusal(err)
-  if (refusal) return { ok: false, code: refusal, message: err.message }
-  if (err.status === 401 || err.status === 403 || err.errorCode === 'commit_forbidden') {
-    return { ok: false, code: 'unauthorized', message: err.message }
-  }
-  if (err.status === 404) return { ok: false, code: 'not_found', message: err.message }
-  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'storage_full' }
-  return { ok: false, code: 'service', message: err.message ?? err.errorCode }
-}
-
-/** For asking and approving, where the server counts devices and open requests. */
-function mapDeviceError(err: TeamHttpError): TeamFailure {
-  if (err.errorCode === 'quota_exceeded') return { ok: false, code: 'device_limit' }
-  if (err.errorCode === 'rate_limited') return { ok: false, code: 'too_many_requests' }
-  return mapHttpError(err)
-}
-
 /**
  * For a list or a link that went back with a restored server. That numbers its versions on from
  * the one it has, and the record from the newest one, so no next version suits both.
@@ -478,11 +440,6 @@ function mapPublishError(
   const wentBack = accepted.has(objectKey(type, uuidToBytes(objectId)))
   const refused = err.errorCode === 'version_conflict' || err.status === 404
   return wentBack && refused ? { ok: false, code: 'list_rolled_back' } : mapHttpError(err)
-}
-
-/** The server says only that something is full. What was asked for tells what that is. */
-function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFailure {
-  return err.errorCode === 'quota_exceeded' ? { ok: false, code: full } : mapHttpError(err)
 }
 
 /** Whether time alone may bring what could not be read of a team. */
@@ -620,7 +577,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /** A team's files as read, with what a sync has changed in them since. */
-interface LocalTeam {
+export interface LocalTeam {
   secrets: StoredTeamSecrets | null
   /** The secrets are there and the keyring would not open them. */
   keysUnread: boolean
@@ -707,6 +664,9 @@ interface SyncPass {
   behind: boolean
   teamScope: ContentScope | null
   lists: Pick<StoredOfflineTeamCache, 'withdrawals' | 'activations'>
+  currentTables: number
+  resourceHeads: Record<string, number>
+  withdrawalHeads: Map<string, number>
   withdrawn: Map<string, TeamResourceWithdrawalInfo>
   /** By project, the resource versions its activation table turns on. */
   activeIn: Map<string, Set<string>>
@@ -877,9 +837,6 @@ async function openEnvelopes(
   return damaged
 }
 
-export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
-  `${r.scope}:${r.resourceId}:${r.version}`
-
 /** What the records of each type hold, from type 1 on. */
 const RECORD_KINDS = ['project-info', 'repo', 'resource', 'activations', 'withdrawals'] as const
 
@@ -959,19 +916,20 @@ function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
   return decodeWithdrawalList(encode(fields(merged), true)).entries
 }
 
-/**
- * A withdrawal list as read, or null for a scope without one. Where the user went on with an older
- * one, what this computer knows to be withdrawn stays so: a restore must not bring it back.
- */
+/** An accepted older list cannot undo withdrawals already known to this computer. */
 function withKnown(
   read: Published<WithdrawalEntry[]> | null,
   scope: PublishedRecords,
-  saved: StoredList<WithdrawalEntry> | undefined,
+  saved: StoredList<StoredWithdrawal> | undefined,
   objectId: string,
 ): Published<WithdrawalEntry[]> | null {
-  if (!read?.value || !scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  if (!scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  // Older clients kept number-only withdrawals without marking them after confirmation.
+  const carried = saved?.entries ?? []
+  for (const entry of carried) entry.digestHex ??= null
+  if (!read?.value) return read
   const known = new Map<string, WithdrawalEntry>()
-  for (const entry of [...(saved?.entries ?? []), ...read.value]) {
+  for (const entry of [...carried, ...read.value]) {
     const key = resourceKey(entry)
     if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
   }
@@ -984,37 +942,12 @@ function keepList<T>(
   key: string,
   read: Published<T[]> | null,
 ): boolean {
-  if (!read) {
-    delete store[key]
-    return true
-  }
-  if (read.value) store[key] = { source: read.source, entries: read.value }
-  return store[key]?.source === read.source
+  if (!read) delete store[key]
+  else if (read.value) store[key] = { source: read.source, entries: read.value }
+  return !read || store[key]?.source === read.source
 }
 
-/**
- * Notes in the lists which content each entry withdraws, as far as it was read here. A newer version
- * takes its place soon, and after a restore even its number, so what was noted once stays.
- */
-function noteDigests(
-  lists: StoredOfflineTeamCache['withdrawals'],
-  before: StoredOfflineTeamCache | undefined,
-  resources: readonly DecryptedResourceVersion[] = [],
-): void {
-  for (const [from, list] of Object.entries(lists)) {
-    const noted = before?.withdrawals[from]?.entries ?? []
-    const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
-    list.entries = list.entries.map((entry) => {
-      const known = seen.find((r) => r.digestHex && resourceKey(r) === resourceKey(entry))
-      return known ? { ...entry, digestHex: known.digestHex } : entry
-    })
-  }
-}
-
-/**
- * What a list withdrew of these versions before the user went on without them. Their digest covers
- * the number as well as the content, so it fits no other version, even one with the same text.
- */
+/** Earlier withdrawals by digest, which covers both version number and content. */
 function withdrawnBefore(
   secrets: StoredTeamSecrets | null,
   from: string,
@@ -1043,22 +976,15 @@ function addWithdrawn(
 /** Whether a record that went back pauses its scope. A skill that is only gone does not. */
 const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
 
-/** Whether a version of a skill or prompt is not one of those that went back or are gone. */
-const isLeft =
-  (items: readonly TeamRolledBackItem[]) =>
-  (r: { scope: TeamResourceScope; resourceId: string; version: number }): boolean =>
-    !items.some(
-      ({ kind, id, projectId, found }) =>
-        kind === 'resource' &&
-        id === r.resourceId &&
-        (projectId ? 'project' : 'team') === r.scope &&
-        r.version > found,
-    )
+function resourceRollback(items: readonly TeamRolledBackItem[], id: string, from: string | null) {
+  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === from)
+}
 
 /** Notes what the user agreed to go on with, for the checks that follow. */
 function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
   const accepted = (localState.acceptedVersions ??= {})
   const lists = secrets?.offlineCache
+  if (lists) noteDigests(lists, lists)
   for (const item of items) {
     const { kind, id, projectId, known, found } = item
     const name = recordName(projectId, RECORD_KINDS.indexOf(kind) + 1, id)
@@ -1067,16 +993,19 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  // A withdrawn version that is gone must not count against the one that gets its number next, but
-  // it stays withdrawn should it come back. Without its digest nothing can tell the two apart.
-  noteDigests(lists.withdrawals, lists)
-  const staysListed = isLeft(items)
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
+    // A replacement can already have the same number when only the lists went back.
+    const olderList = items.some(
+      (i) => i.kind === 'withdrawals' && (i.projectId ?? 'team') === from,
+    )
     list.entries = list.entries.filter((entry) => {
-      const { reason, mode, digestHex } = entry
-      if (staysListed(entry) || !digestHex) return true
-      const name = `${from}:${digestHex}`
+      const { reason, mode, scope, resourceId } = entry
+      const projectId = scope === 'team' ? null : from
+      if (!olderList && !resourceRollback(items, resourceId, projectId)) return true
+      entry.digestHex ??= null
+      if (!entry.digestHex) return true
+      const name = `${from}:${entry.digestHex}`
       if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
       return false
     })
@@ -1211,6 +1140,7 @@ function unreadProject(teamId: string, projectId: string): TeamProjectSummary {
 }
 
 export class TeamManager {
+  private readonly departures: DepartureCleanup
   private activeTeamId: string | null = null
   private keyringAvailable = true
   /** Why the alarms that stand were raised, by team and project. */
@@ -1232,6 +1162,7 @@ export class TeamManager {
   private readonly rekeyJitterMs: number
 
   constructor(private readonly options: TeamManagerOptions) {
+    this.departures = new DepartureCleanup(options)
     this.now = options.now ?? Date.now
     this.rekeyJitterMs = options.rekeyJitterMs ?? 3_000
   }
@@ -1377,11 +1308,12 @@ export class TeamManager {
   }
 
   /** Where this computer keeps what it has of each team it knows. */
-  teamDirs(): string[] {
+  teamDirs(scope?: MembershipScope): string[] {
     const { userDataPath } = this.options
     return [...this.details.keys()].flatMap((teamId) => {
       const account = this.accountOf(teamId)
       if (!account) return []
+      if (scope && !matchesMembership(scope, teamId, account)) return []
       return [teamDirPath(userDataPath, account.storageKey, account.accountId, teamId)]
     })
   }
@@ -2066,6 +1998,11 @@ export class TeamManager {
         if (needsRetry(summary)) waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
+        for (const id of this.departures.pendingFor(account)) {
+          void this.exclusive(id, () => this.departures.readState(account, id)).catch(() =>
+            this.retryLater(),
+          )
+        }
         if (waiting.has(account.instanceId)) void this.syncAccount(account, true)
       }
     }, RETRY_MS)
@@ -2095,13 +2032,15 @@ export class TeamManager {
       try {
         await this.exclusive(teamId, run)
       } catch (err) {
+        if (this.departures.pendingFor(account).length) this.retryLater()
         this.options.log.warn('Team sync failed', { teamId, error: String(err) })
       }
     }
     const showSaved = (teamId: string, connection: TeamConnection) =>
       each(teamId, async () => {
+        const local = await this.readLocal(account, teamId, 'saved')
+        if (local.localState.leftVoluntarily) return this.forgetTeam(teamId)
         this.teamInstances.set(teamId, instanceId)
-        const local = await this.readLocal(account, teamId)
         this.show(this.savedDetail(account, teamId, local, connection))
       })
 
@@ -2157,7 +2096,8 @@ export class TeamManager {
     } catch (err) {
       if (err instanceof ReceiptKeysUnreadError) {
         const local = await this.readLocal(account, teamId)
-        this.show(this.savedDetail(account, teamId, local, 'offline'))
+        if (!local.localState.leftVoluntarily)
+          this.show(this.savedDetail(account, teamId, local, 'offline'))
       }
       this.options.log.warn('Team sync failed', { teamId, error: String(err) })
       return mapProtocolError(err)
@@ -2170,12 +2110,19 @@ export class TeamManager {
     listed: readonly WireTeamSummary[] | null | undefined,
     recheck: Recheck | undefined,
   ): Promise<SyncOutcome> {
-    const local = await this.readLocal(account, teamId)
+    const local = await this.readLocal(account, teamId, 'sync')
     const { localState } = local
     const asSaved = (connection: TeamConnection, failure?: TeamFailure): SyncOutcome => ({
-      detail: this.savedDetail(account, teamId, local, connection),
+      detail: localState.leftVoluntarily
+        ? undefined
+        : this.savedDetail(account, teamId, local, connection),
       failure,
     })
+    if (localState.pendingLeave !== undefined) {
+      if (account.access === 'open') this.teamLists.set(account.instanceId, 'failed')
+      this.retryLater()
+      return asSaved('offline', { ok: false, code: 'network' })
+    }
 
     const ctx = await this.options.resolveTransport(account.instanceId)
     if (!ctx || ctx.accountId !== account.accountId) {
@@ -2196,6 +2143,7 @@ export class TeamManager {
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
     const meta = teams?.find((t) => t.id === teamId)
+    if (localState.leftVoluntarily && !pulled.ok) return {}
     if (!pulled.ok) {
       // A refusal alone says nothing about a removal: the account's own list has to agree.
       const out = isServerRefusal(pulled) && teams !== null && !meta
@@ -2220,7 +2168,7 @@ export class TeamManager {
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
         // A server that went back to a backup knows nobody who came after it, so its word counts
         // for no removal until that is over. Without an answer to that it does not either.
-        const restoring = await this.isRestoring(http, teams)
+        const restoring = await isRestoring(http, teams)
         if (restoring === null) return asSaved('offline', { ok: false, code: 'network' })
         if (restoring) {
           localState.missingInRestoreAt = this.now()
@@ -2257,6 +2205,7 @@ export class TeamManager {
     const replay = await this.acceptTeamChain(ctx, teamId, localState, chain)
     if (!replay) return asSaved('online')
     localState.removedInfo = null
+    delete localState.leftVoluntarily
     delete localState.missingInRestoreAt
     const checking = new Set(
       recheck
@@ -2300,22 +2249,6 @@ export class TeamManager {
   }
 
   /**
-   * Whether the server is being restored from a backup. It says so with a team of this account, or
-   * when it is asked to make one: without a name nothing comes of that either way. Null when its
-   * answer settles nothing.
-   */
-  private async isRestoring(
-    http: TeamHttpClient,
-    teams: readonly WireTeamSummary[] | null,
-  ): Promise<boolean | null> {
-    if (teams?.some((team) => team.restoreReplayMode)) return true
-    const res = await http.tryToWrite()
-    if (res.ok || !res.fromServer) return null
-    if (res.errorCode === 'restore_replay_mode') return true
-    return res.status === 400 ? false : null
-  }
-
-  /**
    * Whether this account's last place in a project was that of a plain member, by the checked
    * record. The keys that a lead holds may be the only ones left, and so may those of a project
    * whose record says nothing.
@@ -2332,6 +2265,43 @@ export class TeamManager {
     const me = bytesToHex(uuidToBytes(ctx.accountId))
     const place = [...project.statesBySeq.values()].findLast((state) => state.members.has(me))
     return place !== undefined && place.members.get(me)!.role !== 1
+  }
+
+  async leave(input: LeaveMembershipInput): Promise<LeaveMembershipResult> {
+    const { teamId, projectId, instanceId, myAccountId } = input
+    const detail = this.details.get(teamId)
+    const resolved = await this.resolveTeamContext(teamId)
+    if (
+      !detail ||
+      !resolved ||
+      detail.summary.instanceId !== instanceId ||
+      detail.summary.myAccountId !== myAccountId ||
+      !matchesMembership(input, teamId, resolved.ctx)
+    ) {
+      return { ok: false, code: 'unauthorized' }
+    }
+    const { ctx, http } = resolved
+    const local = projectId === null ? null : await this.readLocal(ctx, teamId)
+    if (local?.keysUnread) return { ok: false, code: 'keyring_unavailable' }
+    const left = await this.departures.request(ctx, http, input)
+    if (!left.ok) {
+      const pending = (await this.departures.readState(ctx, teamId)).pendingLeave
+      if (pending) this.show(withoutProject(detail, pending))
+      // A frozen team can also answer 404. Use the usual restore and membership checks.
+      if (pending !== undefined || left.code === 'not_found' || left.code === 'network')
+        await this.syncTeam(instanceId, teamId)
+      return left
+    }
+    if (input.confirmedEmptyProjects === null) return left
+    const cleaned = await this.departures.confirmed(ctx, teamId, projectId)
+    if (!cleaned) this.retryLater()
+    if (projectId === null) {
+      this.forgetTeam(teamId)
+      this.emit()
+    } else {
+      this.show(withoutProject(detail, projectId))
+    }
+    return cleaned ? left : { ...left, cleanupPending: true }
   }
 
   /** Forgets a team this account or computer is no longer in, except for the notice of it. */
@@ -2488,9 +2458,14 @@ export class TeamManager {
     let { replay } = read
     const meta = teams?.find((t) => t.id === teamId)
     let last = this.lastDetail(ctx, teamId, secrets)
-    if (last && recheck?.accepted) {
+    const accepted = recheck?.accepted
+    if (last && accepted) {
       // The older version may be one that does not open here. The newer one is no copy of it.
-      last = { ...last, resources: last.resources.filter(isLeft(recheck.accepted)) }
+      const resources = last.resources.filter((r) => {
+        const rollback = resourceRollback(accepted, r.resourceId, r.projectId)
+        return !rollback || r.version <= rollback.found
+      })
+      last = { ...last, resources }
     }
     const missing: TeamHttpError[] = []
     const restoring = teams
@@ -2589,6 +2564,9 @@ export class TeamManager {
         withdrawals: { ...secrets?.offlineCache?.withdrawals },
         activations: { ...secrets?.offlineCache?.activations },
       },
+      currentTables: 0,
+      resourceHeads: {},
+      withdrawalHeads: new Map(),
       withdrawn: new Map(),
       activeIn: new Map(),
       resources: [],
@@ -2668,8 +2646,14 @@ export class TeamManager {
       const { userDataPath, leftProject } = this.options
       const dir = teamDirPath(userDataPath, ctx.storageKey, ctx.accountId, teamId)
       const listed = new Set(projectsRes.data.projects.map(({ id }) => id))
+      const held = localState.unconfirmedProjectLeaves
+      if (held) localState.unconfirmedProjectLeaves = held.filter((id) => !listed.has(id))
       for (const projectId of Object.keys(localState.projectChains)) {
         if (listed.has(projectId)) continue
+        if (held?.includes(projectId)) {
+          this.options.holdProject?.(dir, projectId)
+          continue
+        }
         leftProject?.(teamId, projectId, dir)
         const { activations, withdrawals } = pass.lists
         const kept = [secrets?.projectKeys ?? {}, activations, withdrawals]
@@ -2770,8 +2754,11 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
-        secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
+        const { resourceHeads } = pass
+        const cache = { detail: withoutCodes(detail), resourceHeads, ...pass.lists }
+        const complete = !!projectRows && pass.currentTables === projects.length
+        noteDigests(cache, secrets.offlineCache, complete, pass.withdrawalHeads)
+        secrets.offlineCache = cache
       }
       await this.saveSecrets(ctx, teamId, secrets)
     }
@@ -2779,18 +2766,14 @@ export class TeamManager {
     return { detail: applyLocks(detail, localState), behind: pass.behind }
   }
 
-  private async readLocal(account: TeamAccountContext, teamId: string): Promise<LocalTeam> {
-    const { userDataPath, cipher } = this.options
-    const { storageKey, accountId } = account
-    const localState = await readTeamState(userDataPath, storageKey, accountId, teamId)
-    try {
-      const secrets = await readTeamSecrets(userDataPath, storageKey, accountId, teamId, cipher)
-      return { secrets, keysUnread: false, localState }
-    } catch (err) {
-      if (!(err instanceof KeyringUnavailableError)) throw err
-      await this.refreshKeyringStatus()
-      return { secrets: null, keysUnread: true, localState }
-    }
+  private async readLocal(
+    account: TeamAccountContext,
+    teamId: string,
+    mode: 'use' | 'saved' | 'sync' = 'use',
+  ): Promise<LocalTeam> {
+    const local = await this.departures.readLocal(account, teamId, mode)
+    if (local.keysUnread) await this.refreshKeyringStatus()
+    return local
   }
 
   /** Saves the team's keys. `unread`: the ones saved before would not open, and are kept aside. */
@@ -2952,8 +2935,10 @@ export class TeamManager {
   ): TeamDetailSnapshot {
     const { secrets, localState } = local
     if (localState.removedInfo) return this.removedDetail(account, teamId, localState)
-    const last =
-      this.lastDetail(account, teamId, secrets) ?? this.emptyDetail(account, teamId, localState)
+    const cached = localState.pendingLeave
+      ? secrets?.offlineCache?.detail
+      : this.lastDetail(account, teamId, secrets)
+    const last = cached ?? this.emptyDetail(account, teamId, localState)
     const pending = secrets?.pendingEnrollment
     return applyLocks(
       {
@@ -3670,6 +3655,13 @@ export class TeamManager {
     const { http, teamId, localState } = pass
     const { projectId } = scope
     if (isLocked(localState, projectId, pass.checking)) return kept
+    // A list can carry earlier stops. Use the first publication since our last verified list.
+    const from = projectId ?? 'team'
+    const saved = pass.secrets?.offlineCache?.withdrawals[from]
+    const first = Number(saved?.source.split(':')[0] ?? 0) + 1
+    const key = objectKey(5, uuidToBytes(projectId ?? teamId))
+    const stop = scope.accepted.has(key) ? undefined : scope.publications.get(key)?.get(first)
+    if (stop) pass.withdrawalHeads.set(from, stop.previous[0])
     const res = projectId
       ? await http.listProjectResources(teamId, projectId)
       : await http.listTeamResources(teamId)
@@ -3711,12 +3703,11 @@ export class TeamManager {
         return null
       }
       return this.tryDecryptResourceVersion(
-        pass.team.statesBySeq,
+        pass,
         scope.projectStates,
         resourceId,
         res.data,
         scope.keys,
-        localState,
         projectId ? 'project' : 'team',
         projectId ?? null,
         version === undefined,
@@ -3861,6 +3852,8 @@ export class TeamManager {
       }
 
       const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
+      const olderTable = scope.accepted.has(objectKey(4, uuidToBytes(projectId)))
+      if (!table || (table.value && !olderTable)) pass.currentTables++
       const tableRead = keepList(lists.activations, projectId, table)
       const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
       const withdrawalsRead = keepList(
@@ -4350,16 +4343,17 @@ export class TeamManager {
   }
 
   private tryDecryptResourceVersion(
-    teamStatesBySeq: Map<number, State>,
+    pass: SyncPass,
     projStatesBySeq: Map<number, State> | undefined,
     resourceId: string,
     item: WireObjectRecord,
     keysByEpoch: Record<string, string>,
-    localState: StoredTeamState,
     scope: 'team' | 'project',
     projectId: string | null,
     enforceWatermark: boolean,
   ): DecryptedResourceVersion | { seen: number; found: number } | null {
+    const { localState, team } = pass
+    const teamStatesBySeq = team.statesBySeq
     try {
       const header = fromBase64(item.header)
       const ciphertext = fromBase64(item.ciphertext)
@@ -4397,6 +4391,8 @@ export class TeamManager {
         dek.fill(0)
       }
       const decoded = decodeResourceVersion(plain)
+      const digestHex = bytesToHex(objectDigest(header, ciphertext))
+      pass.resourceHeads[digestHex] = (resolved.projectHead ?? resolved.teamHead)[0]
       return {
         resourceId,
         scope,
@@ -4406,7 +4402,7 @@ export class TeamManager {
         body: decoded.body,
         summary: decoded.summary ?? null,
         version: verified.ctx.version,
-        digestHex: bytesToHex(objectDigest(header, ciphertext)),
+        digestHex,
         authorDeviceId: bytesToUuid(verified.signer),
         createdAt: item.createdAt ?? new Date().toISOString(),
         active: false,
@@ -7500,11 +7496,15 @@ export class TeamManager {
   ): Promise<TeamProjectScope | null> {
     const account = this.accountOf(teamId)
     if (!account) return null
-    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId)
+    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId, 'saved')
+    if (localState.pendingLeave === null || localState.pendingLeave === projectId) return null
+    if (localState.unconfirmedProjectLeaves?.includes(projectId)) return null
+    if (localState.pendingLeave) pull = false
     const resolved = await this.resolveTeamContext(teamId)
     const open = resolved?.ctx.accountId === account.accountId ? resolved : null
     const device = secrets?.device ?? null
-    const detail = this.details.get(teamId) ?? null
+    const detail =
+      (localState.pendingLeave ? secrets?.offlineCache?.detail : this.details.get(teamId)) ?? null
     const scope: TeamProjectScope = {
       account,
       ctx: open?.ctx ?? null,
@@ -7742,4 +7742,4 @@ export class TeamManager {
   }
 }
 
-export { isTeamManager }
+export { isTeamManager, resourceKey }

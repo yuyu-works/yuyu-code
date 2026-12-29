@@ -1,8 +1,14 @@
+import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
+import * as choiceMenu from '../../../entry/src/main/ets/state/ChoiceMenuModel.ts';
+import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import * as removalText from '../../../entry/src/main/ets/yuyu/YuyuBotRemovalText.ts';
 import * as extText from '../../../entry/src/main/ets/yuyu/YuyuExtensionChangeText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -18,12 +24,9 @@ import {
 import { parseProjectMcpEntry } from '../../../entry/src/main/ets/state/RequestProtocol.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
-const noopTracker = class {
-  isGroupPending() { return false; }
-  isShowingSpinner() { return false; }
-  pendingKeyForGroup() { return ''; }
-  dispose() {}
-  async run(_k, fn, opts) { try { await fn(); } catch (err) { opts?.onError?.(err, false); } }
+const botActions = {
+  isBotActionBusy: () => false,
+  async runBotAction(_key, _lead, _lang, action) { await action(); return true; },
 };
 
 const palette = {
@@ -37,9 +40,11 @@ const palette = {
 };
 
 const parts = {
-  ...kit,
-  ...serverCopy,
+  ...kit, ownAnswers, ...requestFeedback,
+  ...serverCopy, ...botFeedback,
+  ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...extText,
+  ...removalText,
   yuyuUiCopy,
   formatFileCount,
   botAsksText,
@@ -48,7 +53,8 @@ const parts = {
   scaledFont: (size) => size,
   resolveProtectedPalette: () => palette,
   stringsFor: (lang) => ({ language: lang }),
-  PendingActionTracker: noopTracker,
+  PendingActionTracker,
+  ...load('components/ChoiceMenu.ets', choiceMenu),
   showAppToast: () => {},
   openGuardedExternalLink: () => {},
   formatReportSubmitError: () => 'Report failed',
@@ -204,7 +210,7 @@ test('files: BotChannelReplyCard decodes and lists file name, size, kind, proble
   assert.deepEqual(sent, [{ replyId: 'rep-files', send: true, shown: ['files'] }]);
 });
 
-test('tools & item 11: BotChangeCard and RequestDock render before/after diff, uninstalled tools, folded roleMarkdown, block unlisted diffs, and send shown=["tools"]', async () => {
+test('tools & item 11: BotChangeCard and RequestDock render before/after diff, uninstalled tools, folded roleMarkdown, block unlisted diffs, and send shown=["tools"]', async (t) => {
   const longRole = Array.from({ length: 12 }, (_, i) => `# Rule line ${i + 1}`).join('\n');
   const wireBase = {
     name: 'OpsBot', handle: 'ops', description: 'Same desc',
@@ -239,6 +245,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
   const store = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     hostById: () => ({ id: 'h1', name: 'Mac' }),
+    ...botActions,
     botById: () => undefined,
     botAvatarUrl: () => '',
     agentNameForHost: (_h, id) => id === 'codex' ? 'Codex' : id,
@@ -276,9 +283,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
     id: 'bc-upd', entryId: 'bc-upd', kind: 'bot_change', calm: false, answeredInline: false, closesOnExpire: true,
     entry: { id: 'bc-upd', kind: 'bot_change', createdAt: 1, botChange: updateEntry },
   };
-  const realNowTools = Date.now;
-  let clockTools = 200_000;
-  Date.now = () => clockTools;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 200_000 });
   const bcSight = new kit.TargetSight();
   try {
     const dock = open(RequestDock, {
@@ -286,6 +291,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
       requests: [dockReq], online: true, palette, lang: 'zh-CN', inSheet: false,
     });
     assert.match(textOn(dock), /会从电脑上卸载/);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
     assert.doesNotMatch(textOn(dock), /Rule line 12/);
     assert.ok(!controls(dock).some((c) => c.label === 'check 更新'), 'blocked while card out of sight');
     assert.ok(controls(dock).some((c) => c.label.includes('打开')), 'offers Open while card out of sight');
@@ -294,13 +300,13 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
     await press(dock, '打开看全文');
     assert.match(textOn(dock), /Rule line 12/);
     assert.ok(!controls(dock).some((c) => c.label === 'check 更新'), 'Confirm must be disabled during post-expand cooldown');
-    clockTools += kit.SECOND_TAP_MS + 10;
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
     await press(dock, 'check 更新');
     assert.deepEqual(answers, [{ entryId: 'bc-upd', decision: 'confirm', shown: ['tools'] }]);
     dock.aboutToDisappear?.();
   } finally {
     bcSight.forget();
-    Date.now = realNowTools;
+    t.mock.timers.reset();
   }
 
   // 3. Unlisted diff blocks confirm and warns "这台手机看不懂的内容"
@@ -344,7 +350,7 @@ test('tools & item 11: BotChangeCard and RequestDock render before/after diff, u
   assert.match(textOn(createCard), /技能 · Deploy Skill/);
 });
 
-test('handoff: BotTargetAccessCard and RequestDock render target Bot, fold long handoff text, offer only Allow once + Deny, and send shown=["handoff"]', async () => {
+test('handoff: BotTargetAccessCard and RequestDock render target Bot, fold long handoff text, offer only Allow once + Deny, and send shown=["handoff"]', async (t) => {
   const longText = Array.from({ length: 12 }, (_, i) => `Task detail line ${i + 1}`).join('\n');
   const entry = parseBotTargetAccessEntry({
     id: 'ta-ho',
@@ -400,19 +406,17 @@ test('handoff: BotTargetAccessCard and RequestDock render target Bot, fold long 
   assert.match(textOn(dock), /ReleaseBot \(@release\)/);
   assert.doesNotMatch(textOn(dock), /Task detail line 12/);
   assert.ok(!controls(dock).some((c) => c.label.includes('始终允许')));
-  const realNowHo = Date.now;
-  let clockHo = 210_000;
-  Date.now = () => clockHo;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 210_000 });
   try {
     await press(dock, '打开看全文');
     assert.match(textOn(dock), /Task detail line 12/);
     assert.ok(!controls(dock).some((c) => c.label.includes('允许一次')), 'Allow once must be disabled during post-expand cooldown');
-    clockHo += kit.SECOND_TAP_MS + 10;
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
     await press(dock, '允许一次');
     assert.deepEqual(answers, [{ entryId: 'ta-ho', decision: 'allow_once', shown: ['handoff'] }]);
     dock.aboutToDisappear?.();
   } finally {
-    Date.now = realNowHo;
+    t.mock.timers.reset();
   }
 });
 
@@ -445,7 +449,7 @@ test('folderTrust: ProjectMcpCard and RequestDock render agent trust title/body,
   const dockAnswers = [];
   const store = {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
-    async answerProjectMcp(_s, entryId, decision, shown) { dockAnswers.push({ entryId, decision, shown }); },
+    async answerProjectMcp(_s, entryId, decision, shown) { dockAnswers.push({ entryId, decision, shown }); return {}; },
   };
   const dockReq = {
     id: 'pm-ft', entryId: 'pm-ft', kind: 'project_mcp', calm: true, answeredInline: false, closesOnExpire: false,
@@ -570,6 +574,7 @@ function makeBotChangeStore(answers) {
   return {
     textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
     hostById: (id) => ({ id, name: id === 'h2' ? 'Build Box' : 'Mac' }),
+    ...botActions,
     botById: () => undefined,
     botAvatarUrl: () => '',
     agentNameForHost: (_h, id) => id === 'codex' ? 'Codex' : id,
@@ -841,6 +846,7 @@ test('botGrantDisplayLabel resolves hosts strictly by ID across all 4 views, nev
       'h-mac': [{ hostId: 'h-peer', name: 'Linux Peer', platform: 'linux', online: true, isSelf: false, projects: [{ path: '/srv/peer', name: 'Peer API' }] }],
     },
     hostProjectsByHost: {},
+    ...botActions,
     botById: () => undefined,
     botAvatarUrl: () => '',
     agentNameForHost: (_h, id) => id,
@@ -948,6 +954,7 @@ test('SSH grants look up real server name by serverId and fall back to serverId 
         { id: 'srv-ip', alias: '  ', host: '10.0.0.9', port: 22, username: 'ops', groups: [], tier: 'standard', note: '' },
       ],
     },
+    ...botActions,
     botById: () => undefined,
     botAvatarUrl: () => '',
     agentNameForHost: (_h, id) => id,
@@ -1018,6 +1025,7 @@ test('visibleInlineText replaces newlines with ↵ while marking hidden/bidi cha
     sshServersByHost: {
       'h-mac': [{ id: 'srv-1', alias: 'Prod\r\n读取\u202E', host: '10.0.0.1', port: 22, username: 'ops', groups: [], tier: 'production', note: '' }],
     },
+    ...botActions,
     botById: () => undefined,
     botAvatarUrl: () => '',
     agentNameForHost: (_h, id) => id,
@@ -1192,6 +1200,8 @@ for (const [name, menu, binding] of [
     page.hostId = 'home';
     page.strings = { language: 'en' };
     page.store = {
+      ...botActions,
+      isHostConnected: () => true,
       botTargetsByHost: { home: [
         { hostId: 'home', name: 'Home', isSelf: true, projects: [project] },
         { hostId: 'peer', name: 'Peer', isSelf: false, projects: [project] },
@@ -1202,7 +1212,9 @@ for (const [name, menu, binding] of [
     page[binding] = () => ({ project: { ...project, hostId: 'peer' } });
     page.build = page[menu];
     const options = controls(page).filter((c) => c.label.includes('app ('));
-    assert.deepEqual(options.map((c) => c.label), ['app (Home)', '✓ app (Peer)']);
+    assert.deepEqual(options.map((c) => c.label), ['app (Home)', 'app (Peer)']);
+    const projects = all(page, 'MenuItem').map((item) => item.accessibilityText[0]).filter((s) => s.includes('app ('));
+    assert.deepEqual(projects, ['app (Home)', 'app (Peer), selected']);
     for (const option of options) option.press();
     assert.deepEqual(saved.map((p) => [p.hostId, p.path]), [[null, project.path], ['peer', project.path]]);
   });
@@ -1304,5 +1316,61 @@ test('extra grant fields stay visible as unlisted changes on both approval surfa
       assert.ok(controls(view).some(c => c.label.includes('拒绝')));
       assert.ok(!controls(view).some(c => /允许|应用|确认修改/.test(c.label)));
     }
+  }
+});
+
+test('project removal lists the computer and each project, with only Deny on the phone', async () => {
+  const entry = parseBotTargetAccessEntry({
+    id: 'remove', hostId: null, hostName: 'Desk\nMac', botName: 'Helper', requestedFolder: true,
+    requestedProjectPath: '/work/a', requestedProjectName: 'A', unregisterProjectOnly: true,
+    availableProjects: [{ path: '/work/a', name: 'A' }, { path: '/work/b', name: 'B\u202e' }],
+  });
+  assert.equal(entry.unregisterProjectOnly, true);
+  const answers = [];
+  const store = {
+    textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
+    async answerBotTargetAccess(...args) { answers.push(args); },
+  };
+  const raw = { id: 'remove', kind: 'bot_target_access', createdAt: 1, botTargetAccess: entry };
+  const request = { id: 'remove', entryId: 'remove', kind: raw.kind, calm: false, answeredInline: false,
+    closesOnExpire: true, entry: raw };
+  const card = open(BotTargetAccessCard, {
+    store, fullSessionId: 'h1/s1', entry, online: true, palette, lang: 'zh-CN',
+  });
+  const dock = open(RequestDock, {
+    store, sessionId: 'h1/s1', hostId: 'h1', hostName: 'Mac',
+    requests: [request], online: true, palette, lang: 'zh-CN', inSheet: true,
+  });
+  for (const page of [card, dock]) {
+    const text = textOn(page);
+    assert.match(text, /从侧栏移除项目/);
+    assert.match(text, /Desk↵Mac/);
+    assert.equal(text.split('/work/a').length, 2);
+    assert.match(text, /\/work\/b/);
+    assert.match(text, /文件.*会话.*电脑/);
+    assert.doesNotMatch(text, /允许|授权|访问|\u202e|2 个项目/);
+    await press(page, '拒绝');
+    page.lang = 'en';
+    assert.match(textOn(page), /Remove projects from the sidebar/);
+    assert.match(textOn(page), /Review on the computer/);
+    page.aboutToDisappear?.();
+  }
+  assert.deepEqual(answers.map(args => args.slice(0, 3)), [
+    ['h1/s1', 'remove', 'decline'], ['h1/s1', 'remove', 'decline'],
+  ]);
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  assert.match(openRequestHeadline(request, '', '', 'en'), /Remove projects from the sidebar/);
+  const { extractPendingAsk } = await import('../../../entry/src/main/ets/state/BotHelpers.ts');
+  assert.match(extractPendingAsk('h1', 's1', { entries: [raw] }).headline, /Remove projects from the sidebar/);
+  const { parseBotView } = await import('../../../entry/src/main/ets/state/BotProtocol.ts');
+  const bot = parseBotView({ id: 'b', name: 'Helper', grantAsks: [
+    { sessionId: 's', entryId: 'a', unregisterProjectOnly: true },
+    { sessionId: 's', entryId: 'b' },
+  ] }, 'h1');
+  assert.equal(bot.grantAsks[0].unregisterProjectOnly, true);
+  assert.ok(!bot.grantAsks[1].unregisterProjectOnly);
+  for (const [decision, expected] of [['allow_permanent', /Removed from the sidebar/], ['decline', /Project removal declined/]]) {
+    card.entry = parseBotTargetAccessEntry({ id: 'remove', unregisterProjectOnly: true, outcome: { decision } });
+    assert.match(textOn(card), expected);
   }
 });

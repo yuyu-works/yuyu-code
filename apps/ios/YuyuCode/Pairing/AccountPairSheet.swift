@@ -214,7 +214,7 @@ struct AccountPairingAlert {
   var title: Text {
     let model = UIDevice.current.model
     return switch failure {
-    case .storage: Text("The pairing could not be stored on this device.", tableName: "Yuyu")
+    case .storage, .outOfSpace: Text("The pairing could not be stored on this device.", tableName: "Yuyu")
     case .rejected: Text("\(name) did not add this \(model).")
     case .void: Text("\(name) did not add this \(model).")
     case .otherAccount: Text("\(name) belongs to another Kettu account")
@@ -225,6 +225,7 @@ struct AccountPairingAlert {
   var message: Text {
     let model = UIDevice.current.model
     return switch failure {
+    case .outOfSpace: Text("Free up space on this device and try again.", tableName: "Yuyu")
     case .storage:
       Text(
         "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
@@ -234,6 +235,7 @@ struct AccountPairingAlert {
     case .busy, .coolingDown: Text("\(name) is answering another request. Try again in a moment.")
     case .updateClient: Text("Update Kettu on this \(model) to pair with \(name).")
     case .updateHost: Text("Update Kettu on \(name) to pair with this \(model).")
+    case .notSaved: Text("This \(model) couldn't save the pairing.")
     case .otherAccount: Text("Sign in with that account to use it.")
     case .wrongAccount, .hostOffline, .unreachable:
       if let origin = ownRelayOrigin {

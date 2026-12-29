@@ -3,8 +3,10 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { isNoteOnlyReview, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
+import { AnswerPause, isNoteOnlyReview, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
+  AskedRequest,
+  DockEntry,
   HandedDocument,
   RoundView,
   TaskNeedSummary,
@@ -13,12 +15,16 @@ import type {
   WorkflowStep,
 } from '@yuyu/kit';
 import { resolveProtectedPalette } from '../theme/Palette';
+import { HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
   blockedReasonText,
   workflowCopy,
 } from '../theme/WorkflowStrings';
+import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -30,16 +36,20 @@ export function taskNeedKey(need: TaskNeedSummary): string {
 export struct TaskDock {
   @Prop @Watch('onTaskViewChange') taskView: TaskViewSummary;
   /** The item it shows, by its key. The page may set it, too, to open another. */
-  @Link @Watch('dropOldNote') shownNeed: string;
-  @Prop hostId: string = '';
+  @Link @Watch('onTaskViewChange') shownNeed: string;
+  @Prop @Watch('onTaskViewChange') hostId: string = '';
   @Prop hostOnline: boolean = true;
   @Prop busy: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  onReview?: (roundId: string, approve: boolean, note?: string) => void;
-  onAnswer?: (roundId: string, outcome: string, note?: string) => void;
+  /** How these needs came to stand here; read once, when the dock comes up. */
+  arrival: DockEntry = 'asked';
+  onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
+  onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   onRetryStep?: (stepId: string, note?: string) => void;
+  /** Someone else takes over a step that is stuck. */
+  onPickAgent?: (stepId: string) => void;
   onCancelTask?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenDocument?: (artifactId: string, version: number, title: string, reviewRoundId?: string) => void;
@@ -47,14 +57,46 @@ export struct TaskDock {
   @State noteText: string = '';
   /** The item the note was written for, so it is never sent with the answer to another. */
   private noteNeed: string = '';
+  private noteRevision: number = 0;
   /** Where the item on screen was last, for the next to take its place once it is answered. */
   private shownAt: number = 0;
+  /** Newly shown or switched task dock buttons wait a moment before taking taps; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @StorageProp(KEYBOARD_UP_KEY) @Watch('onKeyboardChanged') keyboardUp: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private lastTaskId: string = '';
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+  });
 
   aboutToAppear(): void {
+    this.lastTaskId = `${this.hostId}/${this.taskView.summary.id}`;
+    this.pause.setActive(this.hostForeground);
+    this.pause.comeUp(this.arrival, this.keyboardUp);
     this.onTaskViewChange();
   }
 
+  aboutToDisappear(): void {
+    this.pause.dispose();
+  }
+
+  onKeyboardChanged(): void {
+    if (!this.keyboardUp) this.pause.keyboardGone();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
   onTaskViewChange(): void {
+    const taskKey = `${this.hostId}/${this.taskView.summary.id}`;
+    if (this.lastTaskId.length > 0 && taskKey !== this.lastTaskId) {
+      this.lastTaskId = taskKey;
+      this.shownAt = 0;
+      this.noteNeed = '';
+      this.noteText = '';
+      this.pause.leave();
+    }
     this.dropOldNote();
   }
 
@@ -66,9 +108,31 @@ export struct TaskDock {
     if (key.length > 0 && key !== this.shownNeed) {
       this.shownNeed = key;
     }
-    if (key === this.noteNeed) return;
-    this.noteNeed = key;
-    this.noteText = '';
+    this.pauseIfMoved();
+    const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
+    if (owner === this.noteNeed) return;
+    this.noteNeed = owner;
+    this.editNote('');
+  }
+
+  private askedNow(): AskedRequest | undefined {
+    const list = this.items();
+    if (list.length === 0) return undefined;
+    const item = list[this.shownIndex()];
+    // Answering one step on a task page never skips the pause for the next step.
+    return { key: `${this.hostId}/${this.taskView.summary.id}\n${taskNeedKey(item)}`, answers: [] };
+  }
+
+  private pauseIfMoved(): void {
+    this.pause.show(this.askedNow());
+  }
+
+  private stepByHand(delta: number): void {
+    const list = this.items();
+    if (list.length <= 1 || this.pause.comesUp) return;
+    this.pause.choose();
+    this.showAt((this.shownIndex() + delta + list.length) % list.length);
+    this.pauseIfMoved();
   }
 
   private showAt(index: number): void {
@@ -78,9 +142,7 @@ export struct TaskDock {
     this.shownAt = index;
     if (key === this.shownNeed) return;
     this.shownNeed = key;
-    this.noteNeed = key;
-    // A note belongs to the step it was written for.
-    this.noteText = '';
+    this.dropOldNote();
   }
 
   private shownIndex(): number {
@@ -97,12 +159,6 @@ export struct TaskDock {
   private current(): TaskNeedSummary | undefined {
     const list = this.items();
     return list.length === 0 ? undefined : list[this.shownIndex()];
-  }
-
-  private turnPage(by: number): void {
-    const list = this.items();
-    if (list.length === 0) return;
-    this.showAt((this.shownIndex() + by + list.length) % list.length);
   }
 
   /** The need on screen as a list of one, or empty when nothing waits. */
@@ -178,7 +234,32 @@ export struct TaskDock {
   }
 
   private fullSessionId(raw: string): string {
-    return raw.includes('/') ? raw : `${this.hostId}/${raw}`;
+    return raw.startsWith(this.hostId + '/') ? raw : `${this.hostId}/${raw}`;
+  }
+
+  private needIdentity(item: TaskNeedSummary): string {
+    return JSON.stringify([this.hostId, this.taskView.summary.id, item]);
+  }
+
+  private canAnswer(identity: string): boolean {
+    const item = this.current();
+    return this.hostForeground && this.hostOnline && !this.busy && !this.answersWait &&
+      item !== undefined && this.needIdentity(item) === identity;
+  }
+
+  private editNote(text: string): void {
+    this.noteRevision++;
+    this.noteText = text;
+  }
+
+  private async answerRound(item: TaskNeedSummary, choice: boolean | string): Promise<void> {
+    if (!item.roundId || this.busy || !this.hostOnline || this.shownNeed !== taskNeedKey(item)) return;
+    const revision = this.noteRevision;
+    const note = this.noteText.trim() || undefined;
+    const sent = typeof choice === 'boolean' ? await this.onReview?.(item.roundId, choice, note) :
+      await this.onAnswer?.(item.roundId, choice, note);
+    // The user can change the note or move to another round while the answer is in flight.
+    if (sent && this.noteRevision === revision) this.editNote('');
   }
 
   private clearNote(): string | undefined {
@@ -194,9 +275,9 @@ export struct TaskDock {
         ForEach(
           this.shownNeeds(),
           (item: TaskNeedSummary) => {
-            this.DockContent(item);
+            this.DockContent(item, this.needIdentity(item));
           },
-          (item: TaskNeedSummary): string => JSON.stringify(item),
+          (item: TaskNeedSummary): string => this.needIdentity(item),
         );
       }
       .width('100%')
@@ -213,7 +294,7 @@ export struct TaskDock {
   }
 
   @Builder
-  private DockContent(item: TaskNeedSummary) {
+  private DockContent(item: TaskNeedSummary, identity: string) {
     Column({ space: 10 }) {
       // Header + pager
       Row({ space: 8 }) {
@@ -236,7 +317,7 @@ export struct TaskDock {
             .borderRadius(12)
             .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => {
-              this.showAt((this.shownIndex() - 1 + this.items().length) % this.items().length);
+              this.stepByHand(-1);
             });
 
             Text(`${this.shownIndex() + 1}/${this.items().length}`)
@@ -252,7 +333,7 @@ export struct TaskDock {
             .borderRadius(12)
             .backgroundColor(this.approvalPalette().subtle)
             .onClick((): void => {
-              this.showAt((this.shownIndex() + 1) % this.items().length);
+              this.stepByHand(1);
             });
           }
           .alignItems(VerticalAlign.Center);
@@ -332,7 +413,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.noteText = val; });
+          .onChange((val: string): void => { this.editNote(val); });
 
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
@@ -348,38 +429,38 @@ export struct TaskDock {
           .layoutWeight(1)
           .borderRadius(11)
           .backgroundColor(this.approvalPalette().subtle)
-          .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
+          .enabled(this.hostOnline && !this.busy && !this.answersWait && item.roundId !== undefined)
           .onClick((): void => {
-            if (this.onReview !== undefined && item.roundId !== undefined) {
-              this.onReview(item.roundId, false, this.clearNote());
-            }
+            if (!this.canAnswer(identity)) return;
+            void this.answerRound(item, false);
           });
 
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
               if (this.busy) {
-                TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 12 });
+                TurnDots({ phase: 'chase', color: this.approvalPalette().onFill, dotGridSize: 12 });
               } else {
-                YuyuIcon({ icon: 'check', iconSize: 14, tint: '#FFFFFF' });
+                YuyuIcon({ icon: 'check', iconSize: 14, tint: this.approvalPalette().onFill });
               }
               Text(workflowCopy(this.lang).reviewApprove)
                 .fontSize(13.5)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.approvalPalette().onFill);
             }
           }
           .height(38)
           .layoutWeight(1.3)
           .borderRadius(11)
           .backgroundColor(this.approvalPalette().control)
-          .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
+          .enabled(this.hostOnline && !this.busy && !this.answersWait && item.roundId !== undefined)
           .onClick((): void => {
-            if (this.onReview !== undefined && item.roundId !== undefined) {
-              this.onReview(item.roundId, true, this.clearNote());
-            }
+            if (!this.canAnswer(identity)) return;
+            void this.answerRound(item, true);
           });
         }
-        .width('100%');
+        .width('100%')
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+        .onAreaChange((): void => this.pause.buttonsMoved());
       } else if (item.kind === 'person') {
         if ((this.stepOf(item.stepId)?.prompt ?? '').length > 0) {
           Text(this.stepOf(item.stepId)!.prompt)
@@ -397,7 +478,7 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.noteText = val; });
+          .onChange((val: string): void => { this.editNote(val); });
 
         if (this.outcomesForStep(item.stepId).length > 0) {
           Flex({ wrap: FlexWrap.Wrap }) {
@@ -408,40 +489,42 @@ export struct TaskDock {
                   Text(workflowOutcomeName(this.taskView, item.stepId ?? '', oc.name, this.lang))
                     .fontSize(13.5)
                     .fontWeight(idx === 0 ? 600 : 500)
-                    .fontColor(idx === 0 ? '#FFFFFF' : this.approvalPalette().ink);
+                    .fontColor(idx === 0 ? this.approvalPalette().onFill : this.approvalPalette().ink);
                 }
                 .height(36)
                 .padding({ left: 14, right: 14 })
                 .margin({ right: 8, bottom: 6 })
                 .borderRadius(10)
                 .backgroundColor(idx === 0 ? this.approvalPalette().control : this.approvalPalette().subtle)
-                .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
+                .enabled(this.hostOnline && !this.busy && !this.answersWait && item.roundId !== undefined)
                 .onClick((): void => {
-                  if (this.onAnswer !== undefined && item.roundId !== undefined) {
-                    this.onAnswer(item.roundId, oc.name, this.clearNote());
-                  }
+                  if (!this.canAnswer(identity)) return;
+                  void this.answerRound(item, oc.name);
                 });
               },
               (oc: WorkflowOutcome): string => oc.name,
             );
           }
-          .width('100%');
+          .width('100%')
+          .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+          .onAreaChange((): void => this.pause.buttonsMoved());
         } else {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).personRespond)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
           .height(38)
           .width('100%')
           .borderRadius(11)
           .backgroundColor(this.approvalPalette().control)
-          .enabled(this.hostOnline && !this.busy && item.roundId !== undefined)
+          .enabled(this.hostOnline && !this.busy && !this.answersWait && item.roundId !== undefined)
+          .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+          .onAreaChange((): void => this.pause.buttonsMoved())
           .onClick((): void => {
-            if (this.onAnswer !== undefined && item.roundId !== undefined) {
-              this.onAnswer(item.roundId, 'done', this.clearNote());
-            }
+            if (!this.canAnswer(identity)) return;
+            void this.answerRound(item, 'done');
           });
         }
       } else if (item.kind === 'asking') {
@@ -450,17 +533,17 @@ export struct TaskDock {
           .fontColor(this.approvalPalette().ink2);
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'arrow-right', iconSize: 14, tint: '#FFFFFF' });
+            YuyuIcon({ icon: 'arrow-right', iconSize: 14, tint: this.approvalPalette().onFill });
             Text(workflowCopy(this.lang).askingOpenSession)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
         }
         .height(38)
         .width('100%')
         .borderRadius(11)
-        .backgroundColor(this.approvalPalette().fox)
+        .backgroundColor(this.approvalPalette().control)
         .enabled(item.sessionId !== undefined && item.sessionId.length > 0)
         .onClick((): void => {
           if (this.onOpenSession !== undefined && item.sessionId !== undefined && item.sessionId.length > 0) {
@@ -486,19 +569,22 @@ export struct TaskDock {
 
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
-            YuyuIcon({ icon: 'refresh', iconSize: 14, tint: '#FFFFFF' });
+            YuyuIcon({ icon: 'refresh', iconSize: 14, tint: this.approvalPalette().onFill });
             Text(workflowCopy(this.lang).blockedRetry)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
         }
         .height(38)
         .width('100%')
         .borderRadius(11)
         .backgroundColor(this.approvalPalette().control)
-        .enabled(this.hostOnline && !this.busy && item.stepId !== undefined)
+        .enabled(this.hostOnline && !this.busy && !this.answersWait && item.stepId !== undefined)
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+        .onAreaChange((): void => this.pause.buttonsMoved())
         .onClick((): void => {
+          if (!this.canAnswer(identity)) return;
           if (this.onRetryStep !== undefined && item.stepId !== undefined) {
             this.onRetryStep(item.stepId, this.clearNote());
           }
@@ -518,8 +604,9 @@ export struct TaskDock {
           .layoutWeight(1)
           .borderRadius(11)
           .backgroundColor(this.approvalPalette().dangerTint)
-          .enabled(this.hostOnline && !this.busy)
+          .enabled(this.hostOnline && !this.busy && !this.answersWait)
           .onClick((): void => {
+            if (!this.canAnswer(identity)) return;
             if (this.onCancelTask !== undefined) this.onCancelTask();
           });
 
@@ -527,20 +614,39 @@ export struct TaskDock {
             Text(workflowCopy(this.lang).stuckRetry)
               .fontSize(13.5)
               .fontWeight(600)
-              .fontColor('#FFFFFF');
+              .fontColor(this.approvalPalette().onFill);
           }
           .height(38)
           .layoutWeight(1.3)
           .borderRadius(11)
           .backgroundColor(this.approvalPalette().control)
-          .enabled(this.hostOnline && !this.busy && item.stepId !== undefined)
+          .enabled(this.hostOnline && !this.busy && !this.answersWait && item.stepId !== undefined)
           .onClick((): void => {
+            if (!this.canAnswer(identity)) return;
             if (this.onRetryStep !== undefined && item.stepId !== undefined) {
               this.onRetryStep(item.stepId, this.clearNote());
             }
           });
         }
-        .width('100%');
+        .width('100%')
+        .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+        .onAreaChange((): void => this.pause.buttonsMoved());
+        if (this.stepOf(item.stepId)?.by === 'agent') {
+          Button({ type: ButtonType.Normal }) {
+            Text(returnCopy(this.lang).chooseWho)
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.approvalPalette().ink);
+          }
+          .height(38)
+          .width('100%')
+          .borderRadius(11)
+          .backgroundColor(this.approvalPalette().subtle)
+          .enabled(this.hostOnline && !this.busy)
+          .onClick((): void => {
+            if (this.onPickAgent !== undefined && item.stepId !== undefined) this.onPickAgent(item.stepId);
+          });
+        }
       } else {
         Text(wordedText(item.errorMessage, item.error ?? workflowCopy(this.lang).endMergeDetail, this.lang))
           .fontSize(12.5)
@@ -549,7 +655,7 @@ export struct TaskDock {
           Text(workflowCopy(this.lang).endMergeOpen)
             .fontSize(13.5)
             .fontWeight(600)
-            .fontColor('#FFFFFF');
+            .fontColor(this.approvalPalette().onFill);
         }
         .height(38)
         .width('100%')

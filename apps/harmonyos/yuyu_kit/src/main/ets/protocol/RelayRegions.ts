@@ -78,7 +78,7 @@ export const REGION_TIMING = {
 
 const MAX_LISTED_STUN = 8;
 const MAX_REGION_RTT = 60000;
-const MAX_PAYLOAD_CHARS = 16 * 1024;
+const MAX_PAYLOAD_CHARS = 64 * 1024;
 const MAX_REGION_NAME = 64;
 const MAX_LOCALIZED_NAMES = 16;
 
@@ -592,6 +592,7 @@ interface MeasuredFastestEntry {
 interface ScoredEndpointEntry {
   origin: string;
   tier: number;
+  lastFailureSeq: number;
   fullScore: number | null;
   deviceScore: number | null;
   unknownPenalty: number;
@@ -1071,6 +1072,8 @@ export interface RankedEndpointsInput {
   isDrained: (origin: string) => boolean;
   /** Origins currently in 90s drop cooldown or 15m repeated-failure cooldown: tried after healthy. */
   isCoolingDown?: (origin: string) => boolean;
+  /** Monotonic sequence number of the latest failure per origin for rotating cooling-down regions. */
+  lastFailureSequence?: (origin: string) => number;
   /** Recent failure count within FAILURE_WINDOW_MS for an origin, used in composite scoring. */
   recentFailures?: (origin: string) => number;
   /** Server-reported load penalty in ms for an official origin (0 for own/unknown). */
@@ -1418,6 +1421,7 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     return {
       origin,
       tier: tierOf(origin),
+      lastFailureSeq: input.lastFailureSequence !== undefined ? input.lastFailureSequence(origin) : 0,
       fullScore,
       deviceScore,
       unknownPenalty: penalty + failPenalty,
@@ -1435,6 +1439,11 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   const compareScore = (a: ScoredEndpointEntry, b: ScoredEndpointEntry): number => {
     if (a.tier !== b.tier) {
       return a.tier - b.tier;
+    }
+    // Rotate least-recently-failed first when both candidates are cooling down so regions with
+    // an unknown host leg are not starved behind failing ones.
+    if (a.tier === 1 && a.lastFailureSeq !== b.lastFailureSeq) {
+      return a.lastFailureSeq - b.lastFailureSeq;
     }
     if (a.fullScore !== null && b.fullScore !== null && a.fullScore !== b.fullScore) {
       return a.fullScore - b.fullScore;

@@ -1,5 +1,4 @@
 package com.anzhiyu.yuyucode.android.ui.session
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -10,7 +9,6 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
-import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -68,6 +66,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -75,6 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.system.FocusManagedVideoView
+import com.anzhiyu.yuyucode.android.system.MediaAudioFocusController
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -83,6 +86,7 @@ import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.AllowLandscapeEffect
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.sanitizeExportFileName
 import com.anzhiyu.yuyucode.android.ui.files.InlineMediaPlayer
 import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.kit.client.blob
@@ -90,26 +94,7 @@ import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.MediaKind
 import java.io.File
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToInt
-
-/** Ensures only one inline audio player in the thread plays at a time. */
-private object ThreadAudioPlaybackCoordinator {
-    private var activeStopper: (() -> Unit)? = null
-
-    @Synchronized
-    fun claim(stopper: () -> Unit) {
-        if (activeStopper !== stopper) {
-            activeStopper?.invoke()
-            activeStopper = stopper
-        }
-    }
-
-    @Synchronized
-    fun release(stopper: () -> Unit) {
-        if (activeStopper === stopper) activeStopper = null
-    }
-}
 
 private val AUDIO_SPEED_STEPS = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
 
@@ -130,41 +115,102 @@ internal fun ThreadAudioPlayerCard(
     val hostState by host.state.collectAsState()
     val connected = hostState.linkVisual == HostLinkVisual.Online
 
-    val mediaKey = remember(host.id, sessionId, ref.blob, ref.data, ref.name) {
-        ref.blob?.takeIf { it.isNotBlank() }?.let { "audio:$host:$sessionId:$it" }
-            ?: "audio-inline:${ref.mimeType}:${ref.data?.hashCode() ?: 0}:${ref.name.orEmpty()}"
+    val mediaCache = remember(context, host) { ThreadMediaCache.forContext(context) }
+    val mediaKey = remember(mediaCache, host.id, sessionId, ref.blob, ref.data, ref.name, ref.mimeType) {
+        ref.blob?.takeIf { it.isNotBlank() }
+            ?.let { mediaCache.buildBlobKey("audio", host.id, sessionId, it) }
+            ?: mediaCache.buildInlineKey("audio", ref.mimeType, ref.data, ref.name)
     }
 
-    var localFile by remember(mediaKey) { mutableStateOf<File?>(null) }
-    var loading by remember(mediaKey) { mutableStateOf(false) }
-    var loadError by remember(mediaKey) { mutableStateOf<String?>(null) }
-    var retryNonce by remember(mediaKey) { mutableIntStateOf(0) }
+    var localFile by remember(mediaCache, mediaKey) { mutableStateOf<File?>(null) }
+    var loading by remember(mediaCache, mediaKey) { mutableStateOf(false) }
+    var loadError by remember(mediaCache, mediaKey) { mutableStateOf<String?>(null) }
+    var retryNonce by remember(mediaCache, mediaKey) { mutableIntStateOf(0) }
 
-    var player by remember(mediaKey) { mutableStateOf<MediaPlayer?>(null) }
-    var isPlaying by remember(mediaKey) { mutableStateOf(false) }
-    var durationMs by remember(mediaKey) { mutableLongStateOf(0L) }
-    var positionMs by remember(mediaKey) { mutableLongStateOf(0L) }
-    var speedIndex by remember(mediaKey) { mutableIntStateOf(0) }
-    var unsupportedPlayback by remember(mediaKey) { mutableStateOf(false) }
+    var player by remember(mediaCache, mediaKey) { mutableStateOf<MediaPlayer?>(null) }
+    var isPlaying by remember(mediaCache, mediaKey) { mutableStateOf(false) }
+    var durationMs by remember(mediaCache, mediaKey) { mutableLongStateOf(0L) }
+    var positionMs by remember(mediaCache, mediaKey) { mutableLongStateOf(0L) }
+    var speedIndex by remember(mediaCache, mediaKey) { mutableIntStateOf(0) }
+    var unsupportedPlayback by remember(mediaCache, mediaKey) { mutableStateOf(false) }
+
+    DisposableEffect(mediaCache, localFile) {
+        val held = localFile
+        if (held != null) mediaCache.acquirePlayback(held)
+        onDispose {
+            if (held != null) mediaCache.releasePlayback(held)
+        }
+    }
 
     val speed = AUDIO_SPEED_STEPS[speedIndex % AUDIO_SPEED_STEPS.size]
     val displayTitle = ref.name?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Audio")
 
-    val stopSelf = remember(mediaKey) {
-        {
-            runCatching {
-                val mp = player
-                if (mp != null && mp.isPlaying) {
-                    mp.pause()
+    val focusController = remember(mediaCache, mediaKey, context) {
+        lateinit var controller: MediaAudioFocusController
+        controller = MediaAudioFocusController(
+            context = context,
+            isVideo = false,
+            supportsDucking = true,
+            onPause = {
+                runCatching {
+                    val mp = player
+                    if (mp != null && mp.isPlaying) {
+                        mp.pause()
+                    }
                 }
-            }
-            isPlaying = false
-        }
+                isPlaying = false
+            },
+            onResume = {
+                val mp = player
+                if (mp != null && !unsupportedPlayback) {
+                    runCatching {
+                        val currentSpeed = AUDIO_SPEED_STEPS[speedIndex % AUDIO_SPEED_STEPS.size]
+                        applyPlaybackSpeed(mp, currentSpeed)
+                        mp.setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
+                        mp.start()
+                        isPlaying = true
+                    }.onFailure {
+                        unsupportedPlayback = true
+                        isPlaying = false
+                        controller.onPlaybackError()
+                    }
+                } else {
+                    isPlaying = false
+                    controller.onPlaybackError()
+                }
+            },
+            onDuck = {
+                runCatching {
+                    player?.setVolume(MediaAudioFocusController.DUCK_VOLUME, MediaAudioFocusController.DUCK_VOLUME)
+                }
+            },
+            onRestoreVolume = {
+                runCatching {
+                    player?.setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
+                }
+            },
+        )
+        controller
     }
 
-    // Load bytes to a local cache file when inline data exists or host connects.
-    LaunchedEffect(mediaKey, connected, retryNonce) {
+    // Load bytes to a local cache file when cached on disk, inline data exists, or host connects.
+    LaunchedEffect(mediaCache, mediaKey, connected, retryNonce) {
         if (localFile != null && localFile!!.exists()) return@LaunchedEffect
+        val existing = withContext(Dispatchers.IO) {
+            mediaCache.resolveExisting(
+                key = mediaKey,
+                preferredName = ref.name,
+                mimeType = ref.mimeType,
+                fallbackExt = "m4a",
+            )
+        }
+        if (existing != null) {
+            val dur = probeMediaDurationMs(existing)
+            localFile = existing
+            if (dur > 0L) durationMs = dur
+            loading = false
+            return@LaunchedEffect
+        }
         val inlineBytes = decodeBase64Payload(ref.data)
         if (inlineBytes == null && (ref.blob.isNullOrBlank() || !connected)) return@LaunchedEffect
         loading = true
@@ -178,7 +224,7 @@ internal fun ThreadAudioPlayerCard(
                 }
             }
             val file = writeThreadMediaCacheFile(
-                context = context,
+                mediaCache = mediaCache,
                 key = mediaKey,
                 preferredName = ref.name,
                 mimeType = ref.mimeType,
@@ -210,11 +256,12 @@ internal fun ThreadAudioPlayerCard(
         }
     }
 
-    DisposableEffect(mediaKey) {
+    DisposableEffect(mediaCache, mediaKey) {
         onDispose {
-            ThreadAudioPlaybackCoordinator.release(stopSelf)
+            focusController.release()
             runCatching { player?.release() }
             player = null
+            isPlaying = false
         }
     }
 
@@ -226,29 +273,48 @@ internal fun ThreadAudioPlayerCard(
             if (isPlaying) {
                 runCatching { existing.pause() }
                 isPlaying = false
+                focusController.onUserPause()
             } else {
-                ThreadAudioPlaybackCoordinator.claim(stopSelf)
+                if (!focusController.requestStart()) {
+                    isPlaying = false
+                    return
+                }
                 runCatching {
                     applyPlaybackSpeed(existing, speed)
+                    existing.setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
                     existing.start()
                     isPlaying = true
                 }.onFailure {
                     unsupportedPlayback = true
+                    isPlaying = false
+                    focusController.onPlaybackError()
                 }
             }
             return
         }
-        ThreadAudioPlaybackCoordinator.claim(stopSelf)
+        if (!focusController.requestStart()) {
+            isPlaying = false
+            return
+        }
         runCatching {
             val mp = MediaPlayer().apply {
+                setAudioAttributes(focusController.audioAttributes)
                 setDataSource(file.absolutePath)
                 prepare()
                 if (duration > 0) durationMs = duration.toLong()
                 applyPlaybackSpeed(this, speed)
+                setVolume(MediaAudioFocusController.FULL_VOLUME, MediaAudioFocusController.FULL_VOLUME)
                 setOnCompletionListener {
                     isPlaying = false
                     positionMs = 0L
                     runCatching { seekTo(0) }
+                    focusController.onPlaybackCompleted()
+                }
+                setOnErrorListener { _, _, _ ->
+                    isPlaying = false
+                    unsupportedPlayback = true
+                    focusController.onPlaybackError()
+                    true
                 }
                 start()
             }
@@ -257,6 +323,7 @@ internal fun ThreadAudioPlayerCard(
         }.onFailure {
             unsupportedPlayback = true
             isPlaying = false
+            focusController.onPlaybackError()
         }
     }
 
@@ -270,7 +337,7 @@ internal fun ThreadAudioPlayerCard(
     }
 
     val shape = RoundedCornerShape(14.dp)
-    val bars = remember(mediaKey) { deterministicWaveformBars(mediaKey, count = 28) }
+    val bars = remember(mediaCache, mediaKey) { deterministicWaveformBars(mediaKey, count = 28) }
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     Column(
@@ -298,7 +365,7 @@ internal fun ThreadAudioPlayerCard(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    loading -> DotMatrix(size = 13.dp, color = colors.control, animated = true)
+                    loading -> DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                     unsupportedPlayback -> YuyuIconView(icon = YuyuIcon.Music, size = 16.dp, tint = colors.ink3)
                     isPlaying -> YuyuIconView(icon = YuyuIcon.Pause, size = 16.dp, tint = colors.primaryInk)
                     else -> YuyuIconView(icon = YuyuIcon.Play, size = 16.dp, tint = colors.primaryInk)
@@ -470,23 +537,49 @@ internal fun ThreadVideoPlayerCard(
     val hostState by host.state.collectAsState()
     val connected = hostState.linkVisual == HostLinkVisual.Online
 
-    val mediaKey = remember(host.id, sessionId, ref.blob, ref.data, ref.name) {
-        ref.blob?.takeIf { it.isNotBlank() }?.let { "video:$host:$sessionId:$it" }
-            ?: "video-inline:${ref.mimeType}:${ref.data?.hashCode() ?: 0}:${ref.name.orEmpty()}"
+    val mediaCache = remember(context, host) { ThreadMediaCache.forContext(context) }
+    val mediaKey = remember(mediaCache, host.id, sessionId, ref.blob, ref.data, ref.name, ref.mimeType) {
+        ref.blob?.takeIf { it.isNotBlank() }
+            ?.let { mediaCache.buildBlobKey("video", host.id, sessionId, it) }
+            ?: mediaCache.buildInlineKey("video", ref.mimeType, ref.data, ref.name)
     }
 
-    var localFile by remember(mediaKey) { mutableStateOf<File?>(null) }
-    var posterBitmap by remember(mediaKey) { mutableStateOf<Bitmap?>(null) }
-    var durationMs by remember(mediaKey) { mutableLongStateOf(0L) }
-    var loading by remember(mediaKey) { mutableStateOf(false) }
-    var loadError by remember(mediaKey) { mutableStateOf<String?>(null) }
-    var retryNonce by remember(mediaKey) { mutableIntStateOf(0) }
-    var showFullscreen by remember(mediaKey) { mutableStateOf(false) }
+    var localFile by remember(mediaCache, mediaKey) { mutableStateOf<File?>(null) }
+    var posterBitmap by remember(mediaCache, mediaKey) { mutableStateOf<Bitmap?>(null) }
+    var durationMs by remember(mediaCache, mediaKey) { mutableLongStateOf(0L) }
+    var loading by remember(mediaCache, mediaKey) { mutableStateOf(false) }
+    var loadError by remember(mediaCache, mediaKey) { mutableStateOf<String?>(null) }
+    var retryNonce by remember(mediaCache, mediaKey) { mutableIntStateOf(0) }
+    var showFullscreen by remember(mediaCache, mediaKey) { mutableStateOf(false) }
+
+    DisposableEffect(mediaCache, localFile) {
+        val held = localFile
+        if (held != null) mediaCache.acquirePlayback(held)
+        onDispose {
+            if (held != null) mediaCache.releasePlayback(held)
+        }
+    }
 
     val displayTitle = ref.name?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Video")
 
-    LaunchedEffect(mediaKey, connected, retryNonce) {
+    LaunchedEffect(mediaCache, mediaKey, connected, retryNonce) {
         if (localFile != null && localFile!!.exists()) return@LaunchedEffect
+        val existing = withContext(Dispatchers.IO) {
+            mediaCache.resolveExisting(
+                key = mediaKey,
+                preferredName = ref.name,
+                mimeType = ref.mimeType,
+                fallbackExt = "mp4",
+            )
+        }
+        if (existing != null) {
+            val (frame, dur) = probeVideoPosterAndDuration(existing)
+            localFile = existing
+            posterBitmap = frame
+            durationMs = dur
+            loading = false
+            return@LaunchedEffect
+        }
         val inlineBytes = decodeBase64Payload(ref.data)
         if (inlineBytes == null && (ref.blob.isNullOrBlank() || !connected)) return@LaunchedEffect
         loading = true
@@ -500,7 +593,7 @@ internal fun ThreadVideoPlayerCard(
                 }
             }
             val file = writeThreadMediaCacheFile(
-                context = context,
+                mediaCache = mediaCache,
                 key = mediaKey,
                 preferredName = ref.name,
                 mimeType = ref.mimeType,
@@ -553,7 +646,7 @@ internal fun ThreadVideoPlayerCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    DotMatrix(size = 16.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 16.dp, color = colors.ink3, animated = true)
                     Text(YuyuStrings.t("Loading video…"), style = YuyuType.tag, color = colors.ink3)
                 }
             }
@@ -639,17 +732,44 @@ internal fun FullscreenVideoDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val mediaCache = remember(context) { ThreadMediaCache.forContext(context) }
     val scope = rememberCoroutineScope()
     val colors = Palette.colors
+
+    DisposableEffect(mediaCache, file) {
+        mediaCache.acquirePlayback(file)
+        onDispose { mediaCache.releasePlayback(file) }
+    }
 
     // Unlock landscape rotation while fullscreen video player is active.
     AllowLandscapeEffect(enabled = true)
 
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var isPlaying by remember { mutableStateOf(true) }
+    var videoViewRef by remember { mutableStateOf<FocusManagedVideoView?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                videoViewRef?.onHostStopped()
+                isPlaying = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(file) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef?.releaseAudioFocus()
+            videoViewRef = null
+            isPlaying = false
+        }
+    }
 
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(mimeType.ifBlank { "video/mp4" }),
@@ -706,13 +826,16 @@ internal fun FullscreenVideoDialog(
         ) {
             AndroidView(
                 factory = { ctx ->
-                    VideoView(ctx).apply {
+                    FocusManagedVideoView(
+                        context = ctx,
+                        isVideo = true,
+                        onPlaybackStateChanged = { playing -> isPlaying = playing },
+                    ).apply {
                         setVideoPath(file.absolutePath)
                         setOnPreparedListener { mp ->
                             mp.isLooping = false
                             if (mp.duration > 0) durationMs = mp.duration.toLong()
                             start()
-                            isPlaying = true
                         }
                         setOnCompletionListener {
                             isPlaying = false
@@ -720,6 +843,7 @@ internal fun FullscreenVideoDialog(
                         videoViewRef = this
                     }
                 },
+                onRelease = { it.stopPlayback() },
                 modifier = Modifier
                     .fillMaxSize()
                     .align(Alignment.Center),
@@ -759,7 +883,15 @@ internal fun FullscreenVideoDialog(
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.14f))
-                        .clickable { saveLauncher.launch(file.name) },
+                        .clickable {
+                            val suggestedName = sanitizeExportFileName(
+                                rawName = title,
+                                extension = file.extension.ifBlank { "mp4" },
+                                defaultStem = "video",
+                                lastSegmentOnly = true,
+                            )
+                            saveLauncher.launch(suggestedName)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     YuyuIconView(icon = YuyuIcon.Download, size = 16.dp, tint = Color.White)
@@ -817,11 +949,10 @@ internal fun FullscreenVideoDialog(
                                 val vv = videoViewRef ?: return@clickable
                                 if (vv.isPlaying) {
                                     vv.pause()
-                                    isPlaying = false
                                 } else {
                                     vv.start()
-                                    isPlaying = true
                                 }
+                                isPlaying = vv.isPlaying
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -900,30 +1031,20 @@ internal fun FullscreenVideoDialog(
 // ============================================================================
 
 private suspend fun writeThreadMediaCacheFile(
-    context: Context,
+    mediaCache: ThreadMediaCacheStore,
     key: String,
     preferredName: String?,
     mimeType: String,
     fallbackExt: String,
     bytes: ByteArray,
 ): File = withContext(Dispatchers.IO) {
-    val dir = File(context.serverCacheDir, "thread-media").apply { mkdirs() }
-    val ext = preferredName?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() && it.length <= 6 }
-        ?: mimeType.substringAfter('/', "").substringBefore(';').takeIf { it.isNotBlank() && it.length <= 6 }
-        ?: fallbackExt
-    val hash = abs(key.hashCode()).toString(16)
-    val safeName = preferredName
-        ?.replace(Regex("""[^\w\-. ]+"""), "_")
-        ?.trim()
-        ?.take(40)
-        ?.takeIf { it.isNotBlank() }
-        ?: "media_$hash.$ext"
-    val finalName = if (safeName.contains('.')) "${hash}_$safeName" else "${hash}_$safeName.$ext"
-    File(dir, finalName).apply {
-        if (!exists() || length() != bytes.size.toLong()) {
-            writeBytes(bytes)
-        }
-    }
+    mediaCache.write(
+        key = key,
+        preferredName = preferredName,
+        mimeType = mimeType,
+        fallbackExt = fallbackExt,
+        bytes = bytes,
+    )
 }
 
 private suspend fun probeMediaDurationMs(file: File): Long = withContext(Dispatchers.IO) {

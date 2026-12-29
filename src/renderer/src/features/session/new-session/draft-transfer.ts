@@ -21,7 +21,6 @@ import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast } from '@renderer/components/ui/toast'
 import { newSessionPane, type PaneView } from '@renderer/features/split/layout'
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
-import { attachmentHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import {
@@ -44,6 +43,7 @@ import {
   type AttachedArtifact,
 } from '../composer/artifact-attachments'
 import {
+  draftAttachmentHost,
   releaseUnusedSavedAttachments,
   restoreSavedAttachments,
   savedAttachmentsOf,
@@ -214,7 +214,9 @@ function isSameDraftContent(a: StashedPromptInput, b: StashedPromptInput): boole
   if (a.text.trim() !== b.text.trim()) return false
   if (a.attachments.length !== b.attachments.length) return false
   for (let i = 0; i < a.attachments.length; i++) {
-    if (a.attachments[i]!.attachment.id !== b.attachments[i]!.attachment.id) return false
+    const left = a.attachments[i]!
+    const right = b.attachments[i]!
+    if (left.hostId !== right.hostId || left.attachment.id !== right.attachment.id) return false
   }
   if (a.artifacts.length !== b.artifacts.length) return false
   for (let i = 0; i < a.artifacts.length; i++) {
@@ -370,6 +372,8 @@ export function predictNextNewSessionTarget(
     ...pane.view,
     ...change,
   }
+  // Which project a folder was chosen in does not change the draft it has.
+  delete nextView.projectOwner
   if (!change.botId) {
     delete nextView.botId
     delete nextView.scratchFolder
@@ -490,8 +494,7 @@ export function transferNewSessionDraft(
           continue
         }
         if (item.status === 'ready' && item.attachment) {
-          const itemHostId = attachmentHost(item.attachment.id)
-          if (itemHostId === toHostId) {
+          if (draftAttachmentHost(item) === toHostId) {
             compatibleLive.push(item)
           } else {
             incompatibleLiveReady.push(item)

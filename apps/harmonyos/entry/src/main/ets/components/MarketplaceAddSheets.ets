@@ -4,10 +4,8 @@
 // 3. MarketplaceAddFolderSheet: pick a folder on the host via HostFolderBrowser to add Skill / Plugin / .mcpb bundle
 // 4. MarketplaceBuiltInSheet: view Kettu's built-in MCP server & toggle kettu-* built-in skills
 
-import {
-  formatMcpCommandLine,
-  isValidMcpServerName,
-} from '@yuyu/kit';
+import { PluginRiskLabel } from './PluginRiskLabel';
+import { marketControls } from '../yuyu/YuyuMarketText';
 import {
   formatMemoryLayerList,
   groupPluginAllowances,
@@ -19,7 +17,6 @@ import type {
   InspectedPluginNamedItem,
   InspectedPluginPlan,
   McpDiscoveryRowFull,
-  McpDiscoverySourceFull,
   McpImportChoice,
   ParsedBuiltinSkillInfo,
   ParsedBundlePlan,
@@ -27,11 +24,15 @@ import type {
   PluginAllowanceRow,
   PluginPermission,
 } from '@yuyu/kit';
+import { McpImportSheet, mcpImportChoices, mcpImportDrafts, mcpImportHint } from './McpImportSheet';
+import type { ImportSourceOption, McpImportDraft } from './McpImportSheet';
 import { HostFolderBrowser } from './HostFolderBrowser';
 import { YuyuIcon } from './YuyuIcon';
 import { MarketItemTile, MarketRadioDot } from './MarketplaceTiles';
 import { TurnDots } from './TurnDots';
 import type { AppStore } from '../state/AppStore';
+import { PluginInstallBatch, PluginTarget, needsInstallCheck, pendingTargets, pluginInstallLabel, replacementVersion } from '../state/PluginInstallBatch';
+import { PluginInstallTargets } from './PluginInstallTargets';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
@@ -39,6 +40,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import {
+  customizeMcpImport,
   yuyuPluginAllowsFrom,
   yuyuPluginAllowsHeading,
   yuyuPluginAllowsUnknown,
@@ -50,12 +52,15 @@ import {
 type AddGitHubKind = 'skill' | 'plugin' | 'workflow';
 type AddFolderKind = 'skill' | 'plugin' | 'bundle';
 
-interface McpImportDraftRow {
-  id: string;
-  selected: boolean;
+type SkillImportChoice = 'skip' | 'replace' | 'rename';
+
+interface SkillImportReply {
+  status: string;
+  existing?: SkillImportExisting;
+}
+
+interface SkillImportExisting {
   name: string;
-  sourceId: string;
-  another: boolean;
 }
 
 interface SkillImportDraftRow {
@@ -86,7 +91,7 @@ export struct MarketplaceImportAllSheet {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
-  @Prop mcpRows: McpDiscoveryRowFull[] = [];
+  @Prop @Watch('refreshMcpRows') mcpRows: McpDiscoveryRowFull[] = [];
   @Prop externalSkills: ParsedExternalSkill[] = [];
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
@@ -94,25 +99,21 @@ export struct MarketplaceImportAllSheet {
   onImported: () => void = () => {};
   onClose: () => void = () => {};
 
-  @State private mcpDrafts: McpImportDraftRow[] = [];
+  @State private customizeHost: string = '';
+  @State private mcpDrafts: McpImportDraft[] = [];
   @State private skillDrafts: SkillImportDraftRow[] = [];
   @State private submitting: boolean = false;
   @State private errorText: string = '';
 
+  @State private conflictName: string = '';
+  @State private conflictPath: string = '';
+  @State private choice: SkillImportChoice = 'skip';
+  private resolveChoice?: (choice: SkillImportChoice) => void;
+  private closed: boolean = false;
+
   aboutToAppear(): void {
-    const nextMcp: McpImportDraftRow[] = [];
-    for (let i = 0; i < this.mcpRows.length; i++) {
-      const r = this.mcpRows[i];
-      const src = r.sources.find((s: McpDiscoverySourceFull): boolean => !s.imported) ?? r.sources[0];
-      nextMcp.push({
-        id: r.id,
-        selected: r.existing.length === 0,
-        name: r.name,
-        sourceId: src?.id ?? '',
-        another: r.nameConflict,
-      });
-    }
-    this.mcpDrafts = nextMcp;
+    this.closed = false;
+    this.mcpDrafts = mcpImportDrafts(this.mcpRows);
 
     const nextSkills: SkillImportDraftRow[] = [];
     for (let i = 0; i < this.externalSkills.length; i++) {
@@ -127,6 +128,35 @@ export struct MarketplaceImportAllSheet {
       });
     }
     this.skillDrafts = nextSkills;
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.answerConflict();
+  }
+
+  private closeImport(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.answerConflict();
+    this.onClose();
+  }
+
+  private chooseConflict(name: string, path: string): Promise<SkillImportChoice> {
+    this.choice = 'skip';
+    this.conflictName = name;
+    this.conflictPath = path;
+    return new Promise<SkillImportChoice>((resolve): void => {
+      this.resolveChoice = resolve;
+    });
+  }
+
+  private answerConflict(): void {
+    const resolve = this.resolveChoice;
+    if (resolve === undefined) return;
+    this.resolveChoice = undefined;
+    this.conflictName = '';
+    resolve(this.closed ? 'skip' : this.choice);
   }
 
   private ms(): MarketplaceStrings {
@@ -144,28 +174,35 @@ export struct MarketplaceImportAllSheet {
     return n;
   }
 
-  private canSubmit(): boolean {
-    if (this.submitting || this.totalSelected() === 0) return false;
-    for (let i = 0; i < this.mcpDrafts.length; i++) {
-      if (this.mcpDrafts[i].selected && !isValidMcpServerName(this.mcpDrafts[i].name.trim())) {
-        return false;
-      }
-    }
-    return true;
+  private refreshMcpRows(): void {
+    this.mcpDrafts = mcpImportDrafts(this.mcpRows, this.mcpDrafts);
   }
 
-  private toggleMcp(index: number): void {
-    if (index < 0 || index >= this.mcpDrafts.length) return;
+  private quickChoices(): McpImportChoice[] | undefined {
+    if (this.closed || this.submitting || this.totalSelected() === 0) return undefined;
+    return mcpImportChoices(this.mcpRows, this.mcpDrafts, true);
+  }
+
+  private canSubmit(): boolean {
+    return this.quickChoices() !== undefined;
+  }
+
+  private toggleMcp(index: number, id: string): void {
     const cur = this.mcpDrafts[index];
+    if (!cur || cur.row.id !== id) return;
     const next = this.mcpDrafts.slice();
     next[index] = {
-      id: cur.id,
+      row: cur.row,
       selected: !cur.selected,
       name: cur.name,
-      sourceId: cur.sourceId,
+      source: cur.source ?? cur.row.preferred,
       another: cur.another,
     };
     this.mcpDrafts = next;
+  }
+
+  private sourceLabels(item: McpImportDraft): string {
+    return item.row.options.map((option: ImportSourceOption): string => option.label).join(' · ');
   }
 
   private toggleSkill(index: number): void {
@@ -184,44 +221,118 @@ export struct MarketplaceImportAllSheet {
   }
 
   private async submitImportAll(): Promise<void> {
-    if (!this.canSubmit()) return;
+    const mcpChoices = this.quickChoices();
+    if (mcpChoices === undefined) return;
     this.submitting = true;
     this.errorText = '';
+    let importedCount = 0;
+    const hostId = this.hostId;
     try {
-      const mcpChoices: McpImportChoice[] = [];
-      for (let i = 0; i < this.mcpDrafts.length; i++) {
-        const d = this.mcpDrafts[i];
-        if (!d.selected) continue;
-        mcpChoices.push({
-          id: d.id,
-          sourceId: d.sourceId.length > 0 ? d.sourceId : undefined,
-          name: d.name.trim(),
-          agents: 'all',
-          another: d.another ? true : undefined,
-        });
-      }
-      let importedCount = 0;
-      if (mcpChoices.length > 0) {
-        await this.store.importMcp(this.hostId, mcpChoices);
+      const valid = this.store.hostWriteGuard(hostId);
+      const current = (): boolean => !this.closed && hostId === this.hostId && valid();
+      if (mcpChoices.length > 0 && current()) {
+        await this.store.importMcp(hostId, mcpChoices);
         importedCount += mcpChoices.length;
+        for (let i = 0; i < this.mcpDrafts.length; i++) {
+          const draft = this.mcpDrafts[i];
+          if (draft.selected && mcpChoices.some((choice: McpImportChoice): boolean => choice.id === draft.row.id)) {
+            this.toggleMcp(i, draft.row.id);
+          }
+        }
       }
-      for (let i = 0; i < this.skillDrafts.length; i++) {
+      for (let i = 0; i < this.skillDrafts.length && current(); i++) {
         const sk = this.skillDrafts[i];
         if (!sk.selected) continue;
-        await this.store.importExternalSkill(this.hostId, sk.path, 'all', 'replace');
+        // A check also imports a skill when the name is free.
+        let reply = await this.store.importExternalSkill(hostId, sk.path, 'all', 'check') as SkillImportReply | null;
+        if (reply?.status === 'conflict') {
+          if (!current()) break;
+          const choice = await this.chooseConflict(reply.existing?.name || sk.name || sk.path, sk.path);
+          if (!current()) break;
+          if (choice === 'skip') {
+            this.toggleSkill(i);
+            continue;
+          }
+          reply = await this.store.importExternalSkill(hostId, sk.path, 'all', choice) as SkillImportReply | null;
+        }
+        if (reply?.status !== 'imported') {
+          this.errorText = this.strings.language === 'zh-CN'
+            ? '电脑没有确认导入，请先查看已安装的技能。'
+            : 'The computer did not confirm the import. Check your installed skills first.';
+          break;
+        }
         importedCount++;
+        this.toggleSkill(i);
       }
-      this.onImported();
-      this.store.showToast(this.ms().importAllDoneToast.replace('{n}', String(importedCount)));
-      this.onClose();
-    } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+    } catch {
+      this.errorText = yuyuUiCopy(this.strings.language).importFailed;
     } finally {
       this.submitting = false;
+      if (importedCount > 0) this.onImported();
+      if (importedCount > 0 || this.closed || !this.errorText) {
+        this.store.showToast(this.ms().importAllDoneToast.replace('{n}', String(importedCount)));
+      }
+      if (!this.errorText) this.closeImport();
     }
   }
 
+  @Builder
+  private ConflictChoice(value: SkillImportChoice, label: string) {
+    Row({ space: 10 }) {
+      Text(label)
+        .fontSize(scaledFont(15, this.textSizeIndex))
+        .fontColor(value === 'replace' ? this.palette.danger : this.palette.ink)
+        .layoutWeight(1);
+      MarketRadioDot({ selected: this.choice === value, palette: this.palette });
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .onClick((): void => { this.choice = value; });
+  }
+
+  @Builder
+  private SkillConflict() {
+    Scroll() {
+      Column({ space: 8 }) {
+        Text(this.strings.language === 'zh-CN'
+          ? `已有同名技能「${this.conflictName}」。替换会覆盖已有的修改。`
+          : `A skill named “${this.conflictName}” already exists. Replacing it overwrites your changes.`)
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .fontColor(this.palette.ink);
+        Text(this.conflictPath)
+          .fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.ink3);
+        this.ConflictChoice('skip', this.strings.language === 'zh-CN' ? '跳过' : 'Skip');
+        this.ConflictChoice('rename', this.strings.language === 'zh-CN' ? '两份都留' : 'Keep both');
+        this.ConflictChoice('replace', this.ms().themeConflictReplace);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .padding(20)
+      .width('100%');
+    }
+    .layoutWeight(1);
+  }
+
   build() {
+    if (this.customizeHost.length > 0 && this.customizeHost === this.hostId) {
+      McpImportSheet({
+        store: this.store,
+        hostId: this.hostId,
+        rows: this.mcpRows,
+        initialDrafts: this.mcpDrafts,
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.textSizeIndex,
+        onImported: (): void => this.onImported(),
+        onClose: (): void => this.onClose(),
+      });
+    } else {
+      this.ImportChoices();
+    }
+  }
+
+  @Builder
+  private ImportChoices() {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
         Column({ space: 2 }) {
@@ -242,7 +353,7 @@ export struct MarketplaceImportAllSheet {
         .width(36)
         .height(36)
         .backgroundColor(this.palette.subtle)
-        .onClick((): void => this.onClose());
+        .onClick((): void => this.closeImport());
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 16, bottom: 12 })
@@ -263,7 +374,9 @@ export struct MarketplaceImportAllSheet {
         .margin({ left: 16, right: 16, bottom: 8 });
       }
 
-      if (this.mcpDrafts.length === 0 && this.skillDrafts.length === 0) {
+      if (this.conflictName.length > 0) {
+        this.SkillConflict();
+      } else if (this.mcpDrafts.length === 0 && this.skillDrafts.length === 0) {
         Column({ space: 10 }) {
           YuyuIcon({ icon: 'check-circle', iconSize: 28, tint: this.palette.success });
           Text(this.ms().importAllEmpty.replace('{host}', this.hostName))
@@ -286,8 +399,15 @@ export struct MarketplaceImportAllSheet {
                   .fontColor(this.palette.ink3)
                   .padding({ left: 4 });
 
+                Button(customizeMcpImport(this.strings.language))
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.control)
+                  .backgroundColor(this.palette.controlTint)
+                  .enabled(!this.submitting)
+                  .onClick((): void => { this.customizeHost = this.hostId; });
+
                 Column({ space: 0 }) {
-                  ForEach(this.mcpRows, (row: McpDiscoveryRowFull, idx: number) => {
+                  ForEach(this.mcpDrafts, (item: McpImportDraft, idx: number) => {
                     if (idx > 0) {
                       Column()
                         .width('100%')
@@ -297,40 +417,51 @@ export struct MarketplaceImportAllSheet {
                     }
                     Row({ space: 12 }) {
                       Stack({ alignContent: Alignment.Center }) {
-                        if (this.mcpDrafts[idx]?.selected === true) {
-                          YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                        if (item.selected) {
+                          YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                         }
                       }
                       .width(20)
                       .height(20)
                       .borderRadius(6)
-                      .backgroundColor(this.mcpDrafts[idx]?.selected === true ? this.palette.switchOn : Color.Transparent)
+                      .backgroundColor(item.selected ? this.palette.control : Color.Transparent)
                       .border({
-                        width: this.mcpDrafts[idx]?.selected === true ? 0 : 1.5,
+                        width: item.selected ? 0 : 1.5,
                         color: this.palette.lineStrong,
                       });
 
                       Column({ space: 2 }) {
-                        Text(row.name)
+                        Text(item.row.name)
                           .fontSize(scaledFont(14.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.palette.ink);
-                        Text(row.spec.type === 'stdio'
-                          ? formatMcpCommandLine(row.spec.command ?? '', row.spec.args)
-                          : (row.spec.url ?? ''))
+                        Text(item.row.endpoint)
                           .fontSize(scaledFont(11.5, this.textSizeIndex))
                           .fontFamily(MONO_FONT_FAMILY)
                           .fontColor(this.palette.ink3)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis });
+                        if (!item.row.preferred) {
+                          Text(this.sourceLabels(item))
+                            .fontSize(scaledFont(12, this.textSizeIndex))
+                            .fontColor(this.palette.ink2);
+                          Text(mcpImportHint(item.row, this.strings.language))
+                            .fontSize(scaledFont(12, this.textSizeIndex))
+                            .fontColor(this.palette.warning);
+                        }
                       }
                       .alignItems(HorizontalAlign.Start)
                       .layoutWeight(1);
                     }
                     .width('100%')
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-                    .onClick((): void => this.toggleMcp(idx));
-                  }, (row: McpDiscoveryRowFull): string => row.id);
+                    .enabled(!this.submitting)
+                    .onClick((): void => {
+                      if (!item.row.preferred) this.customizeHost = this.hostId;
+                      else this.toggleMcp(idx, item.row.id);
+                    });
+                  }, (item: McpImportDraft, idx: number): string =>
+                    `${idx}:${item.selected}:${JSON.stringify(item.row)}`);
                 }
                 .width('100%')
                 .borderRadius(20)
@@ -361,13 +492,13 @@ export struct MarketplaceImportAllSheet {
                     Row({ space: 12 }) {
                       Stack({ alignContent: Alignment.Center }) {
                         if (sk.selected) {
-                          YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                          YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                         }
                       }
                       .width(20)
                       .height(20)
                       .borderRadius(6)
-                      .backgroundColor(sk.selected ? this.palette.switchOn : Color.Transparent)
+                      .backgroundColor(sk.selected ? this.palette.control : Color.Transparent)
                       .border({
                         width: sk.selected ? 0 : 1.5,
                         color: this.palette.lineStrong,
@@ -389,8 +520,9 @@ export struct MarketplaceImportAllSheet {
                     }
                     .width('100%')
                     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                    .enabled(!this.submitting)
                     .onClick((): void => this.toggleSkill(idx));
-                  }, (sk: SkillImportDraftRow): string => sk.id);
+                  }, (sk: SkillImportDraftRow): string => sk.id + String(sk.selected));
                 }
                 .width('100%')
                 .borderRadius(20)
@@ -412,18 +544,19 @@ export struct MarketplaceImportAllSheet {
       Column({ space: 10 }) {
         if (this.mcpDrafts.length > 0 || this.skillDrafts.length > 0) {
           Button(this.submitting
-            ? this.ms().actionInstalling
+            ? (this.conflictName ? this.ms().addGitHubSubmit : this.ms().actionInstalling)
             : this.ms().importAllSubmit.replace('{n}', String(this.totalSelected())))
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(this.canSubmit() ? this.palette.control : this.palette.disabled)
-            .enabled(this.canSubmit())
+            .fontColor(this.conflictName.length > 0 || this.canSubmit() ? this.palette.onFill : '#FFFFFF')
+            .backgroundColor(this.conflictName.length > 0 || this.canSubmit() ? this.palette.control : this.palette.disabled)
+            .enabled(this.conflictName.length > 0 || this.canSubmit())
             .onClick((): void => {
-              void this.submitImportAll();
+              if (this.conflictName) this.answerConflict();
+              else void this.submitImportAll();
             });
         }
         Button(this.ms().actionCancel)
@@ -434,7 +567,7 @@ export struct MarketplaceImportAllSheet {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => this.onClose());
+          .onClick((): void => this.closeImport());
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 24 });
@@ -452,7 +585,7 @@ export struct MarketplaceImportAllSheet {
 @Component
 export struct MarketplaceAddGitHubSheet {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('cancelPlugin') hostId: string = '';
   @Prop hostName: string = '';
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
@@ -464,14 +597,19 @@ export struct MarketplaceAddGitHubSheet {
   @State private url: string = '';
   @State private busy: boolean = false;
   @State private errorText: string = '';
+  private batch: PluginInstallBatch | null = null;
+  @State private pluginTargets: PluginTarget[] = [];
   @State private pluginPlan: InspectedPluginPlan | null = null;
 
   aboutToDisappear(): void {
-    if (this.pluginPlan !== null) {
-      const tok = this.pluginPlan.token;
-      this.pluginPlan = null;
-      void this.store.discardInspectedPlugin(this.hostId, tok).catch((): void => {});
-    }
+    this.cancelPlugin();
+  }
+
+  private cancelPlugin(): void {
+    this.batch?.cancel();
+    this.batch = null;
+    this.pluginPlan = null;
+    this.pluginTargets = [];
   }
 
   private ms(): MarketplaceStrings {
@@ -495,7 +633,12 @@ export struct MarketplaceAddGitHubSheet {
         this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
         this.onClose();
       } else {
-        const plan = await this.store.inspectPluginSource(this.hostId, 'github', trimmed);
+        this.cancelPlugin();
+        const batch = new PluginInstallBatch(this.store, this.hostId, 'github', trimmed);
+        this.batch = batch;
+        const plan = await batch.prepare();
+        if (this.batch !== batch) return;
+        this.pluginTargets = batch.targets.slice();
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能读取插件仓库内容。' : 'Could not inspect this plugin repository.');
         }
@@ -513,10 +656,20 @@ export struct MarketplaceAddGitHubSheet {
     this.busy = true;
     this.errorText = '';
     try {
-      const tok = this.pluginPlan.token;
-      await this.store.installInspectedPlugin(this.hostId, tok);
-      this.pluginPlan = null;
+      const batch = this.batch;
+      if (batch === null) return;
+      if (!this.pluginPlan.consent && this.pluginTargets[0]?.status && !needsInstallCheck(this.pluginTargets)) {
+        this.busy = false;
+        await this.handleContinue();
+        return;
+      }
+      await batch.submit(this.pluginPlan, (): void => {
+        if (this.batch === batch) this.pluginTargets = batch.targets.slice();
+      });
+      if (this.batch !== batch || batch.targets[0].status !== 'done') return;
       this.onAdded();
+      if (batch.targets.some((t: PluginTarget): boolean => t.id !== this.hostId && t.selected)) return;
+      this.pluginPlan = null;
       this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
       this.onClose();
     } catch (err) {
@@ -540,7 +693,7 @@ export struct MarketplaceAddGitHubSheet {
         .width(36)
         .height(36)
         .backgroundColor(this.palette.subtle)
-        .onClick((): void => this.onClose());
+        .onClick((): void => { this.cancelPlugin(); this.onClose(); });
       }
       .width('100%')
       .padding({ left: 20, right: 16, top: 16, bottom: 12 });
@@ -601,6 +754,22 @@ export struct MarketplaceAddGitHubSheet {
                 .width('100%')
                 .alignItems(HorizontalAlign.Start);
               }
+              PluginInstallTargets({
+                servers: this.pluginPlan.serverTargets,
+                incompleteServers: this.pluginPlan.incompleteServers,
+                targets: this.pluginTargets,
+                replaces: this.pluginPlan.replaces ?? '',
+                busy: this.busy,
+                language: this.strings.language,
+                textSizeIndex: this.textSizeIndex,
+                palette: this.palette,
+                onToggle: (id: string): void => {
+                  if (this.batch !== null) {
+                    this.batch.toggle(id);
+                    this.pluginTargets = this.batch.targets.slice();
+                  }
+                },
+              });
               if (this.pluginPlan.blocked !== null) {
                 Text(`${this.ms().installSheetPluginBlocked}: ${this.pluginPlan.blocked}`)
                   .fontSize(scaledFont(13, this.textSizeIndex))
@@ -617,17 +786,12 @@ export struct MarketplaceAddGitHubSheet {
                       Text(perm.raw)
                         .fontSize(scaledFont(12.5, this.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
-                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.warning : this.palette.ink2))
                         .layoutWeight(1);
-                      if (perm.risk === 'high') {
-                        Text(yuyuPluginHighRisk(this.strings.language))
-                          .fontSize(scaledFont(11, this.textSizeIndex))
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.dangerStrong)
-                          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                          .borderRadius(6)
-                          .backgroundColor(this.palette.dangerTint);
-                      }
+                      PluginRiskLabel({
+                        risk: perm.risk, language: this.strings.language,
+                        palette: this.palette, textSizeIndex: this.textSizeIndex,
+                      });
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center);
@@ -635,7 +799,8 @@ export struct MarketplaceAddGitHubSheet {
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Start);
-              } else if (!this.pluginPlan.hasScript && !this.pluginPlan.native) {
+              } else if (!this.pluginPlan.hasScript && !this.pluginPlan.native &&
+                !this.pluginPlan.incompleteServers && this.pluginPlan.serverTargets.length === 0) {
                 Text(this.ms().installSheetPluginNoScript)
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontColor(this.palette.ink3);
@@ -768,15 +933,17 @@ export struct MarketplaceAddGitHubSheet {
 
       Column({ space: 10 }) {
         if (this.pluginPlan !== null) {
-          Button(this.busy ? this.ms().actionInstalling : this.ms().installSheetPluginInstallCta)
+          Button(this.busy ? this.ms().actionInstalling :
+            pluginInstallLabel(this.pluginTargets, this.strings.language, this.ms().installSheetPluginInstallCta,
+              this.ms().actionInstalled))
             .type(ButtonType.Capsule)
             .width('100%')
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(!this.busy && this.pluginPlan.blocked === null ? this.palette.control : this.palette.disabled)
-            .enabled(!this.busy && this.pluginPlan.blocked === null)
+            .fontColor(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)) ? this.palette.onFill : '#FFFFFF')
+            .backgroundColor(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)) ? this.palette.control : this.palette.disabled)
+            .enabled(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)))
             .onClick((): void => {
               void this.confirmPluginInstall();
             });
@@ -787,14 +954,15 @@ export struct MarketplaceAddGitHubSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(!this.busy && this.url.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
             .backgroundColor(!this.busy && this.url.trim().length > 0 ? this.palette.control : this.palette.disabled)
             .enabled(!this.busy && this.url.trim().length > 0)
             .onClick((): void => {
               void this.handleContinue();
             });
         }
-        Button(this.ms().actionCancel)
+        Button(this.pluginTargets.some((t: PluginTarget): boolean => t.status === 'done')
+          ? this.ms().actionDone : this.ms().actionCancel)
           .type(ButtonType.Capsule)
           .width('100%')
           .height(40)
@@ -802,7 +970,7 @@ export struct MarketplaceAddGitHubSheet {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => this.onClose());
+          .onClick((): void => { this.cancelPlugin(); this.onClose(); });
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 24 });
@@ -837,7 +1005,7 @@ export struct MarketplaceAddGitHubSheet {
 @Component
 export struct MarketplaceAddFolderSheet {
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('folderHostChanged') hostId: string = '';
   @Prop hostName: string = '';
   @Prop windows: boolean = false;
   @Prop palette: ThemePalette = DARK_PALETTE;
@@ -859,16 +1027,29 @@ export struct MarketplaceAddFolderSheet {
     this.cleanupPlans();
   }
 
+  private folderGeneration: number = 0;
+  private planHost: string = '';
+  @State private replaceAccepted: boolean = false;
+  @State private installedVersion: string = '';
+
+  private folderHostChanged(): void {
+    this.folderPath = '';
+    this.browsing = false;
+    this.cleanupPlans();
+    this.onClose();
+  }
+
   private cleanupPlans(): void {
+    this.folderGeneration++;
     if (this.pluginPlan !== null) {
       const tok = this.pluginPlan.token;
       this.pluginPlan = null;
-      void this.store.discardInspectedPlugin(this.hostId, tok).catch((): void => {});
+      void this.store.discardInspectedPlugin(this.planHost, tok).catch((): void => {});
     }
     if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
       const tok = this.bundlePlan.token;
       this.bundlePlan = null;
-      void this.store.cancelBundle(this.hostId, tok).catch((): void => {});
+      void this.store.cancelBundle(this.planHost, tok).catch((): void => {});
     }
   }
 
@@ -879,6 +1060,9 @@ export struct MarketplaceAddFolderSheet {
   private async handleContinue(): Promise<void> {
     const trimmed = this.folderPath.trim();
     if (trimmed.length === 0 || this.busy) return;
+    const host = this.hostId;
+    this.planHost = host;
+    const generation = ++this.folderGeneration;
     this.busy = true;
     this.errorText = '';
     try {
@@ -888,13 +1072,24 @@ export struct MarketplaceAddFolderSheet {
         this.store.showToast(this.ms().addGitHubAddedToast.replace('{host}', this.hostName));
         this.onClose();
       } else if (this.kind === 'plugin') {
-        const plan = await this.store.inspectPluginSource(this.hostId, 'local', trimmed);
+        const plan = await this.store.inspectPluginSource(host, 'local', trimmed);
+        const version = await replacementVersion(this.store, host, plan?.replaces ?? null);
+        if (host !== this.hostId || generation !== this.folderGeneration) {
+          if (plan !== null) void this.store.discardInspectedPlugin(host, plan.token).catch((): void => {});
+          return;
+        }
+        this.replaceAccepted = false;
+        this.installedVersion = version;
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能识别此插件文件夹。' : 'Could not inspect this plugin folder.');
         }
         this.pluginPlan = plan;
       } else {
-        const plan = await this.store.prepareLocalBundle(this.hostId, trimmed);
+        const plan = await this.store.prepareLocalBundle(host, trimmed);
+        if (host !== this.hostId || generation !== this.folderGeneration) {
+          if (plan?.token) void this.store.cancelBundle(host, plan.token).catch((): void => {});
+          return;
+        }
         if (plan === null) {
           throw new Error(this.strings.language === 'zh-CN' ? '未能读取 .mcpb 扩展包。' : 'Could not prepare this MCP bundle.');
         }
@@ -914,7 +1109,9 @@ export struct MarketplaceAddFolderSheet {
   }
 
   private folderPlanBlocked(): boolean {
-    if (this.pluginPlan !== null && this.pluginPlan.blocked !== null) return true;
+    if (this.planHost !== this.hostId) return true;
+    if (this.pluginPlan !== null && (this.pluginPlan.blocked !== null ||
+      (this.pluginPlan.replaces !== null && !this.replaceAccepted))) return true;
     if (this.bundlePlan !== null && (this.bundlePlan.blocked !== null || this.bundlePlan.token === null)) return true;
     return false;
   }
@@ -925,9 +1122,20 @@ export struct MarketplaceAddFolderSheet {
     this.errorText = '';
     try {
       if (this.pluginPlan !== null) {
+        const host = this.planHost;
+        const generation = this.folderGeneration;
         const tok = this.pluginPlan.token;
-        await this.store.installInspectedPlugin(this.hostId, tok);
+        const verified = await this.store.verifyPluginBatch([host]);
+        const current = (): boolean => generation === this.folderGeneration && this.hostId === host &&
+          (!verified || verified(host));
+        if (!current() || this.pluginPlan?.token !== tok || this.folderPlanBlocked()) return;
         this.pluginPlan = null;
+        try {
+          await this.store.installInspectedPlugin(host, tok, current, verified);
+        } catch (err) {
+          if (current()) void this.store.discardInspectedPlugin(host, tok).catch((): void => {});
+          throw err instanceof Error ? err : new Error(String(err));
+        }
       } else if (this.bundlePlan !== null && this.bundlePlan.token !== null) {
         const tok = this.bundlePlan.token;
         await this.store.commitBundle(this.hostId, tok, this.bundleValues);
@@ -1045,6 +1253,15 @@ export struct MarketplaceAddFolderSheet {
                   .width('100%')
                   .alignItems(HorizontalAlign.Start);
                 }
+                if (this.pluginPlan.replaces !== null) {
+                  Row({ space: 10 }) {
+                    Text(this.installedVersion ? this.ms().installSheetPluginReplaces.replace('{version}', this.installedVersion)
+                      : marketControls(this.strings.language).replacePlugin)
+                      .fontColor(this.palette.warning).layoutWeight(1);
+                    Checkbox().select(this.replaceAccepted)
+                      .onChange((checked: boolean): void => { this.replaceAccepted = checked; });
+                  }.width('100%');
+                }
                 if (this.pluginPlan.blocked !== null) {
                   Text(`${this.ms().installSheetPluginBlocked}: ${this.pluginPlan.blocked}`)
                     .fontSize(scaledFont(13, this.textSizeIndex))
@@ -1061,17 +1278,12 @@ export struct MarketplaceAddFolderSheet {
                         Text(perm.raw)
                           .fontSize(scaledFont(12.5, this.textSizeIndex))
                           .fontFamily(MONO_FONT_FAMILY)
-                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.warning : this.palette.ink2))
                           .layoutWeight(1);
-                        if (perm.risk === 'high') {
-                          Text(yuyuPluginHighRisk(this.strings.language))
-                            .fontSize(scaledFont(11, this.textSizeIndex))
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.dangerStrong)
-                            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                            .borderRadius(6)
-                            .backgroundColor(this.palette.dangerTint);
-                        }
+                        PluginRiskLabel({
+                          risk: perm.risk, language: this.strings.language,
+                          palette: this.palette, textSizeIndex: this.textSizeIndex,
+                        });
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Center);
@@ -1176,6 +1388,7 @@ export struct MarketplaceAddFolderSheet {
                       text: this.bundleValues[inp.key] ?? '',
                       placeholder: inp.defaultValue.length > 0 ? inp.defaultValue : inp.key,
                     })
+                      .placeholderColor(this.palette.faint)
                       .type(inp.secret ? InputType.Password : InputType.Normal)
                       .height(40)
                       .borderRadius(12)
@@ -1266,7 +1479,7 @@ export struct MarketplaceAddFolderSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(!this.busy && !this.folderPlanBlocked() ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(!this.busy && !this.folderPlanBlocked() ? this.palette.control : this.palette.disabled)
               .enabled(!this.busy && !this.folderPlanBlocked())
               .onClick((): void => {
@@ -1279,7 +1492,7 @@ export struct MarketplaceAddFolderSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(!this.busy && this.folderPath.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(!this.busy && this.folderPath.trim().length > 0 ? this.palette.control : this.palette.disabled)
               .enabled(!this.busy && this.folderPath.trim().length > 0)
               .onClick((): void => {
@@ -1452,7 +1665,7 @@ export struct MarketplaceBuiltInSheet {
 
             if (this.loading) {
               Row() {
-                TurnDots({ color: this.palette.control });
+                TurnDots({ color: this.palette.ink3 });
               }
               .width('100%')
               .justifyContent(FlexAlign.Center)

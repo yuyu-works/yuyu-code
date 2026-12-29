@@ -47,7 +47,7 @@ import {
   canOpenForwardInBuiltInBrowser,
   formatForwardRemoteTarget,
 } from '@renderer/features/session/ssh-forwards-model'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -568,7 +568,7 @@ export function SshServersBody() {
 
       {loading && !loaded ? (
         <div role="status" className="ss-loading">
-          <TurnDots phase="working" className="size-3.5" />
+          <WaitDots className="size-3.5" />
           <span>{t('sshServers.loading')}</span>
         </div>
       ) : servers.length === 0 ? (

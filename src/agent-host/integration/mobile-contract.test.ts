@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import { isThreadEntry } from '@shared/thread'
 import { startTestHost } from '../testing/harness'
 import { createValidators } from '../validate'
 
@@ -10,7 +11,7 @@ import { createValidators } from '../validate'
 const FILE = 'apps/ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/session-contract.json'
 const samples = JSON.parse(readFileSync(FILE, 'utf8')) as Record<
   string,
-  { params: Record<string, unknown>; result: unknown }
+  { params: Record<string, unknown>; result: unknown; computerAppEntry?: Record<string, unknown> }
 >
 
 /** Numbers that differ from run to run, as the samples have them; a null in place of one still shows. */
@@ -50,6 +51,16 @@ it('takes the requests the phones send, and drops none of their fields', () => {
   }
 })
 
+it('accepts application requests with and without an executable path', () => {
+  const entry = samples['sessions.open']!.computerAppEntry!
+  expect(entry.appPath).toBeTypeOf('string')
+  expect(isThreadEntry(entry)).toBe(true)
+  const legacy = { ...entry }
+  delete legacy.appPath
+  expect(isThreadEntry(legacy)).toBe(true)
+  expect(isThreadEntry({ ...entry, appPath: 7 })).toBe(false)
+})
+
 it('answers an ordinary session as the phones read it', async () => {
   const host = await startTestHost()
   try {
@@ -77,6 +88,12 @@ it('answers an ordinary session as the phones read it', async () => {
     const { itemId } = await ask('sessions.queue', { sessionId, content })
     const opened = await ask('sessions.open', { sessionId })
     const { session, entries } = opened
+    // Both the live patch and the snapshot keep origin evidence on the host.
+    const queued = phone.thread(sessionId).session.queue
+    expect(queued).toEqual(session.queue)
+    expect(queued[0]).toMatchObject({ id: itemId, device: { id: 'phone-1', name: 'Phone' } })
+    expect(queued[0]).not.toHaveProperty('source')
+    expect(queued[0]).not.toHaveProperty('madeAt')
     // One of each is enough to read.
     session.config.splice(1)
     session.commands.splice(1)
@@ -87,6 +104,7 @@ it('answers an ordinary session as the phones read it', async () => {
     // The queued message goes next and waits for its own answer, until the turn is stopped.
     await phone.until(() => phone.summary(sessionId)?.activity?.entryId.endsWith('-2') === true)
     await phone.until(() => phone.summary(sessionId)?.permissionCount === 1)
+    expect(host.host.sessions.workOrigin(sessionId)).toBe('owner')
     await ask('sessions.cancel', { sessionId })
     await phone.until(() => phone.summary(sessionId)?.lastTurn?.reason === 'cancelled')
     await ask('sessions.page', { sessionId, before: 3 })

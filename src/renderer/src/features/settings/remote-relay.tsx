@@ -16,7 +16,7 @@ import { RelayNodeLabel } from './yuyu-nodes'
 import { localizedRegionName, regionGroupOf } from '@shared/remote/relay-regions'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -46,7 +46,7 @@ export function RetryRelay() {
         disabled={busy}
         icon={
           busy ? (
-            <TurnDots phase="working" className="size-3" />
+            <WaitDots className="size-3 text-current" />
           ) : (
             <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
           )
@@ -81,7 +81,7 @@ export function MeasureRelays({ label }: { label?: string }) {
         disabled={busy}
         icon={
           busy ? (
-            <TurnDots phase="working" className="size-3" />
+            <WaitDots className="size-3 text-current" />
           ) : (
             <Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={13} />
           )

@@ -116,6 +116,7 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
   awaitsRun,
@@ -610,11 +611,11 @@ export class UsageLimits {
       const now = Date.now()
       const version = runtime.init.version ?? slot.h.binaryVersion
       if (!version || compareVersions(version, '3.1.0') < 0) return
-      let hiddenSession: string | null = null
       let reply: unknown
       try {
-        hiddenSession = (await connection.newSession(os.homedir(), { hidden: 'limits' })).sessionId
-        reply = await connection.request<unknown>('_account/read', { sessionId: hiddenSession })
+        reply = await runInHiddenSession(runtime, os.homedir(), 'limits', (sessionId) =>
+          connection.request!<unknown>('_account/read', { sessionId }),
+        )
       } catch (error) {
         if (this.isMethodNotFoundError(error)) {
           slot.limitsUnsupported = true
@@ -624,8 +625,6 @@ export class UsageLimits {
           )
         }
         throw this.limitsError(slot, error)
-      } finally {
-        if (hiddenSession) await connection.closeSession(hiddenSession).catch(() => {})
       }
       const usage = parseMistralAccount(reply, now)
       if (!usage) throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
@@ -780,11 +779,8 @@ export class UsageLimits {
       // 强制刷新限额时顺带主动刷新 Codex 账号令牌，确保订阅套餐变更后名称立即更新。
       try {
         await connection.readAuthStatus({ force: true })
-      } catch (error) {
-        this.host.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: auth/status failed: ${(error as Error).message}`,
-        )
+      } catch {
+        this.host.deps.diagnostics.log('warn', 'Codex auth/status read failed')
       }
     }
     if (slot.def.id === 'codex' && slot.signIn === 'required') {
@@ -814,7 +810,7 @@ export class UsageLimits {
     const epoch = slot.accountEpoch
     const askedAt = Date.now()
     try {
-      limits = await connection.readLimits()
+      limits = await withHiddenSession(runtime, () => connection.readLimits!())
     } catch (error) {
       if (readForOther(slot, epoch)) return
       throw this.limitsError(slot, error)
@@ -823,9 +819,9 @@ export class UsageLimits {
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
-    const mergedRaw = throughGateway(slot)
-      ? []
-      : mergeReadLimits([...slot.limits.values()], limits, now)
+    const known = [...slot.limits.values()]
+    const opts = slot.def.id === 'claude-code' ? { monotonic: true } : undefined
+    const mergedRaw = throughGateway(slot) ? [] : mergeReadLimits(known, limits, now, opts)
     const merged =
       slot.def.id === 'codex' && limits.length === 0
         ? pruneStaleCodexSpendLimits(mergedRaw)
@@ -899,10 +895,11 @@ export class UsageLimits {
         const status = failed instanceof UsageReadError ? failed.status : undefined
         // A failed count read is told only where credits were shown, or the sign-in ran out.
         error = status === 401 ? 'sign-in-expired' : resets ? 'failed' : null
-        const message = failed instanceof Error ? failed.message : String(failed)
         this.host.deps.diagnostics.log(
           'warn',
-          `${slot.name}: the reset credits read failed: ${message}`,
+          error === 'sign-in-expired'
+            ? 'Codex reset credits sign-in expired'
+            : 'Codex reset credits read failed',
         )
       }
     }
@@ -1998,6 +1995,7 @@ export class UsageLimits {
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
+    // Only count user sessions: hidden sessions run on the old account.
     if (slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
       await this.host.stopProcess(slot)
     }
@@ -2059,7 +2057,7 @@ export class UsageLimits {
     }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
     const wasRunning = Boolean(slot.runtime)
-    if (options?.restartIdle && slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
+    if (options?.restartIdle && slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
       // only when no live sessions are attached so existing sessions are never interrupted.
       await this.host.stopProcess(slot)
@@ -2111,7 +2109,7 @@ export class UsageLimits {
       if (
         !wasRunning &&
         slot.runtime &&
-        this.host.hooks().liveSessions(slot.id) === 0 &&
+        liveSessionCount(slot, this.host.hooks()) === 0 &&
         !slot.idleTimer
       ) {
         this.host.sessionsChanged(slot.id)

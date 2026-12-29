@@ -14,7 +14,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { TurnDots } from '../turn-dots'
+import { WaitDots } from '../turn-dots'
 import { DESCRIBED_ROW, ItemText } from './menu-parts'
 import { SendFace } from './send-face'
 import { isStopGuarded } from './stop-guard'
@@ -48,7 +48,7 @@ export function SendButton({
       onClick={onClick}
       className={className}
     >
-      {busy ? <TurnDots phase="working" /> : <ArrowUpGlyph />}
+      {busy ? <WaitDots className="text-current" /> : <ArrowUpGlyph />}
     </SendFace>
   )
 }
@@ -82,7 +82,7 @@ export function ContinueButton({
           onClick={onClick}
         >
           {busy ? (
-            <TurnDots phase="working" />
+            <WaitDots className="text-current" />
           ) : (
             <svg viewBox="0 0 16 16" aria-hidden>
               <path

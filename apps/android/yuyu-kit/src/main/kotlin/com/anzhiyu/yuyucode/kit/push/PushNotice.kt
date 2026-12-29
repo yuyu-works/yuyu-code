@@ -1,8 +1,13 @@
 package com.anzhiyu.yuyucode.kit.push
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.obj
+import com.anzhiyu.yuyucode.kit.core.primOrNull
+import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
+import com.anzhiyu.yuyucode.kit.remote.Relay
 
 /**
  * 写入系统通知附加数据（Intent extras / userInfo）的轻量元数据，
@@ -24,6 +29,7 @@ data class PushNotice(
     val botName: String? = null,
     val deliverableCount: Int? = null,
     val primaryDeliverable: PushPrimaryDeliverable? = null,
+    private val subscriptionRoute: SubscriptionRoute? = null,
 ) {
     @Serializable
     enum class Kind {
@@ -34,6 +40,7 @@ data class PushNotice(
         ROUTINE_PAUSED,
         TASK,
         PLAN_LIMIT,
+        SUBSCRIPTION_EXPIRY,
         UPDATE,
         DISCOVERY_REQUEST,
     }
@@ -48,6 +55,23 @@ data class PushNotice(
     /** 序列化为可写入通知扩展字段的键值映射。 */
     fun toUserInfo(): Map<String, String> =
         mapOf(USER_INFO_KEY to YuyuJson.encodeToString(serializer(), this))
+
+    /** A null target rejects the tap. A null agent opens this paired computer's Usage page. */
+    data class SubscriptionTarget(val hostId: String, val agentId: String?)
+
+    /**
+     * Supply only a live, eligible profile's canonical planAccountKeys value for the given
+     * app host and agent. Android's email-only accountKey cannot distinguish all workspaces.
+     */
+    fun subscriptionTarget(
+        paired: PushHosts,
+        nowMs: Long,
+        currentAccountKey: (hostId: String, agentId: String) -> String?,
+    ): SubscriptionTarget? {
+        if (kind != Kind.SUBSCRIPTION_EXPIRY) return null
+        val target = paired.hosts.singleOrNull { it.id == host } ?: return null
+        return SubscriptionTarget(target.appId, subscriptionRoute?.verifiedAgent(target, nowMs, currentAccountKey))
+    }
 
     companion object {
         const val PERMISSION_CATEGORY: String = "permission"
@@ -110,6 +134,13 @@ data class PushNotice(
                 sessionId = k.sessionId,
                 taskId = k.taskId,
             )
+            is PushContent.Kind.SubscriptionExpiry -> PushNotice(
+                host = content.host,
+                hostName = safeNotificationText(content.hostName).orEmpty(),
+                tag = content.tag,
+                kind = Kind.SUBSCRIPTION_EXPIRY,
+                subscriptionRoute = k.route,
+            )
             is PushContent.Kind.Limit -> if (k.isAlert) {
                 PushNotice(
                     host = content.host,
@@ -145,7 +176,21 @@ data class PushNotice(
         fun fromUserInfo(userInfo: Map<String, String>): PushNotice? {
             val raw = userInfo[USER_INFO_KEY] ?: return null
             return try {
-                YuyuJson.decodeFromString(serializer(), raw)
+                val obj = YuyuJson.parseToJsonElement(raw) as? JsonObject ?: return null
+                if (obj["kind"]?.primOrNull()?.content != Kind.SUBSCRIPTION_EXPIRY.name) {
+                    return YuyuJson.decodeFromJsonElement(serializer(), obj)
+                }
+                // The existing click handler treats any top-level agentId as a direct jump.
+                // Never restore it from a saved notification, including one from an older app.
+                PushNotice(
+                    host = obj.str("host")?.takeIf(Relay::isHostId) ?: return null,
+                    hostName = safeNotificationText(obj.str("hostName")).orEmpty(),
+                    tag = obj.str("tag") ?: return null,
+                    kind = Kind.SUBSCRIPTION_EXPIRY,
+                    subscriptionRoute = obj.obj("subscriptionRoute")
+                        ?.takeUnless { "keys" in obj || "agentId" in obj }
+                        ?.let(SubscriptionRoute::parse),
+                )
             } catch (_: Exception) {
                 null
             }
@@ -163,14 +208,45 @@ data class PushPresentation(
     val threadIdentifier: String,
     val category: String,
     val notice: PushNotice,
+    val subtitle: String? = null,
+    val immediate: Boolean = false,
 ) {
     companion object {
+        var translate: (String) -> String = { it }
+
+        fun subscription(
+            content: PushContent,
+            choices: NotificationChoices,
+            away: Boolean,
+        ): PushPresentation? {
+            if (choices.subscriptionExpiry != true || (choices.onlyAway && !away)) return null
+            if (content.kind !is PushContent.Kind.SubscriptionExpiry) return null
+            return from(if (choices.details) content else content.copy(title = null, body = null))
+        }
+
         /** 从 [PushContent] 生成通知栏展示数据；静默撤回或实时活动状态返回 null。 */
         fun from(
             content: PushContent,
             hiddenDetailsFormatter: (hostName: String) -> String = { "$it needs you" },
         ): PushPresentation? {
             val notice = PushNotice.from(content) ?: return null
+            val expiry = content.kind as? PushContent.Kind.SubscriptionExpiry
+            if (expiry != null) {
+                val label = translate("Subscription expiry")
+                val heading = safeNotificationText(content.title)
+                val message = safeNotificationText(content.body)
+                val details = heading != null && message != null
+                return PushPresentation(
+                    title = if (details) heading.orEmpty() else label,
+                    subtitle = if (details) listOf(label, notice.hostName).filter { it.isNotBlank() }
+                        .joinToString(" · ") else notice.hostName,
+                    body = if (details) message.orEmpty() else translate("A subscription needs your attention."),
+                    threadIdentifier = "subscription-expiry",
+                    category = "",
+                    notice = notice,
+                    immediate = expiry.level == "stopped",
+                )
+            }
             val title: String
             val body: String
             if (content.title != null && content.body != null) {
@@ -191,3 +267,8 @@ data class PushPresentation(
         }
     }
 }
+
+private val privateIdentifier = Regex("""[@＠]|\d{6,}|[a-fA-F0-9]{32}|(?i:\b(?:acct|account|org|user)[-_][a-z0-9_-]+)|[a-fA-F0-9]{8}-[a-fA-F0-9-]{20,}""")
+
+internal fun safeNotificationText(value: String?): String? =
+    value?.takeIf { it.isNotBlank() && !privateIdentifier.containsMatchIn(it) }

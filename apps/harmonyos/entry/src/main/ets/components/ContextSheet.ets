@@ -2,12 +2,13 @@
 // session MCP servers with actions, live prompt cache countdown, output speed sparkline & stats,
 // account plan limits, and session token totals/cost. Parts unsupported by older hosts stay out.
 
-import { firstTokenAverageMs, generationSpeed, isBooleanOption, shownEffortName } from '@yuyu/kit';
+import { firstTokenAverageMs, generationSpeed, isBooleanOption, modelLine, shownEffortName } from '@yuyu/kit';
 import type {
-  ConfigChoice, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
+  ConfigChoice, McpLibraryServer, ModelWords, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
   SessionTokenTotals, SessionUsage,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseMarketWireEvent } from '../state/McpProtocol';
 import {
@@ -76,6 +77,8 @@ interface McpStateDisplay {
 export struct ContextSheet {
   @ObjectLink store: AppStore;
   @Prop sessionId: string = '';
+  /** The words for the model the session runs on; null while unknown. */
+  @Prop modelWords: ModelWords | null = null;
   @Prop @Watch('onMetricsChanged') metricsKey: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -95,6 +98,7 @@ export struct ContextSheet {
   @State private reviewSheetOpen: boolean = false;
   @State private connectServerId: string = '';
   @State private connectServerName: string = '';
+  @State private connectFlow: string = '';
   @State private connectSheetOpen: boolean = false;
   @State private nowMs: number = Date.now();
   private cacheTimer: number = -1;
@@ -190,7 +194,8 @@ export struct ContextSheet {
 
   private cacheSnapshot(): PromptCacheSnapshot {
     const reading = this.agentReading();
-    return resolvePromptCacheSnapshot(this.store.activeThread, this.store.activeSummary, reading.agent?.account);
+    return resolvePromptCacheSnapshot(this.store.activeThread, this.store.activeSummary, reading.agent?.account,
+      this.store.onPhoneClock(this.hostId(), 0));
   }
 
   private scheduleCacheTick(): void {
@@ -231,7 +236,7 @@ export struct ContextSheet {
         this.breakdownFailure = '';
       } else {
         this.breakdown = null;
-        this.breakdownFailure = msg;
+        this.breakdownFailure = friendlyErrorWords(error, this.strings.language);
       }
     } finally {
       if (this.alive && gen === this.breakdownGen) {
@@ -260,6 +265,21 @@ export struct ContextSheet {
     this.overview = parseModelRequestsOverview(results[2]);
   }
 
+  private async openSignIn(server: SessionMcpServer): Promise<void> {
+    const hostId = this.hostId();
+    const servers = await this.store.fetchMcpLibraryServers(hostId).catch((): McpLibraryServer[] => []);
+    if (!this.alive || this.hostId() !== hostId) return;
+    const saved = servers.find((s: McpLibraryServer): boolean => s.id === server.serverId);
+    if (!saved?.spec.oauthFlow || saved.spec.type === 'stdio') {
+      this.onOpenMcpServer(hostId, server.serverId);
+      return;
+    }
+    this.connectServerId = server.serverId;
+    this.connectServerName = server.title || server.name;
+    this.connectFlow = saved.spec.oauthFlow;
+    this.connectSheetOpen = true;
+  }
+
   private async loadMcpServers(): Promise<void> {
     const hostId = this.hostId();
     const rawId = this.rawSessionId();
@@ -285,7 +305,7 @@ export struct ContextSheet {
       if (this.alive) this.mcpFailure = '';
     } catch (error) {
       if (this.alive) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = friendlyServiceErrorWords(error, this.strings.language, 'mcp');
         this.mcpFailure = `${server.name}: ${msg}`;
       }
     }
@@ -304,7 +324,7 @@ export struct ContextSheet {
       await this.loadMcpServers();
     } catch (error) {
       if (this.alive) {
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = friendlyServiceErrorWords(error, this.strings.language, 'mcp');
         this.mcpFailure = this.t(`Could not use the servers now: ${msg}`, `目前无法启用这些服务器：${msg}`);
       }
     } finally {
@@ -319,7 +339,7 @@ export struct ContextSheet {
     const modelOption = config.find((opt: SessionConfig): boolean => opt.category === 'model' && !isBooleanOption(opt));
     const modelChoice = modelOption?.choices.find((c: ConfigChoice): boolean => c.value === modelOption.value);
     const rawModel = typeof modelOption?.value === 'string' && modelOption.value.length > 0 ? modelOption.value : summary.model;
-    const modelName = modelChoice?.name
+    const modelName = this.modelWords !== null ? modelLine(this.modelWords) : modelChoice?.name
       ?? this.store.formatModelChoiceLabel(summary.hostId, summary.agentId, rawModel)
       ?? rawModel;
     const effortOption = config.find((opt: SessionConfig): boolean => opt.category === 'thought_level' && !isBooleanOption(opt));
@@ -410,9 +430,10 @@ export struct ContextSheet {
 
   private mcpStateInfo(server: SessionMcpServer): McpStateDisplay | null {
     switch (server.state.kind) {
+      // color-role: a server that is up, not an agent at work
       case 'running': return { label: this.t('Connected', '已连接'), ink: this.palette.success, tint: this.palette.successTint };
       case 'idle': return { label: this.t('Idle', '空闲'), ink: this.palette.ink3, tint: this.palette.subtle };
-      case 'starting': return { label: this.t('Starting…', '正在启动…'), ink: this.palette.control, tint: this.palette.controlTint };
+      case 'starting': return { label: this.t('Starting…', '正在启动…'), ink: this.palette.ink3, tint: this.palette.subtle };
       case 'needs-sign-in': return { label: this.t('Needs sign-in', '需要登录'), ink: this.palette.warning, tint: this.palette.warningTint };
       case 'by-agent': return { label: this.t('Run by the agent', '由智能体运行'), ink: this.palette.ink3, tint: this.palette.subtle };
       case 'error':
@@ -621,7 +642,7 @@ export struct ContextSheet {
               Text(this.headingSubtitle())
                 .fontSize(this.font(12.5))
                 .fontColor(this.palette.ink3)
-                .maxLines(1)
+                .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
             }
           }
@@ -942,7 +963,7 @@ export struct ContextSheet {
                 .padding({ top: 14, bottom: 8 })
                 .bindSheet($$this.connectSheetOpen, this.McpConnectSheetBuilder, {
                   height: SheetSize.MEDIUM,
-                  showClose: true,
+                  showClose: false,
                   backgroundColor: this.palette.app,
                 });
 
@@ -1073,9 +1094,7 @@ export struct ContextSheet {
                         .borderRadius(8)
                         .enabled(this.connected())
                         .onClick((): void => {
-                          this.connectServerId = server.serverId;
-                          this.connectServerName = server.title || server.name;
-                          this.connectSheetOpen = true;
+                          void this.openSignIn(server);
                         });
                     } else {
                       Button() {
@@ -1126,6 +1145,7 @@ export struct ContextSheet {
                       if (this.isRunning()) {
                         Text(this.t('Available once the turn ends', '本轮结束后生效'))
                           .fontSize(this.font(12))
+                          // color-role: the ink of the notice it stands in, which offers something new
                           .fontColor(this.palette.primaryInk)
                           .opacity(0.8);
                       }
@@ -1674,6 +1694,7 @@ export struct ContextSheet {
       hostId: this.hostId(),
       serverId: this.connectServerId,
       serverName: this.connectServerName,
+      oauthFlow: this.connectFlow,
       palette: this.palette,
       lang: this.strings.language,
       textSizeIndex: this.store.textSizeIndex,

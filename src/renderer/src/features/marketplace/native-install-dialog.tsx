@@ -1,7 +1,6 @@
 // The confirmation a native plugin's Install opens: where it goes, who signed it, what it can do
 // and what the system asks for besides.
 
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { Alert02Icon, ComputerIcon, Shield01Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -9,6 +8,7 @@ import {
   nativePluginLocaleText,
   type NativePluginRecord,
 } from '@shared/native-plugins'
+import { markHidden } from '@shared/hidden-text'
 import { describePermission } from '@shared/plugins'
 import { platformName } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -20,7 +20,8 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { currentLocale } from '@renderer/lib/i18n'
 import { platform } from '@renderer/lib/platform'
-import { Group, Line } from './plugin-install'
+import { nativeMaker } from './makers'
+import { Group, Line } from './plugin-consent'
 import { RecallWarning } from './plugin-recall'
 
 export function NativeInstallDialog({
@@ -63,7 +64,7 @@ export function NativeInstallDialog({
       <SettingsDialogContent className="mx-sheet-dialog mx-plugin-consent">
         <SettingsDialogHeader title={t('get.nativeSheet.title', { name: texts.title })}>
           {t('get.nativeSheet.byline', {
-            publisher: manifest.official ? PRODUCT_NAME : manifest.publisher,
+            publisher: nativeMaker(manifest)?.name ?? '',
             version: manifest.version,
           })}
         </SettingsDialogHeader>
@@ -88,12 +89,25 @@ export function NativeInstallDialog({
             />
             {(manifest.permissions ?? []).map((perm) => {
               const desc = describePermission(perm)
+              const risk = desc?.risk ?? 'high'
               return (
                 <Line
                   key={perm}
                   icon={ViewIcon}
-                  title={desc ? t(desc.nameKey as 'plugin.permission.tools.name') : perm}
-                  note={desc ? t(desc.descriptionKey as 'plugin.permission.tools.name') : undefined}
+                  risk={risk === 'normal' ? undefined : risk}
+                  tag={
+                    risk === 'high' && <span className="k-plug-high">{t('plugin.risk.high')}</span>
+                  }
+                  title={
+                    desc
+                      ? t(desc.nameKey as 'plugin.permission.tools.name', desc.params)
+                      : markHidden(perm)
+                  }
+                  note={
+                    desc
+                      ? t(desc.descriptionKey as 'plugin.permission.tools.description', desc.params)
+                      : undefined
+                  }
                 />
               )
             })}

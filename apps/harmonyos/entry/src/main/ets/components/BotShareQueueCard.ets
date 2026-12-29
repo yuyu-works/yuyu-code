@@ -77,7 +77,7 @@ export struct BotShareQueueCard {
       if (item.status === 'sending') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.warning,
+          color: this.palette.ink3,
           dotGridSize: 15,
           reduceMotion: this.store.reduceMotion,
         })
@@ -111,9 +111,11 @@ export struct BotShareQueueCard {
         if (item.status !== 'sending') {
           Flex({ wrap: FlexWrap.Wrap }) {
             if (item.status === 'failed') {
-              this.Action(this.copy().shareQueueRetry, true, (): void => {
-                void this.store.retryOfflineBotShare(item.id);
-              });
+              if (!item.recipientChange) {
+                this.Action(this.copy().shareRetry, item.failure?.kind !== 'cancel_failed', (): void => {
+                  void this.store.retryOfflineBotShare(item.id);
+                });
+              }
               if (item.promptText.trim().length > 0) {
                 this.Action(this.copy().shareQueueCopyText, false, (): void => this.copyText(item));
               }
@@ -124,8 +126,8 @@ export struct BotShareQueueCard {
             }
             this.Action(
               item.status === 'failed' ? this.copy().shareQueueRemove : this.copy().shareQueueCancel,
-              false,
-              (): void => { this.store.cancelOfflineBotShare(item.id); },
+              item.failure?.kind === 'cancel_failed',
+              (): void => { void this.store.cancelOfflineBotShare(item.id); },
             );
           }
           .width('100%');
@@ -149,7 +151,9 @@ export struct BotShareQueueCard {
       ForEach(this.shares, (item: QueuedBotShare) => {
         this.Item(item);
       }, (item: QueuedBotShare): string =>
-        `${item.id}:${item.status}:${this.store.isHostConnected(item.hostId) ? 1 : 0}:${this.lang}:${this.store.textSizeIndex}`);
+        `${item.id}:${item.status}:${item.failure?.kind ?? ''}:${item.failure?.stopSaved ? 1 : 0}:` +
+        `${item.recipientChange ?? ''}:` +
+        `${this.store.isHostConnected(item.hostId) ? 1 : 0}:${this.lang}:${this.store.textSizeIndex}`);
     }
     .width('100%')
     .padding(12)

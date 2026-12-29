@@ -36,7 +36,8 @@ data class ProviderImportLink(
  *
  * Aligns with desktop's `kettu://artifact/<id>` location format (`/page/<id>`, `/frame/<id>`,
  * `/file/<path>`, `/section/<slug>[/<n>[-<slug>]]`, `/slide/<n>[-<slug>]`, `/range/<sheet>/<range>`)
- * while preserving OAuth callback detection and producing structured reasons for invalid links.
+ * and dispatches strictly by exact host (`artifact`, `session`, `provider`), producing structured
+ * reasons for invalid links.
  */
 sealed class YuyuLink {
     /** Link to an artifact and an optional sub-location inside it. */
@@ -82,13 +83,15 @@ sealed class YuyuLink {
         val hostId: String? = null,
     ) : YuyuLink()
 
+    /** A public address only, never an install target or command. */
+    data class Marketplace(val handle: String, val slug: String) : YuyuLink() {
+        val address: String get() = "@$handle/$slug"
+    }
+
     /** Deep link importing a model provider preset or custom endpoint (`kettu://provider/import?...`). */
     data class ProviderImport(
         val draft: ProviderImportLink,
     ) : YuyuLink()
-
-    /** OAuth redirect callback (`kettu://callback?...` or carrying a `code` query parameter). */
-    data object OAuthCallback : YuyuLink()
 
     /** Recognized `kettu://` URI whose route, identifier, or sub-location is unsupported or malformed. */
     data class Invalid(
@@ -102,6 +105,7 @@ sealed class YuyuLink {
         INVALID_ARTIFACT_PLACE,
         INVALID_SESSION_ID,
         INVALID_PROVIDER_IMPORT,
+        INVALID_MARKETPLACE_LINK,
     }
 
     companion object {
@@ -117,6 +121,7 @@ sealed class YuyuLink {
             "${OWN_SCHEME_PREFIX}artifact/",
             "${OWN_SCHEME_PREFIX}session/",
             "${OWN_SCHEME_PREFIX}request/",
+            "${OWN_SCHEME_PREFIX}marketplace/",
         )
 
         /** An artifact's address in running text, which the marks after it are no part of. */
@@ -186,11 +191,37 @@ sealed class YuyuLink {
         /** Returns true when [text] holds what looks like an artifact's address. */
         fun mentionsArtifact(text: String): Boolean = ARTIFACT_ADDRESS_REGEX.containsMatchIn(text)
 
+        private val MARKET_NAME = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,30}[A-Za-z0-9])?")
+
+        // Match the destination before OAuth detection, even with invalid credentials, ports or queries.
+        fun isMarketplaceUri(raw: String): Boolean {
+            if (!raw.startsWith(OWN_SCHEME_PREFIX, true) && !raw.startsWith(SCHEME_PREFIX, true)) return false
+            val authority = raw.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+            return authority.substringAfterLast('@').substringBefore(':').equals("marketplace", ignoreCase = true)
+        }
+
+        private fun parseMarketplace(raw: String): YuyuLink {
+            val invalid = Invalid("", InvalidReason.INVALID_MARKETPLACE_LINK)
+            val prefix = if (raw.startsWith(OWN_SCHEME_PREFIX)) OWN_SCHEME_PREFIX else SCHEME_PREFIX
+            val start = "${prefix}marketplace/"
+            if (!raw.startsWith(start) || raw.length > start.length + 3 * (1 + 32 + 1 + 32)) return invalid
+            // Split before decoding once. An encoded slash cannot supply the separator.
+            val parts = raw.substring(start.length).split('/')
+            if (parts.size != 2) return invalid
+            val author = LocalFileLink.percentDecode(parts[0]) ?: return invalid
+            val slug = LocalFileLink.percentDecode(parts[1]) ?: return invalid
+            if (!author.startsWith('@')) return invalid
+            val handle = author.drop(1)
+            if (!MARKET_NAME.matches(handle) || !MARKET_NAME.matches(slug)) return invalid
+            return Marketplace(handle.lowercase(Locale.ROOT), slug.lowercase(Locale.ROOT))
+        }
+
         /**
          * Parses a `kettu://` URI, or one to content in the app's own scheme, into a [YuyuLink].
          * Returns `null` when [raw] uses neither.
          */
         fun parse(raw: String): YuyuLink? {
+            if (isMarketplaceUri(raw.trim())) return parseMarketplace(raw)
             val trimmed = raw.trim()
             if (!isYuyuUri(trimmed)) return null
 
@@ -206,10 +237,6 @@ sealed class YuyuLink {
             val host = (if (slashIdx >= 0) authorityAndPath.substring(0, slashIdx) else authorityAndPath)
                 .lowercase(Locale.ROOT)
             val path = if (slashIdx >= 0) authorityAndPath.substring(slashIdx) else ""
-
-            if (isOAuthCallback(host, path, rawQuery)) {
-                return OAuthCallback
-            }
 
             return when (host) {
                 "artifact" -> parseArtifact(trimmed, path)
@@ -273,16 +300,6 @@ sealed class YuyuLink {
                 .filterIsInstance<SlideElement.Text>()
                 .firstOrNull { it.role == "title" }
                 ?.text
-        }
-
-        private fun isOAuthCallback(host: String, path: String, rawQuery: String?): Boolean {
-            if (host == "callback" || (host != "artifact" && path.contains("callback", ignoreCase = true))) return true
-            if (rawQuery.isNullOrEmpty()) return false
-            return rawQuery.split('&').any { param ->
-                val eq = param.indexOf('=')
-                val key = if (eq >= 0) param.substring(0, eq) else param
-                key == "code"
-            }
         }
 
         private fun parseArtifact(raw: String, path: String): YuyuLink {

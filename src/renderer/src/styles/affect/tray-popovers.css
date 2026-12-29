@@ -10,7 +10,10 @@
   line-height: calc(20px * var(--ui-scale));
 }
 .kettu-pop.kettu-branch-pop {
-  padding: 14px;
+  width: calc(360px * var(--ui-scale));
+  padding: 0;
+  border-radius: calc(var(--radius) * 11 / 6);
+  background: var(--git-pop-bg);
 }
 .kettu-cache {
   display: flex;
@@ -346,6 +349,10 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.kettu-ctx__effort {
+  margin-left: calc(4px * var(--spacing-scale));
+  opacity: 0.72;
 }
 .kettu-ctx__model-icon {
   display: grid;
@@ -805,7 +812,7 @@ button.kettu-ctx__part-row:focus-visible {
   background: var(--danger);
 }
 .kettu-ctx__mcp-dot[data-tone='warn'] {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 .kettu-ctx__mcp-chevron {
   flex: none;
@@ -856,14 +863,6 @@ button.kettu-ctx__part-row:focus-visible {
 }
 .kettu-ctx__mcp-act:hover {
   background: var(--primary-hover-from);
-}
-.kettu-ctx__mcp-act[data-tone='warn'] {
-  background: var(--tone-amber-fill);
-  box-shadow: inset 0 0 0 0.5px var(--tone-amber-edge);
-  color: var(--warning);
-}
-.kettu-ctx__mcp-act[data-tone='warn']:hover {
-  background: color-mix(in srgb, var(--tone-amber-dot) 16%, transparent);
 }
 /* Negative horizontal margin lives outside the overflow-clipped collapsible panel so row hover fills stay intact. */
 .kettu-ctx__mcp-panel {

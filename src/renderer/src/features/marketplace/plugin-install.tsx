@@ -3,7 +3,7 @@
 // that adds a plugin from a GitHub address. Nothing is installed or run before the user agrees.
 
 import { CLOUD_SYNC } from '@shared/yuyu/features'
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -34,16 +34,18 @@ import {
 } from '@shared/marketplace-computers'
 import {
   declaredSettings,
+  missingSettings,
   settingTitle,
   type InstalledYuyuPlugin,
   type PluginContents,
   type PluginPlan,
   type PluginRequiredPlan,
+  type PluginServer,
   type PluginSource,
 } from '@shared/plugins'
 import { PLUGIN_SLOT_IDS } from '@shared/plugin-slots'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog, DialogClose, DialogTitle } from '@renderer/components/ui/dialog'
+import { Dialog, DialogTitle } from '@renderer/components/ui/dialog'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { slotIcon } from '@renderer/features/slots/plugin-icon'
 import {
@@ -54,20 +56,12 @@ import { MEMORY_GLYPH } from '@renderer/features/session/entries/tool-call-model
 import { openFleetUpdatesSettings } from '@renderer/features/settings/host-sections'
 import { SetButton } from '@renderer/features/settings/controls'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
-import {
-  DIALOG_MONO_FIELD,
-  SettingsDialogBody,
-  SettingsDialogContent,
-  SettingsDialogFooter,
-  SettingsDialogHeader,
-  SettingsField,
-} from '@renderer/features/settings/settings-dialog'
+import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { resolveHostLabel } from '@renderer/stores/hosts'
-import { setMarketplaceTab } from '@renderer/stores/view'
 import { useInstallFailures } from './computer-failures'
 import { pluginKeyOf } from './computer-things'
 import {
@@ -80,7 +74,7 @@ import {
 import { useMarketplaceScopeInfo } from './multi-host'
 import { DeclarationChanges, Group, Line, PermissionLine, PluginAccess } from './plugin-consent'
 import { pluginSourceLabel } from './plugin-consent-model'
-import { AllowanceGroup, AllowanceLines } from './plugin-allowances'
+import { AllowanceGroup, AllowanceLines, ConsentText, ServerInputNotes } from './plugin-allowances'
 import { landOnPlugin } from './plugin-landing'
 import { RecallWarning } from './plugin-recall'
 import { pluginReady } from './ready'
@@ -90,7 +84,6 @@ import {
   SCRIPT_ICON,
   holdsProgram,
   holdsProgramOnly,
-  isGithubAddress,
   permissionRows,
   pluginTitle,
   scriptPermissions,
@@ -340,27 +333,60 @@ function AddsLines({ contents }: { contents: PluginContents }) {
   return lines.length > 0 ? <Group heading={t('installSheet.plugin.itAdds')}>{lines}</Group> : null
 }
 
+function ServerLine({
+  server,
+  change,
+  previousUrl,
+}: {
+  server: PluginServer
+  change?: 'added' | 'changed'
+  previousUrl?: string
+}) {
+  const { t } = useTranslation('marketplace')
+  const url = server.type === 'stdio' ? null : URL.parse(server.runs)
+  const high = !!(server.variables?.length || server.usesSecrets || server.type === 'stdio')
+  const host = url?.host
+  const destination =
+    url && previousUrl && previousUrl !== server.runs
+      ? `${previousUrl} → ${server.runs}`
+      : host
+        ? t('plugin.holds.connectsTo', { host })
+        : t('plugin.holds.runs', { command: server.runs })
+  return (
+    <Line
+      icon={PlugSocketIcon}
+      risk={high ? 'high' : undefined}
+      tag={high && <span className="k-plug-high">{t('plugin.risk.high')}</span>}
+      title={t(
+        change === 'changed'
+          ? 'plugin.update.changedServer'
+          : change === 'added'
+            ? 'plugin.update.addedServer'
+            : 'plugin.holds.server',
+        { name: markHidden(server.name) },
+      )}
+      note={
+        <>
+          <ConsentText
+            text={destination}
+            original={server.type === 'stdio' ? server.runs : undefined}
+          />
+          <ServerInputNotes server={server} />
+        </>
+      }
+    />
+  )
+}
+
 /** Where its MCP servers connect, or what they run. */
 function ConnectsLines({ contents }: { contents: PluginContents }) {
   const { t } = useTranslation('marketplace')
   if (contents.servers.length === 0) return null
   return (
     <Group heading={t('plugin.holds.connects')}>
-      {contents.servers.map((server) => {
-        const url = server.type === 'stdio' ? null : URL.parse(server.runs)
-        return (
-          <Line
-            key={server.name}
-            icon={PlugSocketIcon}
-            title={t('plugin.holds.server', { name: server.name })}
-            note={
-              url
-                ? t('plugin.holds.connectsTo', { host: markHidden(url.host) })
-                : t('plugin.holds.runs', { command: markHidden(server.runs) })
-            }
-          />
-        )
-      })}
+      {contents.servers.map((server) => (
+        <ServerLine key={server.name} server={server} />
+      ))}
     </Group>
   )
 }
@@ -588,8 +614,17 @@ export function PluginConsent({
   useEffect(() => {
     stayRef.current = stay
   }, [stay])
+  const packages = [plan, ...(plan.requires ?? []).map((needed) => needed.plan)]
+  const runsPrograms = packages.some(
+    (each) =>
+      each &&
+      (each.contents.programs ||
+        each.contents.permissions.includes(RUNS_PROGRAMS) ||
+        each.contents.servers.some((server) => server.type === 'stdio')),
+  )
+  const runsScript = packages.some((each) => each?.contents.script)
   // What is downloaded once Install is clicked.
-  const downloads = [plan, ...(plan.requires ?? []).map((needed) => needed.plan)].flatMap((each) =>
+  const downloads = packages.flatMap((each) =>
     each?.program?.bar === null && each.program.own && !isFolderProgram(each.program.own)
       ? [each.program.own]
       : [],
@@ -624,12 +659,14 @@ export function PluginConsent({
       done.current = true
       onSettled?.()
       useInstallFailures.getState().clear(scope.hostId, pluginKeyOf(plan.source))
-      // In a queue the next card follows, so the page stays where it is.
-      const land = !queued && shouldLandAfterPluginInstall(stayRef.current)
+      // In a queue the next one follows, so the page stays where it is. One that still needs
+      // something filled in opens its page, where that is asked for.
+      const land =
+        !queued &&
+        (missingSettings(plugin).length > 0 || shouldLandAfterPluginInstall(stayRef.current))
       onInstalled?.(plugin)
       onClose()
       pluginReady(
-        scope,
         plugin,
         land ? undefined : () => landOnPlugin(plugin, scope.hostId),
         () => void uninstallPlugin(scope, plugin).catch(() => {}),
@@ -714,7 +751,7 @@ export function PluginConsent({
           <div className="mx-sheet-foot">
             <span className="mx-sheet-foot__note">
               <Icon
-                icon={contents.script || contents.programs ? Shield01Icon : InformationCircleIcon}
+                icon={runsScript || runsPrograms ? Shield01Icon : InformationCircleIcon}
                 size={14}
               />
               <span>
@@ -728,9 +765,9 @@ export function PluginConsent({
                   : count > 1 && (plan.recall || queued)
                     ? t('plugin.needs.install', { count })
                     : t(
-                        contents.programs || contents.permissions.includes(RUNS_PROGRAMS)
+                        runsPrograms
                           ? 'installSheet.plugin.programsOutsideSandbox'
-                          : contents.script
+                          : runsScript
                             ? 'installSheet.plugin.runsInSandbox'
                             : 'installSheet.plugin.noScriptRuns',
                       )}
@@ -838,6 +875,11 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
   const unchangedRows = permissionRows(unchanged)
   const nowScript = held.script && plugin.contents.script === null
   const addedServers = held.servers ?? []
+  const unchangedServers = (preview ?? plugin.contents).servers.filter(
+    (server) =>
+      (server.variables?.length || server.usesSecrets) &&
+      !addedServers.some((added) => added.name === server.name),
+  )
   // The other form of `native` is one of Kettu's own plugins.
   const newProgram = holdsProgram(plugin)
   const addedNative = held.native === true && !newProgram
@@ -902,6 +944,13 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
                 {t('pluginConsent.stale')}
               </div>
             )}
+            {unchangedServers.length > 0 && (
+              <Group heading={t('plugin.holds.connects')}>
+                {unchangedServers.map((server) => (
+                  <ServerLine key={server.name} server={server} />
+                ))}
+              </Group>
+            )}
             {preview && <DeclarationChanges current={plugin.contents} next={preview} />}
             {(!preview || hasAddedDetails) && (
               <Group
@@ -918,33 +967,21 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
                     note={t('plugin.script.heading')}
                   />
                 )}
-                {addedServers.map((server) => {
-                  const url = server.type === 'stdio' ? null : URL.parse(server.runs)
-                  return (
-                    <Line
-                      key={`server:${server.name}`}
-                      icon={PlugSocketIcon}
-                      risk={server.type === 'stdio' ? 'high' : undefined}
-                      alarming={server.type === 'stdio'}
-                      tag={
-                        server.type === 'stdio' ? (
-                          <span className="k-plug-high">{t('plugin.risk.high')}</span>
-                        ) : undefined
-                      }
-                      title={t(
-                        server.change === 'changed'
-                          ? 'plugin.update.changedServer'
-                          : 'plugin.update.addedServer',
-                        { name: server.name },
-                      )}
-                      note={
-                        url
-                          ? t('plugin.holds.connectsTo', { host: markHidden(url.host) })
-                          : t('plugin.holds.runs', { command: markHidden(server.runs) })
-                      }
-                    />
-                  )
-                })}
+                {addedServers.map((server) => (
+                  <ServerLine
+                    key={`server:${server.name}`}
+                    server={server}
+                    change={server.change}
+                    previousUrl={
+                      server.previousUrl ??
+                      (server.change === 'changed'
+                        ? plugin.contents.servers.find(
+                            (item) => item.name === server.name && item.type !== 'stdio',
+                          )?.runs
+                        : undefined)
+                    }
+                  />
+                ))}
                 {addedNative && (
                   <Line
                     icon={Shield01Icon}
@@ -1048,81 +1085,5 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
         </RequestFoldsContext>
       </SettingsDialogContent>
     </Dialog>
-  )
-}
-
-/** Add a plugin from a GitHub address: a repository, or a folder in one. */
-export function AddPluginGithubDialog({
-  open,
-  onOpenChange,
-  install,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  install: PluginInstall
-}) {
-  return (
-    <Dialog protected surface="plugin-consent" open={open} onOpenChange={onOpenChange}>
-      <SettingsDialogContent>
-        {open && <AddPluginGithubForm install={install} onDone={() => onOpenChange(false)} />}
-      </SettingsDialogContent>
-    </Dialog>
-  )
-}
-
-function AddPluginGithubForm({ install, onDone }: { install: PluginInstall; onDone: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
-  const id = useId()
-  const [url, setUrl] = useState('')
-  const [busy, setBusy] = useState(false)
-  const trimmed = url.trim()
-  const ready = isGithubAddress(trimmed)
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    if (!ready || busy) return
-    setBusy(true)
-    // A failure shows as a toast, so the dialog closes only once the consent card is up.
-    const shown = await install.start(
-      { kind: 'github', url: trimmed },
-      { onInstalled: () => setMarketplaceTab('installed') },
-    )
-    setBusy(false)
-    if (shown) onDone()
-  }
-  return (
-    <form onSubmit={(event) => void submit(event)}>
-      <SettingsDialogHeader title={t('plugin.add.githubTitle')}>
-        {t('plugin.add.githubDescription')}
-      </SettingsDialogHeader>
-      <SettingsDialogBody>
-        <SettingsField
-          label={t('plugin.add.url')}
-          htmlFor={`${id}-url`}
-          hint={trimmed && !ready ? t('plugin.add.urlInvalid') : t('plugin.add.urlHint')}
-        >
-          <input
-            id={`${id}-url`}
-            className={DIALOG_MONO_FIELD}
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="off"
-            inputMode="url"
-            aria-invalid={trimmed && !ready ? true : undefined}
-            placeholder={t('plugin.add.urlPlaceholder')}
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-        </SettingsField>
-      </SettingsDialogBody>
-      <SettingsDialogFooter>
-        <DialogClose render={<SetButton size="md" variant="ghost" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <SetButton size="md" variant="primary" type="submit" loading={busy} disabled={!ready}>
-          {t('plugin.add.githubSubmit')}
-        </SetButton>
-      </SettingsDialogFooter>
-    </form>
   )
 }

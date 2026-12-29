@@ -620,9 +620,14 @@ sealed class RemoteDesktopViewerToHostControl {
     data class SessionSelectDisplay(val displayIndex: Int) : RemoteDesktopViewerToHostControl()
     data class SessionSetMode(val mode: RemoteDesktopMode) : RemoteDesktopViewerToHostControl()
     data class SessionSetLocalCursor(val localCursor: Boolean) : RemoteDesktopViewerToHostControl()
+    data class SessionSetPrivacy(val on: Boolean) : RemoteDesktopViewerToHostControl()
     data object SessionTakeOver : RemoteDesktopViewerToHostControl()
     data class SessionPing(val id: Int, val sentAtMs: Long) : RemoteDesktopViewerToHostControl()
     data class Clipboard(val part: RemoteDesktopClipboardPart) : RemoteDesktopViewerToHostControl()
+
+    internal val isSetting: Boolean
+        get() = this is SessionSetQuality || this is SessionSetLocalCursor ||
+            this is SessionSelectDisplay || this is VideoPause
 
     fun toJson(): JsonObject = when (this) {
         is Input -> buildJsonObject {
@@ -658,6 +663,10 @@ sealed class RemoteDesktopViewerToHostControl {
         is SessionSetLocalCursor -> buildJsonObject {
             put("type", "session.setLocalCursor")
             put("localCursor", localCursor)
+        }
+        is SessionSetPrivacy -> buildJsonObject {
+            put("type", "session.setPrivacy")
+            put("on", on)
         }
         SessionTakeOver -> buildJsonObject {
             put("type", "session.takeOver")
@@ -701,6 +710,11 @@ sealed class RemoteDesktopHostToViewerControl {
         val viewerId: String,
         val mode: RemoteDesktopMode,
         val activeController: RemoteDesktopControllerInfo?,
+    ) : RemoteDesktopHostToViewerControl()
+
+    data class PrivacyChanged(
+        val state: RemoteDesktopPrivacy.State,
+        val removable: Boolean,
     ) : RemoteDesktopHostToViewerControl()
 
     data class Notice(
@@ -792,6 +806,14 @@ sealed class RemoteDesktopHostToViewerControl {
                     }
                     ModeChanged(viewerId = viewerId, mode = mode, activeController = controller)
                 }
+                "privacy.changed" -> PrivacyChanged(
+                    state = when (obj.str("state")) {
+                        "on" -> RemoteDesktopPrivacy.State.ON
+                        "failed" -> RemoteDesktopPrivacy.State.FAILED
+                        else -> RemoteDesktopPrivacy.State.OFF
+                    },
+                    removable = obj["removable"] == JsonPrimitive(true),
+                )
                 "notice" -> {
                     val code = obj.str("code") ?: return null
                     Notice(code = code, message = obj.str("message") ?: "")
@@ -896,6 +918,7 @@ data class RemoteDesktopBinaryOpenParams(
     val replaces: String? = null,
     val lastRoute: RemoteDesktopRouteKind? = null,
     val lastNode: RdNodeRef? = null,
+    val switchTo: RdNodeRef? = null,
     val trace: RdDesktopTrace? = null,
     /** Null skips the node altogether, including previously approved nodes. */
     val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
@@ -973,21 +996,17 @@ class RemoteDesktopBinarySession internal constructor(
     val isClosed: Boolean
         get() = synchronized(lock) { _closed }
 
+    /** A stream can be waiting for the host's decision before the UI receives Asking. */
+    val canSwitchNode: Boolean
+        get() = synchronized(lock) { !_closed && !deciding && videoStream != null }
+
     /** Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. */
     fun send(message: RemoteDesktopViewerToHostControl) {
         synchronized(lock) {
             if (_closed) return
             if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
             if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
-            if (videoStream == null) {
-                when (message) {
-                    is RemoteDesktopViewerToHostControl.SessionSetQuality,
-                    is RemoteDesktopViewerToHostControl.SessionSetLocalCursor,
-                    is RemoteDesktopViewerToHostControl.SessionSelectDisplay,
-                    is RemoteDesktopViewerToHostControl.VideoPause -> early.add(message)
-                    else -> Unit
-                }
-            }
+            if (videoStream == null && message.isSetting) early.add(message)
             outbound?.trySend(message)
         }
     }
@@ -1078,7 +1097,7 @@ class RemoteDesktopBinarySession internal constructor(
             allowedRouteFor(ctx.currentReach, ctx.isOnOfficialRelay), params.forHost(readsReplaces).replaces,
         )
         // Legacy host without `"data-lane"`: ONLY permit RPC fallback when not on a blocked RD relay tier.
-        if (ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
+        if (params.switchTo == null && ctx.isConnected && !ctx.supportsDataLane && !ctx.isOnBlockedRdRelay) {
             closeWithEvent(fallback())
             return
         }
@@ -1095,6 +1114,7 @@ class RemoteDesktopBinarySession internal constructor(
         val request = RdRelayRequest(viewerId, params.confirmRdRelay, languageTag = params.languageTag) {}
         request.trace = params.trace
         request.lastNode = params.lastNode
+        request.switchTo = params.switchTo
         request.lastWay = when (params.lastRoute) {
             RemoteDesktopRouteKind.P2P -> RdWay.PUNCH
             RemoteDesktopRouteKind.RD_RELAY -> RdWay.NODE
@@ -1131,7 +1151,7 @@ class RemoteDesktopBinarySession internal constructor(
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(e.reason, false, null))
                 e.mayHaveLostSession() && (!remote.rdCurrent(ctx) || (triedRoute && !remote.desktopAnswers(ctx.rdSession))) ->
                     closeWithEvent(RemoteDesktopBinaryInbound.Closed(null, true, null))
-                e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted &&
+                params.switchTo == null && e.code == "unavailable" && !e.desktopAccessDenied() && !e.isOfficialRelayRestricted &&
                     remote.rdCurrent(ctx) && !ctx.isOnBlockedRdRelay && !remote.isOnBlockedRdRelay() ->
                     closeWithEvent(fallback())
                 else -> closeWithEvent(RemoteDesktopBinaryInbound.Error(e))
@@ -1187,6 +1207,9 @@ class RemoteDesktopBinarySession internal constructor(
             return true
         }
         var control: MuxStream? = null
+        // Cancellation can discard a completed child's result at await. Keep the video stream
+        // until the session takes ownership, even when this lane belongs to another viewer.
+        var pendingVideo: MuxStream? = null
         try {
             val first = path.openStream(
                 target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.CONTROL_CHANNEL),
@@ -1216,7 +1239,7 @@ class RemoteDesktopBinarySession internal constructor(
                         target = LaneTarget.Plugin(RemoteDesktopBinaryConstants.PLUGIN_ID, RemoteDesktopBinaryConstants.VIDEO_CHANNEL),
                         initWindow = RemoteDesktopBinaryConstants.VIDEO_INIT_WINDOW,
                         meta = buildJsonObject { put("viewerId", viewerId) },
-                    )
+                    ).also { pendingVideo = it }
                 }
                 controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     readControlLoop(first, route, waiting)
@@ -1233,6 +1256,7 @@ class RemoteDesktopBinarySession internal constructor(
             val live = synchronized(lock) {
                 if (_closed || first.isClosed) return@synchronized false
                 videoStream = video
+                pendingVideo = null
                 node = path.rdNode
                 viewerToReplace = viewerId
                 early.clear()
@@ -1284,6 +1308,8 @@ class RemoteDesktopBinarySession internal constructor(
                 ownsLane = false
             }
             return false
+        } finally {
+            pendingVideo?.cancel()
         }
     }
 

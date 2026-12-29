@@ -151,6 +151,7 @@ public struct PushContent: Hashable, Sendable {
     case feedback(tone: String)
     /// Lock Screen plan limit notification (90% warning, 100% reached, or window reset).
     case planLimit(agentId: String)
+    case subscriptionExpiry(SubscriptionAlert)
     /// A Live Activity's attributes, fixed while it runs.
     case activity
     /// A device of the account asks to join the host, by its request's id.
@@ -169,6 +170,8 @@ public struct PushContent: Hashable, Sendable {
   /// Present only while the device wants details, and in its language where the host's templates say how.
   public var title: String?
   public var body: String?
+  /// What they are made of; nil where only the text is known.
+  public var parts: AttentionParts?
   public var kind: Kind
   /// What a Live Activity's state says beyond its kind, from hosts that send it.
   public var facts = ActivityFacts()
@@ -179,7 +182,7 @@ public struct PushContent: Hashable, Sendable {
     case .permission(let id, _, _), .turnEnded(let id), .error(let id), .routineEnded(let id), .running(let id): id
     case .withdraw(let id), .waiting(_, let id): id
     case .feedback: nil
-    case .routinePaused, .limit, .planLimit, .activity, .deviceRequest, .deviceJoined: nil
+    case .routinePaused, .limit, .planLimit, .subscriptionExpiry, .activity, .deviceRequest, .deviceJoined: nil
     }
   }
 
@@ -189,11 +192,12 @@ public struct PushContent: Hashable, Sendable {
   }
 
   /// The content of version 1, or nil when it is not one or of a kind this version does not know.
-  init?(json: JSONValue) {
+  init?(json: JSONValue, subscriptions: Bool = YuyuBrand.SUBSCRIPTION_DATES) {
     guard json["v"]?.intValue == 1, let host = json["host"]?.stringValue, Relay.isHostId(host),
       let hostName = json["hostName"]?.stringValue, let at = json["at"]?.numberValue, at >= 0,
       let tag = json["tag"]?.stringValue, !tag.isEmpty, tag.utf8.count <= 64, let kind = Self.kind(json)
     else { return nil }
+    if case .subscriptionExpiry = kind, !subscriptions { return nil }
     self.host = host
     self.hostName = hostName
     self.at = Date(timeIntervalSince1970: at / 1000)
@@ -202,6 +206,23 @@ public struct PushContent: Hashable, Sendable {
     body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.text ?? $0 }
     self.kind = kind
     facts = ActivityFacts(json: json)
+    if case .subscriptionExpiry(let alert) = kind, !alert.safe(title: title, body: body, hostName: hostName) {
+      title = nil
+      body = nil
+      facts.redacted = true
+    }
+    parts = Self.parts(json, of: kind)
+  }
+
+  /// The parts of a text of this kind; those of another kind say something else than the text.
+  private static func parts(_ json: JSONValue, of kind: Kind) -> AttentionParts? {
+    guard let parts = AttentionParts(json: json["parts"]) else { return nil }
+    let endsTurn = if case .turnEnded = parts { true } else { false }
+    switch kind {
+    case .permission, .waiting: return endsTurn ? nil : parts
+    case .turnEnded: return endsTurn ? parts : nil
+    default: return nil
+    }
   }
 
   private static func kind(_ json: JSONValue) -> Kind? {
@@ -229,6 +250,8 @@ public struct PushContent: Hashable, Sendable {
     case "feedback":
       let tone = json["tone"]?.stringValue ?? "allow"
       return .feedback(tone: tone)
+    case "subscription-expiry":
+      return SubscriptionAlert(json).map(Kind.subscriptionExpiry)
     case "plan-limit":
       return json["agentId"]?.stringValue.flatMap { isPushId($0) ? .planLimit(agentId: $0) : nil }
     case "activity": return .activity
@@ -323,6 +346,8 @@ public struct ActivityFacts: Hashable, Sendable {
   public var feedbackSubnote: String?
   /// Short status pill shown on the trailing side of the optimistic feedback state.
   public var feedbackPill: String?
+  /// Remaining waiting requests after the answered request, preserved across updates and expiry.
+  public var feedbackRemaining: Int?
   /// Stable dismiss key for user-dismissible terminal states (`error`, `ended`, `limit`).
   public var dismissKey: String?
   /// Optional sound scenario override from the host (for example, `bot` or `subtask`).
@@ -350,6 +375,7 @@ public struct ActivityFacts: Hashable, Sendable {
     if case .bool(let flag) = json["redacted"] { redacted = flag }
     feedbackSubnote = json["feedbackSubnote"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     feedbackPill = json["feedbackPill"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+    feedbackRemaining = json["feedbackRemaining"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
     dismissKey = json["dismissKey"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     since = Self.date(json["since"])
     if let done = json["plan"]?["done"]?.intValue, let total = json["plan"]?["total"]?.intValue, total > 0,

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
+import { ownRelayProblemText, yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
+import { devicePreviewText } from '../main/ets/yuyu/YuyuDeviceText.ts';
+import { terminalPageText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
 import { hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as sessionInfo from '../main/ets/state/SessionInfoModel.ts';
@@ -70,7 +74,7 @@ function makeParts(extra = {}) {
     usageLimitsWindows: () => [],
     ...botHelpers,
     botWorkAskedInChats,
-    hostFilesCopy, yuyuUiCopy,
+    devicePreviewText, hostFilesCopy, terminalPageText, yuyuUiCopy,
     ...teamText,
     usageLimitsText,
     $r: (name) => name,
@@ -133,6 +137,7 @@ function makeParts(extra = {}) {
 test('ContextSheet MCP server status renders tinted label without leading colored dot', () => {
   const { ContextSheet } = load('components/ContextSheet.ets', makeParts());
   const store = {
+    onPhoneClock: (_, at) => at,
     textSizeIndex: 2,
     reduceMotion: true,
     activeSummary: { hostId: 'mac', agentId: 'claude', agentName: 'Claude', model: 'Opus', modelName: 'Opus' },
@@ -304,6 +309,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
 
   // 2. HostViewPage header online status
   const { HostViewPage } = load('pages/HostViewPage.ets', makeParts({
+    SettingsScroll,
     buildHostRelayChain: () => [],
     computeHostActiveRoute: () => ({ isFailover: false, activeRank: 1, primarySlot: null }),
     emptyRelaySnapshot: () => ({ rows: [], regions: [], activeRegionId: null }),
@@ -344,7 +350,7 @@ test('OverviewPage tier headers, HostViewPage/HostsView route status, and FileEd
     sessions: [],
   };
   const hv = open(HostViewPage, { store: hvStore, hostId: 'mac', palette, strings: { language: 'zh-CN' } });
-  textOn(hv);
+  assert.ok(textOn(hv).includes('终端'));
   assert.deepEqual(findStatusDots(hv), [], 'HostViewPage must not draw status dots beside online/route labels');
 
   // 3. FileEditorPage dirty indicator
@@ -414,6 +420,7 @@ test('BotChannelEntryPage connection card, BotWebhookDetailPage deliveries, and 
   // 1. BotChannelEntryPage
   const { BotChannelEntryPage } = load('pages/BotChannelEntryPage.ets', makeParts());
   const chStore = {
+    isBotActionBusy: () => false,
     textSizeIndex: 2,
     reduceMotion: true,
     isHostConnected: () => true,
@@ -441,6 +448,7 @@ test('BotChannelEntryPage connection card, BotWebhookDetailPage deliveries, and 
     webhookCauseText: (_c, r) => r || 'rejected',
   }));
   const whStore = {
+    isBotActionBusy: () => false,
     textSizeIndex: 2,
     reduceMotion: true,
     isHostConnected: () => true,
@@ -483,7 +491,7 @@ function openRemoteAccessPage({ multiRelay, relayMode = 'auto', officialState = 
     parseUserForwardsStatus: () => null,
     showAppToast: () => {},
     isPolicyReadOnlyError: () => false,
-    ownRelayProblemText: (s) => s ?? '',
+    ownRelayProblemText, yuyuAppText,
     stringsFor,
   });
   const { RemoteAccessPage } = load('pages/RemoteAccessPage.ets', parts);
@@ -626,13 +634,13 @@ test('RemoteAccessPage dual-relay layout labels relay pills with connection stat
     ownState: 'connected',
     language: 'en',
   });
-  const warnPills = textNodes(mixedPage)
-    .filter((t) => t.set.backgroundColor?.[0] === palette.warningTint)
+  const waitPills = textNodes(mixedPage)
+    .filter((t) => t.set.backgroundColor?.[0] === palette.subtle)
     .map((t) => t.text);
   const okPills = textNodes(mixedPage)
     .filter((t) => t.set.backgroundColor?.[0] === palette.successTint)
     .map((t) => t.text);
-  assert.ok(warnPills.includes('Connecting…'), `expected Connecting… warning pill, got: ${JSON.stringify(warnPills)}`);
+  assert.ok(waitPills.includes('Connecting…'), `expected gray Connecting… pill, got: ${JSON.stringify(waitPills)}`);
   assert.ok(okPills.includes('Connected'), `expected Connected success pill, got: ${JSON.stringify(okPills)}`);
   mixedPage.aboutToDisappear?.();
 });
@@ -640,6 +648,7 @@ test('BotChannelEntryPage follows connection state when account label is absent 
   const { BotChannelEntryPage } = load('pages/BotChannelEntryPage.ets', makeParts());
   const openChannel = (connection, language = 'zh-CN') => {
     const chStore = {
+      isBotActionBusy: () => false,
       textSizeIndex: 2,
       reduceMotion: true,
       isHostConnected: () => true,
@@ -972,3 +981,21 @@ for (const multiRelay of [true, false]) {
     page.aboutToDisappear?.();
   });
 }
+
+test('RemoteAccessPage distinguishes account failure from a failed owner relay and clears it on recovery', () => {
+  for (const [language, account, relay] of [['en', "Can't reach the account service", "Can't reach the relay"],
+    ['zh-CN', '连不上账号服务', '无法连接中继']]) {
+    const page = openRemoteAccessPage({ multiRelay: false, officialState: 'failed', ownState: 'failed', language });
+    const host = page.store.hosts[0];
+    Object.assign(host, { connection: 'offline', signal: 'unreachable', connectionReason: 'account_unreachable' });
+    const region = { state: 'failed', active: false, rtt: null };
+    assert.equal(page.officialStatusLabel(), account);
+    assert.equal(page.ownStatusLabel(), relay);
+    assert.equal(page.regionStatusLabel(region), account);
+    assert.equal(page.entryStateLabel({ kind: 'community', failed: true }), account);
+    host.connectionReason = undefined;
+    assert.equal(page.officialStatusLabel(), relay);
+    assert.equal(page.regionStatusLabel(region), relay);
+    page.aboutToDisappear?.();
+  }
+});

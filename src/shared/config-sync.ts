@@ -327,6 +327,22 @@ export type SyncStateKind =
   | 'generation_mismatch'
   | 'error'
 
+/** Only a failed download is retried automatically for the same remote item. */
+export const INSTALL_BY_HAND = 'install_by_hand'
+export const PLUGIN_DOWNLOAD_FAILED = 'plugin_download_failed'
+export const PLUGIN_DEFERRALS = [
+  INSTALL_BY_HAND,
+  'plugin_app_too_old',
+  'plugin_review_failed',
+] as const
+export type PluginDeferral = (typeof PLUGIN_DEFERRALS)[number]
+
+export function pluginIssue(
+  reason?: string,
+): reason is PluginDeferral | typeof PLUGIN_DOWNLOAD_FAILED {
+  return reason === PLUGIN_DOWNLOAD_FAILED || PLUGIN_DEFERRALS.some((item) => item === reason)
+}
+
 /** Why one item is not synced while everything else is. */
 export type SyncIssueReason =
   | 'folder_restored'
@@ -342,9 +358,8 @@ export type SyncIssueReason =
   | 'store_full'
   | 'undecryptable'
   | 'blob_missing'
-  /** A plugin whose package is not what the user agreed to on the other computer. */
-  | 'install_by_hand'
-  | 'plugin_download_failed'
+  | PluginDeferral
+  | typeof PLUGIN_DOWNLOAD_FAILED
 
 /** An empty settings group, so earlier clients can read it without applying any fields. */
 export function isConflictNoticeGroup(domain: ConfigSyncDomain, itemId: string): boolean {
@@ -799,6 +814,8 @@ export interface ConfigSyncState {
    */
   pausedItems?: string[]
   snapshots: SyncBackupSnapshot[]
+  /** Only the host holds the list of failed operations. Older hosts omit this field. */
+  snapshotRetries?: { snapshotId: string; token: string; count: number }[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null
   onlinePeers: ConfigSyncOnlinePeer[]
@@ -840,6 +857,7 @@ export interface ConfigSyncApi {
   resolveGateItems(input: ConfigSyncResolveGateInput): Promise<ConfigSyncState>
   resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState>
   restoreSnapshot(snapshotId: string): Promise<ConfigSyncState>
+  retrySnapshot?(snapshotId: string, token: string): Promise<ConfigSyncState>
   resetCloudVault(): Promise<ConfigSyncState>
   leavePendingReset(pendingResetId: string): Promise<ConfigSyncState>
   onChange(listener: (state: ConfigSyncState) => void): () => void
@@ -1196,4 +1214,80 @@ export function isReceivingSyncKey(state: ConfigSyncState | null): boolean {
     needsSyncKey(state) ||
     (state.handoff?.direction === 'outgoing' && state.handoff.status === 'pending')
   )
+}
+
+/** Surfaces on Settings > Sync where a failed ConfigSyncStore action displays its error. */
+export type SyncActionErrorTarget =
+  | 'master'
+  | `domain:${ConfigSyncDomainKey}`
+  | 'bot-personas-backup-only'
+  | 'remote-bot-backups'
+  | 'auto-trust-handoff'
+  | 'require-executable-gate'
+  | 'backend'
+  | 'relay-push'
+  | 'reset-vault'
+  | 'onboarding-hero'
+  | 'free-hero'
+  | 'free-plugin-backend'
+  | 'dialog-gate'
+  | 'dialog-key'
+  | 'dialog-conflict'
+
+/** Maps a ConfigSyncStore `actionErrorFor` identifier to the single UI surface that owns it. */
+export function resolveSyncActionErrorTarget(
+  action: string | null | undefined,
+): SyncActionErrorTarget | null {
+  if (!action) return null
+  if (action === 'set-enabled' || action === 'sync-now') return 'master'
+  if (action === 'bot-personas-backup-only') return 'bot-personas-backup-only'
+  if (action.startsWith('takeover:') && action.length > 'takeover:'.length) {
+    return 'remote-bot-backups'
+  }
+  if (action === 'auto-trust-handoff') return 'auto-trust-handoff'
+  if (action === 'require-executable-gate') return 'require-executable-gate'
+  if (action === 'set-backend') return 'backend'
+  if (action === 'relay-push') return 'relay-push'
+  if (action === 'reset-vault') return 'reset-vault'
+  if (action === 'enable-fresh') return 'onboarding-hero'
+  if (action === 'set-backend:own-relay') return 'free-hero'
+  if (action === 'set-backend:plugin') return 'free-plugin-backend'
+  if (action === 'resolve-gate') return 'dialog-gate'
+  if (
+    action === 'restore-code' ||
+    action === 'request-handoff' ||
+    action === 'approve-handoff' ||
+    action === 'reject-handoff' ||
+    action === 'get-recovery' ||
+    action === 'copy-recovery'
+  ) {
+    return 'dialog-key'
+  }
+  if (
+    (action.startsWith('conflict:') && action.length > 'conflict:'.length) ||
+    (action.startsWith('snapshot:') && action.length > 'snapshot:'.length)
+  ) {
+    return 'dialog-conflict'
+  }
+  if (action.startsWith('domain:')) {
+    const key = action.slice('domain:'.length)
+    if (isConfigSyncDomainKey(key)) return `domain:${key}`
+  }
+  return null
+}
+
+/** Returns `actionError` only when `actionErrorFor` belongs to `target`, otherwise `null`. */
+export function syncActionErrorForTarget(
+  actionError: string | null,
+  actionErrorFor: string | null,
+  target: SyncActionErrorTarget,
+): string | null {
+  if (!actionError) return null
+  return resolveSyncActionErrorTarget(actionErrorFor) === target ? actionError : null
+}
+
+/** Returns whether `actionErrorFor` belongs to a Sync modal dialog and should clear on close. */
+export function isSyncDialogActionError(action: string | null | undefined): boolean {
+  const target = resolveSyncActionErrorTarget(action)
+  return target === 'dialog-gate' || target === 'dialog-key' || target === 'dialog-conflict'
 }

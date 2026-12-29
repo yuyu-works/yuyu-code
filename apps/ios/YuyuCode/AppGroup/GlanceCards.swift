@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import UIKit
 import WidgetKit
+import YuyuKit
 import os
 
 /// What the widgets, the Live Activities and Siri know of the Bots, the projects and what ended,
@@ -120,13 +120,13 @@ extension AppModel {
       since = asks.first?.since
     case .stopped:
       line = last?.error
-      since = last?.endedAt
+      since = (last?.endedAt).map(home.clock.local)
     case .working:
       line = jobs.first?.title ?? main?.activity?.shownText
       since = jobs.last?.since ?? main?.turnStartedAt.map(home.clock.local)
     case .done, .free, .paused:
       line = state == .paused ? nil : said
-      since = last?.endedAt ?? bot.lastActivityAt
+      since = (last?.endedAt ?? bot.lastActivityAt).map(home.clock.local)
     case .offline:
       line = nil
       since = if case .hostOffline(let since?) = home.state { since.timeIntervalSince1970 * 1000 } else { nil }
@@ -177,6 +177,7 @@ extension AppModel {
         }
       let unread = ended.filter { $0.attention == .unread || $0.attention == .error }
       let files = (running + unread).reduce(0) { $0 + ($1.lastTurn?.changedFiles ?? 0) }
+      let updated = sessions.map(\.updatedAt).max() ?? project.lastOpenedAt
       return ProjectCard(
         hostId: host.id, path: project.path, name: host.projectName(project.path),
         isRepo: project.isRepository ? true : nil, needs: asks.count,
@@ -193,7 +194,8 @@ extension AppModel {
           },
         files: files > 0 ? files : nil,
         pullRequest: sessions.sorted { $0.updatedAt > $1.updatedAt }.lazy.compactMap(\.openPullRequest).first,
-        updatedAt: sessions.map(\.updatedAt).max() ?? project.lastOpenedAt, hostName: host.displayName,
+        updatedAt: updated > 0 ? host.clock.local(updated) : 0,
+        hostName: host.displayName,
         platform: host.info.system)
     }
   }
@@ -289,73 +291,37 @@ extension AppModel {
 
   /// Adds up what the computers' agents used, for the Usage widget: when one connects, and then
   /// every quarter hour while the app is in front.
-  func keepSpend(_ file: AppGroupFile<UsageSnapshot>) async {
-    var read: [String: (summary: UsageSummary, at: ContinuousClock.Instant)] = [:]
+  func keepSpend(_ pending: ObservedValue<WidgetUsage>) async {
+    var previous: WidgetUsage?
     while !Task.isCancelled {
-      let calendar = UsageCalendar()
-      let today = calendar.day(of: Date.now.timeIntervalSince1970 * 1000)
-      let range = calendar.range(.days(30), today: today, first: nil)
-      let starts = calendar.dayStarts(range)
+      var usage = WidgetUsage(previous: previous)
       var changed = false
       if UIApplication.shared.applicationState == .active {
         for host in hosts where host.state == .connected && !host.wasRemoved {
-          if let last = read[host.id], ContinuousClock.now - last.at < .seconds(900) { continue }
+          if let last = usage.readings[host.id], ContinuousClock.now - last.at < .seconds(900) { continue }
           guard
             let summary = try? await host.client.usageSummary(
-              dayStarts: starts, from: range.from, to: range.to, scope: .computer)
-          else { continue }
-          read[host.id] = (summary, .now)
+              dayStarts: usage.starts, from: usage.range.from, to: usage.range.to, scope: .computer)
+          else {
+            // Preserve a previous reading and keep the per-host retry interval on failure.
+            usage.readings[host.id]?.at = .now
+            continue
+          }
+          usage.readings[host.id] = (summary.days, .now)
           changed = true
         }
       }
-      if changed, var snapshot = await Self.readFile(file) {
-        let spend = spend(of: read.values.map(\.summary), days: starts.count, today: starts.last ?? 0)
-        if snapshot.spend != spend {
-          snapshot.spend = spend
-          snapshot.todayTokens = spend.today
-          try? await Self.writeFile(snapshot, to: file)
-          WidgetCenter.shared.reloadTimelines(ofKind: "usage")
-        }
+      // A reply can arrive after midnight or a time zone change. Ask again with the new boundaries.
+      if changed {
+        guard usage.starts == WidgetUsage().starts else { continue }
+        pending.value = usage
       }
-      let connected = Set(hosts.filter { $0.state == .connected }.map(\.id))
-      if connected.subtracting(read.keys).isEmpty {
-        try? await Task.sleep(for: .seconds(900))
-      } else {
-        try? await Task.sleep(for: .seconds(20))
-      }
+      previous = usage
+      let connected = Set(hosts.filter { $0.state == .connected && !$0.wasRemoved }.map(\.id))
+      let delay = connected.subtracting(usage.readings.keys).isEmpty ? 900.0 : 20.0
+      let untilMidnight = usage.range.to / 1000 - Date.now.timeIntervalSince1970
+      try? await Task.sleep(for: .seconds(min(delay, max(0, untilMidnight))))
     }
-  }
-
-  private func spend(of summaries: [UsageSummary], days: Int, today: Double) -> UsageSnapshot.Spend {
-    let rows = summaries.flatMap(\.days)
-    func total(_ rows: [DayUsage]) -> (tokens: Int, cost: Double?, costs: [UsageSnapshot.Spend.CurrencyAmount]?) {
-      let summed = rows.reduce(into: TokenParts()) { $0.add($1.parts) }
-      let priced = summed.pricedCurrencies.compactMap { entry in
-        entry.parts.cost.map { UsageSnapshot.Spend.CurrencyAmount(currency: entry.currency, amount: $0) }
-      }
-      let usdOnly = priced.count == 1 && priced[0].currency == "USD" ? priced[0].amount : nil
-      return (summed.total, usdOnly, priced.isEmpty ? nil : priced)
-    }
-    let byAgent = Dictionary(grouping: rows) { AgentMark.harness($0.agentId) }
-    let ranked = byAgent.map { ($0.key, total($0.value).tokens) }.sorted { $0.1 > $1.1 }.map(\.0)
-    let shown = Array(ranked.prefix(ranked.count > 5 ? 4 : 5))
-    let first = days - UsageSnapshot.Spend.shownDays
-    let bars = (first..<days).map { day in
-      let today = rows.filter { $0.day == day }
-      var parts = shown.map { agent in
-        today.filter { AgentMark.harness($0.agentId) == agent }.reduce(0) { $0 + $1.parts.total }
-      }
-      if ranked.count > 5 {
-        parts.append(today.filter { !shown.contains(AgentMark.harness($0.agentId)) }.reduce(0) { $0 + $1.parts.total })
-      }
-      return parts
-    }
-    let now = total(rows.filter { $0.day == days - 1 })
-    let month = total(rows)
-    return UsageSnapshot.Spend(
-      days: bars, agents: shown.map(LiveNames.agent) + (ranked.count > 5 ? [String(localized: "Other")] : []),
-      today: now.tokens, todayCost: now.cost, month: month.tokens, monthCost: month.cost, day: today,
-      todayCosts: now.costs, monthCosts: month.costs)
   }
 }
 
@@ -379,10 +345,10 @@ extension SessionsSnapshot.Row {
     guard let turn = summary.lastTurn else { return nil }
     self.init(
       hostId: host.id, itemId: summary.id, title: summary.shownTitle, agentId: summary.agentId, waits: false,
-      line: turn.summary, since: turn.endedAt, hostName: host.displayName, platform: host.info.system,
+      line: turn.summary, since: host.clock.local(turn.endedAt), hostName: host.displayName, platform: host.info.system,
       isBot: summary.isBotWork ? true : nil)
     self = placed(summary, on: host, faceKey: faceKey)
-    endedAt = turn.endedAt
+    endedAt = host.clock.local(turn.endedAt)
     unread = summary.attention == .unread ? true : nil
     failed = summary.attention == .error || turn.reason == .failed ? true : nil
     files = turn.changedFiles

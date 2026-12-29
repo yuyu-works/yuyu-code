@@ -72,6 +72,7 @@ actor TestHost {
   private(set) var uploaded: [UInt32: Data] = [:]
   /// Streams the device gave up, in order.
   private(set) var cancelled: [UInt32] = []
+  private(set) var cancelledUploadSizes: [UInt32: Int] = [:]
   var maxUploads = 8
   /// The files `media.read` reads, by path.
   var media: [String: Data] = [:]
@@ -107,6 +108,41 @@ actor TestHost {
   /// The pings and pongs a device sent.
   private(set) var pings = 0
   private(set) var pongs = 0
+  private var sessionPing: (@Sendable () -> Void)?
+  func onSessionPing(_ action: @escaping @Sendable () -> Void) { sessionPing = action }
+
+  private(set) var trialPads: [Int] = []
+  private(set) var triedOnSession = false
+  private(set) var trialsByOrigin: [String: [Int]] = [:]
+  private var backlog: Int?
+  private var fullReplies: String?
+  private var pausedReplies: String?
+  private var pendingReplies: [(MemoryTransport, JSONValue)] = []
+
+  func reportBacklog(_ ms: Int, fullReplies: String, pausing: String? = nil) {
+    backlog = ms
+    self.fullReplies = fullReplies
+    pausedReplies = pausing
+  }
+
+  func releaseTrialReplies() throws {
+    pausedReplies = nil
+    for (transport, reply) in pendingReplies where !transport.isClosed {
+      try transmit(.json(reply), on: transport)
+    }
+    pendingReplies.removeAll()
+  }
+
+  // Repeating a single character compresses to a few bytes in NoiseChannel.
+  private static let padding: String = {
+    var seed: UInt64 = 1
+    let bytes: [UInt8] = (0..<PathTrial.maxPad).map { _ in
+      seed = seed &* 6_364_136_223_846_793_005 &+ 1
+      return UInt8(seed >> 56)
+    }
+    return Data(bytes).base64EncodedString()
+  }()
+
   /// 回复 pong 前的人为延迟，用于测试慢 ping 触发路径比较的冷却间隔。
   private var pongDelay: Duration = .zero
   /// A connection the host stopped reading and writing, as a host that hangs.
@@ -129,6 +165,9 @@ actor TestHost {
     case encoded(Data, String)
     /// A `response.stream` in parts of these bytes, each a message of its own.
     case streamed([Data], deflated: Bool = false)
+    /// This text whole or, `split`, as a `response.stream` in two parts, with these messages before
+    /// it, between its header and its end, and after it.
+    case among(String, split: Bool, before: [JSONValue], during: [JSONValue], after: [JSONValue])
   }
   var rawAnswer: (@Sendable (_ method: String) -> RawAnswer?)?
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
@@ -243,10 +282,12 @@ actor TestHost {
   }
 
   /// The device's end of a new connection, which this host answers.
-  func connect() -> any Transport {
+  func connect() -> any Transport { connect(via: nil) }
+
+  func connect(via origin: String?) -> any Transport {
     let (device, host) = MemoryTransport.pair()
     connections += 1
-    Task { await serve(host) }
+    Task { await serve(host, via: origin) }
     return device
   }
 
@@ -426,7 +467,7 @@ actor TestHost {
     return nil
   }
 
-  private func serve(_ transport: MemoryTransport) async {
+  private func serve(_ transport: MemoryTransport, via origin: String?) async {
     let id = ObjectIdentifier(transport)
     do {
       guard let answer = respond(to: try await transport.receive()) else {
@@ -441,7 +482,7 @@ actor TestHost {
       while true {
         let frame = try await transport.receive()
         switch try channels[id]!.open(frame) {
-        case .json(let value)?: try receive(value, on: transport)
+        case .json(let value)?: try receive(value, on: transport, via: origin)
         case .bytes(let stream, let data)?: if !deaf { uploads[stream]?.data.append(data) }
         case nil: continue
         }
@@ -457,15 +498,32 @@ actor TestHost {
     }
   }
 
-  private func receive(_ value: JSONValue, on transport: MemoryTransport) throws {
+  private func receive(_ value: JSONValue, on transport: MemoryTransport, via origin: String?) throws {
     let peer = peers[ObjectIdentifier(transport)]!
     if silenced == ObjectIdentifier(transport) { return }
     if value["type"] != "hello" && deaf { return unheard.append(value) }
     switch value["type"]?.stringValue {
     case "ping":
+      if let pad = value["pad"]?.intValue {
+        trialPads.append(pad)
+        if current === transport { triedOnSession = true }
+        if let origin { trialsByOrigin[origin, default: []].append(pad) }
+        let full = origin != nil && origin == fullReplies
+        let payload = full ? String(Self.padding.prefix(pad)) : "x"
+        let reply: JSONValue = ["type": "pong", "pad": .string(payload)]
+        if let pausedReplies, origin == pausedReplies {
+          pendingReplies.append((transport, reply))
+          return
+        }
+        return try transmit(.json(reply), on: transport)
+      }
       pings += 1
       if (sessions[peer.device]?.version ?? 1) >= 3 {
-        if pongDelay > .zero {
+        if current === transport { sessionPing?() }
+        if let backlog, current === transport {
+          self.backlog = nil
+          try transmit(.json(["type": "pong", "behind": .int(backlog)]), on: transport)
+        } else if pongDelay > .zero {
           let delay = pongDelay
           Task { [weak self] in
             try? await Task.sleep(for: delay)
@@ -585,6 +643,7 @@ actor TestHost {
         return try answerWaiting()
       case "stream.cancel":
         cancelled.append(stream)
+        cancelledUploadSizes[stream] = uploads[stream]?.data.count
         uploads[stream] = nil
         return
       default: break
@@ -815,6 +874,22 @@ actor TestHost {
       try send(.object(header), on: transport)
       for part in sent { try sendBytes(stream, part, on: transport) }
       try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+    case .among(let result, let split, let before, let during, let after):
+      for value in before { try send(value, on: transport) }
+      if split {
+        let data = Data(result.utf8)
+        let stream = takeStream()
+        try send(
+          ["type": "response.stream", "id": id, "stream": .int(Int(stream)), "size": .int(data.count)], on: transport)
+        try sendBytes(stream, Data(data.prefix(data.count / 2)), on: transport)
+        for value in during { try send(value, on: transport) }
+        try sendBytes(stream, Data(data.dropFirst(data.count / 2)), on: transport)
+        try send(["type": "stream.end", "stream": .int(Int(stream))], on: transport)
+      } else {
+        try answer(.inline(result), to: id, on: transport)
+        for value in during { try send(value, on: transport) }
+      }
+      for value in after { try send(value, on: transport) }
     }
   }
 
@@ -911,6 +986,9 @@ final class Recorder: Sendable {
   var terminal: [Bool] {
     all.compactMap { if case .terminal(let allowed) = $0 { allowed } else { nil } }
   }
+
+  /// Everything the channel said, in order.
+  var messagesSoFar: [ChannelMessage] { all }
 
   var restarted: [[String]] {
     all.compactMap { if case .terminalsRestarted(let ids) = $0 { ids } else { nil } }
@@ -1042,6 +1120,29 @@ private var shortSessionTiming: RemoteChannel.Timing {
 }
 
 @Suite struct RemoteChannels {
+  @Test(arguments: ["sessions.importBatch", "sessions.discoverImportable"])
+  func expiresUnansweredImportRequestsWithoutDroppingTheConnection(method: String) async throws {
+    let setup = await Setup()
+    let channel = setup.channel(timing: shortSessionTiming)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let completion = Mutex<String?>(nil)
+    let pending = Task {
+      do {
+        _ = try await channel.request(method, [:])
+        completion.withLock { $0 = "unexpected" }
+      } catch {
+        completion.withLock { $0 = (error as? HostRequestError)?.code ?? "other" }
+      }
+    }
+    try await waitFor { completion.withLock { $0 != nil } }
+    #expect(completion.withLock { $0 } == "timeout")
+    #expect(try await channel.request("echo", "live") == "live")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+    await pending.value
+  }
+
   @Test func expiresAnUnansweredOpenWhileTheConnectionAndResyncStayLive() async throws {
     let setup = await Setup()
     await setup.host.speak(3)
@@ -1364,6 +1465,32 @@ private var shortSessionTiming: RemoteChannel.Timing {
     await channel.stop()
   }
 
+  @Test func reconnectReplaysOnlyTheFailureThatWasTapped() async throws {
+    let setup = await Setup()
+    defer { try? FileManager.default.removeItem(at: setup.storeFile) }
+    await setup.host.speak(2)
+    await setup.host.onRequest { _, _, _ in .success("skipped") }
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    await setup.host.deafen(true)
+    let pending = Task {
+      try await HostClient(channel: channel).retry(
+        "s", switchingTo: "backup", failure: .failure(noticeId: "card", turnId: "turn-a"))
+    }
+    try await waitFor { await setup.host.unheard.contains { $0["method"] == "sessions.retry" } }
+    await setup.host.deafen(false)
+    await setup.host.drop()
+    try await recorder.until { $0.resumes == 1 }
+    let accepted = try await pending.value
+    #expect(!accepted)
+    let writes = await setup.host.requests.filter { $0["method"] == "sessions.retry" }
+    #expect(writes.count == 1)
+    #expect(writes.first?["params"]?["failure"] == ["noticeId": "card", "turnId": "turn-a"])
+    #expect(writes.first?["params"]?["switchAgent"]?["agentId"] == "backup")
+    await channel.stop()
+  }
+
   @Test func failsRequestsInFlightWhenTheConnectionDropsThenReconnects() async throws {
     let setup = await Setup()
     let channel = setup.channel()
@@ -1613,7 +1740,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let regions = RelayRegionService(
       main: Relay.main, file: nil, accessToken: { _ in nil }, exchange: { throw TransportError.closed })
     let dialed = Mutex<[DirectAddress]>([])
-    let asked = Mutex(0)
+    let roundStarted = Mutex(false)
     // Only a round that starts at once connects in time.
     var timing = fastTiming
     timing.backoff = .seconds(60)
@@ -1623,7 +1750,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
       host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { device }, store: setup.store,
       relay: RemoteChannel.RelayAccess(token: { _ in nil }, regions: regions, allowed: { false }),
       account: {
-        asked.withLock { $0 += 1 }
+        roundStarted.withLock { $0 = true }
         return nil
       },
       timing: timing,
@@ -1641,8 +1768,8 @@ private var shortSessionTiming: RemoteChannel.Timing {
     for await _ in busy { break }
 
     let recorder = Recorder(channel.messages())
-    // The loop reads the account, then the hello does, right before the round asks for its route.
-    try await waitFor { asked.withLock { $0 } >= 2 }
+    // The round and hello share one account snapshot. The channel next yields at the blocked route lookup.
+    try await waitFor { roundStarted.withLock { $0 } }
     await channel.networkChanged(cellularOnly: true)
     #expect(dialed.withLock { $0 }.isEmpty)
     changed.signal()
@@ -1703,12 +1830,14 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let setup = await Setup(addresses: [primary, alt])
     await setup.host.advertise([primary, alt])
     await setup.host.speak(3)
+    // Freeze the path clock between pings. A late dial cannot spend any of the cooldown
+    // between the start of the comparison and the probe we observe.
+    let clock = Mutex(ContinuousClock.now)
     var timing = fastTiming
-    timing.quiet = .milliseconds(30)
-    // Keep answer well below `patience` while leaving ample headroom above delayPong.
-    timing.answer = .milliseconds(500)
-    // 使用 800ms 冷却间隔在单测中验证慢 ping 先延迟、满冷却期后再触发比较
+    timing.now = { clock.withLock { $0 } }
+    timing.quiet = .seconds(60)
     timing.slowCompareGap = .milliseconds(800)
+    timing.worseCompareGap = timing.slowCompareGap
     let altProbes = Mutex<[ContinuousClock.Instant]>([])
     let host = setup.host
     let channel = setup.channel(timing: timing) { address in
@@ -1721,16 +1850,23 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
 
-    // 主动比较不占用慢 ping 的冷却：之后出现的慢 ping 立即触发比较
+    // A manual comparison leaves the first slow ping free to compare immediately.
     await channel.comparePaths()
     let before = altProbes.withLock { $0.count }
-    await setup.host.delayPong(.milliseconds(200))
+    await host.onSessionPing { clock.withLock { $0 = $0 + .milliseconds(10) } }
+    await channel.checkConnection()
     try await waitFor { altProbes.withLock { $0.count } > before }
+    try await waitFor { await channel.comparisonWaiters == nil }
 
-    // 再出现的慢 ping 在冷却期间不立即探测，满 800ms 后自动触发比较
+    // Start a new ping after that comparison. Keep it slow against the new median.
+    clock.withLock { $0 = $0 + .milliseconds(1) }
+    await host.onSessionPing { clock.withLock { $0 = $0 + .milliseconds(25) } }
+    await channel.checkConnection()
     try await waitFor { altProbes.withLock { $0.count } > before + 1 }
     let probes = altProbes.withLock { $0 }
-    #expect(probes[before + 1] - probes[before] > .milliseconds(700))
+    let second = try #require(probes.dropFirst(before + 1).first)
+    // The ping and its check use at most 51 ms of the gap. The timer waits out the rest.
+    #expect(second - probes[before] > .milliseconds(700))
     await channel.stop()
   }
 
@@ -1941,4 +2077,262 @@ extension RelayRegionService {
 
 extension Setup {
   var storeFile: URL { store.file }
+}
+
+@Suite struct ComparingWithTrials {
+  private enum Change: CaseIterable, Sendable { case drain, network, manual, background }
+
+  private func connected(
+    _ setup: Setup, relays: FakeRelays, modern: Bool,
+    pause: @escaping PathTrial.Pause
+  ) async throws -> (RemoteChannel, Recorder) {
+    let relay = HostRelay(
+      id: Relay.hostId(publicKey: setup.host.key.publicKey), urls: [mainRelay],
+      own: OwnRelayEndpoint(url: ownRelay, pin: ownPin))
+    await setup.host.useRelay(relay)
+    await setup.host.speak(3)
+    await setup.host.offer(features: modern ? [PathTrial.feature] : [])
+    var known = setup.known
+    known.relay = relay
+    known.relayRoutePreference = .auto
+    relays.online(relay.id, host: setup.host)
+    relays.own(ownRelay)
+    relays.set(.silent, for: ownRelay)
+    relays.paces.withLock {
+      $0[mainRelay] = (.milliseconds(300), [])
+      $0[ownRelay] = (.milliseconds(50), [])
+    }
+    var timing = fastTiming
+    timing.now = relays.usePathClock()
+    timing.trialPause = pause
+    var access = RemoteChannel.RelayAccess(
+      main: mainRelay, token: { _ in "token-a" }, allowed: { true }, open: relays.open)
+    access.stagger = .zero
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"),
+      deviceKey: { [device = setup.device] in device }, store: setup.store, relay: access,
+      timing: timing, connect: { _ in throw TransportError.closed })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(try await channel.request("echo", 0) == 0)
+    relays.set(.up, for: ownRelay)
+    return (channel, recorder)
+  }
+
+  @Test func oldHostsMoveWithoutPaddedPings() async throws {
+    let setup = await Setup(addresses: [])
+    let (channel, recorder) = try await connected(setup, relays: FakeRelays(), modern: false) { _ in
+      Issue.record("An old host was asked for a trial")
+      throw CancellationError()
+    }
+    await channel.comparePaths()
+    try await recorder.until { $0.reaches.last == .relay(origin: ownRelay, region: nil, own: true) }
+    #expect(await setup.host.trialPads.isEmpty)
+    await channel.stop()
+  }
+
+  @Test(arguments: ["standby", "relay", "drain", "cellular", "background", "pending"])
+  func comparesCarriersOnTheSessionThatReportsBacklog(_ scenario: String) async throws {
+    let direct = scenario != "relay"
+    let address = DirectAddress(host: "127.0.0.1", port: 47123)
+    let setup = await Setup(addresses: direct ? [address] : [])
+    let relays = FakeRelays()
+    let slow = direct ? mainRelay : "https://slow.relay.kettu.test"
+    let extra = "https://extra.relay.kettu.test"
+    let urls = direct ? [mainRelay, regionRelay] : [mainRelay, slow, regionRelay, extra]
+    let named = HostRelay(id: Relay.hostId(publicKey: setup.host.key.publicKey), urls: urls)
+    relays.online(named.id, host: setup.host)
+    await setup.host.speak(3)
+    await setup.host.useRelay(named)
+    await setup.host.listen(at: direct ? [address] : [])
+    await setup.host.offer(features: [standbyFeature, PathTrial.feature])
+    var known = setup.known
+    if !direct { known.relay = named }
+    known.relayRoutePreference = .auto
+    var access = RemoteChannel.RelayAccess(main: mainRelay, token: { _ in "token-a" }, open: relays.open)
+    access.stagger = .seconds(10)
+    let clock = Mutex(ContinuousClock.now)
+    var timing = fastTiming
+    timing.now = {
+      clock.withLock { now in
+        now = now + .milliseconds(40)
+        return now
+      }
+    }
+    let channel: RemoteChannel
+    let connect: RemoteChannel.Connect = { [host = setup.host] _ in await host.connect() }
+    let client = ClientInfo(version: "1.2.3", platform: "ios")
+    if scenario == "pending" {
+      let secret = Data(repeating: 8, count: 32)
+      let key = NoiseKeyPair()
+      let code = PairingCode(hostKey: setup.host.key.publicKey, secret: secret, addresses: [address])
+      await setup.host.open(code: secret)
+      channel = RemoteChannel(
+        pairing: code, device: PairingDevice(name: "Phone", model: "Phone"), client: client, deviceKey: { key },
+        link: PairingStart(), relay: access, timing: timing, connect: connect)
+      _ = try await channel.pair()
+      #expect(channel.pendingHost?.isPending == true)
+    } else {
+      channel = RemoteChannel(
+        host: known, client: client, deviceKey: { [device = setup.device] in device }, store: setup.store,
+        relay: access, timing: timing, connect: connect)
+    }
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    if direct { try await waitFor { await channel.hasStandby } }
+    #expect(relays.connects.map(\.origin) == [mainRelay])
+    if scenario == "cellular" { await channel.setCellularOnly(true) }
+    if scenario == "background" { await channel.setForeground(false) }
+
+    // The first handshake check starts the rate interval. Feed the session 18 KiB/s
+    // through real stream frames, then report a backlog in the next ordinary pong.
+    _ = try await channel.request("pattern.read", ["sizes": [147456]])
+    clock.withLock { $0 = $0 + .seconds(8) }
+    await setup.host.reportBacklog(20_000, fullReplies: regionRelay, pausing: scenario == "drain" ? slow : nil)
+    await channel.checkConnection()
+    _ = try await channel.request("echo", 1)
+    if ["cellular", "background", "pending"].contains(scenario) {
+      await channel.comparePaths()
+      #expect(await setup.host.trialPads.isEmpty)
+      #expect(relays.connects.map(\.origin) == [mainRelay])
+      await channel.stop()
+      return
+    }
+
+    try await waitFor { await setup.host.trialPads.count == 10 }
+    let sent = await setup.host.trialsByOrigin
+    #expect(sent[regionRelay] == PathTrial.trialPads)
+    #expect(sent[slow] == PathTrial.trialPads)
+    #expect(!relays.connects.contains { $0.origin == extra })
+    let initial = try #require(recorder.reaches.first)
+    #expect(await channel.times.pace(initial.pathKey) != nil)
+    #expect(relays.connects.filter { $0.origin == mainRelay }.count == 1)
+    #expect(await setup.host.triedOnSession == false)
+    if scenario == "drain" {
+      // The faster candidate has answered. Keep the standby's replies back until it drains.
+      let hk = try #require(relays.sockets.first { $0.url.host() == "hk.relay.kettu.test" })
+      hk.drain()
+      try await waitFor { hk.isClosed }
+      try await setup.host.releaseTrialReplies()
+      try await waitFor { await channel.comparisonWaiters == nil }
+      #expect(recorder.reaches == [.direct(address)])
+      #expect(await setup.host.hellos.count == 2)
+    } else {
+      try await recorder.until { $0.reaches.last == .relay(origin: regionRelay, region: "hk", own: false) }
+      #expect(recorder.reaches.count == 2)
+    }
+    #expect(try await channel.request("echo", 2) == 2)
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func failedSecondSocketDoesNotPenalizeTheLiveRelay() async throws {
+    let setup = await Setup(addresses: [])
+    let relays = FakeRelays()
+    let (channel, recorder) = try await connected(setup, relays: relays, modern: true) { _ in
+      throw CancellationError()
+    }
+    let before = relays.sockets.count
+    relays.set(.down, for: mainRelay)
+    relays.paces.withLock {
+      $0[mainRelay] = (.milliseconds(300), [.milliseconds(440)])
+      $0[ownRelay] = (.milliseconds(305), [])
+    }
+    // A single delayed pong asks for a second connection beside this one.
+    await channel.checkConnection()
+    try await waitFor {
+      let more = relays.sockets.dropFirst(before)
+      return more.contains { $0.url.host() == "relay.kettu.test" && $0.isClosed }
+        && more.contains { $0.url.host() == "203.0.113.7" && $0.isClosed }
+    }
+    #expect(try await channel.request("echo", 3) == 3)
+    #expect(await channel.times.recentFailureCount("relay \(mainRelay)") == 0)
+    #expect(recorder.reaches == [.relay(origin: mainRelay, region: nil, own: false)])
+    await channel.stop()
+  }
+
+  @Test func retriesAnUnansweredHeartbeatAfterALockedComparison() async throws {
+    let setup = await Setup(addresses: [])
+    let relays = FakeRelays()
+    let named = HostRelay(
+      id: Relay.hostId(publicKey: setup.host.key.publicKey), urls: [mainRelay],
+      own: OwnRelayEndpoint(url: ownRelay, pin: ownPin))
+    relays.online(named.id, host: setup.host)
+    relays.own(ownRelay)
+    await setup.host.useRelay(named)
+    await setup.host.speak(3)
+    await setup.host.listen(at: [DirectAddress(host: "127.0.0.1", port: 47123)])
+    var known = setup.known
+    known.relay = named
+    known.relayRoutePreference = .own
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    var timing = fastTiming
+    timing.relayWaitingQuiet = .milliseconds(60)
+    timing.relayWaitingEarlyCompare = .milliseconds(50)
+    timing.relayWaitingAnswer = .seconds(5)
+    let access = RemoteChannel.RelayAccess(main: mainRelay, token: { _ in "token-a" }, open: relays.open)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [device = setup.device] in device },
+      store: setup.store, relay: access, timing: timing,
+      connect: { _ in
+        await gate.pass()
+        throw TransportError.closed
+      })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [.relay(origin: ownRelay, region: nil, own: true)])
+    #expect(try await channel.request("echo", 0) == 0)
+    // The manual pick locks the first round to the direct address. Only an
+    // emergency round may also try main, which can resume the unread request.
+    let first = Task { await channel.comparePaths() }
+    try await waitFor { gate.held == 1 }
+    await setup.host.silence()
+    let answer = Task { try await channel.request("echo", "rescued") }
+    try await waitFor { await channel.comparisonWaiters == 1 }
+    gate.open()
+    await first.value
+    try await recorder.until(within: .seconds(3)) {
+      $0.reaches.last == .relay(origin: mainRelay, region: nil, own: false)
+    }
+    #expect(try await answer.value == "rescued")
+    #expect(recorder.states == [.connecting, .connected])
+    #expect(relays.connects.filter { $0.origin == ownRelay }.allSatisfy { $0.token == nil })
+    await channel.stop()
+  }
+
+  @Test func interruptsTrialsBeforeTheNextTick() async throws {
+    for change in Change.allCases {
+      let setup = await Setup(addresses: [])
+      let relays = FakeRelays()
+      let (channel, recorder) = try await connected(setup, relays: relays, modern: true) { _ in
+        // No tick or timeout until cancellation.
+        let (events, writer) = AsyncStream<Void>.makeStream()
+        defer { writer.finish() }
+        for await _ in events {}
+        try Task.checkCancellation()
+      }
+      let comparing = Task { await channel.comparePaths() }
+      try await waitFor { await setup.host.trialPads.isEmpty == false }
+      #expect(await setup.host.triedOnSession == false)
+      switch change {
+      case .drain: relays.sockets.first(where: { $0.url.host() == URL(string: mainRelay)?.host() && !$0.isClosed })?.drain()
+      case .network: await channel.networkChanged()
+      case .manual: await channel.setRelayRoutePreference(.own)
+      case .background: await channel.setForeground(false)
+      }
+      await comparing.value
+      if change == .background {
+        #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil, own: false))
+      } else {
+        try await recorder.until { $0.reaches.last == .relay(origin: ownRelay, region: nil, own: true) }
+        #expect(try await channel.request("echo", 1) == 1)
+      }
+      if change == .manual { await channel.comparePaths() }
+      #expect(await setup.host.trialPads == [1])
+      #expect(relays.connects.filter { $0.origin == ownRelay }.allSatisfy { $0.token == nil })
+      await channel.stop()
+    }
+  }
 }

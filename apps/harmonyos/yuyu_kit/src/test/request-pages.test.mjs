@@ -1,5 +1,12 @@
+import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
+import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
+import { usageLimitsClosest } from '../../../entry/src/main/ets/state/UsageLimitsModel.ts';
+import { ownAnswers } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import * as requestFeedback from '../../../entry/src/main/ets/state/RequestAnswerFeedback.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as needModel from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedModel.ts';
+import { needWords } from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as kit from '../main/ets/index.ts';
 import { botWorkAskedInChats } from '../../../entry/src/main/ets/state/RequestStore.ts';
 import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisionNote.ts';
@@ -9,8 +16,8 @@ import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts'
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
-import { CLEAN, PUSH, QUESTION, run, SHIP, waiting } from './asking-store.mjs';
-import { all, controls, load, open, textOn } from './ets-page.mjs';
+import { CLEAN, PUSH, QUESTION, run, SHIP, answerPageClock, waiting } from './asking-store.mjs';
+import { all, controls, load, open as mount, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
 let card;
@@ -22,7 +29,11 @@ let menu;
 let beside;
 let swarmLanes;
 
+const { open, settled, realTimers: useRealTimers } = answerPageClock();
+
 const parts = {
+  ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
+  ...needModel, needWords, securityLock: { lockCount: 0 },
   ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
   LengthMetrics: { vp: n => n },
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
@@ -36,7 +47,7 @@ for (const path of [
   'yuyu/YuyuOverviewNoteStrings.ets',
   'state/WorktreeQuestions.ets',
   'components/ReviewItemTitle.ets', 'components/DockActionRow.ets', 'components/PermissionTargetBox.ets',
-  'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets',
+  'components/RequestCopy.ets', 'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets', 'yuyu/parity/YuyuNeedActions.ets',
 ]) Object.assign(parts, load(path, parts));
 const { OverviewDetailPage } = load('pages/OverviewDetailPage.ets', parts);
 const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
@@ -51,11 +62,12 @@ const { OverviewPage } = load('pages/OverviewPage.ets', {
   ...parts, OverviewDetailPage: props => { beside = props; }, wrapBuilder: builder => builder,
   ComponentContent: class { constructor(_, __, { items }) { menu = items; } },
 });
-const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
+const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsClosest });
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
 
 async function press(page, label) {
+  settled(page);
   controls(page).find(control => control.label === label).press();
   await new Promise(setImmediate);
 }
@@ -186,7 +198,10 @@ test('the main button of a message says what it sends', async () => {
     store.messages = [{ id: 'm1', sessionId: '', taskTitle: '', title: 'Storage', createdAt: 9, ...message }];
     return open(OverviewDetailPage, { store, rowId: 'msg:mac/m1', palette: {}, lang: 'en' });
   };
-  const button = page => controls(page).at(-1).label;
+  const button = page => {
+    settled(page);
+    return controls(page).at(-1).label;
+  };
   const write = (page, note) => all(page, 'TextInput')[0].onChange[0](note);
   const send = async page => {
     await press(page, button(page));
@@ -219,7 +234,7 @@ const overview = (store, more) => open(OverviewPage, {
 const choose = (page, name) => {
   textOn(page);
   bar.menu.value[0].content.action();
-  menu.find(({ value }) => value.endsWith(name)).action();
+  menu.find(({ label }) => label.endsWith(name)).action();
 };
 /** What the Overview lists, after the words over its first card. */
 const listed = page => [/.* Blocking \d+/.exec(textOn(page))?.[0], shows(page, [SHIP, QUESTION, PUSH, CLEAN])];
@@ -323,7 +338,7 @@ test('an alert over Overview goes once it is closed, and the next one shows', as
 test('the task dock answers the need it shows', async () => {
   const sent = [];
   const steps = [{ id: 'plan', name: 'Plan' }, { id: 'pick', name: 'Pick' }, { id: 'build', name: 'Build' }];
-  const task = (...needs) => ({ workflow: { steps }, needs });
+  const task = (...needs) => ({ summary: { id: 'task' }, workflow: { steps }, needs });
   const plan = { kind: 'review', stepId: 'plan', roundId: 'n1' };
   const pick = { kind: 'person', stepId: 'pick', roundId: 'n2' };
   const build = { kind: 'blocked', stepId: 'build' };
@@ -353,7 +368,7 @@ test('the task dock answers the need it shows', async () => {
 test('the task dock keeps its place while needs come, go and change', () => {
   const steps = ['Plan', 'Pick', 'Build', 'Ship'].map(name => ({ id: name, name }));
   const task = (...needs) => ({
-    workflow: { steps }, needs, fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
+    summary: { id: 'task' }, workflow: { steps }, needs, fullRounds: [{ id: 'n1', stepId: 'Plan', state: 'reviewing', note: 'Two pages' }],
   });
   const plan = { kind: 'review', stepId: 'Plan', roundId: 'n1' };
   const pick = { kind: 'person', stepId: 'Pick', roundId: 'n2' };
@@ -484,7 +499,7 @@ test('SwarmPanelPage localizes disconnect codes and preserves host error message
   for (const { lang, approve, returned, expected } of cases) {
     const toasts = [];
     const store = {
-      swarmRevision: 1,
+      swarmRevision: 1, hostClockNow: () => Date.now(),
       pendingSwarmApprovalOpen: null,
       reduceMotion: true,
       onHostEvent: () => () => {},
@@ -740,7 +755,7 @@ test('Overview skips note delivery and resolved records when a permission was al
 
     assert.equal(noteCalls.length, 0, buttonLabel);
     assert.equal(resolved.length, 0, buttonLabel);
-    assert.equal(toasts.length, 0, buttonLabel);
+    assert.deepEqual(toasts, [needWords('en').elsewhere], buttonLabel);
     // The answered-elsewhere item was dismissed from the queue and the next item is shown.
     assert.equal(store.pendingAsksBySession['mac/Publish'].answeredHere, true, buttonLabel);
     assert.match(textOn(page), new RegExp(CLEAN), buttonLabel);
@@ -1004,7 +1019,7 @@ test('SwarmPanelPage passes AnswerCheck and SecondTap when resolving approvals',
   const toasts = [];
   let receivedCheck = null;
   const store = {
-    swarmRevision: 1,
+    swarmRevision: 1, hostClockNow: () => Date.now(),
     pendingSwarmApprovalOpen: null,
     reduceMotion: true,
     onHostEvent: () => () => {},
@@ -1114,6 +1129,7 @@ test('BotWorkApprovalDock hides always-allow-for-Bot on destructive permissions 
   const { SwarmLanesView } = load('components/SwarmLanesView.ets', {
     ...parts,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
     CanvasRenderingContext2D: class { resetTransform() {} clearRect() {} beginPath() {} moveTo() {} lineTo() {} stroke() {} setLineDash() {} bezierCurveTo() {} },
@@ -1158,7 +1174,8 @@ test('BotWorkApprovalDock hides always-allow-for-Bot on destructive permissions 
 });
 
 
-test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, enabled at 0.7s via real timer even across 10 progress updates', async () => {
+test('SwarmPanelPage shares SecondTap with SwarmLanesView: both actions pause for the opening animation via real timers even across 10 progress updates', async () => {
+  useRealTimers();
   const realTimers = {
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
@@ -1174,6 +1191,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     ...parts,
     ...realTimers,
     ...load('theme/WorkbenchSwarmStrings.ets', parts),
+    withAlpha: color => color,
     ExpandableCode: TrackedExpandableCode,
     LengthMetricsUnit: { PX: 0 },
     RenderingContextSettings: class {},
@@ -1227,7 +1245,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     }];
     const sent = [];
     const store = {
-      swarmRevision: 1,
+      swarmRevision: 1, hostClockNow: () => Date.now(),
       pendingSwarmApprovalOpen: { swarmId: 'sw-cool', sessionId: 'mac/s-worker', entryId: 'e-1' },
       reduceMotion: true,
       onHostEvent: () => () => {},
@@ -1249,22 +1267,22 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
       showToast: () => {},
     };
 
-    page = open(SwarmPanelPage, {
+    page = mount(SwarmPanelPage, {
       store, sessionId: 'mac/s-coord', palette: {}, language: 'en',
     });
     textOn(page);
     assert.ok(lanesProps, 'SwarmPanelPage renders SwarmLanesView');
-    lanesView = open(SwarmLanesView, lanesProps);
+    lanesView = mount(SwarmLanesView, lanesProps);
     textOn(lanesView);
 
     const waitingTask = lanesProps.lanes.tasks.find((t) => t.status === 'waiting');
     assert.ok(waitingTask, 'waiting task exists');
     assert.notEqual(lanesView.cooldownTimer, -1, 'real cooldown timer must be scheduled on open');
 
-    // Wait to ~220ms and verify Approve is still disabled while Reject stays enabled.
+    // Wait to ~220ms and verify neither answer accepts accidental taps.
     await sleep(180);
     assert.ok(!controls(lanesView).some((c) => c.label.includes('Approve')), 'Approve must stay disabled during cooldown (~0.22s)');
-    assert.ok(controls(lanesView).some((c) => c.label.includes('Reject')), 'Reject must stay enabled during cooldown');
+    assert.ok(!controls(lanesView).some((c) => c.label.includes('Reject')), 'Reject must also wait during the opening pause');
 
     // Deliver 10 progress updates across ~200ms during cooldown: must NOT restart cooldown!
     for (let i = 1; i <= 10; i++) {
@@ -1286,8 +1304,8 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     }
     const tickBeforeTimerFires = lanesView.tapCooldownTick;
 
-    // Wait for the real timer to fire on its own (past 600ms + 16ms + scheduling margin) without manual refresh.
-    const remainingToWait = Math.max(80, kit.SECOND_TAP_MS + 160 - (Date.now() - startedAt));
+    // Wait for the real timer to fire on its own (past both delays and a scheduling margin) without manual refresh.
+    const remainingToWait = Math.max(80, kit.OPEN_PAUSE_MS + 160 - (Date.now() - startedAt));
     await sleep(remainingToWait);
 
     assert.ok(
@@ -1296,6 +1314,7 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     );
     assert.equal(lanesView.cooldownTimer, -1, 'real cooldown timer should clear itself after firing');
 
+    assert.ok(controls(lanesView).some((c) => c.label.includes('Reject')), 'Reject is enabled after the opening pause');
     const approveCtrl = controls(lanesView).find((c) => c.label.includes('Approve'));
     assert.ok(approveCtrl, 'Approve must be enabled on its own after real cooldown timer expires');
 
@@ -1321,4 +1340,50 @@ test('SwarmPanelPage shares SecondTap with SwarmLanesView: disabled at 0.3s, ena
     lanesView?.aboutToDisappear?.();
     page?.aboutToDisappear?.();
   }
+});
+
+test('an inline request can only answer the exact row from its still active run', async () => {
+  const store = waiting();
+  const item = store.globalNeedItems()[1];
+  let active = true;
+  const reads = [];
+  store.protectNeedAnswer = () => () => {};
+  store.refreshPendingAsks = ids => reads.push(ids);
+  const sheet = open(RequestSheet, {
+    store, palette: {}, lang: 'en', initialItemId: item.id, scopeHostId: item.hostId,
+    inlineCurrent: () => active,
+  });
+  assert.equal(shows(sheet, ['Choose', 'Publish', 'Tidy']), 'Publish');
+  assert.deepEqual(reads, []);
+  assert.equal(all(sheet, 'Scrim').length, 0);
+  assert.equal(card.requests[0].entry.permission.requestId, 'r2');
+  const check = card.check;
+  active = false;
+  assert.throws(() => check('r2'), kit.AnswerNotShown);
+  assert.deepEqual(store.allowed, []);
+  active = true;
+  await store.resolvePermissionWithReason(item.sessionId, 'r2', 'ok', '', check);
+  assert.deepEqual(store.allowed, ['r2']);
+  card.onAnswered();
+  assert.equal(shows(sheet, ['Choose', 'Publish', 'Tidy']), '');
+  assert.deepEqual(reads, []);
+  assert.throws(() => check('r2'), kit.AnswerNotShown);
+});
+
+test('a question in a routine stays in place and cannot submit after its page has closed', async () => {
+  const store = waiting();
+  store.protectNeedAnswer = () => () => {};
+  const submitted = [];
+  store.submitQuestion = (sid, rid, values, check) =>
+    kit.sendAnswer(rid, check, async () => { submitted.push([sid, rid, values]); return {}; });
+  const item = store.globalNeedItems()[0];
+  const sheet = open(RequestSheet, { store, palette: {}, lang: 'en', initialItemId: item.id,
+    scopeHostId: item.hostId, inlineCurrent: () => true });
+  assert.equal(shows(sheet, ['Choose', 'Publish']), 'Choose');
+  const question = card;
+  await question.onSubmit('r1', []);
+  assert.deepEqual(submitted, [['mac/Choose', 'r1', []]]);
+  sheet.aboutToDisappear();
+  await question.onSubmit('r1', []);
+  assert.equal(submitted.length, 1);
 });

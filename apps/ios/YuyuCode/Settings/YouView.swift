@@ -64,7 +64,7 @@ struct YouView: View {
       device
       Section {
         row(.you(.help), Text("Help and feedback"), .help)
-        row(.phoneReport(crash: false), Text("Report a problem"), .bug)
+        row(.phoneReport(noticeID: nil), Text("Report a problem"), .bug)
         row(.you(.whatsNew), Text("What's new"), .sparkles)
         row(.you(.about), Text("About Kettu"), .info)
       } header: {
@@ -92,22 +92,14 @@ struct YouView: View {
     .task { await app.account.refresh() }
     .task { await NotificationsModel.shared.refreshAuthorization() }
     .task { stored = await StoredPart.total(app) }
-    .alert(
-      "Couldn't sign in", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }),
-      presenting: failure
-    ) { failure in
-      if failure == .deviceLimit && app.instancePolicy.allowsPublicLinks {
-        Link("Manage devices on kettu.sh", destination: app.account.devicesURL)
-      }
-      Button("OK", role: .cancel) {}
-    } message: { failure in
-      Text(failure.notice)
-    }
+    .signInFailureAlert($failure, devicesURL: app.instancePolicy.allowsPublicLinks ? app.account.devicesURL : nil)
   }
 
   private func headTitle(_ account: SignedInAccount?) -> Text {
     if let account {
-      return Text(verbatim: app.activeInstance.isPrivate ? (account.profile.name ?? yuyuText("Company account")) : account.profile.displayName)
+      return Text(
+        verbatim: app.activeInstance.isPrivate
+          ? (account.profile.name ?? yuyuText("Company account")) : account.profile.displayName)
     }
     if app.activeInstance.isPrivate {
       return Text(verbatim: app.activeInstance.displayTitle)

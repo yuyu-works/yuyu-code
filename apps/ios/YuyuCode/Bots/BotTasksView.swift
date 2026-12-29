@@ -8,11 +8,13 @@ import YuyuKit
 struct BotTasksView: View {
   let host: HostModel
   let bot: BotView
+  let board: BotTaskBoard
   let onNavigate: (BotSidebarRoute) -> Void
 
   @Environment(AppModel.self) private var app
   @State private var asks = PendingAsks()
   @State private var moving: BotRequest?
+  @State private var reviewingChannel: String?
   @State private var showNotDone = false
   @State private var busyArchive = false
   @State private var actionFailure: String?
@@ -21,32 +23,48 @@ struct BotTasksView: View {
 
   /// The chats whose requests are answered here, read again when they change.
   private func sources(_ waiting: [BotRequest]) -> [AskSource] {
-    let chats = waiting.compactMap { BotWorkApprovalTarget.resolve(bot: bot, request: $0, bots: host.bots).chatSessionId }
+    let chats = waiting.compactMap {
+      BotWorkApprovalTarget.resolve(bot: bot, request: $0, bots: host.bots).chatSessionId
+    }
     return Set(chats + (bot.grantAsks ?? []).map(\.sessionId)).sorted().map {
       AskSource(host: host, sessionId: $0, changedAt: host.summary($0)?.updatedAt ?? 0)
     }
   }
 
   var body: some View {
-    let current = BotTaskSections.build(from: host.requests(forBot: bot.id))
-    let handed = host.handedOut(by: bot)
-    let replies = bot.channelReplies ?? []
-    let grantAsks = BotDisplay.looseAsks(bot, waiting: current.needsYou, bots: host.bots)
-    let waiting = grantAsks.count + replies.count + current.needsYou.count + handed.needsYou.count
-    let working = current.running.count + handed.running.count
+    let current = board.current
+    let handed = board.handed
+    let waiting = board.waitingCount
+    let working = board.runningCount
     let live =
       waiting + working + current.queued.count + handed.queued.count
       + current.waitingHost.count + handed.waitingHost.count
       + current.todayDone.count + handed.todayDone.count
-    let sources = sources(current.needsYou)
+    let sources = sources(board.waitingTasks)
 
     List {
       if waiting > 0 {
         BotListHeader(title: Text("Waiting for you (board)"), count: waiting, warm: true)
-        ForEach(grantAsks) { grantCard($0) }
-        ForEach(replies) { replyCard($0) }
-        ForEach(current.needsYou) { waitingCard($0) }
+        ForEach(board.grantAsks) { grantCard($0) }
+        ForEach(board.replies) { replyCard($0) }
+        ForEach(board.waitingTasks) { waitingCard($0) }
         ForEach(handed.needsYou) { handoffRow($0) }
+        ForEach(board.groupAsks) { ask in
+          sessionCard(String(localized: "\(ask.group.title) wants \(bot.name)")) {
+            reviewingChannel = ask.channelKey
+          }
+        }
+        ForEach(board.waitingChats) { chat in
+          sessionCard(BotDisplay.chatTitle(chat, bot: bot, on: host)) {
+            app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: chat.id)))
+          }
+        }
+        ForEach(board.waitingWork) { request in
+          sessionCard(request.shownTitle) {
+            guard let id = request.sessionId else { return }
+            app.open(SessionRef(hostId: request.targetHostId ?? host.id, sessionId: id))
+          }
+        }
       }
       if working > 0 {
         BotListHeader(title: Text("Working"), count: working)
@@ -59,7 +77,8 @@ struct BotTasksView: View {
         ForEach(handed.queued) { handoffRow($0) }
       }
       if !current.waitingHost.isEmpty || !handed.waitingHost.isEmpty {
-        BotListHeader(title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
+        BotListHeader(
+          title: Text("Waiting for a computer"), count: current.waitingHost.count + handed.waitingHost.count)
         ForEach(current.waitingHost) { offlineRow($0) }
         ForEach(handed.waitingHost) { handoffRow($0) }
       }
@@ -83,7 +102,7 @@ struct BotTasksView: View {
       }
       let today = current.todayCount() + handed.todayCount()
       BotListFooter(
-        text: Text("\(today) today · \(BotDisplay.workingCount(bot, on: host)) working")
+        text: Text("\(today) today · \(working) working")
       ) {
         Button {
           onNavigate(.workRecord)
@@ -95,6 +114,9 @@ struct BotTasksView: View {
       }
     }
     .botList()
+    .navigationDestination(item: $reviewingChannel) { key in
+      BotChannelPage(host: host, botId: bot.id, channelKey: key)
+    }
     .yuyuAnchoredBottomBar {
       if !current.notDone.isEmpty { notDoneBar(current.notDone) }
     }
@@ -141,6 +163,23 @@ struct BotTasksView: View {
   }
 
   // MARK: Waiting for the user
+
+  private func sessionCard(_ title: String, open: @escaping () -> Void) -> some View {
+    BotWaitCard {
+      BotRowTile(raised: true) { Image(icon: .chat).font(Typography.icon(17)) }
+    } content: {
+      Button(action: open) {
+        VStack(alignment: .leading, spacing: 5) {
+          waitTitle(title)
+          Text("Review").foregroundStyle(Palette.primaryInk)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    }
+    .yuyuFont(.scaled(13.5, relativeTo: .footnote))
+  }
 
   private func waitingCard(_ request: BotRequest) -> some View {
     let target = BotWorkApprovalTarget.resolve(bot: bot, request: request, bots: host.bots)
@@ -263,6 +302,7 @@ struct BotTasksView: View {
         if entry.registerProjectOnly { return .folderAdd }
         return BotTargetAccessCopy.isEntireComputer(entry) ? .computer : .folder
       }
+      if ask.handoff != nil { return .bot }
       if ask.ssh != nil { return .server }
       if ask.unregisterProjectOnly { return .trash }
       return ask.registerProjectOnly ? .folderAdd : .folder
@@ -307,7 +347,7 @@ struct BotTasksView: View {
           Text(verbatim: failure).foregroundStyle(Palette.danger)
         }
       } else if ask.unregisterProjectOnly {
-        waitTitle(BotTargetAccessCopy.removalTitle)
+        waitTitle(BotTargetAccessCopy.removalTitle(count: ask.unregisterProjectCount))
         Text(
           verbatim: [ask.hostName, ask.projectName].compactMap { $0 }.map { VisibleText.singleLine($0) }.joined(
             separator: " · "))
@@ -318,9 +358,13 @@ struct BotTasksView: View {
         .buttonStyle(.secondary(.small))
         .disabled(!online)
       } else {
-        waitTitle(ask.ssh?.alias ?? ask.projectName ?? ask.hostName)
+        waitTitle(
+          ask.handoff.map { BotTargetAccessCopy.handoffBotLabel($0) } ?? ask.ssh?.alias ?? ask.projectName
+            ?? ask.hostName)
         Group {
-          if let ssh = ask.ssh {
+          if let handoff = ask.handoff {
+            Text("Wants to hand it work: \(VisibleText.marked(handoff.text))").lineLimit(4)
+          } else if let ssh = ask.ssh {
             Text("Wants SSH from \(ask.hostName): \(BotV2Labels.sshLevelTitle(ssh.level))")
           } else if ask.registerProjectOnly {
             Text("Wants to add this folder on \(ask.hostName) as a project")
@@ -344,7 +388,7 @@ struct BotTasksView: View {
       BotRowTile(raised: true) { Image(icon: .reply).font(Typography.icon(17)) }
     } content: {
       waitTitle(wait.chatTitle.isEmpty ? String(localized: "Group reply") : wait.chatTitle)
-      Text("A reply waits for your OK · \(BotV2Labels.relativeTime(wait.createdAt))")
+      Text("A reply waits for your OK · \(BotV2Labels.relativeTime(host.clock.local(wait.createdAt)))")
       Button("Review") { openChat(wait.chatId) }
         .buttonStyle(.secondary(.small))
         .padding(.top, 5)
@@ -363,7 +407,7 @@ struct BotTasksView: View {
   /// A request lets go of its place after half an hour without an answer.
   private func minutesLeft(_ request: BotRequest) -> Int? {
     guard request.status == .waitingUser, let since = request.askedAt ?? request.waitingUserSince else { return nil }
-    let left = 30 - (Date.now.timeIntervalSince1970 - since / 1000) / 60
+    let left = 30 - (host.clock.hostMs() - since) / 1000 / 60
     return left > 0 ? Int(left.rounded(.up)) : nil
   }
 
@@ -424,7 +468,7 @@ struct BotTasksView: View {
   private func workingLine(_ request: BotRequest) -> String {
     var parts = [String(localized: "Working")]
     if let since = request.startedAt {
-      let minutes = Int((Date.now.timeIntervalSince1970 - since / 1000) / 60)
+      let minutes = Int((host.clock.hostMs() - since) / 1000 / 60)
       if minutes > 0 { parts = [String(localized: "Working · \(BotV2Labels.durationText(Double(minutes) * 60_000))")] }
     }
     parts.append(request.place(bot: bot, home: host))
@@ -434,7 +478,7 @@ struct BotTasksView: View {
   private func handoffRow(_ row: BotHandoffSections.Row) -> some View {
     let handoff = row.handoff
     let other = host.bot(handoff.toBotId)
-    let time = BotV2Labels.relativeTime(handoff.endedAt ?? handoff.createdAt)
+    let time = BotV2Labels.relativeTime(host.clock.local(handoff.endedAt ?? handoff.createdAt))
     return Button {
       app.open(host.route(toHandedOut: row))
     } label: {
@@ -456,7 +500,7 @@ struct BotTasksView: View {
         if row.isCutOff {
           Text("Interrupted")
             .font(Typography.scaled(12, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
         }
       }
     }
@@ -545,7 +589,7 @@ struct BotTasksView: View {
     let away = String(localized: "\(request.targetHostName) is offline")
     guard let since = request.waitingSince else { return away }
     // Waiting work is let go of after a day.
-    let hours = 24 - (Date.now.timeIntervalSince1970 - since / 1000) / 3600
+    let hours = 24 - (host.clock.hostMs() - since) / 1000 / 3600
     return hours > 0 ? "\(away) · \(String(localized: "\(Int(hours.rounded(.up))) h left"))" : away
   }
 
@@ -710,7 +754,8 @@ struct BotAnswerStyle: ButtonStyle {
       .font(
         Typography.scaled(
           large ? 16 : 14, large ? .semibold : .medium, relativeTo: large ? .callout : .footnote,
-          protected: protectedSurface))
+          protected: protectedSurface)
+      )
       .foregroundStyle(role == .main ? Palette.success : role == .decline ? Palette.danger : Palette.ink2)
       // The quiet ones have no ground, so their words start where the text above does.
       .padding(.horizontal, role == .main || role == .decline ? 12 : 4)
@@ -768,23 +813,13 @@ private enum BotNotDoneStatusStyle {
 }
 
 @MainActor
-private func botChatDisplayTitle(_ chat: BotChat, host: HostModel) -> String {
-  if let chTitle = chat.channel?.chatTitle, !chTitle.isEmpty { return chTitle }
-  if !chat.title.isEmpty { return chat.title }
-  if let sid = chat.sessionId, let summaryTitle = host.summary(sid)?.title, !summaryTitle.isEmpty {
-    return summaryTitle
-  }
-  return chat.kind == .main ? String(localized: "Main chat") : String(localized: "New chat")
-}
-
-@MainActor
 func resolveDoneChatOrigin(for req: BotRequest, bot: BotView, host: HostModel) -> (id: String, title: String) {
   let source = req.source
   if source.kind == .channel {
     if let chat = bot.allChats.first(where: {
       $0.channel?.channelKey == source.channelKey && $0.channel?.chatId == source.chatId
     }) {
-      return (chat.id, botChatDisplayTitle(chat, host: host))
+      return (chat.id, BotDisplay.chatTitle(chat, bot: bot, on: host))
     }
     let title = source.channelTitle?.isEmpty == false ? source.channelTitle! : String(localized: "Channel")
     return ("channel:\(source.channelKey ?? title)", title)
@@ -802,10 +837,10 @@ func resolveDoneChatOrigin(for req: BotRequest, bot: BotView, host: HostModel) -
     return ("mention", String(localized: "Mentioned"))
   }
   if let sid = source.sessionId, let chat = bot.chat(forSessionId: sid) {
-    return (chat.id, botChatDisplayTitle(chat, host: host))
+    return (chat.id, BotDisplay.chatTitle(chat, bot: bot, on: host))
   }
   if let def = bot.defaultChat {
-    return (def.id, botChatDisplayTitle(def, host: host))
+    return (def.id, BotDisplay.chatTitle(def, bot: bot, on: host))
   }
   return ("main", String(localized: "Main chat"))
 }
@@ -872,7 +907,8 @@ struct BotNotDoneListRow: View {
     let timeText = BotV2Labels.shortRowTime(request.releasedAt ?? request.endTimestampMs)
     HStack(alignment: .center, spacing: 10) {
       Button(action: onSelect) {
-        let effectiveStatus: BotRequestStatus = away && request.interruptedRoutineId == nil ? .cancelled : request.status
+        let effectiveStatus: BotRequestStatus =
+          away && request.interruptedRoutineId == nil ? .cancelled : request.status
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) {
             Text(verbatim: request.shownTitle)
@@ -1002,7 +1038,7 @@ struct BotTaskDetailView: View {
           }
 
           Section("Progress") {
-            BotTaskProgressTimeline(request: req)
+            BotTaskProgressTimeline(request: req, clock: host.clock)
               .padding(.vertical, 4)
           }
 
@@ -1019,7 +1055,7 @@ struct BotTaskDetailView: View {
         .yuyuAnchoredBottomBar {
           bottomActionBar(req)
         }
-        .yuyuNavigationTitle(Text("Task details"), subtitle: bot.name)
+        .yuyuNavigationTitle(Text("Task details"), subtitle: bot.name, ground: Palette.desk)
         .navigationBarTitleDisplayMode(.inline)
         .drawer(isPresented: $moveOpen) {
           BotMoveRequestDrawer(host: host, bot: bot, request: req) { _ in }
@@ -1228,10 +1264,9 @@ struct BotTaskDetailView: View {
 /// 5-step Desktop Progress timeline (`Received → Worktree → Work → Self-check → Deliver`).
 private struct BotTaskProgressTimeline: View {
   let request: BotRequest
+  let clock: HostClock
 
-  private enum StepState {
-    case done, active, failed, pending
-  }
+  private typealias StepState = BotRequest.StepState
 
   private struct Step: Identifiable {
     let id: String
@@ -1241,24 +1276,7 @@ private struct BotTaskProgressTimeline: View {
   }
 
   private var steps: [Step] {
-    let receivedState: StepState = .done
-    let worktreeDone = request.startedAt != nil || request.status == .running || request.status.isTerminal
-    let worktreeState: StepState =
-      if request.status == .waitingHost || request.status == .queued || request.status == .received {
-        .active
-      } else if worktreeDone {
-        .done
-      } else {
-        .pending
-      }
-
-    let workState: StepState =
-      switch request.status {
-      case .delivered: .done
-      case .running, .waitingUser: .active
-      case .failed, .approvalTimeout, .expired, .cancelled: .failed
-      default: .pending
-      }
+    let progress = request.executionProgress
 
     let checks = request.delivery?.checks ?? []
     let selfCheckState: StepState =
@@ -1274,7 +1292,9 @@ private struct BotTaskProgressTimeline: View {
 
     let deliveryState: StepState =
       if let d = request.delivery {
-        if d.steps.contains(where: { $0.state == .failed }) {
+        if d.isPassed {
+          .done
+        } else if d.steps.contains(where: { $0.state == .failed }) {
           .failed
         } else if d.steps.contains(where: { $0.state == .running }) || d.waitsForUser {
           .active
@@ -1301,23 +1321,30 @@ private struct BotTaskProgressTimeline: View {
     return [
       Step(
         id: "received", title: "Received",
-        detail: request.createdAt > 0 ? BotV2Labels.relativeTime(request.createdAt) : nil,
-        state: receivedState
+        detail: request.createdAt > 0 ? BotV2Labels.relativeTime(clock.local(request.createdAt)) : nil,
+        state: .done
       ),
       Step(
         id: "worktree", title: "Worktree",
-        detail: request.branch
-          ?? (request.worktree ? String(localized: "Isolated branch") : String(localized: "In place")),
-        state: worktreeState
+        detail: worktreeDetail,
+        state: progress.worktree
       ),
       Step(
         id: "work", title: "Work",
         detail: request.workedMs.map { $0 > 0 ? BotV2Labels.durationText($0) : nil } ?? nil,
-        state: workState
+        state: progress.work
       ),
       Step(id: "self-check", title: "Self-check", detail: checkDetail, state: selfCheckState),
       Step(id: "deliver", title: "Deliver", detail: request.delivery?.summary, state: deliveryState),
     ]
+  }
+
+  private var worktreeDetail: String {
+    guard request.worktree else { return String(localized: "In place") }
+    guard request.startedAt != nil, let branch = request.branch, !branch.isEmpty else {
+      return String(localized: "Isolated branch")
+    }
+    return branch
   }
 
   var body: some View {
@@ -1527,11 +1554,15 @@ struct BotDeliveryDetailBlock: View {
         Text("Worktree cleaned up.")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
+      } else if delivery.isPassed {
+        Text("Continued in chat")
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
       } else if delivery.isUnfinished {
         VStack(alignment: .leading, spacing: 8) {
           Text("Turn ended with delivery steps left unfinished.")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-            .foregroundStyle(Palette.att)
+            .foregroundStyle(Palette.warning)
           HStack(spacing: 8) {
             Button("Continue delivery") { onAction(.continue) }
               .buttonStyle(.secondary(.regular, fill: true))
@@ -1557,7 +1588,7 @@ struct BotDeliveryDetailBlock: View {
         Button("Hold before merging") { onAction(.hold) }
           .buttonStyle(.secondary(.regular, fill: true))
           .disabled(busy || disabled)
-      } else if delivery.held == true, delivery.passedAt == nil {
+      } else if delivery.isHeld {
         HStack(spacing: 8) {
           Text("Held before merging")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
@@ -1590,7 +1621,7 @@ struct BotDeliveryDetailBlock: View {
     case .done:
       Image(icon: .checkCircle).font(Typography.icon(14)).foregroundStyle(Palette.online)
     case .running:
-      DotMatrix(phase: .chase, size: 12, tint: Palette.control)
+      DotMatrix(phase: .chase, size: 12, tint: Palette.fox)
     case .failed:
       Image(icon: .xCircle).font(Typography.icon(14)).foregroundStyle(Palette.danger)
     case .todo:

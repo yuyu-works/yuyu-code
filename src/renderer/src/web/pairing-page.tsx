@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { PairingPayload } from '@shared/remote/pairing'
 import { DEFAULT_SHORT_PAIRING_BASE } from '@shared/remote/short-pairing'
 import type { PairProgress } from '@shared/remote/pair'
@@ -365,7 +366,7 @@ export function PairingView({
           <BrandIcon size={48} />
           <h1 className="text-xl font-semibold">
             {discoveryPairing
-              ? t('pair.account.pair.title', { name: discoveryPairing.host.name })
+              ? t('pair.account.pair.title', { name: markHidden(discoveryPairing.host.name) })
               : t('pair.title')}
           </h1>
           {!discoveryPairing && (
@@ -409,7 +410,7 @@ export function PairingView({
                 <div className="flex flex-col gap-1 text-sm" aria-live="polite">
                   <span className="font-medium">{t('pair.waiting')}</span>
                   <span className="text-secondary">
-                    {t('pair.waitingCodeHint', { name: deviceName })}
+                    {t('pair.waitingCodeHint', { name: markHidden(deviceName) })}
                   </span>
                 </div>
               </div>
@@ -424,7 +425,7 @@ export function PairingView({
                   <>
                     <span className="font-medium">{t('pair.waiting')}</span>
                     <span className="text-secondary">
-                      {t('pair.waitingHint', { name: deviceName })}
+                      {t('pair.waitingHint', { name: markHidden(deviceName) })}
                     </span>
                   </>
                 ) : (
@@ -652,7 +653,9 @@ function AccountHostsSection({
               <li key={host.relayId} className="flex items-center gap-3 px-4 py-3">
                 <PlatformIcon platform={host.platform} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-primary">{host.name}</div>
+                  <div className="truncate text-sm font-medium text-primary">
+                    {markHidden(host.name)}
+                  </div>
                   <div className="truncate text-xs text-secondary">
                     {platformDisplayName(host.platform)}
                   </div>
@@ -661,7 +664,7 @@ function AccountHostsSection({
                   type="button"
                   size="sm"
                   variant="secondary"
-                  aria-label={t('pair.account.connectTo', { name: host.name })}
+                  aria-label={t('pair.account.connectTo', { name: markHidden(host.name) })}
                   onClick={() => onSelect?.(host)}
                 >
                   {t('pair.account.connect')}
@@ -751,6 +754,7 @@ function DiscoveryPairPanel({
 }) {
   const { t } = useTranslation('web')
   const { host, progress, added } = pairing
+  const name = markHidden(host.name)
 
   if (added) {
     return (
@@ -769,7 +773,7 @@ function DiscoveryPairPanel({
         <Alert variant="error">
           <HugeiconsIcon icon={CancelCircleIcon} strokeWidth={1.9} aria-hidden />
           <AlertDescription>
-            {t(`pair.account.failed.${progress.reason}`, { name: host.name })}
+            {t(`pair.account.failed.${progress.reason}`, { name })}
           </AlertDescription>
         </Alert>
         <div className="flex flex-wrap gap-2">
@@ -812,26 +816,22 @@ function DiscoveryPairPanel({
       <div className="flex flex-col gap-1.5 text-sm" aria-live="polite">
         {progress.state === 'connecting' ? (
           <>
-            <span className="font-medium">
-              {t('pair.account.pair.connecting', { name: host.name })}
-            </span>
-            <span className="text-secondary">
-              {t('pair.account.pair.intro', { name: host.name })}
-            </span>
+            <span className="font-medium">{t('pair.account.pair.connecting', { name })}</span>
+            <span className="text-secondary">{t('pair.account.pair.intro', { name })}</span>
           </>
         ) : matched ? (
           <>
             <span className="inline-flex items-center gap-2 font-medium">
               <Spinner />
-              {t('pair.account.pair.waiting', { name: host.name })}
+              {t('pair.account.pair.waiting', { name })}
             </span>
             <span className="text-secondary">
-              {t('pair.account.pair.matched', { name: host.name, device: deviceName })}
+              {t('pair.account.pair.matched', { name, device: markHidden(deviceName) })}
             </span>
           </>
         ) : (
           <>
-            <span className="font-medium">{t('pair.account.pair.check', { name: host.name })}</span>
+            <span className="font-medium">{t('pair.account.pair.check', { name })}</span>
             <span className="text-secondary">{t('pair.account.pair.differs')}</span>
           </>
         )}

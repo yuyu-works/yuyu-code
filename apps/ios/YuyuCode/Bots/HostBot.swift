@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 
 /// 跨主机场景下将 Bot 与其归属 Home Host 配对的轻量引用模型。
 struct HostBot: Identifiable, Equatable {
@@ -113,7 +113,9 @@ enum HomeBotOrder {
   }
 
   /// What to save once the Bot at `sourceIndex` moves to `destinationIndex` among those `shown`.
-  @MainActor static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String) -> String? {
+  @MainActor static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String)
+    -> String?
+  {
     let personal = personalIds(in: shown)
     if personal.isEmpty {
       return BotOrder.move(from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), saved: saved)
@@ -129,5 +131,78 @@ enum HomeBotOrder {
     let to = from + delta
     guard shownIds.indices.contains(to) else { return nil }
     return move(from: from, to: to, shown: shown, saved: saved)
+  }
+}
+
+/// A deferred command belongs to one pairing, sign-in, connection and incarnation of a Bot.
+struct BotChatContext {
+  let item: HostBot
+  private let store: DraftStore?
+  private let accountId: String?
+  private let connection: Int
+
+  init(_ item: HostBot) {
+    self.item = item
+    store = item.host.app?.draftStore
+    accountId = item.host.app?.account.signedInId.value
+    connection = item.host.welcomeGeneration
+  }
+
+  var live: BotView? { item.host.botsLoadedLive ? snapshot : nil }
+
+  /// A disconnect can still report failures to the same drawer. Only live can start a command.
+  var snapshot: BotView? {
+    let host = item.host
+    guard let app = host.app, app.host(host.id) === host, !host.wasRemoved,
+      app.draftStore === store, app.account.signedInId.value == accountId, !app.lock.locked,
+      host.welcomeGeneration == connection,
+      let bot = host.bot(item.bot.id), bot.createdAt == item.bot.createdAt
+    else { return nil }
+    return bot
+  }
+
+  func accepts(_ reply: BotView) -> Bool {
+    reply.id == item.bot.id && reply.createdAt == item.bot.createdAt && live != nil
+  }
+
+  /// A new selection in either column takes precedence over an outstanding creation.
+  func newChat(in app: AppModel, isCurrent: (@MainActor () -> Bool)? = nil) async throws -> String? {
+    let host = item.host
+    guard host.app === app, isCurrent?() != false, live != nil else { return nil }
+    let target = BotNewChatTarget(hostId: host.id, botId: item.bot.id)
+    guard BotChatChanges.shared.creating.insert(target).inserted else { return nil }
+    defer { BotChatChanges.shared.creating.remove(target) }
+    let path = app.paths[.home]
+    let section = app.section
+    let selection = app.selection
+    let asked = app.botChatAsked
+    func stillHere() -> Bool {
+      !Task.isCancelled && isCurrent?() != false && app.paths[.home] == path && app.section == section
+        && app.selection == selection && app.botChatAsked == asked && live != nil
+    }
+    do {
+      let result = try await host.newBotChat(item.bot.id)
+      guard stillHere(), accepts(result.bot), !result.chatId.isEmpty,
+        live?.chat(id: result.chatId)?.archived == false
+      else { return nil }
+      return result.chatId
+    } catch let error as HostRequestError where error.isUnsupportedMethod {
+      // Only older hosts without this method fall back to their main chat.
+      return stillHere() ? live?.defaultChat?.id : nil
+    } catch {
+      guard stillHere() else { return nil }
+      throw error
+    }
+  }
+}
+
+extension HostBot {
+  @MainActor func startNewChat(in app: AppModel, isCurrent: (@MainActor () -> Bool)? = nil) async {
+    do {
+      guard let id = try await BotChatContext(self).newChat(in: app, isCurrent: isCurrent) else { return }
+      app.open(.botChat(BotChatRoute(hostId: host.id, botId: bot.id, chatId: id)))
+    } catch {
+      host.actionError = host.words(for: error)
+    }
   }
 }

@@ -16,6 +16,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import type { PairingEnd, PairingState } from '@shared/remote/pairing'
 import { isDirectWebAvailable, resolveBrowserPairing } from '@shared/yuyu/browser-pairing'
@@ -33,7 +34,7 @@ import { useHostContext } from '@renderer/lib/host-features'
 import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useCloudOffHere } from './use-cloud-off-here'
@@ -137,7 +138,7 @@ export function PairFlow({
     const take = (pairing: PairingState): void => {
       if (pairing.state === 'waiting') setLink(pairing.link)
       if (pairing.state === 'added') {
-        toast(t('remote.pair.added', { name: pairing.device.name }))
+        toast(t('remote.pair.added', { name: markHidden(pairing.device.name) }))
         code.current = null
         onDone()
         return
@@ -183,8 +184,8 @@ export function PairFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const answer = (add: boolean, name: string): void => {
-    if (code.current !== null) void api.remote.answerPairing(code.current, add, name)
+  const answer = (add: boolean, name: string, attempt?: string): void => {
+    if (code.current !== null) void api.remote.answerPairing(code.current, add, name, attempt)
   }
   const confirm =
     shown.kind === 'pairing' && shown.pairing.state === 'confirm' ? shown.pairing : null
@@ -193,7 +194,13 @@ export function PairFlow({
   return (
     <SettingsDialogContent initialFocus={confirm ? false : undefined}>
       {confirm ? (
-        <Confirm ref={confirmRef} pairing={confirm} link={link} onAnswer={answer} />
+        <Confirm
+          key={confirm.attempt ?? confirm.code ?? 'confirm'}
+          ref={confirmRef}
+          link={link}
+          pairing={confirm}
+          onAnswer={(add, name) => answer(add, name, confirm.attempt)}
+        />
       ) : (
         <>
           <PairHeader />
@@ -348,7 +355,7 @@ export function CodeBody({
           )}
           {!link && !end && (
             <div className="kettu-sd__qr-end">
-              <TurnDots phase="working" className="size-3.5" />
+              <WaitDots className="size-3.5" />
             </div>
           )}
         </div>
@@ -419,7 +426,7 @@ export function CodeBody({
       {waiting && activeTarget === 'app' && <LinkFingerprint link={appLink} />}
       {waiting && (
         <div className="kettu-sd__waiting">
-          <TurnDots phase="working" className="size-3" />
+          <WaitDots className="size-3" />
           <span role="status" className="kettu-sd__waiting-text">
             {t('remote.pair.waiting')}
           </span>
@@ -610,7 +617,7 @@ export function Confirm({
         <div className="k-inset kettu-sd__row">
           <DeviceTile large icon={<DeviceIcon device={device} />} />
           <span className="ui-sg-label">
-            <b>{device.name}</b>
+            <b>{markHidden(device.name)}</b>
             <small>{line}</small>
           </span>
         </div>

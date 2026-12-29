@@ -7,6 +7,7 @@ import {
   botRoutineLevel,
   botRoutinePermissionAllowed,
   botTargetAccessMigrationLevel,
+  botTargetAccessReceipt,
   botTargetAccessRegisterOutcome,
   botTurnLevel,
   botWorkExecutionLevel,
@@ -41,6 +42,7 @@ import {
 import {
   BOT_GRANT_LEVELS,
   isBotGrant,
+  isBotTargetAccessOutcome,
   resolveAuthorizedTarget,
   type BotAuthorizedHost,
   type BotGrant,
@@ -340,6 +342,59 @@ describe('Bot grant levels', () => {
       raisesLevel: false,
       inheritedByComputer: false,
     })
+  })
+})
+
+describe('project access receipts from older hosts', () => {
+  const outcome = {
+    decision: 'allow_permanent' as const,
+    projectMode: 'selected_projects' as const,
+    projectPaths: ['/project'],
+    level: 'read' as const,
+  }
+
+  it.each([true, false])(
+    'leaves an unchecked folder level unknown on a project receipt (registration: %s)',
+    (register) => {
+      const card = {
+        ...(register ? { registerProjectOnly: true as const } : {}),
+        existingFolderGrantLevel: 'write' as const,
+      }
+      expect(botTargetAccessReceipt(card, outcome).level).toBeNull()
+      expect(botTargetAccessReceipt({ ...card, grantsChecked: true }, outcome).level).toBe('read')
+      const full = { ...card, existingFolderGrantLevel: 'full' as const }
+      const both = { ...card, existingComputerGrantLevel: 'commands' as const }
+      expect(botTargetAccessReceipt(full, outcome).level).toBe('full')
+      expect(botTargetAccessReceipt(both, outcome).level).toBe('commands')
+    },
+  )
+
+  it('keeps the recorded level for a folder that was not registered', () => {
+    const card = { requestedFolder: true, existingFolderGrantLevel: 'write' as const }
+    expect(botTargetAccessReceipt(card, outcome).level).toBe('read')
+    expect(botTargetAccessReceipt(card, { ...outcome, promotedProject: true }).level).toBeNull()
+  })
+
+  it('distinguishes an incomplete registration from a legacy registration receipt', () => {
+    const card = { registerProjectOnly: true as const, grantsChecked: true as const }
+    const incomplete = { ...outcome, registrationIncomplete: true as const }
+    expect(isBotTargetAccessOutcome(incomplete)).toBe(true)
+    const status = { availableLevel: 'read', archived: true }
+    expect(isBotTargetAccessOutcome({ ...incomplete, registrationStatus: status })).toBe(true)
+    expect(isBotTargetAccessOutcome({ ...outcome, registrationStatus: status })).toBe(false)
+    expect(
+      isBotTargetAccessOutcome({ ...incomplete, registrationStatus: { availableLevel: 'bad' } }),
+    ).toBe(false)
+    expect(
+      isBotTargetAccessOutcome({ ...incomplete, registrationStatus: { availableLevel: null } }),
+    ).toBe(true)
+    expect(isBotTargetAccessOutcome({ ...incomplete, promotedProject: true })).toBe(false)
+    expect(botTargetAccessReceipt(card, incomplete)).toMatchObject({
+      registered: false,
+      migrated: false,
+      level: 'read',
+    })
+    expect(botTargetAccessReceipt(card, outcome).registered).toBe(true)
   })
 })
 

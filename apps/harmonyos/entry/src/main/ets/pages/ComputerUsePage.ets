@@ -14,6 +14,7 @@ import {
   defaultHostComputerUseSettings,
   detectComputerHostOS,
   mapWindowTapToNormalized,
+  parseSessionComputerUseState,
   resolveComputerUsePlatformDisplay,
   resolveComputerUseSupport,
   utf8Encode,
@@ -38,10 +39,7 @@ import { ComputerWindowState, ComputerWindowStream } from '../state/ComputerWind
 import { HostCallError } from '../state/HostSessions';
 import type { HostSessions } from '../state/HostSessions';
 import type { HostWireEvent } from '../state/LiveSessions';
-import {
-  buildComputerUseTogglePatch,
-  extractComputerFromHostEvent,
-} from '../state/MobileDeviceProtocol';
+import { buildComputerUseTogglePatch } from '../state/MobileDeviceProtocol';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
@@ -79,6 +77,12 @@ import {
   computerStopFailedText,
   computerUseLine,
 } from '../yuyu/YuyuComputerUseText';
+
+interface ComputerStateEvent {
+  sessionId?: string;
+  id?: string;
+  computer?: Object | null;
+}
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
@@ -297,6 +301,13 @@ export struct ComputerLiveView {
     return this.store.hostSettingsByHost[this.hostId]?.computerUse?.enabled ?? false;
   }
 
+  /** A computer without a screen of its own has nothing to turn on. */
+  private canUseComputer(): boolean {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    return this.store.hostDetailsByHost[this.hostId]?.computerUse === true;
+  }
+
   private canWatchWindow(): boolean {
     return this.visible && this.foreground && !this.inactive && !this.security.locked;
   }
@@ -415,10 +426,13 @@ export struct ComputerLiveView {
   }
 
   private handleHostEvent(ev: HostWireEvent): void {
-    const update = extractComputerFromHostEvent(ev.type, ev.raw, this.rawSessionId(), this.sessionId);
-    if (update !== null) {
-      this.applyComputerState(update.state);
-    }
+    // Session patches and snapshots go through onSessionComputerChange. Older hosts also
+    // send a separate computer.state event. Never apply an unscoped event to the open session.
+    if (ev.type !== 'computer.state' || !this.visible) return;
+    const event = ev.raw as ComputerStateEvent;
+    const id = event.sessionId ?? event.id ?? '';
+    if (id.length === 0 || (id !== this.rawSessionId() && id !== this.sessionId)) return;
+    this.applyComputerState(parseSessionComputerUseState(event.computer === undefined ? ev.raw : event.computer));
   }
 
   private async loadState(showSpinner: boolean): Promise<void> {
@@ -431,7 +445,8 @@ export struct ComputerLiveView {
       void this.store.loadHostAdminCore(targetHostId).catch((): void => {});
       if (targetRawId.length > 0) {
         const nextState = await this.store.refreshSessionComputer(targetHostId, targetRawId);
-        if (this.visible && loadSeq === this.sessionLoadSeq && this.sessionId === targetSessionId) {
+        if (this.visible && loadSeq === this.sessionLoadSeq && this.hostId === targetHostId &&
+          this.sessionId === targetSessionId) {
           this.applyComputerState(nextState);
         }
       }
@@ -545,7 +560,7 @@ export struct ComputerLiveView {
   }
 
   private async toggleHostComputerUse(enabled: boolean): Promise<void> {
-    if (this.toggleBusy) return;
+    if (this.toggleBusy || !this.canUseComputer() || !this.canWatchWindow()) return;
     this.toggleBusy = true;
     try {
       await this.store.requestHost(this.hostId, 'settings.update', buildComputerUseTogglePatch(enabled));
@@ -562,7 +577,7 @@ export struct ComputerLiveView {
     Scroll() {
       Column({ space: 12 }) {
         if (this.windowState.pendingNodeName.length > 0) {
-          YuyuIcon({ icon: 'relay', iconSize: 28, tint: this.palette.control });
+          YuyuIcon({ icon: 'relay', iconSize: 28, tint: this.palette.iconInk });
           Text(formatLiveCopy(this.ui().approveNodeTitle, 'name', this.windowState.pendingNodeName))
             .fontSize(16).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
           Text(this.ui().approveNodePrivacy)
@@ -581,7 +596,7 @@ export struct ComputerLiveView {
           }.width('100%').padding({ top: 4 });
         } else if (this.windowState.olderHost) {
           // Older host fallback: preserve the classic status card without an endless spinner.
-          YuyuIcon({ icon: 'computer', iconSize: 30, tint: this.agentOperating() ? this.palette.fox : this.palette.control });
+          YuyuIcon({ icon: 'computer', iconSize: 30, tint: this.agentOperating() ? this.palette.fox : this.palette.ink3 });
           Text(formatLiveCopy(formatLiveCopy(this.copy().computerWorkingInApp, 'agent', this.agentName()), 'app', this.activeAppName()))
             .fontSize(15).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
           Text(formatLiveCopy(this.copy().computerWindowRunsLive, 'host', this.hostName()))
@@ -643,7 +658,7 @@ export struct ComputerLiveView {
           }
         } else {
           if (this.windowState.reason === undefined) {
-            TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 20 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 20 });
           } else {
             YuyuIcon({ icon: 'computer', iconSize: 26, tint: this.palette.ink3 });
           }
@@ -798,7 +813,9 @@ export struct ComputerLiveView {
               this.WindowNoticeCard();
             }
 
-            Text(formatLiveCopy(this.copy().computerPrivacyNote, 'agent', this.agentName()))
+            Text(formatLiveCopy(this.language === 'zh-CN'
+              ? '这里仅显示 {agent} 正在操作的窗口，你的其他窗口不会出现在画面中。'
+              : 'Only the window {agent} uses shows here. Your other windows stay out of it.', 'agent', this.agentName()))
               .fontSize(11.5).fontColor(this.palette.ink3).textAlign(TextAlign.Center)
               .padding({ left: 20, right: 20 });
           }
@@ -844,6 +861,7 @@ export struct ComputerLiveView {
                   text: this.typeDraft,
                   placeholder: this.ui().typeInWindowPlaceholder,
                 })
+                  .placeholderColor(this.palette.faint)
                   .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                   .borderRadius(12).padding({ left: 12, right: 12, top: 8, bottom: 8 }).layoutWeight(1)
                   .onChange((v: string): void => { this.typeDraft = v; })
@@ -925,29 +943,31 @@ export struct ComputerLiveView {
               .border({ width: 0.5, color: this.palette.line });
             }
 
-            Column({ space: 8 }) {
-              Row({ space: 12 }) {
-                Text(formatLiveCopy(this.copy().computerToggleOnHost, 'host', this.hostName()))
-                  .fontSize(14.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.computerEnabledOnHost() })
-                  .selectedColor(this.palette.switchOn)
-                  .enabled(!this.toggleBusy)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== this.computerEnabledOnHost()) {
-                      void this.toggleHostComputerUse(isOn);
-                    }
-                  });
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-              .borderRadius(14)
-              .backgroundColor(this.palette.card)
-              .border({ width: 0.5, color: this.palette.line })
-              .alignItems(VerticalAlign.Center);
+            if (this.canUseComputer()) {
+              Column({ space: 8 }) {
+                Row({ space: 12 }) {
+                  Text(formatLiveCopy(this.copy().computerToggleOnHost, 'host', this.hostName()))
+                    .fontSize(14.5).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
+                  Toggle({ type: ToggleType.Switch, isOn: this.computerEnabledOnHost() })
+                    .selectedColor(this.palette.switchOn)
+                    .enabled(!this.toggleBusy)
+                    .onChange((isOn: boolean): void => {
+                      if (isOn !== this.computerEnabledOnHost()) {
+                        void this.toggleHostComputerUse(isOn);
+                      }
+                    });
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                .borderRadius(14)
+                .backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line })
+                .alignItems(VerticalAlign.Center);
 
-              Text(this.copy().computerOwnerFootnote)
-                .fontSize(12).lineHeight(18).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
-            }.width('100%');
+                Text(this.copy().computerOwnerFootnote)
+                  .fontSize(12).lineHeight(18).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
+              }.width('100%');
+            }
           }
           .width('100%')
           .padding(16);
@@ -1083,7 +1103,7 @@ export struct ComputerUsePage {
   }
 
   private async triggerHandBack(): Promise<void> {
-    if (this.busyControl) return;
+    if (this.busyControl || !this.shown || !this.foreground || !this.use.canHandBack) return;
     this.busyControl = true;
     try {
       const handedBack = await this.useWatch.handBack();
@@ -1096,7 +1116,7 @@ export struct ComputerUsePage {
   }
 
   private async toggleEnabled(enabled: boolean): Promise<void> {
-    if (this.toggleBusy) return;
+    if (this.toggleBusy || !this.shown || !this.foreground || this.support() !== 'supported') return;
     this.toggleBusy = true;
     try {
       await this.store.requestHost(this.hostId, 'settings.update', buildComputerUseTogglePatch(enabled));
@@ -1110,7 +1130,7 @@ export struct ComputerUsePage {
   }
 
   private async triggerStop(): Promise<void> {
-    if (this.busyControl) return;
+    if (this.busyControl || !this.shown || !this.foreground || !this.use.canStop) return;
     this.busyControl = true;
     try {
       const stopped = await this.useWatch.stop();

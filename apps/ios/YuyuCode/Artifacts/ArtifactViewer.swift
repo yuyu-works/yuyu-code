@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import WebKit
+import YuyuKit
 
 /// An artifact as the viewer shows it: the version on screen, the latest unless one was picked,
 /// read and laid out; its record from the lists; and the sessions using it now.
@@ -39,11 +39,19 @@ final class ArtifactViewerModel {
   let handler: ArtifactSchemeHandler
   let initialPlace: ArtifactLink.Place?
   let deliverable: DeliverableArtifactContext?
+  let exports = ArtifactSharing()
+  // Keep the requested URL stable across in-page links. Only the finished page can be printed.
   private(set) var pagePath = ArtifactPaths.entry
+  private(set) var exportPath: String? {
+    didSet { exports.updateSource(version: shown?.version, path: exportPath) }
+  }
+  private var webFiles: Set<String> = []
   private(set) var configuration: WKWebViewConfiguration?
   private(set) var summary: ArtifactSummary?
   private(set) var listsRead = false
-  private(set) var shown: Shown?
+  private(set) var shown: Shown? {
+    didSet { exports.updateSource(version: shown?.version, path: exportPath) }
+  }
   private(set) var versions: [VersionSummary] = []
   /// An earlier version to show instead of the latest.
   private(set) var picked: Int?
@@ -53,24 +61,37 @@ final class ArtifactViewerModel {
   private(set) var threads: [CommentThread]?
   /// Whether the host publishes artifacts, and what it published.
   private var hostPublishes = false
-  private(set) var sharing: SharingStatus?
+  let sharing: ShareSession
 
   /// Older hosts update an existing page in place, even when asked to publish to Cloudflare. A company
   /// server may keep pages from going public.
-  var publishes: Bool {
-    guard hostPublishes, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
-    guard !YuyuBrand.CLOUD_SHARING, let page = sharing?.page(id) else { return true }
+  var publishes: Bool { (sharing.supported ?? hostPublishes) && sharingAllowed }
+
+  var sharingAllowed: Bool {
+    guard !isRemoteDeliverable, host.app?.instancePolicy.allowsPublicSharing != false else { return false }
+    guard !YuyuBrand.CLOUD_SHARING, let page = sharing.page else { return true }
     return page.target == .cloudflare
   }
 
-  private(set) var failure: Failure?
+  private(set) var failure: Failure? {
+    didSet { if failure != nil { exportPath = nil } }
+  }
   /// Whether it was in Recently deleted when it first showed here.
   private(set) var openedDeleted: Bool?
-  var stopped = false
+  var stopped = false {
+    didSet { if stopped { exportPath = nil } }
+  }
+  @ObservationIgnored weak var currentPage: WKWebView? {
+    didSet { exports.observeNavigation(in: currentPage) }
+  }
+  private(set) var viewing = true
+  @ObservationIgnored private var readNumber = 0
   var blocked: URL?
   var actionError: String?
   /// Counts reloads, for the web views to load their page again.
-  private(set) var reloads = 0
+  private(set) var reloads = 0 {
+    didSet { exportPath = nil }
+  }
   /// Whether a page is laid out at a desktop's width, as last chosen for it on this device.
   var desktopView: Bool {
     didSet {
@@ -103,6 +124,7 @@ final class ArtifactViewerModel {
     self.deliverable = deliverable
     self.host = host
     self.id = id
+    sharing = ShareSession(id: id, client: host.client)
     let scope = PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: deliverable?.sourceHostId,
@@ -187,14 +209,13 @@ final class ArtifactViewerModel {
   var isRemoteDeliverable: Bool { deliverableScope.hostId?.isEmpty == false }
   var isReadOnlyDeliverable: Bool { isRemoteDeliverable || (summary == nil && deliverable != nil && shown != nil) }
   var effectiveKind: ArtifactKind {
-    if let kind = summary?.kind { return kind }
-    if let kind = deliverable?.kind { return kind }
     switch shown?.kind {
+    case .page: return .web
     case .document: return .document
     case .slides: return .slides
     case .sheet: return .sheet
     case .canvas, .board: return .canvas
-    default: return .web
+    default: return summary?.kind ?? deliverable?.kind ?? .web
     }
   }
   var inTrash: Bool { summary?.deletedAt != nil && openedDeleted == true }
@@ -207,6 +228,7 @@ final class ArtifactViewerModel {
 
   /// Opens it and follows the host's changes while the viewer shows.
   func start() async {
+    viewing = true
     if !isRemoteDeliverable {
       ArtifactOpens.opened(host.id, id)
     }
@@ -224,7 +246,7 @@ final class ArtifactViewerModel {
     await loadVersions()
     await loadComments()
     hostPublishes = await ArtifactsModel.publishes(host)
-    if hostPublishes { sharing = try? await host.client.sharingStatus() }
+    if hostPublishes { await sharing.prefetch() }
     for await json in events {
       if json["type"]?.stringValue == "artifacts.runtime" {
         handler.receive(json)
@@ -238,10 +260,6 @@ final class ArtifactViewerModel {
         asks.removeAll { $0.requestId == json["requestId"]?.stringValue }
         // The page stopped waiting before the user allowed it, so it loads again to use it.
         if json["artifactId"]?.stringValue == id, json["reload"]?.boolValue == true { reloads += 1 }
-        continue
-      }
-      if json["type"]?.stringValue == "sharing.changed" {
-        sharing = (try? (json["status"] ?? .null).decode(as: SharingStatus.self)) ?? sharing
         continue
       }
       switch ArtifactEvent(json: json) {
@@ -268,33 +286,18 @@ final class ArtifactViewerModel {
   }
 
   /// Its page on Kettu, when it is published there.
-  var published: PublishedArtifact? { publishes ? sharing?.page(id) : nil }
-
-  /// Has the host ask the sharing service again, as the share sheet opens.
-  func refreshSharing() async {
-    guard publishes, let status = try? await host.client.refreshSharing() else { return }
-    sharing = status
-  }
-
-  /// Takes what a sharing call answered, or says why it failed.
-  func share(_ action: @escaping () async throws -> SharingStatus) async {
-    guard publishes else { return }
-    do {
-      sharing = try await action()
-    } catch let failure as SharingFailure {
-      actionError = ShareSheet.failureText(failure)
-    } catch {
-      actionError = host.words(for: error)
-    }
-  }
+  var published: PublishedArtifact? { publishes ? sharing.page : nil }
 
   /// Runs a comment change and reports a failure; the host's `artifacts.comments` brings the rest.
-  func comments(_ action: @escaping () async throws -> Void) async {
+  @discardableResult
+  func comments(_ action: @escaping () async throws -> Void) async -> Bool {
     do {
       try await action()
       await loadComments()
+      return true
     } catch {
       actionError = host.words(for: error)
+      return false
     }
   }
 
@@ -305,6 +308,9 @@ final class ArtifactViewerModel {
   }
 
   func stop() {
+    viewing = false
+    readNumber += 1
+    reloads += 1
     let client = host.client
     let id = id
     let remote = isRemoteDeliverable
@@ -314,29 +320,63 @@ final class ArtifactViewerModel {
     }
   }
 
+  func mainPage(_ url: URL?, in page: WKWebView, version: Int, reload: Int) {
+    guard viewing, !stopped, failure == nil, currentPage === page,
+      shown?.kind == .page, shown?.version == version, reloads == reload
+    else { return }
+    // The old page's sheet may already be presenting when WebKit starts the new navigation.
+    if url == nil { exports.cancel() }
+    exportPath = url.flatMap {
+      ArtifactPrintPlan.webPath(
+        $0, scheme: ArtifactWeb.scheme, origin: handler.origin, version: version, files: webFiles)
+    }
+  }
+
+  var requestedVersion: Int? { picked ?? deliverable?.version ?? head }
+
   func read() async {
+    guard viewing, !Task.isCancelled else { return }
+    readNumber += 1
+    let number = readNumber
+    let requested = requestedVersion
+    var current: Bool {
+      viewing && number == readNumber && !Task.isCancelled && requested == requestedVersion
+    }
     let scope = deliverableScope
     do {
       let content = try await host.client.readArtifact(
         id,
-        version: picked ?? deliverable?.version ?? head,
+        version: requested,
         hostId: scope.hostId,
         sessionId: scope.sessionId
       )
+      guard current else { return }
+      guard requested == nil || requested == content.version else {
+        failure = .failed(String(localized: "Could not open this artifact"))
+        return
+      }
+      let kind = try await kind(of: content)
+      guard current else { return }
+      if shown?.version != content.version { stopped = false }
       handler.remember(content)
+      if shown?.version != content.version || kind != .page { exportPath = nil }
+      webFiles = kind == .page ? Set(content.files.map(\.path)) : []
       if case .file(let path) = initialPlace {
         pagePath = content.has(path) ? path : ArtifactPaths.entry
       }
-      shown = Shown(version: content.version, title: content.title, kind: try await kind(of: content))
+      shown = Shown(version: content.version, title: content.title, kind: kind)
       applyDesktopView()
       announced = max(announced, picked == nil ? content.version : 0)
       layOut()
       failure = nil
     } catch let error as HostRequestError where error.code == "host_offline" {
+      guard current else { return }
       failure = .sourceOffline(error.message.isEmpty ? nil : error.message)
     } catch let error as HostRequestError where error.code == "not_found" {
+      guard current else { return }
       failure = .notFound
     } catch {
+      guard current else { return }
       if let words = host.words(for: error) { failure = .failed(words) }
     }
   }
@@ -502,6 +542,8 @@ struct ArtifactViewer: View {
   @State private var model: ArtifactViewerModel
   @State private var controls = CanvasControls()
   @State private var sheet: ViewerSheet?
+  /// The color of the page itself, as the web view reads it from the page.
+  @State private var pageColor: UIColor?
   @State private var renaming = false
   @State private var showDocumentSource = false
   @State private var openSession: SessionRef?
@@ -520,12 +562,11 @@ struct ArtifactViewer: View {
   @State private var orientationToken = UUID()
   /// 当前查看器窗口是否处于横屏比例。
   @State private var isLandscape = false
-  @State private var forwarding = false
-  @State private var forwardShareItems: [Any] = []
-  @State private var showForwardShare = false
+  private var sharing: ArtifactSharing { model.exports }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @Environment(\.colorScheme) private var colorScheme
 
   /// True on portrait-locked phones where a manual rotation override button is helpful
   /// (hidden on iPad and unfolded iPhone Duo where all orientations rotate freely).
@@ -548,28 +589,40 @@ struct ArtifactViewer: View {
     self.opening = opening
   }
 
-  private var targetAssistantBot: BotView? {
-    guard host.supportsPersonalAgent else { return nil }
-    if let explicitId = model.deliverable?.assistantBotId, let bot = host.bot(explicitId) {
-      return bot
+  private var revisionTarget: ArtifactRevision? {
+    guard showsPersonalAgentBar, model.summary?.deletedAt == nil, let shown = model.shown, shown.version > 0,
+      shown.kind != .unknownType, shown.kind != .unreadable
+    else { return nil }
+
+    let sessionId: String
+    if let result = model.deliverable {
+      guard let parent = result.sessionId, result.assistantBotId != nil else { return nil }
+      sessionId = parent
+    } else {
+      guard let summary = model.summary else { return nil }
+      sessionId = summary.sessionId
     }
-    if let personal = host.personalBot {
-      return personal
+
+    let hosts = app.hosts.filter { $0.isPairedBotHomeHost }.map {
+      ArtifactRevision.Host(
+        id: $0.id, connected: $0.state.isConnected, personalBotId: $0.personalBotId,
+        bots: $0.bots, requests: $0.botRequests, summaries: $0.summaries)
     }
-    return host.bots.first
+    return ArtifactRevision.resolve(
+      hostId: host.id, sessionId: sessionId, assistantBotId: model.deliverable?.assistantBotId, hosts: hosts,
+      thread: { app.host($0)?.loadedThread($1)?.session },
+      homeHost: { app.resolveBotHomeHost(for: $0, on: host.id) })
   }
 
   private var showsPersonalAgentBar: Bool {
-    host.supportsPersonalAgent
-      && (model.deliverable != nil || targetAssistantBot != nil)
-      && showsPage && model.shown != nil && !model.inTrash && !chromeHidden && !offline
+    host.supportsPersonalAgent && showsPage && model.shown != nil && !model.inTrash && !chromeHidden && !offline
   }
 
   private var host: HostModel { model.host }
 
   /// 单页聚焦放大后自动隐藏顶底控制栏以释放全屏阅读空间；弹窗或菜单打开时强制恢复可见。
   private var chromeHidden: Bool {
-    controls.focused != nil && controls.chromeHidden && sheet == nil && !menuOpen
+    showsPage && model.canvas != nil && controls.focused != nil && controls.chromeHidden && sheet == nil && !menuOpen
   }
 
   /// Shows the manual landscape/portrait toggle button on portrait-locked phones.
@@ -663,6 +716,8 @@ struct ArtifactViewer: View {
       }
     }
     .animation(.easeOut(duration: 0.2), value: offline)
+    // No inline text input here; ignore keyboard bottom insets so bottom overlays stay at the foot.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .allowsHitTesting(!(menuOpen && !menuHidden))
     .overlay {
       // A tap or drag outside the open menu closes it and does not reach the page.
@@ -692,14 +747,29 @@ struct ArtifactViewer: View {
         .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .topTrailing).combined(with: .opacity))
       }
     }
+    // The bar stays behind the keyboard, or it would cover the field the page is typed in.
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .task {
+      // Version and comment reads in the viewer must not hold up a change of sharing account.
+      guard !model.isRemoteDeliverable else { return }
+      for await event in host.events() where event["type"]?.stringValue == "sharing.changed" {
+        if let status = try? event["status"]?.decode(as: SharingStatus.self) { model.sharing.receive(status) }
+      }
+    }
     .onChange(of: host.state.isConnected) { _, connected in
       if connected { model.reconnected() }
     }
     .onChange(of: sheet) { _, next in
-      if next != nil { controls.setChromeHidden(false, manual: true) }
+      if next != nil {
+        sharing.cancel()
+        controls.setChromeHidden(false, manual: true)
+      }
     }
     .onChange(of: menuOpen) { _, open in
-      if open { controls.setChromeHidden(false, manual: true) }
+      if open {
+        sharing.cancel()
+        controls.setChromeHidden(false, manual: true)
+      }
     }
     .alert(
       model.shownAsk.map(consentTitle) ?? Text(verbatim: ""),
@@ -718,6 +788,7 @@ struct ArtifactViewer: View {
     .toolbarVisibility(.hidden, for: .tabBar)
     .toolbarVisibility(chromeHidden ? .hidden : .visible, for: .navigationBar)
     .statusBarHidden(chromeHidden)
+    .yuyuScrollEdgeSoftTop()
     .navigationTitle(model.title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { toolbar }
@@ -727,18 +798,26 @@ struct ArtifactViewer: View {
     .onChange(of: openSession) { _, next in if next != nil { menuOpen = false } }
     .onDisappear { menuOpen = false }
     .drawer(item: $sheet) { sheet in
-      switch sheet {
-      case .versions: VersionsSheet(model: model)
-      case .comments:
-        CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? model.pagePath) {
-          openSession = $0
+      Group {
+        switch sheet {
+        case .versions: VersionsSheet(model: model)
+        case .comments:
+          CommentsSheet(model: model, page: commentPage?.page, path: commentPage?.path ?? model.pagePath) {
+            openSession = $0
+          }
+        case .share: ShareSheet(model: model)
         }
-      case .share: ShareSheet(model: model)
+      }
+      .alert(
+        "Something went wrong",
+        isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
+      ) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(model.actionError ?? "")
       }
     }
-    .sheet(isPresented: $showForwardShare) {
-      BotActivityShareSheet(items: forwardShareItems)
-    }
+    .artifactSharing(sharing)
     .task {
       if let opening, !openedSheet {
         openedSheet = true
@@ -756,7 +835,8 @@ struct ArtifactViewer: View {
     }
     .alert(
       "Something went wrong",
-      isPresented: Binding(get: { model.actionError != nil }, set: { _ in model.actionError = nil })
+      isPresented: Binding(
+        get: { sheet == nil && model.actionError != nil }, set: { if !$0 { model.actionError = nil } })
     ) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -814,7 +894,7 @@ struct ArtifactViewer: View {
   }
 
   private var showsPage: Bool {
-    model.failure == nil && !model.gone && !model.stopped && model.configuration != nil
+    model.viewing && model.failure == nil && !model.gone && !model.stopped && model.configuration != nil
   }
 
   /// The canvas page on screen, which a new comment is left on, and the file it is in: a canvas
@@ -896,7 +976,7 @@ struct ArtifactViewer: View {
         Button("Reload") { model.reload() }
           .buttonStyle(.secondary)
       }
-    } else if let shown = model.shown, let configuration = model.configuration {
+    } else if model.viewing, let shown = model.shown, let configuration = model.configuration {
       switch shown.kind {
       case .canvas, .board:
         if let canvas = model.canvas, !canvas.pages.isEmpty || !canvas.notes.isEmpty {
@@ -904,8 +984,11 @@ struct ArtifactViewer: View {
             layout: canvas, version: shown.version, controls: controls,
             safe: safe, topBar: topRoom, bottomBar: bottomRoom, chromeHidden: chromeHidden,
             author: { authorName($0) }
-          ) { page in
-            page.blank ? nil : pageFrame(configuration, url: model.handler.url(version: shown.version, page: page))
+          ) { [reload = model.reloads, canvasID = model.sheet] page in
+            guard !page.blank else { return nil }
+            return pageFrame(configuration, url: model.handler.url(version: shown.version, page: page)) {
+              webStopped(version: shown.version, reload: reload, canvasID: canvasID)
+            }
           }
           // Each canvas of a document opens fitted, as a canvas of its own.
           .id("\(model.reloads)/\(model.sheet ?? "")")
@@ -930,11 +1013,20 @@ struct ArtifactViewer: View {
         ArtifactPage(
           configuration: configuration, origin: model.handler.origin,
           url: model.handler.url(version: shown.version, path: model.pagePath),
-          onBlocked: { model.blocked = $0 }, onStopped: { model.stopped = true }, onScroll: scrolled,
+          onBlocked: { model.blocked = $0 },
+          onMount: { model.currentPage = $0 },
+          onStopped: { [reload = model.reloads] page in
+            webStopped(version: shown.version, reload: reload, page: page)
+          },
+          onMainPage: { [reload = model.reloads] page, url in
+            model.mainPage(url, in: page, version: shown.version, reload: reload)
+          }, onColor: { pageColor = $0 }, onScroll: scrolled,
           pins: sheet == .comments ? Comments.pins(model.threads ?? []) : [],
-          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] }
+          mark: { [handler = model.handler, path = model.pagePath] in handler.marks[path] },
+          // The bars that stay. The rest under the title come and go, and the page would jump.
+          bars: UIEdgeInsets(top: model.inTrash ? topRoom : 0, left: 0, bottom: bottomRoom, right: 0)
         )
-        .id(model.reloads)
+        .id("\(shown.version)/\(model.reloads)")
         // The page scrolls under the glass bar; the web view keeps its top clear of it.
         .ignoresSafeArea()
       case .document(let markdown):
@@ -946,11 +1038,16 @@ struct ArtifactViewer: View {
         .contentMargins(.bottom, showsPersonalAgentBar ? max(bottomRoom + 12, 76) : 0, for: .scrollContent)
       case .slides(let deck):
         SlidesViewer(
-          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace)
+          deck: deck, version: shown.version, files: model.handler, top: topRoom, initialPlace: model.initialPlace
+        )
+        .padding(.bottom, bottomRoom)
       case .sheet(let workbook):
         SheetArtifactView(
           workbook: workbook, top: topRoom, initialPlace: model.initialPlace,
-          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil)
+          rotated: supportsRotationButton && !model.inTrash ? isLandscape : nil
+        )
+        // The sheets' tabs stay above the bar.
+        .padding(.bottom, bottomRoom)
       case .unknownType:
         ContentUnavailableView {
           Label("This Kettu can't show it yet", image: .alert)
@@ -969,17 +1066,39 @@ struct ArtifactViewer: View {
     }
   }
 
-  private func pageFrame(_ configuration: WKWebViewConfiguration, url: URL) -> CanvasFrame {
+  /// Only the viewer knows whether the stopped web view still represents the visible version.
+  @MainActor
+  private func webStopped(version: Int, reload: Int, page: WKWebView? = nil, canvasID: String? = nil) {
+    guard showsPage, model.shown?.version == version, model.reloads == reload else { return }
+    if let page {
+      guard model.currentPage === page, model.shown?.kind == .page else { return }
+      let visible = page.visibleInArtifactViewer
+      model.stopped = true
+      guard visible else { return }
+    } else {
+      guard model.canvas != nil, model.sheet == canvasID, controls.pageStopped else { return }
+    }
+    NotificationCenter.default.post(name: Notification.Name("YuyuVisibleArtifactWebStopped"), object: nil)
+  }
+
+  private func pageFrame(
+    _ configuration: WKWebViewConfiguration, url: URL, onVisibleStop: @escaping () -> Void
+  ) -> CanvasFrame {
     let guardian = ArtifactWebGuard(origin: model.handler.origin)
     guardian.home = url
     guardian.onBlocked = { model.blocked = $0 }
-    guardian.onStopped = { model.stopped = true }
     let view = ArtifactWeb.webView(configuration, guard: guardian)
-    view.load(URLRequest(url: url))
-    return CanvasFrame(view: view, guardian: guardian)
+    return CanvasFrame(view: view, guardian: guardian, onVisibleStop: onVisibleStop)
   }
 
   // MARK: Bars
+
+  /// What the title lies on: the page's own color, or the app's where the title could not be read on it.
+  private var titleGround: Color {
+    guard case .page? = model.shown?.kind else { return Palette.desk }
+    guard let pageColor, pageColor.isDark == (colorScheme == .dark) else { return Palette.app }
+    return Color(pageColor)
+  }
 
   @ToolbarContentBuilder private var toolbar: some ToolbarContent {
     ToolbarItem(placement: .principal) {
@@ -1012,6 +1131,7 @@ struct ArtifactViewer: View {
             .lineLimit(1)
           }
         }
+        .modifier(TitleGround(color: titleGround))
         .frame(maxWidth: 232)
       }
       .buttonStyle(.plain)
@@ -1081,8 +1201,8 @@ struct ArtifactViewer: View {
 
   private var personalAgentBottomBar: some View {
     AnswerPairLayout {
-      if let bot = targetAssistantBot {
-        reviseArtifactButton(bot: bot)
+      if let target = revisionTarget {
+        reviseArtifactButton(target)
       }
       forwardArtifactButton
     }
@@ -1106,18 +1226,14 @@ struct ArtifactViewer: View {
       forwardArtifact(format: defaultFormat)
     } label: {
       HStack(spacing: 6) {
-        if forwarding {
-          ProgressView().controlSize(.small)
-        } else {
-          Image(icon: .share).font(Typography.icon(14, .semibold))
-        }
+        Image(icon: .share).font(Typography.icon(14, .semibold))
         Text("Forward", tableName: "Yuyu")
           .lineLimit(1)
       }
       .frame(maxWidth: .infinity)
     }
     .buttonStyle(.primary(.regular, fill: true))
-    .disabled(forwarding || !host.state.isConnected)
+    .disabled(sharing.busy || exportRequest?.reachable != true)
     .contextMenu {
       switch kind {
       case .document:
@@ -1131,25 +1247,11 @@ struct ArtifactViewer: View {
         } label: {
           Label("Export as Markdown…", image: .file)
         }
-        if !model.isRemoteDeliverable {
-          Button {
-            forwardArtifact(format: .pdf)
-          } label: {
-            Label("Export as PDF…", image: .pdf)
-          }
-        }
       case .slides:
         Button {
           forwardArtifact(format: .powerPoint)
         } label: {
           Label("Export as PowerPoint…", image: .slides)
-        }
-        if !model.isRemoteDeliverable {
-          Button {
-            forwardArtifact(format: .pdf)
-          } label: {
-            Label("Export as PDF…", image: .pdf)
-          }
         }
       case .sheet:
         Button {
@@ -1162,37 +1264,42 @@ struct ArtifactViewer: View {
         } label: {
           Label("Export as CSV…", image: .file)
         }
-        if !model.isRemoteDeliverable {
-          Button {
-            forwardArtifact(format: .pdf)
-          } label: {
-            Label("Export as PDF…", image: .pdf)
-          }
-        }
       case .web, .canvas:
+        EmptyView()
+      }
+      if exportRequest?.canPrint == true {
         Button {
-          forwardArtifact(format: .pdf)
+          exportPDF()
         } label: {
           Label("Export as PDF…", image: .pdf)
+        }
+        Button {
+          exportPDF(preview: true)
+        } label: {
+          Label {
+            Text("Share preview image", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .image)
+          }
         }
       }
     }
   }
 
-  private func reviseArtifactButton(bot: BotView) -> some View {
+  private func reviseArtifactButton(_ target: ArtifactRevision) -> some View {
     Button {
+      guard host.state.isConnected, revisionTarget == target else { return }
       let quote = PersonalAgentHelpers.artifactRevisionQuote(title: model.title, version: model.shown?.version)
-      let chatId = bot.defaultChat?.id ?? "main"
-      app.open(
-        .botChat(
-          BotChatRoute(
-            hostId: host.id,
-            botId: bot.id,
-            chatId: chatId,
-            draftQuote: quote
-          )
-        )
-      )
+      switch target {
+      case .chat(let hostId, let botId, let chatId):
+        app.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: chatId, draftQuote: quote)))
+      case .session(let hostId, let sessionId):
+        guard let destination = app.host(hostId) else { return }
+        let session = destination.session(sessionId)
+        session.draft = ArtifactRevision.prepending(quote, to: session.draft)
+        session.focusComposer = true
+        app.open(SessionRef(hostId: hostId, sessionId: sessionId))
+      }
     } label: {
       HStack(spacing: 6) {
         Image(icon: .edit).font(Typography.icon(13.5, .semibold))
@@ -1205,48 +1312,30 @@ struct ArtifactViewer: View {
     .disabled(!host.state.isConnected)
   }
 
-  private func forwardArtifact(format: ArtifactExportFormat) {
-    guard let shown = model.shown else { return }
-    forwarding = true
-    let kind = model.effectiveKind
-    let scope = model.deliverableScope
-    let sourceHostId = scope.hostId
-    let sessionId = scope.sessionId
-    let artifactTitle = model.title.isEmpty ? shown.title : model.title
-    Task {
-      defer { forwarding = false }
-      do {
-        let fileURL: URL
-        switch kind.exportRoute(for: format) {
-        case .hostPrintPdf, .hostExport:
-          let exported = try await host.client.exportTypedArtifact(
-            model.id,
-            version: shown.version,
-            kind: kind,
-            format: format,
-            title: artifactTitle,
-            hostId: sourceHostId,
-            sessionId: sessionId
-          )
-          fileURL = try ArtifactFiles.write(exported.data, title: exported.title, ext: exported.fileExtension)
-        case .localWebViewPdf, nil:
-          let pdf = try await ArtifactPDF(
-            client: host.client,
-            id: model.id,
-            version: shown.version,
-            title: artifactTitle,
-            hostId: sourceHostId,
-            sessionId: sessionId
-          ).renderData()
-          fileURL = try ArtifactFiles.write(pdf, title: artifactTitle, ext: "pdf")
-        }
-        forwardShareItems = [fileURL]
-        showForwardShare = true
-      } catch {
-        model.actionError =
-          host.words(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
-      }
+  private var exportRequest: ArtifactExportRequest? {
+    guard let shown = model.shown, shown.kind != .unknownType, shown.kind != .unreadable else { return nil }
+    let path: String
+    if shown.kind == .page {
+      guard showsPage, model.requestedVersion == shown.version, let loaded = model.exportPath else { return nil }
+      path = loaded
+    } else {
+      path = model.pagePath
     }
+    let title = model.earlier != nil || model.title.isEmpty ? shown.title : model.title
+    return ArtifactExportRequest(
+      host: host, id: model.id, version: shown.version, title: title, kind: model.effectiveKind,
+      sourceHostId: model.deliverable?.sourceHostId, sessionId: model.deliverable?.sessionId, path: path)
+  }
+
+  private func exportPDF(only: CanvasPage? = nil, preview: Bool = false) {
+    guard var request = exportRequest, request.canPrint else { return }
+    request.only = only
+    sharing.export(request, preview: preview)
+  }
+
+  private func forwardArtifact(format: ArtifactExportFormat) {
+    guard let request = exportRequest else { return }
+    sharing.export(request, format: format)
   }
 
   /// More (`.menu`): a page's Desktop view, Open in Safari while it is published, its exports, and
@@ -1399,17 +1488,34 @@ struct ArtifactViewer: View {
           client: host.client, id: model.id, version: version, kind: summary.kind, format: .csv,
           title: summary.title),
         summary, Text("Export as CSV…"), .file)
-      exportRow(
-        ArtifactTypedPDF(
-          client: host.client, id: model.id, version: version, kind: summary.kind, title: summary.title),
-        summary, Text("Export as PDF…"), .pdf)
     case .web, .canvas:
       if let png = selectedPNG(summary) {
         exportRow(png, summary, Text("Save as PNG…"), .image)
       }
-      exportRow(
-        ArtifactPDF(client: host.client, id: model.id, version: version, title: summary.title), summary,
-        Text("Export as PDF…"), .pdf)
+    }
+    if let request = exportRequest, request.canPrint,
+      request.kind == .sheet || request.kind == .web || request.kind == .canvas
+    {
+      MenuButton(title: Text("Export as PDF…")) {
+        menuOpen = false
+        exportPDF()
+      } lead: {
+        MenuIcon(.pdf)
+      }
+      if let page = selectedPNG(summary)?.page {
+        MenuButton(title: Text("Export selected frame as PDF…", tableName: "Yuyu")) {
+          menuOpen = false
+          exportPDF(only: page)
+        } lead: {
+          MenuIcon(.pdf)
+        }
+      }
+      MenuButton(title: Text("Share preview image", tableName: "Yuyu")) {
+        menuOpen = false
+        exportPDF(preview: true)
+      } lead: {
+        MenuIcon(.image)
+      }
     }
   }
 
@@ -1446,7 +1552,7 @@ struct ArtifactViewer: View {
   private var topBars: some View {
     VStack(spacing: isLandscape ? 4 : 8) {
       if model.inTrash, let deletedAt = model.summary?.deletedAt {
-        let days = Artifacts.daysLeft(deletedAt: deletedAt, now: Date.now.timeIntervalSince1970 * 1000)
+        let days = Artifacts.daysLeft(deletedAt: deletedAt, now: host.clock.hostMs())
         StatusCapsule(lead: Text("In Recently deleted · \(days) days left"), action: Text("Restore")) {
           Task { await model.undelete() }
         }
@@ -1456,6 +1562,11 @@ struct ArtifactViewer: View {
       // On a canvas the page being drawn carries the agent's mark instead.
       if let active = model.activeSession, showsPage, controls.drawingRect == nil || controls.focused != nil {
         writingTag(active)
+      }
+      if showsPage, model.canvas != nil, controls.pageStopped {
+        StatusCapsule(lead: Text("The page stopped"), action: Text("Reload")) {
+          controls.focus(controls.selected)
+        }
       }
       if let blocked = model.blocked, let name = blocked.host() {
         HStack(spacing: 10) {
@@ -1555,6 +1666,9 @@ struct ArtifactViewer: View {
         if let page = model.published, page.takenDown {
           Image(icon: .alert).font(Typography.icon(15))
           Text("Taken down", tableName: "Yuyu")
+        } else if model.published?.unconfirmed != nil {
+          Image(icon: .share).font(Typography.icon(15))
+          Text("Access uncertain", tableName: "Yuyu")
         } else if let page = model.published {
           Image(icon: Self.symbol(page.access)).font(Typography.icon(15))
           Text(
@@ -1588,8 +1702,8 @@ struct ArtifactViewer: View {
 
   static func symbol(_ access: ShareAccess) -> ImageResource {
     switch access {
-    case .private: .user
-    case .code: .lock
+    case .private: .lock
+    case .code: .key
     case .public: .globe
     }
   }
@@ -1907,67 +2021,12 @@ private struct StatusCapsule: View {
   }
 }
 
-/// A single page filling the screen, live and interactive.
-struct ArtifactPage: UIViewRepresentable {
-  let configuration: WKWebViewConfiguration
-  let origin: String
-  let url: URL
-  let onBlocked: (URL) -> Void
-  let onStopped: () -> Void
-  /// How far the page moved down since the last call; up is negative.
-  var onScroll: ((CGFloat) -> Void)?
-  /// The open comments' pins, while the comments show.
-  var pins: [CommentPinPlace] = []
-  /// The mark the page's elements were served with.
-  var mark: () -> String? = { nil }
-
-  func makeCoordinator() -> ArtifactWebGuard { ArtifactWebGuard(origin: origin) }
-
-  func makeUIView(context: Context) -> WKWebView {
-    let view = ArtifactWeb.webView(configuration, guard: context.coordinator)
-    // The app's ground until the page draws, so a dark viewer does not flash white while it loads.
-    view.isOpaque = false
-    view.backgroundColor = UIColor(Palette.app)
-    let guardian = context.coordinator
-    var last: CGFloat = 0
-    guardian.scrolling = view.scrollView.observe(\.contentOffset, options: [.new]) { scrollView, _ in
-      let y = scrollView.contentOffset.y
-      // Rubber-banding past either end is not a scroll.
-      guard y >= 0, y <= scrollView.contentSize.height - scrollView.bounds.height else { return }
-      let delta = y - last
-      last = y
-      MainActor.assumeIsolated { guardian.onScroll?(delta) }
-    }
-    load(view, guardian)
-    return view
-  }
-
-  func updateUIView(_ view: WKWebView, context: Context) {
-    context.coordinator.onBlocked = onBlocked
-    context.coordinator.onStopped = onStopped
-    context.coordinator.onScroll = onScroll
-    context.coordinator.pinMark = mark
-    if context.coordinator.home != url { load(view, context.coordinator) }
-    let style: UIUserInterfaceStyle = context.environment.colorScheme == .dark ? .dark : .light
-    if context.coordinator.pins != pins || context.coordinator.pinStyle != style {
-      context.coordinator.pins = pins
-      context.coordinator.pinStyle = style
-      context.coordinator.showPins(view)
-    }
-  }
-
-  private func load(_ view: WKWebView, _ guardian: ArtifactWebGuard) {
-    guardian.home = url
-    guardian.onBlocked = onBlocked
-    guardian.onStopped = onStopped
-    // Once loaded, the page's own ground runs under the glass bar instead of white, and the pins
-    // come back on the page's new document.
-    guardian.onLoaded = { [weak view, weak guardian] in
-      guard let view else { return }
-      view.isOpaque = true
-      guardian?.showPins(view)
-    }
-    view.load(URLRequest(url: url))
+extension UIColor {
+  /// Whether light words are the ones to read on it.
+  fileprivate var isDark: Bool {
+    var white: CGFloat = 1
+    getWhite(&white, alpha: nil)
+    return white < 0.5
   }
 }
 

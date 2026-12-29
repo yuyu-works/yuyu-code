@@ -238,7 +238,7 @@ export function BotSwarmDrawer({
         )}
         <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
           <div className="kbp-browser__title">
-            <Glyph icon={SWARM_ICON} size={14} className="shrink-0 text-control-on" />
+            <Glyph icon={SWARM_ICON} size={14} className="shrink-0 text-secondary" />
             <span className="truncate">{t('swarm.title')}</span>
           </div>
 

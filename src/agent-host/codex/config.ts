@@ -3,10 +3,12 @@
 // no session settings of its own between turns: every turn sends them.
 
 import { hasUsableEffortLevels, providerModelEffortLevels } from '@shared/agent-providers'
+import { withCodexModes } from '@shared/codex-modes'
 import { carriedEffort, loweredEffort } from '@shared/effort'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { ConfigOption } from '@shared/thread'
 import { named, t } from '../i18n'
+import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import type {
   ApprovalsReviewer,
   AskForApproval,
@@ -242,6 +244,7 @@ export interface Settings {
   effort: string | null
   /** Selected non-standard service tier id (e.g. `priority`, `fast`, `ultrafast`), or null for Standard. */
   serviceTier: string | null
+  inheritedServiceTier?: boolean
 }
 
 const FAST_TIER_ALIASES = new Set(['fast', 'priority'])
@@ -470,11 +473,25 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1)
 }
 
+const effortsOf = (model: Model | undefined): string[] =>
+  model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+
+/** The levels of a provider's model: those it lists with Codex's own modes, or the user's as set. */
+export function launchEffortLevels(
+  launch: Pick<SessionProviderLaunchSpec, 'effortLevels' | 'codexThreadConfig'> | undefined,
+  models: readonly Model[],
+): readonly string[] | undefined {
+  const levels = launch?.effortLevels
+  const thread = launch?.codexThreadConfig
+  if (!levels || !thread?.listedLevels) return levels
+  return withCodexModes(levels, effortsOf(findModel(models, thread.model)))
+}
+
 function resolvedModelEfforts(
   model: Model | undefined,
   customEffortLevels?: readonly string[],
 ): { source: 'model'; levels: string[] } | { source: 'custom'; levels: readonly string[] } | null {
-  const modelLevels = model?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? []
+  const modelLevels = effortsOf(model)
   if (customEffortLevels !== undefined) {
     if (customEffortLevels.length === 0) return null
     // Codex's own list stands in for the default levels, never for the ones the user set.
@@ -536,7 +553,8 @@ export function suggestionSettings(
 
 /**
  * Derives settings for an ephemeral Codex side-chat fork with optional per-question model, effort
- * and fast-mode overrides without mutating the parent session's settings.
+ * and fast-mode overrides without mutating the parent session's settings, while enforcing
+ * read-only mode and default collaboration.
  */
 export function sideQuestionSettings(
   settings: Settings,
@@ -568,10 +586,43 @@ export function sideQuestionSettings(
   }
   return {
     ...settings,
+    mode: 'read-only',
+    collaboration: 'default',
     model: nextModel,
     effort: nextEffort,
     serviceTier: nextServiceTier,
   }
+}
+
+/** Resolves the `serviceTier` parameter sent on `thread/fork` for an ephemeral side question. */
+export function sideForkServiceTier(params: {
+  forceStandard: boolean
+  targetCustomProvider: boolean
+  lightweight?: boolean
+  fast?: boolean | null
+  sourceServiceTier?: string | null
+  targetModel?: Model
+}): string | undefined {
+  const { forceStandard, targetCustomProvider, lightweight, fast, sourceServiceTier, targetModel } =
+    params
+  if (forceStandard) return STANDARD_SERVICE_TIER
+  if (targetCustomProvider) {
+    return lightweight || fast === false || sourceServiceTier ? STANDARD_SERVICE_TIER : undefined
+  }
+  if (lightweight) {
+    return (
+      serviceTierParam({ serviceTier: null }, targetModel) ??
+      (!targetModel && sourceServiceTier ? STANDARD_SERVICE_TIER : undefined)
+    )
+  }
+  if (typeof fast === 'boolean') {
+    const desiredTier = fast ? (fastTier(targetModel) ?? 'priority') : null
+    return (
+      serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
+      (!targetModel && fast === false && sourceServiceTier ? STANDARD_SERVICE_TIER : undefined)
+    )
+  }
+  return undefined
 }
 
 const FAMILY_ID = /^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/i
@@ -719,10 +770,11 @@ export function buildConfig(
   const older = olderModels(listed)
   const modelChoices: NonNullable<ConfigOption['choices']> = listed.map((model) => ({
     value: model.id,
-    name: modelName(model.displayName),
+    name: model.gateway ? model.displayName : modelName(model.displayName),
     modelId: model.model || model.id,
     ...(model.description ? { description: model.description } : {}),
     ...(older.has(model.id) ? { older: true as const } : {}),
+    ...model.gateway,
   }))
   if (!listed.some((model) => model.id === settings.model)) {
     const activeModelId = current?.model || settings.model
@@ -782,7 +834,10 @@ export function buildConfig(
     options.push(buildCustomEffortOption(resolvedEfforts.levels, resolvedEffort))
   }
   const speedOption = buildSpeedOption(current, settings.serviceTier)
-  if (speedOption) options.push(speedOption)
+  if (speedOption) {
+    if (settings.inheritedServiceTier) speedOption.inheritedServiceTier = true
+    options.push(speedOption)
+  }
   return options
 }
 
@@ -801,6 +856,9 @@ export function applyOption(
   value: string | boolean,
   customEffortLevels?: readonly string[],
 ): Settings {
+  if (settings.inheritedServiceTier && (optionId === FAST_ID || optionId === SERVICE_TIER_ID)) {
+    settings = { ...settings, inheritedServiceTier: false }
+  }
   switch (optionId) {
     case MODE_ID:
       if (typeof value !== 'string' || !modeOf(value)) throw new ConfigValueError(optionId, value)

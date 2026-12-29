@@ -8,12 +8,13 @@
 // - Manage hub linking all 13 host administration destinations
 // - Relay preference selector, connection details, and Remove computer confirmation
 
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
   hostRelayRouteFromSlot,
   hostRemoteDesktopPath,
-  normalizedDeviceName,
+  IOS_PARITY_UI,
   ownRelayDisplayName,
   parseHostRelayRouteUi,
   PRO_RELAY,
@@ -32,13 +33,18 @@ import type {
   RecordedSpan,
   RichAgentStatus,
 } from '@yuyu/kit';
+import { devicePreviewText } from '../yuyu/YuyuDeviceText';
 import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
+import { computerRemoval } from '../yuyu/parity/YuyuComputersActions';
+import type { ComputerRemoval } from '../yuyu/parity/YuyuComputersActions';
 import { storageDestination } from '../state/HostStorageProtocol';
 import { hostStorageStrings } from '../yuyu/HostStorageStrings';
 import type { LiveProject } from '../state/LiveSessions';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import { roleText } from '../yuyu/YuyuRoleText';
+import { SettingsScroll } from '../state/SettingsScroll';
+import { revealComputerSection } from './HostsView';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -51,9 +57,8 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
-import { hostRenamedText } from '../yuyu/YuyuHostText';
-import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
-import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { HostRenameSheet } from '../components/HostRenameSheet';
+import { sessionCardText } from '../yuyu/YuyuSessionCardText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
@@ -64,7 +69,6 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { ProjectIconMark } from '../components/ProjectIconMark';
 import { ProjectIconPickerSheet } from '../components/ProjectIconPickerSheet';
-import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { ModelProvidersPage } from './ModelProvidersPage';
@@ -89,9 +93,11 @@ export type HostManageDestination =
   | 'plugins'
   | 'notifications'
   | 'artifactsPermissions'
+  | 'devices'
   | 'mobileDevices'
   | 'archived'
   | 'load'
+  | 'terminal'
   | 'remoteDesktop'
   | 'providers'
   | 'ssh'
@@ -104,6 +110,13 @@ export struct HostViewPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop @Watch('probeFiles') hostId: string = '';
+  initialAction: '' | 'network' | 'sessions' | 'saved' | 'commands' | 'permissions' | 'developerTools' | 'screenSetup' = '';
+  onInitialConsumed?: () => void;
+  private cancelAction?: () => void;
+  /** The page is built anew when the one opened from it closes, so its place is kept outside it. */
+  routeId: number = 0;
+  scroll: SettingsScroll<number> = new SettingsScroll<number>();
+  private readonly scroller: Scroller = new Scroller();
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -115,13 +128,12 @@ export struct HostViewPage {
   @State rolesAvailable: boolean = false;
   private roleProbe: number = 0;
   @State showRenameSheet: boolean = false;
-  @State renameDraft: string = '';
-  @State renameSaving: boolean = false;
-  @State renameError: string = '';
+  private renameEdit: number = 0;
   @State showFolderBrowser: boolean = false;
   @State showIconPicker: boolean = false;
   @State iconPickerProject: Project | null = null;
   @State confirmRemoveHost: boolean = false;
+  private removal?: ComputerRemoval;
   @State projectQuery: string = '';
   @State activeSubPage: '' | 'providers' | 'ssh' | 'sync' | 'remoteAccess' = '';
 
@@ -139,6 +151,8 @@ export struct HostViewPage {
   }
 
   private probeFiles(): void {
+    this.cancelAction?.();
+    this.cancelAction = undefined;
     const probe = ++this.filesProbe;
     this.showFiles = true;
     void this.store.probeHostFiles(this.hostId).then((supported: boolean): void => {
@@ -153,9 +167,38 @@ export struct HostViewPage {
     if (this.store.isHostLoadSupported(this.hostId)) {
       this.store.startWatchingHostLoad(this.hostId);
     }
+    this.openInitialAction();
+  }
+
+  private openInitialAction(): void {
+    const action = this.initialAction;
+    if (!action) return;
+    this.initialAction = '';
+    const id = this.hostId;
+    const pairedAt = this.host()?.pairedAt;
+    const current = this.store.pageEntryGuard();
+    this.onInitialConsumed?.();
+    if (!current() || id !== this.hostId) return;
+    const missing = (): void => this.store.showToast(sessionCardText(this.strings.language === 'zh-CN').unavailable);
+    const available = (): boolean => {
+      const host = this.host();
+      return host !== undefined && host.pairedAt === pairedAt && host.connectionReason !== 'other_account' &&
+        host.connectionReason !== 'removed' && host.connectionReason !== 'rejected';
+    };
+    // Only the connection section has a corresponding destination on this page.
+    if (action !== 'network' || !available()) {
+      missing();
+      return;
+    }
+    this.cancelAction = revealComputerSection(this.getUIContext(), this.scroller, 'host-detail:' + id,
+      'host-network:' + id, (): boolean => current() && id === this.hostId, available, missing);
   }
 
   aboutToDisappear(): void {
+    this.removal = undefined;
+    this.cancelAction?.();
+    this.cancelAction = undefined;
+    this.showRenameSheet = false;
     this.roleProbe++;
     this.filesProbe++;
     if (this.store.isHostLoadSupported(this.hostId)) {
@@ -249,7 +292,8 @@ export struct HostViewPage {
     return '';
   }
 
-  private statusText(h: HostSummary): string {
+  private statusText(h: HostSummary | undefined): string {
+    if (!h) return '';
     const s = hostAdminStrings(this.strings.language);
     const sig = this.store.hostSignal(h);
     if (sig === 'connected') {
@@ -268,22 +312,6 @@ export struct HostViewPage {
     if (sig === 'reconnecting') return s.reconnecting;
     if (sig === 'unreachable') return s.unreachable;
     return s.offline;
-  }
-
-  private async submitRename(): Promise<void> {
-    const clean = normalizedDeviceName(this.renameDraft);
-    if (clean === null || this.renameSaving) return;
-    this.renameSaving = true;
-    this.renameError = '';
-    try {
-      const tookIt = await this.store.renameHost(this.hostId, clean);
-      this.showRenameSheet = false;
-      showAppToast(hostRenamedText(tookIt, this.strings.language), '', undefined, 'check-circle');
-    } catch (err) {
-      this.renameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
-    } finally {
-      this.renameSaving = false;
-    }
   }
 
   @Builder
@@ -448,63 +476,51 @@ export struct HostViewPage {
       .padding({ left: 12, right: 12 })
       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
       .fontWeight(active ? 600 : FontWeight.Normal)
-      .fontColor(active ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(active ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(active ? this.palette.control : this.palette.subtle)
       .borderRadius(15)
       .onClick((): void => this.store.setHostRelayPreference(this.hostId, pref));
   }
 
+  private askRemove(): void {
+    if (IOS_PARITY_UI) {
+      this.removal = computerRemoval(this.store, this.hostId);
+      if (!this.removal) return;
+    }
+    this.confirmRemoveHost = true;
+  }
+
+  private removeConfirmedHost(): void {
+    if (IOS_PARITY_UI) {
+      if (!this.confirmRemoveHost) return;
+      this.confirmRemoveHost = false;
+      const target = this.removal;
+      this.removal = undefined;
+      if (!target || target.id !== this.hostId || !target.current()) return;
+      void this.store.removeHost(target.id, target.samePairing);
+    } else {
+      void this.store.removeHost(this.hostId);
+    }
+    this.onBack();
+  }
+
+  private openRename(): void {
+    this.renameEdit++;
+    this.showRenameSheet = true;
+  }
+
+  private renameGuard(): () => boolean {
+    const edit = this.renameEdit;
+    const pairing = this.store.hostPairingKey(this.hostId);
+    return (): boolean => this.showRenameSheet && edit === this.renameEdit &&
+      pairing === this.store.hostPairingKey(this.hostId);
+  }
+
   @Builder
   private RenameSheet() {
-    Column({ space: 14 }) {
-      Row() {
-        Text(hostAdminStrings(this.strings.language).renameHostTitle)
-          .fontSize(scaledFont(17, this.store.textSizeIndex))
-          .fontWeight(600)
-          .fontColor(this.palette.ink);
-        Blank();
-        Button(hostAdminStrings(this.strings.language).cancel)
-          .height(32).padding({ left: 12, right: 12 }).fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle).borderRadius(16)
-          .onClick((): void => { this.showRenameSheet = false; });
-      }
-      .width('100%');
-
-      TextInput({ text: this.renameDraft, placeholder: hostAdminStrings(this.strings.language).renameHostPlaceholder })
-        .height(44)
-        .borderRadius(12)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.75, color: this.palette.line })
-        .fontSize(scaledFont(15, this.store.textSizeIndex))
-        .fontColor(this.palette.ink)
-        .onChange((val: string): void => { this.renameDraft = val; });
-
-      if (this.renameError.length > 0) {
-        Text(this.renameError)
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontColor(this.palette.dangerStrong)
-          .width('100%');
-      }
-
-      Text(hostAdminStrings(this.strings.language).renameHostFootnote)
-        .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontColor(this.palette.ink3)
-        .width('100%');
-
-      Button(this.renameSaving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
-        .width('100%')
-        .height(44)
-        .borderRadius(14)
-        .fontSize(scaledFont(15, this.store.textSizeIndex))
-        .fontWeight(600)
-        .fontColor('#FFFFFF')
-        .backgroundColor(normalizedDeviceName(this.renameDraft) !== null ? this.palette.control : this.palette.disabled)
-        .enabled(normalizedDeviceName(this.renameDraft) !== null && !this.renameSaving)
-        .onClick((): void => { void this.submitRename(); });
-    }
-    .padding(16)
-    .backgroundColor(this.palette.desk)
-    .width('100%');
+    HostRenameSheet({ store: this.store, palette: this.palette, strings: this.strings,
+      hostId: this.hostId, initialName: this.host()?.name ?? '', current: this.renameGuard(),
+      onClose: (): void => { this.showRenameSheet = false; } });
   }
 
   @Builder
@@ -596,11 +612,9 @@ export struct HostViewPage {
             {
               content: {
                 icon: $r('sys.symbol.pencil_line'),
-                label: hostAdminStrings(this.strings.language).renameHost,
+                label: this.strings.raHostNameEditTitle,
                 action: () => {
-                  this.renameDraft = this.host()?.name ?? '';
-                  this.renameError = '';
-                  this.showRenameSheet = true;
+                  this.openRename();
                 },
               },
             },
@@ -618,7 +632,7 @@ export struct HostViewPage {
                 icon: $r('sys.symbol.trash'),
                 label: hostAdminStrings(this.strings.language).hostRemoveComputer,
                 action: () => {
-                  this.confirmRemoveHost = true;
+                  this.askRemove();
                 },
               },
             },
@@ -627,7 +641,7 @@ export struct HostViewPage {
         onBack: (): void => this.onBack(),
       });
 
-      Scroll() {
+      Scroll(this.scroller) {
         Column({ space: 16 }) {
           if (this.host() !== undefined) {
             // Diagnostics active banners (recording / debug mode)
@@ -644,13 +658,13 @@ export struct HostViewPage {
             // Host identity header card
             Row({ space: 12 }) {
               HostMarkTile({
-                platform: this.host()!.platform,
+                platform: this.host()?.platform ?? '',
                 palette: this.palette,
                 tileSize: 44,
               });
               Column({ space: 3 }) {
                 Row({ space: 6 }) {
-                  Text(this.host()!.name)
+                  Text(this.host()?.name ?? '')
                     .fontSize(scaledFont(17, this.store.textSizeIndex))
                     .fontWeight(600)
                     .fontColor(this.palette.ink)
@@ -658,7 +672,7 @@ export struct HostViewPage {
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
                 }
                 Row({ space: 6 }) {
-                  Text(this.statusText(this.host()!))
+                  Text(this.statusText(this.host()))
                     .fontSize(scaledFont(11, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.online() ? this.palette.success : this.palette.ink3)
@@ -666,7 +680,7 @@ export struct HostViewPage {
                     .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
                     .borderRadius(999)
                     .maxLines(1);
-                  Text(`${platformDisplayName(this.host()!.platform)} · v${this.host()!.version}`)
+                  Text(`${platformDisplayName(this.host()?.platform)} · v${this.host()?.version ?? ''}`)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1)
@@ -680,7 +694,7 @@ export struct HostViewPage {
               .layoutWeight(1);
 
               if (this.online()) {
-                Button(hostAdminStrings(this.strings.language).renameHost)
+                Button(this.strings.raHostNameEditTitle)
                   .height(30)
                   .padding({ left: 10, right: 10 })
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -688,9 +702,7 @@ export struct HostViewPage {
                   .backgroundColor(this.palette.controlTint)
                   .borderRadius(15)
                   .onClick((): void => {
-                    this.renameDraft = this.host()?.name ?? '';
-                    this.renameError = '';
-                    this.showRenameSheet = true;
+                    this.openRename();
                   });
               }
             }
@@ -703,7 +715,7 @@ export struct HostViewPage {
             // Figure strip: Running / Needs you / All
             Row({ space: 10 }) {
               this.StatBox(hostAdminStrings(this.strings.language).hostStatRunning, this.counts()[0], this.palette.fox);
-              this.StatBox(hostAdminStrings(this.strings.language).hostStatNeedsYou, this.counts()[1], this.palette.warning);
+              this.StatBox(hostAdminStrings(this.strings.language).hostStatNeedsYou, this.counts()[1], this.palette.att);
               this.StatBox(hostAdminStrings(this.strings.language).hostStatAll, this.counts()[2], this.palette.control);
             }
             .width('100%');
@@ -711,8 +723,8 @@ export struct HostViewPage {
             if (this.online()) {
               Row({ space: 12 }) {
                 Row() {
-                  YuyuIcon({ icon: 'computer', iconSize: 20, tint: this.palette.control });
-                }.width(36).height(36).justifyContent(FlexAlign.Center).backgroundColor(this.palette.controlTint).borderRadius(11);
+                  YuyuIcon({ icon: 'computer', iconSize: 20, tint: this.palette.iconInk });
+                }.width(36).height(36).justifyContent(FlexAlign.Center).backgroundColor(this.palette.subtle).borderRadius(11);
                 Column({ space: 3 }) {
                   Text(desktopStrings(this.strings.language).title)
                     .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
@@ -975,6 +987,8 @@ export struct HostViewPage {
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('brain', hostAdminStrings(this.strings.language).hostManageMemory, 'memory');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
+                this.ManageRow('terminal', terminalPageText(this.strings.language).terminal, 'terminal');
+                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('shield', providersThemesStrings(this.strings.language).remoteAccessTitle, 'remoteAccess');
               }
               .borderRadius(14)
@@ -997,6 +1011,8 @@ export struct HostViewPage {
                   this.ManageRow('folder', (): string => hostFilesCopy(this.strings.language).hostManageFiles, 'files');
                   Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 }
+                this.ManageRow('phone', (): string => devicePreviewText(this.strings.language).devices, 'devices');
+                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sliders', hostAdminStrings(this.strings.language).hostManageGeneral, 'general');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('sparkles', hostAdminStrings(this.strings.language).hostManageAgents, 'agents');
@@ -1067,7 +1083,7 @@ export struct HostViewPage {
                       .borderRadius(999);
                     Blank();
                     if (this.host()?.latencyMs !== null && this.host()?.latencyMs !== undefined) {
-                      Text(`${this.host()!.latencyMs} ms`)
+                      Text(`${this.host()?.latencyMs ?? ''} ms`)
                         .fontSize(scaledFont(12, this.store.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontColor(this.palette.ink3);
@@ -1131,7 +1147,7 @@ export struct HostViewPage {
                         Text(this.chainItemLabel(item))
                           .fontSize(scaledFont(12, this.store.textSizeIndex))
                           .fontWeight(this.routeUi().preferredSlot === item.slot ? FontWeight.Medium : FontWeight.Regular)
-                          .fontColor(this.routeUi().preferredSlot === item.slot ? '#FFFFFF' : this.palette.ink2)
+                          .fontColor(this.routeUi().preferredSlot === item.slot ? this.palette.onFill : this.palette.ink2)
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .backgroundColor(this.routeUi().preferredSlot === item.slot ? this.palette.control : this.palette.subtle)
                           .borderRadius(999)
@@ -1183,10 +1199,7 @@ export struct HostViewPage {
                     Button(hostAdminStrings(this.strings.language).remove)
                       .height(36).borderRadius(10).layoutWeight(1)
                       .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
-                      .onClick((): void => {
-                        this.store.removeHost(this.hostId);
-                        this.onBack();
-                      });
+                      .onClick((): void => this.removeConfirmedHost());
                   }
                 }
                 .padding(14)
@@ -1204,18 +1217,22 @@ export struct HostViewPage {
                   .backgroundColor(this.palette.card)
                   .border({ width: 0.5, color: this.palette.dangerBorder })
                   .borderRadius(14)
-                  .onClick((): void => { this.confirmRemoveHost = true; });
+                  .onClick((): void => this.askRemove());
               }
             }
+            .id('host-network:' + this.hostId)
             .width('100%');
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
         .width('100%');
       }
+      .id('host-detail:' + this.hostId)
       .align(Alignment.Top)
       .layoutWeight(1)
-      .scrollBar(BarState.Off);
+      .scrollBar(BarState.Off)
+      .initialOffset({ xOffset: 0, yOffset: this.scroll.offsetOf(this.routeId) })
+      .onDidScroll((): void => this.scroll.moved(this.routeId, this.scroller.currentOffset().yOffset));
 
       // Separate zero-size sheet anchors so ArkUI binds each modal independently.
       Column().width(0).height(0).bindSheet($$this.showRenameSheet, this.RenameSheet, {
@@ -1233,6 +1250,7 @@ export struct HostViewPage {
       Column().width(0).height(0).bindSheet($$this.showIconPicker, this.IconPickerModal, {
         height: SheetSize.LARGE,
         dragBar: true,
+        showClose: false,
         backgroundColor: this.palette.desk,
         onDisappear: (): void => {
           this.showIconPicker = false;

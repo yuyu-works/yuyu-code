@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A session row on Home: a tap opens the session, a long press the session menu, and the swipes
 /// archive or delete it from the right, pin it or mark it unread from the left, as round light
@@ -10,6 +10,7 @@ struct HomeSessionRow<Label: View>: View {
   var swipes = true
   /// Sessions hang under it, so the menu offers to archive it alone.
   var hasKids = false
+  var ownsButtons = false
   @ViewBuilder let label: () -> Label
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
@@ -18,59 +19,58 @@ struct HomeSessionRow<Label: View>: View {
   @State private var archiving: ArchiveAsk?
 
   var body: some View {
-    Button(action: open, label: label)
-      .buttonStyle(RowPressStyle())
-      .accessibilityElement(children: .combine)
-      .contextMenu {
-        HomeSessionMenu(
-          host: host, summary: summary, hasKids: hasKids, rename: { renaming = true },
-          archive: archiveAll, delete: { deleting = true })
+    Group {
+      if ownsButtons {
+        label().homeCardPreview()
+      } else {
+        Button(action: open, label: label)
+          .buttonStyle(RowPressStyle())
+          .accessibilityElement(children: .combine)
       }
-      .deleteSessionAlert(isPresented: $deleting, host: host, summary: summary, dust: true)
-      .renameSessionAlert(isPresented: $renaming, host: host, summary: summary)
-      .sheet(item: $archiving) { ask in ArchiveSheet(ask: ask) }
-      .swipeActions(edge: .trailing) {
-        if swipes {
-          // Not the destructive role, which takes the row away before the user has confirmed.
-          SwipeButton(title: Text("Delete"), icon: .trash, color: Palette.dangerStrong) { deleting = true }
-          // The computer pins and archives only top-level sessions; a sub-session goes with its parent.
-          if summary.parentId == nil {
-            SwipeButton(title: Text("Archive"), icon: .archive, color: Palette.violet, action: archiveAll)
-          }
-        }
+    }
+    .contextMenu {
+      HomeSessionMenu(
+        host: host, summary: summary, hasKids: hasKids, rename: { renaming = true },
+        archive: archive, delete: { deleting = true })
+    }
+    .deleteSessionAlert(isPresented: $deleting, host: host, summary: summary, dust: true)
+    .renameSessionAlert(isPresented: $renaming, host: host, summary: summary)
+    .sheet(item: $archiving) { ask in ArchiveSheet(ask: ask) }
+    .swipeActions(edge: .trailing, allowsFullSwipe: summary.parentId == nil) {
+      if swipes && host.state.isConnected {
+        // The first action is the full swipe. A child is archived with its parent.
+        if summary.parentId == nil { HomeSwipeButton(.archive) { archive(true) } }
+        HomeSwipeButton(.delete) { deleting = true }
       }
-      .swipeActions(edge: .leading) {
-        if swipes {
-          if summary.parentId == nil && !summary.isBotWork {
-            let pinned = summary.pinnedAt != nil
-            SwipeButton(
-              title: pinned ? Text("Unpin") : Text("Pin"), icon: pinned ? .unpin : .pin, color: Palette.usageOrange
-            ) {
-              host.pin(summary.id, !pinned)
+    }
+    .swipeActions(edge: .leading) {
+      if swipes && host.state.isConnected {
+        let unread = summary.attention == .unread
+        HomeSwipeButton(unread ? .read : .unread) { host.markUnread(summary.id, !unread) }
+        if summary.parentId == nil && !summary.isBotWork && host.state.isConnected {
+          let pinned = summary.pinnedAt != nil
+          HomeSwipeButton(pinned ? .unpin : .pin) {
+            if pinned {
+              app.pinSession(host, summary, to: nil)
+            } else {
+              app.pinning = PinPickerTarget(subject: .session(host, summary))
             }
           }
-          let unread = summary.attention == .unread
-          SwipeButton(
-            title: unread ? Text("Mark as read") : Text("Mark as unread"), icon: unread ? .circle : .inbox,
-            color: Palette.control
-          ) {
-            host.markUnread(summary.id, !unread)
-          }
         }
       }
+    }
   }
 
   private func open() {
     app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
   }
 
-  /// Archives the session with what hangs under it, asking first while a sub-session still runs.
-  private func archiveAll() {
-    let kids = host.subSessions(of: summary.id)
-    if kids.contains(where: \.working) {
-      archiving = ArchiveAsk(host: host, summary: summary, kids: kids)
+  private func archive(_ subSessions: Bool) {
+    let current = host.summaries[summary.id] ?? summary
+    if let ask = ArchiveAsk(host: host, stopping: current, subSessions: subSessions) {
+      archiving = ask
     } else {
-      app.archive(host, summary)
+      app.archive(host, current, subSessions: subSessions)
     }
   }
 }

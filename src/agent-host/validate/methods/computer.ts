@@ -3,6 +3,7 @@ import {
   type BrowserOriginDecision,
   type BrowserCallAnswer,
   parseSessionBrowserTabs,
+  SESSION_BROWSER_TAB_LIMITS,
 } from '@shared/browser'
 import {
   none,
@@ -63,7 +64,18 @@ export function computerValidators(): ValidatorsOf<
       const o = fields(params)
       return { id: string(o, 'id', ID_CHARS), confirmed: flag(o, 'confirmed') }
     },
-    'host.takeDamagedRecords': none, // yuyu: ours
+    'host.takeDamagedRecords': (params) => {
+      if (params == null || fields(params).kinds === undefined) return none(params)
+      const { kinds } = fields(params)
+      if (
+        !Array.isArray(kinds) ||
+        kinds.length > 64 ||
+        !kinds.every((k) => typeof k === 'string')
+      ) {
+        throw invalidParams('Expected a list of record kinds')
+      }
+      return { kinds }
+    },
     // The host checks the answer's shape as it checks main's.
     'browser.answer': (params) => {
       const o = fields(params)
@@ -103,6 +115,10 @@ export function computerValidators(): ValidatorsOf<
       return { sessionId: sessionId(o), outcome: o.outcome }
     },
     'browser.tabs': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'browser.selectTab': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), tabId: string(o, 'tabId', SESSION_BROWSER_TAB_LIMITS.id) }
+    },
     'browser.reportTabs': (params) => {
       const o = fields(params)
       const tabs = parseSessionBrowserTabs(o.tabs)

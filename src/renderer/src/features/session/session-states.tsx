@@ -234,17 +234,20 @@ export function FirstMessage({
   hostId,
   content,
   startedAt,
+  doing,
 }: {
   agentId: AgentId
   hostId: string | null
   content: UserContent[]
   startedAt?: number
+  /** What goes on until the session shows, where it is not an agent that starts. */
+  doing?: string
 }) {
   const { t } = useTranslation('session')
   const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress ?? NO_LINES)
   const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
   const sdk = useInstallsSdk(agentId, hostId)
-  const label = startLine(t, state, sdk, agentId, hostId)
+  const label = doing ?? startLine(t, state, sdk, agentId, hostId)
   const attachments = contentAttachments(content)
   const rest = content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
   return (
@@ -418,6 +421,7 @@ export function FailedState({
 
 /** A failure's next steps: Retry, and Report a problem with the error and where it happened. */
 export function FailedActions({
+  retryRef,
   children,
   onRetry,
   retrying = false,
@@ -427,6 +431,7 @@ export function FailedActions({
   className,
   action,
 }: {
+  retryRef?: Ref<HTMLButtonElement>
   onRetry?: () => void
   children?: ReactNode
   retrying?: boolean
@@ -445,6 +450,7 @@ export function FailedActions({
       {onRetry && (
         <Button
           size="compact"
+          ref={retryRef}
           variant={action ? 'outline' : undefined}
           disabled={retrying}
           onClick={onRetry}
@@ -527,7 +533,7 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
   }
   return (
     <div className="flex flex-col gap-2">
-      <div className="ks-bar">
+      <div className="ks-bar" data-reading="">
         <HugeiconsIcon
           icon={Archive03Icon}
           strokeWidth={1.9}
@@ -536,8 +542,8 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
         />
         <p>{t('view.archivedComposer')}</p>
         <Button
-          variant="outline"
-          className="ks-btn"
+          size="sm"
+          className="rounded-(--button-radius-sm)"
           disabled={restoring}
           onClick={() => void restore()}
         >
@@ -588,7 +594,7 @@ export function ArchivedProjectComposer({ project }: { project: Project }) {
   }
   return (
     <div className="flex flex-col gap-2">
-      <div className="ks-bar">
+      <div className="ks-bar" data-reading="">
         <HugeiconsIcon
           icon={Archive03Icon}
           strokeWidth={1.9}
@@ -597,8 +603,8 @@ export function ArchivedProjectComposer({ project }: { project: Project }) {
         />
         <p>{t('view.archivedProjectComposer', { project: project.name })}</p>
         <Button
-          variant="outline"
-          className="ks-btn"
+          size="sm"
+          className="rounded-(--button-radius-sm)"
           disabled={restoring}
           onClick={() => void restore()}
         >
@@ -624,22 +630,32 @@ export function HostAway({ host, inline = false }: { host: OtherHost; inline?: b
   const now = useNow()
   const state = connectionText(ts, host, now)
   if (inline) {
+    const said = t('host.awayComposer', { name: host.name, state })
+    // Out of reach is all there is to say; what else keeps it away, such as a sign-in, is named.
+    const { connection } = host
+    const plain =
+      connection.state === 'offline' &&
+      !connection.disconnected &&
+      !connection.wslPaused &&
+      connection.relay !== 'signed_out' &&
+      connection.relay !== 'wrong_account'
     return (
-      <div role="status" className="ks-bar">
+      <div role="status" className="ks-bar" data-reading="">
         <HugeiconsIcon
           icon={WifiDisconnected01Icon}
           strokeWidth={1.9}
           aria-hidden
           className="ks-bar__icon size-4 shrink-0"
         />
-        <span className="min-w-0 flex-1 text-pretty">
-          {t('host.awayComposer', { name: host.name, state })}
+        <span className="min-w-0 flex-1 text-pretty" title={plain ? said : undefined}>
+          {plain ? t('host.awayComposerPlain', { name: host.name }) : said}
         </span>
         <HostAwayAction
-          connection={host.connection}
+          connection={connection}
           hostId={host.id}
           isWsl={host.wsl !== undefined}
-          className="ks-btn"
+          variant="default"
+          className="rounded-(--button-radius-sm)"
         />
       </div>
     )

@@ -1,6 +1,12 @@
 // Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
 // Uses only cross-platform standard primitives declared in `runtime.d.ts`.
 
+import type {
+  RemoteDesktopPrivacyChanged,
+  RemoteDesktopPrivacyNoticeCode,
+  RemoteDesktopSetPrivacy,
+} from './remote-desktop-privacy'
+import type { RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
@@ -89,8 +95,14 @@ export type RemoteDesktopMode = (typeof REMOTE_DESKTOP_MODES)[number]
 export const REMOTE_DESKTOP_MODIFIERS = ['meta', 'ctrl', 'alt', 'shift'] as const
 export type RemoteDesktopModifier = (typeof REMOTE_DESKTOP_MODIFIERS)[number]
 
+/** Buttons accepted without negotiation, also used by computer screen actions. */
 export const REMOTE_DESKTOP_MOUSE_BUTTONS = ['left', 'right', 'middle'] as const
-export type RemoteDesktopMouseButton = (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number]
+export type RemoteDesktopMouseButton =
+  (typeof REMOTE_DESKTOP_MOUSE_BUTTONS)[number] | 'back' | 'forward'
+
+export function isRemoteDesktopSideButton(button: unknown): button is 'back' | 'forward' {
+  return button === 'back' || button === 'forward'
+}
 
 export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick'] as const
 /** Most clicks in a row a `mouseButton` event can stand for. */
@@ -103,6 +115,8 @@ export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
  */
 export const REMOTE_DESKTOP_CAPABILITIES = [
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
+  'input.sideButtons',
+  'input.zoom',
   'cursor.image',
   'video.rate',
 ] as const
@@ -129,44 +143,13 @@ export const REMOTE_DESKTOP_CURSOR_SHAPES = [
 ] as const
 export type RemoteDesktopCursorShape = (typeof REMOTE_DESKTOP_CURSOR_SHAPES)[number]
 
-export const REMOTE_DESKTOP_NOTICE_CODES = [
-  'uipi_blocked',
-  'uipi_cleared',
-  'permission_lost',
-  'encoder_fallback',
-  'display_asleep',
-  'no_active_display',
-  'screen_saver_view_only',
-  'screen_saver_protected',
-  'screen_saver_active',
-  'screen_saver_cleared',
-  'screen_locked',
-  'screen_unlocked',
-] as const
-export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
-
-/** The notices that only end earlier ones, and which ones they end. */
-const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
-  Record<RemoteDesktopNoticeCode, readonly RemoteDesktopNoticeCode[]>
-> = {
-  uipi_cleared: ['uipi_blocked'],
-  screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
-  screen_unlocked: ['screen_locked'],
-}
-
-/**
- * The notice a viewer shows after `next` arrives. A code this version does not know, from a newer
- * host, leaves the shown one alone.
- */
-export function remoteDesktopNoticeAfter<T extends { code: RemoteDesktopNoticeCode }>(
-  shown: T | null,
-  next: T,
-): T | null {
-  if (!isRemoteDesktopNoticeCode(next.code)) return shown
-  const ends = REMOTE_DESKTOP_NOTICE_ENDS[next.code]
-  if (!ends) return next
-  return shown && ends.includes(shown.code) ? null : shown
-}
+export {
+  REMOTE_DESKTOP_NOTICE_CODES,
+  REMOTE_DESKTOP_PICTURELESS_NOTICES,
+  isRemoteDesktopNoticeCode,
+  remoteDesktopNoticeAfter,
+  type RemoteDesktopNoticeCode,
+} from './remote-desktop-notices'
 
 export const REMOTE_DESKTOP_CLOSE_REASONS = [
   'host_disconnected',
@@ -183,10 +166,23 @@ export const REMOTE_DESKTOP_IDLE_SUSPEND_MS = 5 * 60_000
 export const REMOTE_DESKTOP_PERMISSION_KINDS = ['screenRecording', 'accessibility'] as const
 export type RemoteDesktopPermissionKind = (typeof REMOTE_DESKTOP_PERMISSION_KINDS)[number]
 
+export const PRIVACY_LOOKS = ['clock', 'black', 'picture'] as const
+export type PrivacyLook = (typeof PRIVACY_LOOKS)[number]
+
+export function privacyTime(date: Date): string {
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+    .formatToParts(date)
+    .filter(({ type }) => type === 'hour' || type === 'minute')
+    .map(({ value }) => value)
+    .join(':')
+}
+
 /** Host-side persistent Remote Desktop settings slice (`settings.remoteDesktop`). */
 export interface RemoteDesktopSettings {
   enabled: boolean
   defaultQuality: RemoteDesktopQuality
+  privacyScreen: boolean
+  privacyLook: PrivacyLook
   autoLockOnDisconnect: boolean
   smartModifierMap: boolean
   /** Whether text copied on either side can be pasted on the other. */
@@ -196,6 +192,8 @@ export interface RemoteDesktopSettings {
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   enabled: false,
   defaultQuality: 'auto',
+  privacyScreen: false,
+  privacyLook: 'clock',
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
@@ -212,6 +210,8 @@ export interface RemoteDesktopPermissions {
   screenRecording: boolean
   accessibility: boolean
 }
+
+export { RemoteDesktopPictureTarget } from './remote-desktop-picture'
 
 export interface RemoteDesktopDisplay {
   id: number
@@ -252,6 +252,9 @@ export interface RemoteDesktopAgentOperator {
 
 /** State shown in the host's non-dismissible top-of-screen Remote Desktop indicator pill. */
 export interface RemoteDesktopIndicatorState {
+  covered?: boolean
+  lockFailed?: boolean
+  reveal?: number
   mode: RemoteDesktopMode
   deviceId?: string
   deviceName: string
@@ -362,12 +365,30 @@ export type RemoteDesktopInputEvent =
     }
   | { kind: 'wheel'; deltaX: number; deltaY: number; x?: number; y?: number }
   | {
+      kind: 'zoom'
+      /** Fractional change since the last frame, zero at either end. */
+      amount: number
+      phase: 'begin' | 'change' | 'end'
+      x?: number
+      y?: number
+    }
+  | {
       kind: 'key'
       code: string
       action: RemoteDesktopKeyAction
       modifiers?: RemoteDesktopModifier[]
     }
   | { kind: 'text'; text: string }
+
+export function supportsRemoteDesktopInput(
+  capabilities: readonly string[],
+  event: RemoteDesktopInputEvent,
+): boolean {
+  if (event.kind === 'zoom') return capabilities.includes('input.zoom')
+  if (event.kind === 'mouseButton' && isRemoteDesktopSideButton(event.button))
+    return capabilities.includes('input.sideButtons')
+  return true
+}
 
 /** The input events that move or use the pointer. */
 export type RemoteDesktopPointerEvent = Exclude<
@@ -425,6 +446,7 @@ export type RemoteDesktopHostToPluginControl =
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopViewerToHostControl =
+  | RemoteDesktopSetPrivacy
   | { type: 'input'; event: RemoteDesktopInputEvent }
   | { type: 'input.releaseAll' }
   | {
@@ -446,6 +468,7 @@ export type RemoteDesktopViewerToHostControl =
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
+  | RemoteDesktopPrivacyChanged
   | {
       type: 'session.ready'
       viewerId: string
@@ -478,7 +501,7 @@ export type RemoteDesktopHostToViewerControl =
     }
   | {
       type: 'notice'
-      code: RemoteDesktopNoticeCode
+      code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode
       message: string
     }
   | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
@@ -536,7 +559,7 @@ export interface RemoteDesktopRemoteContract {
   'remoteDesktop.close': { params: { viewerId: string }; result: { ok: true } }
   'remoteDesktop.takeOver': {
     params: { viewerId: string }
-    result: { mode: 'control'; activeController: RemoteDesktopControllerInfo }
+    result: { mode: RemoteDesktopMode; activeController: RemoteDesktopControllerInfo | null }
   }
   'remoteDesktop.setMode': {
     params: { viewerId: string; mode: RemoteDesktopMode }
@@ -588,6 +611,18 @@ export interface RemoteDesktopLocalContract {
     params: { permission: RemoteDesktopPermissionKind }
     result: RemoteDesktopHostStatus
   }
+  'remoteDesktop.privacyInfo': {
+    params: Record<string, never>
+    result: { supported: boolean; thumbnail: string | null }
+  }
+  'remoteDesktop.choosePrivacyPicture': {
+    params: Record<string, never>
+    result: string | null
+  }
+  'remoteDesktop.previewPrivacy': {
+    params: Record<string, never>
+    result: void
+  }
   'remoteDesktop.disconnectAll': {
     params: Record<string, never> | undefined
     result: { ok: true }
@@ -619,6 +654,9 @@ export const REMOTE_DESKTOP_REMOTE_METHODS = [
 export const REMOTE_DESKTOP_LOCAL_METHODS = [
   'remoteDesktop.probePermissions',
   'remoteDesktop.requestPermission',
+  'remoteDesktop.privacyInfo',
+  'remoteDesktop.choosePrivacyPicture',
+  'remoteDesktop.previewPrivacy',
   'remoteDesktop.disconnectAll',
 ] as const satisfies readonly RemoteDesktopLocalMethod[]
 
@@ -795,6 +833,21 @@ export interface RemoteDesktopBinaryViewerHandle {
   close(): void
 }
 
+/** A local system shortcut that macOS would otherwise handle before the page sees it. */
+export type SystemKeyEvent =
+  | { type: 'ready' | 'accessibility' | 'stopped' }
+  | (RemoteDesktopModifierFlagsLike & {
+      type: 'key'
+      action: 'down' | 'up'
+      code: string
+      repeat: boolean
+    })
+
+export interface SystemKeys {
+  capture(listener: (event: SystemKeyEvent) => void): () => void
+  openAccessibility(): Promise<void>
+}
+
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
   request<M extends RemoteDesktopMethod>(
@@ -813,6 +866,7 @@ export interface RemoteDesktopApi {
   ): RemoteDesktopBinaryViewerHandle
   /** This device's clipboard, which a page in a browser may not read by itself. */
   clipboard?: RemoteDesktopOwnClipboard
+  systemKeys?: SystemKeys
 }
 
 const textEncoder = new TextEncoder()
@@ -880,12 +934,6 @@ export function isRemoteDesktopPermissionKind(
 export function isRemoteDesktopCursorShape(value: unknown): value is RemoteDesktopCursorShape {
   return (
     typeof value === 'string' && (REMOTE_DESKTOP_CURSOR_SHAPES as readonly string[]).includes(value)
-  )
-}
-
-export function isRemoteDesktopNoticeCode(value: unknown): value is RemoteDesktopNoticeCode {
-  return (
-    typeof value === 'string' && (REMOTE_DESKTOP_NOTICE_CODES as readonly string[]).includes(value)
   )
 }
 
@@ -968,7 +1016,8 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
     case 'mouseButton': {
       if (
         typeof value.button !== 'string' ||
-        !(REMOTE_DESKTOP_MOUSE_BUTTONS as readonly string[]).includes(value.button)
+        (!isRemoteDesktopSideButton(value.button) &&
+          !(REMOTE_DESKTOP_MOUSE_BUTTONS as readonly string[]).includes(value.button))
       ) {
         return null
       }
@@ -990,22 +1039,32 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         action: value.action as RemoteDesktopMouseAction,
         ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
-        ...(isClickCount(value.clicks) ? { clicks: value.clicks } : {}),
+        ...(!isRemoteDesktopSideButton(value.button) && isClickCount(value.clicks)
+          ? { clicks: value.clicks }
+          : {}),
       }
     }
+    case 'zoom':
     case 'wheel': {
-      if (!isFiniteNum(value.deltaX) || !isFiniteNum(value.deltaY)) return null
-      if (Math.abs(value.deltaX) > 10_000 || Math.abs(value.deltaY) > 10_000) return null
       const hasX = value.x !== undefined
       const hasY = value.y !== undefined
       if (hasX !== hasY) return null
       if (hasX && (!isFiniteNum(value.x) || !isFiniteNum(value.y))) return null
-      return {
-        kind: 'wheel',
-        deltaX: value.deltaX,
-        deltaY: value.deltaY,
-        ...(hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}),
+      const point = hasX ? { x: clampUnit(value.x as number), y: clampUnit(value.y as number) } : {}
+      if (value.kind === 'zoom') {
+        const { amount, phase } = value
+        if (!isFiniteNum(amount)) return null
+        if (phase !== 'begin' && phase !== 'change' && phase !== 'end') return null
+        return {
+          kind: 'zoom',
+          phase,
+          amount: phase === 'change' ? Math.max(-0.9, Math.min(9, amount)) : 0,
+          ...point,
+        }
       }
+      if (!isFiniteNum(value.deltaX) || !isFiniteNum(value.deltaY)) return null
+      if (Math.abs(value.deltaX) > 10_000 || Math.abs(value.deltaY) > 10_000) return null
+      return { kind: 'wheel', deltaX: value.deltaX, deltaY: value.deltaY, ...point }
     }
     case 'key': {
       if (typeof value.code !== 'string' || !KEY_CODE_RE.test(value.code)) return null
@@ -1039,6 +1098,7 @@ export function isRemoteDesktopInputEvent(value: unknown): value is RemoteDeskto
   if (!isRecord(value)) return false
   const sanitized = sanitizeRemoteDesktopInputEvent(value)
   if (!sanitized) return false
+  if (sanitized.kind === 'zoom' && sanitized.amount !== value.amount) return false
   if ('x' in sanitized && sanitized.x !== undefined && value.x !== sanitized.x) return false
   if ('y' in sanitized && sanitized.y !== undefined && value.y !== sanitized.y) return false
   return true
@@ -1099,6 +1159,8 @@ export function parseRemoteDesktopViewerControl(
         value.displayIndex >= 0
         ? { type: 'session.selectDisplay', displayIndex: value.displayIndex }
         : null
+    case 'session.setPrivacy':
+      return typeof value.on === 'boolean' ? { type: 'session.setPrivacy', on: value.on } : null
     case 'session.setMode':
       return isRemoteDesktopMode(value.mode) ? { type: 'session.setMode', mode: value.mode } : null
     case 'session.setLocalCursor':
@@ -1564,6 +1626,7 @@ export interface RemoteDesktopModifierFlagsLike {
 
 export interface RemoteDesktopKeyboardInputLike extends RemoteDesktopModifierFlagsLike {
   code: string
+  repeat?: boolean
   isComposing?: boolean
   keyCode?: number
 }
@@ -1608,6 +1671,12 @@ function modifierKindOfCode(code: string): RemoteDesktopModifier | null {
     default:
       return null
   }
+}
+
+export function repeatedRemoteDesktopModifier(
+  key: Pick<RemoteDesktopKeyboardInputLike, 'code' | 'repeat'>,
+): boolean {
+  return key.repeat === true && modifierKindOfCode(key.code) !== null
 }
 
 function isModifierFlagActive(

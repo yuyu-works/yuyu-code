@@ -4,6 +4,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { media } from '@kit.MediaKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
@@ -17,7 +18,10 @@ import type { MarkdownBlock, MarkdownSpan, MediaItem } from '@yuyu/kit';
 import { SIDE_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { resolveMediaSwipeDelta } from '../state/AttachmentPreview';
-import { deviceCache, linkIconCacheRoot } from '../state/DeviceCacheStore';
+import type { DraftImageReader } from '../state/AttachmentPreview';
+import { formatMediaSaveFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { readOrientation, writeOrientation } from '../state/MainWindow';
 import { MEDIA_CONTROLS_TOP, mediaVideoBox } from '../state/MediaViewerLayout';
 import {
@@ -34,7 +38,8 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { yuyuMediaPreviewStrings } from '../yuyu/YuyuMediaPreviewText';
 import type { YuyuMediaPreviewStrings } from '../yuyu/YuyuMediaPreviewText';
 import { YuyuIcon } from './YuyuIcon';
-import { saveMediaBytesToDevice } from './ThreadMediaCards';
+import { saveMediaBytesToDeviceResult } from './ThreadMediaCards';
+import { showAppToast, ToastOverlay } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 
 const VIEWER_BG: string = '#000000';
@@ -460,6 +465,8 @@ export struct MediaViewerSheet {
   store: AppStore | undefined = undefined;
   @Prop hostId: string = '';
   @Prop @Watch('onItemsChanged') items: MediaItem[] = [];
+  readDraftImage?: DraftImageReader;
+  private draftLoads: Map<string, MediaItem> = new Map();
   @Prop initialSourceKey: string = '';
   @Prop zh: boolean = false;
   @Prop palette: ThemePalette;
@@ -490,6 +497,13 @@ export struct MediaViewerSheet {
   onCurrentKeyChange: (key: string) => void = () => {};
 
   onItemsChanged(): void {
+    // An upload can acquire a host record while the picker URI is still being checked.
+    this.draftLoads.forEach((old: MediaItem, key: string): void => {
+      if (!this.items.some((row: MediaItem): boolean => row.sourceKey === key && row.attachmentId === old.attachmentId)) {
+        this.draftLoads.delete(key);
+        this.slotStates.delete(key);
+      }
+    });
     if (this.alive) void this.loadActiveAndNeighbors();
   }
 
@@ -502,6 +516,8 @@ export struct MediaViewerSheet {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.draftLoads.clear();
+    this.slotStates.clear();
     this.orientation.leave();
   }
 
@@ -516,6 +532,7 @@ export struct MediaViewerSheet {
     if (item === undefined || this.savingMedia) return;
     const state = this.slotStateOf(item.sourceKey);
     if (state.status !== 'ready') return;
+    const lang = this.zh ? 'zh-CN' : 'en';
     this.savingMedia = true;
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
@@ -536,12 +553,37 @@ export struct MediaViewerSheet {
           bytes = decodeFlexibleBase64(state.dataUrl.substring(comma + 1));
         }
       }
-      if (bytes !== null && bytes.byteLength > 0) {
-        const fallbackName = item.mediaKind === 'video' ? 'video.mp4' : 'image.png';
-        const name = item.name.length > 0 ? item.name : fallbackName;
-        await saveMediaBytesToDevice(ctx, name, bytes, this.zh ? 'zh-CN' : 'en');
+      if (bytes === null || bytes.byteLength === 0) {
+        showAppToast(
+          formatMediaSaveFailure(item.mediaKind, new Error('empty_media'), lang),
+          '',
+          undefined,
+          'alert',
+          4.5,
+        );
+        return;
       }
-    } catch { /* Ignore save failures. */ } finally {
+      const fallbackName = item.mediaKind === 'video' ? 'video.mp4' : 'image.png';
+      const name = item.name.length > 0 ? item.name : fallbackName;
+      const res = await saveMediaBytesToDeviceResult(ctx, name, bytes, lang);
+      if (res.status === 'failed') {
+        showAppToast(
+          formatMediaSaveFailure(item.mediaKind, res.error, lang),
+          '',
+          undefined,
+          'alert',
+          4.5,
+        );
+      }
+    } catch (error) {
+      showAppToast(
+        formatMediaSaveFailure(item.mediaKind, error as BotActionError, lang),
+        '',
+        undefined,
+        'alert',
+        4.5,
+      );
+    } finally {
       this.savingMedia = false;
     }
   }
@@ -582,20 +624,58 @@ export struct MediaViewerSheet {
     this.loadedRev++;
   }
 
+  private async localImageReadable(uri: string): Promise<boolean> {
+    try {
+      const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+      try {
+        const source = image.createImageSource(file.fd);
+        try {
+          const info = await source.getImageInfo(0);
+          return info.size.width > 0 && info.size.height > 0;
+        } finally {
+          await source.release();
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  private async loadDraft(item: MediaItem): Promise<void> {
+    const host = this.hostId;
+    const key = item.sourceKey;
+    this.draftLoads.set(key, item);
+    const current = (): boolean => this.alive && this.draftLoads.get(key) === item && this.hostId === host &&
+      this.items.some((row: MediaItem): boolean => row.sourceKey === key && row.attachmentId === item.attachmentId);
+    this.setSlotState(key, { status: 'loading', dataUrl: item.thumb });
+    let url: string | undefined;
+    if (item.dataUrl && item.dataUrl !== item.thumb && await this.localImageReadable(item.dataUrl)) url = item.dataUrl;
+    if (!url && current() && item.attachmentId && this.readDraftImage) {
+      try {
+        url = await this.readDraftImage(host, item.attachmentId, current);
+      } catch { /* Keep the thumbnail when the original is unavailable. */ }
+    }
+    if (!current()) return;
+    if (url || item.thumb) {
+      this.setSlotState(key, { status: 'ready', dataUrl: url ?? item.thumb, size: item.size });
+    } else {
+      this.setSlotState(key, { status: 'error', errorText: this.previewCopy().draftImageUnavailable, retryable: true });
+    }
+  }
+
   private async loadSlot(item: MediaItem, force: boolean = false): Promise<void> {
     const existing = this.slotStates.get(item.sourceKey);
     if (!force && existing !== undefined && (existing.status === 'ready' || existing.status === 'loading')) {
       return;
     }
+    if (item.sourceKey.startsWith('draft:')) {
+      await this.loadDraft(item);
+      return;
+    }
     this.setSlotState(item.sourceKey, { status: 'loading', dataUrl: item.mediaKind === 'image' ? item.thumb ?? item.dataUrl : undefined });
     try {
-      if (item.attachmentId !== undefined) {
-        // A restored draft has only the thumbnail at hand, but this device may have kept the original.
-        const kept = await deviceCache()?.pictures?.attached(item.attachmentId);
-        if (!this.alive) return;
-        this.setSlotState(item.sourceKey, { status: 'ready', dataUrl: kept ?? item.dataUrl, size: item.size });
-        return;
-      }
       if (item.dataUrl !== undefined && item.dataUrl.length > 0 && item.mediaKind === 'image') {
         this.setSlotState(item.sourceKey, {
           status: 'ready',
@@ -689,6 +769,7 @@ export struct MediaViewerSheet {
       await this.loadSlot(cur);
     }
     if (!this.alive) return;
+    if (cur?.sourceKey.startsWith('draft:')) return;
     if (idx + 1 < list.length) void this.loadSlot(list[idx + 1]);
     if (idx - 1 >= 0) void this.loadSlot(list[idx - 1]);
   }
@@ -991,6 +1072,21 @@ export struct MediaViewerSheet {
       .alignItems(HorizontalAlign.Center)
       .padding({ bottom: 28 })
       .position({ x: 0, y: `${MEDIA_CONTROLS_TOP}%` });
+
+
+      Column() {
+        ToastOverlay({
+          palette: this.palette,
+          textSizeIndex: this.store?.textSizeIndex ?? 2,
+          bottomOffset: 24,
+          language: this.zh ? 'zh-CN' : 'en',
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.End)
+      .alignItems(HorizontalAlign.Center)
+      .hitTestBehavior(HitTestMode.None);
     }
     .width('100%')
     .height('100%')

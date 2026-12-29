@@ -7,6 +7,7 @@ import {
   isRemoteDesktopErrorReason,
   type RemoteDesktopBinaryViewerOpenParams,
   type RemoteDesktopControllerInfo,
+  type RemoteDesktopDisplay,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopMode,
   type RemoteDesktopOpenParams,
@@ -30,7 +31,7 @@ const STEADY_ANSWER_MS = 2_000
 const TRIAL_PICTURE_MS = 4_000
 /** How long direct addresses are tried for a picture that runs over a relay. */
 const TRIAL_DIRECT_MS = 3_000
-/** How long the control waits for keys and buttons to be let go before it moves. */
+/** How long the control waits for gestures, keys and buttons to be let go before it moves. */
 const HANDS_FREE_MS = 30_000
 const READ_UP_MS = 1_000
 const TAKE_OVER_MS = 3_000
@@ -70,10 +71,22 @@ export interface ViewerSessionOptions {
   warn(message: string): void
 }
 
+interface ActiveDisplay {
+  index: number
+  id?: number
+  displays: RemoteDesktopDisplay[]
+}
+
+function sameDisplay(a?: ActiveDisplay, b?: ActiveDisplay): boolean {
+  // Hosts without IDs can still move between two index-only routes.
+  return a?.index === b?.index && a?.id === b?.id
+}
+
 /** A viewer the host has for this window, and the way it came over. */
 interface Carrier {
   attempt: Attempt
   viewer: HostViewer
+  display?: ActiveDisplay
   hasPicture?: boolean
   canSetRate?: boolean
   testingMedia?: boolean
@@ -175,12 +188,14 @@ export class ViewerSession {
   /** What the window said before any way was through. */
   private readonly early: RemoteDesktopViewerToHostControl[] = []
   /** Input that waits while the control moves. */
-  private waiting: RemoteDesktopViewerToHostControl[] | null = null
+  private waiting: { message: RemoteDesktopViewerToHostControl; target: number }[] | null = null
+  private inputTarget = 0
+  private display?: ActiveDisplay
   private mode: RemoteDesktopMode
   private paused = false
   private readonly pressed = new Set<string>()
   private freed: (() => void) | null = null
-  private resumed: (() => void) | null = null
+  private readonly resumeWaiters = new Set<() => void>()
   /** The settings the window has by now, for a viewer opened later. */
   private readonly settings: RemoteDesktopOpenParams
   private sawPicture = false
@@ -228,27 +243,43 @@ export class ViewerSession {
         return this.shown.viewer.write(message)
       case 'video.pause':
         this.paused = message.paused
-        if (!message.paused) this.resumed?.()
+        if (!message.paused) {
+          for (const resume of this.resumeWaiters) resume()
+        }
         return this.both(message)
       case 'session.setQuality':
         this.settings.quality = message.quality
         return this.both(message)
       case 'session.selectDisplay':
+        this.inputTarget++
         this.settings.displayIndex = message.displayIndex
+        // While moving, the previous route can still receive input or become visible again.
+        if (this.hands !== this.shown && this.hands !== this.next) this.hands?.viewer.write(message)
         return this.both(message)
       case 'session.setLocalCursor':
         this.settings.localCursor = message.localCursor
         return this.both(message)
-      case 'input':
-        this.track(message.event)
-        break
-      case 'input.releaseAll':
-        this.pressed.clear()
-        this.freed?.()
-        break
     }
-    if (this.waiting) this.waiting.push(message)
-    else this.hands?.viewer.write(message)
+    if (this.waiting) this.waiting.push({ message, target: this.inputTarget })
+    else this.writeControl(message, this.inputTarget)
+  }
+
+  private writeControl(message: RemoteDesktopViewerToHostControl, target: number): void {
+    if (this.over) return
+    // Until takeover succeeds, the input route can still be showing a different monitor.
+    const stale = target !== this.inputTarget || !sameDisplay(this.display, this.hands?.display)
+    if (message.type === 'input') {
+      const { event } = message
+      const release =
+        ('action' in event && event.action === 'up') ||
+        (event.kind === 'zoom' && event.phase === 'end')
+      if (stale && !release) return
+      this.track(event)
+    } else if (message.type === 'input.releaseAll') {
+      this.pressed.clear()
+      this.freed?.()
+    } else if (message.type === 'clipboard' && message.paste && stale) return
+    this.hands?.viewer.write(message)
   }
 
   close(): void {
@@ -263,10 +294,14 @@ export class ViewerSession {
   private track(
     event: Extract<RemoteDesktopViewerToHostControl, { type: 'input' }>['event'],
   ): void {
-    if (event.kind !== 'key' && event.kind !== 'mouseButton') return
-    const name = event.kind === 'key' ? event.code : event.button
-    if (event.action === 'down') this.pressed.add(name)
-    else if (event.action === 'up') this.pressed.delete(name)
+    if (event.kind === 'zoom') {
+      if (event.phase === 'end') this.pressed.delete('zoom')
+      else this.pressed.add('zoom')
+    } else if (event.kind === 'key' || event.kind === 'mouseButton') {
+      const name = event.kind === 'key' ? event.code : event.button
+      if (event.action === 'down') this.pressed.add(name)
+      else if (event.action === 'up') this.pressed.delete(name)
+    } else return
     if (this.pressed.size === 0) this.freed?.()
   }
 
@@ -432,6 +467,20 @@ export class ViewerSession {
         activeController: this.named(message.activeController),
       })
     }
+    if (message.type === 'session.ready' || message.type === 'displays.changed') {
+      const index = message.activeDisplayIndex
+      const id = message.displays.find((d) => d.index === index)?.id
+      const previous = carrier.display
+      const known = id !== undefined && Number.isSafeInteger(id) && id >= 0
+      if (known || previous?.index !== index) {
+        carrier.display = { index, id: known ? id : undefined, displays: message.displays }
+      }
+      if (carrier === this.shown) {
+        if (!sameDisplay(this.display, carrier.display)) this.inputTarget++
+        this.display = carrier.display
+        this.settings.displayIndex = index
+      }
+    }
     // What a person ended there is over for the window, whichever of its viewers hears of it.
     const over = message.type === 'session.closed' && !remoteDesktopReturnsAfter(message.reason)
     if (carrier !== this.shown && !over) {
@@ -509,7 +558,7 @@ export class ViewerSession {
     let shortest = Infinity
     for (let i = 0; i < 3; i++) {
       if (i) await sleep(200, viewer.signal)
-      if (this.paused) await this.watched()
+      if (this.paused) await this.watched(viewer.signal)
       if (!current()) return
       const before = performance.now()
       // Only a matching reply can prove this route is fast. A timeout counts as slow.
@@ -522,7 +571,7 @@ export class ViewerSession {
     let shortRuns = 0
     let failures = 0
     while (current()) {
-      if (this.paused) await this.watched()
+      if (this.paused) await this.watched(viewer.signal)
       if (!current()) return
       const began = performance.now()
       let switched: number | undefined
@@ -577,22 +626,21 @@ export class ViewerSession {
         `still over ${this.route()} (better way: ${failure}); next try in ${wait / 1000} s`,
       )
       await sleep(wait, signal)
-      await this.watched()
+      await this.watched(signal)
       if (!this.over) found = await this.better()
     }
   }
 
-  /** Until somebody sees the picture: a move meanwhile would have the host send it to nobody. */
-  private async watched(): Promise<void> {
-    const { signal } = this.ending
-    while (this.paused && !this.over) {
+  /** Media retries belong to one viewer, but the search for a better route spans the session. */
+  private async watched(signal: AbortSignal): Promise<void> {
+    while (this.paused && !signal.aborted) {
       await new Promise<void>((resolve) => {
         const done = (): void => {
           signal.removeEventListener('abort', done)
-          this.resumed = null
+          this.resumeWaiters.delete(done)
           resolve()
         }
-        this.resumed = done
+        this.resumeWaiters.add(done)
         signal.addEventListener('abort', done, { once: true })
       })
     }
@@ -605,6 +653,8 @@ export class ViewerSession {
     await Promise.race([direct.settled, sleep(TRIAL_DIRECT_MS, signal)])
     if (direct.path) return direct
     direct.giveUp()
+    if (this.paused) await this.watched(signal)
+    if (signal.aborted) return direct
     return new Attempt('p2p', connect, signal, true)
   }
 
@@ -618,7 +668,7 @@ export class ViewerSession {
       if (i > 0) await sleep(STEADY_EVERY_MS, signal)
       if (this.over || !(await lane.answers(STEADY_ANSWER_MS))) return 'no steady answer'
       if (!this.paused) continue
-      await this.watched()
+      await this.watched(signal)
       i = -1
     }
     if (this.over) return 'over'
@@ -638,6 +688,7 @@ export class ViewerSession {
     if (to.viewer.closed || !to.packets.some((packet) => packet.kind !== 'config')) {
       return this.stay(from, to, 'no picture in time')
     }
+    if (!sameDisplay(from.display, to.display)) return this.stay(from, to, 'different display')
     const before = this.route()
     const picturedAt = performance.now()
     this.show(to)
@@ -673,6 +724,13 @@ export class ViewerSession {
     }
     if (back) {
       this.show(from)
+      if (from.display && !sameDisplay(this.display, from.display)) {
+        this.fromHost(from, {
+          type: 'displays.changed',
+          activeDisplayIndex: from.display.index,
+          displays: from.display.displays,
+        })
+      }
       // Frames nobody acknowledged hold the picture back; resuming clears them and starts anew.
       from.viewer.write({ type: 'video.pause', paused: this.paused })
       if (this.mode === 'control') from.viewer.write({ type: 'session.takeOver' })
@@ -680,7 +738,7 @@ export class ViewerSession {
     return why
   }
 
-  /** Moves the control after the picture, with no input lost, doubled or out of order. */
+  /** Moves control after the picture, preserving the order of input for the current display. */
   private async handOver(from: Carrier, to: Carrier): Promise<boolean> {
     if (this.mode === 'control' && this.pressed.size > 0) {
       await Promise.race([
@@ -703,7 +761,7 @@ export class ViewerSession {
     if (moved) this.hands = to
     const waited = this.waiting
     this.waiting = null
-    for (const message of waited) this.hands?.viewer.write(message)
+    for (const { message, target } of waited) this.writeControl(message, target)
     return moved
   }
 

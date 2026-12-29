@@ -5,6 +5,7 @@
 import { DEFAULT_WORKTREE_BRANCH_TEMPLATE } from '@yuyu/kit';
 import type { ProjectWorktreeSettings } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage } from '../theme/Strings';
@@ -78,7 +79,7 @@ export struct WorktreeSettingsPage {
       this.waitForSetup = settings.waitForSetup;
       this.originalJson = JSON.stringify(this.buildSettings());
     } catch (error) {
-      this.errorMessage = error instanceof Error ? error.message : String(error);
+      this.errorMessage = friendlyErrorWords(error, this.lang);
     } finally {
       this.loading = false;
     }
@@ -103,7 +104,7 @@ export struct WorktreeSettingsPage {
       this.originalJson = JSON.stringify(this.buildSettings());
       this.store.showToast(ps.worktreeSaved, '', undefined, 'check');
     } catch (error) {
-      this.errorMessage = error instanceof Error ? error.message : String(error);
+      this.errorMessage = friendlyErrorWords(error, this.lang);
     } finally {
       this.saving = false;
     }
@@ -171,6 +172,7 @@ export struct WorktreeSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2);
               TextInput({ text: this.branchTemplate, placeholder: DEFAULT_WORKTREE_BRANCH_TEMPLATE })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -198,6 +200,7 @@ export struct WorktreeSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2);
               TextArea({ text: this.copyFilesText, placeholder: projectStrings(this.lang).worktreeCopyPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -221,6 +224,7 @@ export struct WorktreeSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink2);
               TextArea({ text: this.setupCommand, placeholder: projectStrings(this.lang).worktreeSetupPlaceholder })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontColor(this.palette.ink)
@@ -281,7 +285,7 @@ export struct WorktreeSettingsPage {
                 if (this.saving) {
                   TurnDots({
                     phase: 'chase',
-                    color: '#FFFFFF',
+                    color: this.palette.onFill,
                     dotGridSize: 12,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -289,7 +293,7 @@ export struct WorktreeSettingsPage {
                 Text(projectStrings(this.lang).save)
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF');
+                  .fontColor(this.palette.onFill);
               }
             }
             .width('100%')

@@ -8,9 +8,20 @@ struct YuyuCodeApp: App {
   private let settings: Void = SampleDefaults().restore()
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   @State private var app = AppModel()
+  @Environment(\.scenePhase) private var applicationPhase
+
+  // At App scope this phase covers all windows. Store only the category, never the route.
+  private var reportActivity: CrashReportStore.Activity? {
+    guard applicationPhase == .active, app.phase == .main, !app.lock.locked, app.sample == nil else { return nil }
+    if case .artifact = app.paths[.home]?.last { return .artifact }
+    return .foreground
+  }
+
   @State private var themeStore = ThemeStore.shared
   @AppStorage("appearance") private var appearance = Appearance.system
   @AppStorage(TextSizeChoice.key) private var textSize = TextSizeChoice.followsIOS
+  @AppStorage(TextSizeChoice.replyKey) private var replyTextSize = TextSizeChoice.followsInterface
+  @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
   /// The text size the interface was last drawn at; a new one draws every page again, its stacks
   /// kept, since type is measured when a page is drawn.
   @State private var drawnTextSize: Int
@@ -23,7 +34,13 @@ struct YuyuCodeApp: App {
       await BlockRenderer.shared.renderSvg(svg)?.image
     }
     let textSize = UserDefaults.standard.object(forKey: TextSizeChoice.key) as? Int ?? TextSizeChoice.followsIOS
+    let replyTextSize =
+      UserDefaults.standard.object(forKey: TextSizeChoice.replyKey) as? Int ?? TextSizeChoice.followsInterface
+    let codeTextSize =
+      UserDefaults.standard.object(forKey: TextSizeChoice.codeKey) as? Int ?? TextSizeChoice.followsInterface
     Typography.sizeTraits = TextSizeChoice.traits(textSize)
+    Typography.replySizeTraits = TextSizeChoice.traits(replyTextSize)
+    Typography.codeSizeTraits = TextSizeChoice.traits(codeTextSize)
     _drawnTextSize = State(initialValue: textSize)
   }
 
@@ -58,6 +75,16 @@ struct YuyuCodeApp: App {
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .progressViewStyle(.dots)
             .onAppear { themeStore.syncWindowScenes() }
+        } else if UserDefaults.standard.string(forKey: "KettuGallery") == "share" {
+          ShareGallery()
+            .modifier(LanguageStage())
+            .environment(app)
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .progressViewStyle(.dots)
+            .tint(Palette.control)
+            .modifier(RootTextStyle())
+            .onAppear { themeStore.syncWindowScenes() }
         } else if PersonalAgentGallery.isStandaloneSheet {
           PersonalAgentSheetGallery(stage: PersonalAgentGallery.stageName)
             .modifier(LanguageStage())
@@ -67,7 +94,7 @@ struct YuyuCodeApp: App {
             .toggleStyle(.soft)
             .progressViewStyle(.dots)
             .tint(Palette.control)
-            .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
+            .modifier(RootTextStyle())
             .onAppear { themeStore.syncWindowScenes() }
         } else if CardGallery.isOn {
           CardGallery()
@@ -83,6 +110,9 @@ struct YuyuCodeApp: App {
         root
       #endif
     }
+    .onChange(of: reportActivity, initial: true) { _, activity in
+      CrashReports.shared.store.record(activity)
+    }
   }
 
   private var root: some View {
@@ -97,10 +127,12 @@ struct YuyuCodeApp: App {
       .progressViewStyle(.dots)
       .tint(Palette.control)
       // `.primary`, `.secondary` and `.tertiary` resolve to the kit's three text levels.
-      .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
+      .modifier(RootTextStyle())
       .id(drawnTextSize)
       .onAppear {
         TextSizeChoice.apply(textSize)
+        TextSizeChoice.applyReply(replyTextSize)
+        TextSizeChoice.applyCode(codeTextSize)
         themeStore.syncWindowScenes()
       }
       .onChange(of: themeStore.generation) { _, _ in
@@ -110,11 +142,32 @@ struct YuyuCodeApp: App {
         TextSizeChoice.apply(next)
         drawnTextSize = next
       }
+      .onChange(of: replyTextSize) { _, next in
+        TextSizeChoice.applyReply(next)
+      }
+      .onChange(of: codeTextSize) { _, next in
+        TextSizeChoice.applyCode(next)
+      }
       .task(id: onlineHostId) {
         if let host = themeStore.targetHost(in: app) {
           await themeStore.refresh(from: host)
         }
       }
+  }
+}
+
+/// A tinted iOS 26 toolbar can resolve a dynamic primary foreground with light traits even
+/// in a dark sheet. Give it the current window's ink, keeping the other text levels intact.
+private struct RootTextStyle: ViewModifier {
+  @Environment(\.colorScheme) private var scheme
+
+  func body(content: Content) -> some View {
+    let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
+    // Preserve the theme generation and protected-surface traits of each descendant.
+    let ink = UIColor { traits in
+      UIColor(Palette.ink).resolvedColor(with: traits.modifyingTraits { $0.userInterfaceStyle = style })
+    }
+    return content.foregroundStyle(Color(uiColor: ink), Palette.ink2, Palette.ink3)
   }
 }
 

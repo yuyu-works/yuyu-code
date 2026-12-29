@@ -9,6 +9,7 @@ export interface YuyuInstanceCopy {
   serverSwitcherTitle: string;
   serverOfficialName: string;
   serverOfficialShort: string;
+  shortcutOfficialOnly: string;
   serverOfficialSubtitle: string;
   serverSwitchBackSubtitle: string;
   serverAddCompanyAction: string;
@@ -89,6 +90,7 @@ export interface YuyuInstanceCopy {
   errorAlreadyAdded: string;
   errorBadConfigText: string;
   errorOfficialAddress: string;
+  errorTeamUnavailable: string;
   errorManagedLock: string;
   errorLimitReached: string;
   errorCameraPermission: string;
@@ -269,6 +271,7 @@ const ZH: YuyuInstanceCopy = {
   serverSwitcherTitle: '服务器',
   serverOfficialName: '鱼鱼 Code 官方服务',
   serverOfficialShort: '官方服务',
+  shortcutOfficialOnly: '桌面快捷方式仅支持官方服务。请先从公司服务器切回官方服务，再点一次。',
   serverOfficialSubtitle: '你自己的电脑和会话',
   serverSwitchBackSubtitle: '切回去就能用',
   serverAddCompanyAction: '添加公司服务器…',
@@ -347,6 +350,7 @@ const ZH: YuyuInstanceCopy = {
   errorAlreadyAdded: '已经加过{server}了。',
   errorBadConfigText: '这段配置读不懂。把 IT 发来的整段原样粘贴过来。',
   errorOfficialAddress: '这是官方服务的地址，不用作为公司服务器添加。',
+  errorTeamUnavailable: '找不到这个团队或服务器，请重新选择。',
   errorManagedLock: '这台设备由公司管理，只能用公司的服务器。',
   errorLimitReached: '最多能加 31 台公司服务器。先移除一台不用的，再添加。',
   errorCameraPermission: '没有相机权限。可以粘贴 IT 发来的配置文字。',
@@ -519,6 +523,7 @@ const EN: YuyuInstanceCopy = {
   serverSwitcherTitle: 'Servers',
   serverOfficialName: 'Yuyu Code official service',
   serverOfficialShort: 'Official service',
+  shortcutOfficialOnly: 'Shortcuts only work on the official service. Switch back from the company server and try again.',
   serverOfficialSubtitle: 'Your own computers and sessions',
   serverSwitchBackSubtitle: 'Switch back to use it',
   serverAddCompanyAction: 'Add company server…',
@@ -597,6 +602,7 @@ const EN: YuyuInstanceCopy = {
   errorAlreadyAdded: 'You’ve already added {server}.',
   errorBadConfigText: 'Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.',
   errorOfficialAddress: 'That’s the official service address, so you don’t need to add it as a company server.',
+  errorTeamUnavailable: 'This team or server is no longer available. Choose another one.',
   errorManagedLock: 'This device is managed by your company and can only use its company server.',
   errorLimitReached: 'You can add up to 31 company servers. Remove one you don’t use, then try again.',
   errorCameraPermission: 'No camera access. You can paste the setup text from IT instead.',

@@ -101,7 +101,7 @@ struct MarketItemPage: View {
     }
     .deskForm()
     .contentMargins(.top, -6, for: .scrollContent)
-    .navigationTitle(Text(verbatim: ""))
+    .yuyuNavigationTitle(Text(verbatim: ""))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       if let link = shareLink {
@@ -388,7 +388,7 @@ struct MarketToolsSection: View {
 
   @ViewBuilder private func pill(_ tool: McpToolInfo) -> some View {
     if tool.tags.contains("read-only") {
-      Pill("Reads", tone: .ok)
+      Pill("Reads")
     } else if tool.tags.contains("deletes") {
       Pill("Can delete", tone: .bad)
     } else if changes(tool) {

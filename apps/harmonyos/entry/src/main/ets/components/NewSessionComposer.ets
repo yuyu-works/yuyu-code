@@ -4,7 +4,11 @@
 // ComposerMenuLayer is the matching overlay the page draws over everything: the mode, model,
 // computer and project menus in cards right at their buttons, as on iOS.
 
+import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
+import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
+import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';
 import type {
   BotGrantLevel,
@@ -13,6 +17,7 @@ import type {
   HostModelProvider,
   HostSummary,
   MentionQuery,
+  ModelWords,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -22,10 +27,11 @@ import {
   activeChoice,
   activeSpeed,
   filterSlashCommands,
-  insertMentionSign,
   isBooleanOption,
   mentionQueryAt,
   modeMenuPickAction,
+  modelLine,
+  modelNameOnly,
   replaceMentionQuery,
   shownEffortName,
   ultracodeOn,
@@ -33,6 +39,7 @@ import {
 } from '@yuyu/kit';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
 import type { DraftTile } from '../state/AttachmentDraft';
+import type { CarriedDocument } from '../state/SessionRoles';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -46,17 +53,22 @@ import { ConnectionMark } from './ConnectionMark';
 import { MentionList } from './MentionList';
 import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList';
 import { TurnDots } from './TurnDots';
-import { DashedFolder, OnlineMark, TrayItem } from './ComposerParts';
+import { DashedFolder, ModelNameLine, OnlineMark, TrayItem } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
 import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
 import type { MenuStrings } from './ModelMenuCard';
+import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
+import { CarriedDocuments } from './CarriedDocuments';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
 
-export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands';
+/** The icons of the tray's row and the gaps around them. */
+const TRAY_MARKS = 99;
+
+export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands' | 'history';
 
 /** Where the rows the menus anchor to are, in window coordinates, in vp. */
 export interface ComposerGeometry {
@@ -90,13 +102,28 @@ struct SendFace {
 @Component
 export struct NewSessionComposer {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @State private voice: VoiceDraft | null = null;
+  /** What the tray's row has between its paddings. */
+  @State private trayWide: number = 0;
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
+  currentHost: () => string = (): string => this.host?.id ?? '';
+  currentPrompt: () => string = (): string => this.text;
   @Prop parent: SessionSummary | undefined = undefined;
   @Prop returnToSend: boolean = false;
   @Prop items: DraftTile[] = [];
+  /** What a workflow made, to go along with the first message. */
+  @Prop documents: CarriedDocument[] = [];
+  /** A word on the draft at the end of the tray, in place of the worktree. */
+  @Prop note: string = '';
+  onRemoveDocument: (link: string) => void = () => {};
+  @Prop draftHost: string = '';
+  @Prop draftOwner: string = '';
+  @Prop readUnsupported: boolean = false;
+  readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
   @Prop enabledState: boolean = false;
+  @Prop blockedLabel: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
@@ -109,8 +136,8 @@ export struct NewSessionComposer {
   @Prop agentId: string = '';
   @Prop config: SessionConfig[] = [];
   @Prop activeProvider: SessionProviderView | null = null;
-  @Prop activeProviderName: string = '';
-  @Prop activeProviderModelName: string = '';
+  /** The words for the chosen model; null while it is not known. */
+  @Prop modelWords: ModelWords | null = null;
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop starting: boolean = false;
@@ -118,6 +145,7 @@ export struct NewSessionComposer {
   @Prop worktreeLabel: string = '';
   @Prop worktreeActive: boolean = false;
   @Prop canPickWorktree: boolean = false;
+  @Prop workflowMode: boolean = false;
   @Prop workflowName: string = '';
   @Prop hasWorkflows: boolean = false;
   /** When true (v21 block layout), hides the bottom Computer/Project/Local tray row. */
@@ -140,6 +168,10 @@ export struct NewSessionComposer {
   private controlsY: number = 0;
   private trayItemY: number = 0;
   private composerY: number = 0;
+
+  private voiceDraft(): VoiceDraft {
+    return { target: this.currentHost(), text: this.currentPrompt(), caret: this.caret };
+  }
 
   private updateMentionDetection(value: string, caretPos: number): void {
     const found = mentionQueryAt(value, caretPos);
@@ -173,7 +205,8 @@ export struct NewSessionComposer {
     Column({ space: 2 }) {
       ForEach(this.matchingSlashCommands(), (cmd: SessionCommand) => {
         Row({ space: 8 }) {
-          Text(`/${cmd.name}`)
+          Text(cmd.inputHint ? `/${cmd.name} ${cmd.inputHint}` : `/${cmd.name}`)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '75%' })
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontFamily(MONO_FONT_FAMILY)
@@ -196,7 +229,7 @@ export struct NewSessionComposer {
           this.caret = filled.length;
           setTimeout((): void => this.editor.caretPosition(filled.length), 0);
         });
-      }, (cmd: SessionCommand): string => cmd.name);
+      }, (cmd: SessionCommand): string => JSON.stringify([cmd.name, cmd.description, cmd.inputHint]));
     }
     .width('100%')
     .padding(4)
@@ -208,10 +241,6 @@ export struct NewSessionComposer {
 
   private modeOption(): SessionConfig | undefined {
     return this.config.find((option: SessionConfig): boolean => option.category === 'mode' && !isBooleanOption(option));
-  }
-
-  private modelOption(): SessionConfig | undefined {
-    return this.config.find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
   }
 
   private canStart(): boolean {
@@ -253,14 +282,29 @@ export struct NewSessionComposer {
 
       Column() {
         Column({ space: 0 }) {
+          if (this.documents.length > 0) {
+            CarriedDocuments({
+              documents: this.documents, palette: this.palette, language: this.strings.language,
+              textSizeIndex: this.textSizeIndex, onRemove: (link: string): void => this.onRemoveDocument(link),
+            });
+          }
           if (this.items.length > 0) {
+            if (this.workflowMode) {
+              Text(workflowAttachmentHint(this.strings.language))
+                .fontSize(scaledFont(14, this.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .padding({ left: 12, right: 12, top: 8 });
+            }
             AttachmentTray({
+              draftHost: this.draftHost, draftOwner: this.draftOwner, readUnsupported: this.readUnsupported,
+              readDraftImage: this.readDraftImage,
               items: this.items, palette: this.palette, strings: this.strings, textSizeIndex: this.textSizeIndex,
               onRemoveAttachment: (key: string): void => this.onRemoveAttachment(key),
             });
           }
           TextArea({ placeholder: this.parent === undefined ? this.strings.nsDescribeTask :
             (this.strings.language === 'zh-CN' ? '要它做什么？' : 'What should it do?'), text: this.text, controller: this.editor })
+            .enabled(this.voice === null)
             .fontSize(scaledFont(16, this.textSizeIndex))
             .fontColor(this.palette.ink)
             .placeholderColor(this.palette.faint)
@@ -281,24 +325,39 @@ export struct NewSessionComposer {
               this.caret = nextCaret;
               this.updateMentionDetection(value, nextCaret);
             });
+        if (this.voice !== null) {
+          VoiceRecordingBar({
+            original: this.voice, target: this.host?.id ?? '',
+            palette: this.palette, language: this.strings.language, editor: this.editor,
+            draft: (): VoiceDraft => this.voiceDraft(),
+            insert: (text: string, caret: number): void => {
+              this.caret = caret;
+              this.onText(text);
+              this.updateMentionDetection(text, caret);
+            },
+            onClose: (): void => { this.voice = null; },
+          });
+        }
         Row({ space: 4 }) {
-          this.AttachButton();
+          if (!this.workflowMode) {
+            this.AttachButton();
+          }
           if (this.workflowName.length > 0) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.fox });
+              YuyuIcon({ icon: 'flowchart', iconSize: 13, tint: this.palette.control });
               Text(this.workflowName)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.fox)
+                .fontColor(this.palette.control)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: 130 });
-              YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.fox });
+              YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.control });
             }
             .height(30)
             .padding({ left: 9, right: 8 })
             .borderRadius(15)
-            .backgroundColor(this.palette.attTint)
+            .backgroundColor(this.palette.controlTint)
             .alignItems(VerticalAlign.Center)
             .onClick((): void => this.onTapWorkflow());
           } else {
@@ -321,15 +380,31 @@ export struct NewSessionComposer {
           }
           .layoutWeight(1)
           .justifyContent(FlexAlign.End);
+          if (!this.starting && this.parent === undefined) {
+            VoiceButton({
+              palette: this.palette, language: this.strings.language,
+              onStart: (): void => { this.voice = this.voiceDraft(); },
+            });
+          }
           Row() {
-            SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
+            if (this.blockedLabel) {
+              Text(this.blockedLabel)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .padding({ left: 8, right: 8 })
+                .constraintSize({ minHeight: 34 })
+                .borderRadius(17).backgroundColor(this.palette.selected);
+            } else {
+              SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
+            }
           }
           .onClick(() => {
             if (this.canStart()) this.onSend();
           })
           .enabled(this.enabledState && !this.starting && attachmentsReady(this.items))
-          .accessibilityText(this.strings.nsStartSession);
+          .accessibilityText(this.blockedLabel || this.strings.nsStartSession);
         }
+        .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 8 })
         .onAreaChange((_old: Area, next: Area): void => {
@@ -373,6 +448,13 @@ export struct NewSessionComposer {
         .width('100%').constraintSize({ minHeight: 34 }).padding({ left: 16, right: 16 });
       } else if (!this.hideLocationRow) {
         this.LocationPickerRow();
+        if (this.noteBelow()) {
+          Row() {
+            this.DraftNote();
+          }
+          .width('100%')
+          .padding({ left: 18, right: 18, bottom: 10 });
+        }
       }
       }
       .width('100%')
@@ -389,6 +471,35 @@ export struct NewSessionComposer {
   }
 
   // MARK: The controls
+
+  private projectName(): string {
+    return this.noProject || this.project === undefined ? this.strings.nsNoProject : this.project.name;
+  }
+
+  private trayWidthOf(words: string): number {
+    const ui = this.getUIContext();
+    return ui.px2vp(Number(ui.getMeasureUtils().measureTextSize({
+      textContent: words, fontSize: `${scaledFont(12.5, this.textSizeIndex)}fp`, fontWeight: FontWeight.Medium, maxLines: 1,
+    }).width));
+  }
+
+  /** Whether the note would leave less than a few letters of the project's name in the tray's row. */
+  private noteBelow(): boolean {
+    if (this.note.length === 0 || this.trayWide <= 0) return false;
+    const left = this.trayWide - TRAY_MARKS - this.trayWidthOf(this.note) -
+      this.trayWidthOf(this.host?.name ?? this.strings.nsNoComputer);
+    return left < Math.min(44, this.trayWidthOf(this.projectName()));
+  }
+
+  @Builder
+  private DraftNote() {
+    Text(this.note)
+      .fontSize(scaledFont(12.5, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.ink)
+      .maxLines(1)
+      .flexShrink(0);
+  }
 
   @Builder
   private LocationPickerRow() {
@@ -418,12 +529,13 @@ export struct NewSessionComposer {
           defaultIconTint: this.palette.ink3,
           palette: this.palette,
         });
-        Text(this.noProject || this.project === undefined ? this.strings.nsNoProject : this.project.name)
+        Text(this.projectName())
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink2)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1);
         YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
       }
       .layoutWeight(1)
@@ -431,36 +543,43 @@ export struct NewSessionComposer {
       .onClick((): void => {
         if (this.host !== undefined) this.onCardToggle('project');
       });
-      Row({ space: 5 }) {
-        YuyuIcon({
-          icon: 'branch',
-          iconSize: 13,
-          tint: this.worktreeActive ? this.palette.control : this.palette.ink3,
-        });
-        Text(this.worktreeLabel.length > 0 ? this.worktreeLabel : this.strings.nsLocal)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.worktreeActive ? this.palette.control : this.palette.ink2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 108 });
-        if (this.canPickWorktree) {
+      if (this.note.length > 0) {
+        if (!this.noteBelow()) this.DraftNote();
+      } else {
+        Row({ space: 5 }) {
           YuyuIcon({
-            icon: 'chevron-down',
-            iconSize: 11,
-            tint: this.worktreeActive ? this.palette.control : this.palette.faint,
+            icon: 'branch',
+            iconSize: 13,
+            tint: this.worktreeActive ? this.palette.control : this.palette.ink3,
           });
+          Text(this.worktreeLabel.length > 0 ? this.worktreeLabel : this.strings.nsLocal)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.worktreeActive ? this.palette.control : this.palette.ink2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 108 });
+          if (this.canPickWorktree) {
+            YuyuIcon({
+              icon: 'chevron-down',
+              iconSize: 11,
+              tint: this.worktreeActive ? this.palette.control : this.palette.faint,
+            });
+          }
         }
+        .opacity(this.canPickWorktree ? 1 : 0.65)
+        .onClick((): void => {
+          if (this.canPickWorktree) this.onTapWorktree();
+        });
       }
-      .opacity(this.canPickWorktree ? 1 : 0.65)
-      .onClick((): void => {
-        if (this.canPickWorktree) this.onTapWorktree();
-      });
     }
     .width('100%')
     .constraintSize({ minHeight: 34 })
     .padding({ left: 18, right: 18 })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+      if (typeof next.width === 'number' && next.width > 36) this.trayWide = next.width - 36;
+    });
   }
 
   @Builder
@@ -534,26 +653,13 @@ export struct NewSessionComposer {
           isDark: this.isDark,
           cardColor: this.palette.card,
         }).flexShrink(0);
-        if (this.activeProvider !== null && this.activeProviderName.length > 0) {
-          Text(this.activeProviderName)
-            .fontSize(11.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink3)
-            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-            .borderRadius(5)
-            .backgroundColor(this.palette.subtle)
-            .maxLines(1)
-            .constraintSize({ maxWidth: 82 })
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-        }
-        Text(this.modelChipName())
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider
-            ? this.palette.warning : this.palette.ink)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .flexShrink(1);
+        ModelNameLine({
+          words: this.modelChipWords(),
+          note: this.shownEffort(),
+          nameWeight: FontWeight.Medium,
+          nameColor: this.noModelSources() ? this.palette.warning : this.palette.ink,
+          originColor: this.palette.threadMuted,
+        }).flexShrink(1);
         if (this.speedBadge() !== null) {
           Row({ space: 2.5 }) {
             YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
@@ -566,13 +672,6 @@ export struct NewSessionComposer {
           .height(18)
           .borderRadius(5)
           .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
-        } else if (this.effortName().length > 0 && !ultracodeOn(this.config)) {
-          Text(this.effortName())
-            .fontSize(14)
-            .fontColor(this.palette.threadMuted)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .flexShrink(1);
         }
         YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
       }
@@ -582,23 +681,33 @@ export struct NewSessionComposer {
       .clip(true)
       .backgroundColor(this.openCard === 'model' ? this.palette.subtle : Color.Transparent)
       .onClick(() => this.onCardToggle('model'))
-      .accessibilityText(this.strings.nsModel);
+      .accessibilityGroup(true)
+      .accessibilityText(this.modelChipSpoken());
     }
   }
 
-  private modelChipName(): string {
-    if (this.activeProvider !== null) {
-      return this.activeProviderModelName.length > 0 ? this.activeProviderModelName : this.activeProvider.model;
+  private noModelSources(): boolean {
+    return this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider;
+  }
+
+  private modelChipWords(): ModelWords {
+    if (this.noModelSources()) {
+      return modelNameOnly(providersThemesStrings(this.strings.language).providersNoModelSourcesBadge);
     }
-    if (this.officialDisabled && !this.hasUsableProvider) {
-      return providersThemesStrings(this.strings.language).providersNoModelSourcesBadge;
-    }
-    const option = this.modelOption();
-    if (option === undefined) {
-      return this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name ?? this.agentId;
-    }
-    const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
-    return choice?.name ?? String(option.value);
+    if (this.modelWords !== null) return this.modelWords;
+    const agentName = this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.name;
+    return modelNameOnly(agentName ?? this.agentId);
+  }
+
+  /** The whole button for the screen reader, however much of it the space cuts. */
+  private modelChipSpoken(): string {
+    return [`${this.strings.nsModel}: ${modelLine(this.modelChipWords())}`, this.speedLabel(), this.effortName()]
+      .filter((part: string): boolean => part.length > 0).join(', ');
+  }
+
+  /** The effort on the button, where neither a speed nor Ultracode stands in its place. */
+  private shownEffort(): string {
+    return this.speedBadge() === null && !ultracodeOn(this.config) ? this.effortName() : '';
   }
 
   private speedBadge(): string | null {
@@ -636,6 +745,7 @@ export struct ComposerMenuLayer {
   @Prop host: HostSummary | undefined = undefined;
   @Prop onlineHosts: HostSummary[] = [];
   @Prop project: LiveProject | undefined = undefined;
+  @Prop allowNoProject: boolean = true;
   @Prop noProject: boolean = false;
   @Prop projectsList: LiveProject[] = [];
   @Prop agents: LiveAgent[] = [];
@@ -647,6 +757,13 @@ export struct ComposerMenuLayer {
   @Prop baseProvider: SessionProviderView | null = null;
   @Prop officialDisabled: boolean = false;
   @Prop hasTurns: boolean = false;
+  @Prop modelRefreshFailed: boolean = false;
+  @Prop historyRows: SentText[] = [];
+  @Prop hasOlder: boolean = false;
+  @Prop loadingOlder: boolean = false;
+  onHistory?: () => void;
+  onOlder: () => void = () => {};
+  onRecall: (item: SentText) => void = () => {};
   @Prop commands: SessionCommand[] = [];
   @Prop canAttach: boolean = false;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
@@ -715,7 +832,7 @@ export struct ComposerMenuLayer {
           this.ModelCardLayer();
         } else if (this.card === 'computer') {
           this.ComputerCardLayer();
-        } else if (this.card === 'commands') {
+        } else if (this.card === 'commands' || this.card === 'history') {
           this.CommandsCardLayer();
         } else {
           this.ProjectCardLayer();
@@ -783,6 +900,7 @@ export struct ComposerMenuLayer {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         ModelMenuCard({
+          refreshError: this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : '',
           options: this.config,
           agents: this.agents,
           agentId: this.agentId,
@@ -822,6 +940,27 @@ export struct ComposerMenuLayer {
     .padding({ left: 12, right: 12, bottom: this.modeBottomMargin() });
   }
 
+  @Builder
+  private HistoryRows() {
+    Text(sentMessagesText(this.strings.language))
+      .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2).padding(12);
+    if (this.historyRows.length === 0) {
+      Text(noSentMessagesText(this.strings.language))
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(12);
+    }
+    ForEach(this.historyRows, (item: SentText) => {
+      Text(item.text).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink)
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%').constraintSize({ minHeight: 44 }).padding(12)
+        .onClick((): void => this.onRecall(item));
+    }, (item: SentText): string => item.id);
+    if (this.hasOlder) {
+      Text(this.loadingOlder ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
+        .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.control)
+        .width('100%').padding(12).enabled(!this.loadingOlder).onClick((): void => this.onOlder());
+    }
+  }
+
   /** Attachments and slash commands share the card at the + button. */
   @Builder
   private CommandsCardLayer() {
@@ -829,58 +968,71 @@ export struct ComposerMenuLayer {
       Column() {
         Scroll() {
           Column() {
-            this.AttachmentRow('photos', sessionStrings(this.strings.language).photos, 'artifacts');
-            this.AttachmentRow('camera', sessionStrings(this.strings.language).camera, 'camera');
-            this.AttachmentRow('files', sessionStrings(this.strings.language).files, 'folder');
-            if (this.onInsertMention !== undefined || this.onInsertSlash !== undefined) {
+            if (this.card === 'history') {
+              this.HistoryRows();
+            } else {
+              this.AttachmentRow('photos', sessionStrings(this.strings.language).photos, 'artifacts');
+              this.AttachmentRow('camera', sessionStrings(this.strings.language).camera, 'camera');
+              this.AttachmentRow('files', sessionStrings(this.strings.language).files, 'folder');
+              if (this.onHistory !== undefined) {
+                Row({ space: 11 }) {
+                  YuyuIcon({ icon: 'clock', iconSize: 18, tint: this.palette.iconInk });
+                  Text(sentMessagesText(this.strings.language))
+                    .fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                }
+                .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+                .onClick((): void => this.onHistory?.());
+              }
+              if (this.onInsertMention !== undefined || this.onInsertSlash !== undefined) {
+                Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
+                if (this.onInsertMention !== undefined) {
+                  Row({ space: 11 }) {
+                    YuyuIcon({ icon: 'at', iconSize: 18, tint: this.palette.iconInk });
+                    Text(homeNewSessionStrings(this.strings.language).mentionAction)
+                      .fontSize(scaledFont(16, this.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .constraintSize({ minHeight: 44 })
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(12)
+                  .onClick((): void => {
+                    this.onClose();
+                    if (this.onInsertMention !== undefined) this.onInsertMention();
+                  });
+                }
+                if (this.onInsertSlash !== undefined) {
+                  Row({ space: 11 }) {
+                    YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.iconInk });
+                    Text(homeNewSessionStrings(this.strings.language).slashCommandsAction)
+                      .fontSize(scaledFont(16, this.textSizeIndex))
+                      .fontColor(this.palette.ink)
+                      .layoutWeight(1);
+                  }
+                  .width('100%')
+                  .constraintSize({ minHeight: 44 })
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .borderRadius(12)
+                  .onClick((): void => {
+                    this.onClose();
+                    if (this.onInsertSlash !== undefined) this.onInsertSlash();
+                  });
+                }
+              }
               Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
-              if (this.onInsertMention !== undefined) {
-                Row({ space: 11 }) {
-                  YuyuIcon({ icon: 'at', iconSize: 18, tint: this.palette.iconInk });
-                  Text(homeNewSessionStrings(this.strings.language).mentionAction)
-                    .fontSize(scaledFont(16, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .constraintSize({ minHeight: 44 })
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                .borderRadius(12)
-                .onClick((): void => {
-                  this.onClose();
-                  if (this.onInsertMention !== undefined) this.onInsertMention();
-                });
+              if (this.commands.length === 0) {
+                Text(sessionStrings(this.strings.language).noCommands)
+                  .fontSize(scaledFont(14, this.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 18, bottom: 18 });
               }
-              if (this.onInsertSlash !== undefined) {
-                Row({ space: 11 }) {
-                  YuyuIcon({ icon: 'terminal', iconSize: 18, tint: this.palette.iconInk });
-                  Text(homeNewSessionStrings(this.strings.language).slashCommandsAction)
-                    .fontSize(scaledFont(16, this.textSizeIndex))
-                    .fontColor(this.palette.ink)
-                    .layoutWeight(1);
-                }
-                .width('100%')
-                .constraintSize({ minHeight: 44 })
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                .borderRadius(12)
-                .onClick((): void => {
-                  this.onClose();
-                  if (this.onInsertSlash !== undefined) this.onInsertSlash();
-                });
-              }
+              ForEach(this.commands, (command: SessionCommand) => {
+                this.CommandRow(command);
+              }, (command: SessionCommand): string => JSON.stringify([command.name, command.description, command.inputHint]));
             }
-            Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
-            if (this.commands.length === 0) {
-              Text(sessionStrings(this.strings.language).noCommands)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .width('100%')
-                .textAlign(TextAlign.Center)
-                .padding({ top: 18, bottom: 18 });
-            }
-            ForEach(this.commands, (command: SessionCommand) => {
-              this.CommandRow(command);
-            }, (command: SessionCommand): string => command.name);
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);
@@ -948,6 +1100,11 @@ export struct ComposerMenuLayer {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%');
+      if (command.inputHint) {
+        Text(command.inputHint)
+          .fontSize(scaledFont(12.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink3).width('100%');
+      }
       if (command.description.length > 0) {
         Text(command.description)
           .fontSize(scaledFont(13, this.textSizeIndex))
@@ -1051,7 +1208,9 @@ export struct ComposerMenuLayer {
       Column() {
         Scroll() {
           Column() {
-            this.ProjectRow(null);
+            if (this.allowNoProject) {
+              this.ProjectRow(null);
+            }
             ForEach(this.projectsList, (project: LiveProject) => {
               this.ProjectRow(project);
             }, (project: LiveProject): string => project.path);

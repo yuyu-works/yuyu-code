@@ -65,14 +65,15 @@ function strArray(v: unknown): string[] {
 export function parseRawFileRead(raw: unknown): RawFileRead | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
-  const bytesBase64 = str(o.bytes);
+  if (typeof o.kind === 'string' && o.kind !== 'granted') return undefined;
+  if (typeof o.bytes !== 'string') return undefined;
   return {
     name: str(o.name) || 'file',
     size: Math.max(0, Math.round(num(o.size, 0))),
     mimeType: str(o.mimeType) || 'application/octet-stream',
     offset: Math.max(0, Math.round(num(o.offset, 0))),
     length: Math.max(0, Math.round(num(o.length, 0))),
-    bytesBase64,
+    bytesBase64: o.bytes,
     mtimeMs: optNum(o.mtimeMs),
   };
 }
@@ -80,10 +81,11 @@ export function parseRawFileRead(raw: unknown): RawFileRead | undefined {
 export function parseFileArchiveResult(raw: unknown): FileArchiveResult | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
+  if (typeof o.kind === 'string' && o.kind !== 'granted') return undefined;
   const bytesBase64 = str(o.bytes);
   if (bytesBase64.length === 0) return undefined;
   return {
-    filename: str(o.filename) || 'archive.zip',
+    filename: str(o.archiveName) || str(o.filename) || 'archive.zip',
     bytesBase64,
   };
 }
@@ -107,7 +109,7 @@ export function parseHostFsRoots(raw: unknown): HostFsRootsResult {
   return {
     roots,
     home: str(o.home),
-    sep: str(o.sep),
+    sep: str(o.sep) || str(o.separator) || '/',
   };
 }
 
@@ -185,7 +187,7 @@ export function parseUserForwardsStatus(raw: unknown): UserForwardsStatus {
   }
   const enabled = typeof o.enabled === 'boolean'
     ? o.enabled
-    : (typeof o.allowed === 'boolean' ? o.allowed : bool(o.allowUserForwards, true));
+    : (typeof o.allowed === 'boolean' ? o.allowed : bool(o.allowUserForwards, false));
   const allowLanForwards = typeof o.allowLan === 'boolean'
     ? o.allowLan
     : (typeof o.allowLanForwards === 'boolean' ? o.allowLanForwards : undefined);
@@ -261,7 +263,7 @@ export function parseHostInboxStatus(raw: unknown): HostInboxStatus {
     : (typeof o.isDefaultDir === 'boolean' ? !o.isDefaultDir : false);
   const rawFree = optNum(o.freeBytes) ?? optNum(o.availableBytes);
   const freeBytes: number | null = rawFree !== undefined && rawFree >= 0 ? Math.round(rawFree) : null;
-  return {
+  const status: HostInboxStatus = {
     resolvedDir,
     defaultDir: optStr(o.defaultDir),
     dir: resolvedDir,
@@ -274,6 +276,8 @@ export function parseHostInboxStatus(raw: unknown): HostInboxStatus {
     activeTransfers: Math.max(0, Math.round(num(o.activeTransfers, 0))),
     recent,
   };
+  if (typeof o.canAsk === 'boolean') status.canAsk = o.canAsk;
+  return status;
 }
 
 export function parseInboxChangedEvent(raw: unknown): HostInboxStatus | undefined {
@@ -307,7 +311,10 @@ function syncItems(raw: unknown): WireObject[] {
 }
 
 function parseSyncBackend(o: WireObject): HostSyncBackendOption {
-  return { id: str(o.id), name: str(o.name), kind: str(o.kind) };
+  const backend: HostSyncBackendOption = { id: str(o.id), name: str(o.name), kind: str(o.kind) };
+  if (typeof o.disabled === 'boolean') backend.disabled = o.disabled;
+  if (typeof o.description === 'string') backend.description = o.description;
+  return backend;
 }
 
 function parseSyncPeer(o: WireObject): HostSyncOnlinePeer {
@@ -345,9 +352,11 @@ function parseSyncIssue(o: WireObject): HostSyncIssue {
 
 function parseSyncHandoff(raw: unknown): HostSyncKeyHandoffRequest | undefined {
   const o = obj(raw);
-  if (o === undefined) return undefined;
+  if (o === undefined || !optStr(o.requestId)) return undefined;
   return {
     requestId: str(o.requestId),
+    incoming: str(o.direction) === 'incoming',
+    error: optStr(o.error),
     direction: str(o.direction),
     peerDeviceId: str(o.peerDeviceId),
     peerDeviceName: str(o.peerDeviceName),
@@ -370,8 +379,8 @@ export function parseHostConfigSyncState(raw: unknown): HostConfigSyncState {
     availableBackends: syncItems(o.availableBackends).map(parseSyncBackend),
     usedBytes: Math.max(0, Math.round(num(o.usedBytes))),
     quotaBytes: optNum(o.quotaBytes),
-    autoTrustPairedKeyHandoff: bool(o.autoTrustPairedKeyHandoff, true),
-    requireExecutableGate: bool(o.requireExecutableGate),
+    autoTrustPairedKeyHandoff: bool(o.autoTrustPairedKeyHandoff, false),
+    requireExecutableGate: bool(o.requireExecutableGate, true),
     error: optStr(o.error),
     onlinePeers: Array.isArray(o.onlinePeers) ? syncItems(o.onlinePeers).map(parseSyncPeer) : undefined,
     vaultGeneration: optNum(o.vaultGeneration),
@@ -452,17 +461,6 @@ export async function resolveCloudSyncGateItems(
 ): Promise<HostConfigSyncState> {
   const params: WireObject = { approveIds, rejectIds };
   const res = await rpc('sync.resolveGateItems', params as Object);
-  return parseHostConfigSyncState(res);
-}
-
-export async function answerCloudSyncKeyHandoff(
-  rpc: SyncRpcCaller,
-  id: string,
-  approve: boolean,
-): Promise<HostConfigSyncState> {
-  const params: WireObject = { id };
-  const method = approve ? 'sync.approveKeyHandoff' : 'sync.rejectKeyHandoff';
-  const res = await rpc(method, params as Object);
   return parseHostConfigSyncState(res);
 }
 

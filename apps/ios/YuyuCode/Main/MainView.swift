@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The four tabs, on iPhone and at the foot of the list on iPad: Home, Library, Routines and
 /// Computers. You is pushed from the account's picture and Usage from the ring on Home's bar.
@@ -37,8 +37,11 @@ enum AppRoute: Hashable {
   case task(TaskRef)
   /// A Bot, open on its main chat.
   case bot(BotRef)
-  /// What a Bot is and can do: its tasks, memory, files and settings, from its picture.
-  case botAbout(BotRef)
+  /// What a Bot is and can do: its tasks, memory, files and settings, from its picture. Opened from
+  /// a chat it has that chat's session, whose terminals it leads to.
+  case botAbout(BotRef, chatSessionId: String?)
+  /// The terminals of a Bot's chat, from the Bot's overview.
+  case botTerminals(SessionRef)
   /// A specific chat (main, parallel, or channel) of a Bot.
   case botChat(BotChatRoute)
   /// A Bot's three-tab work panel (Tasks / Memory / Space).
@@ -50,15 +53,15 @@ enum AppRoute: Hashable {
   /// Push-style full-page New Bot flow (with optional proposal prefill).
   case newBot(NewBotRoute)
   /// The document a task's round handed in, to read and review over the task's page.
-  case taskDocument(TaskRef, roundId: String)
+  case taskDocument(TaskRef, roundId: String, toReview: Bool = false)
   case search
   /// Unified Inbox (blocking requests + non-blocking Agent messages + Running now).
   case overview
   /// Pushed reading & answering detail page for an Inbox item.
   case inboxDetail(InboxDetailRoute)
   case newSession(NewSessionTarget)
-  /// Reporting a problem from this iPhone; ticks its crash report when opened from the notice.
-  case phoneReport(crash: Bool)
+  /// A notice opens its own event even when another report sorts first.
+  case phoneReport(noticeID: String?)
   /// New sub-session, under that session.
   case newSubSession(SessionRef)
   case hosts
@@ -73,6 +76,7 @@ enum AppRoute: Hashable {
   case hostProjects(String)
   case hostSessions(String, filter: HostSessionFilter)
   case hostSettings(String)
+  case hostSharing(String)
   /// A host's archived sessions.
   case archivedSessions(String)
   /// A page under a host's Manage.
@@ -117,7 +121,7 @@ enum AppRoute: Hashable {
   /// Usage of every computer, or of one and an agent's account on it.
   case usage(hostId: String?, agent: String? = nil)
   /// One computer's Marketplace, or every computer's without one.
-  case marketplace(hostId: String?, tab: MarketTab)
+  case marketplace(hostId: String?, tab: MarketTab, link: MarketplaceLink? = nil)
   /// A plugin's single home page in a host's Marketplace.
   case plugin(hostId: String, pluginId: String)
   /// A library MCP server's page in a host's Marketplace.
@@ -148,6 +152,23 @@ enum AppRoute: Hashable {
     }
   }
 
+  /// The Bot's chat page this route opens. No chat id means the main chat.
+  var botPage: (ref: BotRef, chatId: String?, draftQuote: String?, revealRequestId: String?)? {
+    switch self {
+    case .bot(let ref): (ref, nil, nil, nil)
+    case .botChat(let route):
+      (BotRef(hostId: route.hostId, botId: route.botId), route.chatId, route.draftQuote, route.revealRequestId)
+    default: nil
+    }
+  }
+
+  /// What keeps a page beside the list the same page: the chats of one Bot share one, which switches
+  /// between them. A quote to write under gets a page of its own.
+  var pageIdentity: AppRoute {
+    if let page = botPage, page.draftQuote == nil, page.revealRequestId == nil { return .bot(page.ref) }
+    return self
+  }
+
   /// 转换为供 YuyuKit 导航规划器检查的抽象路由节点。
   var externalRoute: ExternalNavRoute {
     switch self {
@@ -171,6 +192,17 @@ struct MainView: View {
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var hasSyncedSizeClass = false
   @State private var bars = BottomBars()
+  @Environment(\.scenePhase) private var scenePhase
+
+  private var showCrashNotice: Bool {
+    guard !app.isSample, !app.lock.locked, scenePhase == .active, app.toast == nil,
+      !app.requests.sheet, !app.pickingComputer, app.pairingRequests.front == nil,
+      app.pairing == nil, app.remoteDesktop == nil, app.teams.flow == nil, app.newSession == nil,
+      !app.needsLocalNetworkNote, !app.pairingLinks.needsDeviceReview
+    else { return false }
+    if case .phoneReport = app.paths[.home]?.last { return false }
+    return CrashReports.shared.store.notice
+  }
 
   private static let workbenchGridBuilder = TabletWorkbenchGridBuilder { session, onSelect in
     AnyView(TabletSessionWorkbenchGrid(session: session, onSelectPanel: onSelect))
@@ -193,16 +225,16 @@ struct MainView: View {
     }
     .measuresWindowBottom(bars)
     .overlay(alignment: .bottom) {
-      if CrashReports.shared.notice && app.toast == nil
-        && (app.paths[.home]?.isEmpty ?? true)
-      {
-        CrashNotice()
+      if showCrashNotice, let event = CrashReports.shared.store.noticeDraft {
+        CrashNotice(event: event)
+          .id(event.id)
+          .onAppear { CrashReports.shared.store.presented(for: event.id) }
           .padding(.horizontal, 16)
           .aboveTabBar(otherwise: 24)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .animation(.snappy, value: CrashReports.shared.notice)
+    .animation(.snappy, value: showCrashNotice)
     .overlay(alignment: .bottom) {
       if let toast = app.toast {
         ToastView(toast: toast) { app.toast = nil }
@@ -215,13 +247,14 @@ struct MainView: View {
     .environment(bars)
     .popHost()
     .coversVoiceInput(
-      requests.sheet || app.pickingComputer || app.pairingRequests.front != nil
+      requests.sheet || app.pickingComputer || app.pinning != nil || app.pairingRequests.front != nil
         || app.pairing != nil || app.teams.flow != nil || app.remoteDesktop != nil
         || app.pairingLinks.needsDeviceReview
         || app.hosts.contains { $0.actionError != nil }
     )
     .drawer(isPresented: $requests.sheet) { NeedDrawer() }
     .drawer(isPresented: $app.pickingComputer) { ComputerDrawer() }
+    .drawer(item: $app.pinning) { PinPlaceDrawer(target: $0) }
     .modifier(RequestReads())
     .pairingRequestSheet(app.pairingRequests)
     .modifier(PairingCover(request: $app.pairing, added: { app.addedComputers += 1 }) { app.pairing = nil })
@@ -289,53 +322,57 @@ extension MainView {
     case .newSession(let share):
       app.startNewSession(
         NewSessionTarget(
-          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId, draft: share.draft,
-          files: share.files))
+          hostId: share.hostId, projectPath: share.projectPath, agentId: share.agentId,
+          shareId: share.id))
     case .bot(let share):
       app.open(
         .botChat(
-          BotChatRoute(
-            hostId: share.hostId,
-            botId: share.botId,
-            chatId: share.chatId,
-            draftQuote: share.draft.isEmpty ? nil : share.draft
-          )
+          BotChatRoute(hostId: share.hostId, botId: share.botId, chatId: share.chatId)
         )
       )
     }
   }
 }
 
-/// The note after Kettu quit unexpectedly, once: Report a problem, or close it.
+/// A local draft is available even when iOS has not supplied a diagnostic.
 private struct CrashNotice: View {
+  let event: CrashReportStore.Draft
   @Environment(AppModel.self) private var app
 
   var body: some View {
     HStack(alignment: .top, spacing: 11) {
       Tile(icon: .alert, tone: .warn, size: .small)
       VStack(alignment: .leading, spacing: 2) {
-        Text("Kettu quit unexpectedly last time")
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Text("Send the diagnostic log to help fix it.")
+        Group {
+          if event.activity == nil {
+            Text("iOS recorded an app crash", tableName: "Yuyu")
+          } else {
+            Text("Your last activity may have been interrupted", tableName: "Yuyu")
+          }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        Text("A draft is ready on this device. Review it before sending or exporting.", tableName: "Yuyu")
           .font(Typography.facts)
           .foregroundStyle(Palette.ink3)
           .fixedSize(horizontal: false, vertical: true)
-        Button("Report a problem") { app.open(.phoneReport(crash: true)) }
-          .font(.system(size: 14.5, weight: .medium))
-          .foregroundStyle(Palette.primaryInk)
-          .buttonStyle(.plain)
-          .padding(.top, 2)
+        Button("Report a problem") {
+          app.open(.phoneReport(noticeID: event.id))
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(Palette.primaryInk)
+        .buttonStyle(.plain)
+        .padding(.top, 2)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       Button {
-        CrashReports.shared.closeNotice()
+        CrashReports.shared.store.closeNotice(for: event.id)
       } label: {
         Image(icon: .close)
           .font(.system(size: 16))
           .foregroundStyle(Palette.ink3)
-          .frame(width: 28, height: 28)
+          .frame(width: 44, height: 44)
           .contentShape(Circle())
       }
       .buttonStyle(.plain)
@@ -369,7 +406,18 @@ struct RouteView: View {
   let route: AppRoute
   @Environment(AppModel.self) private var app
 
-  var body: some View {
+  var body: some View { page.id(ownPage) }
+
+  /// A link can put another session or task where one is on screen. Named by what it shows, such a
+  /// page is then a new one that reads it, not the old one with its state.
+  private var ownPage: AppRoute? {
+    switch route {
+    case .session, .task, .routine, .routineRun: route
+    default: nil
+    }
+  }
+
+  @ViewBuilder private var page: some View {
     switch route {
     case .session(let ref):
       if let host = app.host(ref.hostId) { SessionScreen(model: host.session(ref.sessionId)) }
@@ -387,21 +435,25 @@ struct RouteView: View {
       }
     case .task(let ref):
       if let host = app.host(ref.hostId) { TaskScreen(host: host, taskId: ref.taskId) }
-    case .bot(let ref):
-      if let host = app.host(ref.hostId) {
-        BotChatView(host: host, botId: ref.botId, chatId: host.bot(ref.botId)?.defaultChat?.id ?? "main")
-      }
-    case .botAbout(let ref):
-      if let host = app.host(ref.hostId) { BotAboutView(host: host, botId: ref.botId) }
-    case .botChat(let route):
-      if let host = app.host(route.hostId) {
+    // One case for both, so that a page told of another chat of its Bot is still the same page.
+    case .bot, .botChat:
+      if let page = route.botPage, let host = app.host(page.ref.hostId) {
         BotChatView(
-          host: host,
-          botId: route.botId,
-          chatId: route.chatId,
-          draftQuote: route.draftQuote,
-          revealRequestId: route.revealRequestId
-        )
+          host: host, botId: page.ref.botId,
+          chatId: page.chatId ?? host.bot(page.ref.botId)?.defaultChat?.id ?? "main",
+          draftQuote: page.draftQuote, revealRequestId: page.revealRequestId)
+      }
+    case .botAbout(let ref, let chatSessionId):
+      if let host = app.host(ref.hostId) {
+        let chat = host.bot(ref.botId)?.chat(forSessionId: chatSessionId)
+        BotAboutView(host: host, botId: ref.botId, chatSessionId: chat?.sessionId)
+      }
+    case .botTerminals(let ref):
+      if let host = app.host(ref.hostId), host.state.isConnected, host.terminalAllowed,
+        !ref.sessionId.isEmpty, host.bots.contains(where: { $0.chat(forSessionId: ref.sessionId) != nil })
+      {
+        SurfacesPage(session: host.session(ref.sessionId), initialFocus: .chatTerminals)
+          .toolbarVisibility(.hidden, for: .tabBar)
       }
     case .botPanel(let route):
       if let host = app.host(route.hostId) {
@@ -417,13 +469,17 @@ struct RouteView: View {
       }
     case .newBot(let route):
       NewBotPage(hostId: route.hostId, prefill: route.prefill)
-    case .taskDocument(let ref, let roundId):
-      if let host = app.host(ref.hostId) { TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId) }
+    case .taskDocument(let ref, let roundId, let toReview):
+      if let host = app.host(ref.hostId) {
+        TaskDocumentScreen(host: host, taskId: ref.taskId, roundId: roundId, toReview: toReview)
+      }
     case .search: SearchView()
     case .overview: NeedPage()
     case .inboxDetail(let route): InboxDetailPage(initialRoute: route)
     case .newSession(let target): NewSessionView(target: target).progressViewStyle(.dots)
-    case .phoneReport(let crash): PhoneReportPage(crash: crash)
+    case .phoneReport(let noticeID):
+      PhoneReportPage(noticeID: noticeID, notes: app.account.reportNotes)
+        .id(ObjectIdentifier(app.account.reportNotes))
     case .newSubSession(let parent):
       if let host = app.host(parent.hostId) { NewSubSessionPage(host: host, parentId: parent.sessionId) }
     case .hosts: ComputersTab()
@@ -438,6 +494,8 @@ struct RouteView: View {
     case .hostSessions(let id, let filter): SessionListView(hostId: id, filter: filter)
     case .hostSettings(let id):
       if let host = app.host(id) { GeneralSettingsPage(host: host) }
+    case .hostSharing(let id):
+      if let host = app.host(id) { SharingSettingsPage(host: host) }
     case .archivedSessions(let id):
       if let host = app.host(id) { ArchivedSessionsView(host: host) }
     case .manage(let id, let page):
@@ -471,14 +529,21 @@ struct RouteView: View {
       if let host = app.host(hostId) { NoProjectPage(host: host) }
     case .artifacts: ArtifactsView()
     case .workflowTasks: WorkflowTasksPage()
-    case .routines(let hostId): RoutinesView(hostId: hostId)
+    case .routines(let hostId):
+      if RoutineCards.isOn { RoutineCardList(hostId: hostId) } else { RoutinesView(hostId: hostId) }
     case .newRoutine(let hostId, let example): NewRoutinePage(hostId: hostId, example: example)
     case .routineRun(let ref):
       if let host = app.host(ref.hostId) { RoutineRunScreen(ref: ref, host: host) }
     case .routine(let hostId, let routineId):
-      if let host = app.host(hostId) { RoutinePage(host: host, routineId: routineId) }
+      if let host = app.host(hostId) {
+        if RoutineCards.isOn {
+          RoutineCardPage(host: host, routineId: routineId)
+        } else {
+          RoutinePage(host: host, routineId: routineId)
+        }
+      }
     case .usage(let hostId, let agent): UsageView(hostId: hostId, agent: agent)
-    case .marketplace(let hostId, let tab): MarketplaceView(hostId: hostId, tab: tab)
+    case .marketplace(let hostId, let tab, let link): MarketplaceView(hostId: hostId, tab: tab, link: link)
     case .plugin(let hostId, let pluginId):
       if let host = app.host(hostId) { PluginRouteView(host: host, pluginId: pluginId) }
     case .mcpServer(let hostId, let serverId):

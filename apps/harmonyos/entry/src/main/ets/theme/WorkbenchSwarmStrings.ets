@@ -29,7 +29,8 @@ export interface WorkbenchSwarmCopy {
   subNotInUse: string;
   subIdle: string;
   subNone: string;
-  subNeedsYou: string;
+  subNeedsYouOne: string;
+  subNeedsYouOther: string;
   subRunning: string;
   subMembers: string;
   subActiveRatio: string;
@@ -177,7 +178,8 @@ const EN: WorkbenchSwarmCopy = {
   subNotInUse: 'Not in use',
   subIdle: 'Idle',
   subNone: 'None',
-  subNeedsYou: '{count} needs you',
+  subNeedsYouOne: '{count} needs you',
+  subNeedsYouOther: '{count} need you',
   subRunning: '{count} running',
   subMembers: '{count} members',
   subActiveRatio: '{active}/{total} active',
@@ -322,7 +324,8 @@ const ZH: WorkbenchSwarmCopy = {
   subNotInUse: '未使用',
   subIdle: '空闲',
   subNone: '暂无',
-  subNeedsYou: '{count} 项待处理',
+  subNeedsYouOne: '{count} 项待处理',
+  subNeedsYouOther: '{count} 项待处理',
   subRunning: '{count} 运行中',
   subMembers: '{count} 位成员',
   subActiveRatio: '{active}/{total} 活跃',

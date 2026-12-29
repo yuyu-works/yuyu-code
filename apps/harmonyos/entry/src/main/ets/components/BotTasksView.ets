@@ -40,6 +40,7 @@ import type {
 import type { AppStore } from '../state/AppStore';
 import { botHandoffAskedIn, botHandoffTodayCount, isBotHandoffCutOff } from '../state/BotHelpers';
 import type { BotHandoffTasks } from '../state/BotHelpers';
+import { botActionFailedLead, formatBotActionFailure } from '../state/BotActionFeedback';
 import { discardQuestion } from '../state/WorktreeQuestions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -61,18 +62,19 @@ import {
   BotNotDoneStatusDot,
   BotSshLevelPill,
 } from './BotV2Parts';
+import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
   botNotDoneInfo,
   botNotDoneMetaLine,
   botNotDoneSubtitle,
   botRunAgainText,
+  botWorkMetaText,
   botWorkStatusBadge,
 } from '../yuyu/YuyuBotStatus';
 import type { BotNotDoneInfo } from '../yuyu/YuyuBotStatus';
@@ -80,10 +82,17 @@ import { confirmBotDiscard } from '../yuyu/YuyuBotDiscard';
 import { askWorktreeRemoval } from './WorktreeRemovalSheet';
 import { Scrim } from './Scrim';
 
-async function retryTask(store: AppStore, hostId: string, req: BotRequest): Promise<void> {
+async function retryTask(store: AppStore, hostId: string, req: BotRequest, lang: AppLanguage): Promise<void> {
   const routineId = interruptedRoutineId(req);
-  if (routineId) await store.runRoutineNow(hostId, routineId);
-  else await store.retryBotRequest(hostId, req.id);
+  await store.runBotAction(
+    `bot:retryTask:${hostId}/${req.id}`,
+    botActionFailedLead('bot_retry_task', lang),
+    lang,
+    async (): Promise<void> => {
+      if (routineId) await store.runRoutineNow(hostId, routineId);
+      else await store.retryBotRequest(hostId, req.id);
+    },
+  );
 }
 
 function retryLabel(req: BotRequest, lang: AppLanguage): string {
@@ -190,7 +199,7 @@ export struct BotTaskDetailSheet {
       {
         groupKey: 'task_detail',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -209,7 +218,7 @@ export struct BotTaskDetailSheet {
       {
         groupKey: 'task_detail',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -223,12 +232,12 @@ export struct BotTaskDetailSheet {
     await this.pendingActions.run(
       'td:retry',
       async (): Promise<void> => {
-        await retryTask(this.store, this.hostId, this.liveReq());
+        await retryTask(this.store, this.hostId, this.liveReq(), this.lang);
       },
       {
         groupKey: 'task_detail',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -247,7 +256,7 @@ export struct BotTaskDetailSheet {
       {
         groupKey: 'task_detail',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -258,21 +267,23 @@ export struct BotTaskDetailSheet {
   private async runDismissArchive(): Promise<void> {
     if (!this.online) return;
     const reqId = this.liveReq().id;
+    const hostId = this.hostId;
+    const lang = this.lang;
     this.actionError = '';
     await this.pendingActions.run(
       'td:dismiss',
       async (): Promise<void> => {
-        await this.store.archiveBotRequests(this.hostId, [reqId]);
+        await this.store.archiveBotRequests(hostId, [reqId]);
         const s = botV2Strings(this.lang);
         this.store.showToast(s.dismissedOneToast, s.undo, (): void => {
-          void this.store.unarchiveBotRequests(this.hostId, [reqId]).catch(() => {});
+          void this.store.unarchiveBotRequestsAction(hostId, [reqId], lang);
         }, 'archive');
         this.onDismiss();
       },
       {
         groupKey: 'task_detail',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -300,7 +311,7 @@ export struct BotTaskDetailSheet {
       {
         groupKey: 'task_detail',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.actionError = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -463,7 +474,10 @@ export struct BotTaskDetailSheet {
               this.MetaRow(botV2Strings(this.lang).metaFrom, this.sourceSummary(this.liveReq()));
               this.MetaRow(
                 botV2Strings(this.lang).metaWhere,
-                `${this.liveReq().workspace === true ? botV2Strings(this.lang).filesTab : this.liveReq().projectName} · ${this.liveReq().targetHostName}`,
+                botWorkMetaText([
+                  this.liveReq().workspace === true ? botV2Strings(this.lang).filesTab : this.liveReq().projectName,
+                  this.liveReq().targetHostName,
+                ]),
               );
               this.MetaRow(botV2Strings(this.lang).metaWorktree, this.liveReq().branch ?? '', true);
               this.MetaRow(
@@ -799,7 +813,7 @@ export struct BotMoveRequestSheet {
       {
         groupKey: 'move_req',
         onError: (err: Error, timedOut: boolean): void => {
-          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
           this.errorMsg = msg;
           showAppToast(msg, '', undefined, 'alert-circle', 2.8);
         },
@@ -929,9 +943,10 @@ struct BotNotDoneSheet {
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
+  @State dismissingAll: boolean = false;
   onDismiss: () => void = () => {};
   onInspect: (req: BotRequest) => void = () => {};
-  onArchiveIds: (ids: string[]) => Promise<void> = async () => {};
+  onArchiveIds: (ids: string[]) => Promise<boolean> = async (): Promise<boolean> => false;
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -940,7 +955,7 @@ struct BotNotDoneSheet {
   private isBusy(): boolean {
     const _t = this.pendingTick;
     void _t;
-    return this.pendingActions.isGroupPending('not_done');
+    return this.dismissingAll || this.pendingActions.isGroupPending('not_done');
   }
 
   private isSpinning(key: string): boolean {
@@ -954,12 +969,12 @@ struct BotNotDoneSheet {
     await this.pendingActions.run(
       `retry:${req.id}`,
       async (): Promise<void> => {
-        await retryTask(this.store, this.hostId, req);
+        await retryTask(this.store, this.hostId, req, this.lang);
       },
       {
         groupKey: 'not_done',
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          showAppToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
     );
@@ -975,10 +990,23 @@ struct BotNotDoneSheet {
       {
         groupKey: 'not_done',
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          showAppToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
     );
+  }
+
+  private async dismissAllNotDone(): Promise<void> {
+    if (this.isBusy() || !this.online) return;
+    const ids = this.requests.map((r: BotRequest): string => r.id);
+    if (ids.length === 0) return;
+    this.dismissingAll = true;
+    try {
+      const ok = await this.onArchiveIds(ids);
+      if (ok) this.onDismiss();
+    } finally {
+      this.dismissingAll = false;
+    }
   }
 
   build() {
@@ -1004,10 +1032,10 @@ struct BotNotDoneSheet {
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.control)
+              .enabled(this.online && !this.isBusy())
+              .opacity(this.online && !this.isBusy() ? 1 : 0.45)
               .onClick((): void => {
-                const ids = this.requests.map((r: BotRequest): string => r.id);
-                void this.onArchiveIds(ids);
-                this.onDismiss();
+                void this.dismissAllNotDone();
               });
           }
           Stack({ alignContent: Alignment.Center }) {
@@ -1298,7 +1326,7 @@ struct BotDoneIssuesSheet {
           .fontColor(this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(`${req.projectName} · ${relativeTimeText(requestEndTs(req), this.lang)}`)
+        Text(botWorkMetaText([req.projectName, relativeTimeText(requestEndTs(req), this.lang)]))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1);
@@ -1452,29 +1480,41 @@ export struct BotTasksView {
       sec.todayDone.length + handoffs.todayDone.length > 0;
   }
 
-  private async archiveRequestsWithUndo(ids: string[]): Promise<void> {
-    if (!this.hostOnline() || ids.length === 0) return;
+  private async archiveRequestsWithUndo(ids: string[]): Promise<boolean> {
+    if (!this.hostOnline() || ids.length === 0) return false;
+    const hostId = this.hostId;
+    const lang = this.lang;
     const key = ids.length === 1 ? `dismiss:${ids[0]}` : 'dismiss:batch';
     const group = ids.length === 1 ? `req:${ids[0]}` : 'dismiss:batch';
-    await this.pendingActions.run(
+    let archived = false;
+    const result = await this.pendingActions.run(
       key,
       async (): Promise<void> => {
-        await this.store.archiveBotRequests(this.hostId, ids);
-        const s = botV2Strings(this.lang);
-        const msg = ids.length === 1
-          ? s.dismissedOneToast
-          : s.dismissedManyToast.replace('{n}', String(ids.length));
-        this.store.showToast(msg, s.undo, (): void => {
-          void this.store.unarchiveBotRequests(this.hostId, ids).catch(() => {});
-        }, 'archive');
+        archived = await this.store.runBotAction(
+          `bot:archiveTasks:${hostId}/${ids.join(',')}`,
+          botActionFailedLead('bot_archive_tasks', lang, '', ids.length),
+          lang,
+          async (): Promise<void> => {
+            await this.store.archiveBotRequests(hostId, ids);
+          },
+        );
       },
       {
         groupKey: group,
         onError: (err: Error, timedOut: boolean): void => {
-          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+          this.store.showToast(formatBotActionFailure('', timedOut ? 'timeout' : err, lang), '', undefined, 'alert');
         },
       },
     );
+    if (result.status !== 'completed' || !archived) return false;
+    const s = botV2Strings(lang);
+    const msg = ids.length === 1
+      ? s.dismissedOneToast
+      : s.dismissedManyToast.replace('{n}', String(ids.length));
+    this.store.showToast(msg, s.undo, (): void => {
+      void this.store.unarchiveBotRequestsAction(hostId, ids, lang);
+    }, 'archive');
+    return true;
   }
 
   private async moveToFront(req: BotRequest): Promise<void> {
@@ -1487,7 +1527,7 @@ export struct BotTasksView {
       {
         groupKey: `req:${req.id}`,
         onError: (err: Error, timedOut: boolean): void => {
-          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+          this.store.showToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert');
         },
       },
     );
@@ -1498,12 +1538,12 @@ export struct BotTasksView {
     await this.pendingActions.run(
       `retry:${req.id}`,
       async (): Promise<void> => {
-        await retryTask(this.store, this.hostId, req);
+        await retryTask(this.store, this.hostId, req, this.lang);
       },
       {
         groupKey: `req:${req.id}`,
         onError: (err: Error, timedOut: boolean): void => {
-          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+          this.store.showToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert');
         },
       },
     );
@@ -1519,7 +1559,7 @@ export struct BotTasksView {
       {
         groupKey: `req:${req.id}`,
         onError: (err: Error, timedOut: boolean): void => {
-          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+          this.store.showToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert');
         },
       },
     );
@@ -1607,7 +1647,7 @@ export struct BotTasksView {
     Column({ space: 8 }) {
       Text(`${personalAgentCopy(this.lang).statusInterrupted} · ${personalAgentCopy(this.lang).interruptedNote}`)
         .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontColor(this.palette.att);
+        .fontColor(this.palette.warning);
       Row({ space: 8 }) {
         Row({ space: 4 }) {
           if (this.isTaskSpinning(`retry:${req.id}`)) {
@@ -1648,7 +1688,7 @@ export struct BotTasksView {
       if (req.status === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 13,
           reduceMotion: this.store.reduceMotion,
         });
@@ -1685,7 +1725,10 @@ export struct BotTasksView {
         }
         .width('100%');
 
-        Text(`${req.workspace === true ? botV2Strings(this.lang).botSpace : req.projectName} · ${req.targetHostName} · ${relativeTimeText(req.updatedAt, this.lang)}`)
+        Text(botWorkMetaText([
+          req.workspace === true ? botV2Strings(this.lang).botSpace : req.projectName,
+          req.targetHostName, relativeTimeText(req.updatedAt, this.lang),
+        ]))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1)
@@ -1764,7 +1807,7 @@ export struct BotTasksView {
       } else if (group === 'running') {
         TurnDots({
           phase: 'chase',
-          color: this.palette.online,
+          color: this.palette.fox,
           dotGridSize: 12,
           reduceMotion: this.store.reduceMotion,
         });
@@ -1813,6 +1856,7 @@ export struct BotTasksView {
         .borderRadius(12)
         .height('100%')
         .padding({ left: 12, right: 12 })
+        .enabled(this.hostOnline())
         .onClick((): void => { void this.archiveRequestsWithUndo([req.id]); });
     }
     .padding({ left: 8 })
@@ -1966,9 +2010,9 @@ export struct BotTasksView {
           ForEach(this.grantAsks(), (ask: BotGrantAsk) => {
             ListItem() {
               Row({ space: 9 }) {
-                YuyuIcon({ icon: ask.ssh !== undefined ? 'server' : 'folder-open', iconSize: 14, tint: this.palette.att });
+                YuyuIcon({ icon: ask.unregisterProjectOnly === true ? 'trash' : ask.ssh !== undefined ? 'server' : 'folder-open', iconSize: 14, tint: this.palette.att });
                 Column({ space: 2 }) {
-                  Text(ask.ssh !== undefined
+                  Text(ask.unregisterProjectOnly === true ? botRemovalTitle(this.lang) : ask.ssh !== undefined
                     ? `${botV2Strings(this.lang).sshAccessAskTitle}: ${ask.ssh.alias}`
                     : (ask.registerProjectOnly === true
                       ? `${botV2Strings(this.lang).registerProjectAskTitle}: ${ask.projectName ?? ask.hostName}`
@@ -1977,20 +2021,20 @@ export struct BotTasksView {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
                     .maxLines(1);
-                  Text(ask.hostName)
+                  Text(ask.unregisterProjectOnly === true ? botRemovalSummary(ask, this.lang) : ask.hostName)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3);
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start);
-                if (ask.ssh !== undefined) {
+                if (ask.unregisterProjectOnly !== true && ask.ssh !== undefined) {
                   BotSshLevelPill({
                     level: ask.ssh.level,
                     palette: this.palette,
                     lang: this.lang,
                     textSizeIndex: this.store.textSizeIndex,
                   });
-                } else {
+                } else if (ask.unregisterProjectOnly !== true) {
                   BotGrantLevelPill({
                     level: ask.level,
                     palette: this.palette,
@@ -2007,7 +2051,7 @@ export struct BotTasksView {
               .border({ width: 1, color: this.palette.attRing })
               .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
             }
-          }, (ask: BotGrantAsk): string => `ga-${ask.id}`);
+          }, (ask: BotGrantAsk): string => `ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
 
           ForEach(this.channelReplies(), (rep: BotChannelReplyWait) => {
             ListItem() {
@@ -2133,7 +2177,7 @@ export struct BotTasksView {
               this.RequestCard(req, 'done');
             }
             .swipeAction({
-              end: { builder: (): void => { this.DoneSwipeDismiss(req); } },
+              end: this.hostOnline() ? { builder: (): void => { this.DoneSwipeDismiss(req); } } : undefined,
             });
           }, (req: BotRequest): string => `td-${req.id}-${req.updatedAt}`);
 
@@ -2153,7 +2197,7 @@ export struct BotTasksView {
                 ? botV2Strings(this.lang).noTasksYet
                 : botV2Strings(this.lang).noActiveWork,
               description: this.sections().notDone.length > 0
-                ? botV2Strings(this.lang).notDoneBelow
+                ? botV2Strings(this.lang).notDoneBelow.replace('{n}', String(this.sections().notDone.length))
                 : botV2Strings(this.lang).noTasksYetBody.replace('{name}', this.bot.name),
               palette: this.palette,
               textSizeIndex: this.store.textSizeIndex,
@@ -2257,7 +2301,7 @@ export struct BotTasksView {
           lang: this.lang,
           onDismiss: (): void => { this.notDoneSheetOpen = false; },
           onInspect: (req: BotRequest): void => { this.inspectingRequest = req; },
-          onArchiveIds: (ids: string[]): Promise<void> => this.archiveRequestsWithUndo(ids),
+          onArchiveIds: (ids: string[]): Promise<boolean> => this.archiveRequestsWithUndo(ids),
         });
       }
 

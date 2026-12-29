@@ -1,9 +1,6 @@
-// Remote access management subpage for a connected computer (Frame 8, 3-platform unified IA):
-// - Host remote access status & toggle (or read-only always-on daemon indicator) + computer name edit
-// - Official Kettu relay toggle with D2 read-only automatic regions (zero hostname/IP leaks) & Probe
-// - Own relay toggle, status, cert-pinned badge, key tail & Retry
-// - D3 offline-device warning dialog when disabling either relay while both are enabled & devices are offline
-// - Local network direct status & paired devices list with revoke confirmation
+// Remote access of a connected computer. The computer lets a paired phone change its name, port
+// tunnels and the file inbox, test its relays, and remove the phone itself; everything else is shown
+// as the computer has it.
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
@@ -69,6 +66,7 @@ import {
   remoteOnComputerNote,
 } from '../yuyu/YuyuRemoteAccess';
 import {
+  accountUnreachableText,
   remoteActiveTunnelsLabel,
   remoteInboxActiveTransfersText,
   remoteInboxCustomBadge,
@@ -83,7 +81,10 @@ import { hostRenamedText } from '../yuyu/YuyuHostText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
-import { ownRelayProblemText, relayComboStrings } from '../theme/RelayComboStrings';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { ownRelayProblemText, yuyuAppText } from '../yuyu/YuyuAppText';
+import { relayComboStrings } from '../theme/RelayComboStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
@@ -153,6 +154,8 @@ export struct RemoteAccessPage {
   @State inboxStatus: HostInboxStatus | null = null;
   @State scannedPorts: DiscoveredLoopbackPort[] = [];
   @State scanningPorts: boolean = false;
+  private revokeHostId: string = '';
+  private revokeGeneration: number = -1;
   @State revokeTarget: RemotePairedDevice | null = null;
   @State revoking: boolean = false;
   @State openedDevice: RemotePairedDevice | null = null;
@@ -189,6 +192,7 @@ export struct RemoteAccessPage {
   }
 
   aboutToDisappear(): void {
+    this.revokeHostId = '';
     if (this.unsubHostEvents !== null) {
       this.unsubHostEvents();
       this.unsubHostEvents = null;
@@ -411,7 +415,7 @@ export struct RemoteAccessPage {
     if (this.savingToggle || entry.lockedReason !== null) return;
     if (nextOn) {
       if (entry.kind === 'own' && this.enabledOwnCount() >= MAX_ENABLED_OWN_RELAYS) {
-        this.errorNotice = relayComboStrings(this.strings.language).ownMaxEnabledReached;
+        this.errorNotice = yuyuAppText(this.strings.language).ownMaxEnabledReached;
         return;
       }
       void this.applyMultiSlotChange(entry.slot, true);
@@ -528,7 +532,7 @@ export struct RemoteAccessPage {
     if (this.ownSheetBusy) return;
     const rawUrl = this.ownUrlDraft.trim();
     if (rawUrl.length === 0) {
-      this.ownSheetError = relayComboStrings(this.strings.language).problemAddress;
+      this.ownSheetError = yuyuAppText(this.strings.language).problemAddress;
       return;
     }
     let url = rawUrl;
@@ -661,7 +665,7 @@ export struct RemoteAccessPage {
     if (entry.connected) return c.ownConnected;
     if (entry.connecting) return c.ownConnecting;
     if (entry.kind === 'own' && !entry.ownReport?.state) return '—';
-    if (entry.failed) return c.ownDisconnected;
+    if (entry.failed) return entry.kind === 'own' ? c.ownDisconnected : this.officialFailureLabel(c.ownDisconnected);
     const status = this.status();
     if (status === undefined) return '—';
     if (entry.kind === 'community' && !status.communityRelays?.length && !entry.regions.length) return '—';
@@ -672,7 +676,7 @@ export struct RemoteAccessPage {
   private entrySubtitle(entry: RelayChainEntry): string {
     const c = relayComboStrings(this.strings.language);
     if (PRO_RELAY && entry.kind === 'official') {
-      if (entry.lockedReason === 'pro_required') return c.officialDescFreeLocked;
+      if (entry.lockedReason === 'pro_required') return yuyuAppText(this.strings.language).officialDescFreeLocked;
       if (entry.lockedReason === 'signed_out') return c.officialDescSignedOut;
       if (entry.lockedReason === 'local') return c.officialDescLocal;
       if (entry.connected && entry.connectedRegionCount > 0) {
@@ -709,13 +713,12 @@ export struct RemoteAccessPage {
   }
 
   private multiWarningBody(warning: MultiRelayDisableWarning): string {
-    const c = relayComboStrings(this.strings.language);
     if (warning.leavesNone) {
-      return c.warnLastRelayBody.replace('{count}', String(warning.affectedCount));
+      return yuyuAppText(this.strings.language).warnLastRelayBody.replace('{count}', String(warning.affectedCount));
     }
     const sep = this.strings.language === 'zh-CN' ? '、' : ', ';
     const names = warning.offlineNames.slice(0, 3).join(sep);
-    return c.warnOfflineDevicesBody
+    return yuyuAppText(this.strings.language).warnOfflineDevicesBody
       .replace('{count}', String(warning.affectedCount))
       .replace('{names}', names);
   }
@@ -789,7 +792,7 @@ export struct RemoteAccessPage {
   }
 
   private guardReasonBody(guard: RemoteDisconnectGuard): string {
-    const copy = providersThemesStrings(this.strings.language);
+    const copy = yuyuAppText(this.strings.language);
     switch (guard.reasonKey) {
       case 'disable_remote': return copy.remoteGuardDisableRemote;
       case 'disable_active_relay': return copy.remoteGuardDisableRelay;
@@ -911,7 +914,7 @@ export struct RemoteAccessPage {
 
   private isForwardsEnabled(): boolean {
     if (this.forwardsStatus !== null) return this.forwardsStatus.enabled;
-    return this.remoteSettingsFull()?.allowUserForwards ?? true;
+    return this.remoteSettingsFull()?.allowUserForwards === true;
   }
 
   private isLanForwardsEnabled(): boolean {
@@ -1050,8 +1053,8 @@ export struct RemoteAccessPage {
     this.errorNotice = '';
     try {
       await this.store.measureHostRemoteRelays(this.hostId);
-    } catch {
-      this.errorNotice = this.strings.raActionFailed;
+    } catch (error) {
+      this.errorNotice = formatAppActionFailure('host_measure_relays', error as BotActionError, this.strings.language);
     } finally {
       this.probing = false;
     }
@@ -1090,14 +1093,26 @@ export struct RemoteAccessPage {
   private async confirmRevokeDevice(): Promise<void> {
     const target = this.revokeTarget;
     if (target === null || this.revoking) return;
+    const hostId = this.revokeHostId;
+    const generation = this.revokeGeneration;
+    if (this.hostId !== hostId || !this.store.hasPairedHost(hostId) || !target.isCurrent ||
+      !target.id || target.id !== this.store.deviceIdForHost(hostId) ||
+      !this.status()?.devices.some((device: RemotePairedDevice): boolean =>
+        device.isCurrent && device.id === target.id) || !this.store.isHostConnected(hostId) ||
+      generation !== this.store.hostConnectionGeneration(hostId)) {
+      this.revokeTarget = null;
+      this.errorNotice = this.strings.raActionFailed;
+      return;
+    }
     this.revoking = true;
     this.errorNotice = '';
     try {
-      const removedSelf = await this.store.removeHostPairedDevice(this.hostId, target.id);
+      const removedSelf = await this.store.removeHostPairedDevice(hostId, target.id);
+      if (this.hostId !== hostId || generation !== this.store.hostConnectionGeneration(hostId)) return;
       this.revokeTarget = null;
       if (removedSelf) {
-        await this.store.removeHost(this.hostId);
-        this.onBack();
+        await this.store.removeHost(hostId);
+        if (this.hostId === hostId) this.onBack();
       }
     } catch (error) {
       this.revokeTarget = null;
@@ -1109,8 +1124,8 @@ export struct RemoteAccessPage {
 
   private warningTitle(warning: RelayDisableWarning): string {
     return warning.kind === 'offline_dual_relay'
-      ? this.strings.raOfflineWarnTitle
-      : this.strings.raNoRelayWarnTitle;
+      ? yuyuAppText(this.strings.language).raOfflineWarnTitle
+      : yuyuAppText(this.strings.language).raNoRelayWarnTitle;
   }
 
   private warningBody(warning: RelayDisableWarning): string {
@@ -1118,16 +1133,23 @@ export struct RemoteAccessPage {
       const sep = this.strings.language === 'zh-CN' ? '、' : ', ';
       const names = warning.offlineDevices.slice(0, 3).map((d: RemotePairedDevice): string => d.name).join(sep);
       const template = warning.target === 'own'
-        ? this.strings.raOfflineWarnOwnBody
-        : this.strings.raOfflineWarnOfficialBody;
+        ? yuyuAppText(this.strings.language).raOfflineWarnOwnBody
+        : yuyuAppText(this.strings.language).raOfflineWarnOfficialBody;
       return template
         .replace('{count}', String(warning.offlineDevices.length))
         .replace('{names}', names);
     }
-    return this.strings.raNoRelayWarnBody.replace('{count}', String(warning.deviceCount));
+    return yuyuAppText(this.strings.language).raNoRelayWarnBody.replace('{count}', String(warning.deviceCount));
   }
 
-  private relayStateLabel(enabled: boolean, state: string | undefined, hasError: boolean = false): string {
+  private officialFailureLabel(fallback: string): string {
+    const host = this.host();
+    return host?.signal === 'unreachable' && host.connectionReason === 'account_unreachable'
+      ? accountUnreachableText(this.strings.language) : fallback;
+  }
+
+  private relayStateLabel(enabled: boolean, state: string | undefined, hasError: boolean = false,
+    official: boolean = false): string {
     const c = relayComboStrings(this.strings.language);
     if (!state) return '—';
     if (!enabled) return c.ownDisconnected;
@@ -1136,7 +1158,7 @@ export struct RemoteAccessPage {
     }
     if (hasError || state === 'error' || state === 'unreachable' || state === 'failed' ||
       state === 'refused' || state === 'retrying') {
-      return this.strings.connStatusUnreachable;
+      return official ? this.officialFailureLabel(this.strings.connStatusUnreachable) : this.strings.connStatusUnreachable;
     }
     if (state === 'connecting' || state === 'starting' || state === 'conflict') {
       return this.strings.connReconnecting;
@@ -1145,7 +1167,7 @@ export struct RemoteAccessPage {
   }
 
   private officialStatusLabel(): string {
-    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState);
+    return this.relayStateLabel(this.isOfficialEnabled(), this.status()?.officialState, false, true);
   }
 
   private officialStatusInk(): string {
@@ -1155,7 +1177,7 @@ export struct RemoteAccessPage {
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.danger;
     }
-    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warning;
+    if (st === 'conflict') return this.palette.warning;
     return this.palette.ink3;
   }
 
@@ -1166,7 +1188,7 @@ export struct RemoteAccessPage {
     if (st === 'error' || st === 'unreachable' || st === 'failed' || st === 'refused' || st === 'retrying') {
       return this.palette.dangerTint;
     }
-    if (st === 'connecting' || st === 'starting' || st === 'conflict') return this.palette.warningTint;
+    if (st === 'conflict') return this.palette.warningTint;
     return this.palette.subtle;
   }
 
@@ -1185,7 +1207,7 @@ export struct RemoteAccessPage {
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.danger;
     }
-    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+    if (own?.state === 'conflict') {
       return this.palette.warning;
     }
     return this.palette.ink3;
@@ -1200,7 +1222,7 @@ export struct RemoteAccessPage {
       (own?.error !== undefined && own.error.length > 0)) {
       return this.palette.dangerTint;
     }
-    if (own?.state === 'connecting' || own?.state === 'starting' || own?.state === 'conflict') {
+    if (own?.state === 'conflict') {
       return this.palette.warningTint;
     }
     return this.palette.subtle;
@@ -1208,7 +1230,7 @@ export struct RemoteAccessPage {
 
   private regionStatusInk(region: RemoteOfficialRegionItem): string {
     if (region.active) return this.palette.success;
-    if (region.state === 'connecting' || region.state === 'conflict') return this.palette.warning;
+    if (region.state === 'conflict') return this.palette.warning;
     if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
       return this.palette.danger;
@@ -1218,7 +1240,7 @@ export struct RemoteAccessPage {
 
   private regionStatusTint(region: RemoteOfficialRegionItem): string {
     if (region.active) return this.palette.successTint;
-    if (region.state === 'connecting' || region.state === 'conflict') return this.palette.warningTint;
+    if (region.state === 'conflict') return this.palette.warningTint;
     if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
       return this.palette.dangerTint;
@@ -1234,7 +1256,7 @@ export struct RemoteAccessPage {
       base = this.strings.connReconnecting;
     } else if (region.state === 'retrying' || region.state === 'refused' ||
       region.state === 'error' || region.state === 'unreachable' || region.state === 'failed') {
-      base = this.strings.connStatusUnreachable;
+      base = this.officialFailureLabel(this.strings.connStatusUnreachable);
     }
     return region.rtt !== null ? `${base} · ${region.rtt} ms` : base;
   }
@@ -1287,7 +1309,7 @@ export struct RemoteAccessPage {
             if (this.host() !== undefined) {
               Row({ space: 12 }) {
                 HostMarkTile({
-                  platform: this.host()!.platform,
+                  platform: this.host()?.platform ?? '',
                   palette: this.palette,
                   tileSize: 44,
                   tileRadius: 12,
@@ -1311,7 +1333,7 @@ export struct RemoteAccessPage {
 
                 if (this.loading || this.savingToggle) {
                   TurnDots({
-                    color: this.palette.control,
+                    color: this.palette.ink3,
                     dotGridSize: 16,
                     reduceMotion: this.store.reduceMotion,
                   });
@@ -1324,7 +1346,7 @@ export struct RemoteAccessPage {
 
             if (this.infoNotice.length > 0) {
               Row({ space: 9 }) {
-                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.control });
+                YuyuIcon({ icon: 'info', iconSize: 16, tint: this.palette.ink3 });
                 Text(this.infoNotice)
                   .fontSize(scaledFont(13, this.store.textSizeIndex))
                   .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
@@ -1334,7 +1356,7 @@ export struct RemoteAccessPage {
               .width('100%')
               .alignItems(VerticalAlign.Top)
               .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(14);
             }
 
@@ -1459,10 +1481,10 @@ export struct RemoteAccessPage {
                         Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                           .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.success)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.primaryBg);
+                          .backgroundColor(this.palette.successTint);
                       }
                     }
                     Text(this.strings.raOfficialAutoNote)
@@ -1569,7 +1591,7 @@ export struct RemoteAccessPage {
                           }
                           .width('100%')
                           .padding({ left: 34, right: 14, top: 6, bottom: 6 });
-                        }, (region: RemoteOfficialRegionItem) => `${region.id}/${region.label}/${region.state}/${region.rtt ?? ''}`);
+                        }, (region: RemoteOfficialRegionItem) => `${region.id}/${region.label}/${region.state}/${this.regionStatusLabel(region)}`);
                       }
                     }
                     .width('100%')
@@ -1601,10 +1623,10 @@ export struct RemoteAccessPage {
                           Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                             .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.control)
+                            .fontColor(this.palette.success)
                             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                             .borderRadius(999)
-                            .backgroundColor(this.palette.primaryBg);
+                            .backgroundColor(this.palette.successTint);
                         }
                         if (this.status()?.ownRelay.pinned === true) {
                           Text(this.strings.raOwnCertPinned)
@@ -1730,10 +1752,10 @@ export struct RemoteAccessPage {
 
                 Row({ space: 12 }) {
                   Column({ space: 2 }) {
-                    Text(providersThemesStrings(this.strings.language).remoteAllowTerminal)
+                    Text(yuyuAppText(this.strings.language).remoteAllowTerminal)
                       .fontSize(scaledFont(15, this.store.textSizeIndex))
                       .fontColor(this.palette.ink);
-                    Text(providersThemesStrings(this.strings.language).remoteAllowTerminalSub)
+                    Text(yuyuAppText(this.strings.language).remoteAllowTerminalSub)
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3);
                   }
@@ -1783,7 +1805,7 @@ export struct RemoteAccessPage {
             }
             .width('100%');
 
-            // Local network direct connections section (D2)
+            // Direct connections, as the computer has them
             Column({ space: 0 }) {
               this.SectionTitle(providersThemesStrings(this.strings.language).remoteDirectSection);
               Column({ space: 10 }) {
@@ -1796,10 +1818,10 @@ export struct RemoteAccessPage {
                       Text(providersThemesStrings(this.strings.language).remoteUsedByThisDevice)
                         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.control)
+                        .fontColor(this.palette.success)
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(999)
-                        .backgroundColor(this.palette.primaryBg);
+                        .backgroundColor(this.palette.successTint);
                     }
                   }
                   .layoutWeight(1);
@@ -1864,6 +1886,7 @@ export struct RemoteAccessPage {
                         text: this.directPortDraft,
                         placeholder: this.strings.language === 'zh-CN' ? '0（自动）' : '0 (auto)',
                       })
+                        .placeholderColor(this.palette.faint)
                         .type(InputType.Number)
                         .height(38)
                         .layoutWeight(1)
@@ -1881,13 +1904,13 @@ export struct RemoteAccessPage {
                         .padding({ left: 14, right: 14 })
                         .borderRadius(10)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                        .fontColor('#FFFFFF')
+                        .fontColor(this.palette.onFill)
                         .backgroundColor(this.palette.control)
                         .onClick(() => {
                           const raw = this.directPortDraft.trim();
                           const numVal = raw.length === 0 ? 0 : Number(raw);
                           if (!Number.isFinite(numVal) || (numVal !== 0 && (numVal < 1024 || numVal > 65535))) {
-                            this.directPortError = providersThemesStrings(this.strings.language).remoteDirectPortInvalid;
+                            this.directPortError = yuyuAppText(this.strings.language).remoteDirectPortInvalid;
                             return;
                           }
                           this.directPortError = '';
@@ -1931,7 +1954,7 @@ export struct RemoteAccessPage {
             }
             .width('100%');
 
-            // Port Tunnels owner-editable section (D2)
+            // Port tunnels and the file inbox, which a paired phone may change
             Column({ space: 0 }) {
               this.SectionTitle(providersThemesStrings(this.strings.language).remoteForwardsSection);
               Column({ space: 10 }) {
@@ -2087,10 +2110,10 @@ export struct RemoteAccessPage {
                         : remoteInboxDefaultBadge(this.strings.language))
                         .fontSize(scaledFont(11, this.store.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(this.inboxIsCustomDir() ? this.palette.primaryInk : this.palette.ink3)
+                        .fontColor(this.palette.ink3)
                         .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                         .borderRadius(999)
-                        .backgroundColor(this.inboxIsCustomDir() ? this.palette.primaryBg : this.palette.subtle);
+                        .backgroundColor(this.palette.subtle);
                     }
                     .width('100%');
 
@@ -2127,7 +2150,7 @@ export struct RemoteAccessPage {
                 if (this.inboxActiveTransferCount() > 0) {
                   Text(remoteInboxActiveTransfersText(this.strings.language, this.inboxActiveTransferCount()))
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.primaryInk)
+                    .fontColor(this.palette.ink2)
                     .width('100%');
 
                   Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
@@ -2224,26 +2247,25 @@ export struct RemoteAccessPage {
                       }
                       .width(24);
 
-                      Column({ space: 2 }) {
-                        Row({ space: 6 }) {
+                      Column({ space: 4 }) {
+                        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                           Text(device.name)
                             .fontSize(scaledFont(15.5, this.store.textSizeIndex))
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.palette.ink)
-                            .maxLines(1)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                            .flexShrink(1);
+                            .margin({ right: 6, bottom: 2 });
                           if (device.isCurrent) {
                             Text(this.strings.raDeviceThis)
                               .fontSize(scaledFont(11, this.store.textSizeIndex))
                               .fontWeight(FontWeight.Medium)
-                              .fontColor(this.palette.primaryInk)
+                              .fontColor(this.palette.ink2)
                               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                              .backgroundColor(this.palette.primaryBg)
-                              .borderRadius(999);
+                              .backgroundColor(this.palette.subtle)
+                              .borderRadius(999)
+                              .margin({ bottom: 2 });
                           }
                         }
-                        .alignItems(VerticalAlign.Center);
+                        .width('100%');
 
                         Row({ space: 6 }) {
                           Text(device.online ? this.strings.raDeviceOnline : this.strings.raDeviceOffline)
@@ -2258,15 +2280,15 @@ export struct RemoteAccessPage {
                             Text(friendlyDeviceOs(device.platform, device.kind))
                               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                               .fontColor(this.palette.ink3)
-                              .maxLines(1);
+                              .layoutWeight(1);
                           }
                         }
-                        .alignItems(VerticalAlign.Center);
+                        .width('100%')
+                        .alignItems(VerticalAlign.Top);
                       }
                       .alignItems(HorizontalAlign.Start)
                       .layoutWeight(1);
 
-                      // The computer lets a phone remove itself only.
                       if (device.isCurrent) {
                         Text(this.strings.raDeviceRevoke)
                           .fontSize(scaledFont(13, this.store.textSizeIndex))
@@ -2275,7 +2297,10 @@ export struct RemoteAccessPage {
                           .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                           .backgroundColor(this.palette.dangerTint)
                           .borderRadius(8)
+                          .flexShrink(0)
                           .onClick(() => {
+                            this.revokeHostId = this.hostId;
+                            this.revokeGeneration = this.store.hostConnectionGeneration(this.hostId);
                             this.revokeTarget = device;
                           });
                       }
@@ -2512,7 +2537,7 @@ export struct RemoteAccessPage {
               iconSize: 14,
               tint: this.multiOwnRelays().length < MAX_SAVED_OWN_RELAYS ? this.palette.control : this.palette.disabled,
             });
-            Text(relayComboStrings(this.strings.language).ownAddButton)
+            Text(yuyuAppText(this.strings.language).ownAddButton)
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.multiOwnRelays().length < MAX_SAVED_OWN_RELAYS ? this.palette.control : this.palette.disabled);
@@ -2579,9 +2604,9 @@ export struct RemoteAccessPage {
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
-              .fontColor(this.palette.control)
+              .fontColor(entry.rank === 1 ? this.palette.control : this.palette.ink2)
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(entry.rank === 1 ? this.palette.controlTint : this.palette.subtle)
               .borderRadius(6);
           }
           .alignItems(HorizontalAlign.Center)
@@ -2600,28 +2625,28 @@ export struct RemoteAccessPage {
               .flexShrink(1);
 
             if (PRO_RELAY && entry.kind === 'official') {
-              Text(relayComboStrings(this.strings.language).officialBadgePro)
+              Text(yuyuAppText(this.strings.language).officialBadgePro)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(entry.lockedReason !== null ? this.palette.ink3 : this.palette.control)
+                .fontColor(entry.lockedReason !== null ? this.palette.ink3 : this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(entry.lockedReason !== null ? this.palette.subtle : this.palette.controlTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             } else if (entry.kind === 'community') {
               Text(relayComboStrings(this.strings.language).communityBadgeFree)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.success)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.successTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
             } else if (entry.kind === 'own') {
               Text(relayComboStrings(this.strings.language).ownBadge)
                 .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.violet)
+                .fontColor(this.palette.ink2)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .backgroundColor(this.palette.violetTint)
+                .backgroundColor(this.palette.subtle)
                 .borderRadius(999);
               if (entry.ownConfig?.pin !== null && entry.ownConfig?.pin !== undefined) {
                 Text(this.strings.raOwnCertPinned)
@@ -2634,6 +2659,7 @@ export struct RemoteAccessPage {
               }
             }
           }
+          .width('100%')
           .alignItems(VerticalAlign.Center);
 
           Text(this.entrySubtitle(entry))
@@ -2743,7 +2769,7 @@ export struct RemoteAccessPage {
             }
             .width('100%')
             .padding({ left: 36, right: 4, top: 4, bottom: 4 });
-          }, (region: RemoteOfficialRegionItem) => `${entry.slot}/${region.id}/${region.state}/${region.rtt ?? ''}`);
+          }, (region: RemoteOfficialRegionItem) => `${entry.slot}/${region.id}/${region.state}/${this.regionStatusLabel(region)}`);
         }
         .width('100%');
       }
@@ -2763,8 +2789,8 @@ export struct RemoteAccessPage {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'alert', iconSize: 20, tint: this.palette.warning });
           Text(warning.action === 'remove'
-            ? relayComboStrings(this.strings.language).warnRemoveTitle
-            : relayComboStrings(this.strings.language).warnDisableTitle)
+            ? yuyuAppText(this.strings.language).warnRemoveTitle
+            : yuyuAppText(this.strings.language).warnDisableTitle)
             .fontSize(scaledFont(17.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.ink)
@@ -2790,8 +2816,8 @@ export struct RemoteAccessPage {
               this.pendingMultiWarning = null;
             });
           Text(warning.action === 'remove'
-            ? relayComboStrings(this.strings.language).warnContinueRemove
-            : relayComboStrings(this.strings.language).warnContinueDisable)
+            ? yuyuAppText(this.strings.language).warnContinueRemove
+            : yuyuAppText(this.strings.language).warnContinueDisable)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.dangerStrong)
@@ -2821,8 +2847,8 @@ export struct RemoteAccessPage {
     Column({ space: 0 }) {
       Row({ space: 10 }) {
         Text(this.editingOwnId.length > 0
-          ? relayComboStrings(this.strings.language).ownEditTitle
-          : relayComboStrings(this.strings.language).ownAddTitle)
+          ? yuyuAppText(this.strings.language).ownEditTitle
+          : yuyuAppText(this.strings.language).ownAddTitle)
           .fontSize(scaledFont(18, this.store.textSizeIndex))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
@@ -2858,13 +2884,13 @@ export struct RemoteAccessPage {
       Scroll() {
         Column({ space: 12 }) {
           Column({ space: 5 }) {
-            Text(relayComboStrings(this.strings.language).ownNameLabel)
+            Text(yuyuAppText(this.strings.language).ownNameLabel)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .width('100%');
             TextInput({
               text: this.ownNameDraft,
-              placeholder: relayComboStrings(this.strings.language).ownNamePlaceholder,
+              placeholder: yuyuAppText(this.strings.language).ownNamePlaceholder,
             })
               .height(42)
               .maxLength(64)
@@ -2883,13 +2909,13 @@ export struct RemoteAccessPage {
           .width('100%');
 
           Column({ space: 5 }) {
-            Text(relayComboStrings(this.strings.language).ownUrlLabel)
+            Text(yuyuAppText(this.strings.language).ownUrlLabel)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .width('100%');
             TextInput({
               text: this.ownUrlDraft,
-              placeholder: relayComboStrings(this.strings.language).ownUrlPlaceholder,
+              placeholder: yuyuAppText(this.strings.language).ownUrlPlaceholder,
             })
               .height(42)
               .fontFamily(MONO_FONT_FAMILY)
@@ -2908,15 +2934,15 @@ export struct RemoteAccessPage {
           .width('100%');
 
           Column({ space: 5 }) {
-            Text(relayComboStrings(this.strings.language).ownKeyLabel)
+            Text(yuyuAppText(this.strings.language).ownKeyLabel)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .width('100%');
             TextInput({
               text: this.ownKeyDraft,
               placeholder: this.editingOwnId.length > 0
-                ? relayComboStrings(this.strings.language).ownKeyKeepPlaceholder
-                : relayComboStrings(this.strings.language).ownKeyPlaceholder,
+                ? yuyuAppText(this.strings.language).ownKeyKeepPlaceholder
+                : yuyuAppText(this.strings.language).ownKeyPlaceholder,
             })
               .height(42)
               .type(InputType.Password)
@@ -2937,13 +2963,13 @@ export struct RemoteAccessPage {
           .width('100%');
 
           Column({ space: 5 }) {
-            Text(relayComboStrings(this.strings.language).ownPinLabel)
+            Text(yuyuAppText(this.strings.language).ownPinLabel)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .width('100%');
             TextInput({
               text: this.ownPinDraft,
-              placeholder: relayComboStrings(this.strings.language).ownPinPlaceholder,
+              placeholder: yuyuAppText(this.strings.language).ownPinPlaceholder,
             })
               .height(42)
               .fontFamily(MONO_FONT_FAMILY)
@@ -2988,10 +3014,10 @@ export struct RemoteAccessPage {
                 });
               }
               Text(this.ownSheetBusy
-                ? relayComboStrings(this.strings.language).ownChecking
+                ? yuyuAppText(this.strings.language).ownChecking
                 : (this.editingOwnId.length > 0
-                  ? relayComboStrings(this.strings.language).ownSaveChanges
-                  : relayComboStrings(this.strings.language).ownSaveAndConnect))
+                  ? yuyuAppText(this.strings.language).ownSaveChanges
+                  : yuyuAppText(this.strings.language).ownSaveAndConnect))
                 .fontSize(scaledFont(15, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.primaryInk);
@@ -3007,7 +3033,7 @@ export struct RemoteAccessPage {
           });
 
           if (this.editingOwnId.length > 0) {
-            Button(relayComboStrings(this.strings.language).ownRemoveButton)
+            Button(yuyuAppText(this.strings.language).ownRemoveButton)
               .width('100%')
               .height(42)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
@@ -3047,7 +3073,7 @@ export struct RemoteAccessPage {
       Column({ space: 12 }) {
         Row({ space: 8 }) {
           YuyuIcon({ icon: 'alert', iconSize: 20, tint: guard.severe ? this.palette.dangerStrong : this.palette.warning });
-          Text(providersThemesStrings(this.strings.language).remoteGuardTitle)
+          Text(yuyuAppText(this.strings.language).remoteGuardTitle)
             .fontSize(scaledFont(17, this.store.textSizeIndex))
             .fontWeight(FontWeight.Bold)
             .fontColor(this.palette.ink)
@@ -3074,7 +3100,7 @@ export struct RemoteAccessPage {
               this.pendingDisconnectAction = null;
               this.pendingPortValue = null;
             });
-          Text(providersThemesStrings(this.strings.language).remoteGuardConfirmBtn)
+          Text(yuyuAppText(this.strings.language).remoteGuardConfirmBtn)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.dangerStrong)
@@ -3139,7 +3165,7 @@ export struct RemoteAccessPage {
             .onClick(() => {
               this.pendingDisableWarning = null;
             });
-          Text(this.strings.raWarnContinue)
+          Text(yuyuAppText(this.strings.language).raWarnContinue)
             .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.dangerStrong)

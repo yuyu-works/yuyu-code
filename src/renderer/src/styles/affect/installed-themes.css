@@ -208,10 +208,6 @@
   --ui-xcc-tag: var(--danger);
   --ui-xcc-tag-bg: color-mix(in srgb, var(--danger) 10%, transparent);
 }
-[data-installed-theme] .ui-xcc [data-tone='amber'] {
-  --ui-xcc-tag: var(--warning);
-  --ui-xcc-tag-bg: color-mix(in srgb, var(--warning) 10%, transparent);
-}
 [data-installed-theme] .ui-xcc [data-tone='green'] {
   --ui-xcc-tag: var(--success);
   --ui-xcc-tag-bg: color-mix(in srgb, var(--success) 10%, transparent);

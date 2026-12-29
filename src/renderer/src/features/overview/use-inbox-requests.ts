@@ -9,11 +9,10 @@ import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
-import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
-import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -259,11 +258,11 @@ export function inboxHostOpened(hostId: string | null): void {
   const cachedIds = Object.keys(useInboxRequestsStore.getState().bySession)
   const affected = new Set<string>()
   for (const summary of waitingSessionSummaries(sessions)) {
-    if (hostOfPath(summary.projectPath) === hostId) affected.add(summary.id)
+    if (hostOfSession(summary) === hostId) affected.add(summary.id)
   }
   for (const id of cachedIds) {
     const summary = sessions[id]
-    if (!summary || hostOfPath(summary.projectPath) === hostId) affected.add(id)
+    if (!summary || hostOfSession(summary) === hostId) affected.add(id)
   }
   if (affected.size > 0) {
     useInboxRequestsStore.getState().invalidateSessions([...affected], { clearBucket: false })
@@ -311,7 +310,7 @@ function hostKeyFor(
   summary: SessionSummary,
   hostsStatus: ReturnType<typeof useHostsStore.getState>['status'],
 ): string {
-  const hostId = hostOfPath(summary.projectPath)
+  const hostId = hostOfSession(summary)
   if (!hostId) return 'local'
   const remote = hostsStatus?.hosts?.find((h) => h.id === hostId)
   return remote && !isAway(remote.connection) ? 'online' : 'away'
@@ -368,17 +367,30 @@ export function useInboxRequests(
     }
     for (let i = 0; i < waitingSessions.length; i++) {
       const summary = waitingSessions[i]!
+      const summaryHost = hostOfSession(summary)
       const bucket = buckets[summary.id]
       const replicaState = waitingReplicaStates[i]
       if (bucket) {
         for (const rawEntry of bucket.entries) {
           const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
-          if (liveEntry.kind === 'bot_work_request') ids.add(liveEntry.workSessionId)
+          if (liveEntry.kind === 'bot_work_request') {
+            const workId = sessionKeyForHost(
+              liveEntry.workSessionId,
+              resolveRecordTargetHost(summaryHost, liveEntry.workHostId),
+            )
+            if (workId) ids.add(workId)
+          }
         }
       }
       if (replicaState) {
         for (const entry of waitingEntriesOfReplica(replicaState)) {
-          if (entry.kind === 'bot_work_request') ids.add(entry.workSessionId)
+          if (entry.kind === 'bot_work_request') {
+            const workId = sessionKeyForHost(
+              entry.workSessionId,
+              resolveRecordTargetHost(summaryHost, entry.workHostId),
+            )
+            if (workId) ids.add(workId)
+          }
         }
       }
     }
@@ -445,10 +457,14 @@ export function useInboxRequests(
           // bot_work 的工具权限由 Bot 接管或上报到 bot_main 呈现，此处仅保留非工具直审项（站点/应用/设备/控制等）。
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
           if (!isEntryWaiting(liveEntry)) continue
-          const workSummary =
+          const workId =
             liveEntry.kind === 'bot_work_request'
-              ? referencedSessions[liveEntry.workSessionId]
-              : undefined
+              ? sessionKeyForHost(
+                  liveEntry.workSessionId,
+                  resolveRecordTargetHost(hostOfSession(summary), liveEntry.workHostId),
+                )
+              : null
+          const workSummary = workId ? referencedSessions[workId] : undefined
           const item = entryToInboxItem(
             liveEntry,
             summary,
@@ -477,8 +493,14 @@ export function useInboxRequests(
           const key = `${summary.id}:${entry.id}`
           if (seenKeys.has(key)) continue
           if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
-          const workSummary =
-            entry.kind === 'bot_work_request' ? referencedSessions[entry.workSessionId] : undefined
+          const workId =
+            entry.kind === 'bot_work_request'
+              ? sessionKeyForHost(
+                  entry.workSessionId,
+                  resolveRecordTargetHost(hostOfSession(summary), entry.workHostId),
+                )
+              : null
+          const workSummary = workId ? referencedSessions[workId] : undefined
           const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
           if (!item) continue
           seenKeys.add(item.key)
@@ -489,7 +511,7 @@ export function useInboxRequests(
 
       // A scoped reader can still link to the waiting session if the card lookup fails.
       if (addedForSession === 0 && (!bucket?.loaded || (scoped && bucket.error))) {
-        const hostId = hostOfPath(summary.projectPath)
+        const hostId = hostOfSession(summary)
         items.push({
           source: 'loading',
           key: `loading:${summary.id}`,

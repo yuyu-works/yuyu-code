@@ -3,6 +3,7 @@
 // - Pinned top BotAVSegmentedBar (Tasks | Memory | Files) with fox-orange attention badges.
 // - Contextual trailing Liquid Glass action (history -> Work record on Tasks, + on Memory, + on Files).
 
+import { defaultBotAvatar } from '@yuyu/kit';
 import type { BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -35,7 +36,7 @@ export struct BotPanelPage {
   @Prop topInset: number = 0;
 
   onBack: () => void = () => {};
-  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenSession: (fullSessionId: string, entryId?: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
@@ -116,6 +117,72 @@ export struct BotPanelPage {
     ).text;
   }
 
+  // A required child prop can update before the enclosing branch unmounts.
+  // Keep its initial value only for that teardown, never for actions.
+  @Builder
+  private ShowBotTasksView(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotTasksView({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        openRequestId: this.requestShown ? '' : this.requestId,
+        onRequestShown: (): void => { this.requestShown = true; },
+        onOpenSession: (fid: string): void => this.onOpenSession(fid),
+        onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
+        onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
+        onOpenWorkRecord: (hId: string, bId: string): void => this.onOpenWorkRecord(hId, bId),
+        onOpenArtifactLink: (rawUrl: string): void => {
+          if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotMemoryView(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotMemoryView({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        addTrigger: this.memoryAddTrigger,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onOpenHostMemory: (hId: string): void => this.onOpenHostMemory(hId),
+        onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
+        onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
+        onOpenSession: (fid: string, entryId: string): void => this.onOpenSession(fid, entryId),
+        onWriteCapabilityChanged: (canWrite: boolean): void => { this.botMemoryWritable = canWrite; },
+        onOpenArtifactLink: (rawUrl: string): void => {
+          if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+        },
+      });
+    }
+  }
+
+  @Builder
+  private ShowBotSpaceView(initial: BotView | undefined) {
+    if (initial !== undefined) {
+      BotSpaceView({
+        store: this.store,
+        hostId: this.hostId,
+        bot: this.liveBot() ?? initial,
+        uploadTrigger: this.spaceUploadTrigger,
+        palette: this.palette,
+        lang: this.lang(),
+        isDark: this.isDark,
+        onOpenArtifactLink: (rawUrl: string): void => {
+          if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+        },
+      });
+    }
+  }
+
   build() {
     Column({ space: 0 }) {
       // Top bar: Back + compact Bot identity + contextual action + Settings
@@ -142,20 +209,20 @@ export struct BotPanelPage {
         if (this.liveBot() !== undefined) {
           Row({ space: 8 }) {
             BotAvatarView({
-              avatar: this.liveBot()!.avatar,
+              avatar: this.liveBot()?.avatar ?? defaultBotAvatar(),
               avatarSize: 22,
-              fallbackName: this.liveBot()!.name,
+              fallbackName: this.liveBot()?.name ?? '',
               botHostId: this.hostId,
-              botId: this.liveBot()!.id,
-              botUpdatedAt: this.liveBot()!.updatedAt,
-              customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot()!.id),
+              botId: this.botId,
+              botUpdatedAt: this.liveBot()?.updatedAt ?? 0,
+              customImageUrl: this.store.botAvatarUrl(this.hostId, this.botId),
               palette: this.palette,
               isDark: this.isDark,
               quiet: true,
               reduceMotion: this.store.reduceMotion,
             });
             Column({ space: 1 }) {
-              Text(this.liveBot()!.name)
+              Text(this.liveBot()?.name ?? '')
                 .fontSize(scaledFont(15.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink)
@@ -292,62 +359,19 @@ export struct BotPanelPage {
         .justifyContent(FlexAlign.Center);
       } else if (this.activeTab === 'tasks') {
         Column() {
-          BotTasksView({
-            store: this.store,
-            hostId: this.hostId,
-            bot: this.liveBot()!,
-            palette: this.palette,
-            lang: this.lang(),
-            isDark: this.isDark,
-            openRequestId: this.requestShown ? '' : this.requestId,
-            onRequestShown: (): void => { this.requestShown = true; },
-            onOpenSession: (fid: string): void => this.onOpenSession(fid),
-            onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
-            onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
-            onOpenWorkRecord: (hId: string, bId: string): void => this.onOpenWorkRecord(hId, bId),
-            onOpenArtifactLink: (rawUrl: string): void => {
-              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
-            },
-          });
+          this.ShowBotTasksView(this.liveBot());
         }
         .layoutWeight(1)
         .width('100%');
       } else if (this.activeTab === 'memory') {
         Column() {
-          BotMemoryView({
-            store: this.store,
-            hostId: this.hostId,
-            bot: this.liveBot()!,
-            addTrigger: this.memoryAddTrigger,
-            palette: this.palette,
-            lang: this.lang(),
-            isDark: this.isDark,
-            onOpenHostMemory: (hId: string): void => this.onOpenHostMemory(hId),
-            onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
-            onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
-            onOpenSession: (fid: string): void => this.onOpenSession(fid),
-            onWriteCapabilityChanged: (canWrite: boolean): void => { this.botMemoryWritable = canWrite; },
-            onOpenArtifactLink: (rawUrl: string): void => {
-              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
-            },
-          });
+          this.ShowBotMemoryView(this.liveBot());
         }
         .layoutWeight(1)
         .width('100%');
       } else {
         Column() {
-          BotSpaceView({
-            store: this.store,
-            hostId: this.hostId,
-            bot: this.liveBot()!,
-            uploadTrigger: this.spaceUploadTrigger,
-            palette: this.palette,
-            lang: this.lang(),
-            isDark: this.isDark,
-            onOpenArtifactLink: (rawUrl: string): void => {
-              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
-            },
-          });
+          this.ShowBotSpaceView(this.liveBot());
         }
         .layoutWeight(1)
         .width('100%');

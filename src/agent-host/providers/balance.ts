@@ -103,7 +103,10 @@ async function fetchBalanceJson(
     return {
       ok: false,
       status: response.status,
-      error: `Balance request failed (HTTP ${response.status}).`,
+      error:
+        response.status >= 300 && response.status < 400
+          ? 'Blocked redirect from the balance endpoint.'
+          : `Balance request failed (HTTP ${response.status}).`,
     }
   }
   const text = await readLimited(response, MAX_BALANCE_BYTES)

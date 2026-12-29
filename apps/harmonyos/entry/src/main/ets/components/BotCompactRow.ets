@@ -5,13 +5,15 @@ import {
   botActiveChannels,
   botManagedProjectsSummary,
   botSortTimestamp,
+  buildPinMenuModel,
 } from '@yuyu/kit';
-import type { BotChannelView, BotStatus, BotView } from '@yuyu/kit';
+import type { BotChannelView, BotContactSubtitle, BotStatus, BotView, PinMenuModel } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { botPauseActionKey } from '../state/BotActionFeedback';
 import type { ThemePalette } from '../theme/Palette';
+import { pinStrings } from '../theme/PinStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
-import { botV2Strings } from '../theme/BotV2Strings';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { scaledFont } from '../theme/Typography';
 import { formatRelativeClock } from '../pages/HomeSessionsTab';
@@ -34,6 +36,7 @@ export struct BotCompactRow {
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
   @Prop ownerTab: number = -1;
+  @Prop dayStartMs: number = 0;
   onOpen: () => void = () => {};
   onEdit: () => void = () => {};
   onEditProjects: () => void = () => {};
@@ -64,6 +67,32 @@ export struct BotCompactRow {
     return this.store.botAvatarUrl(this.bot.hostId, this.bot.id);
   }
 
+  private subtitle(): BotContactSubtitle {
+    const nowMs = this.dayStartMs > 0 ? this.dayStartMs : Date.now();
+    return botContactSubtitle(
+      this.bot,
+      this.store.requestsForBot(this.bot.hostId, this.bot.id),
+      this.strings.language,
+      nowMs,
+    );
+  }
+
+  private pinMenuModel(): PinMenuModel {
+    return buildPinMenuModel({
+      kind: 'bot',
+      currentScope: this.store.effectiveBotPinScope(this.bot.hostId, this.bot.id),
+      showComputerPlace: this.store.showsComputerPinPlace(),
+      supportsSidebarPins: this.store.hostSupportsSidebarPins(this.bot.hostId),
+      hostName: this.hostName(),
+      pinnable: true,
+    });
+  }
+
+  private pinMenuOpensPlaces(): boolean {
+    const m = this.pinMenuModel();
+    return !m.singlePlace || (!m.showUnpin && m.options.length === 1 && m.options[0].disabled);
+  }
+
   @Builder
   private ContextMenu() {
     Menu() {
@@ -77,21 +106,29 @@ export struct BotCompactRow {
           .onClick((): void => this.onTogglePersonal());
       }
       if (this.showPinAction) {
-        MenuItem({
-          content: this.isPinned
-            ? botV2Strings(this.strings.language).unpinAction
-            : botV2Strings(this.strings.language).pinAction,
-        })
-          .onClick((): void => this.onTogglePin());
+        if (this.pinMenuOpensPlaces()) {
+          MenuItem({
+            content: pinStrings(this.strings.language).pinAction,
+            labelInfo: '›',
+          })
+            .onClick((): void => this.onTogglePin());
+        } else {
+          MenuItem({
+            content: this.pinMenuModel().showUnpin
+              ? pinStrings(this.strings.language).unpinAction
+              : pinStrings(this.strings.language).pinAction,
+          })
+            .onClick((): void => this.onTogglePin());
+        }
       }
       MenuItem({
         content: this.bot.paused
           ? botStrings(this.strings.language).resumeBot
           : botStrings(this.strings.language).pauseBot,
       })
-        .enabled(this.hostConnected())
+        .enabled(this.hostConnected() && !this.store.isBotActionBusy(botPauseActionKey(this.bot.hostId, this.bot.id)))
         .onClick((): void => {
-          void this.store.setBotPaused(this.bot.hostId, this.bot.id, !this.bot.paused).catch(() => {});
+          void this.store.toggleBotPausedAction(this.bot.hostId, this.bot.id, !this.bot.paused, this.strings.language);
         });
       if (this.showEditActions) {
         MenuItem({ content: botStrings(this.strings.language).managedProjects })
@@ -140,9 +177,9 @@ export struct BotCompactRow {
             Text(personalAgentCopy(this.strings.language).assistantBadge)
               .fontSize(scaledFont(11, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
-              .backgroundColor(this.palette.controlTint)
+              .backgroundColor(this.palette.subtle)
               .borderRadius(999);
           }
 
@@ -174,13 +211,12 @@ export struct BotCompactRow {
         // Line 2: Status subtitle + approval red badge or working indicator
         Row({ space: 8 }) {
           Text() {
-            if (botContactSubtitle(this.bot, this.store.requestsForBot(this.bot.hostId, this.bot.id), this.strings.language).prefix !== null) {
-              Span(`[${botContactSubtitle(this.bot, this.store.requestsForBot(this.bot.hostId, this.bot.id), this.strings.language).prefix}] `)
+            if (this.subtitle().prefix !== null) {
+              Span(`[${this.subtitle().prefix}] `)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(botContactSubtitle(this.bot, this.store.requestsForBot(this.bot.hostId, this.bot.id), this.strings.language).attention
-                  ? this.palette.att : this.palette.ink2);
+                .fontColor(this.subtitle().attention ? this.palette.att : this.palette.ink2);
             }
-            Span(botContactSubtitle(this.bot, this.store.requestsForBot(this.bot.hostId, this.bot.id), this.strings.language).text)
+            Span(this.subtitle().text)
               .fontColor(this.palette.ink3);
           }
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -196,7 +232,7 @@ export struct BotCompactRow {
               .padding({ left: 6, right: 6 })
               .constraintSize({ minWidth: 20, minHeight: 20 })
               .textAlign(TextAlign.Center)
-              .backgroundColor(this.palette.dangerStrong)
+              .backgroundColor(this.palette.attDot)
               .borderRadius(999);
           } else if (this.bot.activeCount > 0 || this.bot.status === 'running') {
             TurnDots({

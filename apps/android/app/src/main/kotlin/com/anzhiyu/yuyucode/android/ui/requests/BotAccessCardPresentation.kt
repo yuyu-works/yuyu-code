@@ -36,8 +36,7 @@ internal fun buildBotTargetAccessCardSummary(
     val handoff = entry.handoff
     if (handoff != null) {
         val targetBot = handoff.targetLabel.ifBlank { YuyuStrings.t("Bot") }
-        val text = handoff.text.trim().takeIf { it.isNotEmpty() }
-            ?: entry.reason.trim().takeIf { it.isNotEmpty() }
+        val text = handoff.text.takeIf { it.isNotBlank() }
         val extraReason = entry.reason.trim()
             .takeIf { it.isNotEmpty() && it != handoff.text.trim() }
             ?.let(::visibleRequestText)

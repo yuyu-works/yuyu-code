@@ -3,6 +3,9 @@
 
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
+import { providerErrorRedactor } from '../providers/headers'
+import { isCodexConfigWarningMessage } from './config-warning'
+import { isRecord } from './configured-mcp'
 import type { RequestId } from './protocol'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 
@@ -55,9 +58,24 @@ const LF = 0x0a
 const CR = 0x0d
 
 interface Pending {
+  privateConfig?: (message: string) => string
   resolve(value: unknown): void
   reject(error: Error): void
   cleanup?(): void
+}
+
+function collectRelaySecrets(config: unknown, secrets: Set<string>): void {
+  if (!isRecord(config) || !isRecord(config.model_providers)) return
+  for (const provider of Object.values(config.model_providers)) {
+    if (!isRecord(provider)) continue
+    const headers = isRecord(provider.http_headers) ? Object.values(provider.http_headers) : []
+    for (const value of [provider.experimental_bearer_token, ...headers]) {
+      if (typeof value !== 'string' || !value) continue
+      secrets.add(value)
+      const bearer = /^Bearer\s+(.+)$/i.exec(value)
+      if (bearer) secrets.add(bearer[1])
+    }
+  }
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -390,8 +408,10 @@ export function messageStream(transport: AgentTransport): { stream: RpcStream; c
 }
 
 export class RpcPeer {
+  private readonly relaySecrets = new Set<string>()
+  private readonly configReads = new Set<RequestId>()
   private readonly pending = new Map<RequestId, Pending>()
-  private readonly served = new Map<string, AbortController>()
+  private readonly served = new Map<RequestId, AbortController>()
   private readonly channel: RpcChannel
   private nextId = 1
   private ended = false
@@ -418,6 +438,38 @@ export class RpcPeer {
 
   get isClosed(): boolean {
     return this.ended
+  }
+
+  /** A config read exposes native routes. Thread overrides can also contain credentials. */
+  private configRedactor(id: RequestId, method: string, params: unknown): Pending['privateConfig'] {
+    if (method === 'config/read') {
+      this.configReads.add(id)
+      return () => t('codex.unknownError')
+    }
+    if (!isRecord(params) || !isRecord(params.config) || !isRecord(params.config.model_providers)) {
+      return
+    }
+    collectRelaySecrets(params.config, this.relaySecrets)
+    return providerErrorRedactor(null, {}, true, this.relaySecrets)
+  }
+
+  private isPrivateWarning(method: string, params: unknown): boolean {
+    // The server can echo a value before the config response identifies it as a secret.
+    if (this.configReads.size) {
+      if (method === 'configWarning') return true
+      const message = isRecord(params) ? params.message : null
+      if (typeof message === 'string' && isCodexConfigWarningMessage(message)) return true
+      for (const id of this.configReads) {
+        if (this.pending.has(id)) return true
+      }
+    }
+    const text = JSON.stringify(params)
+    if (!text) return false
+    if (/experimental_bearer_token|http_headers/i.test(text)) return true
+    for (const secret of this.relaySecrets) {
+      if (text.includes(JSON.stringify(secret).slice(1, -1))) return true
+    }
+    return false
   }
 
   request<T>(
@@ -448,15 +500,21 @@ export class RpcPeer {
         }
         signal.addEventListener('abort', onAbort, { once: true })
       }
+      const redact = this.configRedactor(id, method, params)
       this.pending.set(id, {
+        privateConfig: redact,
         resolve: resolve as (value: unknown) => void,
         reject,
         cleanup,
       })
       try {
-        this.send({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })
+        this.send(
+          { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) },
+          redact ? { id, method } : undefined,
+        )
       } catch (error) {
         this.pending.delete(id)
+        this.configReads.delete(id)
         cleanup()
         reject(error)
       }
@@ -470,8 +528,9 @@ export class RpcPeer {
 
   /** Aborts the server's request `id`, which it no longer waits for. */
   withdraw(id: RequestId): boolean {
-    const served = this.served.get(String(id))
+    const served = this.served.get(id)
     if (!served) return false
+    this.served.delete(id)
     served.abort(new Error('The request was withdrawn'))
     return true
   }
@@ -481,9 +540,9 @@ export class RpcPeer {
     this.finish()
   }
 
-  private send(message: unknown): void {
+  private send(message: unknown, traffic = message): void {
     if (this.ended) return
-    this.handlers.traffic('out', message)
+    this.handlers.traffic('out', traffic)
     try {
       const pending = this.channel.write(message)
       void Promise.resolve(pending).catch(() => this.finish())
@@ -505,7 +564,6 @@ export class RpcPeer {
   }
 
   private receive(message: unknown): void {
-    this.handlers.traffic('in', message)
     if (typeof message !== 'object' || message === null || Array.isArray(message)) return
     const { id, method, params, result, error } = message as {
       id?: RequestId
@@ -515,21 +573,43 @@ export class RpcPeer {
       error?: { code?: unknown; message?: unknown; data?: unknown }
     }
     if (typeof method === 'string') {
+      if (
+        (method === 'configWarning' || method === 'warning' || method === 'deprecationNotice') &&
+        this.isPrivateWarning(method, params)
+      ) {
+        return
+      }
+      this.handlers.traffic('in', message)
       if (id === undefined || id === null) this.handlers.notification(method, params)
       else void this.serve(id, method, params)
       return
     }
     if (id === undefined || id === null) return
+    // A timed-out read may still produce warnings and a late reply on this channel.
+    if (this.configReads.delete(id) && isRecord(result)) {
+      // A subsequent read also covers native credentials if an earlier read never replied.
+      for (const read of this.configReads) {
+        if (!this.pending.has(read)) this.configReads.delete(read)
+      }
+      collectRelaySecrets(result.config, this.relaySecrets)
+      if (Array.isArray(result.layers)) {
+        for (const layer of result.layers) {
+          if (isRecord(layer)) collectRelaySecrets(layer.config, this.relaySecrets)
+        }
+      }
+    }
     const pending = this.pending.get(id)
     if (!pending) return
+    this.handlers.traffic('in', pending.privateConfig ? { id } : message)
     this.pending.delete(id)
     pending.cleanup?.()
     if (error) {
+      const detail = typeof error.message === 'string' ? error.message : t('codex.unknownError')
       pending.reject(
         new RpcError(
           typeof error.code === 'number' ? error.code : INTERNAL_ERROR,
-          typeof error.message === 'string' ? error.message : t('codex.unknownError'),
-          error.data,
+          pending.privateConfig ? pending.privateConfig(detail) : detail,
+          pending.privateConfig ? undefined : error.data,
         ),
       )
     } else {
@@ -538,8 +618,10 @@ export class RpcPeer {
   }
 
   private async serve(id: RequestId, method: string, params: unknown): Promise<void> {
+    // A replay of an outstanding request must leave the original prompt and reply intact.
+    if (this.served.has(id)) return
     const abort = new AbortController()
-    this.served.set(String(id), abort)
+    this.served.set(id, abort)
     try {
       const result = await this.handlers.request(method, params, id, abort.signal)
       if (!abort.signal.aborted) this.send({ jsonrpc: '2.0', id, result })
@@ -551,7 +633,8 @@ export class RpcPeer {
       }
       this.send({ jsonrpc: '2.0', id, error: { code, message: (error as Error).message } })
     } finally {
-      this.served.delete(String(id))
+      // A withdrawn request can finish after its ID has been reused.
+      if (this.served.get(id) === abort) this.served.delete(id)
     }
   }
 
@@ -563,6 +646,8 @@ export class RpcPeer {
       pending.reject(new RpcClosed())
     }
     this.pending.clear()
+    this.configReads.clear()
+    this.relaySecrets.clear()
     for (const served of this.served.values()) served.abort(new RpcClosed())
     this.served.clear()
     this.channel.close()

@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.search
+import com.anzhiyu.yuyucode.android.ui.common.findCaseInsensitiveMatchSpans
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -85,9 +86,11 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.WorkflowSegmentedRing
+import com.anzhiyu.yuyucode.android.ui.home.cards.homeCardsEnabled
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.formatRelativeClock
 import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindShortName
 import com.anzhiyu.yuyucode.android.ui.home.projectDisplayName
 import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
 import com.anzhiyu.yuyucode.kit.client.artifacts
@@ -332,8 +335,9 @@ fun SearchScreen(
     }
 
     // 构造全量本地设置索引（包含本机设置 + 每台电脑管理入口）
-    val settingsIndex = remember(ui.hosts, hostStates, langVersion) {
-        buildSettingsIndex(ui.hosts, hostStates)
+    val showHomeLists = homeCardsEnabled()
+    val settingsIndex = remember(ui.hosts, hostStates, langVersion, showHomeLists) {
+        buildSettingsIndex(ui.hosts, hostStates, showHomeLists)
     }
 
     // 最近打开会话（空查询时展示）
@@ -521,7 +525,7 @@ fun SearchScreen(
                 if (searchingRemote) {
                     DotMatrix(
                         size = 15.dp,
-                        color = colors.control,
+                        color = colors.ink3,
                     )
                 } else if (query.isNotEmpty()) {
                     Box(
@@ -733,7 +737,7 @@ fun SearchScreen(
                         ) {
                             DotMatrix(
                                 size = 13.dp,
-                                color = colors.control,
+                                color = colors.ink3,
                             )
                             Text(
                                 text = YuyuStrings.tf("Indexing conversations (%lld/%lld)…", idx.done, idx.total),
@@ -1145,8 +1149,10 @@ private fun SearchArtifactRow(
         ArtifactKind.DOCUMENT -> YuyuIcon.Doc
         ArtifactKind.SLIDES -> YuyuIcon.Slides
         ArtifactKind.SHEET -> YuyuIcon.Table
+        ArtifactKind.DIAGRAM -> YuyuIcon.Flowchart
         ArtifactKind.CANVAS -> YuyuIcon.Layers
-        ArtifactKind.WEB -> YuyuIcon.Artifacts
+        ArtifactKind.WEB -> YuyuIcon.Globe
+        ArtifactKind.UNKNOWN -> YuyuIcon.Artifacts
     }
     Row(
         modifier = Modifier
@@ -1174,6 +1180,7 @@ private fun SearchArtifactRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val sub = buildList {
+                add(artifactKindShortName(item.artifact.kind))
                 if (showHost) add(item.hostName)
                 add("v${item.artifact.version}")
                 if (item.artifact.project.isNotBlank()) add(item.artifact.project.substringAfterLast('/'))
@@ -1341,25 +1348,20 @@ internal fun buildHighlightedText(
 ): AnnotatedString {
     val tokens = query.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
     if (tokens.isEmpty() || text.isEmpty()) return AnnotatedString(text)
-    val lower = text.lowercase()
+    val spans = findCaseInsensitiveMatchSpans(text, tokens, Locale.getDefault())
+    if (spans.isEmpty()) return AnnotatedString(text)
     return buildAnnotatedString {
         append(text)
-        for (token in tokens) {
-            val needle = token.lowercase()
-            var start = 0
-            while (start < lower.length) {
-                val idx = lower.indexOf(needle, start)
-                if (idx < 0) break
-                addStyle(
-                    style = SpanStyle(
-                        background = highlightColor,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    start = idx,
-                    end = idx + needle.length,
-                )
-                start = idx + needle.length
-            }
+        val style = SpanStyle(
+            background = highlightColor,
+            fontWeight = FontWeight.SemiBold,
+        )
+        for (span in spans) {
+            addStyle(
+                style = style,
+                start = span.start,
+                end = span.end,
+            )
         }
     }
 }
@@ -1367,6 +1369,7 @@ internal fun buildHighlightedText(
 private fun buildSettingsIndex(
     hosts: List<HostModel>,
     hostStates: Map<String, HostUiState>,
+    showHomeLists: Boolean,
 ): List<SettingIndexEntry> = buildList {
     // 手机本机设置页索引
     add(
@@ -1395,6 +1398,16 @@ private fun buildSettingsIndex(
             title = YuyuStrings.t("Appearance"),
             subtitle = YuyuStrings.t("You › Theme, dark mode and text size"),
             keywords = listOf("appearance", "theme", "dark", "light", "font", "text size", "外观", "深色", "字号"),
+            icon = YuyuIcon.Appearance,
+            route = AppRoute.YouPage(YouSubPage.Appearance),
+        ),
+    )
+    if (showHomeLists) add(
+        SettingIndexEntry(
+            id = "set/home-sessions",
+            title = YuyuStrings.t("Sessions on Home"),
+            subtitle = YuyuStrings.t("Show at most") + " · " + YuyuStrings.t("Show when shortened"),
+            keywords = listOf("appearance", "home", "sessions", "bot", "project", "外观", "首页", "会话", "项目", "收短", "展开"),
             icon = YuyuIcon.Appearance,
             route = AppRoute.YouPage(YouSubPage.Appearance),
         ),

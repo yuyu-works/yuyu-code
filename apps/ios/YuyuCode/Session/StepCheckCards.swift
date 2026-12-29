@@ -82,6 +82,7 @@ struct StepCheckCard: View {
   let tool: ToolEntry
   let kind: StepCheck
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = true
 
   private var host: HostModel { model.host }
@@ -114,7 +115,7 @@ struct StepCheckCard: View {
     let name = ToolName.of(tool, projectPath: model.folder, session: host.sessionTitle)
     let time = model.duration(of: .tool(tool)).map(StepTime.text)
     return Button {
-      open.toggle()
+      openInPlace { open.toggle() }
     } label: {
       HStack(spacing: WorkMetrics.gap) {
         Image(icon: .chevronRight)
@@ -145,14 +146,23 @@ struct StepCheckCard: View {
 
   private func report(_ call: StepCall) -> some View {
     let outcome = call.text("outcome")
+    // A call that asks the person hands in no outcome: the card is the question.
+    let question = call.text("waiting_for_user")
     let lines =
       StepCall.lines(call.result["checks"])?.filter { !($0.ok && $0.check == "step_open") }
       .map { ($0.ok, reportText($0, outcome: outcome)) }
       ?? call.listed.map { ($0.0, host.formatProviderChoicesInText($0.1)) }
+    let title =
+      question != nil
+      ? String(localized: "Step waiting for a reply", defaultValue: "Waiting for you")
+      : outcome.map { String(localized: "Report · \($0)") } ?? String(localized: "Report")
     return StepCheckShell(
-      title: outcome.map { String(localized: "Report · \($0)") } ?? String(localized: "Report"),
-      accepted: call.accepted, next: nextLine(call, retry: .report), answer: call.answer
+      title: title, accepted: call.accepted, pill: question == nil || !call.accepted,
+      next: nextLine(call, retry: .report), answer: call.answer
     ) {
+      if let question {
+        MarkdownText(markdown: question, font: Typography.scaled(14, relativeTo: .callout))
+      }
       StepCheckList(lines: lines)
     }
   }
@@ -227,7 +237,7 @@ struct StepCheckCard: View {
 
   private func pickHead(_ item: Pick, several: Bool) -> some View {
     let names = host.pickNames(item.pick)
-    let rest = [names.model, names.effort].compactMap(\.self).joined(separator: " · ")
+    let rest = [names.model?.words, names.effort].compactMap(\.self).joined(separator: " · ")
     return HStack(alignment: .firstTextBaseline, spacing: 7) {
       AgentMark(item.pick.agentId, size: 16).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
       Text(host.agentName(item.pick.agentId))
@@ -256,7 +266,8 @@ struct StepCheckCard: View {
     case "agent": return String(localized: "\(who) is there and on")
     case "allowed": return String(localized: "Auto can pick \(who)")
     case "model":
-      return names.model.map { String(localized: "\(who) lists \($0)") } ?? String(localized: "\(who) lists the model")
+      return names.model.map { String(localized: "\(who) lists \($0.words)") }
+        ?? String(localized: "\(who) lists the model")
     case "effort":
       return names.effort.map { String(localized: "\($0) is one of its efforts") }
         ?? String(localized: "It takes the effort")
@@ -294,6 +305,7 @@ struct StepCheckCard: View {
         ? String(localized: "The task ends as not worth doing.") : String(localized: "The task is done.")
     case .retry: return again
     case .stuck: return String(localized: "Refused too often: the task waits for you.")
+    case .user: return String(localized: "Reply here and the step goes on.")
     case .unknown: return nil
     }
   }
@@ -304,6 +316,8 @@ struct StepCheckCard: View {
 private struct StepCheckShell<Content: View>: View {
   let title: String
   let accepted: Bool
+  /// False where neither word fits, as on a question the step waits with.
+  var pill = true
   let next: String?
   let answer: String
   @ViewBuilder var content: Content
@@ -318,7 +332,7 @@ private struct StepCheckShell<Content: View>: View {
           .foregroundStyle(Palette.threadInk)
           .lineLimit(2)
         Spacer(minLength: 4)
-        Pill(accepted ? Text("Accepted") : Text("Refused"), tone: accepted ? .ok : .bad)
+        if pill { Pill(accepted ? Text("Accepted") : Text("Refused"), tone: accepted ? .ok : .bad) }
       }
       content
       if let next {

@@ -34,7 +34,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,18 +51,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -74,6 +69,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.system.copySensitiveText
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -83,8 +79,6 @@ import com.anzhiyu.yuyucode.android.theme.ThemeStore
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
-import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
-import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
@@ -101,8 +95,6 @@ import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
-import com.anzhiyu.yuyucode.kit.client.marketConnect
-import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketSearch
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
@@ -125,11 +117,9 @@ import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
 import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.CommunityListing
-import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.InstalledTheme
 import com.anzhiyu.yuyucode.kit.model.MarketCatalog
-import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
 import com.anzhiyu.yuyucode.kit.model.MarketPublished
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
@@ -149,14 +139,6 @@ import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 
-/** Device-code OAuth modal payload for reconnect from Installed. */
-private data class DeviceAuthSession(
-    val serverId: String,
-    val title: String,
-    val device: ConnectStart.Device,
-    val pendingLogin: PendingMcpLoginHandle,
-)
-
 /** MCP import/paste modal payload. */
 private data class McpImportSheetState(
     val rows: List<McpDiscoveryRow>,
@@ -170,14 +152,12 @@ private class MarketplaceModalState {
     var installFlowStage by mutableStateOf<McpInstallFlowStage?>(null)
     var bundlePlan by mutableStateOf<Pair<CommunityItem, BundlePlan>?>(null)
     var pluginPlan by mutableStateOf<PluginPlan?>(null)
-    var deviceAuth by mutableStateOf<DeviceAuthSession?>(null)
     var showAddMenu by mutableStateOf(false)
     var addSheetMode by mutableStateOf<String?>(null)
     var showFolderAddSheet by mutableStateOf(false)
     var showImportAgentsSheet by mutableStateOf(false)
     var importSheetState by mutableStateOf<McpImportSheetState?>(null)
     var terminalSheetAction by mutableStateOf<TerminalSheetAction?>(null)
-    var confirmUrl by mutableStateOf<String?>(null)
     var snackbarState by mutableStateOf<Pair<String, (() -> Unit)?>?>(null)
     var skillAgentsTargetId by mutableStateOf<String?>(null)
     var themeConflict by mutableStateOf<ThemeConflictPrompt?>(null)
@@ -433,21 +413,6 @@ fun MarketplaceScreen(
             val obj = raw.payload as? JsonObject ?: return@collect
             MarketConnectionChange.fromEvent(obj)?.let { change ->
                 marketStore.applyConnectionChange(change.serverId, change.connection)
-                val active = modals.deviceAuth
-                if (active != null && active.serverId == change.serverId) {
-                    when (val conn = change.connection) {
-                        is MarketConnection.Connected -> {
-                            active.pendingLogin.markCompleted()
-                            modals.deviceAuth = null
-                            app.showToast(YuyuStrings.tf("%@ connected", active.title))
-                        }
-                        is MarketConnection.Error -> {
-                            marketStore.update { it.copy(error = change.error ?: conn.message) }
-                            modals.deviceAuth = null
-                        }
-                        else -> Unit
-                    }
-                }
                 return@collect
             }
             McpCheckChange.fromEvent(obj)?.let { change ->
@@ -463,81 +428,6 @@ fun MarketplaceScreen(
                     .getOrDefault(marketStore.state.value.installedPlugins)
                 marketStore.update { it.copy(installedPlugins = refreshedPlugins) }
             }
-        }
-    }
-
-    // Device-code polling fallback for Installed reconnect
-    LaunchedEffect(modals.deviceAuth?.device?.loginId) {
-        val active = modals.deviceAuth ?: return@LaunchedEffect
-        while (isActive) {
-            delay(2500L)
-            val refreshed = runCatching { activeHost.client.marketConnections() }.getOrNull() ?: continue
-            marketStore.update { it.copy(connections = refreshed) }
-            if (refreshed[active.serverId] is MarketConnection.Connected) {
-                active.pendingLogin.markCompleted()
-                modals.deviceAuth = null
-                app.showToast(YuyuStrings.tf("%@ connected", active.title))
-                break
-            }
-        }
-    }
-
-    fun startOAuthConnect(serverId: String, title: String) {
-        val srv = settings.mcp.firstOrNull { it.id == serverId }
-        val agentsText = srv?.let { formatAgentScopeSummary(it.agents, agentNames) }
-            ?: YuyuStrings.t("All your agents")
-        val domain = extractOAuthDisplayDomain(serverUrl = srv?.spec?.url, fallback = title)
-        // 浏览器 OAuth 需在主机打开回调，先展示统一确认弹窗（主按钮“在 <电脑> 上继续”）
-        if (srv?.spec?.oauthFlow == "browser") {
-            modals.installFlowStage = McpInstallFlowStage.ConfirmSignIn(
-                serverId = serverId,
-                title = title,
-                domain = domain,
-                agentSummary = agentsText,
-                isExpired = connections[serverId] is MarketConnection.NeedsReconnect,
-            )
-            return
-        }
-        scope.launch {
-            runCatching { activeHost.client.marketConnect(serverId, openOnHost = true) }
-                .onSuccess { start ->
-                    when (start) {
-                        is ConnectStart.Device -> modals.deviceAuth = DeviceAuthSession(
-                            serverId = serverId,
-                            title = title,
-                            device = start,
-                            pendingLogin = PendingMcpLoginHandle(
-                                loginId = start.loginId,
-                                dispatchCancel = activeHost::cancelMarketConnect,
-                            ),
-                        )
-                        is ConnectStart.Browser -> {
-                            modals.installFlowStage = McpInstallFlowStage.WaitingBrowser(
-                                serverId = serverId,
-                                title = title,
-                                loginId = start.loginId,
-                                authUrl = start.url,
-                                domain = extractOAuthDisplayDomain(
-                                    authUrl = start.url,
-                                    serverUrl = srv?.spec?.url,
-                                    fallback = title,
-                                ),
-                                agentSummary = agentsText,
-                                openedOnHost = start.openedOnHost,
-                                isInstallFlow = false,
-                            )
-                        }
-                        is ConnectStart.Open -> {
-                            val refreshedConnections = runCatching { activeHost.client.marketConnections() }
-                                .getOrDefault(marketStore.state.value.connections)
-                            marketStore.update { it.copy(connections = refreshedConnections) }
-                            app.showToast(YuyuStrings.tf("%@ connected", title))
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    marketStore.showFailure(err, YuyuStrings.t("Could not start sign-in"))
-                }
         }
     }
 
@@ -823,6 +713,14 @@ fun MarketplaceScreen(
         )
     }
 
+    // A section's own list starts at its top, not as far down as Discover was.
+    var shownSection by remember(activeHost.id) { mutableStateOf(expandedDiscoverSection) }
+    LaunchedEffect(activeHost.id, expandedDiscoverSection) {
+        if (shownSection == expandedDiscoverSection) return@LaunchedEffect
+        shownSection = expandedDiscoverSection
+        if (expandedDiscoverSection != null) listState.scrollToItem(0)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -926,14 +824,25 @@ fun MarketplaceScreen(
                         }
                     },
             ) {
+                // Discover's blocks bring their own space, so the rows of one card can touch.
+                val inDiscover = selectedTab == MarketTabKind.Discover
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 14.dp,
+                        bottom = if (inDiscover) 84.dp - DiscoverBlockGap else 84.dp,
+                    ),
+                    verticalArrangement = if (inDiscover) Arrangement.Top else Arrangement.spacedBy(18.dp),
                 ) {
                     if (!error.isNullOrBlank()) {
-                        item(key = "market_error_banner") { MarketBanner(text = error!!, tone = "danger") }
+                        item(key = "market_error_banner") {
+                            Box(Modifier.padding(bottom = if (inDiscover) DiscoverBlockGap else 0.dp)) {
+                                MarketBanner(text = error!!, tone = "danger")
+                            }
+                        }
                     }
 
                     when (selectedTab) {
@@ -1066,7 +975,9 @@ fun MarketplaceScreen(
                                 onHandleAttention = { row ->
                                     when (val act = row.action) {
                                         is InstalledAttentionAction.SignInMcp -> {
-                                            startOAuthConnect(act.server.id, act.server.title.ifBlank { act.server.name })
+                                            modals.installFlowStage = mcpReconnectStage(
+                                                act.server, agentNames, connections[act.server.id],
+                                            )
                                         }
                                         is InstalledAttentionAction.ReviewMcpTools -> {
                                             navigateFromMarketplace(AppRoute.McpServerDetail(activeHost.id, act.server.id))
@@ -1459,10 +1370,7 @@ private fun MarketplaceModalHost(
     onError: (String?) -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
-    val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
 
     if (modals.showHostPicker) {
         MarketHostSwitchSheet(
@@ -1518,7 +1426,9 @@ private fun MarketplaceModalHost(
     }
 
     modals.installFlowStage?.let { stage ->
+        val installedDevice = remember(modals, stage.serverId) { stage is McpInstallFlowStage.StartDevice }
         MarketMcpInstallFlowSheet(
+            installedDeviceReconnect = installedDevice,
             app = app,
             hosts = hosts,
             activeHost = activeHost,
@@ -1597,85 +1507,6 @@ private fun MarketplaceModalHost(
                 onNavigate(AppRoute.PluginHome(activeHost.id, installed.id))
             },
         )
-    }
-
-    modals.deviceAuth?.let { auth ->
-        DisposableEffect(auth.pendingLogin) {
-            onDispose {
-                auth.pendingLogin.cancelIfPending()
-            }
-        }
-        ModalBottomSheet(
-            onDismissRequest = {
-                auth.pendingLogin.cancelIfPending()
-                modals.deviceAuth = null
-            },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.card,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                YuyuIconView(icon = YuyuIcon.Github, size = 32.dp, tint = colors.ink)
-                Text(text = YuyuStrings.tf("Connect %@", auth.title), style = YuyuType.navTitle, color = colors.ink)
-                Text(
-                    text = YuyuStrings.t("Copy this one-time code, open the verification page, and authorize Kettu."),
-                    style = YuyuType.facts,
-                    color = colors.ink3,
-                    textAlign = TextAlign.Center,
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.subtle)
-                        .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
-                        .clickable {
-                            clipboard.setText(AnnotatedString(auth.device.userCode))
-                            app.showToast(YuyuStrings.t("Device code copied"))
-                        }
-                        .padding(vertical = 18.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = auth.device.userCode,
-                        style = YuyuType.code.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp),
-                        color = colors.ink,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    YuyuButton(
-                        text = YuyuStrings.t("Copy code"),
-                        icon = YuyuIcon.Copy,
-                        style = YuyuButtonStyle.Subtle,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            clipboard.setText(AnnotatedString(auth.device.userCode))
-                            app.showToast(YuyuStrings.t("Device code copied"))
-                        },
-                    )
-                    YuyuButton(
-                        text = YuyuStrings.t("Open verification"),
-                        icon = YuyuIcon.External,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            clipboard.setText(AnnotatedString(auth.device.userCode))
-                            modals.confirmUrl = auth.device.verificationUri
-                        },
-                    )
-                }
-                MarketInlineLoading(YuyuStrings.t("Waiting for authorization…"))
-                Spacer(Modifier.height(8.dp))
-            }
-        }
     }
 
     modals.addSheetMode?.let { mode ->
@@ -1760,15 +1591,76 @@ private fun MarketplaceModalHost(
             },
         )
     }
+}
 
-    modals.confirmUrl?.let { url ->
-        LinkConfirmationDialog(
-            url = url,
-            onConfirm = {
-                modals.confirmUrl = null
-                openExternalUrl(context, url)
-            },
-            onDismiss = { modals.confirmUrl = null },
+@Composable
+internal fun InstalledDeviceCode(
+    app: AppModel,
+    auth: McpInstallFlowStage.WaitingDevice,
+    onOpen: () -> Unit,
+) {
+    val colors = Palette.colors
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        YuyuIconView(icon = YuyuIcon.Github, size = 32.dp, tint = colors.ink)
+        Text(text = YuyuStrings.tf("Connect %@", auth.title), style = YuyuType.navTitle, color = colors.ink)
+        Text(
+            text = YuyuStrings.t("Copy this one-time code, open the verification page, and authorize Kettu."),
+            style = YuyuType.facts,
+            color = colors.ink3,
+            textAlign = TextAlign.Center,
         )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.subtle)
+                .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
+                .clickable {
+                    copySensitiveText(context, "device-code", auth.device.userCode)
+                    app.showToast(YuyuStrings.t("Device code copied"))
+                }
+                .padding(vertical = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = auth.device.userCode,
+                style = YuyuType.code.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp),
+                color = colors.ink,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            YuyuButton(
+                text = YuyuStrings.t("Copy code"),
+                icon = YuyuIcon.Copy,
+                style = YuyuButtonStyle.Subtle,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    copySensitiveText(context, "device-code", auth.device.userCode)
+                    app.showToast(YuyuStrings.t("Device code copied"))
+                },
+            )
+            YuyuButton(
+                text = YuyuStrings.t("Open verification"),
+                icon = YuyuIcon.External,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    copySensitiveText(context, "device-code", auth.device.userCode)
+                    onOpen()
+                },
+            )
+        }
+        MarketInlineLoading(YuyuStrings.t("Waiting for authorization…"))
+        Spacer(Modifier.height(8.dp))
     }
 }

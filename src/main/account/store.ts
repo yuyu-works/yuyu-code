@@ -140,7 +140,7 @@ export async function readAccount(
   }
   const stored = read.kind === 'ok' ? parse(read.value) : null
   if (stored) return stored
-  warn(`${path} is invalid${read.kind === 'unreadable' ? `: ${read.reason}` : ''}; signed out`)
+  warn(`${path} is invalid; signed out`)
   warn(`Moved the invalid file to ${await quarantineFile(path)}`)
   return null
 }

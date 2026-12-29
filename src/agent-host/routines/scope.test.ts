@@ -213,6 +213,9 @@ describe('askingModeForScope', () => {
     expect(modes).toEqual({
       'claude-code': ['default', 'default', 'default'],
       codex: ['read-only', 'workspace-write', 'workspace-write'],
+      codebuddy: ['default', 'default', 'default'],
+      qoder: ['default', 'default', 'default'],
+      'qoder-cn': ['default', 'default', 'default'],
       antigravity: ['default', 'default', 'default'],
       grok: ['default', 'default', 'default'],
       pi: ['default', 'default', 'default'],

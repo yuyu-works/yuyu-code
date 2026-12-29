@@ -1,10 +1,11 @@
 package com.anzhiyu.yuyucode.android.app
 
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
+import com.anzhiyu.yuyucode.android.system.loadedPermissions
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -125,6 +126,7 @@ private fun ToolEntry.approvalSubject() = copy(
 
 private fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
     is ThreadRequest.BotChange -> copy(entry = entry.copy(after = null))
+    is ThreadRequest.BotTargetAccess -> takeIf { entry.handoff != null }
     is ThreadRequest.Permission -> copy(tool = tool.approvalSubject())
     is ThreadRequest.PlanApproval -> copy(tool = tool.approvalSubject())
     is ThreadRequest.Elicitation -> copy(tool = tool.approvalSubject())
@@ -248,6 +250,11 @@ class RequestAnswerer(
             (request is ThreadRequest.BotDelivery && wasGivenHere(request.entry.requestId)) ||
             (request is ThreadRequest.BotChannelReply && wasGivenHere(request.entry.replyId))
 
+    internal fun reopenWorkflow(sessionId: String, proposal: ThreadRequest.WorkflowProposal) {
+        val key = proposal.answerKey
+        edit(sessionId) { it.copy(hidden = it.hidden - key, failures = it.failures - key) }
+    }
+
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
     /**
@@ -267,6 +274,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val call = answerCall(sessionId, request, decision, payload) ?: return false
@@ -278,6 +286,7 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = call,
+            beforeSend = beforeSend,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackOnRestricted,
             onRestrictedFailure = onRestrictedFailure,
@@ -355,13 +364,31 @@ class RequestAnswerer(
         request = request,
         allows = allows || grantsSessionAccess(optionId),
         grantsFullAccess = grantsSessionAccess(optionId),
-        call = { it.respondToPermission(sessionId, requestId, optionId) },
+        call = { host ->
+            if ((allows || grantsSessionAccess(optionId)) && request == null) {
+                val entries = try {
+                    host.requests(sessionId).entries
+                } catch (e: HostRpcException) {
+                    if (e.code != "unknown_method" && e.code != "method_not_found") throw e
+                    host.snapshot(sessionId).entries
+                }
+                val waiting = waitingRequests(entries.map { ThreadEntry.fromJson(it) })
+                val live = loadedPermissions(waiting).firstOrNull { it.permission.requestId == requestId }
+                check(
+                    live != null && live.tool.commandInput == null && live.permission.commandPreview == null &&
+                        !live.tool.asksForAccess && !live.permission.asksForAccess &&
+                        live.permission.options.any { it.id == optionId && it.kind == PermissionKind.ALLOW_ONCE } &&
+                        buildPermissionRequestPresentation(live).offersAllowOnce
+                ) { YuyuStrings.t("Open Kettu to allow this request.") }
+            }
+            host.respondToPermission(sessionId, requestId, optionId)
+        },
         onAccepted = onAccepted,
         onFailed = onFailed,
         onAnswered = onAnswered,
     )
 
-    /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. */
+    /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. [onGone] takes the place of [gone]. */
     fun send(
         sessionId: String,
         requestId: String,
@@ -375,10 +402,15 @@ class RequestAnswerer(
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
+        onGone: () -> Unit = { gone(sessionId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
+        if (skipVerification && allows && request is ThreadRequest.BotTargetAccess && request.entry.handoff != null) {
+            return false
+        }
         val key = sessionId to requestId
         if (!sending.add(key)) return false
         val checkAllow = allows && !skipVerification
@@ -392,7 +424,7 @@ class RequestAnswerer(
                     val authorized = if (subject == null) {
                         mayAuthorize(checkAllow, grantsFullAccess)
                     } else coroutineScope {
-                        // Start inline so an immediate decision needs no second lookup.
+                        // An immediate decision still rechecks commands, even without a prompt.
                         val check = async(start = CoroutineStart.UNDISPATCHED) {
                             mayAuthorize(checkAllow, grantsFullAccess)
                         }
@@ -402,8 +434,20 @@ class RequestAnswerer(
                     if (!authorized) return@launch
                 }
                 fun changedWhileWaiting(): Boolean {
-                    if ((waited || batchAllow) && currentRequest(sessionId, requestId)?.approvalSubject() != subject) {
-                        return true
+                    fun isCommand(item: ThreadRequest?): Boolean = when (item) {
+                        is ThreadRequest.Permission -> item.tool.toolKind == ToolEntry.Kind.EXECUTE || item.tool.commandInput != null
+                        is ThreadRequest.BotWorkRequest -> item.entry.toolKind == ToolEntry.Kind.EXECUTE || item.entry.commandInput != null
+                        else -> false
+                    }
+                    val mustMatch = waited || batchAllow || subject is ThreadRequest.BotTargetAccess
+                    if (mustMatch || subject is ThreadRequest.Permission || subject is ThreadRequest.BotWorkRequest) {
+                        // A read or search can gain commandInput when its working directory changes.
+                        val current = currentRequest(sessionId, requestId)
+                        val compare = mustMatch || isCommand(subject) || isCommand(current)
+                        if (compare && current?.approvalSubject() != subject) return true
+                    }
+                    if (subject is ThreadRequest.BotTargetAccess) {
+                        return (payload["handoff"] as? HandoffReview)?.payloadFor(subject.entry) != payload
                     }
                     val change = (subject as? ThreadRequest.BotChange)?.entry ?: return false
                     if (change.increasedSshGrants().isEmpty()) return false
@@ -411,7 +455,20 @@ class RequestAnswerer(
                     val targets = change.sshTargets(host.id, host.sshServers) ?: return true
                     return targets != payload["sshTargets"]
                 }
-                if (changedWhileWaiting()) return@launch
+                // Routine cards must still represent the complete request after authentication.
+                // Other surfaces keep their existing comparison of the approval subject.
+                val changed = changedWhileWaiting()
+                if (beforeSend?.invoke() == false || changed) {
+                    // A side chat can still show a card fetched outside the main session cache.
+                    if (beforeSend != null || subject is ThreadRequest.BotTargetAccess || request is ThreadRequest.BotWorkRequest ||
+                        (!batchAllow && request is ThreadRequest.Permission)
+                    ) {
+                        val words = YuyuStrings.t("Couldn't send your answer")
+                        edit(sessionId) { it.copy(failures = it.failures + (requestId to words)) }
+                        onFailed(words)
+                    }
+                    return@launch
+                }
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
                 val result = try {
                     call(client)
@@ -421,14 +478,18 @@ class RequestAnswerer(
                 } catch (e: Throwable) {
                     // Answered first on another device, or ended: nothing waits for this answer any more.
                     if (e is HostRpcException && e.code == "not_found") {
-                        gone(sessionId)
+                        onGone()
                         return@launch
                     }
-                    if (e is HostRpcException && e.code == "restricted") {
+                    if (e is HostRpcException && e.code == "restricted" && subject !is ThreadRequest.BotTargetAccess) {
                         if (fallbackOnRestricted != null) {
                             try {
-                                if (changedWhileWaiting()) {
-                                    edit(sessionId) { it.copy(hidden = it.hidden - requestId) }
+                                if (changedWhileWaiting() || beforeSend?.invoke() == false) {
+                                    val words = YuyuStrings.t("This request changed. Review it and confirm again.")
+                                    edit(sessionId) {
+                                        it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words))
+                                    }
+                                    onFailed(words)
                                     return@launch
                                 }
                                 val fallbackResult = fallbackOnRestricted()
@@ -441,7 +502,7 @@ class RequestAnswerer(
                                 throw fe
                             } catch (fe: Throwable) {
                                 if (fe is HostRpcException && fe.code == "not_found") {
-                                    gone(sessionId)
+                                    onGone()
                                     return@launch
                                 }
                                 onRestrictedFailure?.invoke()
@@ -454,7 +515,19 @@ class RequestAnswerer(
                             onRestrictedFailure?.invoke()
                         }
                     }
-                    val words = failureWords(e, computerName())
+                    val handoffError = if (subject is ThreadRequest.BotTargetAccess) e as? HostRpcException else null
+                    val words = when {
+                        // isOfficialRelayRestricted also matches the bare code used for handoffs.
+                        handoffError?.code == "restricted" && !handoffError.officialRelayRestricted -> {
+                            val failed = YuyuStrings.t("Failed to hand off to Bot")
+                            if (YuyuStrings.isChinese()) "$failed。请重新核对任务全文。"
+                            else "$failed. Check the full task description again."
+                        }
+                        handoffError?.code == "invalid_params" &&
+                            handoffError.hostMessage == "Select at least one project when authorizing selected_projects" ->
+                            YuyuStrings.t("The computer can't do this yet. Update Kettu on it, then try again.")
+                        else -> failureWords(e, computerName())
+                    }
                     edit(sessionId) { it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words)) }
                     onFailed(words)
                     return@launch
@@ -630,21 +703,35 @@ internal fun answerCall(
     }
     is ThreadRequest.BotTargetAccess -> {
         val targetDecision = BotTargetAccessDecision.fromRaw(decision) ?: BotTargetAccessDecision.DECLINE
-        val projectMode = payload["projectMode"] as? BotHostProjectMode
-        val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
-        val level = payload["level"] as? BotGrantLevel
-        val registerProject = payload["registerProject"] as? Boolean
-        ({ client ->
-            client.answerBotTargetAccess(
-                sessionId = sessionId,
-                entryId = request.entry.id,
-                decision = targetDecision,
-                projectMode = projectMode,
-                projectPaths = projectPaths,
-                level = level,
-                registerProject = registerProject,
-            )
-        })
+        val review = payload["handoff"] as? HandoffReview
+        when {
+            targetDecision == BotTargetAccessDecision.DECLINE -> ({ client ->
+                client.answerBotTargetAccess(sessionId, request.entry.id, targetDecision)
+            })
+            request.entry.handoff != null && (targetDecision != BotTargetAccessDecision.ALLOW_ONCE ||
+                payload != review?.payloadFor(request.entry)) -> null
+            request.entry.handoff == null && "handoff" in payload -> null
+            request.entry.handoff == null && payload["projectMode"] == BotHostProjectMode.SELECTED_PROJECTS &&
+                (payload["projectPaths"] as? List<*>)?.any { it is String && it.isNotBlank() } != true -> null
+            else -> {
+                val projectMode = payload["projectMode"] as? BotHostProjectMode
+                val projectPaths = (payload["projectPaths"] as? List<*>)?.filterIsInstance<String>()
+                val level = payload["level"] as? BotGrantLevel
+                val registerProject = payload["registerProject"] as? Boolean
+                ({ client ->
+                    client.answerBotTargetAccess(
+                        sessionId = sessionId,
+                        entryId = request.entry.id,
+                        decision = targetDecision,
+                        projectMode = projectMode,
+                        projectPaths = projectPaths,
+                        level = level,
+                        registerProject = registerProject,
+                        handoffFullTextShown = review?.fullTextShown == true,
+                    )
+                })
+            }
+        }
     }
     is ThreadRequest.BotSshAccess -> {
         val sshDecision = BotSshAccessDecision.fromRaw(decision) ?: BotSshAccessDecision.DECLINE
@@ -882,10 +969,8 @@ internal fun failureWords(error: Throwable, computer: String): String {
             YuyuStrings.tf("%@ can't do this yet. Update Kettu on it, then try again.", computer)
         error.code == "busy" && (error.message.isBlank() || error.message.equals("busy", ignoreCase = true)) ->
             YuyuStrings.tf("%@ is busy with this right now. Try again in a moment.", computer)
-        error.code == "restricted" && error.isOfficialRelayRestricted && !YuyuBrand.PRO_RELAY ->
-            YuyuServiceText.desktopRestriction(YuyuStrings.isChinese())
         error.code == "restricted" && error.isOfficialRelayRestricted ->
-            YuyuStrings.t("Remote Desktop is not available over the Community Sponsored Pool or main relay. Connect on the same network, via VPN, peer-to-peer, Official Relay (Pro), or a self-hosted relay.")
+            YuyuServiceText.desktopRestriction(chinese = YuyuStrings.isChinese())
         error.message.isNotBlank() -> error.message
         else -> YuyuStrings.t("Something went wrong on this phone. Try again.")
     }
@@ -1102,7 +1187,7 @@ internal suspend fun executeBatchPermissionAnswers(
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
     val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
-        if (allow && target.request.tool.rawInput != null &&
+        if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
             !buildPermissionRequestPresentation(target.request).fitsOneLine
         ) continue
         val (decision, payload) = batchPermissionAnswerSpec(target.request.permission, allow = allow) ?: continue

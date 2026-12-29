@@ -8,7 +8,7 @@ struct PermissionCard: View {
   let model: SessionModel
   @State private var answered = 0
   @State private var drafts = RequestDrafts()
-  @State private var askWhole = true
+  @State private var askWhole = false
   @State private var shownSubject: OpenedSubject?
   @State private var foldGate = RequestFoldGate()
   @Environment(\.answersInDock) private var answersInDock
@@ -38,12 +38,13 @@ struct PermissionCard: View {
           showsFirst: {
             let subject = AskedSubject(tool, folder: model.folder)
             let diffs = tool.fileDiffs(folder: model.folder)
-            guard subject.text != nil || !diffs.isEmpty, !askWhole else { return false }
+            guard !askWhole, subject.reviewText != nil || !diffs.isEmpty else { return false }
             shownSubject = OpenedSubject(
               requestKey: request.scrollKey, subject: subject, answered: true, fileDiffs: diffs)
             return true
           }
         )
+        .holdsNewAnswers()
         // A saved copy shown offline can't answer; the request may be gone by now.
         .disabled(!connected)
       }
@@ -89,13 +90,14 @@ struct PermissionCard: View {
 struct DockedAskLine<Card: View>: View {
   let request: OpenRequest
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @ViewBuilder let card: Card
   @State private var open = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
-        withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+        openInPlace { open.toggle() }
       } label: {
         DoneLine(
           mark: .quiet(request.icon), answer: String(localized: "Needs you"),
@@ -177,6 +179,7 @@ struct AnsweredLine: View {
   var details: (() -> Void)?
   /// What `details` opens is shown.
   var detailsOpen = false
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
 
   /// The paired device that answered, unless it was this one.
@@ -201,7 +204,7 @@ struct AnsweredLine: View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
         if hasQuestions {
-          withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+          openInPlace { open.toggle() }
         } else {
           details?()
         }
@@ -309,7 +312,7 @@ struct AnsweredLine: View {
     {
       words = localized
     } else if let name = answer?.details?.shownName {
-      words = name
+      words = VisibleText.marked(name)
     } else {
       switch answer?.kind {
       case .allowOnce: words = String(localized: "Allowed once")

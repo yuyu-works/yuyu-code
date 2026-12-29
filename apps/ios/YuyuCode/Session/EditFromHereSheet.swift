@@ -18,7 +18,7 @@ struct EditFromHereSheet: View {
   }
 
   var body: some View {
-    PromptCacheClock(expiry: cacheExpiry) { nowMs in
+    PromptCacheClock(expiry: cacheExpiry, clock: model.host.clock) { nowMs in
       VStack(alignment: .leading, spacing: 14) {
         Text("Edit from here?")
           .font(.title3.weight(.semibold))
@@ -117,7 +117,7 @@ struct EditFromHereSheet: View {
           fact(
             .timer,
             warn: true,
-            Text("Prompt cache expired · \(UsageFormat.count(kept)) tokens sent again")
+            Text("Prompt cache expired · \(UsageFormat.tokens(kept)) tokens sent again")
           )
         } else {
           fact(.timer, warn: true, Text("Prompt cache expired"))
@@ -127,8 +127,8 @@ struct EditFromHereSheet: View {
   }
 
   private func fact(_ icon: ImageResource, warn: Bool, _ text: Text) -> some View {
-    let iconColor = warn ? Palette.att : Palette.ink3
-    let textColor = warn ? Palette.att : Palette.ink2
+    let iconColor = warn ? Palette.warning : Palette.ink3
+    let textColor = warn ? Palette.warning : Palette.ink2
     return HStack(alignment: .firstTextBaseline, spacing: 10) {
       Image(icon: icon)
         .font(Typography.icon(16))

@@ -209,8 +209,8 @@
   height: calc(18px * var(--ui-scale));
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--control-on-tint);
-  color: var(--control-on);
+  background: var(--bg-selected);
+  color: var(--text-secondary);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
@@ -301,13 +301,14 @@
 .kfc-msg--user {
   align-self: flex-end;
   max-width: 84%;
+  min-width: 0;
   padding: 6px 10px;
   border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-subtle);
   border: var(--hairline) solid var(--border-subtle);
   color: var(--text-primary);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .kfc-msg--agent {

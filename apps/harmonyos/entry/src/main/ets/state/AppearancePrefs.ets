@@ -8,6 +8,7 @@ import { preferences } from '@kit.ArkData';
 const PREFS_NAME: string = 'kettu-appearance';
 
 export const APPEARANCE_KEY_THEME: string = 'theme';
+export const APPEARANCE_KEY_APP_ICON: string = 'appIcon';
 export const APPEARANCE_KEY_LANGUAGE: string = 'language';
 export const APPEARANCE_KEY_TEXT_SIZE_INDEX: string = 'textSizeIndex';
 export const APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM: string = 'textSizeFollowsSystem';
@@ -15,6 +16,8 @@ export const APPEARANCE_KEY_REDUCE_MOTION: string = 'reduceMotion';
 export const APPEARANCE_KEY_HOME_FOLDS: string = 'homeFolds';
 export const APPEARANCE_KEY_PLAN_LIMIT_DISPLAY: string = 'planLimitDisplayMode';
 export const APPEARANCE_KEY_RETURN_TO_SEND: string = 'returnToSend';
+export const APPEARANCE_KEY_CACHE_EXPIRY_NOTICE: string = 'cacheExpiryNotice';
+export const APPEARANCE_KEY_CACHE_DROP_NOTICE: string = 'cacheDropNotice';
 export const APPEARANCE_KEY_RUNNING_SEND_MODE: string = 'runningSendMode';
 export const APPEARANCE_KEY_STAR_RECORD: string = 'githubStar';
 export const APPEARANCE_KEY_HOST_FILTER: string = 'hostFilter';
@@ -23,7 +26,6 @@ export const APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: string = 'homeBotOrderUnsent'
 export const APPEARANCE_KEY_HOME_PROJECT_STYLE: string = 'homeProjectStyle';
 export const APPEARANCE_KEY_OVERVIEW_MODE: string = 'overviewMode';
 export const APPEARANCE_KEY_READING_FONT: string = 'readingFont';
-export const APPEARANCE_KEY_APP_ICON: string = 'appIcon';
 export const APPEARANCE_KEY_SELECTED_THEME_ID: string = 'selectedThemeId';
 export const APPEARANCE_KEY_CACHED_THEMES: string = 'cachedThemesJson';
 export const APPEARANCE_KEY_THEME_SOURCE_HOST: string = 'themeSourceHost';
@@ -31,12 +33,17 @@ export const APPEARANCE_KEY_THEME_OVERRIDES: string = 'activeThemeOverridesJson'
 export const APPEARANCE_KEY_THEME_OPTIONS: string = 'themeOptionsJson';
 export const APPEARANCE_KEY_DEVICE_NAME: string = 'chosenDeviceName';
 export const APPEARANCE_KEY_UPDATE_LAST_CHECK_MS: string = 'appUpdateLastCheckMs';
+export const APPEARANCE_KEY_TERMINAL_SIZE: string = 'terminal.textSize';
+export const APPEARANCE_KEY_TERMINAL_LEFT: string = 'terminal.leftAt';
+export const APPEARANCE_KEY_FILES_HIDDEN: string = 'files.showHidden';
+export const APPEARANCE_KEY_FILES_IGNORED: string = 'files.showIgnored';
 export const APPEARANCE_KEY_DESKTOP_LATENCY: string = 'desktopLatency';
 export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
 // Only for pointer mode, since direct touch has a key of its own.
 export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS: string = 'desktopTouchMouseButtons';
 export const APPEARANCE_KEY_DESKTOP_POINTER_SPEED: string = 'desktopPointerSpeed';
+export const APPEARANCE_KEY_SHOW_FINISHED_SUBAGENTS: string = 'showFinishedSubagents';
 
 export interface AppearancePreferences {
   theme: string;
@@ -46,6 +53,8 @@ export interface AppearancePreferences {
   reduceMotion: boolean;
   planLimitDisplayMode: string;
   returnToSend: boolean;
+  cacheExpiryNotice: boolean;
+  cacheDropNotice: boolean;
   runningSendMode: string;
 }
 
@@ -57,6 +66,8 @@ const DEFAULT_PREFS: AppearancePreferences = {
   reduceMotion: false,
   planLimitDisplayMode: 'used',
   returnToSend: false,
+  cacheExpiryNotice: true,
+  cacheDropNotice: false,
   runningSendMode: 'queue',
 };
 
@@ -82,6 +93,8 @@ export function loadAppearancePrefs(): AppearancePreferences {
     reduceMotion: readBoolean(APPEARANCE_KEY_REDUCE_MOTION, DEFAULT_PREFS.reduceMotion),
     planLimitDisplayMode: readString(APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, DEFAULT_PREFS.planLimitDisplayMode),
     returnToSend: readBoolean(APPEARANCE_KEY_RETURN_TO_SEND, DEFAULT_PREFS.returnToSend),
+    cacheExpiryNotice: readBoolean(APPEARANCE_KEY_CACHE_EXPIRY_NOTICE, DEFAULT_PREFS.cacheExpiryNotice),
+    cacheDropNotice: readBoolean(APPEARANCE_KEY_CACHE_DROP_NOTICE, DEFAULT_PREFS.cacheDropNotice),
     runningSendMode: readString(APPEARANCE_KEY_RUNNING_SEND_MODE, DEFAULT_PREFS.runningSendMode),
   };
 }
@@ -134,6 +147,31 @@ export function loadStoredStringListPref(key: string): string[] {
 
 export function writeStoredStringListPref(key: string, values: string[]): void {
   writeAppearancePref(key, JSON.stringify(values));
+}
+
+// A setting that controls a later action needs a durable write. Restore the cached
+// value too, so flushing another preference cannot commit a failed change.
+export async function saveAppearancePref(key: string, value: string | boolean): Promise<boolean> {
+  const prefs = storage;
+  if (prefs === undefined) return false;
+  try {
+    const existed = prefs.hasSync(key);
+    const previous = prefs.getSync(key, value);
+    prefs.putSync(key, value);
+    try {
+      await prefs.flush();
+      return true;
+    } catch {
+      if (prefs.getSync(key, '') === value) {
+        if (existed) prefs.putSync(key, previous);
+        else prefs.deleteSync(key);
+        await prefs.flush();
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 export function writeAppearancePref(key: string, value: string | number | boolean): void {

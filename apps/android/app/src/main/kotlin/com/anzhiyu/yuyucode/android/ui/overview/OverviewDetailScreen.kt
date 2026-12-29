@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.deliverableFileDisplayName
 import com.anzhiyu.yuyucode.android.ui.common.openDeliverableFile
+import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.buildHostHomeTree
@@ -76,6 +77,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
+import com.anzhiyu.yuyucode.kit.model.formatWorkflowQuestionPreview
 
 /** Work bucket used by Home greeting ready counts and [OverviewDetailScreen]. */
 internal enum class OverviewBucket {
@@ -153,7 +155,8 @@ private data class OverviewDetailItem(
             taskView?.needs?.firstOrNull()?.let { need ->
                 return describeDetailTaskNeed(need, taskView)
             }
-            outputs?.reply?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { return it.trim() }
+            node.task?.askingQuestionStep?.question?.let(::formatWorkflowQuestionPreview)?.let { return it }
+            outputs?.reply?.visibleReplyMarkdown()?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { return it.trim() }
             node.session?.description?.takeIf { it.isNotBlank() }?.let { return it }
             return taskView?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
         }
@@ -389,7 +392,7 @@ fun OverviewDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    YuyuIconView(icon = YuyuIcon.Artifacts, size = 17.dp, tint = colors.control)
+                                    YuyuIconView(icon = YuyuIcon.Artifacts, size = 17.dp, tint = colors.iconInk)
                                     Text(
                                         text = art.title.ifBlank { YuyuStrings.t("Artifact") },
                                         style = YuyuType.buttonSmall,
@@ -413,7 +416,7 @@ fun OverviewDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            YuyuIconView(icon = YuyuIcon.Doc, size = 17.dp, tint = colors.control)
+                                            YuyuIconView(icon = YuyuIcon.Doc, size = 17.dp, tint = colors.iconInk)
                                             Text(text = d.title, style = YuyuType.buttonSmall, color = colors.ink, modifier = Modifier.weight(1f))
                                             YuyuIconView(icon = YuyuIcon.ChevronRight, size = 15.dp, tint = colors.faint)
                                         }
@@ -455,7 +458,7 @@ fun OverviewDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            YuyuIconView(icon = YuyuIcon.Link, size = 17.dp, tint = colors.control)
+                                            YuyuIconView(icon = YuyuIcon.Link, size = 17.dp, tint = colors.iconInk)
                                             Text(text = d.title, style = YuyuType.buttonSmall, color = colors.ink, modifier = Modifier.weight(1f))
                                             YuyuIconView(icon = YuyuIcon.External, size = 14.dp, tint = colors.faint)
                                         }
@@ -480,7 +483,7 @@ fun OverviewDetailScreen(
                                         val (icon, tint) = when (step.state) {
                                             StepState.DONE -> YuyuIcon.CheckCircle to colors.ok
                                             StepState.RUNNING -> YuyuIcon.Play to colors.fox
-                                            StepState.NEEDS_YOU -> YuyuIcon.AlertCircle to colors.limitWarn
+                                            StepState.NEEDS_YOU -> YuyuIcon.AlertCircle to colors.attDot
                                             StepState.ERROR -> YuyuIcon.XCircle to colors.dangerStrong
                                             else -> YuyuIcon.Circle to colors.faint
                                         }
@@ -557,7 +560,12 @@ fun OverviewDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        YuyuIconView(icon = YuyuIcon.Subagent, size = 16.dp, tint = colors.iconInk)
+                                        AgentMark(
+                                            agentId = sub.agentId,
+                                            size = 16.dp,
+                                            color = node.hostState.agentColor(sub.agentId),
+                                            dotRingColor = colors.subtle,
+                                        )
                                         Text(
                                             text = sub.displayTitle,
                                             style = YuyuType.facts,
@@ -630,9 +638,17 @@ private fun DetailBranchRow(child: HomeChild, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.Subsession, size = 15.dp, tint = colors.iconInk)
+        YuyuIconView(
+            icon = YuyuIcon.Subsession,
+            size = 15.dp,
+            tint = colors.iconInk,
+        )
+        val rowLabel = when {
+            child.step != null && child.roundNumber != null -> YuyuStrings.tf("%@ · Round %lld", child.step.name, child.roundNumber)
+            else -> child.session?.displayTitle ?: child.step?.name ?: YuyuStrings.t("Untitled")
+        }
         Text(
-            text = child.session?.displayTitle ?: child.step?.name ?: YuyuStrings.t("Untitled"),
+            text = rowLabel,
             style = YuyuType.facts,
             color = colors.ink,
             maxLines = 1,
@@ -651,7 +667,7 @@ private fun OverviewDetailBucketBadge(bucket: OverviewBucket) {
     val (label, fg, bg) = when (bucket) {
         OverviewBucket.NeedsYou -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         OverviewBucket.Ready -> Triple(YuyuStrings.t("Ready to deliver"), colors.success, colors.successTint)
-        OverviewBucket.Running -> Triple(YuyuStrings.t("Running"), colors.fox, colors.attTint)
+        OverviewBucket.Running -> Triple(YuyuStrings.t("Running"), colors.att, colors.attTint)
         OverviewBucket.Background ->
             Triple(YuyuStrings.t("Still running in background"), colors.ink2, colors.subtle)
         OverviewBucket.Stopped -> Triple(YuyuStrings.t("Stopped"), colors.ink2, colors.subtle)
@@ -664,7 +680,8 @@ private fun describeDetailTaskNeed(need: TaskNeed, view: TaskView): String {
     return when (need) {
         is TaskNeed.Person -> YuyuStrings.tf("Your input is needed for %@", stepName)
         is TaskNeed.Review -> YuyuStrings.tf("Ready for your review: %@", stepName)
-        is TaskNeed.Asking -> YuyuStrings.tf("Agent is asking in %@", stepName)
+        is TaskNeed.Asking -> need.question?.takeIf { it.isNotBlank() }?.let(::formatWorkflowQuestionPreview)
+            ?: YuyuStrings.tf("Agent is asking in %@", stepName)
         is TaskNeed.Blocked -> when (val r = need.reason) {
             is BlockedReason.Limit -> YuyuStrings.tf("Paused at limit for %@", r.agentId)
             is BlockedReason.Unusable -> YuyuStrings.tf("%@ unavailable: %@", r.agentId, r.why)
@@ -675,6 +692,7 @@ private fun describeDetailTaskNeed(need: TaskNeed, view: TaskView): String {
         }
         is TaskNeed.Stuck -> need.detail?.takeIf { it.isNotBlank() } ?: YuyuStrings.tf("Stuck at %@", stepName)
         is TaskNeed.EndMerge -> need.shownError?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Merge conflicts need attention")
+        is TaskNeed.CircuitBreaker -> YuyuStrings.t("Task paused by circuit breaker")
         TaskNeed.Unknown -> YuyuStrings.t("Needs your attention")
     }
 }

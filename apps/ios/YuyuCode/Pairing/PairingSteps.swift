@@ -17,7 +17,7 @@ struct ConfirmOnComputerView: View {
       if let verificationCode {
         PairCodeDigits(code: verificationCode, ground: PairingBlock.color)
         HStack(spacing: 8) {
-          DotMatrix(size: 14, tint: Palette.control)
+          DotMatrix(size: 14, tint: Palette.ink3)
           Text("Waiting for you to agree on the computer", tableName: "Yuyu")
         }
         .font(.footnote)
@@ -67,6 +67,7 @@ struct PairingFailureView: View {
           } label: {
             PairingNote(
               text: Text("If Local Network is off for Yuyu Code, turn it on in Settings.", tableName: "Yuyu")
+                // color-role: a link to Settings, not the failure
                 .foregroundStyle(Palette.primaryInk))
           }
         }
@@ -113,8 +114,13 @@ struct PairingFailureView: View {
   private var detail: Text {
     switch error {
     case .storage:
-      Text(
-        "The list of paired computers couldn't be read or updated. Check Computers, then try again.", tableName: "Yuyu")
+      if model.app.knownHosts.needsSpace {
+        Text("Free up space on this device, then try again with a new pairing code.", tableName: "Yuyu")
+      } else {
+        Text(
+          "The list of paired computers couldn't be read or updated. Check Computers, then try again.",
+          tableName: "Yuyu")
+      }
     case .conflict:
       Text(
         "Get a new pairing code from your computer to retry the same sign-in request.", tableName: "Yuyu")

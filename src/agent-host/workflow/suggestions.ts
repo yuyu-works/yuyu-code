@@ -37,6 +37,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import type { ReportDamage } from '../damaged-lists'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import type { WorkflowCatalog } from '../marketplace/community'
@@ -313,7 +314,10 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
   }
 }
 
-export function parseSuggestionsFile(data: Record<string, unknown>): SuggestionsFile | string {
+export function parseSuggestionsFile(
+  data: Record<string, unknown>,
+  damaged?: (record: unknown) => void,
+): SuggestionsFile | string {
   if (!isRecord(data.suggestions)) return 'suggestions is not an object'
   const drafts: SuggestionsFile['drafts'] = {}
   if (isRecord(data.drafts)) {
@@ -327,6 +331,7 @@ export function parseSuggestionsFile(data: Record<string, unknown>): Suggestions
         !HASH.test(raw.hash) ||
         typeof raw.createdAt !== 'number'
       ) {
+        damaged?.(raw)
         continue
       }
       drafts[id] = {
@@ -337,11 +342,12 @@ export function parseSuggestionsFile(data: Record<string, unknown>): Suggestions
         ...(raw.outside === true ? { outside: true as const } : {}),
       }
     }
-  }
+  } else if (data.drafts !== undefined) damaged?.(data.drafts)
   const suggestions: SuggestionsFile['suggestions'] = {}
   for (const [id, raw] of Object.entries(data.suggestions)) {
     const record = CARD_ID.test(id) ? suggestionOf(raw) : null
     if (record) suggestions[id] = record
+    else damaged?.(raw)
   }
   return { version: 1, drafts, suggestions }
 }
@@ -350,12 +356,17 @@ export function emptySuggestionsFile(): SuggestionsFile {
   return { version: 1, drafts: {}, suggestions: {} }
 }
 
-export function suggestionsFile(userDataPath: string, log: LogFn): JsonFile<SuggestionsFile> {
+export function suggestionsFile(
+  userDataPath: string,
+  log: LogFn,
+  onDamaged?: ReportDamage,
+): JsonFile<SuggestionsFile> {
   return new JsonFile<SuggestionsFile>({
     file: path.join(userDataPath, 'state', 'workflow-suggestions.json'),
     version: SUGGESTIONS_VERSION,
     migrations: SUGGESTIONS_MIGRATIONS,
     parse: parseSuggestionsFile,
+    onDamaged,
     empty: emptySuggestionsFile,
     log,
   })
@@ -363,7 +374,9 @@ export function suggestionsFile(userDataPath: string, log: LogFn): JsonFile<Sugg
 
 // The service.
 
-export type SuggestionsStore = Pick<JsonFile<SuggestionsFile>, 'load' | 'save' | 'flush'>
+export type SuggestionsStore = Pick<JsonFile<SuggestionsFile>, 'load' | 'save' | 'flush'> & {
+  readonly unread?: boolean
+}
 
 type RevokedSuggestion = WorkflowSuggestion & {
   cancellation?: { id: string; archived: boolean } | { missing: string }
@@ -400,6 +413,7 @@ export interface SuggestionsDeps {
       from: { sessionId: string; outside: boolean; channel: boolean },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
+    stopped?(taskId: string, sessionId: string): boolean
     cancel(taskId: string, sessionId: string): Promise<TaskView>
     /** The user started the task from the app at `portId`. */
     started?(taskId: string, portId: string): void
@@ -490,6 +504,8 @@ export class WorkflowSuggestions {
   private data: SuggestionsFile = emptySuggestionsFile()
   /** Cards whose Start or Save is under way. */
   private readonly running = new Set<string>()
+  /** Hashes written during this host run, protected from concurrent post-ready sweep. */
+  private readonly keptHashes = new Set<string>()
   private readonly now: () => number
   private readonly random: () => string
 
@@ -665,7 +681,7 @@ export class WorkflowSuggestions {
       }
       const text = await this.text(draft.hash)
       if (text === null) throw new SuggestionRefused('not_found', `${workflowId} is gone.`)
-      const name = parseWorkflow(text).workflow?.name ?? workflowId
+      const name = parseWorkflow(text, this.deps.log).workflow?.name ?? workflowId
       return { source: { kind: 'draft', draftId: workflowId }, text, name, libraryId: null }
     }
     const library = await this.deps.library.list()
@@ -737,7 +753,7 @@ export class WorkflowSuggestions {
   ): Promise<
     { workflow: Workflow; hash: string; tools: SuggestedTool[] } | { problems: WorkflowProblem[] }
   > {
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) return { problems: read.problems }
     const kept = this.deps.tools.kept()
     const known = {
@@ -898,7 +914,7 @@ export class WorkflowSuggestions {
 
   private async workflowOf(record: SuggestionRecord): Promise<Workflow> {
     const text = await this.text(record.hash)
-    const workflow = text === null ? null : parseWorkflow(text).workflow
+    const workflow = text === null ? null : parseWorkflow(text, this.deps.log).workflow
     if (!workflow) throw notFound(t('workflow.cardNotFound'))
     return workflow
   }
@@ -945,10 +961,13 @@ export class WorkflowSuggestions {
     return view
   }
 
-  /** Use it instead: a card folded by Do it here waits again. */
+  /** A declined or stopped suggestion waits for another explicit approval. */
   async reconsider(id: string): Promise<WorkflowSuggestion> {
     const record = this.record(id)
-    if (record.answer.kind !== 'declined') {
+    const stopped =
+      record.answer.kind === 'started' &&
+      this.deps.tasks.stopped?.(record.answer.taskId, record.sessionId)
+    if (record.answer.kind !== 'declined' && !stopped) {
       throw new HostError('conflict', t('workflow.cardAnswered'))
     }
     record.answer = { kind: 'waiting' }
@@ -1351,7 +1370,7 @@ export class WorkflowSuggestions {
     if (!options?.allowAnySession && draft.sessionId !== sessionId) return null
     const text = await this.text(draft.hash)
     if (text === null) return null
-    const parsed = parseWorkflow(text)
+    const parsed = parseWorkflow(text, this.deps.log)
     if (!parsed.workflow) return null
     return {
       id: draftId,
@@ -1386,6 +1405,7 @@ export class WorkflowSuggestions {
   }
 
   private async keepText(hash: string, text: string): Promise<void> {
+    this.keptHashes.add(hash)
     await mkdir(this.deps.dir, { recursive: true })
     await writeFileAtomic(this.textFile(hash), text)
   }
@@ -1423,6 +1443,8 @@ export class WorkflowSuggestions {
    * so no text goes while a card that names it is being made or a task runs on it.
    */
   async sweep(): Promise<void> {
+    // Even a newer file may be the only reference to a card's YAML.
+    if (this.deps.file.unread) return
     const before = Object.keys(this.data.drafts).length + Object.keys(this.data.suggestions).length
     this.trim()
     if (Object.keys(this.data.drafts).length + Object.keys(this.data.suggestions).length !== before)
@@ -1436,6 +1458,7 @@ export class WorkflowSuggestions {
     const used = new Set([
       ...Object.values(this.data.suggestions).map((s) => s.hash),
       ...Object.values(this.data.drafts).map((d) => d.hash),
+      ...this.keptHashes,
     ])
     await Promise.all(
       names

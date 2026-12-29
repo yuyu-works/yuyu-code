@@ -244,7 +244,7 @@ export function activityDotToneClass(tone: ActivityBucket): string {
     case 'waiting':
       return 'bg-attention-dot'
     case 'interrupted':
-      return 'bg-warning'
+      return 'bg-(--status-dot-warning)'
     case 'running':
       return 'bg-(--thread-fox)'
     case 'completed':

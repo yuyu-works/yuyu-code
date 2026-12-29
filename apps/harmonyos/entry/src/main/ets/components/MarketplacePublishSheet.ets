@@ -24,18 +24,11 @@ import { formatFileCount } from '../yuyu/YuyuUiCopy';
 
 type PublishStep = 1 | 2 | 3;
 
-interface PublishedListingIdRef {
-  id?: string;
-}
-
-interface PublishedListingResponse {
-  id?: string;
-  listing?: PublishedListingIdRef;
-}
-
 @Component
 export struct MarketplacePublishSheet {
   @ObjectLink store: AppStore;
+  revision: number = 0;
+  verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop windows: boolean = false;
@@ -57,7 +50,7 @@ export struct MarketplacePublishSheet {
   @State private errorText: string = '';
   @State private plan: ParsedPublishPlan | null = null;
   @State private notes: string = '';
-  @State private publishVisibility: 'public' | 'private' | 'unlisted' = 'public';
+  @State private publishVisibility: 'public' | 'private' = 'private';
   @State private handleDraft: string = '';
 
   aboutToAppear(): void {
@@ -85,9 +78,7 @@ export struct MarketplacePublishSheet {
       }
       this.plan = result;
       this.notes = result.notes;
-      this.publishVisibility = result.visibility === 'private'
-        ? 'private'
-        : (result.visibility === 'unlisted' ? 'unlisted' : 'public');
+      this.publishVisibility = result.visibility === 'public' ? 'public' : 'private';
       if (this.handleDraft.trim().length === 0 && result.suggestedHandle !== null) {
         this.handleDraft = result.suggestedHandle;
       }
@@ -104,6 +95,7 @@ export struct MarketplacePublishSheet {
     this.converting = true;
     this.errorText = '';
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       await this.store.convertFolderToPlugin(this.hostId, this.folderPath.trim());
       this.store.showToast(this.ms().publishConvertDone);
       await this.runCheckFolder(this.folderPath.trim());
@@ -121,44 +113,23 @@ export struct MarketplacePublishSheet {
     return true;
   }
 
-  private extractPublishedListingId(raw: Object | null): string {
-    if (raw === null || typeof raw !== 'object') return '';
-    const rec = raw as PublishedListingResponse;
-    if (typeof rec.id === 'string' && rec.id.trim().length > 0) {
-      return rec.id.trim();
-    }
-    const listing = rec.listing;
-    if (listing !== undefined && typeof listing.id === 'string' && listing.id.trim().length > 0) {
-      return listing.id.trim();
-    }
-    return '';
-  }
-
   private async handlePublish(): Promise<void> {
     if (!this.canPublish() || this.plan === null) return;
     this.publishing = true;
     this.errorText = '';
     try {
+      if (!await this.verifyPublisher(this.revision)) return;
       const targetPath = this.plan.folder.length > 0 ? this.plan.folder : this.folderPath.trim();
       const handleArg = this.existingHandle.trim().length === 0 ? this.handleDraft.trim() : undefined;
       const draftArg = this.initialDraftId.length > 0 ? this.initialDraftId : undefined;
-      // Desktop market.publishFolder accepts 'public' | 'private'; for 'unlisted' we publish
-      // then immediately switch visibility via market.updateListing (which accepts 'unlisted').
-      const wireVisibility: 'public' | 'private' = this.publishVisibility === 'private' ? 'private' : 'public';
-      const published = await this.store.publishFolderToMarket(
+      await this.store.publishFolderToMarket(
         this.hostId,
         targetPath,
-        wireVisibility,
+        this.publishVisibility === 'public' ? 'public' : 'private',
         this.notes.trim().length > 0 ? this.notes.trim() : undefined,
         handleArg,
         draftArg,
       );
-      if (this.publishVisibility === 'unlisted') {
-        const listingId = this.extractPublishedListingId(published) || (this.plan.listingId ?? '');
-        if (listingId.length > 0) {
-          await this.store.updateMarketListing(this.hostId, listingId, { visibility: 'unlisted' });
-        }
-      }
       this.step = 3;
       this.onPublished();
     } catch (err) {
@@ -189,7 +160,7 @@ export struct MarketplacePublishSheet {
         Text(String(num))
           .fontSize(scaledFont(11, this.textSizeIndex))
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.step >= num ? '#FFFFFF' : this.palette.ink3);
+          .fontColor(this.step >= num ? this.palette.onFill : this.palette.ink3);
       }
       .width(18)
       .height(18)
@@ -303,7 +274,7 @@ export struct MarketplacePublishSheet {
 
               if (this.checking) {
                 Row() {
-                  TurnDots({ color: this.palette.control });
+                  TurnDots({ color: this.palette.ink3 });
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
@@ -324,7 +295,7 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(!this.checking && this.folderPath.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(!this.checking && this.folderPath.trim().length > 0 ? this.palette.control : this.palette.disabled)
               .enabled(!this.checking && this.folderPath.trim().length > 0)
               .onClick((): void => {
@@ -368,7 +339,7 @@ export struct MarketplacePublishSheet {
                       .height(36)
                       .fontSize(scaledFont(14, this.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
+                      .fontColor(this.palette.onFill)
                       .backgroundColor(this.palette.control)
                       .enabled(!this.converting)
                       .onClick((): void => {
@@ -422,6 +393,7 @@ export struct MarketplacePublishSheet {
                       .fontColor(this.palette.ink3)
                       .padding({ left: 4 });
                     TextInput({ text: this.handleDraft, placeholder: this.ms().youEditHandlePlaceholder })
+                      .placeholderColor(this.palette.faint)
                       .height(42)
                       .borderRadius(16)
                       .backgroundColor(this.palette.card)
@@ -508,29 +480,6 @@ export struct MarketplacePublishSheet {
                       this.publishVisibility = 'private';
                     });
 
-                    if (this.plan.listingId === null) {
-                      Column().width('100%').height(0.5).backgroundColor(this.palette.lineSubtle).margin({ left: 16 });
-
-                      Row({ space: 12 }) {
-                        Column({ space: 2 }) {
-                          Text(this.ms().publishUnlisted)
-                            .fontSize(scaledFont(15, this.textSizeIndex))
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(this.palette.ink);
-                          Text(this.ms().publishUnlistedSub)
-                            .fontSize(scaledFont(12.5, this.textSizeIndex))
-                            .fontColor(this.palette.ink3);
-                        }
-                        .alignItems(HorizontalAlign.Start)
-                        .layoutWeight(1);
-                        MarketRadioDot({ selected: this.publishVisibility === 'unlisted', palette: this.palette });
-                      }
-                      .width('100%')
-                      .padding({ left: 16, right: 16, top: 13, bottom: 13 })
-                      .onClick((): void => {
-                        this.publishVisibility = 'unlisted';
-                      });
-                    }
                   }
                   .width('100%')
                   .borderRadius(20)
@@ -555,7 +504,7 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.canPublish() ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(this.canPublish() ? this.palette.control : this.palette.disabled)
               .enabled(this.canPublish())
               .onClick((): void => {
@@ -594,9 +543,7 @@ export struct MarketplacePublishSheet {
 
             Text(this.publishVisibility === 'private'
               ? this.ms().publishDoneBodyPrivate
-              : (this.publishVisibility === 'unlisted'
-                ? this.ms().publishDoneBodyUnlisted
-                : this.ms().publishDoneBodyPublic))
+              : this.ms().publishDoneBodyPublic)
               .fontSize(scaledFont(14, this.textSizeIndex))
               .fontColor(this.palette.ink2)
               .textAlign(TextAlign.Center)
@@ -614,7 +561,7 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(this.palette.onFill)
               .backgroundColor(this.palette.control)
               .onClick((): void => this.onClose());
           }

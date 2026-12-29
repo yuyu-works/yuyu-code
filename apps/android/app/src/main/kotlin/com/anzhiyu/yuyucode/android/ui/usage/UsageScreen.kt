@@ -119,6 +119,10 @@ import com.anzhiyu.yuyucode.kit.client.syncUsage
 import com.anzhiyu.yuyucode.kit.model.AccountResets
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.PlanStatus
+import com.anzhiyu.yuyucode.kit.model.canEditSubscription
+import com.anzhiyu.yuyucode.kit.model.needsPlanLogin
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.model.BalanceTotal
 import com.anzhiyu.yuyucode.kit.model.BreakdownRow
 import com.anzhiyu.yuyucode.kit.model.CardGroup
@@ -156,8 +160,10 @@ import com.anzhiyu.yuyucode.kit.model.hasTimedBasePool
 import com.anzhiyu.yuyucode.kit.model.isStale
 import com.anzhiyu.yuyucode.kit.model.listedAgents
 import com.anzhiyu.yuyucode.kit.model.planName
+import com.anzhiyu.yuyucode.kit.model.planSummary
 import com.anzhiyu.yuyucode.kit.model.resetsSoon
 import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
+import com.anzhiyu.yuyucode.kit.model.scope
 import com.anzhiyu.yuyucode.kit.model.tightest
 import com.anzhiyu.yuyucode.kit.model.expiryNote
 import com.anzhiyu.yuyucode.kit.model.formatPlanBalance
@@ -186,7 +192,7 @@ import kotlin.math.roundToLong
 // 跨主机套餐限额卡片聚合模型（1:1 对照 UsageLimits.swift）
 // ============================================================================
 
-private data class PlanCardHostRef(
+internal data class PlanCardHostRef(
     val hostId: String,
     val hostName: String,
     val platform: String?,
@@ -194,9 +200,12 @@ private data class PlanCardHostRef(
     val agentName: String,
     val harnessName: String?,
     val isOnline: Boolean,
+    val editable: Boolean,
+    val loginRequired: Boolean,
+    val deviceCode: Boolean,
 )
 
-private data class PlanCardItem(
+internal data class PlanCardItem(
     val cardKey: String,
     val agentId: String,
     val title: String,
@@ -209,19 +218,26 @@ private data class PlanCardItem(
     val primaryHostId: String,
     val hosts: List<PlanCardHostRef>,
     val isProvider: Boolean = false,
+    val status: PlanStatus,
+    val harness: String,
+    val color: String? = null,
 ) {
     val balanceTotal: BalanceTotal? get() = balances.total
 }
 
 /** 跨筛选主机收集并归并套餐限额卡片（复用共享 `summarizePlanLimitSources`，与设置页预览严格同源）。 */
-private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
+internal fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
     val hostsById = hosts.associateBy { it.id }
     val sources = summarizePlanLimitSources(
         hosts = hosts.map { HostPlanSnapshot(hostId = it.id, agents = it.state.value.agents) },
     )
     return sources.map { source ->
+        val primary = hostsById[source.primaryHostId]?.state?.value?.agents?.firstOrNull { it.id == source.agentId }
         PlanCardItem(
-            cardKey = source.cardKey,
+            cardKey = if (subscriptionPlansEnabled) planRouteKey(source.cardKey) else source.cardKey,
+            status = source.status,
+            harness = primary?.harnessId ?: source.agentId.substringBefore('~'),
+            color = if (subscriptionPlansEnabled) primary?.color else null,
             agentId = source.agentId,
             title = source.title,
             subtitle = source.subtitle,
@@ -254,6 +270,9 @@ private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
                     agentName = agentStatus?.name ?: agentId,
                     harnessName = harnessName,
                     isOnline = host.isOnline,
+                    editable = agentStatus?.canEditSubscription == true && !host.isOfficialDisabled(agentId),
+                    loginRequired = agentStatus?.needsPlanLogin == true,
+                    deviceCode = agentStatus?.supportsCodexDeviceSignIn == true && !host.isOfficialDisabled(agentId),
                 )
             },
         )
@@ -269,6 +288,9 @@ private fun buildPlanCards(hosts: List<HostModel>): List<PlanCardItem> {
 fun UsageTabScreen(
     app: AppModel,
     hostIdFilter: String? = null,
+    accountAgentId: String? = null,
+    accountPlanKey: String? = null,
+    fromSubscription: Boolean = false,
     onBack: (() -> Unit)? = null,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -282,30 +304,33 @@ fun UsageTabScreen(
     // Filter state: computer, agent, scope, time range, metric (persisted across visits)
     var localHostFilter by remember(hostIdFilter) { mutableStateOf(hostIdFilter) }
     val effectiveHostId = hostIdFilter ?: localHostFilter ?: appState.hostFilter
-    val allHosts = appState.hosts
+    // An earlier login can have cached usage for the same host ID.
+    val usageCache = remember(fromSubscription) { if (fromSubscription) UsageSessionCacheStore() else UsageSessionCache }
+    val allHosts = if (fromSubscription) appState.hosts.filter { it.id == hostIdFilter } else appState.hosts
     val targetHosts = remember(allHosts, effectiveHostId) {
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
 
-    var selectedAgentFilter by remember { mutableStateOf(UsageSessionCache.keptAgent) }
-    var usageScope by remember { mutableStateOf(UsageSessionCache.keptScope) }
-    var usageRange by remember { mutableStateOf(UsageSessionCache.keptRange) }
-    var metric by remember { mutableStateOf(UsageSessionCache.keptMetric) }
+    val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
+    var selectedAgentFilter by remember(pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
+    var usageScope by remember { mutableStateOf(usageCache.keptScope) }
+    var usageRange by remember { mutableStateOf(usageCache.keptRange) }
+    var metric by remember { mutableStateOf(usageCache.keptMetric) }
 
     // Sync filter state back into session cache so returning to Usage preserves selections
     SideEffect {
-        UsageSessionCache.keptRange = usageRange
-        UsageSessionCache.keptAgent = selectedAgentFilter
-        UsageSessionCache.keptScope = usageScope
-        UsageSessionCache.keptMetric = metric
+        usageCache.keptRange = usageRange
+        if (pinnedAgent == null) usageCache.keptAgent = selectedAgentFilter
+        usageCache.keptScope = usageScope
+        usageCache.keptMetric = metric
     }
 
     // Generation-tracked usage loader (atomic snapshot, cancellation-safe, timeout-bounded)
-    val coordinator = remember(scope, cal) {
+    val coordinator = remember(scope, cal, pinnedAgent, accountPlanKey) {
         UsagePageCoordinator(
             scope = scope,
             calendar = cal,
-            cache = UsageSessionCache,
+            cache = usageCache,
         )
     }
     DisposableEffect(coordinator) {
@@ -355,7 +380,12 @@ fun UsageTabScreen(
     val hostStatesKey = targetHosts.map { host ->
         key(host.id) { host.state.collectAsState().value }
     }
-    val planCards = remember(targetHosts, hostStatesKey) { buildPlanCards(targetHosts) }
+    val pinnedAccount = if (pinnedAgent != null) hostStatesKey.singleOrNull()?.agents?.singleOrNull {
+        it.id == pinnedAgent && it.planKey(effectiveHostId.orEmpty()) == accountPlanKey
+    } else null
+    val planCards = remember(targetHosts, hostStatesKey, pinnedAgent, accountPlanKey) {
+        buildPlanCards(targetHosts).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
+    }
     val anyOnline = targetHosts.any { it.isOnline }
     val offlineHosts = remember(targetHosts, hostStatesKey) { targetHosts.filter { !it.isOnline } }
 
@@ -374,7 +404,7 @@ fun UsageTabScreen(
 
     // Fetch online hosts with generation tracking, bounded timeouts, and offline fallback
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
-    LaunchedEffect(onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
+    LaunchedEffect(coordinator, onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
         selectedHour = null
         coordinator.load(
@@ -471,8 +501,8 @@ fun UsageTabScreen(
     val busiestWeekday = remember(heatDayTotals, heatRange, metric, usageScope) {
         cal.busiestWeekday(heatDayTotals, heatRange, metric, usageScope)
     }
-    val usedDaysSet = remember(activeSnapshot) {
-        activeSnapshot?.dayTotals(null)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
+    val usedDaysSet = remember(activeSnapshot, pinnedAgent) {
+        activeSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
     val fromComputer = statuses.any { it.fromComputer }
@@ -486,8 +516,8 @@ fun UsageTabScreen(
             todayByHost[host.id]?.takeIf { it.dayMs == todayMs }?.total
         }
     }
-    val todayTokenSum = remember(onlineTodayTotals) {
-        onlineTodayTotals.sumOf { it.total }
+    val todayTokenSum = remember(onlineTodayTotals, pinnedAgent) {
+        onlineTodayTotals.sumOf { if (pinnedAgent == null) it.total else it.byAgent[pinnedAgent] ?: 0L }
     }
 
     fun triggerManualSync() {
@@ -501,7 +531,10 @@ fun UsageTabScreen(
                         async {
                             runSuspendCatching { h.client.syncUsage() }
                             h.state.value.agents.listedAgents().forEach { ag ->
-                                if (ag.limits.isNotEmpty() || ag.account?.kind == "account") {
+                                if (pinnedAgent != null && ag.id != pinnedAgent) return@forEach
+                                if (ag.limits.isNotEmpty() || ag.account?.kind == "account" ||
+                                    (subscriptionPlansEnabled && (ag.subscription != null || ag.limitsError != null || ag.needsPlanLogin))
+                                ) {
                                     runSuspendCatching { h.client.refreshLimits(ag.id) }
                                 }
                             }
@@ -622,7 +655,7 @@ fun UsageTabScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (syncing) {
-                        DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                     } else {
                         YuyuIconView(YuyuIcon.Refresh, size = 17.dp, tint = colors.ink2)
                     }
@@ -642,7 +675,10 @@ fun UsageTabScreen(
             standaloneHeaderBlock()
         }
 
-        if (allHosts.isEmpty()) {
+        if (pinnedAgent != null && pinnedAccount == null) {
+            Text(YuyuStrings.t("This account is no longer available. Select it again."),
+                Modifier.padding(20.dp), color = colors.ink2)
+        } else if (allHosts.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -710,6 +746,7 @@ fun UsageTabScreen(
                         nowMs = nowMs,
                         displayMode = appState.planLimitDisplayMode,
                         offlineHosts = offlineHosts,
+                        usageCache = usageCache,
                         isZh = isZh,
                     )
                 }
@@ -729,6 +766,7 @@ fun UsageTabScreen(
                                 onSelectDisplayMode = { app.setPlanLimitDisplayMode(it) },
                             )
                             PlanLimitsGrid(
+                                app = app,
                                 cards = planCards,
                                 nowMs = nowMs,
                                 displayMode = appState.planLimitDisplayMode,
@@ -739,6 +777,19 @@ fun UsageTabScreen(
                                 onOpenResets = { card -> activeResetCard = card },
                             )
                         }
+                    }
+                }
+
+                if (subscriptionPlansEnabled && planCards.isEmpty()) {
+                    item(key = "plans_empty") {
+                        val reading = loading || targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents }
+                        val message = when {
+                            reading -> "Reading plan limits…"
+                            targetHosts.any { !it.isOnline } -> "Plan limits unavailable while offline"
+                            else -> "No plan limits yet"
+                        }
+                        Text(YuyuStrings.t(message), Modifier.padding(horizontal = 20.dp),
+                            style = YuyuType.facts, color = colors.ink3)
                     }
                 }
 
@@ -815,14 +866,14 @@ fun UsageTabScreen(
                                             scanning.files,
                                         ),
                                         style = YuyuType.facts.tabular,
-                                        color = colors.control,
+                                        color = colors.ink3,
                                     )
                                 } else if (loading) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        DotMatrix(size = 11.dp, color = colors.fox, animated = true)
+                                        DotMatrix(size = 11.dp, color = colors.ink3, animated = true)
                                         Text(
                                             text = YuyuStrings.t("Loading…"),
                                             style = YuyuType.facts.tabular,
@@ -1059,7 +1110,7 @@ fun UsageTabScreen(
                 localHostFilter = id
                 if (hostIdFilter == null) app.setHostFilter(id)
             },
-            agents = agentOrder,
+            agents = if (pinnedAgent == null) agentOrder else emptyList(),
             agentNameMap = agentNameMap,
             selectedAgentId = selectedAgentFilter,
             onSelectAgent = { selectedAgentFilter = it },
@@ -1105,6 +1156,7 @@ private fun UsageHelloHeader(
     nowMs: Double,
     displayMode: PlanLimitDisplayMode,
     offlineHosts: List<HostModel>,
+    usageCache: UsageSessionCacheStore,
     isZh: Boolean,
 ) {
     val colors = Palette.colors
@@ -1143,13 +1195,19 @@ private fun UsageHelloHeader(
             maxLines = if (largeUsageText) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (fullest != null) {
+        val today = LocalDate.now()
+        if (subscriptionPlansEnabled && planCards.any { it.status.attention(today) != null }) {
+            PlanAttentionSummary(planCards, today)
+        } else if (fullest != null) {
             val (card, window) = fullest
+            val pools = card.limits.planSummary(nowMs)?.pools.orEmpty()
             val shownPct = window.shownPercent(displayMode)
+            val scope = window.limit.scope.takeIf { pools.size <= 1 }
+            val subject = scope?.let { "${card.title} · $it" } ?: card.title
             val prefix = if (displayMode == PlanLimitDisplayMode.LEFT) {
-                YuyuStrings.tf("Plan limit hello left", card.title)
+                YuyuStrings.tf("Plan limit hello left", subject)
             } else {
-                YuyuStrings.tf("%@ is at", card.title)
+                YuyuStrings.tf("%@ is at", subject)
             }
             val periodLabel = shortWindowLabel(window.limit, isZh)
             val suffix = if (displayMode == PlanLimitDisplayMode.LEFT) {
@@ -1170,24 +1228,33 @@ private fun UsageHelloHeader(
                     maxLines = usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
-                ConcentricLimitRings(
-                    ratios = listOf(window.percent / 100f),
-                    size = 15.dp,
-                    strokeWidth = 2.dp,
-                    showRemaining = displayMode.showsRemaining,
-                )
-                Text(
-                    text = suffix,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
-                    color = colors.ink,
-                    maxLines = usageLineLimit,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val shown = if (pools.size > 1) {
+                    // The number first: with large text the end of each is cut off.
+                    pools.map { it.window to "${it.window.formattedPercent(displayMode)} ${it.name}" }
+                } else {
+                    listOf(window to suffix)
+                }
+                shown.forEach { (reading, text) ->
+                    ConcentricLimitRings(
+                        ratios = listOf(reading.percent / 100f),
+                        size = 15.dp,
+                        strokeWidth = 2.dp,
+                        showRemaining = displayMode.showsRemaining,
+                    )
+                    Text(
+                        text = text,
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
+                        color = colors.ink,
+                        maxLines = usageLineLimit,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
         }
         offlineHosts.forEach { host ->
             val hState by host.state.collectAsState()
-            val savedReadAt = UsageSessionCache.lastReadAtMs(host.id)
+            val savedReadAt = usageCache.lastReadAtMs(host.id)
             val note = if (savedReadAt != null) {
                 trU(
                     isZh,
@@ -1233,7 +1300,7 @@ private fun PlanLimitsHeaderRow(
     UsageRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(start = if (subscriptionPlansEnabled) 20.dp else 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1243,17 +1310,17 @@ private fun PlanLimitsHeaderRow(
         ) {
             Text(
                 text = if (count != null) "$title  $count" else title,
-                style = YuyuType.section.tabular,
+                style = if (subscriptionPlansEnabled) YuyuType.button.tabular else YuyuType.section.tabular,
                 color = colors.ink2,
-                maxLines = usageLineLimit,
+                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = YuyuType.tag.tabular,
+                    style = if (subscriptionPlansEnabled) YuyuType.facts.tabular.copy(fontSize = 12.sp) else YuyuType.tag.tabular,
                     color = colors.ink3,
-                    maxLines = usageLineLimit,
+                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1393,7 +1460,7 @@ private fun UsageSixSegmentRangeRow(
                     Text(
                         text = activeFilterCount.toString(),
                         style = YuyuType.tag.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabular,
-                        color = Color.White,
+                        color = colors.onFill,
                     )
                 }
             }
@@ -1436,6 +1503,7 @@ private fun PlanLimitDisplaySwitch(
 
 @Composable
 private fun PlanLimitsGrid(
+    app: AppModel,
     cards: List<PlanCardItem>,
     nowMs: Double,
     displayMode: PlanLimitDisplayMode,
@@ -1443,6 +1511,10 @@ private fun PlanLimitsGrid(
     onOpenCard: (PlanCardItem) -> Unit,
     onOpenResets: (PlanCardItem) -> Unit,
 ) {
+    if (subscriptionPlansEnabled) {
+        SubscriptionRows(app, cards, nowMs, displayMode, onOpenCard)
+        return
+    }
     // 将卡片分为通栏卡（含多分组或全网格仅 1 张）与 2 列网格卡
     Column(
         modifier = Modifier
@@ -2069,7 +2141,7 @@ private fun OverviewMetricsCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     Text(
                         text = trU(isZh, "Loading usage metrics…", "正在统计用量数据…"),
                         style = YuyuType.facts,
@@ -2756,7 +2828,7 @@ private fun AgentBreakdownCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = trU(isZh, "By agent", "按 Agent 分布"),
+                    text = trU(isZh, "By agent", "按智能体分布"),
                     style = YuyuType.rowTitle,
                     color = colors.ink,
                 )
@@ -3525,14 +3597,18 @@ fun PlanLimitsDetailScreen(
     val hostSnapshots = allHosts.map { it.state.collectAsState().value }
     val cards = remember(allHosts, hostSnapshots) { buildPlanCards(allHosts) }
     val card = remember(cards, cardKey, host.id) {
+        if (subscriptionPlansEnabled) return@remember cards.singleOrNull {
+            it.cardKey == cardKey && it.hosts.any { ref -> ref.hostId == host.id }
+        }
         cards.firstOrNull { it.cardKey == cardKey }
             ?: cards.firstOrNull { it.agentId == cardKey && it.hosts.any { h -> h.hostId == host.id } }
             ?: cards.firstOrNull { it.agentId == cardKey }
             ?: cards.firstOrNull { it.primaryHostId == host.id }
     }
 
+    val actions = if (subscriptionPlansEnabled && card != null) rememberSubscriptionActions(app) else null
     var refreshing by remember { mutableStateOf(false) }
-    var showResetSheet by remember { mutableStateOf(false) }
+    var showResetSheet by remember(card?.cardKey) { mutableStateOf(false) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
 
     LaunchedEffect(Unit) {
@@ -3543,6 +3619,10 @@ fun PlanLimitsDetailScreen(
     }
 
     fun refreshLimitsNow() {
+        if (subscriptionPlansEnabled) {
+            if (card != null) actions?.run(card)
+            return
+        }
         if (refreshing) return
         val targetAgentId = card?.agentId ?: cardKey
         val targetHosts = card?.hosts?.mapNotNull { app.hostById(it.hostId) }?.filter { it.isOnline }
@@ -3593,7 +3673,7 @@ fun PlanLimitsDetailScreen(
                     text = card?.title ?: trU(isZh, "Plan limits", "套餐限额"),
                     style = YuyuType.navTitle,
                     color = colors.ink,
-                    maxLines = usageLineLimit,
+                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 card?.subtitle?.let { sub ->
@@ -3601,7 +3681,7 @@ fun PlanLimitsDetailScreen(
                         text = sub,
                         style = YuyuType.facts,
                         color = colors.ink3,
-                        maxLines = usageLineLimit,
+                        maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -3611,8 +3691,11 @@ fun PlanLimitsDetailScreen(
                 icon = YuyuIcon.Refresh,
                 style = YuyuButtonStyle.Primary,
                 compact = true,
-                loading = refreshing,
-                enabled = !refreshing && host.isOnline,
+                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else 1,
+                loading = refreshing || actions?.press?.shows == true,
+                enabled = if (subscriptionPlansEnabled) {
+                    card?.hosts?.any { it.isOnline } == true && actions?.press?.waits != true
+                } else !refreshing && host.isOnline,
                 onClick = { refreshLimitsNow() },
             )
         }
@@ -3668,7 +3751,9 @@ fun PlanLimitsDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (heroRatios.isNotEmpty()) {
+                        if (subscriptionPlansEnabled && card.status.unavailable) {
+                            ConcentricLimitRings(ratios = listOf(0f, 0f), size = 62.dp, strokeWidth = 5.5.dp)
+                        } else if (heroRatios.isNotEmpty()) {
                             ConcentricLimitRings(
                                 ratios = heroRatios,
                                 size = 62.dp,
@@ -3684,17 +3769,17 @@ fun PlanLimitsDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                AgentMark(card.agentId, size = 18.dp)
+                                AgentMark(card.agentId, size = 18.dp, color = card.color)
                                 Text(
                                     text = card.title,
                                     style = YuyuType.navTitle,
                                     color = colors.ink,
-                                    maxLines = usageLineLimit,
+                                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 card.planTier?.let { tier ->
-                                    YuyuTag(
+                                    if (subscriptionPlansEnabled) PlanTier(tier) else YuyuTag(
                                         text = tier,
                                         color = colors.ink2,
                                         background = colors.subtle,
@@ -3720,28 +3805,52 @@ fun PlanLimitsDetailScreen(
                     }
                 }
 
+                if (actions != null) {
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        if (card.status == PlanStatus()) {
+                            PlanActionError(card, actions)
+                        } else {
+                            YuyuCard(Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+                                SubscriptionPanel(app, card, onNavigate, sharedActions = actions)
+                            }
+                        }
+                    }
+                }
+
                 // 2. 完整限额窗口列表（按全套餐 / 单模型分组）
-                if (groups.isNotEmpty()) {
+                if (subscriptionPlansEnabled && card.status.subscription?.stopped != null) {
+                    YuyuSectionHeader(title = YuyuStrings.t("Usage windows"))
+                    YuyuCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        Text(YuyuStrings.t("Limits are unavailable after the plan ends"),
+                            style = YuyuType.facts, fontSize = 14.sp, color = colors.ink2)
+                        card.status.lastReadingText(LocalDate.now())?.let {
+                            Text(it, style = YuyuType.facts.tabular, color = colors.ink3)
+                        }
+                    }
+                } else if (groups.isNotEmpty()) {
                     groups.forEachIndexed { groupIdx, group ->
                         val headerTitle = planDetailGroupHeaderTitle(
                             group = group,
                             hasTimedBasePool = hasTimedBasePool,
                             isZh = isZh,
                         )
+                        val displaySwitch: (@Composable () -> Unit)? = if (groupIdx == 0) {
+                            {
+                                PlanLimitDisplaySwitch(
+                                    mode = appState.planLimitDisplayMode,
+                                    onSelect = { app.setPlanLimitDisplayMode(it) },
+                                )
+                            }
+                        } else null
+                        val stackSwitch = largeUsageText
                         YuyuSectionHeader(
                             title = headerTitle,
                             count = group.windows.size,
-                            trailing = if (groupIdx == 0) {
-                                {
-                                    PlanLimitDisplaySwitch(
-                                        mode = appState.planLimitDisplayMode,
-                                        onSelect = { app.setPlanLimitDisplayMode(it) },
-                                    )
-                                }
-                            } else {
-                                null
-                            },
+                            trailing = if (stackSwitch) null else displaySwitch,
                         )
+                        if (stackSwitch && displaySwitch != null) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { displaySwitch() }
+                        }
 
                         YuyuCard(
                             modifier = Modifier
@@ -3951,14 +4060,14 @@ fun PlanLimitsDetailScreen(
                                             text = ref.hostName,
                                             style = YuyuType.rowTitle,
                                             color = colors.ink,
-                                            maxLines = usageLineLimit,
+                                            maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = trU(isZh, "as $agentNaming", "作为 $agentNaming"),
                                             style = YuyuType.facts,
                                             color = colors.ink3,
-                                            maxLines = usageLineLimit,
+                                            maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -3967,7 +4076,10 @@ fun PlanLimitsDetailScreen(
                                     } else {
                                         com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Offline
                                     }
-                                    ConnectionStatusDot(dotState, size = 7.dp)
+                                    if (subscriptionPlansEnabled) {
+                                        Text(YuyuStrings.t(if (ref.isOnline) "Online" else "Offline"),
+                                            style = YuyuType.tag, color = colors.ink2)
+                                    } else ConnectionStatusDot(dotState, size = 7.dp)
                                     if (canOpenAgent) {
                                         YuyuIconView(
                                             icon = YuyuIcon.ChevronRight,
@@ -4033,10 +4145,12 @@ private fun PlanWindowDetailRow(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
+                    text = if (subscriptionPlansEnabled && !window.limit.scope.isNullOrBlank()) {
+                        localizedPlanLimitLabel(window.limit.label.substringBefore(" · "), window.limit.window)
+                    } else localizedPlanLimitLabel(window.limit).ifBlank { shortWindowLabel(window.limit, isZh) },
                     style = YuyuType.rowTitle,
                     color = colors.ink,
-                    maxLines = usageLineLimit,
+                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (window.reached) {
@@ -4328,7 +4442,7 @@ private fun CustomDateRangeSheet(
                                         ).tabular,
                                         color = when {
                                             disabled -> colors.disabled
-                                            isStart || isEnd -> Color.White
+                                            isStart || isEnd -> colors.onFill
                                             inBetween -> colors.primaryInk
                                             d == todayDate -> colors.control
                                             else -> colors.ink
@@ -4343,7 +4457,7 @@ private fun CustomDateRangeSheet(
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
-                                                        isStart || isEnd -> Color.White.copy(alpha = 0.8f)
+                                                        isStart || isEnd -> colors.onFill.copy(alpha = 0.8f)
                                                         inBetween -> colors.primaryInk
                                                         else -> colors.faint
                                                     },
@@ -4521,7 +4635,7 @@ private fun UsageFilterSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SmallOptionPill(
-                            label = trU(isZh, "All agents", "全部 Agent"),
+                            label = trU(isZh, "All agents", "全部智能体"),
                             selected = selectedAgentId == null,
                             onClick = { onSelectAgent(null) },
                         )
@@ -4869,7 +4983,7 @@ internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
     else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
 }
 
-private fun formatResetShort(resetsAtMs: Double, nowMs: Double, isZh: Boolean): String {
+internal fun formatResetShort(resetsAtMs: Double, nowMs: Double, isZh: Boolean): String {
     val remainSec = ((resetsAtMs - nowMs) / 1000.0).toLong()
     if (remainSec <= 0L) return trU(isZh, "Resetting", "即将重置")
     val days = remainSec / 86_400L
@@ -4882,7 +4996,7 @@ private fun formatResetShort(resetsAtMs: Double, nowMs: Double, isZh: Boolean): 
     }
 }
 
-private fun formatExactDateTime(ms: Double, isZh: Boolean): String {
+internal fun formatExactDateTime(ms: Double, isZh: Boolean): String {
     val zone = ZoneId.systemDefault()
     val zdt = Instant.ofEpochMilli(ms.toLong()).atZone(zone)
     val pattern = if (isZh) "M月d日 E HH:mm" else "EEE, MMM d · HH:mm"

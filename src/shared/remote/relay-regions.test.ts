@@ -1,4 +1,4 @@
-import { createPrivateKey, sign } from 'node:crypto'
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
@@ -34,7 +34,10 @@ import {
 } from './relay-regions'
 import { PathTimes, RECENT_DROP_COOLDOWN_MS, REPEATED_FAILURE_COOLDOWN_MS } from './paths'
 import { decodeRelayBytes } from './relay'
+import { FakeSocket } from './fake-relay'
+import { dialRelay } from './relay-device'
 import { DeviceRegions, RegionSource, RegionTimes } from './region-source'
+import { parseRelayHistory, type RelayHistory } from './relay-rest'
 import { parseRelayRegionStatuses, parseRelayStatuses } from './relay-host'
 import { RelayStats, localDay, reportBody } from './relay-report'
 import { relayReport, relaySummary } from './status'
@@ -928,6 +931,8 @@ describe('DeviceRegions relay preference', () => {
   async function setupDeviceRegions(options: {
     pinned: boolean
     rtts?: Record<string, number>
+    now?: () => number
+    history?: RelayHistory
   }): Promise<DeviceRegions> {
     let clock = 1_000
     const source = new RegionSource({
@@ -955,7 +960,8 @@ describe('DeviceRegions relay preference', () => {
       source,
       times,
       pinned: options.pinned,
-      now: () => clock,
+      history: options.history,
+      now: options.now ?? (() => clock),
     })
     await times.measure(devices.ownRegions(), true)
     await devices.received('host-1', {
@@ -969,6 +975,320 @@ describe('DeviceRegions relay preference', () => {
     })
     return devices
   }
+
+  it('reduces drops on a fast flaky relay without changing the healthy control', async () => {
+    // Eight hours of quarter-hour sessions. The faster relay drops four minutes in,
+    // leaving eleven minutes before the next session, past the short failure window.
+    async function simulate(flaky: boolean) {
+      let clock = 0
+      const devices = await setupDeviceRegions({
+        pinned: true,
+        rtts: { [MAIN]: 100, [HK]: 10, [SH]: 40 },
+        now: () => clock,
+      })
+      let drops = 0
+      let fast = 0
+      for (let session = 0; session < 32; session++) {
+        clock = session * 15 * 60_000
+        const joined = await dialRelay({
+          id: 'host-1',
+          relays: devices.ranked('host-1')!,
+          token: null,
+          timeoutMs: 5000,
+          openSocket: (url) => {
+            const socket = new FakeSocket(url)
+            socket.onSend = () => socket.receive(JSON.stringify({ type: 'joined' }))
+            queueMicrotask(() => socket.opened())
+            return socket as unknown as WebSocket
+          },
+          attempted: (url, outcome) => {
+            if (outcome === 'joined') devices.recordJoin(url)
+          },
+        })
+        if (joined.kind !== 'joined') throw new Error(joined.kind)
+        const { relay, socket } = joined
+        if (relay === HK) fast++
+        const closed = new Promise<void>((resolve) => {
+          socket.addEventListener('close', (event) => {
+            if (!event.wasClean) {
+              devices.recordFailure(relay)
+              drops++
+            }
+            resolve()
+          })
+        })
+        if (flaky && relay === HK) {
+          clock += 4 * 60_000
+          const remote = socket as unknown as FakeSocket
+          remote.closed(1006)
+        } else socket.close()
+        await closed
+        if (flaky && relay === HK) expect(devices.ranked('host-1')![0]!.url).toBe(SH)
+      }
+      return { drops, fast }
+    }
+
+    expect(await simulate(false)).toEqual({ drops: 0, fast: 32 })
+    expect(await simulate(true)).toEqual({ drops: 5, fast: 5 })
+  })
+
+  it('keeps timing a resting relay but omits it from routes and preferences until selected', async () => {
+    let now = 0
+    const devices = await setupDeviceRegions({
+      pinned: true,
+      rtts: { [MAIN]: 100, [HK]: 10, [SH]: 40 },
+      now: () => now,
+    })
+    for (let i = 0; i < 3; i++) devices.recordFailure(HK, 'unreachable')
+    now += 16 * 60_000
+    expect(devices.isCoolingDown(HK)).toBe(false)
+    expect(devices.recentFailureCount(HK)).toBe(0)
+    expect(devices.ranked('host-1')?.map((r) => r.url)).toEqual([SH, MAIN])
+    expect(devices.rankedForData('host-1')?.regions.map((r) => r.url)).toEqual([SH, MAIN])
+    expect(devices.prefer()?.regions).toEqual(['sh-1', 'main'])
+    const targets = devices.ownRegions()
+    expect(targets.map((r) => r.url)).toContain(HK)
+    await devices.options.times.measure(targets, true)
+    expect(devices.options.times.rtt({ url: HK })).toBe(10)
+    expect(devices.prefer()?.regions).not.toContain('hk-1')
+    devices.setPreference({ kind: 'official', id: 'hk-1' })
+    expect(devices.prefer()?.regions[0]).toBe('hk-1')
+    expect(devices.ranked('host-1')?.[0]?.url).toBe(HK)
+    devices.setPreference({ kind: 'automatic' })
+    devices.recordFailure(SH)
+    devices.recordFailure(SH)
+    devices.recordFailure(SH)
+    expect(devices.ranked('host-1')?.map((r) => r.url)).toContain(HK)
+  })
+
+  it('only clears a rest after one continuous ten-minute join', async () => {
+    vi.useFakeTimers()
+    try {
+      const devices = await setupDeviceRegions({ pinned: true, now: Date.now })
+      const eligible = () => devices.ranked('host-1')?.some((r) => r.url === HK)
+      for (let i = 0; i < 3; i++) devices.recordFailure(HK)
+      const open = () => {
+        let close!: () => void
+        devices.recordJoin(HK)
+        devices.track(HK, {
+          onClose: (listener) => {
+            close = listener
+          },
+        })
+        return () => close()
+      }
+      const close = open()
+      await vi.advanceTimersByTimeAsync(599_999)
+      close()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(eligible()).toBe(false)
+      const leave = open()
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(eligible()).toBe(true)
+      leave()
+      devices.recordFailure(HK)
+      expect(eligible()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the remaining 44 minutes across a restart during a network retry', async () => {
+    vi.useFakeTimers({ now: 0 })
+    try {
+      const options = { pinned: true, now: Date.now, rtts: { [MAIN]: 100, [HK]: 10, [SH]: 40 } }
+      const devices = await setupDeviceRegions(options)
+      let saved = ''
+      devices.options.saveHistory = (history) => {
+        saved = JSON.stringify(history)
+      }
+      for (let i = 0; i < 3; i++) devices.recordFailure(HK)
+      await vi.advanceTimersByTimeAsync(16 * 60_000)
+      const pending = Promise.withResolvers<void>()
+      const ping = vi.fn(() => pending.promise)
+      devices.options.times.options.ping = ping
+      devices.resumeRetries(true)
+      expect(ping).toHaveBeenCalledTimes(1)
+      const history = parseRelayHistory(JSON.parse(saved), Date.now())
+      devices.pauseRetries()
+      const reopened = await setupDeviceRegions({ ...options, history })
+      const retry = vi.fn(async () => {})
+      reopened.options.times.options.ping = retry
+      reopened.resumeRetries()
+      expect(reopened.ranked('host-1')?.map((r) => r.url)).toEqual([SH, MAIN])
+      expect(reopened.prefer()?.regions).toEqual(['sh-1', 'main'])
+      expect(history[HK]!.until - Date.now()).toBe(44 * 60_000)
+      await vi.advanceTimersByTimeAsync(44 * 60_000 - 1)
+      expect(retry).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(retry).toHaveBeenCalledTimes(1)
+      expect(reopened.ranked('host-1')?.[0]?.url).toBe(HK)
+      reopened.pauseRetries()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    [HK, SH],
+    [SH, HK],
+  ])('keeps both rest deadlines after an outage when %s fails first', async (first, second) => {
+    let now = 0
+    const options = { pinned: true, now: () => now }
+    const devices = await setupDeviceRegions(options)
+    let saved = ''
+    devices.options.saveHistory = (history) => {
+      saved = JSON.stringify(history)
+    }
+    for (const url of [HK, SH]) {
+      for (let i = 0; i < 3; i++) devices.recordFailure(url, 'unreachable')
+      now += 31_000
+    }
+
+    now = 16 * 60_000
+    const retries = new Map([HK, SH].map((url) => [url, Promise.withResolvers<void>()]))
+    devices.options.times.options.ping = (region) => retries.get(region.url)!.promise
+    const fail = async (url: string) => {
+      const retry = retries.get(url)!
+      retry.reject(new Error('offline'))
+      await retry.promise.catch(() => {})
+    }
+    devices.resumeRetries(true)
+    try {
+      await fail(first)
+      expect(parseRelayHistory(JSON.parse(saved), now)[first]).toMatchObject({
+        rests: 2,
+        until: now + 4 * 3_600_000,
+      })
+      now++
+      await fail(second)
+    } finally {
+      devices.pauseRetries()
+    }
+
+    const history = parseRelayHistory(JSON.parse(saved), now)
+    const reopened = await setupDeviceRegions({ ...options, history })
+    const healthy = 'https://healthy.relay.kettu.sh'
+    const candidates = [MAIN, HK, SH, healthy]
+    expect.soft(reopened.available(candidates, (url) => url, null)).toEqual([MAIN, healthy])
+    expect(history).toMatchObject({
+      [HK]: { rests: 1, until: 3_600_000, failures: [0, 0, 0] },
+      [SH]: { rests: 1, until: 3_631_000, failures: [31_000, 31_000, 31_000] },
+    })
+  })
+
+  it('keeps a paused network retry out of automatic routes but allows a manual pick', async () => {
+    let now = 0
+    const devices = await setupDeviceRegions({ pinned: true, now: () => now })
+    for (let i = 0; i < 3; i++) devices.recordFailure(HK)
+    now = 16 * 60_000
+    const pending = Promise.withResolvers<void>()
+    devices.options.times.options.ping = () => pending.promise
+    devices.resumeRetries(true)
+    devices.pauseRetries()
+    pending.resolve()
+    await pending.promise
+    devices.resumeRetries()
+    devices.pauseRetries()
+    expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+    devices.setPreference({ kind: 'official', id: 'hk-1' })
+    expect(devices.ranked('host-1')?.[0]?.url).toBe(HK)
+    devices.setPreference({ kind: 'automatic' })
+    expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+  })
+
+  async function changeNetworksTwice() {
+    let now = 0
+    const devices = await setupDeviceRegions({ pinned: true, now: () => now })
+    let saved: RelayHistory = {}
+    devices.options.saveHistory = ({ nodes }) => {
+      saved = nodes
+    }
+    for (let i = 0; i < 3; i++) devices.recordFailure(HK)
+    now = 16 * 60_000
+    const old = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    const ping = vi.fn(() => current.promise).mockReturnValueOnce(old.promise)
+    devices.options.times.options.ping = ping
+    devices.resumeRetries(true)
+    devices.resumeRetries(true)
+    expect(ping).toHaveBeenCalledTimes(2)
+    return { devices, old, current, now, node: () => saved[HK] }
+  }
+
+  it('accepts only the latest network retry when networks change twice', async () => {
+    const { devices, old, current, node } = await changeNetworksTwice()
+    old.reject(new Error('previous network'))
+    await old.promise.catch(() => {})
+    expect(node()).toMatchObject({ rests: 1, until: 3_600_000 })
+    expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+    current.resolve()
+    await current.promise
+    expect(node()).toMatchObject({ rests: 1, until: 0, joins: [] })
+    expect(devices.ranked('host-1')?.map((r) => r.url)).toContain(HK)
+    devices.pauseRetries()
+  })
+
+  it('keeps the four-hour rest if the old network answers after the new retry fails', async () => {
+    const { devices, old, current, now, node } = await changeNetworksTwice()
+    current.reject(new Error('unreachable'))
+    await current.promise.catch(() => {})
+    old.resolve()
+    await old.promise
+    devices.pauseRetries()
+    expect(node()).toMatchObject({ rests: 2, until: now + 4 * 3_600_000 })
+    expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+  })
+
+  it('retries once on a new network and at expiry, escalating only when unreachable', async () => {
+    vi.useFakeTimers()
+    try {
+      const devices = await setupDeviceRegions({ pinned: true, now: Date.now })
+      const tried: string[] = []
+      devices.options.times.options.ping = async (region, _url, retry) => {
+        expect(retry).toBe(true)
+        tried.push(region.url)
+        if (region.url === HK) throw new Error('unreachable')
+      }
+      for (const url of [HK, SH]) {
+        for (let i = 0; i < 3; i++) devices.recordFailure(url)
+        await vi.advanceTimersByTimeAsync(31_000)
+      }
+      devices.resumeRetries(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(tried).toEqual([HK, SH])
+      expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+      await vi.advanceTimersByTimeAsync(4 * 3_600_000 - 1)
+      expect(tried).toEqual([HK, SH])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(tried).toEqual([HK, SH, HK])
+      expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+      devices.pauseRetries()
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(tried).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a late network retry after a newer join and excludes drain closures', async () => {
+    const devices = await setupDeviceRegions({ pinned: true })
+    const pending = Promise.withResolvers<void>()
+    devices.options.times.options.ping = () => pending.promise
+    for (let i = 0; i < 3; i++) devices.recordFailure(HK)
+    devices.resumeRetries(true)
+    expect(devices.ranked('host-1')?.map((r) => r.url)).not.toContain(HK)
+    const changed = vi.fn()
+    devices.options.restChanged = changed
+    devices.recordJoin(HK)
+    pending.reject(new Error('old network'))
+    await pending.promise.catch(() => {})
+    expect(changed).toHaveBeenCalledTimes(1)
+    devices.drain(HK)
+    devices.recordFailure(HK)
+    expect(devices.ranked('host-1')?.map((r) => r.url)).toContain(HK)
+    devices.pauseRetries()
+  })
 
   it('moves the preferred official region to index 0 while keeping drained handling sane', async () => {
     const devices = await setupDeviceRegions({
@@ -1749,5 +2069,72 @@ describe('relay region groups, 48-region list capacity, and multi-relay relay.ow
         order: ['own:https://a.example.com', 'official', 'own:https://b.example.com', 'community'],
       },
     })
+  })
+})
+
+describe('RegionSource.verifyDetailed', () => {
+  function makeSignedRegionList(
+    privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'],
+    keyId: string,
+    serial: number,
+    mainOrigin: string,
+  ) {
+    const body = {
+      v: 1,
+      serial,
+      issuedAt: 1_770_000_000 + serial,
+      place: { country: 'US', asn: 64512 },
+      regions: [
+        { id: 'main', name: 'Main', country: 'US', url: mainOrigin, state: 'active' },
+        {
+          id: 'hk-1',
+          name: 'Hong Kong',
+          country: 'HK',
+          url: 'https://hk-1.relay.example.test',
+          state: 'active',
+        },
+      ],
+    }
+    const payload = Buffer.from(JSON.stringify(body)).toString('base64url')
+    const signature = sign(null, Buffer.from(`kettu-regions/1\n${payload}`), privateKey).toString(
+      'base64url',
+    )
+    return { key: keyId, payload, signature }
+  }
+
+  it('distinguishes stale serials from invalid signatures while keeping verify() null', async () => {
+    const mainOrigin = 'https://relay.example.test'
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const rawPub = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
+    const keys = { k1: rawPub.toString('base64url') }
+    const source = new RegionSource({
+      main: mainOrigin,
+      keys,
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+    })
+
+    const newer = makeSignedRegionList(privateKey, 'k1', 12, mainOrigin)
+    const stale = makeSignedRegionList(privateKey, 'k1', 10, mainOrigin)
+    const badSig = { ...newer, signature: 'A'.repeat(86) }
+
+    const ok = await source.verifyDetailed(newer)
+    expect(ok.ok).toBe(true)
+    if (ok.ok) expect(ok.list.serial).toBe(12)
+
+    expect(await source.verifyDetailed(stale)).toEqual({
+      ok: false,
+      reason: 'stale',
+      serial: 10,
+      current: 12,
+    })
+    expect(await source.verify(stale)).toBeNull()
+
+    expect(await source.verifyDetailed(badSig)).toEqual({
+      ok: false,
+      reason: 'invalid',
+    })
+    expect(await source.verify(badSig)).toBeNull()
   })
 })

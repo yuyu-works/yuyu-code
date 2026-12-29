@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { sshServerDisplayName, type SshAuditAction, type SshAuditRecord } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { toast } from '@renderer/components/ui/toast'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -195,7 +195,7 @@ export function SshAuditPage() {
           role="status"
           className="flex items-center justify-center gap-2 rounded-2xl border border-border-subtle bg-subtle py-10 text-hint text-secondary"
         >
-          <TurnDots phase="working" className="size-3.5" />
+          <WaitDots className="size-3.5" />
           <span>{t('sshServers.audit.loading')}</span>
         </div>
       ) : records.length === 0 ? (

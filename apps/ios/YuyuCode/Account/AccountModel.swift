@@ -22,7 +22,17 @@ nonisolated final class SignedInAccountId: Sendable {
 /// sign-in in the system's web sign-in, read the account again, and sign out.
 @Observable
 final class AccountModel {
-  private(set) var status: AccountStatus
+  private(set) var status: AccountStatus {
+    didSet {
+      if reportNotes.owner !== pairingAccount {
+        reportNotes.end()
+        reportNotes = ReportNotes(owner: pairingAccount)
+      }
+    }
+  }
+
+  /// Optional additions live only for this sign-in. The device journal never sees user text.
+  private(set) var reportNotes: ReportNotes
   private(set) var accessExpiresAt: Date?
   /// What there is to say of a company sign-in that is renewed without the browser.
   private(set) var renewal = SignInRenewal()
@@ -68,11 +78,18 @@ final class AccountModel {
   var privacyURL: URL { core.page("/privacy/") }
   /// The website's downloads of Kettu for computers.
   var downloadURL: URL { core.page("/download/") }
+  func supportsReportAssistant(owner: PairingAccount) async -> Bool {
+    await core.supportsReportAssistant(owner: owner)
+  }
+
   /// Sends a problem report of this iPhone with the account; its id.
-  func submitReport(bundle: Data, description: String) async throws -> String {
+  func submitReport(
+    bundle: Data, description: String, owner: PairingAccount, assistantConsent: Bool, submissionID: UUID?
+  ) async throws -> String {
     try await core.submitReport(
       bundle: bundle, description: description, version: AboutView.versionAndBuild,
-      platform: UIDevice.current.canonicalPlatform)
+      platform: UIDevice.current.canonicalPlatform, owner: owner, assistantConsent: assistantConsent,
+      submissionID: submissionID)
   }
 
   /// The Kettu website home page.
@@ -124,6 +141,9 @@ final class AccountModel {
   let signedInId: SignedInAccountId
 
   @ObservationIgnored let services: CloudServices
+  // A cold wake can overlap the first foreground model. Share its sign-in, while each
+  // model retains its own region timers and may stop them independently.
+  private static weak var coldWake: AccountModel?
   @ObservationIgnored private let core: YuyuAccount
   /// Asks this server who it is.
   @ObservationIgnored private let discover: @Sendable () async -> InstanceDiscovery?
@@ -137,7 +157,7 @@ final class AccountModel {
   ///   - sample: the example's account: signed out, and it reads, keeps and sends nothing.
   init(
     services: CloudServices, instance: ServerInstance, policy: @escaping @Sendable () -> InstancePolicy,
-    managedLockedSHA256: String?, sample: Bool = false
+    managedLockedSHA256: String?, sample: Bool = false, standalone: Bool = false
   ) {
     self.services = services
     self.instance = instance
@@ -163,24 +183,35 @@ final class AccountModel {
       instance: instance,
       fetch: fetch)
     let accountStore = sample ? SampleAccount.store() : AccountStore(scope: scope)
-    let core = YuyuAccount(
-      service: accountService,
-      store: accountStore,
-      client: Self.client(for: scope),
-      policy: policy,
-      language: { Self.language },
-      holding: {
-        let hold = await BackgroundHold("Renew the sign-in")
-        return { await hold.end() }
-      })
+    let cold = Self.coldWake
+    let canShare =
+      !sample && instance.isOfficial && !YuyuBrand.TEAM_INSTANCES
+      && managedLockedSHA256 == nil
+    let shared =
+      canShare && cold?.instance == instance && cold?.services.account == services.account
+        && cold?.pairingAccount.isCurrent == true ? cold : nil
+    let core =
+      shared?.core
+      ?? YuyuAccount(
+        service: accountService,
+        store: accountStore,
+        client: Self.client(for: scope),
+        policy: policy,
+        language: { Self.language },
+        holding: {
+          let hold = await BackgroundHold("Renew the sign-in")
+          return { await hold.end() }
+        })
     self.core = core
+    reportNotes = ReportNotes(owner: core.pairingAccount)
     self.fetch = fetch
     discover = { try? await accountService.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP) }
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
-    status = core.launchStatus
-    signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
+    let initial = shared?.status ?? core.launchStatus
+    status = initial
+    signedInId = SignedInAccountId(initial.account?.profile.id)
     let launchPolicy = policy()
-    if !sample, launchPolicy.allowsOfficialDomains, let profile = core.launchStatus.account?.profile,
+    if !sample, launchPolicy.allowsOfficialDomains, let profile = initial.account?.profile,
       let url = profile.avatarURL, InstanceAvatarGate.shared.allows(url)
     {
       AvatarImageStore.shared.prefetch(accountId: profile.id, url: url)
@@ -204,7 +235,9 @@ final class AccountModel {
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
         reachable: { relay in URL(string: relay.origin).map { (try? checkRelay($0)) != nil } ?? false },
         preference: initialPreference,
-        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core)
+        officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core,
+        active: standalone && initial.account != nil
+          && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true))
       : SampleAccount.regions(main: services.relay)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
@@ -235,6 +268,7 @@ final class AccountModel {
         self.status = status
       }
     }
+    if canShare { Self.coldWake = standalone ? self : nil }
     guard instance.isPrivate, !sample else { return }
     watchingRenewal = Task { [weak self] in
       for await renewal in core.renewals() {
@@ -249,6 +283,7 @@ final class AccountModel {
 
   /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
   func stop() {
+    reportNotes.end()
     watching?.cancel()
     watching = nil
     watchingRenewal?.cancel()
@@ -282,7 +317,11 @@ final class AccountModel {
         throw SignInCancelled()
       }
     }
-    let task = Task { await core.signIn(with: web) }
+    let client = Self.client(for: scope)
+    let task = Task {
+      await core.describe(client)
+      return await core.signIn(with: web)
+    }
     signing = task
     isReplacingSignIn = isPrivateInstance && isSignedIn
     defer {
@@ -306,6 +345,12 @@ final class AccountModel {
       if gallery != nil { return }
     #endif
     await core.check()
+  }
+
+  /// Tries the same instance again after protected data becomes available.
+  func readStored() async -> Bool {
+    await core.describe(Self.client(for: scope))
+    return await core.readStored()
   }
 
   /// Tells whether the app is in front, where a company sign-in is renewed by itself.
@@ -405,12 +450,17 @@ final class AccountModel {
     Task { await core.signOut() }
   }
 
+  /// A locked launch must never overwrite a device ID that defaults could not read.
+  private static var unreadDeviceIds: Set<String> = []
+
   /// Stable installation identifier persisted per instance so re-sign-ins never link across instances.
-  private static func deviceId(for scope: InstanceStorageScope) -> String {
+  private static func deviceId(for scope: InstanceStorageScope) -> String? {
     let key = scope.deviceIdDefaultsKey
     if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: key)) {
       return existing
     }
+    if !UIApplication.shared.isProtectedDataAvailable { unreadDeviceIds.insert(key) }
+    guard !unreadDeviceIds.contains(key) else { return nil }
     let created = UUID().uuidString.lowercased()
     UserDefaults.standard.set(created, forKey: key)
     return created
@@ -430,8 +480,9 @@ final class AccountModel {
       deviceId: deviceId(for: scope))
   }
 
-  /// The language the website's pages and the plan's name come in, as the app shows its own.
-  nonisolated private static var language: String {
+  /// The language the website's pages and the plan's name come in, as the app shows its own; a
+  /// computer is told it too.
+  nonisolated static var language: String {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first)?.hasPrefix("zh") == true ? "zh-CN" : "en"
   }
 }

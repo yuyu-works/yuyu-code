@@ -29,6 +29,12 @@ import { BotStorage } from './storage'
 import { webhookKeyOf, type WebhookSessions } from './webhook-sessions'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
+// Simulate a recipient with move verification. The independent history and grant gates stay real.
+vi.mock('@shared/bot-move', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/bot-move')>()),
+  hostSupportsVerifiedBotMove: () => true,
+}))
+
 const MINUTE = 60_000
 
 function hostSettings(): HostSettings {
@@ -741,7 +747,7 @@ describe('webhook calls with a key', () => {
       remote: async (call) => {
         if (call.kind === 'move_bot') {
           await receive()
-          return { ok: false, code: 'offline', message: 'Move failed' }
+          return { ok: false, code: 'offline', message: 'Move failed', unsent: true }
         }
         const laptop = {
           hostId: 'laptop',
@@ -798,6 +804,9 @@ describe('webhook calls with a key', () => {
       release()
       await moving
     }
+    const bot = await manager.get(botId)
+    expect(bot.paused).toBe(false)
+    expect(bot.pendingMove).toBeUndefined()
     expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
   })
@@ -832,11 +841,24 @@ describe('webhook calls with a key', () => {
     }
     const host = manager as unknown as { readWorkStateProbe(request: BotRequest): Promise<unknown> }
     const probe = host.readWorkStateProbe.bind(host)
-    vi.spyOn(host, 'readWorkStateProbe').mockImplementation(async (request) => {
-      if (request.sessionId === slow) await new Promise((resolve) => setTimeout(resolve, 35))
+    const held = Promise.withResolvers<void>()
+    const probes = vi.spyOn(host, 'readWorkStateProbe').mockImplementation(async (request) => {
+      if (request.sessionId === slow) await held.promise
       return probe(request)
     })
-    await finish(busy)
+    const turns = vi.spyOn(waitingKeys(), 'giveEarlierKeysATurn')
+    const finished = finish(busy)
+    try {
+      // The later key has reached the slot decision while the earlier probe is still pending.
+      await vi.waitFor(() => {
+        expect(probes).toHaveBeenCalledWith(expect.objectContaining({ sessionId: slow }))
+        expect(turns).toHaveBeenCalled()
+      })
+      expect(sent).toEqual([])
+    } finally {
+      held.resolve()
+      await finished
+    }
     expect(sent.map((item) => item.sessionId)).toEqual([slow])
     await finish(slow)
     expect(sent.map((item) => item.sessionId)).toEqual([slow, busy])
@@ -1612,6 +1634,29 @@ describe('webhook calls with a key', () => {
       await manager.load()
       await manager.webhookSessionsSettled()
     }
+
+    it('keeps the last published time on a webhook follow-up after a clock rollback', async () => {
+      const { updatedAt } = work
+      clock = updatedAt - 100
+      expect(await second()).toEqual(ACCEPTED)
+      expect(work).toMatchObject({ status: 'running', updatedAt, startedAt: clock })
+    })
+
+    it('corrects a pending send exposed by a webhook request query', async () => {
+      const before = fieldsOf(work)
+      let shown: BotRequest | undefined
+      const updatedAt = clock
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        const page = await manager.pages.requests({ botId, requestId: work.id })
+        shown = structuredClone(page.requests[0])
+        clock -= 100
+        throw new Error('Could not start the agent')
+      })
+      expect(await second()).toEqual(ACCEPTED)
+      expect(shown).toMatchObject({ id: work.id, status: 'running', updatedAt })
+      expect(fieldsOf(work)).toEqual(before)
+      expect(work).toMatchObject({ status: 'delivered', updatedAt })
+    })
 
     it('runs a delivered call once when what follows cannot be saved', async () => {
       const id = `wh_${callSeq + 1}`

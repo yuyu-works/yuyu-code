@@ -6,11 +6,13 @@ import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useAccountStore } from '@renderer/stores/account'
+import { useHostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
@@ -19,6 +21,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
 import { openFleetUpdatesSettings } from './host-sections'
 import { useApply } from './use-apply'
+import { HostKeyRecovery } from './host-key-recovery'
 import { AddHostDialog } from './host-add'
 import {
   connectionText,
@@ -313,7 +316,7 @@ export function HostState({
   }
   return (
     <span className="k-end">
-      {state === 'connecting' && <TurnDots phase="working" className="size-3" />}
+      {state === 'connecting' && <WaitDots className="size-3" />}
       <Pill className={className}>{text}</Pill>
     </span>
   )
@@ -343,7 +346,7 @@ function HostUpdateLink({ hostId }: { hostId: string | null }) {
   return (
     <button
       type="button"
-      data-tone={hasAttention ? 'attention' : undefined}
+      data-tone={hasAttention ? 'warning' : undefined}
       className="k-host-update-link"
       onClick={(event) => {
         event.stopPropagation()
@@ -564,14 +567,14 @@ export function ThisComputerNameChoice({ label }: { label: string }) {
 export function HostsNote() {
   const { t } = useTranslation('settings')
   const plain = useHostsStore((s) => s.status?.plainTextKey === true)
-  const failed = useHostsStore((s) => s.status?.keyFailed === true)
+  const { hostId } = useHostScope()
+  const selected = useSettingsHostStore((s) => s.hostId)
+  const account = useAccountStore((s) =>
+    s.status?.state === 'signed-in' ? s.status.account.id : null,
+  )
   return (
     <>
-      {failed && (
-        <GroupNote>
-          <span className="k-danger">{t('hosts.keyFailed')}</span>
-        </GroupNote>
-      )}
+      {!isWeb && hostId === null && selected === null && <HostKeyRecovery key={account} />}
       <GroupNote>
         <Trans
           t={t}

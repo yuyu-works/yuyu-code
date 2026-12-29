@@ -499,7 +499,7 @@ internal fun ReachDots(busy: Boolean, modifier: Modifier = Modifier) {
                 else -> hop(((time.value - index * 150L).mod(1200L)) / 1200f)
             }
             drawCircle(
-                color = if (busy) colors.control.copy(alpha = alpha) else colors.lineStrong,
+                color = if (busy) colors.ink3.copy(alpha = alpha) else colors.lineStrong,
                 radius = radius,
                 center = Offset(radius + index * DOT_STEP.toPx(), radius),
             )

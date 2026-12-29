@@ -1,5 +1,6 @@
 import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import type { Duplex } from 'node:stream'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -19,6 +20,7 @@ import {
   SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
+  wrapSshCommandWithCwd,
 } from './transport'
 
 const FAKE_PUBKEY_BUF = Buffer.concat([
@@ -101,7 +103,10 @@ if (controlMaster === 'auto' && controlPath && controlPath !== 'none') {
 
 // Handle -W host:port stdio TCP forwarding.
 const wIdx = args.indexOf('-W')
-if (wIdx >= 0) {
+if (wIdx >= 0 && mode === 'burst') {
+  process.stdout.end(Buffer.alloc(30 * 1024, 42), () => process.exit(0))
+  return
+} else if (wIdx >= 0) {
   const target = args[wIdx + 1] || ''
   const lastColon = target.lastIndexOf(':')
   const host = target.slice(0, lastColon).replace(/^\[|\]$/g, '')
@@ -377,7 +382,7 @@ describe('SystemSshTransport and SSH problem classification', () => {
       cwd: "/tmp/a 'b'",
     })
     expect(out1.exitCode).toBe(0)
-    expect(out1.stdout).toContain(`cd '/tmp/a '\\''b'\\''' && (uptime)`)
+    expect(out1.stdout).toContain(`cd '/tmp/a '\\''b'\\''' && (uptime\n)`)
 
     const sock1 = posixTransport.controlPathFor('sess-1', server.id)
     expect(sock1).toBeTruthy()
@@ -509,18 +514,21 @@ describe('SystemSshTransport and SSH problem classification', () => {
       home: dir,
       platform: 'linux',
     })
-    await expect(
-      unverifiedTransport.exec({
-        sessionId: 's4',
-        server,
-        allServers: [server],
-        credentials: [],
-        secrets,
-        command: 'id',
-      }),
-    ).rejects.toBeInstanceOf(SshUnverifiedHostError)
-    unverifiedTransport.disconnectAll()
-    await unverifiedTransport.flushTeardowns()
+    try {
+      await expect(
+        unverifiedTransport.exec({
+          sessionId: 's4',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'id',
+        }),
+      ).rejects.toBeInstanceOf(SshUnverifiedHostError)
+    } finally {
+      unverifiedTransport.disconnectAll()
+      await unverifiedTransport.flushTeardowns()
+    }
 
     const changedTransport = new SystemSshTransport({
       dataPath: dir,
@@ -529,18 +537,21 @@ describe('SystemSshTransport and SSH problem classification', () => {
       home: dir,
       platform: 'linux',
     })
-    await expect(
-      changedTransport.exec({
-        sessionId: 's5',
-        server,
-        allServers: [server],
-        credentials: [],
-        secrets,
-        command: 'id',
-      }),
-    ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
-    changedTransport.disconnectAll()
-    await changedTransport.flushTeardowns()
+    try {
+      await expect(
+        changedTransport.exec({
+          sessionId: 's5',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'id',
+        }),
+      ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
+    } finally {
+      changedTransport.disconnectAll()
+      await changedTransport.flushTeardowns()
+    }
   })
 
   it('reports the unreadable host file before starting a connection', async () => {
@@ -557,7 +568,9 @@ describe('SystemSshTransport and SSH problem classification', () => {
     expect(result.error).toContain(dir)
     expect(result.error).toContain('EISDIR')
     expect(result.fingerprint).toBeUndefined()
-    await expect(transport.isHostKeyTrusted(makeServer())).resolves.toBe(false)
+    await expect(transport.isHostKeyTrusted(makeServer())).rejects.toMatchObject({
+      knownHostsError: expect.stringContaining(dir),
+    })
     expect(await readLoggedCalls()).toEqual([])
   })
 
@@ -695,6 +708,43 @@ describe('SystemSshTransport and SSH problem classification', () => {
     })
     const resGit = await tGit.probe(server)
     expect(resGit.status).toBe('git_only')
+  })
+
+  it('retains unread bytes after the forwarding child exits', async () => {
+    const server = makeServer()
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      program: fakeProgram('burst'),
+      resolve: makeResolver(path.join(dir, 'user_kh')),
+      home: dir,
+      platform: 'darwin',
+    })
+    try {
+      const lease = await transport.acquireForForward({
+        sessionId: 'burst',
+        server,
+        allServers: [server],
+        credentials: [],
+        secrets: { byId: {}, plainText: false },
+      })
+      const stream = await new Promise<Duplex>((resolve, reject) => {
+        lease.openForwardStream('127.0.0.1', 1234, '127.0.0.1', 8080, (error, channel) => {
+          if (channel) {
+            channel.on('error', () => {})
+            resolve(channel)
+          } else reject(error)
+        })
+      })
+      const [entry] = transport['entries'].values()
+      await vi.waitFor(() => expect(entry!.activeChildren.size).toBe(0))
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(chunk)
+      expect(Buffer.concat(chunks)).toEqual(Buffer.alloc(30 * 1024, 42))
+      lease.release()
+    } finally {
+      transport.disconnectAll()
+      await transport.flushTeardowns()
+    }
   })
 
   it('tunnels local TCP port forwards over ssh -W and tears down on session disconnect', async () => {
@@ -1515,4 +1565,64 @@ describe('SystemSshTransport and SSH problem classification', () => {
       await fallbackTransport.flushTeardowns()
     }
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'wraps cwd commands with a trailing newline so heredocs and comments run in POSIX sh',
+    async () => {
+      const { execFileSync } = await import('node:child_process')
+      const userKh = path.join(dir, 'user_kh')
+      const server = makeServer()
+      const secrets: SshSecretsPush = { byId: {}, plainText: false }
+      const transport = new SystemSshTransport({
+        dataPath: dir,
+        controlDir: path.join(dir, 'ctl'),
+        program: fakeProgram('ok'),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'darwin',
+      })
+
+      try {
+        const cases = [
+          { command: "cat <<'EOF'\nhi\nEOF", expected: 'hi\n' },
+          { command: 'cat <<-EOF\n\tindented\n\tEOF', expected: 'indented\n' },
+          { command: 'echo hi # trailing comment', expected: 'hi\n' },
+          { command: 'echo ok\n# final comment', expected: 'ok\n' },
+          { command: "cat <<'EOF'\nline1\nEOF\n", expected: 'line1\n' },
+        ]
+        for (const testCase of cases) {
+          await transport.exec({
+            sessionId: 'sess-cwd-wrap',
+            server,
+            allServers: [server],
+            credentials: [],
+            secrets,
+            command: testCase.command,
+            cwd: dir,
+          })
+          const calls = await readLoggedCalls()
+          const wrapped = calls.at(-1)!.at(-1)!
+          expect(wrapped).toBe(wrapSshCommandWithCwd(testCase.command, dir))
+          const stdout = execFileSync('/bin/sh', ['-c', wrapped], { encoding: 'utf8' })
+          expect(stdout).toBe(testCase.expected)
+        }
+        // Verify pwd runs inside cwd and omitted cwd leaves command unchanged.
+        const pwdOut = execFileSync('/bin/sh', ['-c', wrapSshCommandWithCwd('pwd -P', dir)], {
+          encoding: 'utf8',
+        }).trim()
+        const realDir = execFileSync(
+          '/bin/sh',
+          ['-c', `cd '${dir.replace(/'/g, `'\\''`)}' && pwd -P`],
+          {
+            encoding: 'utf8',
+          },
+        ).trim()
+        expect(pwdOut).toBe(realDir)
+        expect(wrapSshCommandWithCwd('echo raw')).toBe('echo raw')
+      } finally {
+        transport.disconnectAll()
+        await transport.flushTeardowns()
+      }
+    },
+  )
 })

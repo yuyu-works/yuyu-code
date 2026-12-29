@@ -168,6 +168,8 @@ class BotAccessCardPresentationTest {
         assertEquals("把活转交给 Deployer (@deploy)", zh.title)
         assertEquals("Bot 转交", zh.scopeLabel)
         assertEquals(longText, zh.handoffText)
+        val incomplete = entry.copy(reason = longText.take(500), handoff = entry.handoff!!.copy(text = ""))
+        assertTrue(buildBotTargetAccessCardSummary(incomplete).handoffText == null)
         assertFalse(zh.displayLines.joinToString("\n").contains("整台电脑"))
 
         YuyuStrings.currentLocale = "en"

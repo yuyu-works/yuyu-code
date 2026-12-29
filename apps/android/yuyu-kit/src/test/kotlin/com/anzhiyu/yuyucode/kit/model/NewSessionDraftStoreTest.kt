@@ -32,6 +32,15 @@ class NewSessionDraftStoreTest {
     }
 
     @Test
+    fun `the explicit workspace stays with the draft across restarts`() {
+        val place = app.copy(agentId = "codex", accountId = "first")
+        val before = store()
+        before.write("d", "Keep this", place)
+        before.flushNow()
+        assertEquals(place, store().read("d")?.place)
+    }
+
+    @Test
     fun `an emptied draft is gone`() {
         val before = store()
         before.write("d", "Hello", app)
@@ -99,6 +108,20 @@ class NewSessionDraftStoreTest {
         assertTrue(used.exists())
         assertTrue(fresh.exists())
         assertFalse(unused.exists())
+    }
+
+    @Test
+    fun `unreadable and newer drafts keep old attachments during cleanup`() {
+        val copy = File(folder, "files/copy").apply { mkdirs() }
+        val file = File(copy, "a.png").apply { writeText("draft") }
+        for (raw in listOf("{", """{"version":2,"drafts":[]}""")) {
+            File(folder, "drafts.json").writeText(raw)
+            val store = store()
+            store.warmUpAsync(now = copy.lastModified() + 2 * DAY)
+            store.flushNow()
+            assertTrue(file.exists())
+            assertNull(store.referencedFilePaths())
+        }
     }
 
     private companion object {

@@ -30,6 +30,8 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.NoProject
@@ -740,6 +742,42 @@ class HostModelRefreshConflictTest {
 
             assertEquals(SessionStatus.RUNNING, host.state.value.session("s-c")?.status)
             assertEquals(5_000.0, host.state.value.session("s-c")?.turnStartedAt)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun staleBotPushDoesNotInvalidateAClockResetList() = runTest {
+        val gate = CompletableDeferred<BotList>()
+        val running = BotRequest(id = "work", botId = "bot-1", status = BotRequestStatus.Running, updatedAt = 10.0)
+        val cancelled = running.copy(status = BotRequestStatus.Cancelled, updatedAt = 20.0)
+        val channel = ControlledHostChannel()
+            .handle("bots.list") { _, _ -> YuyuJson.encodeToJsonElement(gate.await()) }
+            .handle("bots.cancelRequest") { _, _ -> YuyuJson.encodeToJsonElement(cancelled) }
+        val host = HostModel(
+            knownHost = testKnownHost(),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            runCurrent()
+            host.cancelBotRequest(running.id)
+            runCurrent()
+            assertEquals(listOf(cancelled), host.state.value.botRequests)
+            repeat(5) { step ->
+                channel.emitEvent("bot.request", buildJsonObject {
+                    put("type", "bot.request")
+                    put("request", YuyuJson.encodeToJsonElement(running.copy(updatedAt = running.updatedAt + step)))
+                })
+                runCurrent()
+                assertEquals(listOf(cancelled), host.state.value.botRequests)
+            }
+            gate.complete(BotList(bots = listOf(sampleBot()), requests = listOf(running)))
+            runCurrent()
+            assertEquals(listOf(running), host.state.value.botRequests)
+            assertEquals(1, channel.count("bots.list"))
         } finally {
             host.stop()
         }

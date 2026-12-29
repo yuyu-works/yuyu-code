@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
@@ -13,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -166,6 +168,203 @@ class RemoteChannelReconnectTest {
         }
     }
 
+    private suspend fun nextRequest(socket: Transport, peer: NoiseChannel): JsonObject {
+        while (true) {
+            val frame = (peer.open(socket.receive()) as? NoiseChannel.Message.Json)?.value as? JsonObject ?: continue
+            if (frame.str("type") == "request") return frame
+            if (frame.str("type") == "ping") sendJson(socket, peer, pongMessage())
+        }
+    }
+
+    @Test
+    fun `a resumed connection must advertise sidebar pins before replaying a session pin`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val capability = async { channel.request("projects.noProject", jsonObj()) }
+                val probe = nextRequest(before, initial)
+                sendJson(before, initial, jsonObj(
+                    "type" to "response", "id" to probe.int("id")!!, "result" to jsonObj("sidebarPins" to true),
+                ))
+                capability.await()
+                assertTrue(channel.supportsSidebarPins)
+                val pending = async {
+                    runCatching { channel.request("sessions.pin", jsonObj("sessionId" to "s", "pinned" to true, "scope" to "sidebar")) }
+                }
+                val pin = nextRequest(before, initial)
+                assertEquals("sidebar", pin.obj("params")?.str("scope"))
+                before.close()
+                val resumed = acceptHostHandshake(after, hostKey)
+                resumed.open(after.receive())
+                sendJson(after, resumed, welcomeJson(resumedRequest = probe.int("id"), addresses = addresses))
+                val compatible = async {
+                    channel.request("sessions.pin", jsonObj("sessionId" to "s2", "pinned" to true, "scope" to "project"))
+                }
+                val next = nextRequest(after, resumed)
+                assertEquals("project", next.obj("params")?.str("scope"))
+                assertFalse(channel.supportsSidebarPins)
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to next.int("id")!!, "result" to true))
+                compatible.await()
+                assertTrue(pending.await().exceptionOrNull() is HostRpcException)
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
+    @Test
+    fun retryReplayKeepsTheDisplayedFailure(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses), client = testClient, deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(addresses = addresses))
+                channel.computerLiveConnection.first { it != null }
+                val pending = async {
+                    HostClient(channel).retry(
+                        "s", HostClient.RetrySwitchAgent("backup"), HostClient.RetryTarget("n", "turn-a"),
+                    )
+                }
+                val sent = nextRequest(before, initial)
+                before.close()
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                sendJson(after, resumed, welcomeJson(resumedRequest = 0, addresses = addresses))
+                val replay = nextRequest(after, resumed)
+                assertEquals("sessions.retry", replay.str("method"))
+                assertEquals(sent.obj("params"), replay.obj("params"))
+                assertEquals(jsonObj("noticeId" to "n", "turnId" to "turn-a"), replay.obj("params")?.obj("failure"))
+                assertEquals("backup", replay.obj("params")?.obj("switchAgent")?.str("agentId"))
+                sendJson(after, resumed, jsonObj("type" to "response", "id" to replay.int("id")!!, "result" to "skipped"))
+                assertFalse(pending.await())
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+        }
+    }
+
+    @Test
+    fun `a desktop node choice belongs to one control connection`(): Unit = runBlocking {
+        var saved: String? = null
+        val consent = RdNodeConsent("account-service", { saved }, { saved = it })
+        val fixture = RdTestCatalog("acct_1", consent = consent).apply { secondLoad = 1 }
+        val service = fixture.service
+        val hostKey = NoiseKeyPair.generate()
+        val device = NoiseKeyPair.generate()
+        val addresses = listOf(DirectAddress("192.0.2.8", 4545))
+        val (first, before) = MemoryTransport.pair()
+        val (second, after) = MemoryTransport.pair()
+        val attempts = AtomicInteger()
+        val channel = RemoteChannel(
+            host = testHost(hostKey, addresses),
+            client = testClient,
+            deviceKey = { device },
+            timing = RemoteChannel.Timing(backoffMs = 30L, maxBackoffMs = 60L),
+            connect = { if (attempts.incrementAndGet() == 1) first else second },
+        )
+        try {
+            withTimeout(10_000L) {
+                service.setActive(true)
+                checkNotNull(service.rdGrant())
+                val original = checkNotNull(service.desktopNode(fixture.id))
+                val target = checkNotNull(service.desktopNode(fixture.secondId))
+                val grant = checkNotNull(service.rdGrant(last = target))
+                val features = listOf(DATA_LANE_FEATURE, RD_RELAY_FEATURE)
+                channel.start()
+                val initial = acceptHostHandshake(before, hostKey)
+                initial.open(before.receive())
+                sendJson(before, initial, welcomeJson(features = features, addresses = addresses))
+                val sessions = channel.computerLiveConnection
+                val connected = sessions.first { it != null }
+                assertTrue(service.confirmDesktopSwitch(original, "en", { true }) { true })
+                val previous = checkNotNull(saved)
+                val choice = RdNodeSwitch(sessions)
+                val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                    service.confirmDesktopSwitch(target, "en", choice::isCurrent) {
+                        before.close()
+                        sessions.first { it != null && it != connected }
+                        true
+                    }
+                }
+                val resumed = acceptHostHandshake(after, hostKey)
+                val hello = resumed.open(after.receive()) as NoiseChannel.Message.Json
+                assertNotNull(hello.value.obj("resume"))
+                sendJson(after, resumed, welcomeJson(
+                    resumeToken = "next", resumedRequest = 0, features = features, addresses = addresses,
+                ))
+                val prepared = AtomicInteger()
+                val binding = RdRelayBinding(grant.id, grant.generation, "rd_choice")
+                val host = launch {
+                    while (true) {
+                        val message = (resumed.open(after.receive()) as? NoiseChannel.Message.Json)?.value
+                        when (message.str("type")) {
+                            "ping" -> sendJson(after, resumed, pongMessage())
+                            "rd.prepare" -> {
+                                prepared.incrementAndGet()
+                                sendJson(after, resumed, binding.message("rd.prepared"))
+                            }
+                        }
+                    }
+                }
+                try {
+                    suspend fun prepare() {
+                        val current = checkNotNull(channel.dataLaneContext().rdSession)
+                        assertNull(channel.prepareRdRelay(binding, current) {})
+                    }
+                    val approved = pending.await()
+                    if (approved) prepare()
+                    assertFalse(approved)
+                    assertEquals(previous, saved)
+                    assertEquals(0, prepared.get())
+                    val fresh = RdNodeSwitch(sessions)
+                    assertTrue(service.confirmDesktopSwitch(target, "en", fresh::isCurrent) { true })
+                    assertTrue(consent.approved(fixture.account, grant))
+                    prepare()
+                    assertEquals(1, prepared.get())
+                } finally {
+                    host.cancel()
+                }
+            }
+        } finally {
+            channel.stop()
+            before.close()
+            after.close()
+            service.close()
+        }
+    }
+
     @Test
     fun `viewer preparation is bound to its control socket and never carries credentials`(): Unit = runBlocking {
         val hostKey = NoiseKeyPair.generate()
@@ -246,7 +445,7 @@ class RemoteChannelReconnectTest {
 
     @Test
     fun `sign out and marker withdrawal end a live viewer without ending control`() = runBlocking {
-        exerciseViewer(3, 3, consent = false)
+        exerciseViewer(3, 3, consent = false, multiple = true)
         exerciseViewer(3, 3) { it.service.setActive(false) }
         exerciseViewer(3, 3) {
             it.marked = false
@@ -351,6 +550,10 @@ class RemoteChannelReconnectTest {
         val fixture = RdTestCatalog("acct_1")
         if (multiple) fixture.secondLoad = 50
         val service = fixture.service
+        if (!consent) {
+            fixture.load = 100
+            service.setPreference(RelayPreference.Official(fixture.id))
+        }
         fixture.marked = viewer and 1 != 0
         val hostKey = NoiseKeyPair.generate()
         val device = NoiseKeyPair.generate()
@@ -429,7 +632,8 @@ class RemoteChannelReconnectTest {
                 sendJson(server, ch, welcomeJson(features = features))
             }
             val lost = CompletableDeferred<HostRpcException>()
-            val request = RdRelayRequest(binding.viewerId, {
+            val request = RdRelayRequest(binding.viewerId, { name ->
+                if (!consent) assertEquals(fixture.name, name)
                 assertEquals(0, probes.get())
                 assertEquals(0, prepared.get())
                 assertEquals(0, opened.get())
@@ -1060,7 +1264,7 @@ class RemoteChannelReconnectTest {
             RelayDial.dial(
                 relays = listOf(RelayEndpoint(Relay.MAIN)),
                 id = Relay.hostId(ByteArray(32) { 7 }),
-                token = "tok",
+                token = { "tok" },
                 timeoutMs = 2_000L,
                 open = { _, _ -> relaySocket2 },
             )
@@ -1073,7 +1277,7 @@ class RemoteChannelReconnectTest {
         val pinMismatch = RelayDial.dial(
             relays = listOf(RelayEndpoint("https://relay.example.com", pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")),
             id = Relay.hostId(ByteArray(32) { 8 }),
-            token = null,
+            token = { "tok" },
             timeoutMs = 2_000L,
             open = { _, _ ->
                 MemoryRelaySocket(
@@ -1615,13 +1819,17 @@ class RemoteChannelReconnectTest {
                 cMem
             },
         )
+        val subscribed = CompletableDeferred<Unit>()
         val stateCollector = launch(Dispatchers.Default) {
-            channel.messages.collect { msg ->
-                if (msg is ChannelMessage.State) statesSeen.add(msg.state)
-            }
+            channel.messages
+                .onStart { subscribed.complete(Unit) }
+                .collect { msg ->
+                    if (msg is ChannelMessage.State) statesSeen.add(msg.state)
+                }
         }
 
         try {
+            withTimeout(5_000L) { subscribed.await() }
             channel.start()
             withTimeout(10_000L) { channel.connectionState.first { it is ConnectionState.Online } }
             assertEquals(1, connectionCount.get())

@@ -16,11 +16,21 @@ body {
 
 #stage.math {
   white-space: nowrap;
-  padding: 3px 1px;
+  padding: 3px 3px;
 }
 
 #stage.display {
-  padding: 4px 2px;
+  white-space: nowrap;
+  padding: 4px 6px;
+}
+
+#kettu-sentinel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
 }
 
 /* Sized to the formula, not to the page's width as a block would be. */

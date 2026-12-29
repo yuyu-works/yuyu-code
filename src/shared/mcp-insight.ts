@@ -5,7 +5,7 @@
 import { harnessOf, type AgentId } from './agents'
 import type { McpTerminalApp } from './mcp-terminal'
 
-/** Which projects a server goes to; absent means every project. */
+/** Which projects a server or a skill goes to; absent means every project. */
 export interface McpProjects {
   mode: 'only' | 'except'
   paths: string[]
@@ -14,7 +14,7 @@ export interface McpProjects {
 export const MAX_MCP_PROJECTS = 200
 export const MAX_TOOLS_OFF = 2_000
 
-/** Whether a server set to `projects` goes to sessions of `project`, a canonical path. */
+/** Whether an item set to `projects` goes to sessions of `project`, a canonical path. */
 export function servedInProject(projects: McpProjects | undefined, project: string): boolean {
   if (!projects) return true
   const listed = projects.paths.includes(project)
@@ -204,6 +204,15 @@ export interface McpServerLog {
   folder: string
   running: boolean
   text: string
+}
+
+/** Stops one instance; the next request of its sessions starts it again. */
+export interface McpStopContract {
+  'market.mcpStop': {
+    // With a start time, only the process that started then is stopped.
+    params: { serverId: string; instance: string; startedAt?: number }
+    result: void
+  }
 }
 
 /** Most of a server's stderr kept per instance, the end of it. */

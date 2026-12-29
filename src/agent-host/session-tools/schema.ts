@@ -111,7 +111,7 @@ const TEXT: Schema = {
 
 const PROMPT: Schema = {
   ...TEXT,
-  description: `First prompt (max ${TEXT_CHARS} chars).`,
+  description: 'Task. For reviews say "Do not edit" here.',
 }
 
 const AGENT: Schema = {
@@ -401,6 +401,11 @@ export const SESSION_TOOLS: Tool[] = [
               type: 'boolean',
               description:
                 'True when the computer cannot be asked right now: online and the rest are as last seen.',
+            },
+            paused: {
+              type: 'boolean',
+              description:
+                'True when it cannot be asked because macOS paused the app on this computer for lack of memory.',
             },
             self: { type: 'boolean' },
             working_sessions: { type: ['integer', 'null'] },
@@ -731,7 +736,10 @@ export const SESSION_TOOLS: Tool[] = [
         model: MODEL,
         effort: EFFORT,
         service_tier: SERVICE_TIER,
-        mode: MODE,
+        mode: {
+          ...MODE,
+          description: 'Omit to inherit (incl. Full access) unless the user specifies a mode.',
+        },
         role: ROLE,
         report: REPORT,
         detach: DETACH,

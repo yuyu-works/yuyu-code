@@ -28,17 +28,17 @@ export function historyDirectionFromAppCommand(command: string): HistoryDirectio
  */
 export function attachWindowHistoryNavigation(
   window: WindowNavigationTarget,
-  onNavigate: (direction: HistoryDirection) => void,
+  onNavigate: (direction: HistoryDirection, source: 'swipe' | 'app-command') => void,
 ): () => void {
   const onSwipe = (_event: unknown, direction: string): void => {
     if (window.isDestroyed()) return
     const step = historyDirectionFromSwipe(direction)
-    if (step) onNavigate(step)
+    if (step) onNavigate(step, 'swipe')
   }
   const onAppCommand = (_event: unknown, command: string): void => {
     if (window.isDestroyed()) return
     const step = historyDirectionFromAppCommand(command)
-    if (step) onNavigate(step)
+    if (step) onNavigate(step, 'app-command')
   }
   window.on('swipe', onSwipe)
   window.on('app-command', onAppCommand)

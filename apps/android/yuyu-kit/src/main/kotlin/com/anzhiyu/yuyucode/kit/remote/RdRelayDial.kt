@@ -25,7 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class RdNodeRef internal constructor(grant: RdRelayGrant) {
-    internal val id = grant.id
+    val id = grant.id
+    internal val authorization = grant.authorization
+    fun sameRoute(other: RdNodeRef?) = authorization === other?.authorization
     private val pin = grant.pin
     private val generation = grant.generation
     internal fun matches(grant: RdRelayGrant) = id == grant.id && pin == grant.pin && generation == grant.generation
@@ -44,6 +46,7 @@ class RdRelayRequest(
 ) {
     internal var trace: RdDesktopTrace? = null
     internal var lastNode: RdNodeRef? = null
+    internal var switchTo: RdNodeRef? = null
     internal var lastWay: RdWay? = null
     internal var nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
     internal var accept: suspend (ClientDataLane) -> Boolean = { true }
@@ -285,12 +288,14 @@ internal suspend fun dialRdRelay(
         )
     }
     val offered = try {
-        withTimeoutOrNull(15_000L) { catalog.rdGrant(last = request.lastNode) }
+        withTimeoutOrNull(15_000L) { catalog.rdGrant(last = request.switchTo ?: request.lastNode) }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
         null
     } ?: return unavailable("no_rd_node")
+    // An explicit switch cannot substitute a fallback or a reissued route with the same ID.
+    request.switchTo?.let { if (it.authorization !== offered.authorization) return unavailable("no_rd_node") }
     request.trace?.step(RdDesktopTrace.Stage.GRANT)
     if (!allowed() || !offered.validForDial() || !catalog.isRdGrantCurrent(offered)) return null
     val name = RelayRegions.localizedName(offered.name, offered.names, request.languageTag)

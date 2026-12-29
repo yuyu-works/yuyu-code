@@ -19,6 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import com.anzhiyu.yuyucode.android.ui.board.BoardWorkButton
+import com.anzhiyu.yuyucode.kit.model.SessionBoardWork
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
@@ -203,6 +209,8 @@ internal fun QueuedPromptsStrip(
     expanded: Boolean,
     imeVisible: Boolean,
     sendingPromptId: String?,
+    board: SessionBoardWork? = null,
+    openBoard: () -> Unit = {},
     supportsQueueReorder: Boolean = false,
     ownDeviceName: String? = null,
     sessionTitleLookup: (String) -> String? = { null },
@@ -221,54 +229,135 @@ internal fun QueuedPromptsStrip(
     val context = LocalContext.current
     val animationsEnabled = isSystemAnimationEnabled(context)
     val shape = RoundedCornerShape(12.dp)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .padding(top = 6.dp)
-            .clip(shape)
-            .background(colors.card)
-            .border(0.5.dp, colors.line, shape),
-    ) {
-        AnimatedContent(
-            targetState = expanded,
-            transitionSpec = {
-                if (animationsEnabled) {
-                    (fadeIn(tween(180)) togetherWith fadeOut(tween(150)))
-                        .using(SizeTransform(clip = false))
+    val single = board != null && prompts.size == 1
+    val showHeader = (!single && expanded) || (paused && board != null)
+    Column {
+        if (showHeader) {
+            QueueControls(prompts.size, paused, expanded && !single, board, openBoard, onCollapse, onResumeQueue)
+        }
+        if (board != null && !expanded && prompts.size > 1) {
+            for (depth in minOf(2, prompts.size - 1) downTo 1) {
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = (12 + depth * 8).dp).height(5.dp)
+                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(colors.subtle),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(top = if (board == null) 6.dp else 0.dp)
+                .clip(shape)
+                .background(colors.card)
+                .border(0.5.dp, colors.line, shape),
+        ) {
+            AnimatedContent(
+                targetState = expanded || single,
+                transitionSpec = {
+                    if (animationsEnabled) {
+                        (fadeIn(tween(180)) togetherWith fadeOut(tween(150)))
+                            .using(SizeTransform(clip = false))
+                    } else {
+                        (EnterTransition.None togetherWith ExitTransition.None)
+                            .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> spring(stiffness = Spring.StiffnessHigh) }))
+                    }
+                },
+                label = "queued_prompts_presentation",
+            ) { isExpanded ->
+                if (!isExpanded) {
+                    CollapsedQueuePreviewRow(
+                        paused = summary.paused && board == null,
+                        count = summary.count,
+                        snippet = formatQueuedPromptSnippet(summary.firstItem),
+                        onExpand = onToggleExpanded,
+                    )
                 } else {
-                    (EnterTransition.None togetherWith ExitTransition.None)
-                        .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> spring(stiffness = Spring.StiffnessHigh) }))
+                    ExpandedQueuePanel(
+                        prompts = prompts,
+                        isRunning = isRunning,
+                        imeVisible = imeVisible,
+                        sendingPromptId = sendingPromptId,
+                        supportsQueueReorder = supportsQueueReorder,
+                        animationsEnabled = animationsEnabled,
+                        ownDeviceName = ownDeviceName,
+                        sessionTitleLookup = sessionTitleLookup,
+                        onSendNow = onSendNow,
+                        onEditPrompt = onEditPrompt,
+                        onRemovePrompt = onRemovePrompt,
+                        onReorderPrompt = onReorderPrompt,
+                    )
                 }
-            },
-            label = "queued_prompts_presentation",
-        ) { isExpanded ->
-            if (!isExpanded) {
-                CollapsedQueuePreviewRow(
-                    paused = summary.paused,
-                    count = summary.count,
-                    snippet = formatQueuedPromptSnippet(summary.firstItem),
-                    onExpand = onToggleExpanded,
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueControls(
+    count: Int,
+    paused: Boolean,
+    expanded: Boolean,
+    board: SessionBoardWork?,
+    openBoard: () -> Unit,
+    onCollapse: () -> Unit,
+    onResume: () -> Unit,
+) {
+    val colors = Palette.colors
+    val shared = board?.hasWork == true
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        val narrow = shared && maxWidth.value / LocalDensity.current.fontScale < (if (paused) 410 else 340)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val caption = if (paused) YuyuStrings.tf("Queue paused · %lld", count) else YuyuStrings.tf("%lld queued", count)
+            val collapse = YuyuStrings.t("Collapse queue")
+            Row(
+                modifier = if (expanded) Modifier.heightIn(min = 48.dp).clickable(
+                    role = Role.Button, onClickLabel = collapse, onClick = onCollapse,
+                ) else Modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (narrow || !shared) {
+                    YuyuIconView(
+                        icon = if (paused) YuyuIcon.Pause else YuyuIcon.Queue,
+                        size = 14.dp, tint = if (paused) colors.warning else colors.ink2,
+                    )
+                }
+                Text(
+                    if (narrow) count.toString() else caption,
+                    style = YuyuType.tag, color = if (paused) colors.warning else colors.ink3,
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = caption },
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                ExpandedQueuePanel(
-                    prompts = prompts,
-                    paused = paused,
-                    isRunning = isRunning,
-                    imeVisible = imeVisible,
-                    sendingPromptId = sendingPromptId,
-                    supportsQueueReorder = supportsQueueReorder,
-                    animationsEnabled = animationsEnabled,
-                    ownDeviceName = ownDeviceName,
-                    sessionTitleLookup = sessionTitleLookup,
-                    onCollapse = onCollapse,
-                    onResumeQueue = onResumeQueue,
-                    onSendNow = onSendNow,
-                    onEditPrompt = onEditPrompt,
-                    onRemovePrompt = onRemovePrompt,
-                    onReorderPrompt = onReorderPrompt,
-                )
+            }
+            if (paused) {
+                val press = rememberAskingPress()
+                Row(
+                    Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clickable(role = Role.Button) { press.run(onResume) }
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (press.shows) DotMatrix(size = 11.dp, color = colors.control)
+                    Text(YuyuStrings.t("Resume"), style = YuyuType.facts, color = colors.control)
+                }
+            }
+            if (shared && board != null) BoardWorkButton(board, true, openBoard, Modifier.weight(1f))
+            else Spacer(Modifier.weight(1f))
+            if (expanded) {
+                Row(
+                    Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onCollapse),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!narrow) Text(YuyuStrings.t("Collapse"), style = YuyuType.tag, color = colors.ink3)
+                    YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3,
+                        contentDescription = collapse)
+                }
             }
         }
     }
@@ -290,6 +379,13 @@ private fun CollapsedQueuePreviewRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .pointerInput(onExpand) {
+                var dy = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dy = 0f },
+                    onDragEnd = { if (dy < -12.dp.toPx()) onExpand() },
+                ) { _, delta -> dy += delta }
+            }
             .clickable(
                 role = Role.Button,
                 onClickLabel = expandLabel,
@@ -318,7 +414,7 @@ private fun CollapsedQueuePreviewRow(
                 )
             }
         } else {
-            YuyuIconView(icon = YuyuIcon.Queue, size = 14.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Queue, size = 14.dp, tint = colors.iconInk)
         }
 
         Text(
@@ -353,7 +449,6 @@ private fun CollapsedQueuePreviewRow(
 @Composable
 private fun ExpandedQueuePanel(
     prompts: List<QueuedPrompt>,
-    paused: Boolean,
     isRunning: Boolean,
     imeVisible: Boolean,
     sendingPromptId: String?,
@@ -361,8 +456,6 @@ private fun ExpandedQueuePanel(
     animationsEnabled: Boolean,
     ownDeviceName: String?,
     sessionTitleLookup: (String) -> String?,
-    onCollapse: () -> Unit,
-    onResumeQueue: () -> Unit,
     onSendNow: (String) -> Unit,
     onEditPrompt: (QueuedPrompt) -> Unit,
     onRemovePrompt: (QueuedPrompt) -> Unit,
@@ -379,7 +472,6 @@ private fun ExpandedQueuePanel(
         screenHeightDp = windowHeightDp,
         imeVisible = imeVisible,
     ).dp
-    val collapseLabel = YuyuStrings.t("Collapse queue")
     val canReorder = canReorderQueue(prompts.size, supportsQueueReorder)
 
     var dragSession by remember { mutableStateOf<QueueDragSession?>(null) }
@@ -588,101 +680,6 @@ private fun ExpandedQueuePanel(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Header row with queue status, optional Resume action, and explicit Collapse control.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 36.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = collapseLabel,
-                        onClick = onCollapse,
-                    )
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                YuyuIconView(
-                    icon = if (paused) YuyuIcon.Pause else YuyuIcon.Queue,
-                    size = 14.dp,
-                    tint = if (paused) colors.warning else colors.control,
-                )
-                Text(
-                    text = if (paused) {
-                        YuyuStrings.tf("Queue paused · %lld", prompts.size)
-                    } else {
-                        YuyuStrings.tf("%lld queued", prompts.size)
-                    },
-                    style = YuyuType.facts.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = if (paused) colors.warning else colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (paused) {
-                val press = rememberAskingPress()
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.primaryBg)
-                        .clickable(role = Role.Button) { press.run(onResumeQueue) }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (press.shows) DotMatrix(size = 11.dp, color = colors.control)
-                    Text(
-                        text = YuyuStrings.t("Resume"),
-                        style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.control,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 36.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = collapseLabel,
-                        onClick = onCollapse,
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = YuyuStrings.t("Collapse"),
-                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink3,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                YuyuIconView(
-                    icon = YuyuIcon.ChevronDown,
-                    size = 14.dp,
-                    tint = colors.ink3,
-                    contentDescription = collapseLabel,
-                )
-            }
-        }
-
-        HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-
         // Height-capped scrollable list responsive to IME open state so the composer stays usable.
         LazyColumn(
             state = listState,

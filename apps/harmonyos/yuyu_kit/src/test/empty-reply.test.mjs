@@ -30,8 +30,11 @@ test('finds a turn that gave nothing', () => {
     [notice({ restarted: true })],
     [notice({ runsOn: { provider: 'p' } })],
     [other('bot_channel_reply'), thought],
+    [other('task_delivery'), thought],
   ]) assert.equal(empty(user(), ...turn, end()), true, JSON.stringify(turn));
-  assert.equal(empty(user(), thought, end(), other('bot_channel_reply')), true);
+  for (const line of [other('bot_channel_reply'), other('task_delivery')]) {
+    assert.equal(retry([user(), thought, end(), line]), true, line.kind);
+  }
 });
 
 test('leaves out a turn with anything to show, and one that cannot be told', () => {

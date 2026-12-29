@@ -54,6 +54,9 @@ export interface ProjectStrings {
   needYouCount: string;
   readingRequest: string;
   waitingForYou: string;
+  waitingForAnswer: string;
+  waitingForPlan: string;
+  waitingForSignIn: string;
   allClear: string;
   requestOfflineHost: string;
   suggestsWorkflow: string;
@@ -125,12 +128,14 @@ export interface ProjectStrings {
   removeProjectTitle: string;
   removeProjectAction: string;
   removeProjectSessionsLeave: string;
+  removeProjectRunningStopOne: string;
   removeProjectRunningStop: string;
   removeProjectFolderStays: string;
   couldNotRemoveProject: string;
 
   // ProjectPage & NoProjectPage
   projectGone: string;
+  searchSessionsPromptOne: string;
   searchSessionsPrompt: string;
   noSessionsOutsideProject: string;
   sessionsStartedInProject: string;
@@ -280,6 +285,9 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   needYouCount: '{n} need you',
   readingRequest: 'Reading the request…',
   waitingForYou: 'Waiting for you',
+  waitingForAnswer: 'Waiting for your answer',
+  waitingForPlan: 'Plan ready for your review',
+  waitingForSignIn: 'Sign in required',
   allClear: 'All caught up',
   requestOfflineHost: '{host} is offline — reconnect to answer',
   suggestsWorkflow: 'Suggests a workflow: {title}',
@@ -350,11 +358,13 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   removeProjectTitle: 'Remove {name}?',
   removeProjectAction: 'Remove',
   removeProjectSessionsLeave: 'Its {n} sessions leave Yuyu Code.',
+  removeProjectRunningStopOne: '1 running session stops.',
   removeProjectRunningStop: '{n} running sessions stop.',
   removeProjectFolderStays: 'The folder and its files stay on {host}.',
   couldNotRemoveProject: 'Couldn’t remove the project',
 
   projectGone: 'This project is gone',
+  searchSessionsPromptOne: 'Search 1 session',
   searchSessionsPrompt: 'Search {n} sessions',
   noSessionsOutsideProject: 'No sessions outside a project on {host}.',
   sessionsStartedInProject: 'Sessions started in {name} show here.',
@@ -501,6 +511,9 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   needYouCount: '{n} 项需要你',
   readingRequest: '正在读取请求…',
   waitingForYou: '等待你处理',
+  waitingForAnswer: '等待你的答复',
+  waitingForPlan: '计划等待你确认',
+  waitingForSignIn: '需要登录',
   allClear: '已全部处理',
   requestOfflineHost: '{host} 当前离线，重新连接后可回复',
   suggestsWorkflow: '建议工作流：{title}',
@@ -531,7 +544,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   readyCount: '{n} 项已就绪',
   offlineSyncedBanner: '当前显示上次同步内容，电脑重新上线后会同步新会话和请求。',
   retry: '重试',
-  botsTitle: 'Bots',
+  botsTitle: 'Bot',
   newBot: '新建 Bot',
   openBot: '打开 Bot',
   newChat: '新建对话',
@@ -571,11 +584,13 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   removeProjectTitle: '移除「{name}」？',
   removeProjectAction: '移除',
   removeProjectSessionsLeave: '该项目下的 {n} 个会话将从鱼鱼 Code 中移除。',
+  removeProjectRunningStopOne: '1 个运行中的会话将停止。',
   removeProjectRunningStop: '{n} 个运行中的会话将停止。',
   removeProjectFolderStays: '{host} 上的文件夹和本地文件不会被删除。',
   couldNotRemoveProject: '无法移除项目',
 
   projectGone: '此项目已不存在',
+  searchSessionsPromptOne: '搜索 1 个会话',
   searchSessionsPrompt: '搜索 {n} 个会话',
   noSessionsOutsideProject: '{host} 上暂无无项目会话。',
   sessionsStartedInProject: '在 {name} 中发起的会话会显示在这里。',
@@ -602,8 +617,8 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   moveRight: '右移',
   switchProjectHint: '切换项目',
 
-  importIntro: 'Agent 在此目录中已有的会话（例如在终端中启动的会话）。',
-  noImportableAgents: '此电脑上没有支持列出历史会话的 Agent。',
+  importIntro: '智能体在此目录中已有的会话（例如在终端中启动的会话）。',
+  noImportableAgents: '此电脑上没有支持列出历史会话的智能体。',
   selectAllN: '全选 {n} 项',
   selectNone: '取消全选',
   showOlderSessions: '加载更早会话',
@@ -618,7 +633,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   cacheMinLeft: '缓存剩余 {min} 分钟',
   forkACopy: '复制副本',
   nothingSelected: '未选择会话',
-  selectedFromAgents: '已选 {count} 个会话（来自 {agents} 个 Agent）',
+  selectedFromAgents: '已选 {count} 个会话（来自 {agents} 个智能体）',
   importingDots: '导入中…',
   importAction: '导入',
   importNSessions: '导入 {n} 个会话',
@@ -636,7 +651,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   setupCommandHeading: '初始化命令',
   setupCommandHint: '创建新 Worktree 时在 {host} 上执行，最长 10 分钟。仅保存在鱼鱼 Code，不会读取仓库脚本。',
   firstMessageWaits: '首条消息等待初始化完成',
-  firstMessageWaitsHint: '等文件复制和初始化命令完成后再启动 Agent。',
+  firstMessageWaitsHint: '等文件复制和初始化命令完成后再启动智能体。',
   cleanupHeading: '清理策略',
   cleanupHint: '当某个 Worktree 的最后一个会话归档时，鱼鱼 Code 会询问是否清理。你自己创建的 Worktree 不会被改动。',
   worktreeSaved: '已保存 Worktree 设置',
@@ -740,6 +755,23 @@ export function localizedProjectIconName(name: ProjectIconName, lang: AppLanguag
     case 'music': return zh ? '音乐' : 'Music';
     case 'camera': return zh ? '影像' : 'Media';
     case 'bookmark': return zh ? '书签' : 'Bookmark';
+  }
+}
+
+/** What a session waits for, in words: `reason` is its state as the computer sends it. */
+export function needsYouWords(reason: string, lang: AppLanguage): string {
+  const s = projectStrings(lang);
+  switch (reason) {
+    case 'awaiting_permission':
+    case 'awaiting_question':
+      return s.waitingForAnswer;
+    case 'plan_approval':
+      return s.waitingForPlan;
+    case 'auth_required':
+      return s.waitingForSignIn;
+    // The other states say how the session runs, not what it waits for.
+    default:
+      return s.waitingForYou;
   }
 }
 

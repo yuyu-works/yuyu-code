@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import {
   Alert02Icon,
   AlertCircleIcon,
@@ -9,18 +9,15 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import { isLeftBotChat } from '@shared/bots'
 import { resolveLimitContinueDisplay } from '@shared/limit-reached-notice'
 import { failedTurnRetryContent, isLatestLimitContinueNotice } from '@shared/thread'
-import { retrySession } from '@renderer/app/actions'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { host } from '@renderer/lib/host'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
@@ -33,30 +30,8 @@ import { BotWorkRetryActions } from '../bot-work-retry-actions'
 import { ConfirmedLink } from '../link-confirm'
 import { ProviderSettingsButton } from '../provider-settings-button'
 import { FailedActions } from '../session-states'
+import { RetryButtonRef, useFailedTurnRetry } from '../use-failed-turn-retry'
 import { splitLinks } from './text-links'
-
-function useFailedTurnRetry(sessionId: string, entryId: string) {
-  const kept = useKeptPage(sessionId)
-  const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
-  const readOnly = useSessionsStore((s) => isLeftBotChat(s.byId[sessionId]))
-  const retryable = useThreadsStore((s) =>
-    readOnly ? null : failedTurnRetryContent(s.replicas[sessionId], entryId, worktree),
-  )
-  const content = kept ? null : retryable
-  const [retrying, setRetrying] = useState(false)
-  const [failed, setFailed] = useState<string | null>(null)
-  const retry = (switchAgent?: RetrySwitchAgentParams) => {
-    if (pageIsKept(sessionId) || !content || retrying) return
-    setRetrying(true)
-    setFailed(null)
-    // Hold after success until the turn starts and the replica removes these actions.
-    retrySession(sessionId, { content, switchAgent }).catch((e: unknown) => {
-      setFailed(errorMessage(e))
-      setRetrying(false)
-    })
-  }
-  return { content, hasRetry: retryable !== null, retrying, failed, retry }
-}
 
 /**
  * Retry and Report a problem under the notice of a failed turn, while it ends the latest turn and
@@ -77,6 +52,7 @@ export function FailedTurnActions({
   providerKey?: { providerId: string | null }
 }) {
   const { t } = useTranslation('session')
+  const retryRef = useContext(RetryButtonRef)
   const { content, hasRetry, retrying, failed, retry } = useFailedTurnRetry(sessionId, entryId)
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
@@ -100,23 +76,20 @@ export function FailedTurnActions({
           )
         }
         className="col-start-2 mt-2 min-w-0"
+        retryRef={retryRef}
         onRetry={content ? () => retry() : undefined}
         retrying={retrying}
         report={{ hostId, sessionId, ...(agentId ? { agentId } : {}) }}
         origin="turn"
         error={error}
       >
-        {content && (
-          <>
-            <BotWorkRetryActions
-              sessionId={sessionId}
-              noticeId={entryId}
-              retrying={retrying}
-              onChoose={retry}
-            />
-            <ProviderSettingsButton sessionId={sessionId} />
-          </>
-        )}
+        <BotWorkRetryActions
+          sessionId={sessionId}
+          noticeId={entryId}
+          retrying={retrying}
+          onChoose={retry}
+        />
+        {content && <ProviderSettingsButton sessionId={sessionId} />}
       </FailedActions>
       {failed && (
         <p className="col-start-2 mt-1 min-w-0 text-small wrap-anywhere text-danger">{failed}</p>
@@ -197,6 +170,16 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   const latest = useThreadsStore((s) =>
     isLatestLimitContinueNotice(s.replicas[sessionId]?.state, entryId),
   )
+  const worktree = useSessionsStore((s) => s.byId[sessionId]?.worktree)
+  const cannotRetryWork = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    return (
+      latest &&
+      lastTurn?.reason === 'limit' &&
+      replica?.state?.session.origin === 'bot_work' &&
+      failedTurnRetryContent(replica, entryId, worktree) === null
+    )
+  })
   const tokenUnit = useTokenUnit()
   const [stopping, setStopping] = useState(false)
   const coldCacheResetsAt =
@@ -254,6 +237,7 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
         <div className="min-w-0 space-y-0.5" data-selectable="">
           <p className="min-w-0 font-medium wrap-anywhere tabular text-warning">{headline}</p>
           <p className="min-w-0 wrap-anywhere text-secondary">{detail}</p>
+          {cannotRetryWork && <p className="text-secondary">{t('limitReached.unavailable')}</p>}
         </div>
       </div>
     )

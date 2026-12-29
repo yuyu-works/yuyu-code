@@ -3,6 +3,7 @@
 // offer, with Keep. When the worktree changed since, it shows the new state and asks again. Commits
 // left without a branch are named afterwards, with how to get them back.
 
+import { backSteps } from '../state/BackSteps';
 import { pasteboard } from '@kit.BasicServicesKit';
 import type {
   BotRequest, LooseWorktreeCommits, WorktreeCommit, WorktreeCommitFate, WorktreeCommitsElsewhere, WorktreeInspection,
@@ -417,7 +418,7 @@ struct WorktreeRemovalSheet {
     } else if (this.inspected !== undefined) {
       if (this.changed) {
         RemovalFact({
-          icon: 'alert', tint: this.palette.att, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+          icon: 'alert', tint: this.palette.warning, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
           words: this.s().changed,
         });
       }
@@ -427,7 +428,7 @@ struct WorktreeRemovalSheet {
       if (this.unreachable()) {
         // Nothing is removed while the drive is away, so nothing is lost either.
         RemovalFact({
-          icon: 'alert', tint: this.palette.att, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+          icon: 'alert', tint: this.palette.warning, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
           words: this.s().unreachable,
         });
       } else if (worktreeRemoveChoice(this.inspected) === 'atStake') {
@@ -559,13 +560,13 @@ struct WorktreeRemovalSheet {
     }
     if (this.fate().onBranch > 0) {
       RemovalFact({
-        icon: 'upload', tint: this.palette.control, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+        icon: 'upload', tint: this.palette.ink2, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
         words: countedWords(this.fate().onBranch, this.s().onBranchOne, this.s().onBranchMany),
       });
     }
     ForEach(this.fate().elsewhere, (kept: WorktreeCommitsElsewhere) => {
       RemovalFact({
-        icon: 'upload', tint: this.palette.control, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
+        icon: 'upload', tint: this.palette.ink2, ink: this.palette.ink, textSizeIndex: this.store.textSizeIndex,
         words: fillWords(countedWords(kept.count, this.s().elsewhereOne, this.s().elsewhereMany), 'branch', kept.branch),
       });
     }, (kept: WorktreeCommitsElsewhere, index: number): string => `${index}:${kept.branch}:${kept.count}`);
@@ -721,6 +722,7 @@ struct WorktreeRemovalSheet {
         text: this.newBranchName,
         placeholder: newBranchNamePlaceholderText(this.lang),
       })
+        .placeholderColor(this.palette.faint)
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
         .fontFamily(MONO_FONT_FAMILY)
         .fontColor(this.palette.ink)
@@ -795,6 +797,7 @@ export struct WorktreeRemovalHost {
       .width(0)
       .height(0)
       .bindSheet($$this.open, this.Sheet(), {
+        onWillAppear: (): void => backSteps.notifyCover(),
         height: SheetSize.FIT_CONTENT,
         dragBar: true,
         showClose: false,

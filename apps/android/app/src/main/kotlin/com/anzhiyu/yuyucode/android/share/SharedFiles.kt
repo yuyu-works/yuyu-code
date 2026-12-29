@@ -3,13 +3,19 @@ package com.anzhiyu.yuyucode.android.share
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.android.app.SharedAttachmentUpload
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.ui.composer.AttachmentPickMode
+import com.anzhiyu.yuyucode.android.ui.composer.MAX_ATTACHMENTS_PER_MESSAGE
 import com.anzhiyu.yuyucode.android.ui.composer.preparePickedAttachmentBytes
 import com.anzhiyu.yuyucode.kit.remote.MAX_UPLOAD_BYTES
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.nio.file.Files
 import java.util.UUID
 
 /** What a share's files came to: the copies, and the names of those left out. */
@@ -17,47 +23,97 @@ data class SharedCopies(
     val files: List<SharedFile> = emptyList(),
     val tooLarge: List<String> = emptyList(),
     val unreadable: List<String> = emptyList(),
+    val skippedOverLimit: Int = 0,
+)
+
+/** Metadata and stream provider for a single incoming shared item. */
+internal data class SharedFileSource(
+    val displayName: String?,
+    val reportedSize: Long?,
+    val mimeType: String?,
+    val openStream: () -> InputStream?,
 )
 
 private const val FOLDER = "shared-in"
 private const val PERSISTENT_FOLDER = "pending-share-files"
 
-/** A copy this old was never sent, as when New session was closed without sending. */
+internal fun sharedCopyRoot(context: Context): File = File(context.cacheDir, FOLDER)
+
+/** An unclaimed incoming copy can be removed after a day. */
 private const val STALE_AFTER_MS = 24L * 60 * 60 * 1000
 
 /**
  * Copies what was shared into the cache, one folder each so two files of one name keep it. The
  * grant to read a shared address ends with the share screen, so this runs while it is open. What is
  * not another app's file is never opened and counts as unreadable.
+ * Stops copying once [maxFiles] copies have been created so excess files never hit disk cache.
  */
-internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
-    val root = File(context.cacheDir, FOLDER)
-    removeStaleCopies(root)
+internal fun copySharedFiles(
+    context: Context,
+    uris: List<Uri>,
+    maxFiles: Int = MAX_ATTACHMENTS_PER_MESSAGE,
+    protectedPaths: () -> Set<String>?,
+): SharedCopies {
+    val root = sharedCopyRoot(context)
     val resolver = context.contentResolver
     val ownProviders = ownProviderNames(context)
+    val sources = uris.map { uri ->
+        source@{
+            var name = uri.lastPathSegment?.substringAfterLast('/')
+            if (!acceptsShareFrom(shareSourceOf(uri, ownProviders))) {
+                return@source SharedFileSource(name, null, null) { null }
+            }
+            var size: Long? = null
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameAt = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameAt >= 0) cursor.getString(nameAt)?.takeIf { it.isNotBlank() }?.let { name = it }
+                            val sizeAt = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeAt >= 0 && !cursor.isNull(sizeAt)) size = cursor.getLong(sizeAt)
+                        }
+                    }
+            }
+            SharedFileSource(
+                displayName = name,
+                reportedSize = size,
+                mimeType = resolver.getType(uri),
+                openStream = { resolver.openInputStream(uri) },
+            )
+        }
+    }
+    return copySharedSources(root, sources, maxFiles, protectedPaths)
+}
+
+/**
+ * Core copy loop enforcing [maxFiles] before opening or copying excess shared items.
+ */
+internal fun copySharedSources(
+    root: File,
+    sources: List<() -> SharedFileSource>,
+    maxFiles: Int = MAX_ATTACHMENTS_PER_MESSAGE,
+    protectedPaths: () -> Set<String>? = { null },
+): SharedCopies {
+    removeStaleCopies(root, protectedPaths)
+    val limit = maxFiles.coerceAtLeast(0)
     val files = mutableListOf<SharedFile>()
     val tooLarge = mutableListOf<String>()
     val unreadable = mutableListOf<String>()
-    for (uri in uris) {
-        var name = uri.lastPathSegment?.substringAfterLast('/')
-        if (!acceptsShareFrom(shareSourceOf(uri, ownProviders))) {
-            unreadable += fileName(name)
+    var skippedOverLimit = 0
+    for (index in sources.indices) {
+        if (files.size >= limit) {
+            skippedOverLimit = sources.size - index
+            break
+        }
+        val source = try {
+            sources[index]()
+        } catch (_: Exception) {
+            unreadable += "File"
             continue
         }
-        var size: Long? = null
-        runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameAt = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (nameAt >= 0) cursor.getString(nameAt)?.takeIf { it.isNotBlank() }?.let { name = it }
-                        val sizeAt = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (sizeAt >= 0 && !cursor.isNull(sizeAt)) size = cursor.getLong(sizeAt)
-                    }
-                }
-        }
-        val safeName = fileName(name)
-        if ((size ?: 0L) > MAX_UPLOAD_BYTES) {
+        val safeName = fileName(source.displayName)
+        if ((source.reportedSize ?: 0L) > MAX_UPLOAD_BYTES) {
             tooLarge += safeName
             continue
         }
@@ -65,7 +121,7 @@ internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
         val copy = File(place, safeName)
         try {
             place.mkdirs()
-            val input = resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())
+            val input = source.openStream() ?: throw FileNotFoundException(safeName)
             val copied = input.use { copyAtMost(it, copy, MAX_UPLOAD_BYTES) }
             when {
                 copied == null -> {
@@ -76,14 +132,14 @@ internal fun copySharedFiles(context: Context, uris: List<Uri>): SharedCopies {
                     place.deleteRecursively()
                     unreadable += safeName
                 }
-                else -> files += SharedFile(path = copy.path, name = safeName, mimeType = resolver.getType(uri))
+                else -> files += SharedFile(path = copy.path, name = safeName, mimeType = source.mimeType)
             }
         } catch (_: Exception) {
             place.deleteRecursively()
             unreadable += safeName
         }
     }
-    return SharedCopies(files, tooLarge, unreadable)
+    return SharedCopies(files, tooLarge, unreadable, skippedOverLimit)
 }
 
 /**
@@ -119,13 +175,13 @@ internal fun promoteShareFileToPersistentDir(
 internal fun SharedFile.promoteToPersistentShareCopy(context: Context, filesRoot: File): SharedFile =
     promoteShareFileToPersistentDir(
         sharedFile = this,
-        cacheRoot = File(context.cacheDir, FOLDER),
+        cacheRoot = sharedCopyRoot(context),
         persistentRoot = File(filesRoot, PERSISTENT_FOLDER),
     )
 
 private fun isAllowedShareCopy(context: Context, filesRoot: File, target: File): Boolean {
     val canonical = runCatching { target.canonicalPath }.getOrNull() ?: return false
-    val cacheRoot = File(context.cacheDir, FOLDER).canonicalPath + File.separator
+    val cacheRoot = sharedCopyRoot(context).canonicalPath + File.separator
     val persistentRoot = File(filesRoot, PERSISTENT_FOLDER).canonicalPath + File.separator
     return canonical.startsWith(cacheRoot) || canonical.startsWith(persistentRoot)
 }
@@ -141,6 +197,17 @@ internal fun SharedFile.readPrepared(
 ): Triple<ByteArray, String, String> {
     val file = File(path)
     require(isAllowedShareCopy(context, filesRoot, file)) { "Not a shared copy" }
+    return prepareCopy(file)
+}
+
+internal fun SharedFile.readPreparedIn(root: File): Triple<ByteArray, String, String> {
+    val file = File(path)
+    val rootPath = root.canonicalPath + File.separator
+    require(file.canonicalPath.startsWith(rootPath)) { "Not a shared copy" }
+    return prepareCopy(file)
+}
+
+private fun SharedFile.prepareCopy(file: File): Triple<ByteArray, String, String> {
     val bytes = file.readBytes()
     return preparePickedAttachmentBytes(
         bytes = bytes,
@@ -161,6 +228,30 @@ internal fun SharedFile.discard(context: Context, filesRoot: File = context.file
     val folder = File(path).parentFile ?: return
     if (isAllowedShareCopy(context, filesRoot, folder)) folder.deleteRecursively()
 }
+
+internal fun SharedFile.discardIn(root: File) {
+    val folder = File(path).parentFile ?: return
+    val rootPath = root.canonicalPath + File.separator
+    if (folder.canonicalPath.startsWith(rootPath)) folder.deleteRecursively()
+}
+
+/** Builds an upload that only reads the copy; the caller discards it after upload succeeds. */
+internal fun SharedFile.toAttachmentUpload(context: Context): SharedAttachmentUpload =
+    toAttachmentUploadIn(sharedCopyRoot(context))
+
+internal fun SharedFile.toAttachmentUploadIn(
+    root: File,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): SharedAttachmentUpload = SharedAttachmentUpload(
+    load = {
+        if (ioDispatcher == Dispatchers.Unconfined) {
+            readPreparedIn(root)
+        } else {
+            withContext(ioDispatcher) { readPreparedIn(root) }
+        }
+    },
+    discard = { discardIn(root) },
+)
 
 /** A name the copy can take: no folders in it, and "." and ".." name folders. */
 private fun fileName(raw: String?): String {
@@ -184,9 +275,23 @@ private fun copyAtMost(input: InputStream, target: File, limit: Int): Long? {
     return total
 }
 
-private fun removeStaleCopies(root: File) {
+private fun removeStaleCopies(root: File, protectedPaths: () -> Set<String>?) {
+    if (Files.isSymbolicLink(root.toPath())) return
     val now = System.currentTimeMillis()
-    root.listFiles()?.forEach { folder ->
-        if (now - folder.lastModified() > STALE_AFTER_MS) folder.deleteRecursively()
+    val stale = root.listFiles()?.filter { now - it.lastModified() > STALE_AFTER_MS } ?: return
+    if (stale.isEmpty()) return
+
+    // Each incoming file owns one flat directory. Read the draft indexes only if needed.
+    val held = runCatching {
+        protectedPaths()?.mapTo(HashSet()) { File(it).canonicalFile.parentFile }
+    }.getOrNull() ?: return
+    for (folder in stale) {
+        if (Files.isSymbolicLink(folder.toPath())) continue
+        val directory = runCatching { folder.canonicalFile }.getOrNull() ?: continue
+        if (directory in held) continue
+        val files = folder.listFiles() ?: continue
+        if (files.any { !it.isFile || Files.isSymbolicLink(it.toPath()) }) continue
+        files.forEach { it.delete() }
+        folder.delete()
     }
 }

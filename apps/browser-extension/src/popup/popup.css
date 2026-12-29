@@ -11,7 +11,6 @@
   --muted: #525866;
   --faint: #868c98;
   --fox: #f2581b;
-  --fox-hover: #df4d14;
   --fox-soft: rgba(242, 88, 27, 0.1);
   --fox-border: rgba(242, 88, 27, 0.24);
   --fox-ink: #b83b0a;
@@ -22,19 +21,19 @@
   --you-soft: rgba(2, 132, 199, 0.11);
   --you-border: rgba(2, 132, 199, 0.26);
   --you-ink: #0369a1;
-  --asks: #d97706;
-  --asks-soft: rgba(217, 119, 6, 0.12);
-  --asks-border: rgba(217, 119, 6, 0.28);
-  --asks-ink: #b45309;
+  --asks: #fa5615;
+  --asks-soft: rgba(250, 86, 21, 0.1);
+  --asks-border: rgba(250, 86, 21, 0.28);
+  --asks-ink: #c2410c;
   --danger: #dc2626;
   --danger-soft: rgba(220, 38, 38, 0.1);
   --danger-border: rgba(220, 38, 38, 0.24);
   --btn-ink-bg: #111827;
   --btn-ink-fg: #ffffff;
+  --primary-bg: rgba(0, 96, 226, 0.09);
+  --primary-bg-hover: rgba(0, 96, 226, 0.14);
+  --primary-ink: #0a59cc;
   --update-dot: #0060e2;
-  --update-btn-bg: rgba(0, 96, 226, 0.09);
-  --update-btn-bg-hover: rgba(0, 96, 226, 0.14);
-  --update-btn-fg: #0a59cc;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, monospace;
 }
@@ -57,18 +56,18 @@
     --you-soft: rgba(56, 189, 248, 0.15);
     --you-border: rgba(56, 189, 248, 0.32);
     --you-ink: #38bdf8;
-    --asks-soft: rgba(245, 158, 11, 0.15);
-    --asks-border: rgba(245, 158, 11, 0.34);
-    --asks-ink: #fbbf24;
+    --asks-soft: rgba(250, 110, 40, 0.16);
+    --asks-border: rgba(250, 110, 40, 0.34);
+    --asks-ink: #fb8a55;
     --danger-soft: rgba(239, 68, 68, 0.16);
     --danger-border: rgba(239, 68, 68, 0.34);
     --danger: #f87171;
     --btn-ink-bg: #f3f4f6;
     --btn-ink-fg: #111827;
+    --primary-bg: rgba(91, 154, 255, 0.16);
+    --primary-bg-hover: rgba(91, 154, 255, 0.23);
+    --primary-ink: #a3c6ff;
     --update-dot: #5b9aff;
-    --update-btn-bg: rgba(91, 154, 255, 0.16);
-    --update-btn-bg-hover: rgba(91, 154, 255, 0.23);
-    --update-btn-fg: #7db4ff;
   }
 }
 
@@ -393,12 +392,12 @@ body {
 }
 
 .k-btn--primary {
-  background: var(--fox);
-  color: #ffffff;
+  background: var(--primary-bg);
+  color: var(--primary-ink);
 }
 
 .k-btn--primary:hover:not(:disabled) {
-  background: var(--fox-hover);
+  background: var(--primary-bg-hover);
 }
 
 .k-btn--ink {
@@ -437,8 +436,8 @@ body {
 }
 
 .k-btn--update {
-  background: var(--update-btn-bg);
-  color: var(--update-btn-fg);
+  background: var(--primary-bg);
+  color: var(--primary-ink);
   height: 24px;
   padding: 0 9px;
   font-size: 11.5px;
@@ -448,7 +447,7 @@ body {
 }
 
 .k-btn--update:hover:not(:disabled) {
-  background: var(--update-btn-bg-hover);
+  background: var(--primary-bg-hover);
 }
 
 .k-icon-btn {

@@ -1,3 +1,4 @@
+import { clientView } from './queue-view'
 import { mkdir } from 'node:fs/promises'
 import type {
   ConversationHit,
@@ -53,12 +54,14 @@ import {
 } from '../light-model'
 import {
   imageBlobs,
+  LEFT_KINDS,
   opensTurn,
   PAGE_ENTRIES,
   PAGE_LIMIT,
   pageStart,
   settled,
   splitLinks,
+  WINDOW_TURNS,
   withImageBytes,
   type ImageMode,
   type OutlineRow,
@@ -75,13 +78,14 @@ import { markPageDigested } from '../threads/digest'
 import type { ThreadStore } from '../threads/store'
 import type { Live } from './live'
 import type { SessionManagerDeps } from './deps'
-import { SEARCH_SESSIONS, FIND_MESSAGES } from './constants'
+import { SEARCH_SESSIONS, FIND_MESSAGES, TRIM_BATCH } from './constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './titles'
 import { hasReadableStoredThread, sanitizeEntries, storedSide } from './stored-entries'
 import { dismissedReferenceKeys, githubReferenceKey } from './pull-requests'
 import { workDir } from './worktree-records'
 import { storedContext, storedMetrics, modelOf } from './usage-values'
 import type { BotTargetCards } from './bot-target-cards'
+import type { SubagentRecord } from '../claude/subagent-record'
 import type { FolderQuestions } from './folder-questions'
 
 /** What it needs of the session manager. */
@@ -104,6 +108,7 @@ export interface ThreadPagesHost {
   botWorkVisibilityOf(record: Pick<SessionSummary, 'origin' | 'bot'>): BotWorkVisibility
   flushPatches(live: Live): void
   flushed(live: Live): Promise<void>
+  hasActiveTransition(live: Live): boolean
   leftOut(live: Live): number
   readPage<T extends ThreadPage>(
     record: SessionRecord,
@@ -113,6 +118,7 @@ export interface ThreadPagesHost {
   hydratePage<T extends ThreadPage>(sessionId: string, page: T | null): Promise<T | null>
   isCurrent(record: SessionRecord, head: StoredThread['head']): boolean
   refreshLocalizedOmpConfig(live: Live): void
+  applySubagentRecord(live: Live, read: SubagentRecord): void
   closedView(record: SessionRecord): SessionView
   saveIndex(dirtyIds?: string | readonly string[], options?: JsonFileSaveOptions): void
   recordCachedCommands(
@@ -196,6 +202,13 @@ export class ThreadPages {
     if (live) {
       this.host.botTargets.reconcileBotTargetAccess(live)
       this.host.refreshLocalizedOmpConfig(live)
+      if (!live.childRunning) {
+        const read = await this.subagentRecord(live.record, live.thread.session)
+        if (read) this.host.applySubagentRecord(live, read)
+        if (this.host.live.get(sessionId) !== live) {
+          return this.snapshot(sessionId, from, images, digest)
+        }
+      }
       if (this.reachesBack(live, from)) {
         const page = await this.readBack(live, (store) =>
           from === undefined
@@ -209,7 +222,7 @@ export class ThreadPages {
           const entries = this.heldNow(live, page?.entries ?? [], true)
           const first = entries[0] ? live.positions.get(entries[0].id) : undefined
           const snapshot: SessionSnapshot = {
-            session: live.thread.session,
+            session: clientView(live.thread.session),
             entries,
             seq: live.seq,
             hostNow: this.host.now(),
@@ -233,10 +246,35 @@ export class ThreadPages {
     }
     const hydrated = await this.host.hydratePage(sessionId, page)
     await this.host.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
+    // A subagent stored before Kettu kept its effort, or unloaded before it was read.
+    const read = await this.subagentRecord(record, hydrated?.session)
     if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
       return this.snapshot(sessionId, from, images, digest)
     }
-    return this.storedSnapshot(record, hydrated)
+    const snapshot = this.storedSnapshot(record, hydrated)
+    const { session } = snapshot
+    if (!read || !session.subagent) return snapshot
+    const effort = read.effort ? { effort: read.effort } : {}
+    const speed = session.speed ?? read.speed
+    return {
+      ...snapshot,
+      session: {
+        ...session,
+        subagent: { ...session.subagent, ...effort },
+        ...(speed ? { speed } : {}),
+      },
+    }
+  }
+
+  /** What the agent's own record tells of a subagent whose effort is unknown; else null. */
+  private async subagentRecord(
+    record: SessionRecord,
+    session: Pick<SessionView, 'subagent'> | undefined,
+  ): Promise<SubagentRecord | null> {
+    const info = record.origin === 'subagent' ? session?.subagent : null
+    if (!info?.model || info.effort) return null
+    const read = this.host.deps.subagentRecord?.(this.requestsTarget(record.id))
+    return (await read?.catch(() => null)) ?? null
   }
 
   /**
@@ -270,7 +308,7 @@ export class ThreadPages {
     const start =
       from === undefined ? pageStart(order, byId, order.length) : this.indexAt(live, from)
     return {
-      session: live.thread.session,
+      session: clientView(live.thread.session),
       entries: order.slice(start).map((id) => stripLegacyBotContextFromEntry(byId[id]!)),
       seq: live.seq,
       hostNow: this.host.now(),
@@ -281,7 +319,7 @@ export class ThreadPages {
 
   /** The view of a session that is not live, with its stored page; empty without one. */
   storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
-    const view = this.host.closedView(record)
+    const view = clientView(this.host.closedView(record))
     // Recover a readable fallback title when opening a cached Codex session whose stale `root` title was cleared.
     if (
       page &&
@@ -350,6 +388,69 @@ export class ThreadPages {
       }
     }
     return page?.digested ? markPageDigested(snapshot) : snapshot
+  }
+
+  /**
+   * Once what memory holds is stored, lets the agent's messages, thoughts and tool calls before the
+   * recent turns go, as a window read leaves them: the store keeps them, and they are read back
+   * when something needs them. An entry still changing, or one a running task shows, stays.
+   */
+  trim(live: Live): void {
+    if (
+      live.inFlightWrites > 0 ||
+      live.replaying ||
+      live.partial ||
+      live.unloadedStored ||
+      live.rewrite ||
+      live.cutAt !== null ||
+      live.setAsideDirty ||
+      this.host.hasActiveTransition(live) ||
+      live.wholeLoading ||
+      live.wholeUntil > this.host.now() ||
+      live.record.rewound ||
+      live.closing ||
+      live.removing
+    ) {
+      return
+    }
+    const { order, byId } = live.thread
+    const held = this.indexAt(live, live.windowFrom)
+    if (order.length - held < PAGE_LIMIT + TRIM_BATCH) return
+    // The window opens at a turn, with PAGE_LIMIT entries and WINDOW_TURNS turns from it.
+    let opens = -1
+    let turns = 0
+    for (let i = order.length - 1; i > held; i--) {
+      if (!opensTurn(byId[order[i]!]!, byId[order[i - 1]!]!)) continue
+      turns++
+      if (order.length - i >= PAGE_LIMIT && turns >= WINDOW_TURNS) {
+        opens = i
+        break
+      }
+    }
+    const from = opens > held ? live.positions.get(order[opens]!) : undefined
+    if (from === undefined) return
+    const shown = new Set<string>()
+    for (const task of live.thread.session.background ?? []) {
+      if (task.entryId) shown.add(task.entryId)
+    }
+    const going = new Set<string>()
+    for (let i = held; i < opens; i++) {
+      const id = order[i]!
+      const entry = byId[id]!
+      if (!LEFT_KINDS.includes(entry.kind) || live.dirty.has(id) || shown.has(id)) continue
+      // A plan stays, for the revision of the next one.
+      if (entry.kind === 'tool' && entry.planVersion !== undefined) continue
+      if (settled(entry) !== entry) continue
+      going.add(id)
+    }
+    if (going.size < TRIM_BATCH) return
+    let kept = 0
+    for (const id of order) {
+      if (!going.has(id)) order[kept++] = id
+    }
+    order.length = kept
+    for (const id of going) delete byId[id]
+    live.windowFrom = from
   }
 
   /** The index of the first entry at or after a position. */
@@ -757,10 +858,13 @@ export class ThreadPages {
   // The requests to the model, read from the agent's own record when the Requests pane asks; none
   // of it is kept or logged.
 
-  private requestsTarget(sessionId: string): RequestsTarget {
+  requestsTarget(sessionId: string): RequestsTarget {
     const record = this.host.recordOf(sessionId)
-    const parent =
-      record.origin === 'subagent' && record.parentId ? this.host.recordOf(record.parentId) : null
+    // Claude Code keeps every subagent's record with its session, a nested one's too.
+    let parent = record.origin === 'subagent' ? record : null
+    while (parent?.origin === 'subagent') {
+      parent = parent.parentId ? this.host.recordOf(parent.parentId) : null
+    }
     return {
       agentId: record.agentId,
       cwd: workDir(record),
@@ -872,6 +976,8 @@ export class ThreadPages {
    * user sessions, Bot main/sibling chats, routines, workflow tasks, and active sessions stay indexed.
    */
   isSearchIndexExcluded(record: SessionRecord): boolean {
+    // A side chat is found with the session it belongs to, which shows it.
+    if (record.side) return true
     return isBotWorkSearchExcluded(record, {
       excludeArchivedBotWork: shouldExcludeArchivedBotWorkFromSearch(
         this.host.deps.settings().bots,
@@ -986,6 +1092,7 @@ export class ThreadPages {
         text: message.text,
         title: message.title ?? titles.get(pos) ?? null,
         ...(entry.at !== undefined && { at: entry.at }),
+        ...(entry.steered === true && { steered: true }),
       })
     }
     return { rows, model: modelOf(current.thread.session.config) }

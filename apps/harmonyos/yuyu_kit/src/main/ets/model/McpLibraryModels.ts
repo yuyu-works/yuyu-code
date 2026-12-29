@@ -18,6 +18,28 @@ export interface McpCheck {
   held?: boolean;
 }
 
+export interface McpCheckStep {
+  phase: 'start' | 'initialize' | 'tools';
+  ms: number;
+  tools?: number;
+}
+
+/** Older hosts can omit a duration. Zero is a measured step, not a missing one. */
+export function mcpCheckSteps(check: McpCheck | undefined): McpCheckStep[] {
+  const steps: McpCheckStep[] = [];
+  if (check?.state !== 'connected') return steps;
+  if (check.startMs !== undefined && check.startMs >= 0 && Number.isFinite(check.startMs)) {
+    steps.push({ phase: 'start', ms: check.startMs });
+  }
+  if (check.initializeMs !== undefined && check.initializeMs >= 0 && Number.isFinite(check.initializeMs)) {
+    steps.push({ phase: 'initialize', ms: check.initializeMs });
+  }
+  if (check.toolsMs !== undefined && check.toolsMs >= 0 && Number.isFinite(check.toolsMs)) {
+    steps.push({ phase: 'tools', ms: check.toolsMs, tools: check.tools });
+  }
+  return steps;
+}
+
 export interface McpMarketConnection {
   state: 'connected' | 'disconnected' | 'needs-reconnect' | 'error';
   account?: string;

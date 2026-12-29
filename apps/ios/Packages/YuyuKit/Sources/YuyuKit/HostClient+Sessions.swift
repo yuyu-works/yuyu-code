@@ -411,6 +411,18 @@ extension HostClient {
     try await call("sessions.delegateAgents", ["sessionId": .string(sessionId)])
   }
 
+  /// Sends the latest turn's message again, attachments and all, where that turn ended with an
+  /// empty reply; `entryId` is its `turn_end`. `requestId` is as in `prompt`. Older hosts throw
+  /// `unknown_method`.
+  public func retryEmpty(_ sessionId: String, entryId: String, language: String, requestId: String) async throws {
+    try await send(
+      "sessions.retryEmpty",
+      [
+        "sessionId": .string(sessionId), "entryId": .string(entryId), "language": .string(language),
+        "requestId": .string(requestId),
+      ])
+  }
+
   /// Spawns a delegated child session under `sessionId` on the same host (`sessions.delegate`).
   public func delegate(
     _ sessionId: String, agentId: String, content: [UserContent], mode: String? = nil,

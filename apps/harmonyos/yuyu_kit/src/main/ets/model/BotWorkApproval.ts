@@ -50,40 +50,27 @@ export function isBotRequestCutOff(request: BotRequest | undefined): boolean {
 }
 
 /**
- * Finds the best matching BotRequest for a `bot_work` session, preferring unarchived,
- * non-superseded requests that are currently awaiting approval or active.
+ * The caller scopes requests to a home computer and Bot. Work session ids are local to the
+ * target computer. Never substitute another job for an explicit id, or break ties by recency.
+ * The execution-level display can also ask about running work, outside the approval flow.
  */
 export function findBotWorkRequest(
   requests: BotRequest[],
   workSessionId: string,
   explicitRequestId?: string,
+  workHostId?: string,
 ): BotRequest | undefined {
-  if (explicitRequestId !== undefined && explicitRequestId.trim().length > 0) {
-    for (let i = 0; i < requests.length; i++) {
-      if (requests[i].id === explicitRequestId) return requests[i];
-    }
+  if (isBlank(workSessionId)) return undefined;
+  let match: BotRequest | undefined = undefined;
+  for (const req of requests) {
+    if (!isBlank(explicitRequestId) && req.id !== explicitRequestId) continue;
+    if (isBlank(req.id) || req.sessionId !== workSessionId || req.archivedAt !== undefined ||
+      req.supersededBy !== undefined || isBotRequestTerminal(req.status)) continue;
+    if (workHostId !== undefined && (req.targetHostId ?? req.hostId) !== workHostId) continue;
+    if (match !== undefined) return undefined;
+    match = req;
   }
-  let best: BotRequest | undefined = undefined;
-  let bestRank = -1;
-  for (let i = 0; i < requests.length; i++) {
-    const req = requests[i];
-    if (req.sessionId !== workSessionId) continue;
-    let rank = 0;
-    if (req.archivedAt === undefined && req.supersededBy === undefined && isBotRequestAwaitingApproval(req)) {
-      rank = 4;
-    } else if (req.archivedAt === undefined && req.supersededBy === undefined && !isBotRequestTerminal(req.status)) {
-      rank = 3;
-    } else if (req.archivedAt === undefined && req.supersededBy === undefined) {
-      rank = 2;
-    } else if (req.archivedAt === undefined) {
-      rank = 1;
-    }
-    if (rank > bestRank || (rank === bestRank && best !== undefined && req.updatedAt >= best.updatedAt)) {
-      best = req;
-      bestRank = rank;
-    }
-  }
-  return best;
+  return match;
 }
 
 export type BotWorkApprovalRouteKind = 'direct' | 'fallback_banner';
@@ -94,6 +81,21 @@ export interface BotWorkApprovalRoute {
   targetSessionId: string;
   fallbackHostId?: string;
   fallbackSessionId?: string;
+  /** Also distinguishes jobs that use the same escalation chat. */
+  workKey?: string;
+}
+
+export interface BotWorkApprovalRecipients {
+  primary: string;
+  fallback?: string;
+}
+
+/** A banner points to another chat, but does not itself redirect the answer. */
+export function botWorkApprovalRecipients(sessionId: string, route?: BotWorkApprovalRoute): BotWorkApprovalRecipients {
+  const primary = route?.kind === 'direct' ? `${route.targetHostId}/${route.targetSessionId}` : sessionId;
+  const fallback = route?.fallbackHostId !== undefined && route.fallbackSessionId
+    ? `${route.fallbackHostId}/${route.fallbackSessionId}` : undefined;
+  return { primary, fallback };
 }
 
 export interface BotWorkApprovalRouteInput {
@@ -104,6 +106,7 @@ export interface BotWorkApprovalRouteInput {
   workRequest?: BotRequest;
   botHomeHostId?: string;
   botHomeHostOnline: boolean;
+  botHomeHostPaired?: boolean;
   botMainSessionId?: string;
   directRestrictedByHost?: boolean;
 }
@@ -130,11 +133,25 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
     return direct;
   }
 
-  const escalatedSessionId = (input.workRequest?.escalatedSessionId ?? '').trim();
-  const mainSessionId = (input.botMainSessionId ?? '').trim();
-  const resolvedMainSid = escalatedSessionId.length > 0 ? escalatedSessionId : mainSessionId;
   const homeRaw = (input.botHomeHostId ?? '').trim();
   const resolvedHomeHostId = homeRaw.length > 0 ? homeRaw : input.workHostId;
+  const job = input.workRequest;
+  // No usable job means no escalation and no retry against an arbitrary main chat. When
+  // the home is unpaired only the local work session itself can still be addressed.
+  if (job === undefined || job.hostId !== resolvedHomeHostId ||
+    (job.targetHostId ?? job.hostId) !== input.workHostId || job.sessionId !== input.workSessionId ||
+    isBlank(job.id) || job.supersededBy !== undefined || !isBotRequestAwaitingApproval(job)) {
+    if (job !== undefined || input.botHomeHostPaired === true || input.botHomeHostOnline ||
+      input.directRestrictedByHost === true) {
+      return { kind: 'fallback_banner', targetHostId: resolvedHomeHostId, targetSessionId: '' };
+    }
+    return { kind: 'direct', targetHostId: input.workHostId, targetSessionId: input.workSessionId,
+      fallbackHostId: undefined, fallbackSessionId: undefined };
+  }
+  const workKey = JSON.stringify([job.hostId, job.botId, job.id, job.escalatedEntryId ?? '']);
+  const escalatedSessionId = (job.escalatedSessionId ?? '').trim();
+  const mainSessionId = (input.botMainSessionId ?? '').trim();
+  const resolvedMainSid = escalatedSessionId.length > 0 ? escalatedSessionId : mainSessionId;
   const isCrossHostEscalation = escalatedSessionId.length > 0 &&
     resolvedHomeHostId !== input.workHostId &&
     input.botHomeHostOnline;
@@ -144,6 +161,7 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
       kind: 'direct',
       targetHostId: resolvedHomeHostId,
       targetSessionId: escalatedSessionId,
+      workKey,
     };
     return cross;
   }
@@ -164,6 +182,7 @@ export function resolveBotWorkApprovalRoute(input: BotWorkApprovalRouteInput): B
     kind: 'direct',
     targetHostId: input.workHostId,
     targetSessionId: input.workSessionId,
+    workKey,
     fallbackHostId: hasUsableFallback ? resolvedHomeHostId : undefined,
     fallbackSessionId: hasUsableFallback ? resolvedMainSid : undefined,
   };

@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotDeliverable
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.BotExampleSpec
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
@@ -56,6 +57,20 @@ class BotPersonalAgentLogicTest {
         collab = collab,
         handoffs = handoffs,
     )
+
+    @Test
+    fun reviewDispatch_keepsNoEditInThePromptAcrossBothCreationPaths() {
+        val shortcut = BotStarterTemplates.presets().single { it.id == "pr-reviewer" }
+        val example = BotExampleSpec.ALL.single { it.id == "pr-reviewer" }
+        val roles = listOf(shortcut.roleMarkdown, BotV2Labels.exampleRoleMarkdown(example))
+
+        for (role in roles) {
+            assertTrue(role.contains("without editing files"))
+            assertTrue(role.contains("review prompts"))
+            assertTrue(role.contains("omit mode unless the user specifies one"))
+            assertFalse(role.contains("read-only", ignoreCase = true))
+        }
+    }
 
     @Test
     fun resolveReassignCandidates_excludesPersonalBotPrivateAndNonAcceptingBots() {
@@ -350,7 +365,7 @@ class BotPersonalAgentLogicTest {
             isOnline = isOnline,
             isViewingBotMainChat = true,
             bot = bot("b-finance", "Finance"),
-            matchedRequest = null,
+            ask = null,
             isLoading = true,
             fetchError = null,
             interruptedRequestId = interruptedRequestId,
@@ -581,6 +596,10 @@ class BotPersonalAgentLogicTest {
         assertEquals(ArtifactExportFormat.WORD, deliverablePrimaryExportFormat("document"))
         assertEquals(ArtifactExportFormat.POWERPOINT, deliverablePrimaryExportFormat("slides"))
         assertEquals(ArtifactExportFormat.PDF, deliverablePrimaryExportFormat("page"))
+        assertEquals(ArtifactKind.DIAGRAM, deliverableArtifactKind("diagram"))
+        assertEquals(ArtifactKind.UNKNOWN, deliverableArtifactKind("future"))
+        assertNull(deliverablePrimaryExportFormat("diagram"))
+        assertNull(deliverablePrimaryExportFormat("future"))
 
         assertTrue(ArtifactExportFormat.PDF in forwardFormatsForKind(ArtifactKind.DOCUMENT))
         assertTrue(ArtifactExportFormat.PDF in forwardFormatsForKind(ArtifactKind.SLIDES))

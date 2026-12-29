@@ -250,7 +250,7 @@ class DaemonDelegationTest {
                 reply("""{"account":{"id":"$user","email":"a@example.invalid"},"subscription":{"status":"none"},"plan":{"id":"free","name":"Free","maxDevices":3,"storageBytes":1},"usage":{"devices":1,"storageBytes":0}}""")
             }
             val status = client.signIn { url ->
-                "yuyu://callback?code=local&state=" + URI(url).query.substringAfter("state=").substringBefore('&')
+                "${AccountService.DEFAULT_REDIRECT_URI}?code=local&state=" + URI(url).query.substringAfter("state=").substringBefore('&')
             }
             assertEquals(user, (status as AccountStatus.SignedIn).account.profile.id)
         }

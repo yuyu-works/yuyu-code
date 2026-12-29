@@ -16,13 +16,22 @@
 // sync and runs it again, so a change belongs in these rules, not in the files.
 //
 //   node tools/yuyu/android-strings.mjs           # write them
-//   node tools/yuyu/android-strings.mjs --check   # exit 1 while one still says Kettu
+//   node tools/yuyu/android-strings.mjs --check   # also reject retired routine keys in Kotlin
 
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
   MAC_CONTROL,
@@ -30,6 +39,8 @@ import {
   MAC_SCREEN,
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
+  OLD_ROUTINE_LIMIT_KEYS,
+  updateProxyHint,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -40,6 +51,10 @@ const STALE_DEVICE_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
   'Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.',
   'Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.',
+]
+const STALE_ROUTINE_KEYS = [
+  ...OLD_ROUTINE_LIMIT_KEYS,
+  'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
 ]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
@@ -152,7 +167,7 @@ const ANDROID_MAC_PERMISSION_TEXT = [
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
 function brandTable(source) {
-  const text = closeHanGaps(source)
+  const text = closeHanGaps(updateProxyHint(source))
   const table = readTable(text)
   let changed = text === source ? 0 : 1
   const ours = (value, branded) => {
@@ -166,7 +181,44 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    [
+      'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
+      '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
+    ],
+    ['The logs changed. Review them before re-importing.', '日志记录已变化，请核对后再重新导入。'],
+    ['Set as main chat', '设为主对话'],
+    ['Dispatched by %@', '%@ 派出去的'],
+    ['Start a new chat with %@', '跟 %@ 开新对话'],
+    ['Delete %lld chats?', '删除 %lld 个对话？'],
+    ['Archived %lld chats', '已归档 %lld 个对话'],
+    ['Sessions on Home', '首页的会话'],
+    ['Show at most', '展开时最多显示'],
+    ['Show when shortened', '收短后显示'],
+    ['%lld rows', '%lld 个'],
+    [
+      'How many each Bot or project lists on Home. The rest go into the last stack. If none of the listed ones needs you, one that does is added.',
+      '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
+    ],
     ['Account limits', '账号额度'],
+    ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    ['Viewing %@', '正在查看 %@'],
+    ['New session default', '新会话默认'],
+    ['Set as default for new sessions', '设为新会话默认'],
+    ['Remove from this computer…', '从这台电脑移除…'],
+    ['Remove %@ from %@?', '从 %2$@ 移除 %1$@？'],
+    [
+      'The account list changed. Check the account and confirm again.',
+      '账号列表已变化，请核对账号后重新确认。',
+    ],
+    ['Disable %@ on %@?', '在 %2$@ 上停用 %1$@？'],
+    [
+      'Running sessions will stop. Sign-in and settings stay.',
+      '运行中的会话将停止。保留登录状态和设置。',
+    ],
+    [
+      'Running sessions will stop. History, files and the program stay. This does not sign you out.',
+      '运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。',
+    ],
     [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
     ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],
@@ -216,6 +268,11 @@ function brandTable(source) {
     ['Routines paused', '定时任务先停着'],
     ['Routines paused near a plan limit', '套餐额度快用完了，定时任务先停着'],
     ['Off (routine)', '关着'],
+    [
+      'A run stops at its time limit, including time spent waiting for approval.',
+      '每次运行到时限就会停止，等你批准的时间也算在内。',
+    ],
+    ['Waiting for you · Timer still running', '正在等你确认，等待时间计入时限'],
     ['Started "%@"', '「%@」开始跑了'],
     [
       'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
@@ -416,6 +473,13 @@ function brandTable(source) {
       'Page sharing is closed for now, so this page cannot be opened or changed.',
       '页面分享暂未开放，这个页面现在打不开，也不能修改。',
     ],
+    [
+      'Invalid Marketplace link. Check the author and listing name.',
+      '市场链接无效，请检查作者和条目名。',
+    ],
+    ['Opening Marketplace listing…', '正在打开市场条目…'],
+    ['Connect a computer to open this Marketplace listing.', '连接电脑后即可打开这条市场链接。'],
+    ['Marketplace listing not found.', '找不到这个市场条目。'],
     ['Taken down', '已下架'],
     [
       'This page was taken down for breaking the rules, so nobody can open it. If this is a mistake, write to yu@anzhiyu.com before you unpublish it, which deletes the page.',
@@ -761,6 +825,7 @@ function brandTable(source) {
     ['Who can use it', '谁可以用'],
     ['You decide', '由你决定'],
     // Localized messages for structured client-side errors in yuyu-kit and RequestAnswers.
+    ['This request changed. Review it and confirm again.', '请求已变更，请重新核对并确认。'],
     ['%@ took too long to answer. Try again.', '%@ 响应超时，请重试。'],
     ['Request is too large to send.', '请求体过大，无法发送。'],
     ["Device name can't be empty.", '设备名称不能为空。'],
@@ -1006,8 +1071,19 @@ function brandTable(source) {
     ['Pointer (remote desktop)', '鼠标指针'],
     ['Hide keyboard (remote desktop)', '收起'],
     ['View only', '仅观看'],
+    ['Privacy screen', '隐私屏'],
+    ['Only the device in control can uncover the screen', '正在控制的那台设备才能撤掉隐私屏'],
+    [
+      'Couldn’t cover %@’s screen. People nearby can still see it.',
+      '没能盖住 %@ 的屏幕，旁边的人还看得到。',
+    ],
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
+    ['Switch node', '切换节点'],
+    ['%@ · In use', '%@ · 使用中'],
+    ['Connected directly. No node is needed.', '现在是直连，用不上节点'],
+    ['Couldn’t switch nodes.', '未能切换节点。'],
+    ['Return to %@', '返回%@'],
     ['Fit screen', '适合屏幕'],
     ['Pointer speed', '指针速度'],
     ['Show mouse buttons', '显示鼠标按键'],
@@ -1109,6 +1185,124 @@ function brandTable(source) {
       'OpenCode stores the key on %@. Kettu uses it only to read usage from this provider, and this %@ keeps no copy.',
       'key 由 OpenCode 保存在 %1$@ 上。鱼鱼 Code 仅用它向这个服务商查询用量，这台 %2$@ 不留副本。',
     ],
+    ['Subscription expiry', '订阅到期'],
+    ['A subscription needs your attention.', '有个订阅要你处理'],
+    ['When a plan stops or expires in 7 days or 1 day', '订阅停了，或者还有 7 天、1 天就到期'],
+    ['Plan stopped', '已停'],
+    ['Plan: Resets %@', '%@ 后重置'],
+    ['Plan: Ended', '已停'],
+    ['Renews today', '今天续费'],
+    [
+      'Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit.',
+      '写「约」的日期是按开通日推算的，实际以官网为准。点开账号可以改。',
+    ],
+    ['Ended %@', '%@停了'],
+    ['Detected %@', '%@发现的'],
+    ['Not renewed or payment failed. Detected %@.', '没续费，或者扣款没成。%@ 发现的。'],
+    [
+      'Not renewed or payment failed. New sessions can’t start.',
+      '没续费，或者扣款没成。现在开不了新会话。',
+    ],
+    ['Sign-in expired. Sign in again on %@.', '登录过期了。到 %@ 上重新登录。'],
+    ['New sessions can’t start after that.', '到期后开不了新会话。'],
+    ['Ends today', '今天到期'],
+    ['Ends tomorrow', '明天到期'],
+    ['Ends in %lld days', '%lld 天后到期'],
+    ['Ends %@', '%@到期'],
+    ['Plan: %lld days left', '还有 %lld 天'],
+    ['No new date has been confirmed', '还没核对到新日期'],
+    ['Set by you', '你填的'],
+    ['From the vendor’s sign-in', '来自官网的登录信息'],
+    [
+      'Estimated from the subscription start date. Check the provider’s website',
+      '按开通日每月续一次推算，实际以官网为准',
+    ],
+    ['No date in the sign-in', '登录信息里没有日期'],
+    ['Set end date', '填到期日'],
+    ['Plan: %@.', '%@。'],
+    ['Plan: %@. %@', '%1$@。%2$@'],
+    ['Plan: Ended %lld', '已停 %lld'],
+    ['Plan: Sign in %lld', '要登录 %lld'],
+    ['Plan: Ending soon %lld', '快到期 %lld'],
+    ['Recheck', '重新检查'],
+    ['Manage subscription', '管理订阅'],
+    ['Choose another account', '换个账号'],
+    ['%lld routines', '%lld 个定时任务'],
+    ['%lld Bots', '%lld 个 Bot'],
+    ['%@, %@ (plan impact)', '%1$@、%2$@'],
+    ['%@. Resumes after renewal.', '%@，续好以后自己接着跑'],
+    ['Skip advance reminders. You’ll still hear if it stops.', '到期前不提醒，没续上才告诉你'],
+    ['No computer that can edit this account is online', '没有能改这个账号的电脑在线'],
+    [
+      'Choose the date shown on the website. It stays on %@ and isn’t sent elsewhere.',
+      '照官网上写的那天选。只记在 %@ 上，不会传到别处。',
+    ],
+    ['The date and email stay on %@ only.', '日期和邮箱只存在 %@ 上。'],
+    ['Usage windows', '限额窗口'],
+    ['Limits are unavailable after the plan ends', '停了以后读不到'],
+    ['Last read %@: %@.', '最后一次是%1$@ 读的：%2$@。'],
+    ['%@: %@ used', '%1$@用了 %2$@'],
+    ['Plan: Try again', '再试'],
+    ['Plan stopped · %@', '%@ 发现订阅已停'],
+    ['The plan ended or a payment failed.', '没续费，或者扣款没成。'],
+    ['Plan: Sign in again', '要重新登录'],
+    ['Sign in again on %@', '请在 %@ 上重新登录'],
+    ['Sign in with a device code', '用设备码登录'],
+    ['Expires today', '今天到期'],
+    ['Expires tomorrow', '明天到期'],
+    ['Expires in %lld days', '%lld 天后到期'],
+    ['Plan: Expires %@', '%@到期'],
+    ['Renews %@', '%@续费'],
+    ['around %@', '约%@'],
+    ['As of %@', '截至%@'],
+    ['%@ · Entered by you', '%@（你填的）'],
+    ['%@ has passed', '%@过了'],
+    ['%@ has passed. Awaiting confirmation.', '%@过了，还没核对到新日期'],
+    ['Waiting for the next estimate', '等待电脑更新推算日期'],
+    ['No expiry date yet', '还没有到期日'],
+    ['From the provider’s sign-in information', '来自服务商的登录信息'],
+    ['Estimated from the monthly start date', '按开通日逐月推算，实际以官网为准'],
+    ['Entered by you', '你填的'],
+    [
+      'Approximate dates are based on the start date. Check the provider’s website.',
+      '写「约」的日期是按开通日推算的，实际以官网为准。',
+    ],
+    ['1 account needs your attention', '1 个账号要你处理'],
+    ['%lld accounts need your attention', '%lld 个账号要你处理'],
+    ['Stopped %lld · Sign in %lld · Expiring %lld', '已停 %lld · 要登录 %lld · 快到期 %lld'],
+    ['Plan: Needs your attention', '要你处理'],
+    ['Plan: Other accounts', '其余'],
+    ['Plan: Open website', '打开官网'],
+    ['View usage for this account', '看这个账号的用量'],
+    ['Renews automatically', '会自动续费'],
+    ['Only remind me if renewal fails.', '到期前不提醒，没续上才告诉你。'],
+    ['Use default renewal setting', '恢复默认续费设置'],
+    ['Set date', '填日期'],
+    ['Change date', '改日期'],
+    ['Clear date', '清除手填日期'],
+    ['This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'],
+    ['Saved only on %@', '只保存在 %@ 上'],
+    ['Routines · %lld', '%lld 个定时任务'],
+    ['Bots · %lld', '%lld 个 Bot'],
+    ['Will stop when the plan ends', '到期后会停下来的'],
+    ['Already stopped', '已经停下来的'],
+    [
+      'Choose a routine or Bot, then select its new account.',
+      '选择定时任务或 Bot，再为它选择新账号。',
+    ],
+    ['Routines on %@', '%@ 上的定时任务'],
+    ['Reset credits · %lld', '%lld 次重置额度'],
+    ['Reset credits', '重置额度'],
+    ['Could not update %@', '%@ 更新失败'],
+    ['Sign in with a verifiable account to edit this plan.', '登录并确认账号归属后才能修改订阅。'],
+    ['No matching computer is online', '还没有能修改这个账号的在线电脑'],
+    ['This account is no longer available. Select it again.', '这个账号已不可用，请重新选择。'],
+    ['Reading plan limits…', '正在读取套餐限额…'],
+    ['Plan limits unavailable while offline', '电脑离线，暂时读不到套餐限额'],
+    ['Reading limits timed out', '读取限额超时'],
+    ['Could not reach the provider', '连不上服务商'],
+    ['Access to limits was denied', '服务商拒绝了读取请求'],
+    ['Could not read plan limits', '没能读取套餐限额'],
     ['Providers', '服务商'],
     ['Search providers', '搜索服务商'],
     [
@@ -1116,6 +1310,154 @@ function brandTable(source) {
       '搜索 OpenCode 支持的服务商，然后添加 API key。key 由 OpenCode 保存在 %@ 上；鱼鱼 Code 仅用它向对应服务商查询用量。',
     ],
     ['Your own key and provider, in place of a sign-in.', '用你自己的 key 和服务商，代替登录。'],
+    ['Results', '结果'],
+    ['Open this run', '打开这次运行'],
+    ['By hand', '手动'],
+    ['Earlier runs', '更早的运行记录'],
+    ['Finished without leaving a message.', '已完成，没有留下内容。'],
+    ['Last ^[%lld run](inflect: true)', '最近 %lld 次'],
+    ['%lld succeeded', '成功 %lld'],
+    ['%lld skipped', '跳过 %lld'],
+    ['Skipped ^[%lld time](inflect: true), near the plan limit', '跳过 %lld 次，额度快用完了'],
+    [
+      'Skipped ^[%lld time](inflect: true), %@ of the plan limit used',
+      '跳过 %1$lld 次，套餐额度用了 %2$@',
+    ],
+    ['First run %@. Tap Run now to try it first.', '第一次在%@。点「现在跑」可以先试一次。'],
+    ['Hasn’t run yet', '还没跑过'],
+    ['<1 min', '不到 1 分钟'],
+    ['in <1 min', '不到 1 分钟后'],
+    ['Stop requested', '已请求停止运行'],
+    ['Failed to stop run', '停止运行失败'],
+    ['Couldn’t load artifacts', '没能读取产物'],
+    ['Increase interval', '增加间隔'],
+    ['Decrease interval', '缩短间隔'],
+    ['Select at least one day', '至少保留一天'],
+    ['This computer is offline. Changes can’t be saved.', '电脑离线，无法保存修改。'],
+    ['This routine changed. Review it and confirm again.', '任务已被修改，请重新确认'],
+    ['Failed to save routine', '保存修改失败'],
+    [
+      'Save “Edit and run commands” first to enable Full access.',
+      '请先保存「可以改项目并运行命令」，再确认完全访问。',
+    ],
+    ['Anything else needs your approval.', '除此之外的事，运行时都会先问你。'],
+    [
+      'Each project session uses the lower of this routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.',
+      '每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。',
+    ],
+    ['Full access was not saved.', '完全访问未保存。'],
+    ['Once on, runs %@', '打开以后，%@ 跑'],
+    ['Once, ran %@', '只一次，%@ 跑过了'],
+    ['%@ used, resumes %@', '额度用了 %1$@，%2$@ 恢复'],
+    ['%@ used, paused', '额度用了 %@，先停着'],
+    ['Who runs it', '由谁运行'],
+    ['What it can do', '允许做的事'],
+    ['What %@ can do', '%@ 能做的事'],
+    [
+      'Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval.',
+      '除此之外的事，运行时都会先问你。到时限就停止，等你批准的时间也算在内。',
+    ],
+    ['Routine no longer exists', '该定时任务已不存在'],
+    ['Routine deleted', '已删除定时任务'],
+    ['Failed to delete routine', '删除失败'],
+    ['Run started', '已触发运行'],
+    ['Could not start run', '启动运行失败'],
+    ['%@ (copy)', '%@（副本）'],
+    ['The change wasn’t saved.', '修改未保存。'],
+    ['Current value on the computer', '电脑上的当前内容'],
+    ['Ask %@ to fix it', '让 %@ 修复'],
+    ['Failed ^[%lld time](inflect: true) in a row', '没跑成，连着 %lld 次了'],
+    ['Waiting %@', '等了 %@'],
+    ['Wants to open %@', '想打开 %@'],
+    ['^[%lld request](inflect: true) need your OK', '有 %lld 件事等你点头'],
+    [
+      'The routine “%@” failed. Find out why and fix it.\n\nPrompt\n%@\n\nFailure\n%@',
+      '定时任务“%1$@”没跑成。请找出原因并修复。\n\n它收到的提示词\n%2$@\n\n停止的原因\n%3$@',
+    ],
+    // Consistent Chinese wording: singular Bot and localized term for coding agents.
+    ['%@ · Agent tools', '%@ · 智能体工具'],
+    [
+      '%@ opens in the browser there. Kettu keeps the sign-in; agents never see it.',
+      '将在那台电脑的浏览器中打开 %@。鱼鱼 Code 保管登录状态，智能体永远看不到凭据。',
+    ],
+    ['%lld agents need you to sign in again', '%lld 个智能体登录已过期，需要重新登录'],
+    ['Accept handoffs from other Bots', '接受其他 Bot 的任务移交'],
+    ['Active Bots', '活跃 Bot'],
+    ['Agent & model', '智能体与模型'],
+    ['Agent is using', '智能体正在使用'],
+    ['Agent question', '智能体提问'],
+    ['Agent tools', '智能体工具'],
+    ["Agents can't use %@ until you sign in again", '重新登录前，智能体无法使用 %@'],
+    ['Agents reach %@ through Kettu, at %@.', '智能体通过鱼鱼 Code 访问 %1$@（%2$@）。'],
+    ['All agents (%lld)', '全部智能体 (%lld)'],
+    [
+      'Bind these channels to a Bot in Bots to chat with agents from external apps.',
+      '在 Bot 设置中绑定这些渠道，即可从外部聊天软件与智能体对话。',
+    ],
+    ['Bots', 'Bot'],
+    ['Bots active in %@', '在 %@ 中活跃的 Bot'],
+    [
+      'Bots selected here may still hand work to %@ when you ask them directly.',
+      '当你直接指示时，此处选中的 Bot 仍可将任务移交给 %@。',
+    ],
+    ['Choose agent', '选择智能体'],
+    [
+      "Choose which agents receive this plugin's tools in new sessions.",
+      '选择哪些智能体在新会话中获得该插件提供的工具。',
+    ],
+    ['Clean up idle Bots', '清理闲置 Bot'],
+    ['Connect and manage bots using these channels on %@', '在 %@ 上绑定并管理使用这些渠道的 Bot'],
+    ["Couldn't clean up Bots", '无法清理 Bot'],
+    ["Couldn't update tool agents for %@: %@", '无法更新 %1$@ 的工具智能体分配：%2$@'],
+    [
+      'Discovered in agents’ own skill folders. Importing copies the skill into Kettu without removing the original.',
+      '发现自各智能体自身的 Skill 目录。导入会复制到鱼鱼 Code 统一库，不会删除原文件。',
+    ],
+    [
+      'Enter a short code at %@. Kettu keeps the sign-in; agents never see it.',
+      '在 %@ 输入简短验证码。鱼鱼 Code 保管登录状态，智能体永远看不到凭据。',
+    ],
+    [
+      'Kettu only lists these. Change them where the agent keeps them.',
+      '鱼鱼 Code 仅作只读展示，请在对应智能体中修改。',
+    ],
+    ['Managed by agents', '由智能体管理'],
+    ['Meet Kettu Bots', '认识鱼鱼 Code Bot'],
+    ['No Bots working here', '此处暂无运行中的 Bot'],
+    ['Open Bots', '前往 Bot'],
+    [
+      'Pages, documents, and slides agents write for this work show here.',
+      '智能体为当前工作生成的页面、文档和幻灯片会显示在这里。',
+    ],
+    ['Permission requests and agent questions', '智能体请求授权或提问'],
+    [
+      'Private Bots stay hidden from other Bots and only accept private owner chats (no groups or webhooks).',
+      '私密 Bot 对其他 Bot 隐藏，仅响应主人私聊（不接收群聊或 Webhooks）。',
+    ],
+    ['Ready · Every agent', '可用 · 所有智能体'],
+    ['Review updated tools before agents run them', '在智能体调用前先审查更新后的工具'],
+    ['Show Bots', '显示 Bot'],
+    ['Switching branches is disabled while the agent is running.', '智能体运行时无法切换分支。'],
+    ['Target agent', '目标智能体'],
+    [
+      'The agent already continued with the recommended default. Leave it as is, or pick another option to redirect it.',
+      '智能体已先按推荐默认继续执行。确认无误可保持默认，换选或补充说明会通知它调整。',
+    ],
+    [
+      "They set these up themselves, so your other agents can't use them yet.",
+      '这些是它们各自配置的，其他智能体目前还无法使用。',
+    ],
+    ['Undone — asked the agent to hold off', '已撤回，已通知智能体先别做'],
+    ['Uses agent tools', '使用智能体工具'],
+    [
+      'You hold %lld resets, or another agent can carry on in this session.',
+      '你有 %lld 次重置额度，或者换一个智能体在此会话继续。',
+    ],
+    [
+      'You hold 1 reset, or another agent can carry on in this session.',
+      '你有 1 次重置额度，或者换一个智能体在此会话继续。',
+    ],
+    ['Your Bots', '你的 Bot'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -1124,6 +1466,7 @@ function brandTable(source) {
     }
   }
   for (const key of [
+    'Preview uses this phone’s time zone.',
     'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
     'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
     'Check Screen Recording and Accessibility permissions on the computer, then try again.',
@@ -1132,16 +1475,62 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Release to archive', 'Release to archive', '松手归档'],
+    ['Active only (Home)', 'Active only', '只看有动静的'],
+    ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
+    ['Failed (Home)', 'Failed', '出错了'],
+    ['Can’t connect to this computer', 'Can’t connect to this computer', '连不上这台电脑'],
+    ['^[%lld member](inflect: true) (Home)', '^[%lld member](inflect: true)', '%lld 个成员'],
+    ['^[%lld sub-session](inflect: true)', '^[%lld sub-session](inflect: true)', '%lld 个子会话'],
+    [
+      '^[%lld sub-session](inflect: true) running',
+      '^[%lld sub-session](inflect: true) running',
+      '%lld 个子会话在跑',
+    ],
+    ['1 sub-session needs you', '1 sub-session needs you', '1 个子会话等你'],
+    [
+      '^[%lld sub-session](inflect: true) need you',
+      '^[%lld sub-session](inflect: true) need you',
+      '%lld 个子会话等你',
+    ],
+    ['Dispatched (Home)', 'Dispatched', '派出去的'],
+    ['Show fewer (Home)', 'Show fewer', '收短'],
+    ['Show more (Home)', 'Show more', '展开'],
+    ['All ^[%lld chat](inflect: true)', 'All ^[%lld chat](inflect: true)', '全部 %lld 个对话'],
+    [
+      'All ^[%lld session](inflect: true)',
+      'All ^[%lld session](inflect: true)',
+      '全部 %lld 个会话',
+    ],
+    ['^[%lld chat](inflect: true) (Home)', '^[%lld chat](inflect: true)', '共 %lld 个对话'],
+    ['^[%lld session](inflect: true) (Home)', '^[%lld session](inflect: true)', '共 %lld 个会话'],
+    [
+      '^[%lld dispatched session](inflect: true)',
+      '^[%lld dispatched session](inflect: true)',
+      '派出去的 %lld 个会话',
+    ],
+    ['%lld more running', '%lld more running', '另有 %lld 个运行中'],
+    ['%lld new (Home)', '%lld new', '%lld 个有新结果'],
+    ['Failed (routine)', 'Failed', '没跑成'],
+    ['%lld failed (routine)', '%lld failed', '没跑成 %lld'],
+    ['Next (routine)', 'Next', '下一次'],
+    ['On hold (routine)', 'On hold', '先停着'],
+    ['Once (routine)', 'Once', '只一次'],
+    ['Every %@ (routine)', 'Every %@', '每%@'],
+    ['Review (routine)', 'Review', '去处理'],
+    ['Asks: %@ (routine)', 'Asks: %@', '问你：%@'],
     ...MOBILE_ACCOUNT_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop old pairing prompts and dormant Pro relay entitlement copy.
+  // Drop superseded prompts and dormant Pro relay entitlement copy.
   for (const key of [
     ...STALE_DEVICE_KEYS,
+    ...STALE_ROUTINE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++
@@ -1152,6 +1541,21 @@ function brandTable(source) {
   // Keys told apart from upstream's same English, which reads as before.
   for (const [key, en] of [
     [ACCOUNT_SEARCH, 'You › Sign in, profile and account limits'],
+    ['Plan: Resets %@', 'Resets %@'],
+    ['Plan: Ended', 'Ended'],
+    ['Plan: %lld days left', '%lld days left'],
+    ['Plan: %@.', '%@.'],
+    ['Plan: %@. %@', '%@. %@'],
+    ['Plan: Ended %lld', 'Ended %lld'],
+    ['Plan: Sign in %lld', 'Sign in %lld'],
+    ['Plan: Ending soon %lld', 'Ending soon %lld'],
+    ['%@, %@ (plan impact)', '%@, %@'],
+    ['Plan: Try again', 'Try again'],
+    ['Plan: Open website', 'Open website'],
+    ['Plan: Needs your attention', 'Needs your attention'],
+    ['Plan: Other accounts', 'Other accounts'],
+    ['Plan: Expires %@', 'Expires %@'],
+    ['Plan: Sign in again', 'Sign in again'],
     ['Run now · %@', 'By hand · %@'],
     ['Sent by %@ · Run now', 'Sent by %@ · By hand'],
     ['No runs yet. Run now tries it.', 'No runs yet. Tap “Run now” to try it.'],
@@ -1302,7 +1706,7 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
-  const branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
+  let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
         ? 'Skipped %lld {time|times} · On hold near the plan limit'
@@ -1311,6 +1715,19 @@ function brandCountForms(text) {
     changed++
     return `${prefix}"${ours}"${suffix}`
   })
+  // Keep Android-only count forms when a sync replaces the upstream table.
+  for (const [key, form] of [
+    ['%lld Bots', '%lld {Bot|Bots}'],
+    ['%lld routines', '%lld {routine|routines}'],
+    ['Ends in %lld days', 'Ends in %lld {day|days}'],
+    ['Plan: %lld days left', '%lld {day|days} left'],
+  ]) {
+    if (branded.includes(`    "${key}" to "`)) continue
+    const end = branded.lastIndexOf('\n)')
+    if (end < 0) throw new Error('Could not locate the end of COUNT_FORMS')
+    branded = branded.slice(0, end) + `\n    "${key}" to "${form}",` + branded.slice(end)
+    changed++
+  }
   return { text: branded, changed }
 }
 
@@ -1331,15 +1748,29 @@ export function brandStrings({ check = false } = {}) {
   return changed
 }
 
+// A removed key still renders its English text when a screen keeps using it.
+function routineKeyErrors() {
+  const dir = join(ANDROID, 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/routines')
+  return readdirSync(dir, { recursive: true }).flatMap((path) => {
+    if (!path.endsWith('.kt')) return []
+    const source = readFileSync(join(dir, path), 'utf8')
+    return STALE_ROUTINE_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+      (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+    )
+  })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandStrings({ check })
+  const errors = check ? routineKeyErrors() : []
   if (check && changed) {
     console.error(
-      `${changed} strings in the Android app still say Kettu: run node tools/yuyu/android-strings.mjs`,
+      `${changed} strings in the Android app are out of date: run node tools/yuyu/android-strings.mjs`,
     )
-    process.exit(1)
   }
+  if (errors.length) console.error(errors.join('\n'))
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The Android app says Yuyu Code.' : `Branded ${changed} strings in the Android app.`,
   )

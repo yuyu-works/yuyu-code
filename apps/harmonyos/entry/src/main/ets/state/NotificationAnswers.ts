@@ -2,6 +2,7 @@
 
 import type { AgentQuestion, NotificationActionKind, QuestionAnswer } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem } from './RequestStore';
+export { evaluateAnswerOutcome } from './RequestAnswerFeedback';
 
 /** What a notification with buttons shows. */
 export interface NoticeSubject {
@@ -155,7 +156,8 @@ export class NoticeSubjects {
 
   /** Keeps what the notification about to be posted shows, and returns the key its buttons carry. */
   keep(subject: NoticeSubject): string {
-    // Posted again for the same thing, it keeps its key: buttons drawn before go on working.
+    // Posted again for the same thing, it keeps its key: buttons drawn before go on working. With
+    // other choices it is another thing, as the button of one names it by its place.
     const before = this.kept.find((it: KeptNotice): boolean => it.subject.id === subject.id &&
       it.subject.sessionId === subject.sessionId && it.subject.requestId === subject.requestId &&
       sameOptions(it.subject.options, subject.options));
@@ -226,4 +228,9 @@ export function noticeQuestionChoiceAnswer(
   if (question.choices[idx].label.trim() !== press.optionLabel) return undefined;
   const answer: QuestionAnswer = { question: 0, choices: [idx] };
   return answer;
+}
+
+/** The choice a button of the notification was labelled with, or none when `question` no longer offers it there. */
+export function noticedChoice(question: AgentQuestion | undefined, press: NoticePress): number | undefined {
+  return noticeQuestionChoiceAnswer(press, question) !== undefined ? press.optionIndex : undefined;
 }

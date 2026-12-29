@@ -20,6 +20,7 @@ import type {
   PendingExecutableApproval,
   SyncBackupSnapshot,
 } from '@shared/config-sync'
+import { markHidden } from '@shared/hidden-text'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -33,6 +34,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { toast } from '@renderer/components/ui/toast'
 import { copyText } from '@renderer/lib/copy-text'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -43,6 +45,7 @@ import {
   isHighRiskPermission,
   needsSyncKey,
   resolveKeyDialogMode,
+  resolveSyncActionErrorTarget,
   splitRecoverySegments,
   toggleGateSelection,
   useConfigSyncStore,
@@ -120,7 +123,7 @@ function SyncGateDialogBody({
 }) {
   const { t } = useTranslation('settings')
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useSyncActionError()
+  const actionError = useSyncActionError('dialog-gate')
   const resolveGateItems = useConfigSyncStore((s) => s.resolveGateItems)
   const formatAge = useFormatRelativeAge()
   const [selected, setSelected] = useState<Set<string>>(() => createInitialGateSelection(items))
@@ -158,7 +161,7 @@ function SyncGateDialogBody({
                     ? t('sync.dialogs.gate.kindPlugin')
                     : t('sync.dialogs.gate.kindWorkflow')
               const ageText = formatAge(item.createdAt)
-              const sourceLabel = item.sourceDevice?.trim() || ''
+              const sourceLabel = markHidden(item.sourceDevice ?? '').trim()
               const sourceText = sourceLabel
                 ? ageText
                   ? t('sync.dialogs.gate.sourceWithAge', {
@@ -287,7 +290,7 @@ function SyncKeyDialogBody({
   const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useSyncActionError()
+  const actionError = useSyncActionError('dialog-key')
   const openKey = useSyncDialogStore((s) => s.openKey)
   const openReset = useSyncDialogStore((s) => s.openReset)
   const latestRecovery = useConfigSyncStore((s) => s.latestRecovery)
@@ -306,10 +309,6 @@ function SyncKeyDialogBody({
   const hasCachedRecovery = latestRecovery !== null
 
   useEffect(() => {
-    setActionError(null)
-  }, [setActionError])
-
-  useEffect(() => {
     if (mode === 'recovery' && keyInitialized && !hasCachedRecovery) {
       void loadRecoveryCode().catch(() => {})
     }
@@ -326,13 +325,21 @@ function SyncKeyDialogBody({
   const outgoing = receiving && handoff?.direction === 'outgoing' ? handoff : null
   const onlinePeers = state?.onlinePeers ?? []
 
+  const clearKeyDialogError = () => {
+    if (
+      resolveSyncActionErrorTarget(useConfigSyncStore.getState().actionErrorFor) === 'dialog-key'
+    ) {
+      setActionError(null)
+    }
+  }
+
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
     if (!(await copyText(latestRecovery.recoveryCode))) {
-      setActionError(t('common:copyFailed'))
+      setActionError(t('common:copyFailed'), 'copy-recovery')
       return
     }
-    setActionError(null)
+    clearKeyDialogError()
     setCopied(true)
     setTimeout(() => setCopied(false), 1800)
   }
@@ -353,7 +360,7 @@ function SyncKeyDialogBody({
       </SettingsDialogHeader>
       <SettingsDialogBody>
         {vaultHasKey && (
-          <div className="k-inset k-inset--callout k-inset--info">
+          <div className="k-inset k-inset--callout">
             <Icon icon={Alert02Icon} size={15} />
             <span>{own('sync.vaultHasKey')}</span>
           </div>
@@ -428,7 +435,7 @@ function SyncKeyDialogBody({
                 <div className="ks-handoff-title">{t('sync.dialogs.key.incomingTitle')}</div>
                 <div className="ks-handoff-sub">
                   {t('sync.dialogs.key.incomingSubtitle', {
-                    device: handoff.peerDeviceName,
+                    device: markHidden(handoff.peerDeviceName),
                     via: handoff.viaLabel,
                   })}
                 </div>
@@ -489,7 +496,9 @@ function SyncKeyDialogBody({
               <div className="ks-handoff-sas-row">
                 <span className="ks-handoff-sas-hint">
                   {outgoing.status === 'pending'
-                    ? t('sync.dialogs.key.sasHintOutgoing', { device: outgoing.peerDeviceName })
+                    ? t('sync.dialogs.key.sasHintOutgoing', {
+                        device: markHidden(outgoing.peerDeviceName),
+                      })
                     : outgoing.status === 'completed'
                       ? t('sync.dialogs.key.handoffDone')
                       : (outgoing.error ?? t('sync.dialogs.key.handoffFailed'))}
@@ -523,7 +532,7 @@ function SyncKeyDialogBody({
                   {onlinePeers.map((peer) => (
                     <div key={peer.hostId} className="ks-peer-row">
                       <div>
-                        <div className="ks-peer-row__name">{peer.name}</div>
+                        <div className="ks-peer-row__name">{markHidden(peer.name)}</div>
                         <div className="ks-peer-row__meta">{peer.platform}</div>
                       </div>
                       <SetButton
@@ -623,15 +632,59 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
   const { t: own } = useTranslation('yuyu')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useSyncActionError()
+  const actionError = useSyncActionError('dialog-conflict')
   const resolveConflict = useConfigSyncStore((s) => s.resolveConflict)
   const restoreSnapshot = useConfigSyncStore((s) => s.restoreSnapshot)
+  const retrySnapshot = useConfigSyncStore((s) => s.retrySnapshot)
   const formatAge = useFormatRelativeAge()
-  const [confirmSnapshot, setConfirmSnapshot] = useState<SyncBackupSnapshot | null>(null)
+  const [confirmSnapshot, setConfirmSnapshot] = useState<
+    | { kind: 'full'; snap: SyncBackupSnapshot }
+    | { kind: 'retry'; snapshotId: string; token: string; count: number }
+    | null
+  >(null)
 
   const conflicts = state?.conflicts ?? []
   const snapshots = state?.snapshots ?? []
   const maxSnapshots = state?.maxSnapshots ?? 10
+
+  const snapshotActions = (snap: SyncBackupSnapshot, index: number) => {
+    const retry = state?.snapshotRetries?.find((item) => item.snapshotId === snap.id)
+    return (
+      <div className="ks-handoff-actions">
+        {retry && retry.count > 0 && retry.token && window.kettu.configSync.retrySnapshot && (
+          <SetButton
+            variant="secondary"
+            size="sm"
+            disabled={busy !== null}
+            loading={busy === `snapshot:retry:${snap.id}`}
+            onClick={() => setConfirmSnapshot({ ...retry, kind: 'retry' })}
+          >
+            {t('sync.dialogs.conflict.retryFailed')}
+          </SetButton>
+        )}
+        <SetButton
+          variant={index === 0 && !retry ? 'secondary' : 'ghost'}
+          size="sm"
+          disabled={busy !== null}
+          loading={busy === `snapshot:${snap.id}`}
+          onClick={() => setConfirmSnapshot({ kind: 'full', snap })}
+        >
+          {t('sync.dialogs.conflict.restoreSnapshot')}
+        </SetButton>
+      </div>
+    )
+  }
+
+  const confirm = async () => {
+    if (!confirmSnapshot) return
+    setConfirmSnapshot(null)
+    if (confirmSnapshot.kind === 'full') {
+      await restoreSnapshot(confirmSnapshot.snap.id)
+    } else {
+      await retrySnapshot(confirmSnapshot.snapshotId, confirmSnapshot.token)
+      toast(t('sync.dialogs.conflict.retryDone'), undefined, { tone: 'success' })
+    }
+  }
 
   const handleResolve = (id: string, strategy: ConfigSyncConflictStrategy) => {
     void resolveConflict(id, strategy).catch(() => {})
@@ -671,7 +724,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           <div className="ks-diff-col__head">
                             <b>
                               {t('sync.dialogs.conflict.localVersion', {
-                                device: conflict.localDeviceName,
+                                device: markHidden(conflict.localDeviceName),
                               })}
                             </b>
                             <span>{formatClockTime(conflict.localUpdatedAt)}</span>
@@ -686,13 +739,20 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                           <div className="ks-diff-col__head">
                             <b>
                               {t('sync.dialogs.conflict.remoteVersion', {
-                                device: conflict.remoteDeviceName || own('sync.anotherComputer'),
+                                device: conflict.remoteDeviceName
+                                  ? markHidden(conflict.remoteDeviceName)
+                                  : own('sync.anotherComputer'),
                               })}
                             </b>
                             <span>{formatClockTime(conflict.remoteUpdatedAt)}</span>
                           </div>
                           {conflict.remoteDeleted ? (
                             <p>{t('sync.dialogs.conflict.deleted')}</p>
+                          ) : conflict.domain === 'settings' &&
+                            conflict.itemId === 'startModes' &&
+                            conflict.entry?.length === 1 &&
+                            conflict.remotePreview === '' ? (
+                            <p>{t('agentSettings.agent.followAgent')}</p>
                           ) : (
                             <pre data-selectable="">{conflict.remotePreview}</pre>
                           )}
@@ -763,14 +823,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                         })}
                       </small>
                     </div>
-                    <SetButton
-                      variant={index === 0 ? 'secondary' : 'ghost'}
-                      size="sm"
-                      loading={busy === `snapshot:${snap.id}`}
-                      onClick={() => setConfirmSnapshot(snap)}
-                    >
-                      {t('sync.dialogs.conflict.restoreSnapshot')}
-                    </SetButton>
+                    {snapshotActions(snap, index)}
                   </div>
                 ))}
               </div>
@@ -800,25 +853,29 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('sync.dialogs.conflict.confirmRestoreTitle')}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {confirmSnapshot?.kind === 'retry'
+                ? t('sync.dialogs.conflict.confirmRetryTitle')
+                : t('sync.dialogs.conflict.confirmRestoreTitle')}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('sync.dialogs.conflict.confirmRestoreDesc', {
-                kind: confirmSnapshot ? syncSnapshotKind(t, confirmSnapshot) : '',
-              })}
+              {confirmSnapshot?.kind === 'retry'
+                ? t('sync.dialogs.conflict.confirmRetryDesc', { count: confirmSnapshot.count })
+                : t('sync.dialogs.conflict.confirmRestoreDesc', {
+                    kind: confirmSnapshot ? syncSnapshotKind(t, confirmSnapshot.snap) : '',
+                  })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('sync.dialogs.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => {
-                if (!confirmSnapshot) return
-                const targetId = confirmSnapshot.id
-                setConfirmSnapshot(null)
-                void restoreSnapshot(targetId).catch(() => {})
-              }}
+              disabled={busy !== null}
+              onClick={() => void confirm().catch(() => {})}
             >
-              {t('sync.dialogs.conflict.confirmRestoreAction')}
+              {confirmSnapshot?.kind === 'retry'
+                ? t('sync.dialogs.conflict.retryFailed')
+                : t('sync.dialogs.conflict.confirmRestoreAction')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -832,7 +889,7 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
   const { t } = useTranslation('settings')
   const resetCloudVault = useConfigSyncStore((s) => s.resetCloudVault)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useSyncActionError()
+  const actionError = useSyncActionError('reset-vault')
   const resetting = busy === 'reset-vault'
 
   const handleConfirm = async () => {

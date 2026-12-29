@@ -10,6 +10,7 @@ struct YuyuDividerRow: View {
   let entry: UserEntry
   let event: FromYuyuEvent
 
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
   @State private var expandedFull = false
 
@@ -61,7 +62,7 @@ struct YuyuDividerRow: View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
         guard !sentText.isEmpty else { return }
-        withAnimation(.snappy(duration: 0.22)) { open.toggle() }
+        openInPlace { open.toggle() }
       } label: {
         HStack(spacing: 8) {
           Rectangle().fill(Palette.lineSubtle).frame(height: 0.5)

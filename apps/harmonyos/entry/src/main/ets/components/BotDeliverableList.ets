@@ -212,7 +212,7 @@ export struct BotDeliverableList {
             if (item.kind === 'file' && this.busyPath === item.relativePath) {
               TurnDots({
                 phase: 'chase',
-                color: this.palette.control,
+                color: this.palette.ink3,
                 dotGridSize: 13,
                 reduceMotion: this.store.reduceMotion,
               });
@@ -220,7 +220,7 @@ export struct BotDeliverableList {
               YuyuIcon({
                 icon: iconOf(item),
                 iconSize: 16,
-                tint: this.opens(item) ? this.palette.control : this.palette.ink3,
+                tint: this.opens(item) ? this.palette.ink2 : this.palette.ink3,
               });
             }
           }

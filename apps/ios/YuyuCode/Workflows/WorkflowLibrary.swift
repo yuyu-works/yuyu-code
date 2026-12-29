@@ -1,6 +1,6 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// One host's workflow library as New session, the thread's cards and the Marketplace show it:
 /// read when a screen that needs it appears, and again on `workflows.changed` and each connection
@@ -9,9 +9,11 @@ import SwiftUI
 @MainActor
 final class WorkflowLibrary {
   let host: HostModel
-  private(set) var entries: [WorkflowEntry] = []
+  private(set) var rows: [WorkflowListRow] = []
+  var entries: [WorkflowEntry] { rows.compactMap(\.entry) }
   private(set) var loaded = false
   private(set) var error: String?
+  @ObservationIgnored private var revision = 0
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
 
@@ -60,26 +62,41 @@ final class WorkflowLibrary {
   }
 
   func load() async {
-    guard host.state.isConnected else { return }
+    guard host.state.isConnected, !host.wasRemoved else { return }
+    revision &+= 1
+    let requested = revision
+    let connection = host.welcomeGeneration
+    @MainActor func current() -> Bool {
+      !Task.isCancelled && !host.wasRemoved && host.state.isConnected
+        && requested == revision && connection == host.welcomeGeneration
+    }
     do {
-      entries = try await host.client.workflows()
+      let result = try await host.client.workflowRows()
+      guard current() else { return }
+      rows = result
       error = nil
     } catch {
-      self.error = error.localizedDescription
+      guard current() else { return }
+      self.error = host.words(for: error) ?? error.localizedDescription
     }
     loaded = true
   }
 
   /// Takes the host's answer to a change at once, before its event comes.
   func keep(_ entry: WorkflowEntry) {
-    if let index = entries.firstIndex(where: { $0.id == entry.id }) {
-      entries[index] = entry
+    guard !entry.id.isEmpty else { return }
+    revision &+= 1
+    if let index = rows.firstIndex(where: { $0.entry?.id == entry.id }) {
+      rows[index] = WorkflowListRow(entry)
     } else {
-      entries.append(entry)
+      rows.append(WorkflowListRow(entry))
     }
   }
 
-  func drop(_ id: String) { entries.removeAll { $0.id == id } }
+  func drop(_ id: String) {
+    revision &+= 1
+    rows.removeAll { $0.entry?.id == id }
+  }
 
   /// Turns a workflow on or off in the workflow menu on this host.
   @discardableResult

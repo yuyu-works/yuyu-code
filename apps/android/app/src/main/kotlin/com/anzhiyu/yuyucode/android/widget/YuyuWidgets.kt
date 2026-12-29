@@ -61,6 +61,8 @@ import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentati
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.planUnavailable
+import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
@@ -70,6 +72,7 @@ import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.WidgetWindowResolver
 import com.anzhiyu.yuyucode.kit.model.WidgetWindowSelection
+import com.anzhiyu.yuyucode.kit.model.planSummary
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.widgetBriefLabel
 import java.io.File
@@ -85,6 +88,7 @@ data class WidgetPlanSnapshot(
     val updatedAt: String = "",
     val accounts: List<WidgetPlanAccount> = emptyList(),
     val displayMode: String = PlanLimitDisplayMode.USED.rawValue,
+    val invalidated: Map<String, Map<String, Double>> = emptyMap(),
 )
 
 @Serializable
@@ -127,6 +131,7 @@ data class WidgetSessionItem(
     val isDestructive: Boolean = false,
     val requireBiometricForAllow: Boolean = false,
     val appLockEnabled: Boolean = false,
+    val redacted: Boolean = false,
 )
 
 /** Severity classification across an account's visible quota windows. */
@@ -162,6 +167,8 @@ data class WidgetLimitCardPresentation(
     val severity: WidgetLimitSeverity,
     val showsHighBadge: Boolean,
     val isReached: Boolean,
+    /** The fullest of the plan's independent pools, which the primary percentages are of; null otherwise. */
+    val leadPool: String? = null,
 )
 
 /** Resolved quick-action capabilities for a waiting row in [SessionsWidget] or [OverviewWidget]. */
@@ -172,6 +179,7 @@ internal data class WidgetSessionApproval(
     val isDestructive: Boolean,
     val requireBiometricForAllow: Boolean,
     val appLockEnabled: Boolean = false,
+    val redacted: Boolean = false,
 ) {
     val blocksQuickAllow: Boolean
         get() = NotificationReplySupport.blocksExternalAllow(
@@ -183,7 +191,7 @@ internal data class WidgetSessionApproval(
         get() = !requestId.isNullOrBlank()
 
     val canQuickAllowOnce: Boolean
-        get() = !isDestructive && !blocksQuickAllow && !requestId.isNullOrBlank() && !allowOptionId.isNullOrBlank()
+        get() = !isDestructive && !blocksQuickAllow && !redacted && !requestId.isNullOrBlank() && !allowOptionId.isNullOrBlank()
 }
 
 /** Adaptive light/dark semantic color tokens for Home Screen Glance widgets (Kettu blue `#3C85E9` / `#4D8DFF`). */
@@ -203,7 +211,6 @@ private object WidgetPalette {
     // Kettu blue tint (#3C85E9 light / #4D8DFF dark) for Allow once, Allow, and + New primary pills.
     val primaryBlueBg = ColorProvider(day = Color(0x1F3C85E9), night = Color(0x334D8DFF))
     val primaryBlueInk = ColorProvider(day = Color(0xFF0A59CC), night = Color(0xFF8AB8FF))
-    val controlBlue = ColorProvider(day = Color(0xFF3C85E9), night = Color(0xFF4D8DFF))
 
     val waitingAccent = ColorProvider(day = Color(0xFFC2410C), night = Color(0xFFFB8A55))
     val waitingDot = ColorProvider(day = Color(0xFFFA5615), night = Color(0xFFFA6E28))
@@ -222,7 +229,9 @@ internal fun resolveWidgetLimitCard(
     account: WidgetPlanAccount,
     mode: PlanLimitDisplayMode,
     nowMs: Double,
-): WidgetLimitCardPresentation {
+    invalidated: Map<String, Map<String, Double>> = emptyMap(),
+): WidgetLimitCardPresentation? {
+    if (account.agentId in invalidated[account.hostId].orEmpty()) return null
     val shortTitle = when (account.name) {
         "Google Antigravity" -> "Antigravity"
         "Claude Code" -> "Claude"
@@ -230,6 +239,42 @@ internal fun resolveWidgetLimitCard(
     }
     val tier = account.plan.trim().takeIf { it.isNotEmpty() }
     val selection = account.selectedWindowId?.let { WidgetWindowSelection.fromId(it) }
+
+    val summary = if (selection == null) account.limits.planSummary(nowMs) else null
+    if (summary != null && summary.pools.size > 1) {
+        // Independent pools get a ring and a row each, by the same rule as the Overview.
+        val rows = summary.pools.map { pool ->
+            val used = if (pool.window.reached) 100 else pool.window.percent.coerceIn(0, 100)
+            WidgetWindowDetailRow(
+                label = pool.name.orEmpty(),
+                usedPercent = used,
+                shownPercent = mode.shownPercent(used),
+                level = pool.window.level,
+                resetText = pool.window.limit.resetsAt
+                    ?.let { formatWidgetResetShort(it.toLong(), nowMs.toLong()) }.orEmpty(),
+            )
+        }
+        val lead = rows.first()
+        return WidgetLimitCardPresentation(
+            title = shortTitle,
+            tier = tier,
+            scopedLabel = null,
+            hostId = account.hostId,
+            isDual = false,
+            rings = rows.map { WidgetRingSpec(it.usedPercent, it.shownPercent, it.level) },
+            detailRows = rows,
+            primaryShownPercent = lead.shownPercent,
+            primaryUsedPercent = lead.usedPercent,
+            severity = when (lead.level) {
+                PlanLimitLevel.BAD -> WidgetLimitSeverity.BAD
+                PlanLimitLevel.WARN -> WidgetLimitSeverity.WARN
+                PlanLimitLevel.OK -> WidgetLimitSeverity.NORMAL
+            },
+            showsHighBadge = lead.usedPercent >= WidgetWindowResolver.HIGH_USAGE_THRESHOLD_PERCENT,
+            isReached = summary.usedUp,
+            leadPool = lead.label,
+        )
+    }
 
     if (account.limits.isNotEmpty()) {
         val resolved = WidgetWindowResolver.resolve(account.limits, selection, nowMs)
@@ -368,8 +413,8 @@ internal fun resolveWidgetRequest(
                     live?.allowOnce?.optionId
                 }
                 )
-                ?.takeIf { !destructive && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) },
-            summary = presentation.headline,
+                ?.takeIf { !destructive && loaded.permission.commandPreview == null && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) },
+            summary = loaded.permission.commandPreview ?: presentation.headline,
             isDestructive = destructive,
         )
     }
@@ -394,6 +439,8 @@ internal fun resolveWidgetSessionApproval(
     item: WidgetSessionItem,
     liveAppLockEnabled: Boolean = false,
     liveConfirmApprovals: Boolean = false,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
 ): WidgetSessionApproval {
     val cached = if (item.hostId.isNotBlank() && item.sessionId.isNotBlank() && !item.isTask) {
         PendingWidgetApprovalCache.get(item.hostId, item.sessionId)
@@ -402,14 +449,26 @@ internal fun resolveWidgetSessionApproval(
     }
     val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: cached?.requestId
     val destructive = item.isDestructive || cached?.isDestructive == true
-    val biometric = liveConfirmApprovals || item.requireBiometricForAllow || cached?.requireBiometricForAllow == true
+    val biometric = externalAllowRequiresUnlock || liveConfirmApprovals || item.requireBiometricForAllow || cached?.requireBiometricForAllow == true
     val appLock = liveAppLockEnabled || item.appLockEnabled || cached?.appLockEnabled == true
+    val redacted = item.redacted || !showLockScreenDetails
+    if (redacted) {
+        return WidgetSessionApproval(
+            requestId = reqId,
+            allowOptionId = null,
+            summary = YuyuStrings.t("Waiting for your answer"),
+            isDestructive = destructive,
+            requireBiometricForAllow = biometric,
+            appLockEnabled = appLock,
+            redacted = true,
+        )
+    }
     // The row's own request decides; the kept one stands in only for a row that has none.
     val fromRow = !item.requestId.isNullOrBlank()
     val summary = if (fromRow) item.summary else cached?.summary?.takeIf { it.isNotBlank() } ?: item.summary
     // Only a row backed by a loaded request may offer quick Allow; an unloaded row opens the app.
     val allowOpt = item.allowOptionId
-        ?.takeIf { fromRow && it.isNotBlank() && !destructive }
+        ?.takeIf { fromRow && it.isNotBlank() && !destructive && !biometric && !appLock }
         // A line the widget would cut is opened, not allowed.
         ?.takeIf { saysRequestWhole(summary) && visualTextUnits(summary) <= WIDGET_SUMMARY_MAX_UNITS }
     return WidgetSessionApproval(
@@ -419,6 +478,7 @@ internal fun resolveWidgetSessionApproval(
         isDestructive = destructive,
         requireBiometricForAllow = biometric,
         appLockEnabled = appLock,
+        redacted = false,
     )
 }
 
@@ -558,7 +618,22 @@ internal data class WidgetPlanHostInput(
     val hostId: String,
     val accounts: List<WidgetPlanAccount>,
     val authoritative: Boolean,
+    val invalidated: Map<String, Double> = emptyMap(),
+    val subscriptions: Boolean = subscriptionPlansEnabled,
 )
+
+/** Coalescing can skip an intermediate stop. Carry its cutoff, not its windows, to the writer. */
+internal fun WidgetPlanHostInput.carryInvalidations(previous: WidgetPlanHostInput?): WidgetPlanHostInput {
+    if (!subscriptions || previous == null || previous.hostId != hostId || previous.invalidated.isEmpty()) return this
+    val cutoffs = invalidated.toMutableMap()
+    for ((id, at) in previous.invalidated) {
+        if (id !in invalidated && accounts.any { it.agentId == id && it.limits.any { limit -> limit.observedAt > at } }) {
+            continue
+        }
+        cutoffs[id] = maxOf(at, cutoffs[id] ?: 0.0)
+    }
+    return copy(invalidated = cutoffs)
+}
 
 /** Outcome of reconciling the persisted [WidgetPlanSnapshot] against currently visible hosts. */
 internal sealed interface WidgetPlanSyncDecision {
@@ -576,9 +651,14 @@ internal fun buildWidgetPlanHostInput(
     authoritative: Boolean,
     nowMs: Long,
     formatResetCountdown: (Double) -> String,
+    subscriptions: Boolean = subscriptionPlansEnabled,
+    unavailableAccounts: Set<String> = emptySet(),
 ): WidgetPlanHostInput {
+    val invalidated = if (!subscriptions) emptyMap() else agents.filter {
+        it.planUnavailable || it.accountKey?.let(unavailableAccounts::contains) == true
+    }.associate { it.id to (it.limitsReadAt ?: 0.0) }
     val accounts = agents
-        .filter { it.limits.isNotEmpty() }
+        .filter { it.limits.isNotEmpty() && it.id !in invalidated }
         .map { agent ->
             val resolved = WidgetWindowResolver.resolve(
                 limits = agent.limits,
@@ -610,6 +690,8 @@ internal fun buildWidgetPlanHostInput(
         hostId = hostId,
         accounts = accounts,
         authoritative = authoritative,
+        invalidated = invalidated,
+        subscriptions = subscriptions,
     )
 }
 
@@ -646,18 +728,36 @@ internal fun resolveWidgetPlanSnapshot(
     val legacyExisting = existing.accounts.filter { it.hostId.isBlank() }
 
     val merged = ArrayList<WidgetPlanAccount>()
+    val invalidated = mutableMapOf<String, Map<String, Double>>()
     for (host in hosts) {
+        // A successful session can clear the stop before the next quota observation.
+        val blocked = mutableMapOf<String, Double>()
+        if (host.subscriptions) {
+            blocked.putAll(existing.invalidated[host.hostId].orEmpty())
+            for ((id, at) in host.invalidated) {
+                val cached = existingByHost[host.hostId]?.firstOrNull { it.agentId == id }
+                val last = cached?.limits?.maxOfOrNull { it.observedAt } ?: 0.0
+                blocked[id] = maxOf(at, last, blocked[id] ?: 0.0)
+            }
+            for (account in host.accounts) {
+                val since = blocked[account.agentId] ?: continue
+                if (account.agentId !in host.invalidated && account.limits.any { it.observedAt > since }) {
+                    blocked.remove(account.agentId)
+                }
+            }
+            if (blocked.isNotEmpty()) invalidated[host.hostId] = blocked
+        }
         val hostAccounts = when {
             host.authoritative -> host.accounts
             host.accounts.isNotEmpty() -> host.accounts
             else -> existingByHost[host.hostId].orEmpty()
         }
-        merged.addAll(hostAccounts)
+        merged.addAll(hostAccounts.filterNot { it.agentId in blocked })
     }
 
     val finalAccounts = if (
         merged.isEmpty() &&
-        legacyExisting.isNotEmpty() &&
+        legacyExisting.isNotEmpty() && invalidated.isEmpty() &&
         hosts.any { !it.authoritative }
     ) {
         legacyExisting
@@ -675,6 +775,7 @@ internal fun resolveWidgetPlanSnapshot(
         WidgetPlanSnapshot(
             updatedAt = preservedUpdatedAt,
             accounts = finalAccounts,
+            invalidated = invalidated,
             displayMode = displayMode,
         ),
     )
@@ -838,38 +939,50 @@ private suspend fun GlanceAppWidgetReceiver.updateInstances(context: Context) {
 }
 
 private fun usageIntent(context: Context, hostId: String?): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId.orEmpty())
-    }
+    com.anzhiyu.yuyucode.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId.orEmpty())
+        },
+    )
 
 private fun overviewIntent(context: Context): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
-    }
+    com.anzhiyu.yuyucode.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+        },
+    )
 
 private fun newSessionIntent(context: Context, hostId: String? = null): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(MainActivity.EXTRA_OPEN_NEW_SESSION, true)
-        if (!hostId.isNullOrBlank()) {
-            putExtra(YuyuNotificationManager.EXTRA_HOST_ID, hostId)
-        }
-    }
+    com.anzhiyu.yuyucode.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_OPEN_NEW_SESSION, true)
+            if (!hostId.isNullOrBlank()) {
+                putExtra(YuyuNotificationManager.EXTRA_HOST_ID, hostId)
+            }
+        },
+    )
 
 private fun sessionOrTaskIntent(context: Context, item: WidgetSessionItem): Intent =
-    Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
-            putExtra(YuyuNotificationManager.EXTRA_HOST_ID, item.hostId)
-            if (item.isTask) {
-                putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
-            } else {
-                putExtra(YuyuNotificationManager.EXTRA_SESSION_ID, item.sessionId)
+    com.anzhiyu.yuyucode.android.system.InternalIntentAuth.sign(
+        context,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
+                putExtra(YuyuNotificationManager.EXTRA_HOST_ID, item.hostId)
+                if (item.isTask) {
+                    putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
+                } else {
+                    putExtra(YuyuNotificationManager.EXTRA_SESSION_ID, item.sessionId)
+                }
             }
-        }
-    }
+        },
+    )
 
 private fun quickApprovalBroadcastIntent(
     context: Context,
@@ -917,7 +1030,7 @@ private fun SessionsWidgetHeader(
                 pluralFormatter = { YuyuStrings.tf("%lld need you", it) },
             )
             Text(
-                text = "● $waitingLabel",
+                text = waitingLabel,
                 style = TextStyle(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -938,7 +1051,7 @@ private fun SessionsWidgetHeader(
                     style = TextStyle(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = WidgetPalette.controlBlue,
+                        color = WidgetPalette.waitingAccent,
                     ),
                     maxLines = 1,
                     modifier = GlanceModifier.defaultWeight(),
@@ -1008,7 +1121,10 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
     val isDark = context.isNightTheme()
     val mode = PlanLimitDisplayMode.resolve(snapshot.displayMode)
     val nowMs = System.currentTimeMillis().toDouble()
-    val leadHostId = snapshot.accounts.firstOrNull()?.hostId?.takeIf { it.isNotBlank() }
+    val cards = snapshot.accounts.mapNotNull {
+        resolveWidgetLimitCard(it, mode, nowMs, snapshot.invalidated)
+    }.take(3)
+    val leadHostId = cards.firstOrNull()?.hostId?.takeIf { it.isNotBlank() }
 
     Column(
         modifier = GlanceModifier
@@ -1032,7 +1148,7 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 maxLines = 1,
                 modifier = GlanceModifier.defaultWeight(),
             )
-            if (snapshot.accounts.isNotEmpty()) {
+            if (cards.isNotEmpty()) {
                 Spacer(GlanceModifier.width(6.dp))
                 Box(
                     modifier = GlanceModifier
@@ -1056,7 +1172,7 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
             }
         }
         Spacer(GlanceModifier.height(8.dp))
-        if (snapshot.accounts.isEmpty()) {
+        if (cards.isEmpty()) {
             Column(
                 modifier = GlanceModifier.fillMaxSize(),
                 verticalAlignment = Alignment.Bottom,
@@ -1078,7 +1194,6 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 )
             }
         } else {
-            val cards = snapshot.accounts.take(3).map { resolveWidgetLimitCard(it, mode, nowMs) }
             cards.forEachIndexed { index, card ->
                 if (index > 0) Spacer(GlanceModifier.height(6.dp))
                 val cardBg = when (card.severity) {
@@ -1104,7 +1219,8 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                 ) {
                     Image(
                         provider = ImageProvider(ringBitmap),
-                        contentDescription = "${card.title} ${card.primaryShownPercent}%",
+                        contentDescription = listOfNotNull(card.title, card.leadPool, "${card.primaryShownPercent}%")
+                            .joinToString(" "),
                         modifier = GlanceModifier.size(38.dp),
                     )
                     Spacer(GlanceModifier.width(9.dp))
@@ -1153,21 +1269,29 @@ private fun PlanLimitsWidgetContent(snapshot: WidgetPlanSnapshot) {
                                 modifier = GlanceModifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = detail.label,
-                                    style = TextStyle(fontSize = 11.sp, color = WidgetPalette.ink3),
-                                    maxLines = 1,
-                                )
+                                val label = @Composable {
+                                    Text(
+                                        text = detail.label,
+                                        style = TextStyle(fontSize = 11.sp, color = WidgetPalette.ink3),
+                                        maxLines = 1,
+                                    )
+                                }
+                                val percent = @Composable {
+                                    Text(
+                                        text = "${detail.shownPercent}%",
+                                        style = TextStyle(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = levelColorProvider(detail.level),
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                                // A pool's name can fill the small size, so its percentage comes first.
+                                val percentFirst = card.leadPool != null
+                                if (percentFirst) percent() else label()
                                 Spacer(GlanceModifier.width(5.dp))
-                                Text(
-                                    text = "${detail.shownPercent}%",
-                                    style = TextStyle(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = levelColorProvider(detail.level),
-                                    ),
-                                    maxLines = 1,
-                                )
+                                if (percentFirst) label() else percent()
                                 if (detail.resetText.isNotBlank()) {
                                     Spacer(GlanceModifier.width(6.dp))
                                     Text(
@@ -1193,14 +1317,24 @@ class PlanLimitsWidgetReceiver : GlanceAppWidgetReceiver() {
 class SessionsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snapshot = WidgetSnapshotStore.readSessions(context)
+        val externalAllowRequiresUnlock = AppLockController.requiresUnlockToAllowExternally(context)
+        val showLockScreenDetails = YuyuNotificationManager.readsLockScreenDetails(context)
         provideContent {
-            SessionsWidgetContent(snapshot)
+            SessionsWidgetContent(
+                snapshot = snapshot,
+                externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                showLockScreenDetails = showLockScreenDetails,
+            )
         }
     }
 }
 
 @Composable
-private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
+private fun SessionsWidgetContent(
+    snapshot: WidgetSessionsSnapshot,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
+) {
     val context = LocalContext.current
     Column(
         modifier = GlanceModifier
@@ -1244,15 +1378,20 @@ private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
         } else {
             val lead = snapshot.topSessions.first()
             if (lead.waiting) {
-                WaitingLeadCard(context = context, item = lead)
+                WaitingLeadCard(
+                    context = context,
+                    item = lead,
+                    externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                    showLockScreenDetails = showLockScreenDetails,
+                )
                 snapshot.topSessions.drop(1).take(1).forEach { secondary ->
                     Spacer(GlanceModifier.height(6.dp))
-                    CompactSessionRow(context = context, item = secondary)
+                    CompactSessionRow(context = context, item = secondary, showLockScreenDetails = showLockScreenDetails)
                 }
             } else {
                 snapshot.topSessions.take(3).forEachIndexed { idx, item ->
                     if (idx > 0) Spacer(GlanceModifier.height(5.dp))
-                    CompactSessionRow(context = context, item = item)
+                    CompactSessionRow(context = context, item = item, showLockScreenDetails = showLockScreenDetails)
                 }
             }
         }
@@ -1263,11 +1402,15 @@ private fun SessionsWidgetContent(snapshot: WidgetSessionsSnapshot) {
 private fun WaitingLeadCard(
     context: Context,
     item: WidgetSessionItem,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
 ) {
     val approval = resolveWidgetSessionApproval(
         item = item,
         liveAppLockEnabled = AppLockController.isAppLockEnabled(context),
         liveConfirmApprovals = AppLockController.isConfirmApprovalsEnabled(context),
+        externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+        showLockScreenDetails = showLockScreenDetails,
     )
     Column(
         modifier = GlanceModifier
@@ -1282,7 +1425,7 @@ private fun WaitingLeadCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = item.title,
+                text = if (approval.redacted) approval.summary else item.title,
                 style = TextStyle(
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -1291,7 +1434,7 @@ private fun WaitingLeadCard(
                 maxLines = 1,
                 modifier = GlanceModifier.defaultWeight(),
             )
-            if (item.hostName.isNotBlank()) {
+            if (!approval.redacted && item.hostName.isNotBlank()) {
                 Spacer(GlanceModifier.width(6.dp))
                 Text(
                     text = item.hostName,
@@ -1300,7 +1443,7 @@ private fun WaitingLeadCard(
                 )
             }
         }
-        if (approval.summary.isNotBlank()) {
+        if (!approval.redacted && approval.summary.isNotBlank()) {
             Spacer(GlanceModifier.height(2.dp))
             Text(
                 text = approval.summary,
@@ -1414,15 +1557,12 @@ private fun WaitingLeadCard(
 private fun CompactSessionRow(
     context: Context,
     item: WidgetSessionItem,
+    showLockScreenDetails: Boolean,
 ) {
-    val dot = when {
-        item.waiting -> "● "
-        item.running -> "◌ "
-        else -> ""
-    }
+    val redacted = item.redacted || (item.waiting && !showLockScreenDetails)
     val titleColor = if (item.waiting) WidgetPalette.waitingAccent else WidgetPalette.ink
     val rowBg = if (item.waiting) WidgetPalette.waitingBg else WidgetPalette.rowBg
-    val trailing = buildString {
+    val trailing = if (redacted) "" else buildString {
         if (item.planTotal > 0) {
             append("${item.planDone}/${item.planTotal}")
             if (item.hostName.isNotBlank()) append(" · ")
@@ -1439,7 +1579,7 @@ private fun CompactSessionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "$dot${item.title}",
+            text = if (redacted) YuyuStrings.t("Waiting for your answer") else item.title,
             style = TextStyle(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
@@ -1472,8 +1612,15 @@ class OverviewWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val sessions = WidgetSnapshotStore.readSessions(context)
         val plan = WidgetSnapshotStore.readPlan(context)
+        val externalAllowRequiresUnlock = AppLockController.requiresUnlockToAllowExternally(context)
+        val showLockScreenDetails = YuyuNotificationManager.readsLockScreenDetails(context)
         provideContent {
-            OverviewWidgetContent(sessions = sessions, plan = plan)
+            OverviewWidgetContent(
+                sessions = sessions,
+                plan = plan,
+                externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                showLockScreenDetails = showLockScreenDetails,
+            )
         }
     }
 }
@@ -1482,12 +1629,16 @@ class OverviewWidget : GlanceAppWidget() {
 private fun OverviewWidgetContent(
     sessions: WidgetSessionsSnapshot,
     plan: WidgetPlanSnapshot,
+    externalAllowRequiresUnlock: Boolean = false,
+    showLockScreenDetails: Boolean = true,
 ) {
     val context = LocalContext.current
     val isDark = context.isNightTheme()
     val mode = PlanLimitDisplayMode.resolve(plan.displayMode)
     val nowMs = System.currentTimeMillis().toDouble()
-    val cards = plan.accounts.take(3).map { resolveWidgetLimitCard(it, mode, nowMs) }
+    val cards = plan.accounts.mapNotNull {
+        resolveWidgetLimitCard(it, mode, nowMs, plan.invalidated)
+    }.take(3)
     val lead = sessions.topSessions.firstOrNull()
 
     Column(
@@ -1507,6 +1658,8 @@ private fun OverviewWidgetContent(
                     item = lead,
                     liveAppLockEnabled = AppLockController.isAppLockEnabled(context),
                     liveConfirmApprovals = AppLockController.isConfirmApprovalsEnabled(context),
+                    externalAllowRequiresUnlock = externalAllowRequiresUnlock,
+                    showLockScreenDetails = showLockScreenDetails,
                 )
             } else {
                 null
@@ -1522,7 +1675,7 @@ private fun OverviewWidgetContent(
             ) {
                 Column(modifier = GlanceModifier.defaultWeight()) {
                     Text(
-                        text = lead.title,
+                        text = if (approval?.redacted == true) approval.summary else lead.title,
                         style = TextStyle(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -1531,7 +1684,7 @@ private fun OverviewWidgetContent(
                         maxLines = 1,
                     )
                     val detailLine = approval?.summary?.takeIf { it.isNotBlank() } ?: lead.hostName
-                    if (detailLine.isNotBlank()) {
+                    if (approval?.redacted != true && detailLine.isNotBlank()) {
                         Text(
                             text = detailLine,
                             style = TextStyle(fontSize = 10.5.sp, color = WidgetPalette.ink3),
@@ -1633,7 +1786,7 @@ private fun OverviewWidgetContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = card.title,
+                                text = card.leadPool ?: card.title,
                                 style = TextStyle(fontSize = 10.5.sp, color = WidgetPalette.ink2),
                                 maxLines = 1,
                                 modifier = GlanceModifier.defaultWeight(),
@@ -1651,7 +1804,8 @@ private fun OverviewWidgetContent(
                         Spacer(GlanceModifier.height(3.dp))
                         Image(
                             provider = ImageProvider(barBitmap),
-                            contentDescription = "${card.title} ${card.primaryShownPercent}%",
+                            contentDescription = listOfNotNull(card.title, card.leadPool, "${card.primaryShownPercent}%")
+                                .joinToString(" "),
                             modifier = GlanceModifier.fillMaxWidth().height(5.dp),
                         )
                     }

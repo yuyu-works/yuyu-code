@@ -57,6 +57,9 @@ final class AppModel {
   }
   /// The artifact link that still waits for its computer. What is opened from outside after it wins over it.
   @ObservationIgnored private var artifactLink: Task<Void, Never>?
+  /// The Bot chat last archived or deleted from its row on Home, for a page that shows it.
+  var botChatGone: BotChatGone?
+  var botChatAsked: BotChatAsked?
   /// 冷启动外部入口因缺少本地缓存而暂以单层打开的会话标记，待拉回归属信息后静默补入父级页。
   private var pendingExternalBackfill: PendingExternalBackfill?
 
@@ -124,6 +127,8 @@ final class AppModel {
   private(set) var online = true
   /// What Home is narrowed to, until Kettu starts again.
   var homeOnly = HomeOnly.all
+  /// Keep the iPad's list choice when the sidebar becomes a drawer or closes.
+  var showHomeActivity = false
   /// The computer a project is being opened on, over the page in front.
   var addingProject: AddProjectTarget?
   /// 平铺模式下本机保存的跨主机项目自定义拖拽顺序（key 为 `hostId/projectPath` 或 `hostId/:none`）。
@@ -131,6 +136,12 @@ final class AppModel {
     UserDefaults.standard.stringArray(forKey: HomeDisplayStorageKeys.flatProjectOrder) ?? []
   {
     didSet { defaults.set(homeFlatProjectOrder, forKey: HomeDisplayStorageKeys.flatProjectOrder) }
+  }
+  /// Local drag order for cross-computer projects inside Home's Pinned section (keys are `hostId/projectPath`).
+  var homePinnedProjectOrder: [String] =
+    UserDefaults.standard.stringArray(forKey: "homePinnedProjectOrder") ?? []
+  {
+    didSet { defaults.set(homePinnedProjectOrder, forKey: "homePinnedProjectOrder") }
   }
   /// Which parents on Home are folded, as the user left them.
   let folds = HomeFolds()
@@ -173,6 +184,8 @@ final class AppModel {
   var sampleDockHeight: CGFloat = 0
   /// A pairing link another app opened Kettu with, until the welcome page or the tabs open it.
   var openedPairing: PairingStart?
+  var marketplaceNotice: String?
+  private var welcomeListing: MarketplaceLink?
   private(set) var pairingLinks: PairingLinks
   /// Face ID before Kettu shows, when the user turned it on.
   let lock = AppLock()
@@ -210,12 +223,20 @@ final class AppModel {
   let fleetUpdates = FleetUpdateModel()
   /// The note at the bottom of the screen, such as an archive the user can still undo.
   var toast: Toast?
+  /// The item whose pin place picker is open from a swipe or button.
+  var pinning: PinPickerTarget?
+  /// Whether Home's list is currently visible on screen (not covered by a pushed page).
+  @ObservationIgnored var homeOnScreen = false
+  /// Section headers and project rows currently visible in Home's list, used to decide whether a
+  /// pin's new place is out of view and needs a toast with Undo.
+  @ObservationIgnored var homeVisibleAnchors: Set<String> = []
   /// Where something shared from another app went, for the navigation to open and then clear.
   var shared: SharedDestination?
   /// Bot shares queued locally while their destination computer was offline.
   var pendingOfflineBotShares: [PendingShare] = []
-  /// Shared files staged for an empty Bot chat composer until `BotChatView` takes ownership.
-  @ObservationIgnored var pendingSharedBotFiles: [String: [SharedFile]] = [:]
+  @ObservationIgnored var botShareToastId: UUID?
+  /// Recheck the inbox after the active New session composer releases its draft.
+  @ObservationIgnored var waitingForNewSession = false
   /// Bot shares actively reading attachments or calling `bots.sendMain`/`bots.sendChat`.
   @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
   /// Bot shares currently queued in the per-host serial sender (waiting or in-flight).
@@ -257,6 +278,7 @@ final class AppModel {
   @ObservationIgnored private let defaults = UserDefaults.standard
   private(set) var knownHosts: KnownHostStore
   var pairingSaveFailed = false
+  var knownHostsIssue: KnownHostStore.Issue? { isSample ? nil : knownHosts.issue }
   @ObservationIgnored private(set) var ownRelayDiscoveryStore: OwnRelayDiscoveryStore
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
@@ -269,6 +291,17 @@ final class AppModel {
   @ObservationIgnored private var followAccountTask: Task<Void, Never>?
   /// Waits for the server's or device management's rules to run out.
   @ObservationIgnored private var policyExpiry: Task<Void, Never>?
+  @ObservationIgnored var openedShareIds: Set<UUID> = []
+  @ObservationIgnored var hasDeferredBotShares = false
+  /// Bumped when shares for an empty Bot chat arrive so an open `BotChatView` applies them at once.
+  var sharedInboxRevision = 0
+  @ObservationIgnored var emptyBotShares: [EmptyBotDraft] = []
+
+  func retryDeferredBotShares() {
+    guard hasDeferredBotShares else { return }
+    hasDeferredBotShares = false
+    receiveShares()
+  }
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
   @ObservationIgnored private var lastNetwork: [String]?
@@ -280,7 +313,7 @@ final class AppModel {
   @ObservationIgnored private(set) var networkCost: ThreadReadAhead.Network?
   /// Off until the scene first says the app is in front, so a launch in the background, as for a
   /// push or a notification's action, reaches no host of its own accord.
-  @ObservationIgnored private var foreground = false
+  @ObservationIgnored private(set) var foreground = false
   /// The time iOS gives the app after it leaves the foreground, held until it runs out or the app is back.
   @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
   /// Visible `SessionScreen` instances ordered by most recent appearance so Live Activities follow
@@ -387,6 +420,13 @@ final class AppModel {
     readOwnComputers()
     teams.serverChanged()
     startKnownHosts()
+    // A launch before the first unlock could not read the known hosts.
+    // Nor the sign-in and the settings.
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.readAgain() }
+    }
     followAccount()
     followNetwork()
     Task { await syncAppGroup() }
@@ -599,6 +639,15 @@ final class AppModel {
     let previousHosts = allHosts
     let previousCache = deviceCache
     let previousDrafts = draftStore
+    shared = nil
+    openedShareIds.removeAll()
+    emptyBotShares.removeAll()
+    pendingOfflineBotShares.removeAll()
+    waitingForNewSession = false
+    unannouncedBotShareIds.removeAll()
+    hasDeferredBotShares = false
+    botShareBatch = UUID()
+    scheduledBotShareIds.formIntersection(inFlightBotShareIds)
 
     followAccountTask?.cancel()
     followAccountTask = nil
@@ -728,11 +777,16 @@ final class AppModel {
   private func followAccount() {
     followAccountTask?.cancel()
     let statuses = account.statuses()
+    let initialAccountId = account.signedInId.value
     followAccountTask = Task { [weak self] in
       var signedIn: Bool?
-      var accountId = self?.account.signedInId.value
+      var accountId = initialAccountId
       for await status in statuses {
         guard let self, !Task.isCancelled else { return }
+        let id = status.account?.profile.id
+        if status != .signingIn, accountId != nil, id != accountId {
+          NotificationsModel.shared.clearSubscriptionAlerts()
+        }
         pairingLinks.accountChanged()
         teams.follow(status)
         let now = status.account != nil
@@ -741,8 +795,8 @@ final class AppModel {
         await account.regions.setActive(now && account.relayOn && relayAllowed)
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
-        let id = status.account?.profile.id
         if status != .signingIn && id != accountId {
+          for host in allHosts { host.isolateHeldShares(for: id) }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
           if accountId != nil { prunePendingSharesForAccountChange(activeAccountId: id) }
           accountId = id
@@ -753,6 +807,7 @@ final class AppModel {
         }
         // In the background the first return to the foreground reads it.
         if signedIn == nil && now && foreground { await account.refresh() }
+        if foreground, status != .signingIn, signedIn != now { receiveShares() }
         signedIn = now
       }
     }
@@ -818,6 +873,9 @@ final class AppModel {
     }
     guard now != lastNetwork else { return }
     networkChanges += 1
+    if path.status == .satisfied {
+      Task { [regions = account.regions] in await regions.networkChanged() }
+    }
     if !nowOffline { Task { [account] in await account.wake() } }
     companyWatch.restart()
     teams.restart()
@@ -910,6 +968,13 @@ final class AppModel {
         ReferenceGallery.stage(self)
         return
       }
+      if SubagentGallery.isOn {
+        allHosts = SubagentGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        SubagentGallery.stage(self)
+        return
+      }
       if SwarmGallery.isOn {
         allHosts = SwarmGallery.hosts()
         allHosts.forEach { $0.app = self }
@@ -939,16 +1004,24 @@ final class AppModel {
         phase = .main
         if RoutinesGallery.isOn { section = .routines }
         if HomeGallery.isOn { HomeGallery.stage(self) }
+        if FlowGallery.isOn { FlowGallery.stage(self) }
         if YouGallery.isOn { YouGallery.stage(self) }
         if SessionBench.isOn { SessionBench.shared.start(in: self) }
         return
       }
     #endif
-    let known = knownHosts.hosts
-    if knownHosts.readout.needsAttention { phase = .main }
+    // Said on the tabs, also when no computer could be read.
+    if knownHostsIssue != nil { phase = .main }
+    addKnownHosts()
+  }
+
+  /// Makes a host for each known one that has none yet.
+  private func addKnownHosts() {
+    var seenIds = Set(allHosts.map(\.id))
+    let known = knownHosts.hosts.filter { seenIds.insert($0.id).inserted }
     guard !known.isEmpty else { return }
     let deviceKeys = deviceKeys
-    allHosts = known.map { host in
+    allHosts += known.map { host in
       let channel = RemoteChannel(
         host: host, client: client, deviceKey: { try deviceKeys.key() }, store: knownHosts,
         relay: account.relayAccess, account: account.signedInId.read, cellularOnly: cellularOnly, peers: peerSystem)
@@ -968,9 +1041,58 @@ final class AppModel {
     syncOwnRelays()
     phase = .main
     if !localNetworkNoteShown { needsLocalNetworkNote = true }
+  }
+
+  /// Reads the known hosts again after the whole file could not be read.
+  func readKnownHosts() {
+    guard case .file = knownHostsIssue else { return }
+    knownHosts.reload()
+    if case .file = knownHostsIssue { return }
+    addKnownHosts()
+    startHosts()
+    NotificationsModel.shared.syncAll()
+  }
+
+  /// Reads again what a launch before the first unlock could not, once the device is unlocked or
+  /// the app is in front, should the notice of the unlock have been missed.
+  private func readAgain() {
+    readKnownHosts()
     #if DEBUG
-      MarketplaceGallery.open(in: self)
+      if WelcomeGallery.isOn { return }
     #endif
+    guard !isSample, sample == nil, !teamInstancesEnabled || instanceStore.knowsActiveInstance else { return }
+    if !localMode && !account.isSignedIn && defaults.bool(forKey: "localMode") { localMode = true }
+    if phase == .welcome && defaults.bool(forKey: "welcomeFinished") {
+      phase = .main
+      applyInstancePolicy()
+    }
+    Task { [account] in
+      guard await account.readStored(), self.account === account, sample == nil else { return }
+      phase = .main
+      applyInstancePolicy()
+      if foreground { await account.refresh() }
+    }
+  }
+
+  /// Starts a new file of known hosts in place of one that does not decode, or takes the old one
+  /// up again if it decodes by now.
+  func startOverKnownHosts(confirmed snapshot: KnownHostStore.Recovery) throws {
+    try knownHosts.startOver(confirmed: snapshot)
+    addKnownHosts()
+    startHosts()
+    // The extensions keep the keys of the computers known now, and none when starting empty.
+    NotificationsModel.shared.flushPushHosts()
+    NotificationsModel.shared.syncAll()
+    // With nothing left to list, the app starts over at the welcome page, as on first launch.
+    if allHosts.isEmpty && !account.isSignedIn && knownHostsIssue == nil {
+      defaults.set(false, forKey: "welcomeFinished")
+      phase = .welcome
+    }
+  }
+
+  /// Removes the records of computers that could not be read.
+  func removeUnreadableHosts(confirmed snapshot: KnownHostStore.Recovery) throws {
+    try knownHosts.discardDamaged(confirmed: snapshot)
   }
 
   func retryPairings() {
@@ -981,10 +1103,11 @@ final class AppModel {
   var showsDamagedPairings: Bool { !isSample && knownHosts.readout.needsAttention }
 
   func restorePairedComputers() {
-    if allHosts.isEmpty {
-      startKnownHosts()
-      startHosts()
-    }
+    guard knownHosts.readout.opened else { return }
+    addKnownHosts()
+    startHosts()
+    NotificationsModel.shared.flushPushHosts()
+    NotificationsModel.shared.syncAll()
   }
 
   func continueAfterLocalNetworkNote() {
@@ -1093,6 +1216,7 @@ final class AppModel {
     model.app = self
     model.remember(host)
     allHosts.append(model)
+    // Pairing again replaces a record that could not be read.
     syncOwnRelays()
     model.start()
     model.setForeground(foreground)
@@ -1247,7 +1371,7 @@ final class AppModel {
       return step
     } catch {
       pairingSaveFailed = true
-      return .failed(.storage)
+      return .failed(KnownHostStore.isOutOfSpace(error) ? .outOfSpace : .storage)
     }
   }
 
@@ -1341,7 +1465,8 @@ final class AppModel {
       localMode = false
       defaults.set("welcome,choose,signIn", forKey: "onboardingSteps")
       defaults.set(OnboardingWay.account.rawValue, forKey: "onboardingWay")
-    case .link(let url): openPairing(url)
+    case .link(let url):
+      if !openMarketplaceLink(url) { openPairing(url) }
     }
   }
 
@@ -1376,6 +1501,10 @@ final class AppModel {
     defaults.set(true, forKey: "welcomeFinished")
     try? instanceStore.markInitialSelection()
     phase = .main
+    if let welcomeListing {
+      self.welcomeListing = nil
+      showListing(welcomeListing)
+    }
     applyInstancePolicy()
     companyWatch.restart()
     teams.restart()
@@ -1427,6 +1556,7 @@ final class AppModel {
     Task { [regions = account.regions] in await regions.setForeground(reads) }
     if foreground {
       allHosts.forEach { $0.requestsMayDiffer() }
+      readAgain()
       startHosts()
       receiveShares()
       if account.isSignedIn && sample == nil { Task { await account.refresh() } }
@@ -1521,10 +1651,24 @@ final class AppModel {
     hostOrder = HomeSequenceOrder.move(from: source, to: destination, shownIds: shownIds, savedOrder: hostOrder)
   }
 
+  /// Moves one computer to another's slot in `hostOrder`.
+  func moveHost(_ sourceId: String, to targetId: String) {
+    let ids = hosts.map(\.id)
+    guard let from = ids.firstIndex(of: sourceId), let to = ids.firstIndex(of: targetId), from != to else { return }
+    moveHosts(from: IndexSet(integer: from), to: to > from ? to + 1 : to)
+  }
+
   /// 在首页平铺模式编辑顺序时跨主机重排项目并写入本机持久化顺序。
   func moveFlatProjects(_ shownIds: [String], from source: IndexSet, to destination: Int) {
     homeFlatProjectOrder = HomeSequenceOrder.move(
       from: source, to: destination, shownIds: shownIds, savedOrder: homeFlatProjectOrder
+    )
+  }
+
+  /// Reorders cross-computer projects within Home's Pinned section and persists the local order.
+  func movePinnedProjects(_ shownIds: [String], from source: IndexSet, to destination: Int) {
+    homePinnedProjectOrder = HomeSequenceOrder.move(
+      from: source, to: destination, shownIds: shownIds, savedOrder: homePinnedProjectOrder
     )
   }
 
@@ -1567,6 +1711,14 @@ final class AppModel {
     paths[stack] = path
   }
 
+  /// Goes back from a page of a Bot's overview to the chat under the overview.
+  func goBackToBotChat() {
+    let path = paths[stack] ?? []
+    let about = path.lastIndex { if case .botAbout = $0 { true } else { false } }
+    guard let about else { return goBack() }
+    paths[stack] = Array(path.prefix(about))
+  }
+
   /// Opens a page beside the list in place of the one there. Without a list it goes over the page in
   /// front.
   func openInPlace(_ route: AppRoute) {
@@ -1581,9 +1733,17 @@ final class AppModel {
     if usesSplitSelection, case .session(let ref) = route {
       paths[stack] = []
       selection = ref
+    } else if case .artifact = route {
+      // An artifact fills the window: it goes over the page in front, which going back shows again.
+      paths[stack, default: []].append(route)
     } else {
       selection = nil
       paths[stack] = [route]
+    }
+    if let page = route.botPage {
+      let chatId = page.chatId ?? host(page.ref.hostId)?.bot(page.ref.botId)?.defaultChat?.id ?? "main"
+      botChatAsked = BotChatAsked(
+        chat: BotFirstMessageTarget(hostId: page.ref.hostId, botId: page.ref.botId, chatId: chatId))
     }
   }
 
@@ -1698,8 +1858,8 @@ final class AppModel {
   }
 
   /// Opens the document a round of a task handed in, for review, over the page in front.
-  func openDocument(of task: TaskRef, roundId: String) {
-    open(.taskDocument(task, roundId: roundId))
+  func openDocument(of task: TaskRef, roundId: String, toReview: Bool = false) {
+    open(.taskDocument(task, roundId: roundId, toReview: toReview))
   }
 
   /// Opens the artifact of a link on a page of `host`, which alone may have it, once that is connected.
@@ -1789,6 +1949,32 @@ final class AppModel {
     follow(link, only: only)
   }
 
+  func openMarketplaceLink(_ url: URL) -> Bool {
+    guard MarketplaceLink.recognizes(url) else { return false }
+    let link = MarketplaceLink(url)
+    if phase == .welcome {
+      welcomeListing = link
+      marketplaceNotice =
+        link == nil
+        ? String(localized: "Invalid Marketplace link. Check the author and listing name.", table: "Yuyu")
+        : String(localized: "Connect a computer to open this Marketplace listing.", table: "Yuyu")
+    } else if let link {
+      showListing(link)
+    } else {
+      let message = String(localized: "Invalid Marketplace link. Check the author and listing name.", table: "Yuyu")
+      toast = Toast(message: message, action: String(localized: "Close")) {}
+    }
+    return true
+  }
+
+  private func showListing(_ link: MarketplaceLink) {
+    pendingExternalBackfill = nil
+    teams.close()
+    section = .home
+    selection = nil
+    paths[.home] = [.marketplace(hostId: nil, tab: .all, link: link)]
+  }
+
   /// 处理来自小组件、灵动岛或推送通知的深链：`kettu://usage?host=<id>`、
   /// `kettu://session?host=<id>&id=<id>`、`kettu://task?host=<id>&id=<id>`、`kettu://routines?host=<id>`、
   /// `kettu://bot?host=<id>&id=<id>`、`kettu://project?host=<id>&path=<path>` 或配对链接。
@@ -1798,6 +1984,7 @@ final class AppModel {
       return
     }
     artifactLink?.cancel()
+    if openMarketplaceLink(url) { return }
     if let address = ArtifactLink.address(from: url) {
       if let link = ArtifactLink(address) { return follow(link) }
       let message = String(localized: "Invalid artifact link.", table: "Yuyu")
@@ -2213,6 +2400,9 @@ final class AppModel {
   /// as on first launch.
   func remove(_ host: HostModel) {
     if isSample { return turnDown() }
+    if let signer = knownHosts.hosts.first(where: { $0.id == host.id })?.signingId {
+      NotificationsModel.shared.clearSubscriptionAlerts(signedBy: signer)
+    }
     // Retire the stored pairing before waiting for notification deregistration.
     if host.remote != nil {
       do {
@@ -2245,6 +2435,9 @@ final class AppModel {
     if homeFlatProjectOrder.contains(where: { $0.hasPrefix(prefix) }) {
       homeFlatProjectOrder.removeAll { $0.hasPrefix(prefix) }
     }
+    if homePinnedProjectOrder.contains(where: { $0.hasPrefix(prefix) }) {
+      homePinnedProjectOrder.removeAll { $0.hasPrefix(prefix) }
+    }
     let beforeFocus = focusedSession
     sessionFocusStack.removeAll { $0.ref.hostId == host.id }
     if focusedSession != beforeFocus, foreground {
@@ -2257,11 +2450,13 @@ final class AppModel {
   }
 
   /// Archives a session, closes it if it is open, and offers to undo for a few seconds; with
-  /// `subSessions` false what hangs under it stays in the list.
+  /// `subSessions` false what hangs under it stays in the list. Archiving clears any pin and
+  /// Undo restores the pin with the place it had.
   func archive(_ host: HostModel, _ summary: SessionSummary, subSessions: Bool = true) {
     if isSample { return turnDown() }
+    let previousPin = summary.effectivePinScope
     let note = Toast(message: String(localized: "Archived \u{201C}\(summary.shownTitle)\u{201D}")) {
-      host.unarchive(summary.id)
+      host.unarchive(summary.id, restorePin: previousPin)
     }
     host.archive(summary.id, subSessions: subSessions) { [weak self] in
       if self?.toast?.id == note.id { self?.toast = nil }

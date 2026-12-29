@@ -114,15 +114,49 @@ export function canStop(
  */
 export type BotReach = 'own' | 'user' | 'none'
 
+/**
+ * Whether `target` is a workflow step session belonging to a task initiated by `botId`.
+ * Local step sessions must carry `origin: 'task'`; remote step sessions are verified against the
+ * coordinator's `workflowStepInitiator(sessionId, hostId)` index.
+ */
+export function isBotOwnedWorkflowStep(
+  target: Pick<ToolSession, 'id' | 'origin' | 'botId'>,
+  botId: string,
+  remoteHostId: string | null,
+  initiatorSessionId: string | null | undefined,
+  lookupBotId: (sessionId: string) => string | null,
+  lookupSession?: (
+    sessionId: string,
+  ) => (Pick<ToolSession, 'botId'> & Partial<SessionLinks>) | null,
+): boolean {
+  if (target.botId || !initiatorSessionId) return false
+  if (remoteHostId === null && target.origin !== 'task') return false
+  const seen = new Set<string>()
+  const queue: (string | null | undefined)[] = [initiatorSessionId]
+  let owned = false
+  while (queue.length > 0) {
+    const id = queue.shift()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const owner = lookupBotId(id)
+    const ancestor = lookupSession?.(id)
+    if ((owner && owner !== botId) || (ancestor?.botId && ancestor.botId !== botId)) return false
+    if (owner === botId || ancestor?.botId === botId) owned = true
+    if (ancestor) queue.push(...linksOf(ancestor))
+  }
+  return owned
+}
+
 export function botReach(
   target: Pick<ToolSession, 'id' | 'origin' | 'archived' | 'botId' | 'scratch'> &
     Partial<SessionLinks>,
   botId: string,
   lookup?: (sessionId: string) => (Pick<ToolSession, 'botId'> & SessionLinks) | null,
-  options?: { allowArchivedUser?: boolean },
+  options?: { allowArchivedUser?: boolean; isOwnWorkflowStep?: boolean },
 ): BotReach {
   if (target.botId === botId) return 'own'
   if (target.botId) return 'none'
+  if (options?.isOwnWorkflowStep === true) return 'own'
   // A sub-session one of the Bot's sessions started is the Bot's too.
   if (lookup) {
     const seen = new Set<string>([target.id])

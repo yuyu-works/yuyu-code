@@ -498,7 +498,9 @@ function PullRequestDetails({
                     ? 'text-danger'
                     : autoFix.phase === 'pushed'
                       ? 'text-success'
-                      : 'text-send',
+                      : autoFix.phase === 'fixing'
+                        ? 'text-send'
+                        : 'text-info',
                 )}
               />
               {t(`ref.autofix.phase.${autoFix.phase}`)}

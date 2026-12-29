@@ -8,6 +8,7 @@ import {
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { Trans } from '@renderer/components/trans'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { resolveDeviceNameCommit } from '@shared/settings-draft-input'
@@ -59,8 +60,10 @@ import {
   ChangeSshAddress,
   YuyuRow,
   YuyuUpdateFailure,
-  ReconnectNow,
   RemoveSshHost,
+  SshConnectionActions,
+  SshIdleTimeoutRow,
+  SshStartupRow,
 } from './host-ssh-manage'
 import {
   RemoveWslHost,
@@ -223,7 +226,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     />
                   }
                 >
-                  <ReconnectNow host={sshHost} />
+                  <SshConnectionActions host={sshHost} />
                 </RowFrame>
                 <RowFrame
                   text={
@@ -244,6 +247,8 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
+                <SshStartupRow host={sshHost} />
+                <SshIdleTimeoutRow host={sshHost} />
                 {version && <YuyuRow host={sshHost} version={version} />}
               </>
             ) : wslHost ? (
@@ -520,7 +525,7 @@ function HostAccessRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const self = useComputerName()
-  const target = hostDisplayName(host)
+  const target = markHidden(hostDisplayName(host))
   const linked = useRemoteStore((s) => s.status?.devices.some((d) => d.twoWayHostId === host.id))
   const [open, setOpen] = useState(false)
   if (hostId !== null || linked === undefined) return null
@@ -550,7 +555,7 @@ function HostAccessRow({ host }: { host: HostStatus }) {
 function HostAccessRequest({ host, linked }: { host: HostStatus; linked: boolean }) {
   const { t } = useTranslation(['settings', 'common'])
   const access = useHostAccess(host)
-  const name = hostDisplayName(host)
+  const name = markHidden(hostDisplayName(host))
   return (
     <>
       <SettingsDialogHeader title={t('hosts.twoWay.confirm', { name })}>
@@ -603,7 +608,7 @@ function PairRemoteDaemonSection({ host }: { host: HostStatus }) {
     }
   }, [host.id])
   if (!canPair) return null
-  const name = hostDisplayName(host)
+  const name = markHidden(hostDisplayName(host))
   return (
     <section aria-label={t('hosts.page.pairDevice.name')} className="k-group">
       <RowGroup>
@@ -800,7 +805,7 @@ function UpdateHostRelayFlow({
   const { t } = useTranslation('settings')
   const adding = useLinkAdding(open, host.id)
   const { step, decline } = adding
-  const name = hostDisplayName(host)
+  const name = markHidden(hostDisplayName(host))
   useEffect(() => {
     guardRef.current = { active: false, decline: step.kind === 'asking' ? decline : null }
   })
@@ -977,7 +982,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
     }
     back()
   }
-  const name = hostDisplayName(host)
+  const name = markHidden(hostDisplayName(host))
   return (
     <>
       <ControlError error={open ? null : error} />

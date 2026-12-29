@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { decisionCardDraftKey } from '@shared/card-drafts'
 import {
   decisionOptionHeading,
   decisionOptionLetter,
@@ -21,6 +22,7 @@ import {
   type DecisionOption,
   type DecisionSnapshot,
 } from '@shared/decision'
+import { markHidden } from '@shared/hidden-text'
 import type { DecisionEntry } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -33,6 +35,7 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openArtifact } from '@renderer/stores/view'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { useAnswering } from '../entries/use-answering'
 import { Markdown } from '../markdown'
 import { rowGlide } from '@renderer/lib/row-glide'
@@ -161,7 +164,26 @@ export function DecisionFullCard({
     [entry.id, interactive, sessionId, shown.version],
   )
 
-  const [note, setNote] = useState('')
+  const noteDraftKey = decisionCardDraftKey(entry.id, entry.version)
+  const [noteState, setNoteState] = useState<{ key: string; text: string }>(() => {
+    const saved = readCardDraft(sessionId, noteDraftKey)
+    return { key: noteDraftKey, text: saved?.kind === 'decision' ? saved.note : '' }
+  })
+  const note =
+    noteState.key === noteDraftKey
+      ? noteState.text
+      : (() => {
+          const saved = readCardDraft(sessionId, noteDraftKey)
+          return saved?.kind === 'decision' ? saved.note : ''
+        })()
+  const setNote = useCallback(
+    (next: string) => {
+      setNoteState({ key: noteDraftKey, text: next })
+      if (interactive) writeCardDraft(sessionId, noteDraftKey, { kind: 'decision', note: next })
+    },
+    [interactive, noteDraftKey, sessionId],
+  )
+  useEffect(() => () => flushDraft(sessionId), [sessionId])
   const [noteMissing, setNoteMissing] = useState(false)
   const noteInputRef = useRef<HTMLInputElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -182,7 +204,7 @@ export function DecisionFullCard({
         return
       }
       setNoteMissing(false)
-      await send(kind, async () => {
+      const sent = await send(kind, async () => {
         await host('decisions.answer', {
           sessionId,
           entryId: entry.id,
@@ -191,8 +213,12 @@ export function DecisionFullCard({
           ...(trimmed ? { note: trimmed } : {}),
         })
       })
+      if (sent) {
+        clearCardDraft(sessionId, noteDraftKey)
+        setNoteState({ key: noteDraftKey, text: '' })
+      }
     },
-    [answering, away, entry.id, interactive, note, selectedOption, send, sessionId],
+    [answering, away, entry.id, interactive, note, noteDraftKey, selectedOption, send, sessionId],
   )
 
   const handleUndo = useCallback(async () => {
@@ -375,7 +401,9 @@ export function DecisionFullCard({
                   {shown.answer.pendingDispatch
                     ? t('decision.undoGraceHint')
                     : shown.answer.device
-                      ? t('decision.answeredOnDevice', { device: shown.answer.device.name })
+                      ? t('decision.answeredOnDevice', {
+                          device: markHidden(shown.answer.device.name),
+                        })
                       : t('decision.sentBackToSession')}
                 </small>
               </div>
@@ -681,7 +709,9 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
             </span>
             {entry.version > 1 && <span className="ks-dec__version">v{entry.version}</span>}
             {entry.answer?.device && (
-              <span className="ks-dec-settled__device">· {entry.answer.device.name}</span>
+              <span className="ks-dec-settled__device">
+                · {markHidden(entry.answer.device.name)}
+              </span>
             )}
           </button>
           {entry.status === 'answered' && (

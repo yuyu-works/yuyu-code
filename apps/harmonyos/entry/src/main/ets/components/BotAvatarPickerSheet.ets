@@ -32,6 +32,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { pickAttachments, prepareAttachment } from '../state/AttachmentPicker';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings } from '../theme/BotV2Strings';
@@ -181,12 +182,16 @@ export struct BotAvatarPickerSheet {
       this.cropX = 0;
       this.cropY = 0;
     } catch (error) {
-      this.errorMsg = (error as Error).message;
+      this.errorMsg = friendlyErrorWords(error, this.lang);
     }
   }
 
+  private canApply(): boolean {
+    return !this.uploading && (this.botId.length === 0 || this.store.isHostConnected(this.hostId));
+  }
+
   private async applyChoice(): Promise<void> {
-    if (this.uploading) return;
+    if (!this.canApply()) return;
     if (this.activeTab === 'photo') {
       if (this.botId.length === 0) {
         this.errorMsg = botV2Strings(this.lang).saveBotBeforePhoto;
@@ -210,7 +215,7 @@ export struct BotAvatarPickerSheet {
         this.onPhotoUploaded(updated.avatar);
         this.onDismiss();
       } catch (error) {
-        this.errorMsg = (error as Error).message;
+        this.errorMsg = friendlyErrorWords(error, this.lang);
       } finally {
         this.uploading = false;
       }
@@ -357,12 +362,14 @@ export struct BotAvatarPickerSheet {
           .layoutWeight(1);
       }
       if (this.uploading) {
-        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
+        TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
       } else {
         Text(botV2Strings(this.lang).done)
           .fontSize(scaledFont(14, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
+          .enabled(this.canApply())
+          .opacity(this.canApply() ? 1 : 0.45)
           .onClick((): void => { void this.applyChoice(); });
       }
     }
@@ -513,6 +520,7 @@ export struct BotAvatarPickerSheet {
                 text: this.monogramText,
                 placeholder: botV2Strings(this.lang).monogramPlaceholder,
               })
+                .placeholderColor(this.palette.faint)
                 .fontSize(scaledFont(16, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink)
@@ -587,7 +595,7 @@ export struct BotAvatarPickerSheet {
               .height(44)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(13)
-              .enabled(!this.uploading)
+              .enabled(this.canApply())
               .onClick((): void => { void this.applyChoice(); });
             }
           }

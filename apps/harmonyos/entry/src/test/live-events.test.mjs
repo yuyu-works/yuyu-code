@@ -2,15 +2,21 @@
 // HostSessions passes it on, and AppStore shows it (#214).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as settle } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { sameHostAccount } from '../main/ets/state/AgentSettingsModel.ts';
+import { executeRoutineFullAccessGrant } from '../main/ets/state/RoutineProtocol.ts';
 import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.ts';
+import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { listAllAgentProviders, listModelProviders } from '../main/ets/state/ProvidersProtocol.ts';
@@ -46,14 +52,18 @@ const EVENTS = {
   'diagnostics.changed': { status: {} },
   'updates.changed': { status: {} },
   'host.load': { load: { cpu: { percent: 10 }, memory: { used: 1, total: 2, state: 'plenty' } } },
+  'host.app': { issue: 'suspended' },
   'plugins.changed': {},
+  'agent.options': { options: { agentId: 'codex', config: [] } },
   'agent.status': { status: { id: 'codex', name: 'Codex', state: 'ready' } },
+  'agent.removed': { agentId: 'codex' },
   'agents.signInLink': { agentId: 'codex', url: 'https://auth.openai.com/codex/device', signInId: 's1', deviceCode: 'ABCD-1234' },
   'environment.changed': { environment: {} },
   'memory.changed': {},
   'providers.changed': {},
   'agentProviders.changed': { agentId: 'codex' },
   'remote.changed': { status: {} },
+  'remote.deviceJoined': { device: { id: 'a'.repeat(32), name: 'Phone' }, via: 'account' },
   'forwards.changed': { status: { enabled: false, active: [] } },
   'inbox.changed': { status: { enabled: false, items: [] } },
   'settings.changed': { settings: {} },
@@ -62,6 +72,7 @@ const EVENTS = {
   'projects.changed': { projects: [{ path: '/demo', name: 'Demo' }], noProject: {} },
   'artifacts.changed': {},
   'session.viewers': { sessionId: 's1', viewers: [] },
+  'files.changed': { projectPath: '/demo' },
   'git.changed': { status: { projectPath: '/demo', branch: 'main', files: [] } },
   'bot.changed': { bot: { id: 'b1', name: 'Bot' } },
   'bot.removed': { botId: 'b1' },
@@ -71,6 +82,7 @@ const EVENTS = {
   'bot.memoryProposals': { botId: 'b1', proposals: [] },
   'bot.channelsChanged': { channels: [] },
   'bot.targetsChanged': {},
+  'bot.groupsChanged': { pins: { b1: { pinnedAt: AT, pinScope: 'sidebar' } } },
   'sshVault.changed': { snapshot: {} },
   'ssh.leases': { leases: [] },
   'agentInbox.changed': { removedId: 'i1' },
@@ -81,6 +93,7 @@ const EVENTS = {
   'routine.run': { run: run('run1') },
   'task.changed': { task: task('t1') },
   'task.removed': { taskId: 't1' },
+  'attention': { attention: { kind: 'turn-ended', sessionId: 's1', title: 'Done', body: 'Finished' } },
   'session.summary': { summary: summary('s1') },
   'session.removed': { sessionId: 's1' },
 };
@@ -98,7 +111,9 @@ function published(event) {
 }
 
 test('every kind of event the app reads is named here, so a new one is checked too', () => {
-  const body = liveSource.slice(liveSource.indexOf('  receive(message: unknown)'), liveSource.indexOf('  private response('));
+  const start = liveSource.indexOf('  receive(message: unknown, forwardAgentStatus: boolean = false)');
+  assert.notEqual(start, -1);
+  const body = liveSource.slice(start, liveSource.indexOf('  private response('));
   const kinds = new Set([...body.matchAll(/event\.type === '([^']+)'/g)].map((m) => m[1]));
   assert.ok(kinds.size > 30);
   const known = [...Object.keys(EVENTS), ...SILENT, ...THREAD];
@@ -158,19 +173,21 @@ test('a Bot renamed or given another avatar on the computer is drawn again in ev
 
 test('a list inside a group is read again, not kept from when the group was drawn', () => {
   assert.match(read('pages/ProjectPage.ets'), /ForEach\(this\.groupNodes\(group\.key\)/);
-  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsInGroup\(grp\.group\)/);
+  assert.match(read('pages/WorkflowLibraryPage.ets'), /ForEach\(\s*this\.workflowsForHost\(\)/);
 });
 
 function storeClass() {
   const source = stripTypeScriptTypes(storeSource.replace(/^@Observed\r?\n/gm, ''))
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
   const deps = {
-    ...kit, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    ...kit, sameHostAccount, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
+    allowsNotificationKind, SUBSCRIPTION_DATES,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
-    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator,
-    currentHostStorageScope: () => 'official',
+    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, workflowNoteId,
+    accountSession: { state: { status: 'signedOut' } }, currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
+    securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
   };
   return new Function(...Object.keys(deps), source + '\nreturn AppStore;')(...Object.values(deps));
@@ -200,7 +217,20 @@ function connect(...ids) {
   }
   return { store, hosts };
 }
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('app notices follow their host and ignore resource readings', () => {
+  const { store, hosts } = connect('h1', 'h2');
+  hosts.h1.event({ type: 'host.app', issue: 'suspended' });
+  hosts.h2.event({ type: 'host.app', issue: 'unresponsive' });
+  assert.equal(store.appIssues.h1, 'suspended');
+  hosts.h1.event({ type: 'host.shortage', shortage: null });
+  assert.equal(store.appIssues.h1, 'suspended');
+  hosts.h1.event({ type: 'host.app', issue: null });
+  assert.equal(store.appIssues.h1, undefined);
+  assert.equal(store.appIssues.h2, 'unresponsive');
+  hosts.h2.event({ type: 'host.app', issue: 'future' });
+  assert.equal(store.appIssues.h2, undefined);
+});
 
 test('switch targets follow subscription stops and recoveries without another list', async () => {
   const { store, hosts } = connect('h1');
@@ -237,6 +267,46 @@ test('a task started, answered and removed on one computer shows at once, and on
   assert.notEqual(store.taskViewFor('h2', 't1'), undefined);
 });
 
+test('a session renamed on the computer keeps that name when it is opened', async () => {
+  const { store, hosts } = connect('h1');
+  const names = () => [store.sessions.find((s) => s.id === 'h1/s1')?.title, store.activeSummary?.title];
+  hosts.h1.answers['sessions.watch'] = {};
+  // The thread carries the title the agent gave, the summary the one the user gave.
+  hosts.h1.answers['sessions.open'] = { session: { ...summary('s1'), title: 'Agent title' }, entries: [], seq: 1 };
+  hosts.h1.event({ type: 'session.summary', summary: { ...summary('s1'), title: 'Renamed' } });
+
+  await store.openSession('h1/s1');
+  await settle();
+  assert.equal(store.threads['h1/s1']?.title, 'Agent title');
+  assert.deepEqual(names(), ['Renamed', 'Renamed']);
+
+  hosts.h1.event({ type: 'session.patches', batch: { sessionId: 's1', seq: 2,
+    patches: [{ op: 'session.update', changes: { title: 'Agent title 2' } }] } });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(store.threads['h1/s1']?.title, 'Agent title 2');
+  assert.deepEqual(names(), ['Renamed', 'Renamed']);
+
+  hosts.h1.event({ type: 'session.summary', summary: { ...summary('s1'), title: 'Renamed again' } });
+  assert.deepEqual(names(), ['Renamed again', 'Renamed again']);
+});
+
+test('a late browser tab list cannot roll back a live request or cross a reconnect', async () => {
+  const { store, hosts } = connect('h1');
+  const tab = { id: 't', control: 'asks', asks: { entryId: 'old', title: 'Log in' } };
+  hosts.h1.answers['browser.tabs'] = { tabs: [tab] };
+  const fresh = { ...tab, asks: { ...tab.asks, entryId: 'new' } };
+  const read = store.refreshBrowserTabs('h1/s1');
+  hosts.h1.event({ type: 'browser.tabs', sessionId: 's1', tabs: [fresh] });
+  assert.equal((await read)[0].asks.entryId, 'new');
+  assert.equal(store.browserTabsForSession('h1/s1')[0].asks.entryId, 'new');
+  const stale = store.refreshBrowserTabs('h1/s1');
+  store.accountConnectionEpoch++;
+  await stale;
+  assert.equal(store.browserTabsForSession('h1/s1')[0].asks.entryId, 'new');
+  await store.refreshBrowserTabs('h1/s1');
+  assert.equal(store.browserTabsForSession('h1/s1')[0].asks.entryId, 'old');
+});
+
 test('projects, routines, browser tabs and the star follow the computer they came from', () => {
   const { store, hosts } = connect('h1', 'h2');
   hosts.h1.event({ type: 'projects.changed', ...EVENTS['projects.changed'] });
@@ -251,6 +321,51 @@ test('projects, routines, browser tabs and the star follow the computer they cam
   assert.equal(store.starHostId(), 'h1');
   hosts.h1.event({ type: 'routine.removed', routineId: 'r1' });
   assert.deepEqual(store.routines, []);
+});
+
+test('routine consent checks the current target even when a list reply arrives after a change', async () => {
+  for (const stage of ['during read', 'after read', 'removed', 'reconnected', 'other host']) {
+    const { store, hosts } = connect('h1', 'h2');
+    const original = routine({ botId: 'bot', scope: { level: 'commands', web: false } });
+    const changed = { type: 'routine.changed', routine: { ...original, prompt: 'New', updatedAt: AT + 1 } };
+    hosts.h1.event({ type: 'routine.changed', routine: original });
+    hosts.h1.answers['routines.list'] = { routines: [original], problem: null };
+    const current = () => store.routineFor('h1', original.id);
+    const sent = [];
+    const outcome = await executeRoutineFullAccessGrant(current(), {
+      isReady: () => true, currentRoutine: current, features: () => ['bot-routine-full-access'],
+      verify: async () => true,
+      fetchFresh: async () => {
+        const reply = store.fetchFreshRoutine('h1', original.id);
+        if (stage === 'during read') hosts.h1.event(changed);
+        if (stage === 'removed') hosts.h1.event({ type: 'routine.removed', routineId: original.id });
+        if (stage === 'reconnected') store.accountConnectionEpoch++;
+        if (stage === 'other host') hosts.h2.event(changed);
+        const fresh = await reply;
+        if (stage === 'after read') hosts.h1.event(changed);
+        return fresh;
+      },
+      submit: async patch => { sent.push(patch); },
+    });
+    assert.equal(sent.length, stage === 'other host' ? 1 : 0, stage);
+    if (stage === 'removed') assert.equal(current(), undefined);
+    if (stage === 'during read' || stage === 'after read') {
+      assert.equal(current().prompt, 'New');
+      assert.equal(outcome, 'target_changed');
+    }
+  }
+});
+
+test('an older routine refresh keeps edits and removals while loading the other rows', async () => {
+  const { store, hosts } = connect('h1');
+  hosts.h1.answers['routines.list'] = { routines: [routine(), routine({ id: 'gone' }), routine({ id: 'other' })], problem: null };
+  const reading = store.refreshRoutines('h1');
+  hosts.h1.event({ type: 'routine.changed', routine: routine({ prompt: 'New' }) });
+  hosts.h1.event({ type: 'routine.removed', routineId: 'gone' });
+  await reading;
+  assert.equal(store.routineFor('h1', 'r1').prompt, 'New');
+  assert.equal(store.routineFor('h1', 'gone'), undefined);
+  assert.ok(store.routineFor('h1', 'other'));
 });
 
 test('changed workflows and providers are read again from the computer that changed', async () => {
@@ -315,4 +430,172 @@ test('the end of a routine run is told once, and an old run sent again changes n
   assert.equal(told.length, 2);
   assert.equal(store.routines[0].lastRun.id, 'c');
   assert.deepEqual(store.routineRunsFor('h1', 'r1').map((r) => r.id), ['c', 'b', 'a']);
+});
+
+test('finished and failed turn notifications follow host attention events, with legacy fallback for old hosts', () => {
+  const { store, hosts } = connect('modern', 'legacy');
+  store.hosts[0].version = '0.2.18';
+  store.hosts[1].version = '0.2.17';
+  const told = [];
+  store.onTurnCompleted = (event) => told.push(event);
+
+  // Modern host: sub-session and Bot work finish/fail without host attention -> no notification.
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('sub1'), origin: 'subagent', parentId: 'p1', status: 'running' },
+  });
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('sub1'), origin: 'subagent', parentId: 'p1', status: 'ready', lastTurn: { reason: 'end_turn', endedAt: AT + 10 } },
+  });
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('bw1'), origin: 'bot_work', status: 'running' },
+  });
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('bw1'), origin: 'bot_work', status: 'failed', attention: 'error' },
+  });
+  assert.deepEqual(told, [], 'modern host without attention event must stay silent');
+
+  // Modern host: when the host sends an attention event, notify with its title/body.
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('u1'), status: 'ready', attention: 'unread', title: 'Main chat' },
+  });
+  hosts.modern.event({
+    type: 'attention',
+    attention: { kind: 'turn-ended', sessionId: 'u1', title: 'Main chat', body: 'Edited 1 file' },
+  });
+  hosts.modern.event({
+    type: 'attention',
+    attention: { kind: 'error', sessionId: 'bw1', title: 'Bot work', body: 'Command failed' },
+  });
+  // Permission attention does not go through onTurnCompleted (approvals notify via waiting items).
+  hosts.modern.event({
+    type: 'attention',
+    attention: { kind: 'permission', sessionId: 'bw1', title: 'Bot work', body: 'Run git status' },
+  });
+  assert.deepEqual(
+    told.map((e) => [e.hostId, e.sessionId, e.isError, e.notice, e.summaryText]),
+    [
+      ['modern', 'modern/u1', false, 'finished', 'Edited 1 file'],
+      ['modern', 'modern/bw1', true, 'failed', 'Command failed'],
+    ],
+  );
+
+  // Muted session or disabled host choices suppresses host attention turn notices.
+  store.mutedSessionsByHost = { modern: ['u1'] };
+  hosts.modern.event({
+    type: 'attention',
+    attention: { kind: 'turn-ended', sessionId: 'u1', title: 'Main chat', body: 'Again' },
+  });
+  assert.equal(told.length, 2, 'muted session must not notify');
+
+  store.mutedSessionsByHost = {};
+  store.hostNotificationsByHost = {
+    modern: {
+      choices: { permission: true, turnEnded: false, errors: false, routines: true, onlyAway: false, details: true, muted: [] },
+      hasTarget: true,
+      signedIn: true,
+    },
+  };
+  hosts.modern.event({
+    type: 'attention',
+    attention: { kind: 'turn-ended', sessionId: 'u1', title: 'Main chat', body: 'Off' },
+  });
+  hosts.modern.event({
+    type: 'attention',
+    attention: { kind: 'error', sessionId: 'bw1', title: 'Bot work', body: 'Off' },
+  });
+  assert.equal(told.length, 2, 'disabled host choices must suppress turn-ended and error notices');
+
+  // Quiet background-task updates still flow on modern hosts so an already-shown notice updates in place.
+  store.hostNotificationsByHost = {};
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('bg1'), status: 'ready', stillRunning: { commands: 2, subagents: 0, monitors: 0, workflows: 0, scheduled: 0, unnamed: false } },
+  });
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('bg1'), status: 'ready', stillRunning: { commands: 1, subagents: 0, monitors: 0, workflows: 0, scheduled: 0, unnamed: false } },
+  });
+  hosts.modern.event({
+    type: 'session.summary',
+    summary: { ...summary('bg1'), status: 'ready', stillRunning: null },
+  });
+  assert.deepEqual(
+    told.slice(2).map((e) => [e.sessionId, e.notice]),
+    [['modern/bg1', 'left'], ['modern/bg1', 'allDone']],
+  );
+
+  // Legacy host without attention events: falls back to session-list turn completion diffs.
+  hosts.legacy.event({
+    type: 'session.summary',
+    summary: { ...summary('old1'), status: 'running' },
+  });
+  hosts.legacy.event({
+    type: 'session.summary',
+    summary: { ...summary('old1'), status: 'ready', lastTurn: { reason: 'end_turn', endedAt: AT + 20 } },
+  });
+  assert.deepEqual(
+    told.slice(4).map((e) => [e.hostId, e.sessionId, e.isError, e.notice]),
+    [['legacy', 'legacy/old1', false, 'finished']],
+  );
+});
+
+test('routine board uses its own connected host, ready thread and separate summary', async () => {
+  const { store, hosts } = connect('h1', 'h2');
+  const id = 'h2/run';
+  store.routineSessions.set(id, { ...summary(id), hostId: 'h2', origin: 'routine', stillRunning: { subagents: 2 } });
+  store.activeSessionId = id;
+  store.threads[id] = {
+    sessionId: id, entries: [], queuedMessages: [],
+    background: [{ id: 'job', title: 'Build', status: 'running', kind: 'shell' }],
+  };
+  const board = () => store.boardWork(id);
+  assert.equal(store.findSession(id), undefined);
+  assert.equal(board().live, false);
+  store.readySession = 'h1/run';
+  assert.equal(board().live, false);
+  store.readySession = id;
+  assert.equal(board().live, true);
+  assert.equal(board().runningCount, 3);
+  assert.equal(store.isLive(id), false);
+  const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+    ...kit, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop' }),
+  });
+  const sheet = Object.assign(new SessionPanelSheet.struct(), {
+    panel: 'board', embedded: true, sessionId: id, palette: {}, strings: { language: 'en' }, store,
+  });
+  assert.match(textOn(sheet), /Build.*Running/);
+  const stop = controls(sheet).find(c => c.label === 'Stop');
+  assert.ok(stop);
+  store.hosts[1].signal = 'reconnecting';
+  assert.equal(board().live, false);
+  assert.match(textOn(sheet), /Disconnected/);
+  assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  stop.press();
+  assert.deepEqual(hosts.h2.asked, []);
+  store.hosts[1].signal = 'connected';
+  store.readySession = null;
+  assert.equal(board().live, false);
+  store.readySession = id;
+  store.threads[id].sessionId = 'h1/run';
+  assert.equal(board().live, false);
+  store.threads[id].sessionId = id;
+  assert.equal(board().live, true);
+  hosts.h2.answers['sessions.stopTask'] = null;
+  controls(sheet).find(c => c.label === 'Stop').press();
+  await settle();
+  assert.deepEqual(hosts.h2.asked, ['sessions.stopTask']);
+  assert.deepEqual(hosts.h1.asked, []);
+  store.threads[id].background.push({ id: 'job', title: 'Build', status: 'stopped', kind: 'shell' });
+  assert.match(textOn(sheet), /Build.*Stopped/);
+  assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  assert.equal(await store.stopBackgroundTask(id, 'job'), false);
+  store.clients.delete('h2');
+  assert.equal(board().live, false);
+  assert.equal(store.findSession(id), undefined);
 });

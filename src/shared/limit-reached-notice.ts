@@ -2,7 +2,11 @@
 // resolves whether an exhausted window currently holds back a session, formats future reset times,
 // and determines whether switching to another agent is available from the card.
 
-import type { LastTurn, PlanLimit, SessionSummary } from './agent-host'
+import {
+  selectLimitBackupAccount,
+  type SelectLimitBackupAccountInput,
+} from './limit-account-fallback'
+import type { AgentStatus, LastTurn, PlanLimit, SessionSummary } from './agent-host'
 import {
   compareReachedLimits,
   isResourcePackLimit,
@@ -17,6 +21,8 @@ import type {
   PendingSessionProvider,
   SessionProviderView,
   SessionStatus,
+  SessionView,
+  TurnFailedNoticeState,
 } from './thread'
 
 export type LimitNoticeSessionOrigin = SessionSummary['origin']
@@ -80,10 +86,55 @@ export interface ResolvedLimitReachedNotice {
   continuesAt: number | null
 }
 
+export function showsStoppedSubscription(input: {
+  summary?: Pick<SessionSummary, 'agentId' | 'provider' | 'lastTurn'>
+  session?: Pick<SessionView, 'agentId' | 'provider' | 'pendingProvider'>
+  agent?: Pick<AgentStatus, 'id' | 'subscription'>
+  noticeState: TurnFailedNoticeState | null
+  pendingSwitch?: boolean
+}): boolean {
+  const { summary, session, agent } = input
+  return (
+    input.noticeState === 'active' &&
+    summary?.lastTurn?.reason === 'failed' &&
+    summary.lastTurn.failureReason === 'subscription_stopped' &&
+    summary.agentId === session?.agentId &&
+    agent?.id === summary.agentId &&
+    !!agent.subscription?.stopped &&
+    !input.pendingSwitch &&
+    !summary.provider &&
+    !session.provider &&
+    !session.pendingProvider?.provider
+  )
+}
+
+/** A switch can be useful even when no account can take over on the very same model. */
+export function resolveRetryOptions(
+  availability: SwitchAgentAvailability,
+  backupInput: SelectLimitBackupAccountInput | null,
+) {
+  return {
+    canSwitch: availability.available,
+    backup: availability.available && backupInput ? selectLimitBackupAccount(backupInput) : null,
+  }
+}
+
 export function offersRetryWithAgent(
   summary: Pick<SessionSummary, 'origin' | 'lastTurn' | 'canRetryBotWorkWithAgent'> | undefined,
   noticeId?: string,
+  latestNoticeId?: string,
+  subscriptionStopped = false,
 ): boolean {
+  // A limit or a stopped subscription can lack a switch marker. Only its current notice owns the menu.
+  const last = summary?.lastTurn
+  const stopped =
+    subscriptionStopped &&
+    last?.reason === 'failed' &&
+    last.failureReason === 'subscription_stopped'
+  if (summary && (last?.reason === 'limit' || stopped) && noticeId !== undefined) {
+    if (noticeId !== latestNoticeId) return false
+    if (summary.origin === 'user') return true
+  }
   if (summary?.origin === 'bot_work') return summary.canRetryBotWorkWithAgent === true
   return (
     summary?.origin === 'user' &&
@@ -122,7 +173,12 @@ export interface SwitchAgentAvailabilityInput {
 }
 
 export type SwitchAgentBlockedReason =
-  'unavailable_session' | 'held_outside' | 'running' | 'loading_agents' | 'no_other_agent'
+  | 'unavailable_session'
+  | 'unconfirmed'
+  | 'held_outside'
+  | 'running'
+  | 'loading_agents'
+  | 'no_other_agent'
 
 export type SwitchAgentAvailability =
   | { available: true; alternativeCount: number }
@@ -354,8 +410,7 @@ export function evaluateSwitchAgentAvailability(
   if (
     input.origin === 'subagent' ||
     (input.origin === 'bot_work' &&
-      (!input.canRetryBotWorkWithAgent ||
-        input.lastTurnReason === 'cancelled' ||
+      (input.lastTurnReason === 'cancelled' ||
         !(
           input.retryableFailure ||
           input.status === 'failed' ||
@@ -378,6 +433,12 @@ export function evaluateSwitchAgentAvailability(
   if (!stopped) {
     return { available: false, reason: 'running', alternativeCount: 0 }
   }
+  if (input.origin === 'bot_work' && input.canRetryBotWorkWithAgent !== true) {
+    return { available: false, reason: 'unconfirmed', alternativeCount: 0 }
+  }
+  if (input.agentsLoaded === false) {
+    return { available: false, reason: 'loading_agents', alternativeCount: 0 }
+  }
 
   const alternativeCount = input.candidates.filter(
     (candidate) =>
@@ -390,9 +451,6 @@ export function evaluateSwitchAgentAvailability(
 
   if (alternativeCount > 0) {
     return { available: true, alternativeCount }
-  }
-  if (input.agentsLoaded === false) {
-    return { available: false, reason: 'loading_agents', alternativeCount: 0 }
   }
   return { available: false, reason: 'no_other_agent', alternativeCount: 0 }
 }

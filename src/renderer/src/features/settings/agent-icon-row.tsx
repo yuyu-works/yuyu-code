@@ -32,7 +32,13 @@ const PICTURE = 'picture'
  * The icon an agent's harness shows in this client, whichever host's agent the page is about: its
  * own mark, a ready-made one or a picture of the user's.
  */
-export function AgentIconRow({ status }: { status: AgentStatus }) {
+export function AgentIconRow({
+  status,
+  compact = false,
+}: {
+  status: AgentStatus
+  compact?: boolean
+}) {
   const { t } = useTranslation('yuyu')
   const harness = status.harnessId
   const icon = useSettingsStore((s) => chosenAgentIcon(s.settings.appearance, harness))
@@ -82,6 +88,14 @@ export function AgentIconRow({ status }: { status: AgentStatus }) {
     if (await save(null)) setLast(null)
   }
 
+  const chooseLabel = t(picture ? 'agentIcon.replace' : 'agentIcon.choose')
+  const choose = {
+    // Keep keyboard focus on the button while the file is read.
+    'aria-disabled': reading || undefined,
+    onClick: () => {
+      if (!reading) files.current?.click()
+    },
+  }
   return (
     <RowShell id="icon">
       <div className="k-block">
@@ -130,19 +144,13 @@ export function AgentIconRow({ status }: { status: AgentStatus }) {
               </Toggle>
             )}
           </ToggleGroup>
-          <button
-            type="button"
-            // Not `disabled`, which would take the keyboard's place from the button just used.
-            aria-disabled={reading || undefined}
-            onClick={() => {
-              if (!reading) files.current?.click()
-            }}
-            className="k-agent-icon"
-          >
-            <Tile mark={<Icon icon={ImageUploadIcon} size={20} />}>
-              {t(picture ? 'agentIcon.replace' : 'agentIcon.choose')}
-            </Tile>
-          </button>
+          {compact ? (
+            <SetButton {...choose}>{chooseLabel}</SetButton>
+          ) : (
+            <button type="button" {...choose} className="k-agent-icon">
+              <Tile mark={<Icon icon={ImageUploadIcon} size={20} />}>{chooseLabel}</Tile>
+            </button>
+          )}
           <input
             ref={files}
             type="file"

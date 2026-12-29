@@ -46,7 +46,8 @@ struct BotJobRow: View {
       }
       .accessibilityLabel(Text("Working, \(since)"))
     case .waitingUser:
-      Text(live?.isInterruptedWaiting == true ? "Interrupted" : "Needs you").foregroundStyle(Palette.att)
+      Text(live?.isInterruptedWaiting == true ? "Interrupted" : "Needs you")
+        .foregroundStyle(live?.isInterruptedWaiting == true ? Palette.warning : Palette.att)
     case .approvalTimeout: Text("Needs you").foregroundStyle(Palette.att)
     case .delivered:
       Image(icon: .checkCircle).font(Typography.icon(17)).foregroundStyle(Palette.success)
@@ -60,7 +61,7 @@ struct BotJobRow: View {
   /// "now", "2 min", "3 h".
   private var since: String {
     guard let at = live?.startedAt ?? live?.createdAt, at > 0 else { return String(localized: "now") }
-    let minutes = Int((Date.now.timeIntervalSince1970 - at / 1000) / 60)
+    let minutes = Int((host.clock.hostMs() - at) / 1000 / 60)
     if minutes < 1 { return String(localized: "now") }
     return minutes < 60 ? String(localized: "\(minutes) min") : String(localized: "\(minutes / 60) h")
   }
@@ -941,10 +942,10 @@ struct BotChangeGrantsSection: View {
     if wider {
       Text("Wider than proposer")
         .yuyuFont(.scaled(10.5, .semibold, relativeTo: .caption2))
-        .foregroundStyle(Palette.att)
+        .foregroundStyle(Palette.warning)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(Palette.attTint, in: Capsule())
+        .background(Palette.warningTint, in: Capsule())
         .fixedSize(horizontal: false, vertical: true)
     }
     if isProdSsh {

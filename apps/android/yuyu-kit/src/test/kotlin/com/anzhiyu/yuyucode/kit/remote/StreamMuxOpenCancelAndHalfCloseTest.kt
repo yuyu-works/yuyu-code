@@ -576,16 +576,23 @@ class StreamMuxOpenCancelAndHalfCloseTest {
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sawOpenRef = AtomicReference<CompletableDeferred<Unit>?>(null)
         val gateAcceptRef = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val acceptDoneRef = AtomicReference<CompletableDeferred<Unit>?>(null)
 
         val harness = createTestDataLane(
             scope = hostScope,
             idleTimeoutMs = 180L,
             onIncoming = { req ->
+                val sawOpen = sawOpenRef.get()
                 val gate = gateAcceptRef.get()
-                sawOpenRef.get()?.complete(Unit)
+                val acceptDone = acceptDoneRef.get()
+                sawOpen?.complete(Unit)
                 hostScope.launch {
-                    gate?.await()
-                    runCatching { req.accept(initWindow = req.initWindow) }
+                    try {
+                        gate?.await()
+                        runCatching { req.accept(initWindow = req.initWindow) }
+                    } finally {
+                        acceptDone?.complete(Unit)
+                    }
                 }
             },
         )
@@ -596,8 +603,10 @@ class StreamMuxOpenCancelAndHalfCloseTest {
             repeat(20) { iteration ->
                 val sawOpen = CompletableDeferred<Unit>()
                 val gateAccept = CompletableDeferred<Unit>()
+                val acceptDone = CompletableDeferred<Unit>()
                 sawOpenRef.set(sawOpen)
                 gateAcceptRef.set(gateAccept)
+                acceptDoneRef.set(acceptDone)
 
                 val openJob = launch(Dispatchers.Default) {
                     runCatching {
@@ -618,6 +627,9 @@ class StreamMuxOpenCancelAndHalfCloseTest {
                     gateAccept.complete(Unit)
                 }
                 openJob.join()
+                // Wait for the host accept coroutine to return before checking zero counts;
+                // StreamMux only counts incoming streams once accepted.
+                withTimeout(2_000L) { acceptDone.await() }
 
                 withTimeout(2_000L) {
                     while (harness.lane.activeStreams != 0 || harness.hostMux.activeCount != 0) {

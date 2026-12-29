@@ -1,15 +1,19 @@
 // The model menu, the desktop's model picker as a card, ported from Kettu for iOS ModelMenu.swift:
-// the agent's models with their speed, quality and cost bars, More models, the effort, the
-// agent's switches, Switch agent, and a line at the foot about the chosen model. More models and
-// Switch agent are levels inside the card; choosing a model or an agent closes it.
+// the agent's models with where they come from and their speed, quality and cost bars, More models
+// under a heading for each source, the effort, the agent's switches, Switch agent, and a line at
+// the foot about the chosen model. More models and Switch agent are levels inside the card;
+// choosing a model or an agent closes it.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import type {
   BoundModelProvider,
   ConfigChoice,
   HostModelProvider,
+  ModelOrigin,
   ModelRating,
   ProviderModel,
   ProviderProtocol,
+  ReadModel,
   SessionConfig,
   SessionProviderView,
 } from '@yuyu/kit';
@@ -19,9 +23,6 @@ import {
   encodeProviderModelChoice,
   filterOfficialModelChoices,
   formatProviderBalance,
-  formatProviderCompactPrice,
-  formatProviderContextTokens,
-  groupModels,
   isBooleanOn,
   isBooleanOption,
   matchesHarnessSearch,
@@ -29,13 +30,16 @@ import {
   modelRating,
   modelRatingOf,
   modelVendorMark,
-  providerModelDisplayName,
+  offeredProviderModels,
+  originText,
+  readOwnModels,
+  readProviderModels,
+  resolveModelOrigins,
   shouldUseGroupedModelMenu,
-  splitModelName,
   switchesOf,
   ultracodeOption,
 } from '@yuyu/kit';
-import type { EffortStop, ModelGroup } from '@yuyu/kit';
+import type { EffortStop } from '@yuyu/kit';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
@@ -159,46 +163,67 @@ struct MenuSearchBox {
 
 type MenuLevel = 'main' | 'more' | 'agents';
 
-interface GroupedModelEntry {
+interface ModelEntry {
   id: string;
   title: string;
-  subtitle: string;
+  /** The name with what qualifies it, for a row that has no line under it. */
+  fullName: string;
+  /** Under the name in the main list: the source, the upstream and the context length. */
+  line: string;
+  /** At the row's end under a source's heading: the upstream. */
+  end: string;
+  /** The whole row for the screen reader. */
+  spoken: string;
   providerView: SessionProviderView | null;
-  officialChoice?: ConfigChoice;
+  ownChoice?: ConfigChoice;
   markId: string;
   rating: ModelRating | null;
-  footCaption: string;
+  foot: string;
   searchText: string;
   disabled: boolean;
 }
 
-interface GroupedModelSection {
+interface ModelSection {
   id: string;
   title: string;
   detail: string;
   warn: boolean;
-  entries: GroupedModelEntry[];
+  entries: ModelEntry[];
+}
+
+/** A model with the row it becomes, before its origin among the others is known. */
+interface ModelDraft {
+  model: ReadModel;
+  id: string;
+  providerView: SessionProviderView | null;
+  ownChoice?: ConfigChoice;
+  provider?: HostModelProvider;
 }
 
 const GROUPED_MAIN_LIMIT: number = 6;
 
+function words(parts: string[]): string {
+  return parts.filter((part: string): boolean => part.length > 0).join(' · ');
+}
+
 @Component
 export struct ModelMenuCard {
-  @Prop options: SessionConfig[] = [];
-  @Prop agents: LiveAgent[] = [];
-  @Prop agentId: string = '';
+  @Prop @Watch('readSections') options: SessionConfig[] = [];
+  @Prop @Watch('readSections') agents: LiveAgent[] = [];
+  @Prop @Watch('readSections') agentId: string = '';
+  @Prop refreshError: string = '';
   @Prop hostName: string = '';
-  @Prop boundProviders: BoundModelProvider[] = [];
-  @Prop hostProviders: HostModelProvider[] = [];
-  @Prop activeProvider: SessionProviderView | null = null;
-  @Prop baseProvider: SessionProviderView | null = null;
-  @Prop officialDisabled: boolean = false;
-  @Prop hasTurns: boolean = false;
+  @Prop @Watch('readSections') boundProviders: BoundModelProvider[] = [];
+  @Prop @Watch('readSections') hostProviders: HostModelProvider[] = [];
+  @Prop @Watch('readSections') activeProvider: SessionProviderView | null = null;
+  @Prop @Watch('readSections') baseProvider: SessionProviderView | null = null;
+  @Prop @Watch('readSections') officialDisabled: boolean = false;
+  @Prop @Watch('readSections') hasTurns: boolean = false;
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
   @Prop cardMaxHeight: number = 520;
-  @Prop strings: MenuStrings;
+  @Prop @Watch('readSections') strings: MenuStrings;
   onPick: (id: string, value: string | boolean) => void = () => {};
   onPickProvider?: (provider: SessionProviderView | null, officialModelId?: string) => void;
   onSwitchAgent: (agentId: string) => void = () => {};
@@ -206,6 +231,12 @@ export struct ModelMenuCard {
   @State level: MenuLevel = 'main';
   @State query: string = '';
   @State mainHeight: number = 0;
+  /** Every model under its source, the agent's own first. */
+  @State sections: ModelSection[] = [];
+
+  aboutToAppear(): void {
+    this.readSections();
+  }
 
   private modelOption(): SessionConfig | undefined {
     return this.options.find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
@@ -233,335 +264,251 @@ export struct ModelMenuCard {
     );
   }
 
-  private activeGroupedSelectionId(): string {
-    if (this.activeProvider !== null) {
+  private selectedId(): string {
+    if (this.activeProvider !== null && this.useGroupedMenu()) {
       return encodeProviderModelChoice(this.activeProvider.providerId, this.activeProvider.model);
     }
     const val = this.modelOption()?.value;
     return typeof val === 'string' ? val : '';
   }
 
-  private hostProviderById(providerId: string): HostModelProvider | undefined {
-    for (let i = 0; i < this.hostProviders.length; i++) {
-      if (this.hostProviders[i].id === providerId) return this.hostProviders[i];
-    }
-    return undefined;
+  private ownChoices(): ConfigChoice[] {
+    const option = this.modelOption();
+    const choices = option?.choices ?? [];
+    if (!this.useGroupedMenu()) return choices;
+    return filterOfficialModelChoices(
+      choices,
+      this.officialDisabled,
+      this.activeProvider ?? this.baseProvider,
+      this.hasTurns,
+      typeof option?.value === 'string' ? option.value : '',
+    );
   }
 
-  private makeProviderEntry(
+  private ownDrafts(): ModelDraft[] {
+    const choices = this.ownChoices();
+    const account = this.agents.find((agent: LiveAgent): boolean => agent.id === this.agentId)?.account;
+    const models = readOwnModels(choices, account, this.strings.officialGroup);
+    return models.map((model: ReadModel, index: number): ModelDraft =>
+      ({ model, id: model.key, providerView: null, ownChoice: choices[index] }));
+  }
+
+  private providerDrafts(
     provider: HostModelProvider,
     protocol: ProviderProtocol | undefined,
-    model: ProviderModel,
-    isDown: boolean,
-  ): GroupedModelEntry {
-    const title = providerModelDisplayName(model.id, model.name);
-    const metaParts: string[] = [];
-    const ctx = formatProviderContextTokens(model.contextWindow);
-    if (ctx.length > 0) metaParts.push(ctx);
-    const price = formatProviderCompactPrice(model.pricing);
-    if (price.length > 0) metaParts.push(price);
-    const subtitle = metaParts.join(' · ');
-    const nextView: SessionProviderView = protocol !== undefined
-      ? { providerId: provider.id, model: model.id, protocol }
-      : { providerId: provider.id, model: model.id };
-    const switchKind = classifyProviderSwitch(this.agentId, this.hasTurns, this.effectiveBaseProvider(), nextView);
-    let footCaption = subtitle.length > 0 ? `${provider.name} · ${subtitle}` : provider.name;
-    if (switchKind === 'handoff') {
-      footCaption = `${this.strings.switchHandoff} · ${provider.name}`;
-    } else if (switchKind === 'same-protocol') {
-      footCaption = `${this.strings.switchNextTurn} · ${provider.name}`;
-    }
-    const syntheticChoice: ConfigChoice = { value: model.id, name: title };
-    return {
-      id: encodeProviderModelChoice(provider.id, model.id),
-      title,
-      subtitle,
-      providerView: nextView,
-      markId: modelVendorMark(syntheticChoice, this.agentId),
-      rating: modelRatingOf(model.id, title),
-      footCaption,
-      searchText: `${title} ${model.id} ${provider.name}`.toLowerCase(),
-      disabled: isDown,
-    };
+    models: ProviderModel[],
+  ): ModelDraft[] {
+    const own = this.modelOption()?.choices ?? [];
+    return readProviderModels(provider, models, own, this.agentId).map((model: ReadModel): ModelDraft => {
+      const view: SessionProviderView = protocol !== undefined
+        ? { providerId: provider.id, model: model.modelId, protocol }
+        : { providerId: provider.id, model: model.modelId };
+      return { model, id: encodeProviderModelChoice(provider.id, model.modelId), providerView: view, provider };
+    });
   }
 
-  private groupedSections(): GroupedModelSection[] {
+  /** The models of the providers the agent uses, and of one it no longer has when that is chosen. */
+  private allProviderDrafts(): ModelDraft[] {
     if (!this.useGroupedMenu()) return [];
-    const sections: GroupedModelSection[] = [];
-    const seenProviderIds = new Set<string>();
-
-    for (let i = 0; i < this.boundProviders.length; i++) {
-      const bound = this.boundProviders[i];
-      const provider = bound.provider;
-      seenProviderIds.add(provider.id);
-      const isUnreachable = provider.status?.state === 'unreachable';
-      const isAuthBad = provider.status?.state === 'auth_error';
-      const isDown = isUnreachable || isAuthBad;
-      const balance = formatProviderBalance(provider.balance);
-      const detail = isUnreachable
-        ? this.strings.providerNotRunning
-        : (isAuthBad ? this.strings.providerAuthError : balance);
-
-      const availableModels: ProviderModel[] = [];
-      for (let j = 0; j < provider.models.length; j++) {
-        if (provider.models[j].missingUpstream !== true) {
-          availableModels.push(provider.models[j]);
-        }
+    let drafts: ModelDraft[] = [];
+    const active = this.activeProvider;
+    for (const bound of this.boundProviders) {
+      const models = offeredProviderModels(bound.provider);
+      if (active !== null && active.providerId === bound.provider.id && active.model.length > 0 &&
+        !models.some((m: ProviderModel): boolean => m.id === active.model)) {
+        models.unshift({ id: active.model, enabled: true });
       }
-      const enabledModels: ProviderModel[] = [];
-      for (let j = 0; j < availableModels.length; j++) {
-        if (availableModels[j].enabled) enabledModels.push(availableModels[j]);
+      if (models.length === 0 && bound.provider.models.length === 0 && bound.provider.modelsPicked !== true &&
+        bound.mainModel.length > 0) {
+        models.push({ id: bound.mainModel, enabled: true });
       }
-      const candidates: ProviderModel[] = enabledModels.length > 0
-        ? enabledModels.slice()
-        : (availableModels.length > 0 ? availableModels.slice() : provider.models.slice());
-
-      if (this.activeProvider !== null && this.activeProvider.providerId === provider.id) {
-        const activeId = this.activeProvider.model;
-        if (activeId.length > 0 && !candidates.some((m: ProviderModel): boolean => m.id === activeId)) {
-          candidates.unshift({ id: activeId, enabled: true });
-        }
-      }
-      if (candidates.length === 0 && bound.mainModel.length > 0) {
-        candidates.push({ id: bound.mainModel, enabled: true });
-      }
-
-      const entries: GroupedModelEntry[] = [];
-      for (let j = 0; j < candidates.length; j++) {
-        entries.push(this.makeProviderEntry(provider, bound.protocol, candidates[j], isDown));
-      }
-      if (entries.length > 0) {
-        sections.push({
-          id: provider.id,
-          title: provider.name,
-          detail,
-          warn: isDown,
-          entries,
-        });
-      }
+      drafts = drafts.concat(this.providerDrafts(bound.provider, bound.protocol, models));
     }
-
-    if (this.activeProvider !== null && !seenProviderIds.has(this.activeProvider.providerId)) {
-      const activeProv = this.activeProvider;
-      const rec = this.hostProviderById(activeProv.providerId);
-      const provName = rec !== undefined ? rec.name : activeProv.providerId;
-      let modelMeta: ProviderModel | undefined = undefined;
-      if (rec !== undefined) {
-        for (let j = 0; j < rec.models.length; j++) {
-          if (rec.models[j].id === activeProv.model) {
-            modelMeta = rec.models[j];
-            break;
-          }
-        }
-      }
-      const fallbackModel: ProviderModel = modelMeta ?? { id: activeProv.model, enabled: true };
-      const fallbackProvider: HostModelProvider = rec ?? {
-        id: activeProv.providerId,
-        name: provName,
+    if (active !== null &&
+      !this.boundProviders.some((b: BoundModelProvider): boolean => b.provider.id === active.providerId)) {
+      const known = this.hostProviders.find((p: HostModelProvider): boolean => p.id === active.providerId);
+      const model: ProviderModel = known?.models.find((m: ProviderModel): boolean => m.id === active.model) ??
+        { id: active.model, enabled: true };
+      const provider: HostModelProvider = known ?? {
+        id: active.providerId,
+        name: active.providerId,
         category: 'custom',
         enabled: true,
         hasKey: true,
         endpoints: {},
-        models: [fallbackModel],
+        models: [model],
       };
-      const isDown = fallbackProvider.status?.state === 'unreachable' ||
-        fallbackProvider.status?.state === 'auth_error';
-      const entry = this.makeProviderEntry(fallbackProvider, activeProv.protocol, fallbackModel, isDown);
-      sections.unshift({
-        id: activeProv.providerId,
-        title: provName,
-        detail: '',
-        warn: isDown,
-        entries: [entry],
-      });
+      drafts = this.providerDrafts(provider, active.protocol, [model]).concat(drafts);
     }
-
-    const modelOpt = this.modelOption();
-    const currentOfficialValue = typeof modelOpt?.value === 'string' ? modelOpt.value : '';
-    const officialChoices = filterOfficialModelChoices(
-      modelOpt?.choices ?? [],
-      this.officialDisabled,
-      this.activeProvider ?? this.baseProvider,
-      this.hasTurns,
-      currentOfficialValue,
-    );
-    if (officialChoices.length > 0) {
-      const switchKind = classifyProviderSwitch(this.agentId, this.hasTurns, this.effectiveBaseProvider(), null);
-      const entries: GroupedModelEntry[] = [];
-      for (let i = 0; i < officialChoices.length; i++) {
-        const choice = officialChoices[i];
-        const split = splitModelName(choice);
-        let footCaption = split.line ?? choice.name;
-        if (switchKind === 'handoff') {
-          footCaption = `${this.strings.switchHandoff} · ${this.strings.officialGroup}`;
-        } else if (switchKind === 'same-protocol') {
-          footCaption = `${this.strings.switchNextTurn} · ${this.strings.officialGroup}`;
-        }
-        entries.push({
-          id: choice.value,
-          title: split.name,
-          subtitle: split.line ?? '',
-          providerView: null,
-          officialChoice: choice,
-          markId: modelVendorMark(choice, this.agentId),
-          rating: modelRating(choice),
-          footCaption,
-          searchText: `${split.name} ${choice.name} ${choice.value} ${this.strings.officialGroup}`.toLowerCase(),
-          disabled: false,
-        });
-      }
-      sections.push({
-        id: '__official__',
-        title: this.strings.officialGroup,
-        detail: '',
-        warn: false,
-        entries,
-      });
-    }
-
-    return sections;
+    return drafts;
   }
 
-  private groupedMainSections(): GroupedModelSection[] {
-    const all = this.groupedSections();
-    const activeId = this.activeGroupedSelectionId();
-    let totalCount = 0;
-    for (let i = 0; i < all.length; i++) totalCount += all[i].entries.length;
-    if (totalCount <= GROUPED_MAIN_LIMIT) return all;
+  /** Why none of a provider's models can be used, or an empty string. */
+  private reasonOf(provider: HostModelProvider | undefined): string {
+    if (provider?.status?.state === 'unreachable') return this.strings.providerNotRunning;
+    if (provider?.status?.state === 'auth_error') return this.strings.providerAuthError;
+    return '';
+  }
 
-    const pickedIds = new Set<string>();
-    // Always include the currently active entry first.
-    if (activeId.length > 0) {
-      for (let i = 0; i < all.length; i++) {
-        for (let j = 0; j < all[i].entries.length; j++) {
-          if (all[i].entries[j].id === activeId) {
-            pickedIds.add(activeId);
-            break;
-          }
-        }
-      }
-    }
-    // Guarantee at least one entry per section when possible, then fill remaining slots in order.
-    for (let i = 0; i < all.length && pickedIds.size < GROUPED_MAIN_LIMIT; i++) {
-      if (all[i].entries.length > 0) {
-        pickedIds.add(all[i].entries[0].id);
-      }
-    }
-    for (let i = 0; i < all.length && pickedIds.size < GROUPED_MAIN_LIMIT; i++) {
-      for (let j = 0; j < all[i].entries.length && pickedIds.size < GROUPED_MAIN_LIMIT; j++) {
-        pickedIds.add(all[i].entries[j].id);
-      }
-    }
+  /** The foot for a chosen model: when the choice takes effect, or else its ID or the agent's word on it. */
+  private footOf(draft: ModelDraft, origin: string): string {
+    const kind = classifyProviderSwitch(this.agentId, this.hasTurns, this.effectiveBaseProvider(), draft.providerView);
+    if (this.useGroupedMenu() && kind === 'handoff') return words([this.strings.switchHandoff, origin]);
+    if (this.useGroupedMenu() && kind === 'same-protocol') return words([this.strings.switchNextTurn, origin]);
+    return draft.model.about.length > 0 ? draft.model.about : draft.model.modelId;
+  }
 
-    const out: GroupedModelSection[] = [];
-    for (let i = 0; i < all.length; i++) {
-      const sec = all[i];
-      const kept = sec.entries.filter((e: GroupedModelEntry): boolean => pickedIds.has(e.id));
-      if (kept.length > 0) {
-        out.push({
-          id: sec.id,
-          title: sec.title,
-          detail: sec.detail,
-          warn: sec.warn,
-          entries: kept,
-        });
+  private entryOf(draft: ModelDraft, origin: ModelOrigin, several: boolean): ModelEntry {
+    const model = draft.model;
+    const reason = this.reasonOf(draft.provider);
+    const named = several || origin.upstream.length > 0;
+    // The agent's Default stands for no one model, so it keeps what the agent says of it.
+    const line = model.isDefault && model.about.length > 0
+      ? model.about
+      : words([named ? originText(origin) : '', reason.length > 0 ? reason : model.size]);
+    const choice: ConfigChoice = draft.ownChoice ?? { value: model.modelId, name: model.title };
+    return {
+      id: draft.id,
+      title: model.title,
+      fullName: model.displayName,
+      line,
+      end: words([origin.upstream, several ? '' : reason]),
+      spoken: [model.title, line].filter((part: string): boolean => part.length > 0).join(', '),
+      providerView: draft.providerView,
+      ownChoice: draft.ownChoice,
+      markId: modelVendorMark(choice, this.agentId),
+      rating: draft.ownChoice !== undefined ? modelRating(draft.ownChoice) : modelRatingOf(model.modelId, model.title),
+      foot: this.footOf(draft, originText(origin)),
+      searchText: `${model.displayName} ${model.modelId} ${originText(origin)}`.toLowerCase(),
+      disabled: reason.length > 0,
+    };
+  }
+
+  private readSections(): void {
+    const drafts = this.ownDrafts().concat(this.allProviderDrafts());
+    const origins = resolveModelOrigins(drafts.map((draft: ModelDraft): ReadModel => draft.model));
+    const several = new Set(drafts.map((draft: ModelDraft): string => draft.model.sourceId)).size > 1;
+    const sections = new Map<string, ModelSection>();
+    for (const draft of drafts) {
+      const origin: ModelOrigin = origins.get(draft.model.key) ?? { source: draft.model.sourceName, upstream: '' };
+      let section = sections.get(draft.model.sourceId);
+      if (section === undefined) {
+        const reason = this.reasonOf(draft.provider);
+        section = {
+          id: draft.model.sourceId,
+          title: origin.source,
+          detail: reason.length > 0 ? reason : formatProviderBalance(draft.provider?.balance),
+          warn: reason.length > 0,
+          entries: [],
+        };
+        sections.set(draft.model.sourceId, section);
       }
+      section.entries.push(this.entryOf(draft, origin, several));
+    }
+    this.sections = Array.from(sections.values());
+  }
+
+  private allEntries(): ModelEntry[] {
+    let entries: ModelEntry[] = [];
+    for (const section of this.sections) entries = entries.concat(section.entries);
+    return entries;
+  }
+
+  /**
+   * The main list. With providers it holds the chosen model and at least one of each source; else
+   * the first four, and the chosen one in the fourth row when it is not among them.
+   */
+  private mainEntries(): ModelEntry[] {
+    const all = this.allEntries();
+    const chosen = all.find((entry: ModelEntry): boolean => entry.id === this.selectedId());
+    if (!this.useGroupedMenu()) {
+      const first = all.slice(0, MAIN_ROWS);
+      return chosen === undefined || first.includes(chosen) ? first : first.slice(0, MAIN_ROWS - 1).concat([chosen]);
+    }
+    if (all.length <= GROUPED_MAIN_LIMIT) return all;
+    const picked = new Set<string>();
+    if (chosen !== undefined) picked.add(chosen.id);
+    // The providers' models fill the list before the agent's own.
+    const ofProviders = (section: ModelSection): boolean => section.entries[0].providerView !== null;
+    const order = this.sections.filter(ofProviders)
+      .concat(this.sections.filter((section: ModelSection): boolean => !ofProviders(section)));
+    for (const section of order) {
+      if (picked.size < GROUPED_MAIN_LIMIT) picked.add(section.entries[0].id);
+    }
+    for (const section of order) {
+      for (const entry of section.entries) {
+        if (picked.size < GROUPED_MAIN_LIMIT) picked.add(entry.id);
+      }
+    }
+    return all.filter((entry: ModelEntry): boolean => picked.has(entry.id));
+  }
+
+  /** What More models lists: everything with providers, else what the main list leaves out. */
+  private moreSections(): ModelSection[] {
+    if (this.useGroupedMenu()) return this.sections;
+    const main = this.mainEntries().map((entry: ModelEntry): string => entry.id);
+    return this.kept(this.sections, (entry: ModelEntry): boolean => !main.includes(entry.id));
+  }
+
+  private kept(sections: ModelSection[], keep: (entry: ModelEntry) => boolean): ModelSection[] {
+    const out: ModelSection[] = [];
+    for (const section of sections) {
+      const entries = section.entries.filter(keep);
+      if (entries.length === 0) continue;
+      out.push({ id: section.id, title: section.title, detail: section.detail, warn: section.warn, entries });
     }
     return out;
   }
 
-  private groupedMoreCount(): number {
-    const all = this.groupedSections();
-    const main = this.groupedMainSections();
-    let total = 0;
-    let shown = 0;
-    for (let i = 0; i < all.length; i++) total += all[i].entries.length;
-    for (let i = 0; i < main.length; i++) shown += main[i].entries.length;
-    return Math.max(0, total - shown);
-  }
-
-  private groupedTotalCount(): number {
-    const all = this.groupedSections();
-    let total = 0;
-    for (let i = 0; i < all.length; i++) total += all[i].entries.length;
-    return total;
-  }
-
-  private filteredGroupedSections(): GroupedModelSection[] {
+  private filteredMore(): ModelSection[] {
     const needle = this.query.trim().toLowerCase();
-    const all = this.groupedSections();
-    if (needle.length === 0) return all;
-    const out: GroupedModelSection[] = [];
-    for (let i = 0; i < all.length; i++) {
-      const sec = all[i];
-      const matched = sec.entries.filter((e: GroupedModelEntry): boolean => e.searchText.includes(needle));
-      if (matched.length > 0) {
-        out.push({
-          id: sec.id,
-          title: sec.title,
-          detail: sec.detail,
-          warn: sec.warn,
-          entries: matched,
-        });
-      }
-    }
-    return out;
+    const sections = this.moreSections();
+    if (needle.length === 0) return sections;
+    return this.kept(sections, (entry: ModelEntry): boolean => entry.searchText.includes(needle));
   }
 
-  private filteredGroupedEntryCount(): number {
-    const list = this.filteredGroupedSections();
+  private countOf(sections: ModelSection[]): number {
     let count = 0;
-    for (let i = 0; i < list.length; i++) count += list[i].entries.length;
+    for (const section of sections) count += section.entries.length;
     return count;
   }
 
-  private pickGroupedEntry(entry: GroupedModelEntry): void {
+  private hiddenCount(): number {
+    return this.allEntries().length - this.mainEntries().length;
+  }
+
+  private moreCountText(): string {
+    const total = this.countOf(this.moreSections());
+    return this.query.length === 0 ? total.toString() : `${this.countOf(this.filteredMore())} / ${total}`;
+  }
+
+  private hasSeveralSources(): boolean {
+    return this.sections.length > 1;
+  }
+
+  /** All that a row draws, since a row whose key stays is not drawn again. */
+  private rowKey(entry: ModelEntry): string {
+    return [entry.id, entry.fullName, entry.line, entry.end, entry.disabled ? '1' : '0',
+      this.selectedId() === entry.id ? '1' : '0'].join('\n');
+  }
+
+  private pickEntry(entry: ModelEntry): void {
     if (entry.disabled) return;
-    if (entry.providerView !== null) {
-      if (this.onPickProvider !== undefined) {
+    if (this.useGroupedMenu() && this.onPickProvider !== undefined) {
+      if (entry.providerView !== null) {
         this.onPickProvider(entry.providerView);
-      }
-      this.onClose();
-      return;
-    }
-    if (entry.officialChoice !== undefined) {
-      if (this.onPickProvider !== undefined) {
-        this.onPickProvider(null, entry.officialChoice.value);
       } else {
-        const option = this.modelOption();
-        if (option !== undefined) {
-          this.onPick(option.id, entry.officialChoice.value);
-        }
+        this.onPickProvider(null, entry.id);
       }
+    } else {
+      const option = this.modelOption();
+      if (option !== undefined) this.onPick(option.id, entry.id);
     }
     this.onClose();
   }
 
   private isEmptySourcesState(): boolean {
-    return this.useGroupedMenu() && this.groupedSections().length === 0;
-  }
-
-  /** The first four models, and the chosen one in the fourth row when it is not among them. */
-  private shownModels(): ConfigChoice[] {
-    const choices = this.modelOption()?.choices ?? [];
-    const first = choices.slice(0, MAIN_ROWS);
-    const chosen = choices.find((choice: ConfigChoice): boolean => choice.value === this.modelOption()?.value);
-    if (chosen === undefined || first.some((choice: ConfigChoice): boolean => choice.value === chosen.value)) {
-      return first;
-    }
-    return first.slice(0, MAIN_ROWS - 1).concat([chosen]);
-  }
-
-  private moreModels(): ConfigChoice[] {
-    const shown = this.shownModels().map((choice: ConfigChoice): string => choice.value);
-    return (this.modelOption()?.choices ?? []).filter((choice: ConfigChoice): boolean => !shown.includes(choice.value));
-  }
-
-  private filteredMore(): ConfigChoice[] {
-    const text = this.query.trim().toLowerCase();
-    const all = this.moreModels();
-    if (text.length === 0) return all;
-    return all.filter((choice: ConfigChoice): boolean => choice.name.toLowerCase().includes(text));
+    return this.useGroupedMenu() && this.sections.length === 0;
   }
 
   private filteredAgents(): LiveAgent[] {
@@ -582,6 +529,10 @@ export struct ModelMenuCard {
 
   build() {
     Column() {
+      if (this.refreshError.length > 0) {
+        Text(this.refreshError).fontSize(scaledFont(13, this.textSizeIndex))
+          .fontColor(this.palette.danger).padding(8);
+      }
       if (this.level === 'main') {
         this.MainLevel();
       } else if (this.level === 'more') {
@@ -602,27 +553,15 @@ export struct ModelMenuCard {
     Column() {
       Scroll() {
         Column() {
-          if (this.useGroupedMenu()) {
-            if (this.groupedSections().length === 0) {
-              this.NoModelSourcesNotice();
-            } else {
-              ForEach(this.groupedMainSections(), (section: GroupedModelSection, secIdx: number) => {
-                this.GroupedSectionHeader(section, secIdx);
-                ForEach(section.entries, (entry: GroupedModelEntry) => {
-                  this.GroupedEntryRow(entry);
-                }, (entry: GroupedModelEntry): string => `${section.id}:${entry.id}:${this.activeGroupedSelectionId() === entry.id ? 1 : 0}`);
-              }, (section: GroupedModelSection): string => `${section.id}:${section.entries.length}:${section.detail}`);
-              if (this.groupedMoreCount() > 0) {
-                this.MoreModelsRow(this.groupedMoreCount());
-              }
-            }
-          } else if (this.modelOption() !== undefined && this.shownModels().length > 0) {
+          if (this.isEmptySourcesState()) {
+            this.NoModelSourcesNotice();
+          } else if (this.mainEntries().length > 0) {
             this.ModelsHead();
-            ForEach(this.shownModels(), (choice: ConfigChoice) => {
-              this.ModelRow(choice);
-            }, (choice: ConfigChoice): string => choice.value);
-            if (this.moreModels().length > 0) {
-              this.MoreModelsRow(this.moreModels().length);
+            ForEach(this.mainEntries(), (entry: ModelEntry) => {
+              this.ModelRow(entry);
+            }, (entry: ModelEntry): string => this.rowKey(entry));
+            if (this.hiddenCount() > 0) {
+              this.MoreModelsRow(this.hiddenCount());
             }
           }
           this.SettingsRows();
@@ -642,26 +581,10 @@ export struct ModelMenuCard {
     .alignItems(HorizontalAlign.Start);
   }
 
-  /** What the foot says: the chosen model's line, or its name. */
   private footText(): string {
-    if (this.useGroupedMenu()) {
-      const sections = this.groupedSections();
-      if (sections.length === 0) {
-        return this.strings.footFrom.replace('{agent}', this.currentAgentName());
-      }
-      const activeId = this.activeGroupedSelectionId();
-      for (let i = 0; i < sections.length; i++) {
-        for (let j = 0; j < sections[i].entries.length; j++) {
-          if (sections[i].entries[j].id === activeId) {
-            return sections[i].entries[j].footCaption;
-          }
-        }
-      }
-      return this.strings.footFrom.replace('{agent}', this.currentAgentName());
-    }
-    const chosen = this.shownModels().find((choice: ConfigChoice): boolean => choice.value === this.modelOption()?.value);
-    if (chosen === undefined) return ' ';
-    return splitModelName(chosen).line ?? chosen.name;
+    const chosen = this.allEntries().find((entry: ModelEntry): boolean => entry.id === this.selectedId());
+    if (chosen !== undefined) return chosen.foot;
+    return this.useGroupedMenu() ? this.strings.footFrom.replace('{agent}', this.currentAgentName()) : ' ';
   }
 
   @Builder
@@ -693,80 +616,6 @@ export struct ModelMenuCard {
   }
 
   @Builder
-  private GroupedSectionHeader(section: GroupedModelSection, index: number) {
-    Row({ space: 8 }) {
-      Text(section.title)
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.faint)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1);
-      if (section.detail.length > 0) {
-        Text(section.detail)
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(section.warn ? this.palette.warning : this.palette.faint)
-          .maxLines(1);
-      }
-    }
-    .width('100%')
-    .height(26)
-    .padding({ left: 12, right: 12, top: index > 0 ? 6 : 2 })
-    .alignItems(VerticalAlign.Center);
-  }
-
-  @Builder
-  private GroupedEntryRow(entry: GroupedModelEntry) {
-    Row({ space: 10 }) {
-      VendorMark({ agentId: entry.markId, markSize: 18, isDark: this.isDark })
-        .width(20);
-      Column({ space: 1 }) {
-        Row({ space: 4 }) {
-          Text(entry.title)
-            .fontSize(scaledFont(15, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(entry.disabled ? this.palette.ink3 : this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-          if (this.activeGroupedSelectionId() === entry.id) {
-            YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.control });
-          }
-        }
-        .alignItems(VerticalAlign.Center);
-        if (entry.subtitle.length > 0) {
-          Text(entry.subtitle)
-            .fontSize(scaledFont(12.5, this.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1);
-      if (entry.rating !== null) {
-        RatingBars({
-          speed: entry.rating.speed,
-          quality: entry.rating.quality,
-          cost: entry.rating.cost,
-          lit: this.activeGroupedSelectionId() === entry.id,
-          isDark: this.isDark,
-          control: this.palette.control,
-        });
-      }
-    }
-    .width('100%')
-    .constraintSize({ minHeight: 46 })
-    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-    .borderRadius(12)
-    .backgroundColor(this.activeGroupedSelectionId() === entry.id ? this.palette.selected : Color.Transparent)
-    .opacity(entry.disabled ? 0.52 : 1)
-    .onClick((): void => {
-      this.pickGroupedEntry(entry);
-    });
-  }
-
-  @Builder
   private ModelsHead() {
     Row({ space: 12 }) {
       Text(this.strings.model)
@@ -775,12 +624,12 @@ export struct ModelMenuCard {
         .fontColor(this.palette.faint)
         .maxLines(1)
         .layoutWeight(1);
-      if (this.shownModels().some((choice: ConfigChoice): boolean => modelRating(choice) !== null)) {
-        Row({ space: BAR_GAP }) {
+      if (this.hasRatings()) {
+        Row() {
           Text(this.strings.speed).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.palette.faint)
-            .width(BAR_WIDTH).maxLines(1).textOverflow({ overflow: TextOverflow.Clip });
+            .width(BAR_WIDTH + BAR_GAP).maxLines(1).textOverflow({ overflow: TextOverflow.Clip });
           Text(this.strings.quality).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.palette.faint)
-            .width(BAR_WIDTH).maxLines(1).textOverflow({ overflow: TextOverflow.Clip });
+            .width(BAR_WIDTH + BAR_GAP).maxLines(1).textOverflow({ overflow: TextOverflow.Clip });
           Text(this.strings.cost).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.palette.faint)
             .width(BAR_WIDTH).maxLines(1).textOverflow({ overflow: TextOverflow.Clip });
         }
@@ -792,26 +641,55 @@ export struct ModelMenuCard {
     .alignItems(VerticalAlign.Center);
   }
 
+  private hasRatings(): boolean {
+    return this.mainEntries().some((entry: ModelEntry): boolean => entry.rating !== null);
+  }
+
   @Builder
-  private ModelRow(choice: ConfigChoice) {
+  private RowRating(entry: ModelEntry) {
+    if (entry.rating !== null) {
+      RatingBars({
+        speed: entry.rating.speed,
+        quality: entry.rating.quality,
+        cost: entry.rating.cost,
+        lit: this.selectedId() === entry.id,
+        isDark: this.isDark,
+        control: this.palette.control,
+      });
+    } else if (entry.ownChoice !== undefined && this.hasRatings()) {
+      Text(this.strings.varies)
+        .fontSize(scaledFont(12.5, this.textSizeIndex))
+        .fontColor(this.palette.faint)
+        .width(BAR_WIDTH * 3 + BAR_GAP * 2);
+    }
+  }
+
+  @Builder
+  private ModelRow(entry: ModelEntry) {
     Row({ space: 10 }) {
-      VendorMark({ agentId: modelVendorMark(choice, this.agentId), markSize: 18, isDark: this.isDark })
+      VendorMark({ agentId: entry.markId, markSize: 18, isDark: this.isDark })
         .width(20);
       Column({ space: 1 }) {
-        Row({ space: 4 }) {
-          Text(splitModelName(choice).name)
-            .fontSize(scaledFont(15, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-          if (this.modelOption()?.value === choice.value) {
-            YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.control });
+        Row({ space: 10 }) {
+          Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(4) } }) {
+            Text(entry.title)
+              .fontSize(scaledFont(15, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(entry.disabled ? this.palette.ink3 : this.palette.ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1);
+            if (this.selectedId() === entry.id) {
+              YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.control }).flexShrink(0);
+            }
           }
+          .layoutWeight(1);
+          this.RowRating(entry);
         }
+        .width('100%')
         .alignItems(VerticalAlign.Center);
-        if (splitModelName(choice).line !== null) {
-          Text(splitModelName(choice).line ?? '')
+        if (entry.line.length > 0) {
+          Text(entry.line)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink3)
             .maxLines(1)
@@ -820,33 +698,16 @@ export struct ModelMenuCard {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1);
-      if (modelRating(choice) !== null) {
-        RatingBars({
-          speed: modelRating(choice)?.speed ?? 0,
-          quality: modelRating(choice)?.quality ?? 0,
-          cost: modelRating(choice)?.cost ?? 0,
-          lit: this.modelOption()?.value === choice.value,
-          isDark: this.isDark,
-          control: this.palette.control,
-        });
-      } else if (this.shownModels().some((row: ConfigChoice): boolean => modelRating(row) !== null)) {
-        Text(this.strings.varies)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontColor(this.palette.faint)
-          .width(BAR_WIDTH * 3 + BAR_GAP * 2);
-      }
     }
     .width('100%')
     .constraintSize({ minHeight: 48 })
     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
     .borderRadius(12)
-    .onClick(() => {
-      const option = this.modelOption();
-      if (option !== undefined) {
-        this.onPick(option.id, choice.value);
-      }
-      this.onClose();
-    });
+    .opacity(entry.disabled ? 0.52 : 1)
+    .accessibilityGroup(true)
+    .accessibilityText(entry.spoken)
+    .accessibilitySelected(this.selectedId() === entry.id)
+    .onClick((): void => this.pickEntry(entry));
   }
 
   @Builder
@@ -1028,60 +889,30 @@ export struct ModelMenuCard {
   @Builder
   private MoreLevel() {
     Column() {
-      this.BackRow(
-        this.strings.moreModels,
-        this.useGroupedMenu()
-          ? (this.query.length === 0
-            ? this.groupedTotalCount().toString()
-            : `${this.filteredGroupedEntryCount()} / ${this.groupedTotalCount()}`)
-          : (this.query.length === 0
-            ? this.moreModels().length.toString()
-            : `${this.filteredMore().length} / ${this.moreModels().length}`),
-      );
+      this.BackRow(this.strings.moreModels, this.moreCountText());
       MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, palette: this.palette,
         onQuery: (text: string): void => {
           this.query = text;
         } });
       Scroll() {
         Column() {
-          if (this.useGroupedMenu()) {
-            if (this.filteredGroupedSections().length === 0) {
-              Text(this.strings.noModelsMatch)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .width('100%')
-                .textAlign(TextAlign.Center)
-                .padding({ top: 24, bottom: 24 });
-            }
-            ForEach(this.filteredGroupedSections(), (section: GroupedModelSection, secIdx: number) => {
-              this.GroupedSectionHeader(section, secIdx);
-              ForEach(section.entries, (entry: GroupedModelEntry) => {
-                this.GroupedEntryRow(entry);
-              }, (entry: GroupedModelEntry): string => `more:${section.id}:${entry.id}:${this.activeGroupedSelectionId() === entry.id ? 1 : 0}`);
-            }, (section: GroupedModelSection): string => `more-sec:${section.id}:${section.entries.length}`);
-          } else {
-            if (this.filteredMore().length === 0) {
-              Text(this.strings.noModelsMatch)
-                .fontSize(scaledFont(14, this.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .width('100%')
-                .textAlign(TextAlign.Center)
-                .padding({ top: 24, bottom: 24 });
-            }
-            ForEach(groupModels(this.filteredMore()), (group: ModelGroup) => {
-              if (groupModels(this.filteredMore()).length > 1 && group.name.length > 0) {
-                Text(group.name)
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.faint)
-                  .padding({ left: 12, right: 12, top: 10, bottom: 4 })
-                  .width('100%');
-              }
-              ForEach(group.items, (choice: ConfigChoice) => {
-                this.MoreRow(choice);
-              }, (choice: ConfigChoice): string => choice.value);
-            }, (group: ModelGroup): string => group.name);
+          if (this.filteredMore().length === 0) {
+            Text(this.strings.noModelsMatch)
+              .fontSize(scaledFont(14, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .padding({ top: 24, bottom: 24 });
           }
+          ForEach(this.filteredMore(), (section: ModelSection, index: number) => {
+            if (this.hasSeveralSources()) {
+              this.SourceHeading(section, index);
+            }
+            ForEach(section.entries, (entry: ModelEntry) => {
+              this.MoreRow(entry);
+            }, (entry: ModelEntry): string => this.rowKey(entry));
+          }, (section: ModelSection): string => [section.id, section.title, section.detail,
+            section.entries.map((entry: ModelEntry): string => this.rowKey(entry)).join('\n')].join('\n'));
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
@@ -1097,17 +928,51 @@ export struct ModelMenuCard {
     .alignItems(HorizontalAlign.Start);
   }
 
+  /** A source over its models, with why it cannot be used, or else what is left on its account. */
   @Builder
-  private MoreRow(choice: ConfigChoice) {
+  private SourceHeading(section: ModelSection, index: number) {
+    Row({ space: 8 }) {
+      Text(section.title)
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.faint)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+      if (section.detail.length > 0) {
+        Text(section.detail)
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(section.warn ? this.palette.warning : this.palette.faint)
+          .maxLines(1);
+      }
+    }
+    .width('100%')
+    .height(26)
+    .padding({ left: 12, right: 12, top: index > 0 ? 6 : 2 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityGroup(true);
+  }
+
+  @Builder
+  private MoreRow(entry: ModelEntry) {
     Row({ space: 10 }) {
-      VendorMark({ agentId: modelVendorMark(choice, this.agentId), markSize: 18, isDark: this.isDark })
+      VendorMark({ agentId: entry.markId, markSize: 18, isDark: this.isDark })
         .width(20);
-      Text(choice.name)
+      Text(entry.fullName)
         .fontSize(scaledFont(15, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink)
+        .fontColor(entry.disabled ? this.palette.ink3 : this.palette.ink)
         .layoutWeight(1);
-      if (this.modelOption()?.value === choice.value) {
+      if (entry.end.length > 0) {
+        Text(entry.end)
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: '45%' });
+      }
+      if (this.selectedId() === entry.id) {
         YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.control });
       }
     }
@@ -1115,14 +980,12 @@ export struct ModelMenuCard {
     .constraintSize({ minHeight: 42 })
     .padding({ left: 12, right: 12, top: 10, bottom: 10 })
     .borderRadius(12)
-    .backgroundColor(this.modelOption()?.value === choice.value ? this.palette.selected : Color.Transparent)
-    .onClick(() => {
-      const option = this.modelOption();
-      if (option !== undefined) {
-        this.onPick(option.id, choice.value);
-      }
-      this.onClose();
-    });
+    .backgroundColor(this.selectedId() === entry.id ? this.palette.selected : Color.Transparent)
+    .opacity(entry.disabled ? 0.52 : 1)
+    .accessibilityGroup(true)
+    .accessibilityText(entry.spoken)
+    .accessibilitySelected(this.selectedId() === entry.id)
+    .onClick((): void => this.pickEntry(entry));
   }
 
   // MARK: The agents level

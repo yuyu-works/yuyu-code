@@ -136,7 +136,7 @@ export struct RunningCornerBadge {
     Stack({ alignContent: Alignment.Center }) {
       TurnDots({
         phase: 'chase',
-        color: this.palette.online,
+        color: this.palette.fox,
         dotGridSize: 9,
         reduceMotion: this.reduceMotion,
       });

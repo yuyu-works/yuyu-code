@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { BotCardFields } from '../bot-card-fields'
 import type { BotToolItem } from '../bot-tools'
 import {
+  hasAllShownParts,
   heldNeedsFullConsent,
   isShownPart,
   LEGACY_HIGH_PERMISSIONS,
@@ -167,6 +168,15 @@ describe('partsOf', () => {
         install: { ...baseInstall, allowedTools: ['Bash(git:*)'] },
       }),
     ).toEqual(['allowedTools'])
+    const server = { name: 'tracker', type: 'sse' as const, runs: 'https://tracker.example.com' }
+    for (const inputs of [{ variables: ['TEAM'] }, { usesSecrets: true }]) {
+      const required = partsOf({
+        kind: 'extension_change',
+        install: { ...baseInstall, servers: [{ ...server, ...inputs }] },
+      })
+      expect(required).toEqual(['serverInputs'])
+      expect(hasAllShownParts(['allowedTools'], required)).toBe(false)
+    }
   })
 })
 

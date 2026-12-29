@@ -1,0 +1,35 @@
+{
+  "macPanel": {
+    "opening": "正在打开系统设置…",
+    "granted": "{{permission}}已允许",
+    "next": "接着是{{permission}}",
+    "done": "都允许了",
+    "remote": "配对过的设备现在可以远程控制这台电脑。",
+    "disk": "完全磁盘访问权限",
+    "close": "关闭",
+    "drag": "拖动{{name}}"
+  },
+  "macGuide": {
+    "drag": "把{{name}} 拖进上面的列表",
+    "dragInline": "把{{name}} 拖进系统设置里的列表。",
+    "confirm": "然后用指纹或密码确认。",
+    "listed": "已经在列表里，打开它旁边的开关就行。",
+    "later": "问要不要退出时，选「以后」。",
+    "toggle": "打开{{name}} 旁边的开关",
+    "add": "列表里没有它？点「＋」添加。",
+    "file": "列表里没有它？点「＋」，再把左边的图标拖进选文件的窗口。",
+    "plus": "点列表下面的「＋」",
+    "recent": "在「最近请求」里选{{name}}",
+    "override": "点「覆盖系统保护」，看过每一条再点「好」",
+    "allow": "点「允许系统与App保护覆盖」，用指纹或密码确认",
+    "bypass": "点「绕过系统保护」，看过每一条再点「好」",
+    "disk": "点「打开完全磁盘访问」，用指纹或密码确认",
+    "quitLater": "问要不要退出时，选「稍后退出」。",
+    "findDisk": "没停在「完全磁盘访问权限」？在左边点「隐私与安全」，再点它。",
+    "unknownControl": "macOS 27.3 起点「＋」，在「最近请求」里选{{name}}，更早的版本把{{name}} 拖进列表。",
+    "unknown": "macOS 27.3 起打开{{name}} 旁边的开关或点「＋」添加，更早的版本把{{name}} 拖进列表。",
+    "computerControl": "让{{name}}读取应用的窗口，并在里面点击和输入。",
+    "systemControl": "Computer use：在应用中点击与输入。",
+    "note": "这两项权限由 macOS 授予{{name}}。"
+  }
+}

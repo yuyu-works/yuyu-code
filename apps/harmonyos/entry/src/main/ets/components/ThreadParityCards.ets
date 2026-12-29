@@ -5,22 +5,23 @@
 // - StepCheckCard (report_step / pick_step_agents check card, NO colored left stripe)
 // - ComputerUseLiveBanner ("Watch it live and take over · Open ›")
 // - AlsoOpenOnCapsule & BotWorkHeaderPill (Liquid Glass pills below session header)
-// - AwayBar (offline banner with timestamp + "Continue on another computer…")
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  elapsed,
   formatEffortChoiceLabel,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
   formatToolShortName,
   wordedText,
+  modelLine,
+  originText,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
   HostModelProvider,
   HostSummary,
   ModelChoiceOptionEntry,
+  ModelWords,
   RemoteDelegationEntry,
   SessionSummary,
   SessionViewer,
@@ -568,18 +569,18 @@ export struct RemoteDelegationEntryCard {
       Row({ space: 5 }) {
         TurnDots({
           phase: 'chase',
-          color: this.palette.control,
+          color: this.palette.fox,
           dotGridSize: 11,
           reduceMotion: this.store.reduceMotion,
         });
         Text(sessionStrings(this.lang).subagentRunning)
           .fontSize(scaledFont(11.5, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control);
+          .fontColor(this.palette.att);
       }
       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
       .borderRadius(999)
-      .backgroundColor(this.palette.controlTint);
+      .backgroundColor(this.palette.attTint);
     } else if (this.startedStatus() === 'background') {
       BackgroundWait({
         palette: this.palette,
@@ -797,10 +798,18 @@ export struct UnknownEntryCard {
 // 5. StepCheckCard: workflow report_step / pick_step_agents (NO left stripe!)
 // ============================================================================
 
+/** Who a pick of a step check names: its agent and, when it has one of its own, the model. */
+export interface StepPickName {
+  agent: string;
+  model?: ModelWords;
+}
+
 @Component
 export struct StepCheckCard {
   @Prop toolTitle: string = '';
   @Prop checkData: StepCheckData;
+  /** The names for each of its picks, in their order. */
+  @Prop pickNames: StepPickName[] = [];
   @Prop durationLabel: string = '';
   @Prop agentOptions: ModelChoiceOptionEntry[] = [];
   @Prop providers: HostModelProvider[] = [];
@@ -811,6 +820,11 @@ export struct StepCheckCard {
 
   @State private open: boolean = true;
   @State private showAnswer: boolean = false;
+
+  private pickLine(at: number): string {
+    const name = this.pickNames[at];
+    return name === undefined ? '' : [name.agent, name.model !== undefined ? modelLine(name.model) : ''].join(' · ');
+  }
 
   private cardTitle(): string {
     const s = sessionStrings(this.lang);
@@ -827,7 +841,7 @@ export struct StepCheckCard {
     return steps.length > 0 ? `${s.stepCheckPickTitle} · ${steps.join(', ')}` : s.stepCheckPickTitle;
   }
 
-  private pickHeading(item: StepCheckPickItem): string {
+  private pickHeading(item: StepCheckPickItem, index: number): string {
     let agentLabel = item.agentId;
     for (let i = 0; i < this.hostAgents.length; i++) {
       if (this.hostAgents[i].id === item.agentId && this.hostAgents[i].name.length > 0) {
@@ -849,8 +863,11 @@ export struct StepCheckCard {
       this.agentOptions,
       this.providers,
     );
-    const parts: string[] = [agentLabel];
-    if (modelLabel !== null) parts.push(modelLabel);
+    const pick = this.pickNames[index];
+    const parts: string[] = [pick?.agent || agentLabel];
+    if (pick?.model !== undefined && originText(pick.model).length > 0) parts.push(modelLine(pick.model));
+    else if (modelLabel !== null) parts.push(modelLabel);
+    else if (pick?.model !== undefined) parts.push(pick.model.name);
     if (effortLabel !== null) parts.push(effortLabel);
     parts.push(item.step);
     return parts.join(' · ');
@@ -972,7 +989,7 @@ export struct StepCheckCard {
           if (this.checkData.picks.length > 0) {
             ForEach(this.checkData.picks, (item: StepCheckPickItem, idx: number) => {
               Column({ space: 4 }) {
-                Text(this.pickHeading(item))
+                Text(this.pickHeading(item, idx))
                   .fontSize(scaledFont(13, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.threadInk);
@@ -989,7 +1006,7 @@ export struct StepCheckCard {
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start);
-            }, (item: StepCheckPickItem, idx: number): string => `pick:${idx}:${item.step}`);
+            }, (item: StepCheckPickItem, idx: number): string => `pick:${idx}:${item.step}:${this.pickLine(idx)}`);
           }
 
           if (this.checkData.lines.length > 0) {
@@ -1083,7 +1100,7 @@ export struct ComputerUseLiveBanner {
 
   build() {
     Row({ space: 8 }) {
-      YuyuIcon({ icon: 'computer', iconSize: 15, tint: this.palette.control });
+      YuyuIcon({ icon: 'computer', iconSize: 15, tint: this.palette.iconInk });
       Text(sessionStrings(this.lang).computerUseLiveBanner)
         .fontSize(scaledFont(13, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
@@ -1171,14 +1188,14 @@ export struct BotWorkHeaderPill {
 
   build() {
     Row({ space: 6 }) {
-      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.control });
+      YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.ink2 });
       Text(this.botName.length > 0 ? this.botName : sessionStrings(this.lang).botWorkHeaderLabel)
         .fontSize(scaledFont(12, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.control)
+        .fontColor(this.palette.ink)
         .maxLines(1);
       if (this.canTap) {
-        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.control });
+        YuyuIcon({ icon: 'chevron-right', iconSize: 11, tint: this.palette.ink3 });
       }
     }
     .padding({ left: 10, right: this.canTap ? 8 : 10, top: 5, bottom: 5 })
@@ -1191,65 +1208,5 @@ export struct BotWorkHeaderPill {
     .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
     .clip(true)
     .onClick((): void => { if (this.canTap) this.onTap(); });
-  }
-}
-
-// ============================================================================
-// 8. AwayBar: Offline bar with offline timestamp & Continue on another computer
-// ============================================================================
-
-@Component
-export struct AwayBar {
-  @Prop hostName: string = '';
-  @Prop offlineSince: number = 0;
-  @Prop hasOtherHost: boolean = false;
-  @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
-  @Prop textSizeIndex: number = 2;
-  onContinueElsewhere: () => void = () => {};
-
-  build() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        YuyuIcon({ icon: 'wifi-off', iconSize: 16, tint: this.palette.warning });
-        Column({ space: 2 }) {
-          Text(sessionStrings(this.lang).away.replace('{host}', this.hostName))
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.ink2);
-          if (this.offlineSince > 0) {
-            Text(sessionStrings(this.lang).awaySince.replace('{time}', formatShortClock(this.offlineSince)))
-              .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.palette.ink3);
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Top);
-
-      if (this.hasOtherHost) {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 6 }) {
-            YuyuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.control });
-            Text(sessionStrings(this.lang).awayContinueOnAnother)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control);
-          }
-        }
-        .height(34)
-        .padding({ left: 12, right: 12 })
-        .borderRadius(10)
-        .backgroundColor(this.palette.controlTint)
-        .onClick((): void => this.onContinueElsewhere());
-      }
-    }
-    .width('100%')
-    .padding(12)
-    .borderRadius(14)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.75, color: this.palette.line })
-    .alignItems(HorizontalAlign.Start);
   }
 }

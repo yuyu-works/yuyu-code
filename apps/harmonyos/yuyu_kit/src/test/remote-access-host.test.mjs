@@ -75,7 +75,7 @@ function phoneStore() {
     ...kit, ...drafts, ...sends, normalizeLoadedDraft, HostCallError, SessionSendCoordinator, withSessionChanges, withThread,
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },
     currentHostStorageScope: () => 'official',
-    LiveHost: { updatePairedHost: async (host) => store.keep(structuredClone(host)) },
+    LiveHost: { pairingKey: id => id, updatePairedHost: async (host) => store.keep(structuredClone(host)) },
     accountSession: { state: { status: 'signedOut' } },
     relayRegions: { signedList: () => undefined, registerOwnRelays() {} },
   };
@@ -195,7 +195,7 @@ test('pairing again keeps the name, the route and the relays this phone has', ()
   assert.deepEqual(other, { id: 'b', hostKey: 'b', name: 'PC' });
   assert.match(read('state/LiveHost.ets'), /keepDeviceLocalState\(host, previous\);\s+await LiveHost\.savePairedHost/);
   const store = read('state/AppStore.ets');
-  assert.match(store, /link\.pair\(resolvedLink, this\.savedHosts\.get\(id\)\)/);
+  assert.match(store, /link\.pair\(resolvedLink, this\.savedHosts\.get\(id\),/);
   assert.match(store, /keepDeviceLocalState\(host, this\.savedHosts\.get\(host\.id\)\);\s+try \{\s+await LiveHost\.savePairedHost/);
 });
 

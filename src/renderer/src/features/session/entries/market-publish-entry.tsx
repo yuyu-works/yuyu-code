@@ -14,9 +14,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { markHidden } from '@shared/hidden-text'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { ListingVisibility } from '@shared/market-publish'
 import { listedSystems } from '@shared/plugin-native'
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
+import { workflowParallelMinKettuVersion } from '@shared/workflow'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -180,6 +182,7 @@ function Facts({
   const { t } = useTranslation('session')
   const [filesOpen, setFilesOpen] = useState(false)
   const publish = entry.action === 'publish'
+  const minimumVersion = entry.minKettuVersion ?? workflowParallelMinKettuVersion(entry.workflow)
   // The chart above draws a workflow's steps, and a plugin's script has a row of its own.
   const adds = entry.adds.filter(
     (group) => !(entry.workflow && group.label === 'steps') && group.label !== 'script',
@@ -233,6 +236,17 @@ function Facts({
           </dt>
           <dd>
             <WorksWith item={entry.item} />
+          </dd>
+        </div>
+      )}
+      {publish && minimumVersion && (
+        <div>
+          <dt>{t('marketPublish.minKettu')}</dt>
+          <dd>
+            {t('marketPublish.minKettuWorkflowParallel', {
+              product: PRODUCT_NAME,
+              version: markHidden(minimumVersion),
+            })}
           </dd>
         </div>
       )}
@@ -486,6 +500,7 @@ function askHasHiddenText(ask: Ask): boolean {
     hasMarkedHidden(
       ask.item.name,
       ask.version,
+      ask.minKettuVersion,
       ask.previous,
       ask.folder,
       ...ask.runs,
@@ -780,7 +795,7 @@ function PublishSettled({ sessionId, entry }: { sessionId: string; entry: Entry 
         ? t('marketPublish.keptDraft')
         : null
   const device = entry.device
-    ? entry.device.name
+    ? markHidden(entry.device.name)
     : entry.auto
       ? [
           t('marketPublish.auto.note'),

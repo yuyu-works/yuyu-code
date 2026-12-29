@@ -1,6 +1,7 @@
 // Native quick-dispatch sheet for launching a scoped Bot work session on the Home Host
 // or any authorized paired remote computer — 1:1 port of Kettu for iOS BotQuickDispatchSheet.swift.
 
+import { LengthMetrics } from '@kit.ArkUI';
 import {
   authorizedBotTargets,
   botPermissionCapInfo,
@@ -8,6 +9,8 @@ import {
   botTargetId,
   compactBotPath,
   derivedBotTaskTitle,
+  modelNameOnly,
+  namedModelChoices,
   normalizeBotHostId,
   normalizeBotProjectPath,
   unassignedRemoteBotHosts,
@@ -21,10 +24,14 @@ import type {
   BotPermissionCapInfo,
   BotRequest,
   BotView,
-  ConfigChoice,
+  ModelWords,
+  NamedModelChoice,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
+import { botPauseActionKey, formatBotActionFailure } from '../state/BotActionFeedback';
+import { friendlyErrorWords } from '../state/ErrorWords';
+import { showAppAlert } from '../state/AppAlert';
+import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -34,12 +41,34 @@ import {
   botStrings,
 } from '../theme/BotStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { botCreationRefused } from '../yuyu/YuyuBotRefusalText';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag } from './BotBadges';
 import { BotEditorSheet } from './BotEditorSheet';
 import { BotProjectsSheet } from './BotProjectsSheet';
+import { ModelMenuItem, ModelNameLine } from './ComposerParts';
 import { YuyuButton } from './YuyuControls';
+import { ChoiceMenu } from './ChoiceMenu';
+import type { ChoiceMenuItem } from './ChoiceMenu';
 import { YuyuIcon } from './YuyuIcon';
+import { ToastOverlay } from './ToastOverlay';
+
+interface DispatchAttempt {
+  hostId: string;
+  scope: string;
+  targetName: string;
+  params: BotDispatchParams;
+  agentId: string;
+  model?: string;
+  startedAt: number;
+  knownIds: Set<string>;
+  matches: Map<string, BotRequest>;
+  result: Promise<BotRequest>;
+  previous?: DispatchAttempt;
+}
+
+// Checking the work list can mean leaving this sheet. Keep the original call across a reopen.
+const dispatches = new WeakMap<AppStore, Map<string, DispatchAttempt>>();
 
 @Component
 export struct BotQuickDispatchSheet {
@@ -64,12 +93,52 @@ export struct BotQuickDispatchSheet {
   @State errorMessage: string = '';
   @State failedRequest: BotRequest | undefined = undefined;
   @State queuedOfflineRequest: BotRequest | undefined = undefined;
+  @State reviewing: boolean = false;
+  private closed: boolean = false;
+  private attempt: DispatchAttempt | undefined = undefined;
   onClose: () => void = () => {};
   onDispatched: (request: BotRequest) => void = () => {};
 
   aboutToAppear(): void {
-    this.syncDefaultSelection(false);
+    this.closed = false;
+    const pending = this.attempts().get(this.dispatchKey());
+    if (pending !== undefined && this.current(pending)) {
+      const params = pending.params;
+      this.selectedHostKey = params.targetHostId ?? '__self__';
+      this.selectedProjectPath = params.projectPath;
+      this.taskTitle = params.title;
+      this.taskPrompt = params.prompt;
+      this.customAgentId = params.agentId ?? '';
+      this.customModel = params.model ?? '';
+      this.useWorktree = params.worktree === true;
+      void this.followDispatch(pending);
+    } else {
+      this.attempts().delete(this.dispatchKey());
+      this.syncDefaultSelection(false);
+    }
     void this.loadInitialTargets();
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
+
+  private attempts(): Map<string, DispatchAttempt> {
+    let attempts = dispatches.get(this.store);
+    if (attempts === undefined) {
+      attempts = new Map<string, DispatchAttempt>();
+      dispatches.set(this.store, attempts);
+    }
+    return attempts;
+  }
+
+  private dispatchKey(): string {
+    return JSON.stringify([this.hostId, this.bot.id]);
+  }
+
+  private current(attempt: DispatchAttempt): boolean {
+    return !this.closed && this.attempts().get(this.dispatchKey()) === attempt &&
+      attempt.scope === this.store.overviewResolutionScope(this.hostId);
   }
 
   private async loadInitialTargets(): Promise<void> {
@@ -137,7 +206,10 @@ export struct BotQuickDispatchSheet {
   }
 
   private canSubmit(): boolean {
-    return this.store.isHostConnected(this.hostId) &&
+    return !this.closed && !this.reviewing && this.attempt === undefined &&
+      this.queuedOfflineRequest === undefined &&
+      this.store.isHostConnected(this.hostId) &&
+      this.store.botById(this.hostId, this.bot.id) !== undefined &&
       this.capInfo().canDispatch &&
       this.selectedHost() !== undefined &&
       this.selectedProject() !== undefined &&
@@ -165,39 +237,34 @@ export struct BotQuickDispatchSheet {
     return sh.hostId ?? this.hostId;
   }
 
-  private modelChoices(agentId: string): ConfigChoice[] {
-    return this.store.selectableModelChoices(
-      this.resolvedModelHostId(),
-      agentId,
-      agentId === this.customAgentId ? this.customModel : undefined,
+  private modelChoices(agentId: string): NamedModelChoice[] {
+    const hostId = this.resolvedModelHostId();
+    const choices = this.store.selectableModelChoices(
+      hostId, agentId, agentId === this.customAgentId ? this.customModel : undefined,
     );
+    return namedModelChoices(choices, this.store.agentAccount(hostId, agentId));
   }
 
-  private resolvedModelName(agentId: string, model: string, targetHostId?: string): string {
-    const hostId = targetHostId ?? this.resolvedModelHostId();
-    return this.store.formatModelChoiceLabel(hostId, agentId, model) ?? model;
-  }
-
-  private agentSelectionLabel(): string {
-    const lb = this.liveBot();
-    const s = botStrings(this.lang);
+  private selectionWords(): ModelWords {
+    const bot = this.liveBot();
     if (this.customAgentId.length === 0) {
-      const agentName = this.store.agentNameForHost(this.hostId, lb.agentId);
-      if (lb.model !== undefined && lb.model.length > 0) {
-        const ml = this.resolvedModelName(lb.agentId, lb.model, this.hostId);
-        return this.lang === 'zh-CN' ? `Bot 默认 (${ml})` : `Bot default (${ml})`;
-      }
-      return this.lang === 'zh-CN' ? `Bot 默认 (${agentName})` : `Bot default (${agentName})`;
+      return bot.model !== undefined && bot.model.length > 0
+        ? this.store.modelWordsFor(this.hostId, bot.agentId, bot.model)
+        : modelNameOnly(this.store.agentNameForHost(this.hostId, bot.agentId));
     }
-    const foundAgent = this.targetAgents().find((a: BotHostAgent): boolean => a.id === this.customAgentId);
-    const agentName = foundAgent?.name ?? this.store.agentNameForHost(this.resolvedModelHostId(), this.customAgentId);
     if (this.customModel.length > 0) {
-      return `${agentName} · ${this.resolvedModelName(this.customAgentId, this.customModel)}`;
+      return this.store.modelWordsFor(this.resolvedModelHostId(), this.customAgentId, this.customModel);
     }
-    return agentName.length > 0 ? agentName : s.useBotDefault;
+    return modelNameOnly(this.pickedAgentName());
+  }
+
+  private pickedAgentName(): string {
+    return this.targetAgents().find((agent: BotHostAgent): boolean => agent.id === this.customAgentId)?.name ??
+      this.store.agentNameForHost(this.resolvedModelHostId(), this.customAgentId);
   }
 
   private syncDefaultSelection(preserveCurrent: boolean): void {
+    if (this.attempt !== undefined) return;
     const auth = this.authorizedTargets();
     if (auth.length === 0) {
       this.selectedHostKey = '__self__';
@@ -235,6 +302,7 @@ export struct BotQuickDispatchSheet {
   }
 
   private selectHost(target: BotHostTarget): void {
+    if (this.attempt !== undefined) return;
     this.selectedHostKey = botTargetId(target);
     if (!target.projects.some((p: BotHostProject): boolean => p.path === this.selectedProjectPath)) {
       this.selectedProjectPath = target.projects[0]?.path ?? '';
@@ -258,14 +326,14 @@ export struct BotQuickDispatchSheet {
     const lvl = this.capInfo().level;
     if (lvl === 'read') return this.palette.info;
     if (lvl === 'edit') return this.palette.primaryInk;
-    return this.palette.att;
+    return this.palette.warning;
   }
 
   private ceilingBg(): string {
     const lvl = this.capInfo().level;
     if (lvl === 'read') return this.palette.infoTint;
     if (lvl === 'edit') return this.palette.primaryBg;
-    return this.palette.attTint;
+    return this.palette.warningTint;
   }
 
   private handleDispatchResult(request: BotRequest): void {
@@ -277,14 +345,23 @@ export struct BotQuickDispatchSheet {
       this.queuedOfflineRequest = undefined;
       this.failedRequest = request;
       const reason = wordedText(request.errorMessage, request.error ?? '', this.lang).trim();
-      this.errorMessage = reason.length > 0 ? reason : botStrings(this.lang).dispatchFailedFallback;
+      this.errorMessage = reason.length > 0
+        ? friendlyErrorWords(reason, this.lang, botStrings(this.lang).dispatchFailedFallback)
+        : botStrings(this.lang).dispatchFailedFallback;
     } else {
+      this.closed = true;
       this.onDispatched(request);
       this.onClose();
     }
   }
 
   private async submit(): Promise<void> {
+    if (!this.canSubmit()) return;
+    const pending = this.attempts().get(this.dispatchKey());
+    if (pending !== undefined) {
+      if (this.current(pending)) await this.followDispatch(pending);
+      return;
+    }
     const sh = this.selectedHost();
     const sp = this.selectedProject();
     if (sh === undefined || sp === undefined) return;
@@ -304,64 +381,189 @@ export struct BotQuickDispatchSheet {
       worktree: this.useWorktree,
     };
 
+    await this.dispatch(params, sh.name);
+  }
+
+  private async dispatch(params: BotDispatchParams, targetName: string): Promise<void> {
+    const bot = this.liveBot();
+    const attempt: DispatchAttempt = {
+      hostId: this.hostId,
+      scope: this.store.overviewResolutionScope(this.hostId),
+      targetName,
+      params,
+      agentId: params.agentId ?? bot.agentId,
+      model: params.hasModel ? params.model ?? undefined : bot.model,
+      startedAt: this.store.hostClockNow(this.hostId),
+      knownIds: new Set(this.store.requestsForBot(this.hostId, params.botId).map((r: BotRequest): string => r.id)),
+      matches: new Map<string, BotRequest>(),
+      previous: this.attempt,
+      result: this.store.dispatchBot(this.hostId, params),
+    };
+    this.attempts().set(this.dispatchKey(), attempt);
+    await this.followDispatch(attempt);
+  }
+
+  private async followDispatch(attempt: DispatchAttempt): Promise<void> {
+    this.attempt = attempt;
     this.submitting = true;
+    this.reviewing = false;
     this.errorMessage = '';
     this.failedRequest = undefined;
     this.queuedOfflineRequest = undefined;
+    let request: BotRequest | undefined = undefined;
+    let refusal: Error | undefined = undefined;
     try {
-      const req = await this.store.dispatchBot(this.hostId, params);
-      this.handleDispatchResult(req);
+      request = await attempt.result;
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      if (botCreationRefused(error as Error)) refusal = error as Error;
     } finally {
       this.submitting = false;
     }
+    if (!this.current(attempt)) return;
+    if (refusal !== undefined) {
+      if (attempt.previous === undefined) {
+        this.clearAttempt();
+        this.errorMessage = formatBotActionFailure('', refusal, this.lang);
+        return;
+      }
+      // Only the resend was refused. A late receipt still belongs to the original search window.
+      this.attempt = attempt.previous;
+      this.attempts().set(this.dispatchKey(), attempt.previous);
+    } else if (request !== undefined && (request.id?.trim().length ?? 0) > 0) {
+      this.clearAttempt();
+      this.handleDispatchResult(request);
+      return;
+    }
+    attempt.previous = undefined;
+    this.reviewing = true;
+    await this.checkDispatch();
+  }
+
+  private clearAttempt(): void {
+    this.attempts().delete(this.dispatchKey());
+    this.attempt = undefined;
+    this.reviewing = false;
+  }
+
+  private collectMatches(attempt: DispatchAttempt): void {
+    const p = attempt.params;
+    // bots.dispatch has no client ID. A list refresh can replace pushed rows or clip their prompts.
+    for (const r of this.store.requestsForBot(attempt.hostId, p.botId)) {
+      if (attempt.matches.size > 1) return;
+      if (r.id.trim().length > 0 && !attempt.knownIds.has(r.id) && r.createdAt >= attempt.startedAt &&
+        r.source.kind === 'main' && !r.source.sessionId && !r.parentRequestId &&
+        normalizeBotHostId(r.targetHostId, attempt.hostId) === p.targetHostId &&
+        r.projectPath === p.projectPath && r.title === p.title && r.prompt === p.prompt &&
+        r.agentId === attempt.agentId && r.model === attempt.model) {
+        const previous = attempt.matches.get(r.id);
+        if (!previous || previous.updatedAt <= r.updatedAt) attempt.matches.set(r.id, r);
+      }
+    }
+  }
+
+  private canResend(attempt: DispatchAttempt): boolean {
+    const bot = this.store.botById(attempt.hostId, attempt.params.botId);
+    const p = attempt.params;
+    return this.current(attempt) && bot !== undefined && this.store.isHostConnected(attempt.hostId) &&
+      this.capInfo().canDispatch && (p.agentId !== undefined ||
+        (bot.agentId === attempt.agentId && bot.model === attempt.model)) &&
+      this.authorizedTargets().some((host: BotHostTarget): boolean =>
+        (host.isSelf ? null : host.hostId) === p.targetHostId &&
+        host.projects.some((project: BotHostProject): boolean => project.path === p.projectPath));
+  }
+
+  private async checkDispatch(resend: boolean = false): Promise<void> {
+    const attempt = this.attempt;
+    if (!attempt || !this.current(attempt) || !this.reviewing || this.retrying) return;
+    this.retrying = true;
+    this.collectMatches(attempt);
+    let allowed: (() => boolean) | undefined = undefined;
+    try {
+      if (resend) allowed = this.store.botWriteGuard(attempt.hostId);
+      if (this.store.isHostConnected(attempt.hostId)) await this.store.refreshBots(attempt.hostId);
+    } catch {
+      // A pushed request may still be available after a failed refresh.
+    } finally {
+      this.retrying = false;
+    }
+    if (!this.current(attempt)) return;
+    this.collectMatches(attempt);
+    if (attempt.matches.size === 1) {
+      this.clearAttempt();
+      this.handleDispatchResult(Array.from(attempt.matches.values())[0]);
+    } else if (allowed?.() && this.canResend(attempt)) {
+      await this.dispatch(attempt.params, attempt.targetName);
+    }
+  }
+
+  private confirmResend(): void {
+    const attempt = this.attempt;
+    if (!attempt || this.retrying || !this.reviewing || !this.canResend(attempt)) return;
+    showAppAlert(this.getUIContext(), {
+      title: this.lang === 'zh-CN' ? '重新派工？' : 'Send this work again?',
+      message: this.lang === 'zh-CN'
+        ? '如果电脑已收到上次派工，重发会创建两份工作。'
+        : 'If the computer received the first dispatch, sending again will create a duplicate job.',
+      primaryButton: { value: botStrings(this.lang).cancel, action: () => {} },
+      secondaryButton: {
+        value: this.lang === 'zh-CN' ? '确认重发' : 'Send again',
+        action: () => { void this.checkDispatch(true); },
+      },
+    }, (): boolean => this.canResend(attempt), (): void => this.confirmResend());
   }
 
   private async retryRequest(request: BotRequest): Promise<void> {
+    if (this.submitting || !this.store.isHostConnected(this.hostId) || this.closed || this.attempt !== undefined || this.retrying) return;
     this.retrying = true;
     this.errorMessage = '';
     try {
       const updated = await this.store.retryBotRequest(this.hostId, request.id);
       this.handleDispatchResult(updated);
     } catch (error) {
-      this.errorMessage = (error as Error).message;
+      this.errorMessage = formatBotActionFailure('', error, this.lang);
     } finally {
       this.retrying = false;
     }
   }
 
+  private projectPickerMenuItems(): ChoiceMenuItem[] {
+    const activePath = this.selectedProject()?.path;
+    return this.availableProjects().map((p: BotHostProject): ChoiceMenuItem => ({
+      key: `proj-${p.path}`,
+      label: p.name,
+      selected: p.path === activePath,
+      action: (): void => { this.selectedProjectPath = p.path; },
+    }));
+  }
+
   @Builder
   private ProjectPickerMenu() {
-    Menu() {
-      ForEach(this.availableProjects(), (p: BotHostProject) => {
-        MenuItem({ content: (p.path === this.selectedProject()?.path ? '✓ ' : '') + p.name })
-          .onClick((): void => { this.selectedProjectPath = p.path; });
-      }, (p: BotHostProject): string => p.path);
-    }
+    ChoiceMenu({ items: this.projectPickerMenuItems(), lang: this.lang });
   }
 
   @Builder
   private AgentPickerMenu() {
     Menu() {
-      MenuItem({ content: (this.customAgentId.length === 0 ? '✓ ' : '') + botStrings(this.lang).useBotDefault })
+      MenuItem(ModelMenuItem('', modelNameOnly(botStrings(this.lang).useBotDefault),
+        this.customAgentId.length === 0, this.palette))
         .onClick((): void => {
           this.customAgentId = '';
           this.customModel = '';
         });
       ForEach(this.targetAgents(), (agent: BotHostAgent) => {
-        MenuItem({ content: (this.customAgentId === agent.id && this.customModel.length === 0 ? '✓ ' : '') + `${agent.name} (${botStrings(this.lang).agentDefault})` })
+        MenuItem(ModelMenuItem('', modelNameOnly(`${agent.name} (${botStrings(this.lang).agentDefault})`),
+          this.customAgentId === agent.id && this.customModel.length === 0, this.palette))
           .onClick((): void => {
             this.customAgentId = agent.id;
             this.customModel = '';
           });
-        ForEach(this.modelChoices(agent.id), (c: ConfigChoice) => {
-          MenuItem({ content: (this.customAgentId === agent.id && this.customModel === c.value ? '✓ ' : '') + `${agent.name} · ${c.name}` })
+        ForEach(this.modelChoices(agent.id), (c: NamedModelChoice) => {
+          MenuItem(ModelMenuItem(agent.name, c.words, this.customAgentId === agent.id && this.customModel === c.value, this.palette))
             .onClick((): void => {
               this.customAgentId = agent.id;
               this.customModel = c.value;
             });
-        }, (c: ConfigChoice): string => `${agent.id}::${c.value}`);
+        }, (c: NamedModelChoice): string => `${agent.id}::${c.value}`);
       }, (a: BotHostAgent): string => a.id);
     }
   }
@@ -396,52 +598,62 @@ export struct BotQuickDispatchSheet {
     });
   }
 
-  build() {
-    Column({ space: 0 }) {
-      // Header
-      Row({ space: 11 }) {
-        BotAvatarView({
-          avatar: this.liveBot().avatar,
-          avatarSize: 38,
-          status: this.liveBot().needsYouCount > 0 ? 'needs_you' : this.liveBot().status,
-          fallbackName: this.liveBot().name,
-          ground: this.palette.desk,
-          botHostId: this.hostId,
-          botId: this.liveBot().id,
-          botUpdatedAt: this.liveBot().updatedAt,
-          customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot().id),
-          palette: this.palette,
-          isDark: this.isDark,
-          interactive: true,
-          reduceMotion: this.store.reduceMotion,
-        });
-
-        Column({ space: 1.5 }) {
-          Text(botStrings(this.lang).quickDispatch)
-            .fontSize(scaledFont(17, this.store.textSizeIndex))
+  @Builder
+  private DispatchContent() {
+    if (this.attempt !== undefined && !this.current(this.attempt)) {
+      Text(this.lang === 'zh-CN' ? '派工目标已变更，请关闭后重新打开。' : 'The dispatch target changed. Close and reopen this sheet.')
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .padding(16)
+        .layoutWeight(1);
+    } else if (this.reviewing && this.attempt !== undefined) {
+      Scroll() {
+        Column({ space: 12 }) {
+          Text(this.lang === 'zh-CN'
+            ? '没收到工作编号，请先核对 Bot 的工作列表。重发可能会创建两份工作。'
+            : 'No work ID was received. Check the Bot’s work list first. Sending again could create a duplicate job.')
+            .fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.warning);
+          Text(this.attempt!.targetName + ' · ' + this.attempt!.params.projectPath)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2);
+          Text(this.attempt!.params.title)
+            .fontSize(scaledFont(15, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
-          Text(`${this.liveBot().name}${this.liveBot().handle.length > 0 ? ` · @${this.liveBot().handle}` : ''} · ${this.homeHostName()}`)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          Text(this.attempt!.params.prompt)
+            .fontSize(scaledFont(14, this.store.textSizeIndex))
+            .fontColor(this.palette.ink);
+          YuyuButton({
+            text: this.lang === 'zh-CN' ? '重新派工' : 'Send again',
+            buttonStyle: 'subtle',
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            enabledState: !this.retrying && this.canResend(this.attempt!),
+            onTap: (): void => this.confirmResend(),
+          });
+          YuyuButton({
+            text: this.lang === 'zh-CN' ? '已核对，不重发' : 'Finish without resending',
+            buttonStyle: 'ghost',
+            palette: this.palette,
+            textSizeIndex: this.store.textSizeIndex,
+            enabledState: !this.retrying,
+            onTap: (): void => {
+              if (this.reviewing && !this.retrying && this.attempt && this.current(this.attempt)) {
+                this.clearAttempt();
+                this.closed = true;
+                this.onClose();
+              }
+            },
+          });
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
-        }
-        .width(32)
-        .height(32)
-        .borderRadius(16)
-        .backgroundColor(this.palette.subtle)
-        .onClick((): void => this.onClose());
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(16);
       }
-      .width('100%')
-      .padding({ left: 20, right: 16, top: 16, bottom: 12 });
-
+      .layoutWeight(1)
+      .align(Alignment.Top);
+    } else {
       Scroll() {
         Column({ space: 0 }) {
           // Blocker banner (paused or daily limit)
@@ -477,14 +689,18 @@ export struct BotQuickDispatchSheet {
                   .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.primaryBg)
                   .borderRadius(9)
+                  .enabled(this.store.isHostConnected(this.hostId) &&
+                    !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.liveBot().id)))
+                  .opacity(this.store.isHostConnected(this.hostId) &&
+                    !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.liveBot().id)) ? 1 : 0.45)
                   .onClick((): void => {
                     if (this.store.isHostConnected(this.hostId)) {
-                      void this.store.setBotPaused(this.hostId, this.liveBot().id, false).catch(() => {});
+                      void this.store.toggleBotPausedAction(this.hostId, this.liveBot().id, false, this.lang);
                     }
                   });
               }
             }
-            .width('100%')
+            .width('calc(100% - 32vp)')
             .padding({ left: 13, right: 13, top: 11, bottom: 11 })
             .backgroundColor(this.palette.warningTint)
             .borderRadius(15)
@@ -528,7 +744,7 @@ export struct BotQuickDispatchSheet {
                   .onClick((): void => this.onClose());
               }
             }
-            .width('100%')
+            .width('calc(100% - 32vp)')
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 13, right: 13, top: 11, bottom: 11 })
             .backgroundColor(this.palette.warningTint)
@@ -575,7 +791,7 @@ export struct BotQuickDispatchSheet {
                 .borderRadius(9)
                 .onClick((): void => { this.projectsSheetOpen = true; });
             }
-            .width('100%')
+            .width('calc(100% - 32vp)')
             .alignItems(HorizontalAlign.Start)
             .padding(14)
             .backgroundColor(this.palette.card)
@@ -712,7 +928,7 @@ export struct BotQuickDispatchSheet {
                   .fontColor(this.palette.warning)
                   .layoutWeight(1);
               }
-              .width('100%')
+              .width('calc(100% - 32vp)')
               .padding({ left: 12, right: 12, top: 9, bottom: 9 })
               .backgroundColor(this.palette.warningTint)
               .borderRadius(13)
@@ -830,7 +1046,7 @@ export struct BotQuickDispatchSheet {
               .fontSize(scaledFont(11.5, this.store.textSizeIndex))
               .fontColor(this.palette.faint);
           }
-          .width('100%')
+          .width('calc(100% - 32vp)')
           .alignItems(HorizontalAlign.Start)
           .padding(14)
           .backgroundColor(this.palette.card)
@@ -884,6 +1100,7 @@ export struct BotQuickDispatchSheet {
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 14, right: 14, top: 10, bottom: 10 });
           }
+          .width('calc(100% - 32vp)')
           .backgroundColor(this.palette.card)
           .borderRadius(18)
           .border({ width: 0.5, color: this.palette.line })
@@ -898,25 +1115,26 @@ export struct BotQuickDispatchSheet {
             .width('100%');
 
           Column({ space: 0 }) {
-            Row({ space: 12 }) {
+            Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
               Text(botStrings(this.lang).agentAndModel)
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink);
-              Blank();
-              Row({ space: 4 }) {
-                Text(this.agentSelectionLabel())
-                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink2)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
-              }
-              .constraintSize({ maxWidth: '58%' })
-              .bindMenu(this.AgentPickerMenu);
+                .fontColor(this.palette.ink)
+                .flexGrow(1)
+                .flexShrink(0);
+              ModelNameLine({
+                agentName: this.customModel.length > 0 ? this.pickedAgentName() : '',
+                words: this.selectionWords(),
+                note: this.customAgentId.length > 0 ? '' : (this.lang === 'zh-CN' ? 'Bot 默认' : 'Bot default'),
+                textSize: scaledFont(13.5, this.store.textSizeIndex),
+                nameColor: this.palette.ink2,
+                originColor: this.palette.ink3,
+              }).flexShrink(1);
+              YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint }).flexShrink(0);
             }
             .width('100%')
             .constraintSize({ minHeight: 48 })
-            .padding({ left: 14, right: 14, top: 11, bottom: 11 });
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .bindMenu(this.AgentPickerMenu);
 
             Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
@@ -939,6 +1157,7 @@ export struct BotQuickDispatchSheet {
             .width('100%')
             .padding({ left: 14, right: 14, top: 11, bottom: 11 });
           }
+          .width('calc(100% - 32vp)')
           .backgroundColor(this.palette.card)
           .borderRadius(18)
           .border({ width: 0.5, color: this.palette.line })
@@ -962,10 +1181,11 @@ export struct BotQuickDispatchSheet {
                 .borderRadius(9)
                 .onClick((): void => {
                   if (this.failedRequest !== undefined) void this.retryRequest(this.failedRequest);
+                  else if (this.queuedOfflineRequest !== undefined) void this.retryRequest(this.queuedOfflineRequest);
                   else if (this.canSubmit()) void this.submit();
                 });
             }
-            .width('100%')
+            .width('calc(100% - 32vp)')
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 13, right: 13, top: 11, bottom: 11 })
             .backgroundColor(this.palette.dangerTint)
@@ -978,45 +1198,117 @@ export struct BotQuickDispatchSheet {
       }
       .layoutWeight(1)
       .align(Alignment.Top)
-      .scrollBar(BarState.Off);
+      .scrollBar(BarState.Off)
+      .enabled(!this.submitting);
+    }
+  }
 
-      Divider().color(this.palette.line).strokeWidth(0.5);
-      Column() {
-        if (this.queuedOfflineRequest !== undefined) {
-          YuyuButton({
-            text: botStrings(this.lang).done,
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 0 }) {
+        // Header
+        Row({ space: 11 }) {
+          BotAvatarView({
+            avatar: this.liveBot().avatar,
+            avatarSize: 38,
+            status: this.liveBot().needsYouCount > 0 ? 'needs_you' : this.liveBot().status,
+            fallbackName: this.liveBot().name,
+            ground: this.palette.desk,
+            botHostId: this.hostId,
+            botId: this.liveBot().id,
+            botUpdatedAt: this.liveBot().updatedAt,
+            customImageUrl: this.store.botAvatarUrl(this.hostId, this.liveBot().id),
             palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-            onTap: (): void => this.onClose(),
+            isDark: this.isDark,
+            interactive: true,
+            reduceMotion: this.store.reduceMotion,
           });
-        } else {
-          YuyuButton({
-            text: this.submitting ? '...' : (this.targetIsOffline()
-              ? botStrings(this.lang).queueOffline
-              : botStrings(this.lang).dispatchWorkSession),
-            icon: this.targetIsOffline() ? 'clock' : 'bolt',
-            palette: this.palette,
-            textSizeIndex: this.store.textSizeIndex,
-            enabledState: this.canSubmit(),
-            onTap: (): void => { void this.submit(); },
+
+          Column({ space: 1.5 }) {
+            Text(botStrings(this.lang).quickDispatch)
+              .fontSize(scaledFont(17, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            Text(`${this.liveBot().name}${this.liveBot().handle.length > 0 ? ` · @${this.liveBot().handle}` : ''} · ${this.homeHostName()}`)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(this.palette.subtle)
+          .onClick((): void => {
+            this.closed = true;
+            this.onClose();
           });
         }
+        .width('100%')
+        .padding({ left: 20, right: 16, top: 16, bottom: 12 });
+
+        this.DispatchContent();
+        Divider().color(this.palette.line).strokeWidth(0.5);
+        Column() {
+          if (this.reviewing) {
+            YuyuButton({
+              text: this.retrying ? '...' : (this.lang === 'zh-CN' ? '再次核对' : 'Check again'),
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              enabledState: !this.retrying && this.attempt !== undefined && this.current(this.attempt!),
+              onTap: (): void => { void this.checkDispatch(); },
+            });
+          } else if (this.queuedOfflineRequest !== undefined) {
+            YuyuButton({
+              text: botStrings(this.lang).done,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => this.onClose(),
+            });
+          } else {
+            YuyuButton({
+              text: this.submitting ? '...' : (this.targetIsOffline()
+                ? botStrings(this.lang).queueOffline
+                : botStrings(this.lang).dispatchWorkSession),
+              icon: this.targetIsOffline() ? 'clock' : 'bolt',
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              enabledState: this.canSubmit(),
+              onTap: (): void => { void this.submit(); },
+            });
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 12, bottom: 18 });
+
+        // Separate zero-size sheet anchors: ArkUI overwrites earlier .bindSheet() calls on the same node.
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindSheet($$this.projectsSheetOpen, this.ProjectsSheetBuilder, {
+            height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
+          });
+        Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+          .bindSheet($$this.editorSheetOpen, this.EditorSheetBuilder, {
+            height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
+          });
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 18 });
+      .height('100%')
+      .backgroundColor(this.palette.desk);
 
-      // Separate zero-size sheet anchors: ArkUI overwrites earlier .bindSheet() calls on the same node.
-      Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
-        .bindSheet($$this.projectsSheetOpen, this.ProjectsSheetBuilder, {
-          height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
-        });
-      Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
-        .bindSheet($$this.editorSheetOpen, this.EditorSheetBuilder, {
-          height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
-        });
+      ToastOverlay({
+        palette: this.palette,
+        textSizeIndex: this.store.textSizeIndex,
+        bottomOffset: 84,
+        language: this.lang,
+      });
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.desk);
+    .height('100%');
   }
 }

@@ -7,6 +7,7 @@ import type {
   BrowserCallResult,
   BrowserToolError,
   BrowserToolName,
+  SessionBrowserEngine,
 } from '@shared/browser'
 import { BROWSER_NO_WINDOW, BROWSER_TOOL_NAMES, MAX_SESSION_TABS } from '@shared/browser'
 import {
@@ -24,6 +25,7 @@ import {
   formatBrowserTargetsText,
   type ExternalBrowserManager,
 } from './external'
+import { ExternalScreenshotHelper, type ExternalScreenshotTimings } from './external-screenshot'
 import { listTabs, tabsText } from './tabs'
 import type { CdpTargetLike } from './transport'
 import { validateLocalUploadFiles, type ValidateUploadFilesOptions } from './upload'
@@ -67,6 +69,8 @@ export interface BrowserToolsDeps {
     rawPaths: unknown,
     options?: ValidateUploadFilesOptions,
   ) => ReturnType<typeof validateLocalUploadFiles>
+  /** Optional timing overrides for external browser screenshot stall recovery (tests). */
+  externalScreenshotTimings?: ExternalScreenshotTimings
 }
 
 function isName(value: string): value is BrowserToolName {
@@ -84,10 +88,15 @@ export class BrowserTools {
   private readonly closeGeneration = new Map<string, number>()
   /** 单次文件上传待审批令牌表（消费即删除，绝不跨次复用）。 */
   private readonly pendingUploads = new Map<string, PendingUploadApproval>()
+  /** Isolated Bot work sessions permanently locked to Kettu built-in browser. */
+  private readonly isolatedSessions = new Set<string>()
+  /** Stalled-screenshot recovery and occluded capture fallback for external CDP targets. */
+  private readonly externalScreenshots: ExternalScreenshotHelper
 
   constructor(private readonly deps: BrowserToolsDeps) {
-    const useExternal = (sessionId: string): boolean =>
-      this.deps.external !== undefined && this.deps.external.engineOf(sessionId) !== 'builtin'
+    this.externalScreenshots = new ExternalScreenshotHelper(deps.externalScreenshotTimings)
+    deps.external?.setIsolationCheck((sessionId) => this.isIsolated(sessionId))
+    const useExternal = (sessionId: string): boolean => this.useExternal(sessionId)
     this.controls = new SurfaceControls({
       changed: (sessionId, state) => {
         deps.controlChanged(sessionId, state)
@@ -106,7 +115,12 @@ export class BrowserTools {
         useExternal(sessionId)
           ? (deps.external?.agentTab(sessionId) ?? null)
           : deps.views.agentTab(sessionId),
-      tabContents: (tabId) => deps.external?.tabTarget(tabId) ?? deps.views.tabContents(tabId),
+      tabContents: (tabId) => {
+        const externalTarget = deps.external?.tabTarget(tabId)
+        return externalTarget
+          ? this.externalScreenshots.observeTarget(tabId, externalTarget)
+          : deps.views.tabContents(tabId)
+      },
       load: async (sessionId, url) => {
         if (useExternal(sessionId) && deps.external) {
           // External desktop browsers render in their own window; never force-open Kettu's side panel.
@@ -145,8 +159,14 @@ export class BrowserTools {
       pointScale: (tabId) =>
         deps.external?.tabTarget(tabId) ? Promise.resolve(1) : deps.views.pointScale(tabId),
       unpinch: (tabId) => (deps.external?.tabTarget(tabId) ? null : deps.views.unpinch(tabId)),
-      steady: (tabId, capture, options) =>
-        deps.external?.tabTarget(tabId) ? capture() : deps.views.steady(tabId, capture, options),
+      steady: (tabId, capture, options) => {
+        const externalTarget = deps.external?.tabTarget(tabId)
+        if (!externalTarget) return deps.views.steady(tabId, capture, options)
+        return this.externalScreenshots.steady(tabId, externalTarget, capture, {
+          ...options,
+          log: (level, message) => deps.log(level, message),
+        })
+      },
       acted: (sessionId, at, click) => {
         if (!useExternal(sessionId)) deps.acted?.(sessionId, at, click)
       },
@@ -225,10 +245,29 @@ export class BrowserTools {
     return this.controls.answer(sessionId, outcome)
   }
 
+  private isIsolated(sessionId: string, explicitIsolated = false): boolean {
+    return (
+      explicitIsolated ||
+      this.isolatedSessions.has(sessionId) ||
+      this.deps.views.isReadOnly(sessionId)
+    )
+  }
+
+  private effectiveEngine(sessionId: string, explicitIsolated = false): SessionBrowserEngine {
+    const isolated = this.isIsolated(sessionId, explicitIsolated)
+    if (!this.deps.external) return 'builtin'
+    return this.deps.external.engineOf(sessionId, { isolated })
+  }
+
+  private useExternal(sessionId: string, explicitIsolated = false): boolean {
+    return (
+      this.deps.external !== undefined &&
+      this.effectiveEngine(sessionId, explicitIsolated) !== 'builtin'
+    )
+  }
+
   private currentControlledTab(sessionId: string): string | null {
-    const useExternal =
-      this.deps.external !== undefined && this.deps.external.engineOf(sessionId) !== 'builtin'
-    return useExternal
+    return this.useExternal(sessionId)
       ? (this.deps.external?.agentTab(sessionId) ?? null)
       : this.deps.views.agentTab(sessionId)
   }
@@ -258,6 +297,11 @@ export class BrowserTools {
     this.cdp.dialogOpened(tabId, type, accepted)
   }
 
+  /** A tab's page hit a navigation notice (such as an approved POST needing resubmission). */
+  navigationNotice(tabId: string, message: string): void {
+    this.cdp.navigationNotice(tabId, message)
+  }
+
   /** The session's page crashed or stopped responding: its call in flight fails now. */
   pageFailed(sessionId: string, kind: 'crashed' | 'unresponsive', message: string): void {
     this.cdp.pageFailed(sessionId, kind, message)
@@ -265,6 +309,7 @@ export class BrowserTools {
 
   /** A tab's page is gone: nothing more reads its events. */
   forgetTab(tabId: string): void {
+    this.externalScreenshots.forgetTab(tabId)
     this.cdp.forget(tabId)
   }
 
@@ -294,6 +339,7 @@ export class BrowserTools {
     this.controls.forget(sessionId)
     if (!this.closingByAgent.has(sessionId)) this.cdp.pageClosed(sessionId)
     this.deps.external?.forget(sessionId)
+    this.isolatedSessions.delete(sessionId)
     this.opened.delete(sessionId)
     for (const [id, pending] of this.pendingUploads) {
       if (pending.sessionId === sessionId) this.pendingUploads.delete(id)
@@ -319,6 +365,7 @@ export class BrowserTools {
     waiting?: (waiting: boolean) => void,
     allowTab?: string,
     options?: {
+      allowTabOnce?: string
       allowTarget?: string
       allowUpload?: string
       isolated?: boolean
@@ -329,7 +376,11 @@ export class BrowserTools {
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
     }
-    const isolated = options?.isolated === true || this.deps.views.isReadOnly(sessionId)
+    const isolated = this.isIsolated(sessionId, options?.isolated === true)
+    if (isolated) {
+      this.deps.external?.markIsolated(sessionId)
+      this.isolatedSessions.add(sessionId)
+    }
     if (tool === 'browser_targets') {
       return this.inspectTargets(sessionId, isolated)
     }
@@ -342,10 +393,7 @@ export class BrowserTools {
     if (this.deps.external && !isolated && this.deps.external.hasPendingSharedTabs()) {
       await this.deps.external.waitForPendingShare(sessionId)
     }
-    const external =
-      this.deps.external && this.deps.external.engineOf(sessionId) !== 'builtin'
-        ? this.deps.external
-        : null
+    const external = this.useExternal(sessionId, isolated) ? this.deps.external! : null
     if (external) {
       // Read-only / isolated Bot work sessions must never drive the user's real desktop browser.
       if (isolated) {
@@ -362,7 +410,7 @@ export class BrowserTools {
       }
       if (allowTab) external.allowTab(sessionId, allowTab, true)
       const theirs = external.userTabFor(sessionId, tool, args)
-      if (theirs) {
+      if (theirs && theirs.id !== options?.allowTabOnce) {
         return {
           error: {
             code: 'needs_allow',
@@ -379,7 +427,7 @@ export class BrowserTools {
       // The user's tabs are theirs: the agent host asks them, then sends the call again with the tab.
       if (allowTab) this.deps.views.allowTab(sessionId, allowTab, true)
       const theirs = this.deps.views.userTabFor(sessionId, tool, args)
-      if (theirs) {
+      if (theirs && theirs.id !== options?.allowTabOnce) {
         return {
           error: {
             code: 'needs_allow',

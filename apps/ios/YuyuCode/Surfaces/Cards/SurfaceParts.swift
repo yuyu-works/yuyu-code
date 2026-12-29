@@ -553,12 +553,26 @@ struct CardCanvas<Content: View>: View {
 /// Allow and Deny, the options of a question, or Open for what cannot be answered from a card.
 struct InlineAnswers: View {
   let row: SessionsSnapshot.Row
+  let allowsInline: Bool
   var height: CGFloat = 38
   var gap: CGFloat = 8
   var font: CGFloat = 15
 
+  private func matches(_ notice: PushNotice) -> Bool {
+    guard !row.itemId.isEmpty, !row.hostId.isEmpty else { return false }
+    return notice.host == row.signingHostId && notice.sessionId == row.itemId
+      && notice.requestId == row.requestId
+  }
+
   var body: some View {
-    if let notice = row.inlineNotice {
+    actions.id(row)
+  }
+
+  @ViewBuilder private var actions: some View {
+    if allowsInline, row.isCodeRequest, row.isQuestion != true,
+      let notice = row.inlineNotice, matches(notice),
+      PushNotice.allowsRemoteQuickApproval(row.command)
+    {
       HStack(spacing: gap) {
         if notice.deny != nil {
           Button(intent: DenyRequestIntent(notice)) {
@@ -570,7 +584,9 @@ struct InlineAnswers: View {
         }
       }
       .buttonStyle(.plain)
-    } else if let notice = row.questionNotice, let options = row.options {
+    } else if allowsInline, row.destructive != true, let notice = row.questionNotice,
+      matches(notice), let options = row.options
+    {
       OptionButtons(
         options: options, more: max(0, (row.optionsCount ?? 0) - options.count), notice: notice, url: row.url)
     } else {

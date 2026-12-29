@@ -153,8 +153,7 @@ enum HostActions {
     let place = project.id.split(separator: "\n", maxSplits: 1).map(String.init)
     let choices = AppGroup.container.flatMap { AppGroupFile.shareChoices(in: $0).read() }
     guard place.count == 2, let signingId = signingId(place[0]),
-      let agentId = choices?.sessions.first(where: { $0.hostId == place[0] && $0.projectName == project.name })?.agentId
-        ?? choices?.host(place[0])?.agents?.first?.id
+      let agentId = choices?.agentId(hostId: place[0], projectPath: place[1], projectName: project.name)
     else { throw Failure.gone(project.name) }
     let path = place[1]
     do {
@@ -182,7 +181,7 @@ enum HostActions {
       guard !thread.session.status.isRunning else { continue }
       for id in thread.order.reversed() {
         switch thread.byId[id] {
-        case .agent(let entry) where !entry.markdown.isEmpty: return plain(entry.markdown)
+        case .agent(let entry) where !entry.markdown.isEmpty: return plain(ReplyCard.plain(entry.markdown))
         case .user: return nil
         default: continue
         }

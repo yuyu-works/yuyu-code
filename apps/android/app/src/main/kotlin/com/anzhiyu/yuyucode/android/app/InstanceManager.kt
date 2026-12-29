@@ -5,6 +5,9 @@ import android.content.RestrictionsManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
 import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
@@ -12,7 +15,9 @@ import com.anzhiyu.yuyucode.android.system.AndroidInstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
+import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetchResult
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -96,6 +101,7 @@ class InstanceScope internal constructor(
     val pictures: PictureStore,
     val drafts: DraftStore,
     internal val newSessionDrafts: NewSessionDrafts,
+    internal val fileEditorDrafts: FileEditorDraftStore,
     val pendingBotShares: PendingBotShareStore,
     val siteIcons: SiteIconStore,
     val accountAvatars: AccountAvatarStore,
@@ -107,6 +113,13 @@ class InstanceScope internal constructor(
     val teams: ServerTeams?,
     private val pinnedClient: OkHttpClient?,
 ) {
+    internal var routineDrafts by mutableStateOf(RoutineTextDrafts())
+
+    internal fun clearRoutineDrafts() {
+        routineDrafts.clear()
+        routineDrafts = RoutineTextDrafts()
+    }
+
     /** Reads and shows this server's teams until it is cancelled. */
     suspend fun followTeams() {
         teams?.follow(ServerTeams.Line(account, accountFetcher))
@@ -154,6 +167,7 @@ private class ServerStores(
     val pictures: PictureStore,
     val drafts: DraftStore,
     val newSessionDrafts: NewSessionDrafts,
+    val fileEditorDrafts: FileEditorDraftStore,
     val pendingBotShares: PendingBotShareStore,
     /** The sign-in to a company server, whose refresh token must never be used by two at once. */
     val companySession: CompanySession?,
@@ -164,6 +178,7 @@ private class ServerStores(
         pictures.stopWriting()
         drafts.stopWriting()
         newSessionDrafts.store.stopWriting()
+        fileEditorDrafts.clearAll()
         pendingBotShares.close()
         companySession?.close()
     }
@@ -330,6 +345,7 @@ class InstanceManager(
                     sharingLimit = { InstanceStorageLayout.allPicturesDirs(context.cacheDir) },
                 ),
                 drafts = DraftStore(layout.draftsDir),
+                fileEditorDrafts = FileEditorDraftStore(File(layout.noBackupRoot, "file_editor_drafts")),
                 newSessionDrafts = NewSessionDraftStore(layout.newSessionDraftsDir).let { store ->
                     NewSessionDrafts(
                         store = store,
@@ -481,11 +497,12 @@ class InstanceManager(
         )
 
         val guardedRelayFetcher = InstanceEgressGuard.wrapFetcher(
-            delegate = AccountService.defaultFetcher,
+            delegate = RelayRegionService.defaultFetcher,
             category = EgressCategory.RELAY,
             instanceProvider = instanceProvider,
             policyProvider = policyProvider,
         )
+        val relayPrefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         val desktopPrefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
         val consentKey = "remoteDesktopSponsorApproval.v1"
         val regions = RelayRegionService(
@@ -501,6 +518,8 @@ class InstanceManager(
             rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
             accountSession = { account.sessionGeneration },
             initialPreference = initialRelayPreferenceProvider(),
+            readRelayRest = { relayPrefs.getString("relayRest", null) },
+            writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },
             initialOfficialOnly = initialOfficialOnlyProvider(),
             allowActivation = { policyProvider().allowOfficialRelay },
         )
@@ -519,6 +538,7 @@ class InstanceManager(
             pictures = stores.pictures,
             drafts = stores.drafts,
             newSessionDrafts = stores.newSessionDrafts,
+            fileEditorDrafts = stores.fileEditorDrafts,
             pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,

@@ -1001,6 +1001,21 @@ struct KeyboardBottomPadding: ViewModifier {
   }
 }
 
+/// Lets a list over `.safeAreaInset(edge: .bottom)` take its new inset at once as the keyboard goes.
+///
+/// Animating it, SwiftUI draws the list cut short at the inset, then gives it its full height a frame
+/// before the inset is back: a thread at its end drops by the composer's height and comes back.
+/// The composer still moves with the keyboard.
+struct KeyboardDismissUnanimated: ViewModifier {
+  let observer: KeyboardInsetObserver
+
+  func body(content: Content) -> some View {
+    content.transaction(value: observer.isVisible) { transaction in
+      if !observer.isVisible { transaction.animation = nil }
+    }
+  }
+}
+
 /// Invokes `onShow` once whenever the tracked keyboard transitions from hidden to visible, without
 /// subscribing the enclosing screen body to frame-by-frame inset updates.
 struct KeyboardShowFollow: View {

@@ -52,6 +52,14 @@ test('a request or a failure is shown before the tasks left', () => {
   assert.equal(shown({ lastTurn: { reason: 'limit', endedAt: 5 }, stillRunning: left(1) }), 'idle');
 });
 
+test('the sub-session menu agrees with the number of requests', () => {
+  const one = session({ permissionCount: 1 });
+  const two = session({ id: 'other', permissionCount: 1 });
+  assert.equal(panelSubSessionsDisplay([one], 'en').text, '1 needs you');
+  assert.equal(panelSubSessionsDisplay([one, two], 'en').text, '2 need you');
+  assert.equal(panelSubSessionsDisplay([one, two], 'zh-CN').text, '2 个等你处理');
+});
+
 test('a session that waits on tasks is not counted as running', () => {
   const waits = session({ stillRunning: left(1) });
   const holds = session({ ...held, stillRunning: left(1) });
@@ -93,9 +101,71 @@ test('a turn held open has not ended yet, and one the user stopped says nothing'
   assert.equal(turnNotice(runs, session({ permissionCount: 1 })), null);
 });
 
+test('a session that only started has finished nothing, and one that fails to start says so', () => {
+  const starts = session({ status: 'starting', lastTurn: null, stillRunning: null });
+  assert.equal(turnNotice(starts, session({ lastTurn: null, stillRunning: null })), null);
+  assert.equal(turnNotice(session({ status: 'starting', lastTurn: undefined }), session({ lastTurn: undefined })), null);
+  assert.equal(turnNotice(starts, session({ status: 'closed', lastTurn: null })), null);
+  assert.equal(turnNotice(starts, session({ status: 'failed', lastTurn: null })), 'failed');
+  assert.equal(turnNotice(starts, session({ attention: 'error', lastTurn: null })), 'failed');
+  // Its first turn may be over by the time the app hears of it again.
+  assert.equal(turnNotice(starts, session()), 'finished');
+  const runs = session({ status: 'running', lastTurn: null });
+  assert.equal(turnNotice(starts, runs), null);
+  assert.equal(turnNotice(runs, session()), 'finished');
+});
+
+test('an older session that starts again does not finish its last turn twice', () => {
+  const starts = session({ status: 'starting' });
+  assert.equal(turnNotice(starts, session()), null);
+  assert.equal(turnNotice(starts, session({ stillRunning: left(1) })), null);
+  const erred = { lastTurn: { reason: 'error', endedAt: 1 } };
+  assert.equal(turnNotice(session({ status: 'starting', ...erred }), session(erred)), null);
+  assert.equal(turnNotice(starts, session({ lastTurn: { reason: 'end_turn', endedAt: 9 } })), 'finished');
+});
+
 test('the words are those of the desktop and iPhone', () => {
   assert.equal(repliedText(1, 'en'), 'Replied, 1 background task still running');
   assert.equal(repliedText(2, 'en'), 'Replied, 2 background tasks still running');
   assert.equal(repliedText(2, 'zh-CN'), '本轮已回复，还有 2 个后台任务');
   assert.equal(repliedText(undefined, 'zh-CN'), '本轮已回复，还在等后台任务');
+});
+
+test('host attention parser reads session notices and gates old hosts cleanly', async () => {
+  const mod = await import('../main/ets/model/SessionWork.ts');
+  assert.equal(typeof mod.parseHostAttentionEvent, 'function');
+  assert.equal(typeof mod.hostSupportsAttentionEvents, 'function');
+
+  assert.deepEqual(mod.parseHostAttentionEvent({
+    type: 'attention',
+    attention: {
+      kind: 'turn-ended',
+      sessionId: 's1',
+      title: 'Fix bug',
+      body: 'Edited 2 files',
+      soundScenario: 'bot',
+    },
+  }), {
+    kind: 'turn-ended',
+    sessionId: 's1',
+    title: 'Fix bug',
+    body: 'Edited 2 files',
+    soundScenario: 'bot',
+  });
+  assert.equal(mod.parseHostAttentionEvent({
+    type: 'attention',
+    attention: { kind: 'plan-limit', agentId: 'claude-code', title: 'Limit', body: '90%' },
+  }), null);
+  assert.equal(mod.parseHostAttentionEvent({ type: 'other', attention: {} }), null);
+
+  assert.equal(mod.hostSupportsAttentionEvents('0.1.107', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('v0.0.10', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.17', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.18', false), true);
+  assert.equal(mod.hostSupportsAttentionEvents('v0.2.18+build', false), true);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.18-beta.1', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.0.9', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents(undefined, false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.0.9', true), true);
 });

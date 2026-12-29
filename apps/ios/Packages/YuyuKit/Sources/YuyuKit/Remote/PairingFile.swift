@@ -9,8 +9,22 @@ struct PairingFile: Sendable {
     let publicKey: Data?
     let pairing: UUID
 
-    init(_ host: KnownHost, pairing: UUID) throws {
-      bytes = try JSONEncoder().encode(host)
+    init(_ host: KnownHost, pairing: UUID, updating previous: Entry? = nil) throws {
+      var encoded = try JSONEncoder().encode(host)
+      if let previous, let open = previous.bytes.firstIndex(of: UInt8(ascii: "{")),
+        let close = previous.bytes.lastIndex(of: UInt8(ascii: "}")), open < close
+      {
+        // Preserve future fields byte for byte. A known optional field may have been cleared.
+        encoded.removeLast()
+        for field in PairingFile.elements(previous.bytes[(open + 1)..<close]) {
+          guard let name = PairingFile.fieldName(field) else { throw CocoaError(.fileReadCorruptFile) }
+          if KnownHost.knowsField(name) { continue }
+          encoded.append(UInt8(ascii: ","))
+          encoded.append(field)
+        }
+        encoded.append(UInt8(ascii: "}"))
+      }
+      bytes = encoded
       self.host = host
       publicKey = host.publicKey
       self.pairing = pairing
@@ -42,9 +56,7 @@ struct PairingFile: Sendable {
 
     var list: Range<Int>?
     for field in Self.elements(data[(start + 1)..<end]) {
-      guard let colon = field.firstIndex(of: UInt8(ascii: ":")),
-        (try? JSONDecoder().decode(String.self, from: field[..<colon])) == "hosts"
-      else { continue }
+      guard Self.fieldName(field) == "hosts" else { continue }
       guard list == nil, let open = field.firstIndex(of: UInt8(ascii: "[")),
         let close = field.lastIndex(of: UInt8(ascii: "]")), open < close
       else { return nil }
@@ -58,6 +70,24 @@ struct PairingFile: Sendable {
     entries = parts.map { bytes in
       previous.first { $0.bytes == bytes } ?? Entry(bytes: bytes)
     }
+  }
+
+  /// A colon inside a future key belongs to the name, not the separator.
+  private static func fieldName(_ field: Data) -> String? {
+    var escaped = false
+    var quoted = false
+    for index in field.indices {
+      let byte = field[index]
+      if escaped {
+        escaped = false
+      } else if quoted && byte == UInt8(ascii: "\\") {
+        escaped = true
+      } else if byte == UInt8(ascii: "\"") {
+        if quoted { return try? JSONDecoder().decode(String.self, from: field[...index]) }
+        quoted = true
+      }
+    }
+    return nil
   }
 
   /// Only unquoted commas at the current level separate fields or array elements.

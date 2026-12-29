@@ -20,6 +20,12 @@ export interface DesktopStrings {
   rdBadge: string;
   rdHint: string;
   rdNode: string;
+  switchNode: string;
+  automatic: string;
+  nodeInUse: string;
+  directNoNode: string;
+  switchFailed: string;
+  returnNode: string;
   title: string;
   entry: string;
   offline: string;
@@ -73,7 +79,9 @@ export interface DesktopStrings {
   codec: string;
   zoom: string;
   limited: string;
+  displayWaiting: string;
   asleep: string;
+  privacyUncovered: string;
   compatibility: string;
 }
 
@@ -99,6 +107,12 @@ const EN_DESKTOP: DesktopStrings = {
   rdBadge: 'Sponsor · Remote Desktop',
   rdHint: 'Available to signed-in users when direct and P2P connections fail.',
   rdNode: 'Eligible desktop node',
+  switchNode: 'Switch node',
+  automatic: 'Automatic',
+  nodeInUse: 'In use',
+  directNoNode: 'Connected directly. No node is needed.',
+  switchFailed: 'Couldn’t switch nodes.',
+  returnNode: 'Return to %s',
   title: 'Remote Desktop',
   entry: 'View and control this computer',
   offline: 'Reconnect to this computer before opening its desktop.',
@@ -152,7 +166,9 @@ const EN_DESKTOP: DesktopStrings = {
   codec: 'Video',
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
+  displayWaiting: 'Waiting for a picture from this display…',
   asleep: 'Wake the display on the computer.',
+  privacyUncovered: 'Couldn’t cover %s’s screen. People nearby can still see it.',
   compatibility: 'Using compatibility video mode.',
 };
 
@@ -178,13 +194,19 @@ const ZH_DESKTOP: DesktopStrings = {
   rdBadge: '赞助 · 可传远程桌面',
   rdHint: '直连和 P2P 失败后使用，登录即可。',
   rdNode: '获批画面节点',
+  switchNode: '切换节点',
+  automatic: '自动',
+  nodeInUse: '使用中',
+  directNoNode: '现在是直连，用不上节点',
+  switchFailed: '未能切换节点。',
+  returnNode: '返回%s',
   title: '远程桌面',
   entry: '查看和控制这台电脑',
   offline: '请先重新连接这台电脑，再打开远程桌面。',
   unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
   install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
   enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
-  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与 App 保护覆盖），然后重试。',
+  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
   reconnecting: '正在重连…',
@@ -231,7 +253,9 @@ const ZH_DESKTOP: DesktopStrings = {
   codec: '画面',
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
+  displayWaiting: '正在等待这块显示器的画面…',
   asleep: '请唤醒电脑显示器。',
+  privacyUncovered: '没能盖住 %s 的屏幕，旁边的人还看得到。',
   compatibility: '已切换到兼容视频模式。',
 };
 
@@ -256,6 +280,13 @@ export interface DesktopControlsStrings {
   disconnect: string;
   rotate: string;
   viewOnly: string;
+  privacyScreen: string;
+  privacyScreenRestricted: string;
+  voice: string;
+  voicePreview: string;
+  voiceRetry: string;
+  voiceSend: string;
+  voiceCheck: string;
   display: string;
   fit: string;
   touch: string;
@@ -305,6 +336,13 @@ const EN_CONTROLS: DesktopControlsStrings = {
   disconnect: 'Disconnect',
   rotate: 'Rotate screen',
   viewOnly: 'View only',
+  privacyScreen: 'Privacy screen',
+  privacyScreenRestricted: 'Only the device in control can uncover the screen',
+  voice: 'Voice input',
+  voicePreview: 'Preview before sending to computer',
+  voiceRetry: 'Retry',
+  voiceSend: 'Send',
+  voiceCheck: 'Check the computer before sending again. Some text may have arrived.',
   display: 'Switch display',
   fit: 'Fit screen',
   touch: 'Touch',
@@ -355,6 +393,13 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   disconnect: '断开',
   rotate: '旋转屏幕',
   viewOnly: '仅观看',
+  privacyScreen: '隐私屏',
+  privacyScreenRestricted: '正在控制的那台设备才能撤掉隐私屏',
+  voice: '说话',
+  voicePreview: '发送到电脑前预览',
+  voiceRetry: '重录',
+  voiceSend: '发送',
+  voiceCheck: '文字可能已部分输入，请先查看电脑再决定是否重发。',
   display: '换显示器',
   fit: '适合屏幕',
   touch: '屏幕触控',

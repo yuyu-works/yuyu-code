@@ -1,11 +1,26 @@
 // Which Bot sessions go on after a restart, in what order and with what words.
 
-import { type Bot, type BotGrantLevel, type BotRequest, compareBotQueue } from '@shared/bots'
-import type { FromSession, SessionInterrupted, StopReason } from '@shared/thread'
+import {
+  BOT_TERMINAL_STATUSES,
+  type Bot,
+  type BotGrantLevel,
+  type BotRequest,
+  compareBotQueue,
+} from '@shared/bots'
+import type {
+  FromSession,
+  SessionInterrupted,
+  SessionInterruptedReason,
+  StopReason,
+} from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
 import { t } from '../i18n'
+import type { WorkSessionUpdate } from './manager-state'
+import { resumeArrived } from './remote-resume'
+import { runnerWasCut } from './request-times'
 import { hostOutdated } from './webhook-fields'
+import { plannedLimitContinueAt } from './work-state'
 
 /** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
 export function isReleased(request: BotRequest): boolean {
@@ -26,6 +41,25 @@ export function updateTurnFailureError(update: {
   if (update.lastTurnReason === 'failed') return 'Turn failed.'
   if (update.status === 'failed') return 'Session failed.'
   return null
+}
+
+/** Classifies a cut-work session probe into working, settled, or cut off. */
+export function evaluateCutProbe(
+  request: BotRequest,
+  update: WorkSessionUpdate,
+  hasOpenChildWork: boolean,
+): 'working' | 'settle' | 'cut_off' {
+  const plannedContinue = plannedLimitContinueAt(update) !== null
+  const failed = !plannedContinue && updateTurnFailureError(update) !== null
+  const working =
+    update.status === 'running' ||
+    update.status === 'starting' ||
+    update.status === 'awaiting_permission' ||
+    (!failed && update.workPending === true)
+  if (working) return 'working'
+  if (plannedContinue || update.lastTurnReason === 'cancelled') return 'settle'
+  if (!failed && hasOpenChildWork) return 'settle'
+  return turnWasCut(request, update, failed) ? 'cut_off' : 'settle'
 }
 
 /** 重启后本机自动恢复中断 bot_work 任务的默认最大并发数，避免冷启动瞬间打满 CPU/内存诱发二次 OOM。 */
@@ -142,4 +176,88 @@ export function resumeFromOutside(
     access: level === 'read' ? 'ask' : (asker.access ?? 'act'),
     bot: { id: bot.id, name: bot.name, avatar: bot.avatar, level },
   }
+}
+
+/** A retry can finish before the home hears from the runner again. Its end and the
+ * home's cut time are readings of different clocks, even after a restart. */
+export function hasRetryResult(update: WorkSessionUpdate): boolean {
+  const failed = updateTurnFailureError(update) !== null
+  return (
+    (update.status === 'ready' ||
+      update.status === 'closed' ||
+      update.status === 'failed' ||
+      update.status === 'auth_required') &&
+    update.interrupted == null &&
+    update.permissionCount === 0 &&
+    (failed || (update.workPending !== true && update.lastTurnEndedAt != null))
+  )
+}
+
+/** A home clock can locate a local interruption only. A remote runner must report its own. */
+export function turnWasCut(
+  request: BotRequest,
+  update: WorkSessionUpdate,
+  failed: boolean,
+): boolean {
+  if (request.targetHostId !== null) return runnerWasCut(request, update)
+  const ended = update.lastTurnEndedAt
+  return (
+    failed ||
+    update.interrupted != null ||
+    ended === null ||
+    (ended !== undefined &&
+      request.cutAt !== undefined &&
+      ended < request.cutAt &&
+      (request.status === 'running' || isQueuedResume(request)))
+  )
+}
+
+/** Classify a reconnect probe before scheduling any automatic continuation. */
+export function classifyCutProbe(
+  request: BotRequest,
+  update: WorkSessionUpdate,
+  bot: Bot | undefined,
+  hasOpenChildWork: () => boolean,
+):
+  | { kind: 'settle' }
+  | {
+      kind: 'wait_user'
+      requireUser: boolean
+      waitingBackground: boolean
+      interruptedReason: SessionInterruptedReason | null
+    }
+  | {
+      kind: 'auto_resume'
+      waitingBackground: boolean
+      interruptedReason: SessionInterruptedReason | null
+    } {
+  if (
+    BOT_TERMINAL_STATUSES.has(request.status) ||
+    request.archivedAt !== null ||
+    update.archivedAt != null ||
+    (request.remoteRetry && hasRetryResult(update))
+  ) {
+    return { kind: 'settle' }
+  }
+  resumeArrived(request, update)
+  if (
+    request.cutAt === undefined ||
+    evaluateCutProbe(request, update, hasOpenChildWork()) !== 'cut_off'
+  ) {
+    return { kind: 'settle' }
+  }
+  const sessionInterrupted = update.interrupted ?? null
+  const requireUser = continuesOnlyByUser(sessionInterrupted)
+  const waitingBackground = sessionInterrupted?.waitingBackground === true
+  const interruptedReason = sessionInterrupted?.reason ?? null
+  const waitForUser =
+    !bot ||
+    requireUser ||
+    bot.paused ||
+    !request.sessionId ||
+    (interruptedReason !== 'update' && isResumedOut(request))
+  if (waitForUser) {
+    return { kind: 'wait_user', requireUser, waitingBackground, interruptedReason }
+  }
+  return { kind: 'auto_resume', waitingBackground, interruptedReason }
 }

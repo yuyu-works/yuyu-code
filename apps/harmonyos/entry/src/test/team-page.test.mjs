@@ -311,13 +311,14 @@ test('the members page has the devices that wait for the user first, and none th
       '邀请、改角色、停用和移出，到电脑或网页上操作。');
     assert.equal(text.includes('等待核准的设备 1 phone 唐棠的手机 用网页链接加入 · 2 分钟前'), isManager, text);
     if (isManager) {
-      assert.equal(labels(page).length, 1);
+      assert.equal(labels(page).length, 2);
+      assert.equal(labels(page).at(-1), '退出团队');
       const opened = [];
       page.onOpenWaiting = (id) => opened.push(id);
       press(page, '唐棠的手机');
       assert.deepEqual(opened, [requestId]);
     } else {
-      assert.deepEqual(labels(page), []);
+      assert.deepEqual(labels(page), ['退出团队']);
       hasNot(text, '等待核准的设备', '唐棠的手机', '用网页链接加入');
     }
   }

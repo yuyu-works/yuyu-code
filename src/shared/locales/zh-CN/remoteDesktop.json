@@ -26,9 +26,14 @@
     "reconnect": "重新连接",
     "disconnect": "断开",
     "readOnly": "只读",
+    "privacyScreen": "隐私屏",
+    "privacyScreenHint": "盖住 {{host}} 的屏幕，旁边的人看不到",
+    "privacyScreenRestricted": "正在控制的那台设备才能撤掉",
+    "privacyScreenFailed": "没能盖住 {{host}} 的屏幕，旁边的人还看得到。",
     "controlling": "控制中",
     "captureShortcuts": "捕获快捷键",
     "captureShortcutsHint": "将 Cmd/Ctrl+W、Tab、Esc 等系统快捷键转发至远端电脑",
+    "shortcutAccess": "给了辅助功能权限，⌘Tab 这类快捷键也能送过去。",
     "more": "更多",
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",
@@ -146,6 +151,7 @@
       "active": "Kettu 未能关闭它。它结束后，画面会自动出现。"
     },
     "closed": {
+      "user_disconnected": "你断开了远程桌面。",
       "host_disconnected": "宿主机已断开远程桌面连接。",
       "kicked_by_owner": "宿主机所有者已终止本次连接。",
       "plugin_stopped": "宿主机上的远程桌面辅助进程已停止。",

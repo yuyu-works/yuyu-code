@@ -3,6 +3,7 @@ export interface DecoderStatus {
   width: number;
   height: number;
   rendered: number;
+  completed: number;
   needsKeyframe: boolean;
   unavailable: boolean;
 }
@@ -14,6 +15,8 @@ export interface VideoDecoder {
 }
 
 export function createDecoder(surfaceId: string): VideoDecoder;
+
+export function createDeviceDecoder(surfaceId: string, hevc: boolean): VideoDecoder;
 
 export interface PeerEvent {
   type: string;

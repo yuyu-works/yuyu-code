@@ -12,14 +12,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
-import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { openProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostWords } from '@renderer/lib/host-words'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { StateDetailText, StateRow, TrayButton } from '../tray-state'
-import { TurnDots } from '../turn-dots'
+import { WaitDots } from '../turn-dots'
 import { WORKTREE_ICON } from './worktree-icon'
 
 // How often the setup output is read while it runs and is shown.
@@ -122,7 +122,7 @@ function PreparingRow({ sessionId, creating }: { sessionId: string; creating: bo
         tone="neutral"
         live
         data-state="worktree-preparing"
-        mark={<TurnDots phase="working" slower={1.5} className="ks-row__dots" />}
+        mark={<WaitDots slower={1.5} className="ks-row__dots" />}
         title={title}
         note={last ? <span className="ks-row__mono">{last}</span> : undefined}
         said={last}
@@ -223,7 +223,7 @@ function SetupFailedRow({
                   id: 'limit',
                   label: t('worktree.changeLimit'),
                   variant: 'ghost' as const,
-                  onPress: () => openWorktreeSettings(project),
+                  onPress: () => openProjectSettings(project, 'worktrees'),
                 },
               ]
             : []),
@@ -241,7 +241,7 @@ function SetupFailedRow({
             main: true,
             disabled: busy !== null || kept,
             onPress: () => run('retry'),
-            lead: busy === 'retry' && <TurnDots phase="working" className="ks-row__dots" />,
+            lead: busy === 'retry' && <WaitDots className="ks-row__dots text-current" />,
           },
         ]}
         details={

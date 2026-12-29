@@ -24,6 +24,29 @@ Launch with the built-in offline demo host (Debug builds only):
 adb shell am start -n com.anzhiyu.yuyucode.android/com.anzhiyu.yuyucode.android.launcher.DefaultIcon --ez kettu_demo true
 ```
 
+### Offline sharing drawer
+
+On a fresh offline emulator, launch a Debug or benchmark build with any of the 34
+`id` values from [the sharing cases](../yuyu-kit/src/test/resources/share-page-cases.json).
+The drawer uses synthetic data. Copy, Send, Open and Settings never touch the
+clipboard, other apps or a computer. Tap the background after dismissing to reopen it.
+
+```sh
+adb shell am start -S -n com.anzhiyu.yuyucode.android/.launcher.DefaultIcon --es yuyu_share_case code-watch
+adb shell am start -S -n com.anzhiyu.yuyucode.android/.launcher.DefaultIcon --es yuyu_share_case private-auto --es yuyu_share_tap c
+```
+
+The optional tap runs once after a second. Use `p` for Private, `c` for Access code,
+or `g` for Public. Live examples simulate a 400 ms reply. From `public-auto-watch`,
+drag across Access code to Private and hold, then release. Drag back and cancel
+the confirmation. Check `code-watch` in dark mode and `new-two` and `changing`
+in both languages with large text, landscape and a tablet. Scroll to the last action
+and use Back to dismiss. Release builds ignore both extras.
+
+```sh
+./gradlew :yuyu-kit:test --tests '*SharePageTest*' --tests '*ShareRequestTest*'
+```
+
 ### Pairing lifecycle tests
 
 Use a fresh, disposable Android emulator with outbound networking blocked and loopback
@@ -133,13 +156,22 @@ and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints th
 `host-messages.mjs` writes the words for what a computer sends into the iPhone kit, from where the
 build of `yuyu-kit` copies them.
 
+The Android sync uses the checked-in Kotlin table, including Yuyu Code's translations.
+Use `node ../../tools/yuyu/android-strings.mjs --check` to check branding and
+`node tools/l10n/check-zh.mjs` to find missing Chinese keys. The upstream generator
+accepts a local iOS source directory and `--check` to compare unbranded output.
+
 ## Texts with a Count
 
-Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. CI refuses a text without one, and a count put into a text by hand:
+Pass the count to `YuyuStrings.tf`, and give a text that reads differently for one its form in `app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt`. Check for missing forms and manually interpolated counts with the following command.
 
 ```sh
 node tools/l10n/check-counts.mjs
 ```
+
+## A Computer's Times
+
+The times a computer sends are its own clock's, which may be minutes off the phone's. `HostUiState.clockOffsetMs` is the difference, read from session snapshots. Read such a time with `phoneTime()` before it is compared with now, or compare it with `hostNow()`. A request to confirm a device says how long it has left instead (`DiscoveryConfirm.endsAt`).
 
 ## Terminals
 

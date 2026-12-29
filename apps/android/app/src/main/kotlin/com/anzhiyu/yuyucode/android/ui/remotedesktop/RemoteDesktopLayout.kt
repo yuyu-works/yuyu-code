@@ -211,6 +211,19 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput): RemoteDesktop
     )
 }
 
+/** The shared column of notices, before the top inset and latency label are applied. */
+internal fun bannerBounds(input: RemoteDesktopLayoutInput, layout: RemoteDesktopLayout, panelOpen: Boolean): Rect {
+    val aside = panelOpen && (layout.sideways || input.tablet)
+    // Without a side panel the existing 480 dp column includes its two 12 dp margins.
+    val gutter = if (layout.sideways) input.width - layout.toolbar.left else 0f
+    val left = if (aside) layout.clear.left else gutter
+    val right = if (aside) layout.panel.left else input.width - gutter
+    val room = (right - left).coerceAtLeast(0f)
+    val width = min(if (aside) 480f else 456f, (room - 24f).coerceAtLeast(0f))
+    val x = left + (room - width) / 2
+    return Rect(x, layout.clear.top, x + width, layout.clear.bottom)
+}
+
 /** The part of a mouse key's [target] that is drawn. */
 internal fun drawnMouseKey(control: RemoteDesktopControl, target: Rect): Rect {
     val size = if (control == RemoteDesktopControl.WHEEL) {

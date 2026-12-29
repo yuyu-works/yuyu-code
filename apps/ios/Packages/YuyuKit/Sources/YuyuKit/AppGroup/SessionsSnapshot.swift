@@ -26,6 +26,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     public var platform: String?
     /// 摘要行是否为终端命令，决定是否使用等宽字体与终端图标。
     public var isCommand: Bool?
+    /// True when `line` names a file path or address rather than free-form agent copy.
+    public var isFile: Bool?
     /// 运行中会话的计划已完成步数与总步数。
     public var planDone: Int?
     public var planTotal: Int?
@@ -164,10 +166,59 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
 
     public var id: String { "\(hostId)/\(isTask ? "task/" : "")\(itemId)" }
 
-    /// 构造供桌面小组件内联审批使用的 `PushNotice`，缺少安全审批字段时返回 nil。
+    /// Whether `line` names a command, file path, or address that must be shown whole before Allow
+    /// is offered on a Home Screen widget.
+    public var isCodeRequest: Bool { isCommand == true || isFile == true }
+
+    /// What a request is about: the agent's words, the question, else what it does.
+    public func requestHeading(
+      runCommand: String = "Run a command",
+      waitingForYou: String = "Waiting for you"
+    ) -> String {
+      if let ask, !ask.isEmpty { return ask }
+      if isTask { return line ?? title }
+      return line.map { isQuestion == true || isCommand != true ? $0 : runCommand } ?? waitingForYou
+    }
+
+    /// The command or file under `heading`; nil when there is no line or `heading` repeats it.
+    public func requestCommand(heading: String) -> String? {
+      guard waits, !isTask, isQuestion != true, let line, !line.isEmpty, line != heading else { return nil }
+      return line
+    }
+
+    /// Layout fit for a Home Screen widget slot. Non-code requests have no command to clip and
+    /// count as whole; code requests without a displayable line never count as whole.
+    public func commandFit(
+      heading: String, maxLines: Int, availableWidth: Double
+    ) -> AskedSubject.CardCommandFit {
+      guard isCodeRequest else {
+        return AskedSubject.CardCommandFit(fitsWhole: true, lines: 1)
+      }
+      guard let command = requestCommand(heading: heading) else {
+        return AskedSubject.CardCommandFit(fitsWhole: false, lines: 1)
+      }
+      return AskedSubject.cardCommandFit(
+        command,
+        maxLines: maxLines,
+        availableWidth: availableWidth,
+        isCommand: isCommand == true,
+        fontSize: AskedSubject.CardCommandFit.widgetFontSize)
+    }
+
+    /// 构造供桌面小组件内联审批使用的 `PushNotice`，缺少安全审批字段或命令未完整展示时返回 nil。
     public var inlineNotice: PushNotice? {
-      guard waits, !isTask, let signingHostId, !signingHostId.isEmpty,
-        let requestId, !requestId.isEmpty, let allowOptionId, !allowOptionId.isEmpty
+      inlineNotice(
+        heading: requestHeading(),
+        maxLines: 3,
+        availableWidth: AskedSubject.CardCommandFit.widgetMediumWidth)
+    }
+
+    /// Returns an inline approval `PushNotice` only when this widget slot can show the entire
+    /// command or file path at a readable size.
+    public func inlineNotice(heading: String, maxLines: Int, availableWidth: Double) -> PushNotice? {
+      guard waits, !isTask, destructive != true, let signingHostId, !signingHostId.isEmpty,
+        let requestId, !requestId.isEmpty, let allowOptionId, !allowOptionId.isEmpty,
+        commandFit(heading: heading, maxLines: maxLines, availableWidth: availableWidth).fitsWhole
       else { return nil }
       return PushNotice(
         host: signingHostId,
@@ -178,7 +229,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
         agentId: agentId,
         requestId: requestId,
         allow: allowOptionId,
-        deny: denyOptionId)
+        deny: denyOptionId,
+        requestText: LiveActivityFeedback.normalizeText(line))
     }
 
     /// The question a tap on one of `options` answers, by the option's place in the list.
@@ -188,7 +240,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
       else { return nil }
       return PushNotice(
         host: signingHostId, hostName: hostName ?? "", tag: "widget:\(itemId):\(requestId)", kind: .permission,
-        sessionId: itemId, agentId: agentId, requestId: requestId)
+        sessionId: itemId, agentId: agentId, requestId: requestId,
+        requestText: LiveActivityFeedback.normalizeText(line))
     }
 
     public init(
@@ -230,6 +283,8 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public var needs: Int
   /// 正在运行中的会话或任务数量。
   public var running: Int
+  /// Full computer totals before limiting the rows shown in the widget.
+  public private(set) var runningByHost: [String: Int]?
   /// 按“待处理（最新在前）→ 运行中（最新开始在前）”排序的条目列表。
   public var rows: [Row]
   /// 当前在线电脑数，用于 Large 看板底栏。
@@ -256,12 +311,13 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public static let shown = 10
 
   public init(
-    needs: Int = 0, running: Int = 0, rows: [Row] = [],
+    needs: Int = 0, running: Int = 0, runningByHost: [String: Int]? = nil, rows: [Row] = [],
     onlineHosts: Int? = nil, finishedToday: Int? = nil, syncedAt: Double? = nil,
     hostNames: [String: String]? = nil
   ) {
     self.needs = needs
-    self.running = running
+    self.runningByHost = runningByHost
+    self.running = runningByHost?.values.reduce(0, +) ?? running
     self.rows = Self.ordered(rows)
     self.onlineHosts = onlineHosts
     self.finishedToday = finishedToday
@@ -273,6 +329,7 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
   public func filtered(hostId: String?) -> SessionsSnapshot {
     guard let hostId, !hostId.isEmpty else { return self }
     var shown = narrowed { $0.hostId == hostId }
+    if let running = runningByHost?[hostId] { shown.running = running }
     shown.bots = bots?.filter { $0.hostId == hostId }
     shown.projects = projects?.filter { $0.hostId == hostId }
     return shown
@@ -308,6 +365,33 @@ public struct SessionsSnapshot: Codable, Hashable, Sendable {
     }
     return map.map { (id: $0.key, name: $0.value) }.sorted {
       $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+    }
+  }
+
+  /// Work on one computer, before the widget picks its visible rows. Home already groups
+  /// descendants under their parent. Bot conversations and jobs live outside that tree.
+  public struct ComputerActivity {
+    public let running: Int
+    public private(set) var runningBots: [SessionSummary] = []
+    public private(set) var finishedBotsToday = 0
+
+    public init(
+      nodes: some Sequence<HomeTreeNode>, summaries: [String: SessionSummary], startOfDayMs: Double,
+      isArchivedChat: (SessionSummary) -> Bool, isWaiting: (String) -> Bool = { _ in false }
+    ) {
+      for summary in summaries.values where summary.origin == .botMain || summary.origin == .botWork {
+        guard let bucket = SessionsSnapshot.classifyBotSession(summary, startOfDayMs: startOfDayMs),
+          bucket == .running || bucket == .finishedToday,
+          summary.parentId == nil || !HomeTreeBuilder.isArchived(summary.id, summaries: summaries),
+          summary.origin != .botMain || !isArchivedChat(summary)
+        else { continue }
+        if bucket == .running {
+          if !isWaiting(summary.id) { runningBots.append(summary) }
+        } else {
+          finishedBotsToday += 1
+        }
+      }
+      running = nodes.count(where: \.running) + runningBots.count
     }
   }
 

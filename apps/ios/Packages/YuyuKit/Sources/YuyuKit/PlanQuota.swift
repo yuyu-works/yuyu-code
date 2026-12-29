@@ -190,7 +190,7 @@ extension [PlanLimit] {
 
 /// How plan accounts are ordered.
 public enum QuotaSort: String, CaseIterable, Sendable {
-  case risk, reset, name, custom
+  case risk, reset, name, custom, expiry
 
   /// What the order looks at of a card.
   public struct Card: Sendable {
@@ -201,7 +201,15 @@ public enum QuotaSort: String, CaseIterable, Sendable {
     /// Where a card with no windows goes: a failed one first, then one that never reported.
     public var emptyRank: Int
 
-    public init(key: String, name: String, tier: String, windows: [QuotaWindow], emptyRank: Int) {
+    public var risk: SubscriptionRisk
+    public var day: String?
+
+    public init(
+      key: String, name: String, tier: String, windows: [QuotaWindow], emptyRank: Int,
+      risk: SubscriptionRisk = .other, day: String? = nil
+    ) {
+      self.risk = risk
+      self.day = day
       self.key = key
       self.name = name
       self.tier = tier
@@ -244,6 +252,8 @@ public enum QuotaSort: String, CaseIterable, Sendable {
       }
     }
     func byRisk(_ a: Entry, _ b: Entry) -> Bool {
+      if a.card.risk != b.card.risk { return a.card.risk.rawValue < b.card.risk.rawValue }
+      if a.card.risk == .soon, let x = a.card.day, let y = b.card.day, x != y { return x < y }
       let (x, y) = (a.risk, b.risk)
       if x.tier != y.tier { return x.tier < y.tier }
       switch x.tier {
@@ -269,6 +279,15 @@ public enum QuotaSort: String, CaseIterable, Sendable {
     let sorted: [Entry]
     switch self {
     case .risk: sorted = entries.sorted(by: byRisk)
+    case .expiry:
+      sorted = entries.sorted { a, b in
+        switch (a.card.day, b.card.day) {
+        case (let x?, let y?) where x != y: x < y
+        case (.some, nil): true
+        case (nil, .some): false
+        default: byRisk(a, b)
+        }
+      }
     case .reset:
       let soonest = Dictionary(
         uniqueKeysWithValues: entries.map { entry in

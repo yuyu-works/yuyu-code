@@ -105,6 +105,7 @@ export function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAs
       await host('sessions.answerBotTargetAccess', {
         sessionId: ask.sessionId,
         entryId: ask.entryId,
+        ...(ask.grantRevision !== undefined ? { grantRevision: ask.grantRevision } : {}),
         decision,
         ...(decision === 'decline' || !requestedPath
           ? ask.handoff && { projectMode: 'all_projects' as const, projectPaths: [] }

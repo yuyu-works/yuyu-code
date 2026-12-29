@@ -20,6 +20,7 @@ import { windowHost } from '@renderer/stores/window-host'
 
 /** The sections that belong to a host, which the host picker switches. */
 export const HOST_SECTIONS: ReadonlySet<SettingsPart> = new Set<SettingsPart>([
+  'conversation',
   'agents',
   'roles',
   'harnesses',
@@ -84,6 +85,7 @@ export function openHostSettings(hostId: string | null): void {
 }
 
 export interface OpenHostSettingsItemOptions {
+  fromSubscription?: boolean
   /**
    * Optional project filter key (`project.path` or `ARCHIVED_NO_PROJECT_KEY`) when opening
    * Settings › Archived from a project's sidebar menu. Omit for direct entry points so Archived
@@ -118,7 +120,8 @@ export function openHostSettingsItem(
         },
       })
     } else {
-      openSettingsItem(section, item)
+      const target = options?.fromSubscription ? { subscriptionHostId: hostId } : undefined
+      openSettingsItem(section, item, target)
     }
   }
   if (leavesSettings) guardSettingsNavigation(apply)

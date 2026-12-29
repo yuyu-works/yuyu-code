@@ -14,7 +14,7 @@ import {
 } from '@renderer/components/ui/combobox'
 import { InputGroupAddon } from '@renderer/components/ui/input-group'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { menuCollisionPadding } from '@renderer/lib/platform'
@@ -25,7 +25,7 @@ export function ExternalTabPicker({
   onChoose,
 }: {
   sessionId: string
-  onChoose: (tab: ExternalChromeTabChoice) => void
+  onChoose: (tab: ExternalChromeTabChoice) => Promise<void> | void
 }) {
   const { t } = useTranslation('browser')
   const [open, setOpen] = useState(false)
@@ -54,10 +54,7 @@ export function ExternalTabPicker({
           key={sessionId}
           sessionId={sessionId}
           onClose={() => setOpen(false)}
-          onChoose={(tab) => {
-            setOpen(false)
-            onChoose(tab)
-          }}
+          onChoose={onChoose}
         />
       </PopoverContent>
     </Popover>
@@ -71,20 +68,80 @@ function OpenTabs({
   onClose,
 }: {
   sessionId: string
-  onChoose: (tab: ExternalChromeTabChoice) => void
+  onChoose: (tab: ExternalChromeTabChoice) => Promise<void> | void
   onClose: () => void
 }) {
+  const { t } = useTranslation('browser')
   const reasonOf = useBrowserListReason()
   const request = useCallback(() => window.kettu.browser.externalChromeTabs(sessionId), [sessionId])
   const { items, reading, failure, read } = useBrowserList(request)
+  const [actionFailure, setActionFailure] = useState<{
+    tab: ExternalChromeTabChoice
+    error: unknown
+  } | null>(null)
+  const [choosing, setChoosing] = useState(false)
+  const choosingRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   useEffect(read, [read])
+
+  const choose = useCallback(
+    async (tab: ExternalChromeTabChoice): Promise<void> => {
+      if (choosingRef.current) return
+      choosingRef.current = true
+      setChoosing(true)
+      setActionFailure(null)
+      try {
+        await onChoose(tab)
+        if (mountedRef.current) onClose()
+      } catch (error) {
+        if (mountedRef.current) setActionFailure({ tab, error })
+      } finally {
+        choosingRef.current = false
+        if (mountedRef.current) setChoosing(false)
+      }
+    },
+    [onChoose, onClose],
+  )
+
+  const shownFailure =
+    reading || choosing
+      ? null
+      : actionFailure
+        ? {
+            title: t(
+              actionFailure.tab.alreadyShared
+                ? 'external.revokeTabFailed'
+                : 'external.shareTabFailed',
+            ),
+            reason: reasonOf(actionFailure.error),
+          }
+        : failure
+          ? { title: t('external.pickTabsFailed'), reason: reasonOf(failure.error) }
+          : null
+
+  const retry = useCallback(() => {
+    if (actionFailure) {
+      void choose(actionFailure.tab)
+      return
+    }
+    setActionFailure(null)
+    read()
+  }, [actionFailure, choose, read])
+
   return (
     <ExternalTabList
       tabs={items}
       reading={reading}
-      failure={reading || !failure ? null : { reason: reasonOf(failure.error) }}
-      onRetry={read}
-      onChoose={onChoose}
+      failure={shownFailure}
+      onRetry={retry}
+      onChoose={(tab) => void choose(tab)}
       onClose={onClose}
     />
   )
@@ -101,8 +158,8 @@ export function ExternalTabList({
 }: {
   tabs: readonly ExternalChromeTabChoice[] | null
   reading?: boolean
-  /** The last read failed, with why when that is known; tabs read before stay. */
-  failure?: { reason: string | null } | null
+  /** The last read or tab action failed, with why when that is known; tabs read before stay. */
+  failure?: { title?: string; reason: string | null } | null
   onRetry?: () => void
   onChoose: (tab: ExternalChromeTabChoice) => void
   onClose: () => void
@@ -191,14 +248,14 @@ export function ExternalTabList({
       </ComboboxList>
       {reading && (tabs === null || tabs.length === 0) && (
         <div className="flex items-center gap-2 px-2 py-2 text-hint text-secondary">
-          <TurnDots phase="working" />
+          <WaitDots />
           <span>{t('external.connecting')}</span>
         </div>
       )}
       {failure && (
         <div role="alert" className="py-1 pr-1 pl-2 text-hint">
           <div className="flex items-center justify-between gap-2">
-            <p className="min-w-0">{t('external.pickTabsFailed')}</p>
+            <p className="min-w-0">{failure.title ?? t('external.pickTabsFailed')}</p>
             <Button
               variant="ghost"
               size="sm"

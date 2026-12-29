@@ -418,6 +418,26 @@ public enum RelayPreference: Hashable, Sendable {
 }
 
 public enum RelayRegions {
+  /// Apply rests to a complete set of eligible candidates, preserving order, the main
+  /// relay and a manual selection. Never leave the main relay as the sole fallback.
+  static func available<T>(
+    _ candidates: [T], origin: KeyPath<T, String>, history: RelayHistory, main: String,
+    manual: String?, at now: Int64, retrying: (String) -> Bool = { _ in false }
+  ) -> [T] {
+    func resting(_ url: String) -> Bool {
+      (history.nodes[url]?.until ?? 0) > now || retrying(url)
+    }
+    let usable = candidates.contains {
+      let url = $0[keyPath: origin]
+      return url != main && !resting(url)
+    }
+    guard usable else { return candidates }
+    return candidates.filter {
+      let url = $0[keyPath: origin]
+      return url == main || url == manual || !resting(url)
+    }
+  }
+
   /// The text the list's signature covers starts with this line, followed by the payload.
   public static let context = "kettu-regions/1\n"
   /// The same of the list of nodes other people share, so neither list passes for the other.
@@ -643,6 +663,13 @@ public enum RelayRegions {
   /// How much slower a region counts than its round trip: an ordinary sponsor node alone does.
   private static func handicapMs(of region: ListedRegion) -> Int {
     region.isSponsor && region.proPool != .premium ? sponsorHandicapMs : 0
+  }
+
+  /// Selection uses the usual round trip plus the cost of delays. A failed
+  /// first pass stays unavailable even when an older series succeeded.
+  static func wait(_ rtt: Int?, known: (usual: Double, extra: Double)?) -> Int? {
+    guard let rtt, let known else { return rtt }
+    return Int((known.usual + known.extra * PathTimes.waitWeight).rounded())
   }
 
   /// The host's regions in the order to try them: by composite stability score (sweet-spot

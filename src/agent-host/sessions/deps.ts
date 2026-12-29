@@ -77,11 +77,13 @@ import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
 import type { PromptPrefixStore } from '../prompt-prefix-store'
 import type { ModelRequestsReader } from '../model-requests/reader'
+import type { SubagentRecordReader } from '../claude/subagent-record'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import { MAX_RETRY_WAIT_MS } from '../providers/turn-retry'
 import type { SessionStart, TurnOrigin } from '../turn-origin'
 import type { SendsFile } from '../sends'
+import type { DrawingsNet } from './drawings'
 import type { TurnSender as LiveTurnSender } from './live'
 import type { TurnSender } from './outside-turns'
 import type { TaskSessionHooksRef } from '../workflow/engine'
@@ -121,6 +123,8 @@ export interface SessionTimings {
   cancelFallbackMs: number
   /** How long a steer still unanswered when its turn ends may hold up the next delivery. */
   steerSettleMs: number
+  /** First delay before trying a Bot message again when the agent declined its mode. */
+  botModeRetryMs: number
   /** How long `letGo()` waits for `connection.closeSession()` before detaching locally. */
   closeSessionTimeoutMs: number
   /** How long a restart, or the next attach after one, waits for the agent's old process to exit. */
@@ -183,6 +187,7 @@ export const SESSION_TIMINGS: SessionTimings = {
   streamFlushMs: 32,
   cancelFallbackMs: 10_000,
   steerSettleMs: 5_000,
+  botModeRetryMs: 3_000,
   closeSessionTimeoutMs: 5_000,
   restartExitMs: 20_000,
   checkpointMs: 5_000,
@@ -213,10 +218,16 @@ export const SESSION_TIMINGS: SessionTimings = {
 
 export interface SessionEvents {
   /**
-   * 向订阅端口广播合并后的补丁批次；当批次包含 `entry.appendOutput` 时，附带 `legacy` 工厂，
-   * 供未协商 `tool-output-append` 的旧设备按需降级为等价的 `entry.update` 批次。
+   * Broadcasts coalesced patch batches to watching ports. `legacy` downgrades `entry.appendOutput`
+   * for peers without `tool-output-append`; `withImageRefs` extracts large inline images into
+   * stored blob refs for local windows and peers advertising `patch-image-refs`.
    */
-  patches(batch: PatchBatch, portIds: readonly string[], legacy?: () => PatchBatch): void
+  patches(
+    batch: PatchBatch,
+    portIds: readonly string[],
+    legacy?: () => PatchBatch,
+    withImageRefs?: (source: PatchBatch) => PatchBatch,
+  ): void
   /** To every port, or to `portIds` alone for a prepared session. */
   summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
   /** To every port. `prepared`: it was one window's alone and never listed. */
@@ -354,6 +365,10 @@ export interface SessionMcp {
   memoryTools?(sessionId: string): MemoryToolAccess | null
 }
 
+/** What decides the skills and servers of a session; one still being made has no folder here. */
+export type CommandSession = Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> &
+  Partial<Pick<SessionRecord, 'projectPath' | 'projectOwner'>>
+
 /** Kettu's own slash commands, as sessions use them. */
 export interface SessionCommands {
   /**
@@ -362,11 +377,7 @@ export interface SessionCommands {
    */
   expand(text: string, agentOwn: ReadonlySet<string>): Promise<CommandExpansion | null>
   /** What of `needs` the session `of` is not handed anyway, which it must be given. */
-  extra(
-    agentId: AgentId,
-    needs: CommandNeeds,
-    of?: Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> | null,
-  ): CommandNeeds
+  extra(agentId: AgentId, needs: CommandNeeds, of?: CommandSession | null): CommandNeeds
 }
 
 /** Kettu's own events as plugins hear of them, and the hooks that may act. */
@@ -455,6 +466,7 @@ export interface SessionMemoryDeps {
     id: string | null,
     draft: MemoryDraft,
     by: MemorySource,
+    verify?: (current: MemoryEntry | null) => void,
   ): Promise<{ entry: MemoryEntry; undo: string | null }>
   remove(
     scope: MemoryScope,
@@ -519,8 +531,8 @@ export interface BotWorkPermissionSnapshot {
 }
 
 export interface SessionManagerDeps {
-  /** The skills and servers Bots have of their own. */
-  botTools?: Pick<SessionToolSets, 'arrived' | 'leavesOwnOut'>
+  /** The skills and servers Bots and remote workflow steps carry of their own. */
+  botTools?: Pick<SessionToolSets, 'arrived' | 'arrivedFromCreate' | 'leavesOwnOut'>
   platform: Platform
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
@@ -555,6 +567,13 @@ export interface SessionManagerDeps {
     sessionId: string,
     write: Extract<MapperEffect, { kind: 'artifactWrite' }>,
   ) => void
+  /** Synchronizes artifact comment batches with the exact session turns and queue entries they bind to. */
+  commentBatches?: {
+    turnStarted(sessionId: string, batchId: string): void
+    turnEnded(sessionId: string, batchIds: readonly string[]): void
+    dropped(sessionId: string, batchId: string): void
+    queueChanged(sessionId: string): void
+  }
   /** The user's answers about each folder's own MCP servers; without them none start. */
   projectMcp?: ProjectMcpAnswers
   /**
@@ -591,6 +610,8 @@ export interface SessionManagerDeps {
   importDiscovery?: SessionImportDiscoveryService
   /** Active Kettu account id for filtering account-owned artifacts out of session outputs. */
   artifactAccount?(): string | null
+  /** Signed-in host account when a turn pauses, even with remote access off. */
+  limitAccount?(): string | null
   /** 当会话存储历史被删除、截断或重写时通知外部缓存（例如媒体路径授权正缓存）失效。 */
   onThreadHistoryChanged?(sessionId: string): void
   /** Called for live (non-replayed) user or tool thread entries so usage trackers can observe them. */
@@ -643,6 +664,8 @@ export interface SessionManagerDeps {
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
+  /** Reads a subagent's effort and speed from the agent's own record of it. */
+  subagentRecord?: SubagentRecordReader
   /** Reads a session's requests to its model from the agent's own record of the session. */
   modelRequests?: ModelRequestsReader
   /**
@@ -665,6 +688,8 @@ export interface SessionManagerDeps {
     removeSessionCopies: (sessionId: string) => Promise<void>
     stopped?: (sessionId: string) => void
   }
+  /** Reads and downloads the pictures tools make; without it a web address brings none. */
+  drawings?: { homeDir: string; net: DrawingsNet }
   /** The artifacts service; without it every attach passes no MCP servers. */
   mcp?: SessionMcp
   /**
@@ -674,7 +699,7 @@ export interface SessionManagerDeps {
   skills?: (
     record: SessionRecord,
     kettu: boolean,
-  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins'>>
+  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins' | 'skillsOff'>>
   /**
    * Skills delivered through Kettu's `read_skill` MCP tool for agents that do not load skill
    * folders themselves; null for folder-based agents.
@@ -696,6 +721,11 @@ export interface SessionManagerDeps {
   settings: () => HostSettings
   /** What a routine's run hears of its session; set once the routines manager exists. */
   routine?: RoutineSessionHooksRef
+  botRoutineGrant?(
+    botId: string,
+    projectPath: string | null,
+    runFolder: string,
+  ): Promise<BotGrantLevel | null>
   /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
@@ -720,6 +750,7 @@ export interface SessionManagerDeps {
   botReadRoots?(botId: string, sessionId: string): string[]
   /** Extra local folders explicitly granted write/commands/full access to a Bot. */
   botWriteRoots?(botId: string, sessionId: string): string[]
+  botHomeConnected?(deviceId: string): boolean
   /**
    * Whether work a Bot of this computer runs in `sessionId` is the user's own (their chat with the
    * Bot, or a Routine with Full access) and the user's grant for its project is Full access now.
@@ -734,6 +765,7 @@ export interface SessionManagerDeps {
     bot: BotSessionRef,
     received: TurnOrigin | undefined,
   ): Promise<void>
+  reviewBotRole?(sessionId: string, origin: TurnOrigin | undefined): Promise<void> | undefined
   /** Whether this Bot currently holds a persistent MCP tool grant for `(server, tool)`. */
   botHasMcpToolGrant?(botId: string, server: string, tool: string): boolean
   /** Persists a concrete MCP tool grant on this Bot after explicit user approval. */
@@ -779,7 +811,12 @@ export interface SessionManagerDeps {
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
-  checkRemoteWorkRetry?(hostId: string, sessionId: string): Promise<boolean>
+  checkRemoteWorkRetry?(
+    hostId: string,
+    sessionId: string,
+    level?: BotGrantLevel,
+    start?: true,
+  ): Promise<boolean>
   /** Whether BotManager already reports completion of local `workSessionId` back to `callerSessionId`. */
   botWorkReportsTo?(workSessionId: string, callerSessionId: string): boolean
   /** Whether a workflow, a Bot, another computer or the inbox still waits on the session. */

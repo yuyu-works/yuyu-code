@@ -9,7 +9,7 @@ import type {
   HostMessage,
   ShareAttemptError,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import { HostCallError } from '../state/HostSessions';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../state/HostSessions';
 import { formatRpcFailure } from './YuyuServerCopy';
 
 export type BotRefusalKind =
@@ -288,4 +288,12 @@ export function botResultWords(result: string, job: BotJob): string {
   // Those this app knows without a name are worded differently in one language at least.
   const known = botJobFailureText(said, 'zh-CN') !== said || botJobFailureText(said, 'en') !== said;
   return named || known ? '' : said;
+}
+
+// Only explicit pre-write refusals are safe to retry without reconciling the Bot list.
+export function botCreationRefused(error: Error): boolean {
+  if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error)) return true;
+  return error instanceof HostCallError &&
+    ['invalid_params', 'forbidden', 'denied', 'not_found', 'conflict', 'unsupported',
+      'unknown_method', 'method_not_found'].includes(error.code);
 }

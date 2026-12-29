@@ -9,7 +9,6 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
-  type WheelEvent,
 } from 'react'
 import {
   ComputerIcon,
@@ -24,7 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { computerControl, type ComputerAct } from '@shared/computer-use'
 import type { ActiveControl } from '@shared/control'
-import { normalizeRemoteDesktopCoords, type RemoteDesktopMode } from '@shared/remote-desktop'
+import type { RemoteDesktopMode } from '@shared/remote-desktop'
 import type { ComputerUseView } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
@@ -277,10 +276,6 @@ function RemoteScreenWatch({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
-  const pendingWheelRef = useRef<{ deltaX: number; deltaY: number; x: number; y: number } | null>(
-    null,
-  )
-  const wheelRafRef = useRef<number | null>(null)
   // React clears the DOM ref before the detach effect takes the thumbnail.
   const drawnCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const [box, setBox] = useState<{ width: number; height: number; radius: number } | null>(null)
@@ -290,7 +285,8 @@ function RemoteScreenWatch({
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
-    session.mode === 'control'
+    session.mode === 'control' &&
+    session.hasFirstFrame
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
@@ -307,7 +303,7 @@ function RemoteScreenWatch({
     setRemoteDesktopCanvasInteractive(hostId, canvasRef.current, interactive)
   }, [hostId, interactive])
 
-  const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive)
+  const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive, canvasRef)
 
   const initialModeRef = useRef<RemoteDesktopMode>(
     !readOnly && (control.kind === 'you' || control.kind === 'asks') ? 'control' : 'view',
@@ -320,7 +316,7 @@ function RemoteScreenWatch({
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
       const canvas = canvasRef.current
-      if (!canvas) return
+      if (!canvas) return false
       if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
         canvas.width = width
         canvas.height = height
@@ -334,9 +330,10 @@ function RemoteScreenWatch({
         ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
         canvasCtxRef.current = ctx
       }
-      if (!ctx) return
+      if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
       drawnCanvasRef.current = canvas
+      return true
     },
     [],
   )
@@ -396,10 +393,6 @@ function RemoteScreenWatch({
     }
     attachRemoteDesktopViewer(hostId, hostName, sink, { initialMode: initialModeRef.current })
     return () => {
-      if (wheelRafRef.current !== null) {
-        cancelAnimationFrame(wheelRafRef.current)
-        wheelRafRef.current = null
-      }
       const thumbnail = captureCanvasThumbnail(drawnCanvasRef.current)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
@@ -468,50 +461,6 @@ function RemoteScreenWatch({
     }
   }, [resolutionWidth, resolutionHeight])
 
-  const handleWheel = useCallback(
-    (event: WheelEvent<HTMLCanvasElement>) => {
-      const canvas = canvasRef.current
-      if (!canvas || !interactiveRef.current) return
-      event.preventDefault()
-      const coords = normalizeRemoteDesktopCoords(
-        canvas.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-      )
-      const prev = pendingWheelRef.current
-      pendingWheelRef.current = prev
-        ? {
-            deltaX: prev.deltaX + event.deltaX,
-            deltaY: prev.deltaY + event.deltaY,
-            x: coords.x,
-            y: coords.y,
-          }
-        : {
-            deltaX: event.deltaX,
-            deltaY: event.deltaY,
-            x: coords.x,
-            y: coords.y,
-          }
-      if (wheelRafRef.current === null) {
-        wheelRafRef.current = requestAnimationFrame(() => {
-          wheelRafRef.current = null
-          const acc = pendingWheelRef.current
-          pendingWheelRef.current = null
-          if (acc && interactiveRef.current && (acc.deltaX !== 0 || acc.deltaY !== 0)) {
-            sendRemoteDesktopInput(hostId, {
-              kind: 'wheel',
-              deltaX: acc.deltaX,
-              deltaY: acc.deltaY,
-              x: acc.x,
-              y: acc.y,
-            })
-          }
-        })
-      }
-    },
-    [hostId],
-  )
-
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (!interactiveRef.current) return
@@ -520,6 +469,7 @@ function RemoteScreenWatch({
         'down',
         {
           code: event.code,
+          repeat: event.repeat,
           metaKey: event.metaKey,
           ctrlKey: event.ctrlKey,
           altKey: event.altKey,
@@ -599,8 +549,13 @@ function RemoteScreenWatch({
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
   const awaitsFrame = !showErrorState && !session?.hasFirstFrame
-  const showReconnecting = awaitsFrame && session?.heldFrame === true
-  const showConnecting = awaitsFrame && !showReconnecting && !session?.lastFrameDataUrl
+  const waitingMessage =
+    phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
+      ? trd('yuyu:remoteDesktop.displayWaiting')
+      : null
+  const showStatus =
+    awaitsFrame && (session?.heldFrame || (waitingMessage && session?.lastFrameDataUrl))
+  const showConnecting = awaitsFrame && !showStatus && !session?.lastFrameDataUrl
   const at =
     box && act && act.x !== null && act.y !== null
       ? { x: act.x * box.width, y: act.y * box.height }
@@ -668,21 +623,20 @@ function RemoteScreenWatch({
               imeRef.current?.focus({ preventScroll: true })
               onPointerDown(event)
             }}
-            onWheel={handleWheel}
             onContextMenu={(event) => {
               if (interactiveRef.current) event.preventDefault()
             }}
           />
-          {showReconnecting && (
+          {showStatus && (
             <p className="kp-cwin-line" role="status">
-              {trd('viewer.reconnecting')}
+              {waitingMessage ?? trd('viewer.reconnecting')}
             </p>
           )}
           {showConnecting && (
             <div className="kp-cwin-overlay">
               <PaneEmpty
                 icon={<PaneSpinner />}
-                title={t('computerPane.remoteConnecting', { host: hostName })}
+                title={waitingMessage ?? t('computerPane.remoteConnecting', { host: hostName })}
               />
             </div>
           )}

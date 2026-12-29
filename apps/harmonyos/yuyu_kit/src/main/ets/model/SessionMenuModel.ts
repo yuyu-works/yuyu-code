@@ -3,6 +3,7 @@
 
 import type {
   ArtifactSummary,
+  BackgroundTask,
   SessionPullRequest,
   SessionSummary,
   SessionThread,
@@ -188,6 +189,12 @@ export function sessionNeedsAnswer(summary: SessionSummary): boolean {
   return summary.attention === 'permission' || summary.pendingRequestCount > 0 || summary.phase === 'needs_you';
 }
 
+/** A Bot job can be archived once its turn and outstanding requests have ended. */
+export function isActiveBotWork(summary: SessionSummary): boolean {
+  return summary.origin === 'bot_work' && (summary.phase === 'running' || summary.phase === 'background' ||
+    isSessionRunning(summary) || sessionNeedsAnswer(summary));
+}
+
 /** Direct unarchived sub-agents of `sessionId`, oldest first. Mirrors `HostModel.subagents(of:)`. */
 export function directSubagentsOf(sessions: ReadonlyArray<SessionSummary>, sessionId: string): SessionSummary[] {
   const rawParent = rawSessionIdOf(sessionId);
@@ -307,7 +314,7 @@ export function panelSubSessionsDisplay(
       waiting,
       running,
       total,
-      text: language === 'zh-CN' ? `${waiting} 个等你处理` : `${waiting} needs you`,
+      text: language === 'zh-CN' ? `${waiting} 个等你处理` : waiting === 1 ? '1 needs you' : `${waiting} need you`,
     };
   }
   if (running > 0) {
@@ -355,26 +362,119 @@ export function panelArtifactsCount(
   return { projectCount, sessionCount, badge: shown > 0 ? String(shown) : '' };
 }
 
-/** Count of running sub-agents plus running background tasks for the Board row badge. */
+export interface SessionBoardWork {
+  agents: SessionSummary[];
+  runningAgents: SessionSummary[];
+  tasks: BackgroundTask[];
+  runningTasks: BackgroundTask[];
+  taskCount: number;
+  agentCount: number;
+  unnamed: boolean;
+  hasWork: boolean;
+  live: boolean;
+  lastCount: number;
+  runningCount: number;
+}
+
+export function boardAgentWaiting(child: SessionSummary): boolean {
+  return sessionNeedsAnswer(child) || child.status === 'awaiting_permission' || child.needsYouReason === 'awaiting_permission';
+}
+
+export function boardAgentRunning(child: SessionSummary): boolean {
+  return !boardAgentWaiting(child) && isSessionRunning(child);
+}
+
+/** Only follow sub-agent edges on this host. Nested approvals stay on their own parent's board. */
+export function sessionBoardWork(
+  sessions: ReadonlyArray<SessionSummary>,
+  sessionId: string,
+  thread: SessionThread | undefined,
+  live: boolean,
+  hasSwarm: boolean = thread?.hasSwarm === true,
+): SessionBoardWork {
+  const hostId = sessionId.includes('/') ? sessionId.substring(0, sessionId.indexOf('/')) : '';
+  const root = rawSessionIdOf(sessionId);
+  const latest = new Map<string, SessionSummary>();
+  for (const row of sessions) {
+    if (hostId.length === 0 || row.hostId === hostId) latest.set(rawSessionIdOf(row.id, hostId), row);
+  }
+  const children = new Map<string, SessionSummary[]>();
+  latest.forEach((row: SessionSummary): void => {
+    if (row.origin !== 'subagent' || row.archivedAt !== undefined || row.prepared || !row.parentId) return;
+    const parent = rawSessionIdOf(row.parentId, row.hostId);
+    const list: SessionSummary[] = children.get(parent) ?? [];
+    list.push(row);
+    children.set(parent, list);
+  });
+  const seen = new Set<string>([root]);
+  const parents: string[] = [root];
+  const agents: SessionSummary[] = [];
+  const candidates: SessionSummary[] = [];
+  const waiting = new Set<string>();
+  for (let i = 0; i < parents.length; i++) {
+    const rows: SessionSummary[] = children.get(parents[i]) ?? [];
+    for (const child of rows) {
+      const id = rawSessionIdOf(child.id, hostId);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      parents.push(id);
+      const running = boardAgentRunning(child);
+      if (running) {
+        candidates.push(child);
+      } else {
+        if (boardAgentWaiting(child)) waiting.add(id);
+        if (i === 0) agents.push(child);
+      }
+    }
+  }
+  const byId = new Map<string, BackgroundTask>();
+  if (thread?.sessionId === sessionId && thread.background !== undefined) {
+    for (const task of thread.background) byId.set(task.id, task);
+  }
+  // The host reports the larger of two counts. Only the tree includes waiting agents.
+  const summary = latest.get(root);
+  const still = summary?.stillRunning;
+  const reported = still?.subagents ?? 0;
+  const workers = thread?.sessionId === sessionId ? thread.workingSwarmSessions ?? [] : [];
+  const working = workers.filter((id: string): boolean => !waiting.has(rawSessionIdOf(id, hostId))).length;
+  // Hosts omit the field on older versions and do not report totals for sub-agent roots.
+  const agentCount = still === undefined || summary?.origin === 'subagent' ? candidates.length :
+    Math.max(reported - waiting.size, Math.min(reported, working));
+  // When flags outnumber the host's workers, there is no way to identify the stale rows.
+  const runningAgents: SessionSummary[] = candidates.length <= agentCount ? candidates : [];
+  for (const child of runningAgents) agents.push(child);
+  agents.sort((a: SessionSummary, b: SessionSummary): number => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
+  const tasks: BackgroundTask[] = [];
+  const runningTasks: BackgroundTask[] = [];
+  let scheduled = 0;
+  let monitors = 0;
+  byId.forEach((task: BackgroundTask): void => {
+    tasks.push(task);
+    if (task.status !== 'running') return;
+    if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++;
+    else if (task.kind === 'monitor') monitors++;
+    else if (!task.schedule && (task.daemon || (hasSwarm && agentCount === 0 && task.kind === 'shell'))) return;
+    runningTasks.push(task);
+  });
+  // Older hosts include workflows in commands. Merge each group once, never synthesize actionable rows.
+  const commands = runningTasks.length - scheduled - monitors;
+  const taskCount = Math.max(commands, (still?.commands ?? 0) + (still?.workflows ?? 0)) +
+    Math.max(monitors, still?.monitors ?? 0) + Math.max(scheduled, still?.scheduled ?? 0);
+  const lastCount = agentCount + taskCount;
+  const unnamed = lastCount === 0 && still?.unnamed === true;
+  return {
+    agents, runningAgents, tasks, runningTasks, taskCount, agentCount, unnamed, hasWork: lastCount > 0 || unnamed,
+    live, lastCount, runningCount: live ? lastCount : 0,
+  };
+}
+
 export function panelBoardRunningCount(
   sessions: ReadonlyArray<SessionSummary>,
   sessionId: string,
   thread?: SessionThread,
+  live: boolean = true,
 ): number {
-  const agents = directSubagentsOf(sessions, sessionId);
-  let count = 0;
-  for (let i = 0; i < agents.length; i++) {
-    if (!sessionNeedsAnswer(agents[i]) && isSessionAtWork(agents[i])) {
-      count++;
-    }
-  }
-  const bg = thread?.background ?? [];
-  for (let i = 0; i < bg.length; i++) {
-    if (bg[i].status === 'running') {
-      count++;
-    }
-  }
-  return count;
+  return sessionBoardWork(sessions, sessionId, thread, live).runningCount;
 }
 
 /** True when the last thread entry is an error notice. Mirrors iOS `SessionScreen.endsInError`. */
@@ -674,6 +774,91 @@ function lookupKettuTool(tool: string): YuyuToolSpec | undefined {
     case 'call_kettu_tool': return { en: 'Run Yuyu Code tool', zh: '调用鱼鱼 Code 工具', icon: 'tool' };
     case 'ssh_exec': return { en: 'Run SSH command', zh: '执行 SSH 命令', icon: 'server' };
     case 'ssh_request_access': return { en: 'Request SSH access', zh: '申请 SSH 权限', icon: 'server' };
+    default: return undefined;
+  }
+}
+
+export interface ApprovalToolLabel {
+  en: string;
+  zh: string;
+}
+
+/** The rest of the iOS ToolName catalog is for verified calls only. The session menu
+ * also looks up bare names, which are not enough to identify a tool on an approval. */
+export function approvalToolLabel(tool: string): ApprovalToolLabel | undefined {
+  const known = lookupKettuTool(tool);
+  if (known !== undefined) return known;
+  switch (tool) {
+    case 'delete_artifact': return { en: 'Delete artifact', zh: '删除产物' };
+    case 'list_artifact_versions': return { en: 'List artifact versions', zh: '列出产物版本' };
+    case 'restore_artifact_version': return { en: 'Restore artifact version', zh: '恢复产物版本' };
+    case 'list_artifact_types': return { en: 'List artifact types', zh: '列出产物类型' };
+    case 'read_artifact_type': return { en: 'Read artifact type', zh: '读取产物类型' };
+    case 'create_artifact_from_type': return { en: 'Create artifact from type', zh: '按类型创建产物' };
+    case 'read_comments': return { en: 'Read comments', zh: '读取评论' };
+    case 'reply_comment': return { en: 'Reply to comment', zh: '回复评论' };
+    case 'resolve_comment': return { en: 'Resolve comment', zh: '解决评论' };
+    case 'read_artifact_data': return { en: 'Read artifact data', zh: '读取产物数据' };
+    case 'write_artifact_data': return { en: 'Write artifact data', zh: '写入产物数据' };
+    case 'list_agents': return { en: 'List agents', zh: '列出智能体' };
+    case 'rename_session': return { en: 'Rename session', zh: '重命名会话' };
+    case 'archive_session': return { en: 'Archive session', zh: '归档会话' };
+    case 'read_session_history': return { en: 'Read session history', zh: '读取会话历史' };
+    case 'send_message': return { en: 'Send message', zh: '发送消息' };
+    case 'set_plan': return { en: 'Update plan', zh: '更新计划' };
+    case 'report_problem': return { en: 'Draft problem report', zh: '起草问题报告' };
+    case 'browser_navigate_back': return { en: 'Go back', zh: '返回上一页' };
+    case 'browser_reload': return { en: 'Reload page', zh: '重新载入网页' };
+    case 'browser_press_key': return { en: 'Press key on page', zh: '在网页中按键' };
+    case 'browser_scroll': return { en: 'Scroll page', zh: '滚动网页' };
+    case 'browser_select_option': return { en: 'Choose option on page', zh: '在网页中选择' };
+    case 'browser_take_screenshot': return { en: 'Browser screenshot', zh: '浏览器截图' };
+    case 'browser_wait_for': return { en: 'Wait for page', zh: '等待网页' };
+    case 'browser_console_messages': return { en: 'Read console', zh: '读取控制台' };
+    case 'browser_network_requests': return { en: 'Read network requests', zh: '读取网络请求' };
+    case 'browser_evaluate': return { en: 'Run script on page', zh: '在网页中运行脚本' };
+    case 'browser_ask_user': return { en: 'Ask for your help', zh: '请你帮忙' };
+    case 'browser_tabs': return { en: 'Browser tabs', zh: '浏览器标签页' };
+    case 'device_open': return { en: 'Open device', zh: '打开设备' };
+    case 'device_close': return { en: 'Close device', zh: '关闭设备' };
+    case 'device_snapshot': return { en: 'Read device screen', zh: '读取设备屏幕' };
+    case 'device_tap': return { en: 'Tap on device', zh: '在设备上轻点' };
+    case 'device_fill': return { en: 'Fill in on device', zh: '在设备上填写' };
+    case 'device_type': return { en: 'Type on device', zh: '在设备上输入' };
+    case 'device_scroll': return { en: 'Scroll on device', zh: '在设备上滚动' };
+    case 'device_swipe': return { en: 'Swipe on device', zh: '在设备上滑动' };
+    case 'device_press_button': return { en: 'Press device button', zh: '按设备按键' };
+    case 'device_rotate': return { en: 'Rotate device', zh: '旋转设备' };
+    case 'device_install_app': return { en: 'Install app', zh: '安装应用' };
+    case 'device_launch_app': return { en: 'Launch app', zh: '启动应用' };
+    case 'device_terminate_app': return { en: 'Quit app', zh: '退出应用' };
+    case 'device_open_url': return { en: 'Open link on device', zh: '在设备上打开链接' };
+    case 'device_logs': return { en: 'Read device logs', zh: '读取设备日志' };
+    case 'device_set_appearance': return { en: 'Set device appearance', zh: '切换设备外观' };
+    case 'device_set_location': return { en: 'Set device location', zh: '设置设备位置' };
+    case 'device_set_permission': return { en: 'Set app permission', zh: '设置应用权限' };
+    case 'terminal_list': return { en: 'List terminals', zh: '列出终端' };
+    case 'terminal_wait': return { en: 'Wait for terminal', zh: '等待终端' };
+    case 'terminal_input': return { en: 'Type in terminal', zh: '在终端中输入' };
+    case 'terminal_stop': return { en: 'Stop terminal', zh: '停止终端' };
+    case 'terminal_rename': return { en: 'Rename terminal', zh: '重命名终端' };
+    case 'computer_list_apps': return { en: 'List apps', zh: '列出应用' };
+    case 'computer_list_windows': return { en: 'List windows', zh: '列出窗口' };
+    case 'computer_get_window_state': return { en: 'Read window', zh: '读取窗口' };
+    case 'computer_type_text': return { en: 'Type in app', zh: '在应用中输入' };
+    case 'computer_press_key': return { en: 'Press key in app', zh: '在应用中按键' };
+    case 'computer_hotkey': return { en: 'Press shortcut', zh: '按快捷键' };
+    case 'computer_scroll': return { en: 'Scroll in app', zh: '在应用中滚动' };
+    case 'computer_drag': return { en: 'Drag in app', zh: '在应用中拖动' };
+    case 'computer_invoke_menu': return { en: 'Choose menu item', zh: '选择菜单项' };
+    case 'marketplace_check': return { en: 'Check before publishing', zh: '发布前检查' };
+    case 'marketplace_publish': return { en: 'Publish to Marketplace', zh: '发布到市场' };
+    case 'marketplace_mine': return { en: 'List published', zh: '列出已发布的' };
+    case 'marketplace_unlist': return { en: 'Unlist from Marketplace', zh: '从市场下架' };
+    case 'create_workflow': return { en: 'Create workflow', zh: '创建工作流' };
+    case 'open_settings': return { en: 'Open settings', zh: '打开设置' };
+    case 'ssh_list_servers': return { en: 'List managed SSH servers', zh: '列出托管 SSH 服务器' };
+    case 'ssh_read_file': return { en: 'Read remote SSH file', zh: '读取远程 SSH 文件' };
     default: return undefined;
   }
 }

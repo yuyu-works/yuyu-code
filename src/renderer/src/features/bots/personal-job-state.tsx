@@ -41,7 +41,7 @@ export function JobState({
       <span
         className={
           tone === 'needs_you'
-            ? 'kpa-state__word rounded-md bg-warning-tint px-1.5'
+            ? 'kpa-state__word rounded-md bg-[color-mix(in_srgb,var(--attention-dot)_12%,transparent)] px-1.5'
             : 'kpa-state__word'
         }
       >

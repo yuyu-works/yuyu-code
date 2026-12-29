@@ -1,5 +1,14 @@
 {
-  "title": "Bots",
+  "roleReview": {
+    "full": "查看提议全文",
+    "empty": "角色内容为空",
+    "title": "确认 ROLE.md 修改",
+    "description": "外部任务运行期间或结束后，这份角色被改过。可能是任务改的，也可能是你自己改的。下面是具体差异。",
+    "desktop": "请在 Bot 所在的电脑上处理。",
+    "accept": "用这一版",
+    "reject": "保留原来的"
+  },
+  "title": "Bot",
   "newBot": "新建 Bot",
   "editBot": "编辑 Bot",
   "delete": {
@@ -25,7 +34,8 @@
     "confirmExport": "导出并删除",
     "ledeWebhook": "删除后找不回来，{{webhooks}} 的地址立刻失效。",
     "ledeActiveWebhook_other": "删除后找不回来；在做的 {{count}} 件活会先停掉，{{webhooks}} 的地址立刻失效。",
-    "tools_other": "只有它在用的 <b>{{count}} 个技能和 MCP 服务器</b>会一起卸载"
+    "tools_other": "只有它在用的 <b>{{count}} 个技能和 MCP 服务器</b>会一起卸载",
+    "replicaSynced": "<b>其他开启云同步的电脑上的副本</b>，包括那里的对话、记忆和工作区"
   },
   "paused": "已暂停",
   "pause": "暂停",
@@ -84,8 +94,11 @@
       "delete": "删除 Bot…",
       "importBot": "导入 Bot…",
       "openBotPage": "打开 Bot 页",
-      "sortChatsByActivity": "对话按活动时间排列"
+      "sortChatsByActivity": "对话按活动时间排列",
+      "hidePaused": "隐藏已暂停的 Bot"
     },
+    "hiddenPaused_other": "已隐藏 {{count}} 个已暂停的 Bot",
+    "showPaused": "显示已暂停的 Bot",
     "chatCount_other": "{{count}} 个对话",
     "workCount_other": "{{count}} 件工作",
     "toggleWork_other": "展开或收起 {{name}} 的 {{count}} 件工作",
@@ -120,6 +133,7 @@
     "queued": "排队中",
     "waiting_host": "等待电脑上线",
     "running": "执行中",
+    "waiting_limit": "等额度重置",
     "waiting_user": "待你审批",
     "delivered": "已完成",
     "failed": "执行失败",
@@ -407,6 +421,9 @@
     "savedGroup": "记住的",
     "matchCount_other": "找到 {{count}} 条匹配",
     "proposal": "{{from}}想让 {{name}} 记住：「{{title}}」",
+    "updateTarget": "更新「{{title}}」",
+    "forgetTarget": "忘记「{{title}}」",
+    "showProposalBody": "展开全文（共 {{count}} 个字符）",
     "proposalNote": "外部来的记忆，要你点头才写入",
     "proposalFromNote": "来自{{from}}，外部来的记忆要你点头才写入。",
     "remember": "记下",
@@ -477,7 +494,7 @@
     "paletteLabel": "主题配色",
     "uploadTitle": "上传自定义方形头像",
     "uploadButton": "选择图片",
-    "uploadHint": "支持 PNG、JPG、WebP，自动居中裁切为方形并压缩至 ≤64 KB 存在本机。",
+    "uploadHint": "单张 PNG、JPG 或 WebP 会居中裁成方形，压缩至 64 KB 以内。要按状态换图，请在「{{tab}}」选预设或头像包，也可从市场安装头像包。",
     "uploadTooLarge": "图片压缩后仍超过 64 KB，请换一张较小的图片。",
     "presets": {
       "whale": "折纸鲸鱼",
@@ -524,14 +541,14 @@
       "description": "拆需求、派写代码和测试的会话，接 Telegram 私聊",
       "badge1": "读写 + 命令",
       "badge2": "多任务",
-      "role": "你是我的研发管家。\n\n- 把需求拆解为边界清晰的工作会话，自动派发到对应项目所在的电脑。\n- 重大改动后优先安排另一个模型做只读 Code Review。\n- 汇报简明扼要，遇到需要我拍板的风险或阻塞第一时间突出提示。"
+      "role": "你是我的研发管家。\n\n- 把需求拆解为边界清晰的工作会话，自动派发到对应项目所在的电脑。\n- 重大改动后优先安排另一个模型复审，在任务里写明“不要修改文件”。除非我指定权限模式，否则省略 mode。\n- 汇报简明扼要，遇到需要我拍板的风险或阻塞第一时间突出提示。"
     },
     "pr-reviewer": {
       "name": "PR 审查官",
       "description": "GitHub 评论里叫它，只读审代码和架构",
       "badge1": "仅只读",
       "badge2": "审查清单",
-      "role": "你是严格的只读 PR 审查官。\n\n- 始终以只读（read）权限派发审阅会话。\n- 重点检查逻辑正确性、并发竞态、安全隐患与测试覆盖。\n- 按严重程度分组汇报，并给出精确文件路径。"
+      "role": "你是严格的 PR 审查官。不要修改文件。\n\n- 派发审阅时，在任务里写明“不要修改文件”。除非我指定权限模式，否则省略 mode。\n- 重点检查逻辑正确性、并发竞态、安全隐患与测试覆盖。\n- 按严重程度分组汇报，并给出精确文件路径。"
     },
     "ci-oncall": {
       "name": "CI 值班员",
@@ -659,6 +676,10 @@
     "wantsMigrateProject": "将文件夹授权迁移为项目授权",
     "addedLine": "已加入授权：<b>{{name}}</b>（{{level}}）",
     "promotedLine": "已添加为项目并授权：<b>{{name}}</b>（{{level}}）",
+    "registrationIncomplete": "已保存“{{name}}”的授权记录（{{level}}）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。",
+    "registrationAvailable": "未能确认项目已添加。Bot 仍可访问“{{name}}”（{{level}}），请重试添加项目。",
+    "registrationUnavailable": "未能确认项目已添加。Bot 暂时无法访问“{{name}}”，请重试添加项目。",
+    "registrationArchived": "“{{name}}”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。",
     "unregisteredLine": "已从侧边栏移除：<b>{{name}}</b>",
     "migratedLine": "已迁移为项目授权：<b>{{name}}</b>（{{level}}）",
     "onceLine": "只这一次：<b>{{name}}</b>（{{level}}）",
@@ -674,6 +695,7 @@
     "askRowUnregisterProject": "从侧边栏移除 {{name}}",
     "askRowUnregisterProjects_other": "从侧边栏移除 {{count}} 个项目",
     "handoffTitle": "要把这件事交给 @{{handle}} 吗？",
+    "handoffIncomplete": "未收到完整任务正文，只能拒绝本次转交。",
     "handoffAllow": "交给它",
     "handoffDecline": "不用",
     "handoffAllowedLine": "已同意交给 <b>@{{handle}}</b>",
@@ -683,6 +705,11 @@
     "askRead": "读取",
     "askWrite": "修改",
     "askHost": "使用",
+    "handoffExternal": "把活交给 {{name}}",
+    "handoffLeaves": "这段话会发到 {{name}} 的云端，记在你的 {{name}} 账号里",
+    "handoffOnce": "只这一次",
+    "handoffAlways": "以后都可以",
+    "handoffAlwaysLine": "以后交给 <b>@{{handle}}</b> 不再问",
     "askRowLevel": {
       "read": "允许只读访问 {{name}}",
       "write": "允许读写文件 {{name}}",
@@ -731,7 +758,11 @@
     "revealFile": "在它的工作区里显示 {{name}}",
     "revealFailed": "没能显示这个文件。",
     "privacy": "{{from}} 看不到 {{name}} 的记忆和工作区，只看得到这次交回的东西",
-    "privacySession": "这个会话看不到 {{name}} 的记忆和工作区，只看得到这次交回的东西"
+    "privacySession": "这个会话看不到 {{name}} 的记忆和工作区，只看得到这次交回的东西",
+    "ticketExternal": "发到了你的 {{name}} 账号",
+    "backLater": "后来又发来",
+    "privacyExternal": "{{from}} 只看得到这件活的回复，看不到你和 {{name}} 的其他对话",
+    "privacyExternalSession": "这个会话只看得到这件活的回复，看不到你和 {{name}} 的其他对话"
   },
   "collab": {
     "privateMark": "私密：只有你",
@@ -819,6 +850,7 @@
     "online": "{{platform}} · 在线",
     "offline": "离线 · 上线后能用",
     "unanswered": "暂时问不到",
+    "paused": "暂时问不到：内存不足，macOS 暂停了 Kettu",
     "added": "已添加",
     "noProjects": "这台电脑还没有项目",
     "noMatch": "没有匹配的",
@@ -832,6 +864,8 @@
     "newLevel": "新加的给",
     "addCount_other": "添加 {{count}} 个",
     "loading": "正在读取电脑…",
+    "loadFailed": "没能读取电脑和项目列表。",
+    "noComputers": "暂时没有可用电脑",
     "removeNamed": "移除 {{name}}",
     "sshFrom": "{{home}} 上 Kettu 保管的服务器",
     "access": {
@@ -882,6 +916,8 @@
     "footNote": "入口和 Webhook 建好后在它的「设置 › 入口与触发」里加",
     "cancel": "取消",
     "create": "创建",
+    "createdToast": "已创建「{{name}}」",
+    "openCreated": "打开",
     "missingName": "先起个名字",
     "badHandle": "代号只能用小写字母、数字、- 和 _",
     "noAgent": "这台电脑上没有能跑 Bot 的智能体",
@@ -1109,6 +1145,8 @@
     "moveConfirm": "搬过去",
     "movedToast": "{{name}} 现在住在 {{host}}。",
     "backToChat": "回到对话",
+    "botSettings": "Bot 设置",
+    "manageBot": "管理 Bot",
     "agentAndModel": "智能体和模型",
     "chatsGroup": "对话",
     "chatAgentHint": "新对话和入口没另选的渠道对话用它；每个对话能在托盘里单独换",
@@ -1142,6 +1180,7 @@
     "homeOffline": "现在不在线。",
     "sentenceSep": "",
     "moveHomeNone": "没有别的在线电脑",
+    "targetsLoadFailed": "没能读取可迁移的电脑列表。",
     "notify": "通知",
     "notifyKinds": {
       "waiting": "等你时",
@@ -1282,6 +1321,10 @@
     "webhookRotateOnce": "新密钥只显示一次。",
     "moveLedgerMove": "搬过去",
     "moveLedgerMoveItem": "职责、记忆、工作区、授权和工作记录",
+    "moveLedgerStops": "会停掉",
+    "moveLedgerWebhooks_other": "<b>{{names}}</b> 会被删除、地址立刻失效，需要在 {{host}} 上重新创建",
+    "moveLedgerRoutine": "<b>定时任务「{{name}}」</b>会在 {{host}} 上停用，不会搬过去",
+    "moveLedgerRoutines_other": "<b>{{count}} 个定时任务</b>会在 {{host}} 上停用，不会搬过去",
     "moveLedgerStaysChats_other": "<b>{{count}} 个对话</b>，在 {{home}} 的「已归档」里，只能看，不能接着发",
     "moveLedgerChatsItem": "以前的对话，留在 {{host}} 上，可以在那里查看",
     "moveLedgerStaysItem": "工作会话，仍归「{{name}}」",
@@ -1356,6 +1399,7 @@
     "keepAsking": "还是先问我"
   },
   "state": {
+    "agentUnavailable": "当前智能体或模型不可用",
     "pausedTitle": "{{name}} 暂停了",
     "pausedBody": "不再收新活，继续以后才能交代。",
     "pausedBodyActive_other": "不再收新活；手上的 {{count}} 件照常做完。",
@@ -1378,6 +1422,17 @@
     "takeoverLedgerStaysItem": "{{host}} 上的历史对话",
     "takeoverLedgerReconnect": "要重连",
     "takeoverLedgerReconnectItem": "外部渠道，按需在本机重新连接"
+  },
+  "unavailable": {
+    "title": "暂时找不到这个 Bot",
+    "body": "当前无法打开这个 Bot，可能仍在加载、所在电脑离线，或该 Bot 已不存在。",
+    "loadingTitle": "正在加载 Bot…",
+    "loadingBody": "正在读取本机的 Bot 列表。",
+    "loadingHostBody": "正在读取 {{host}} 上的 Bot 列表。",
+    "offlineTitle": "{{host}} 离线",
+    "offlineBody": "这个 Bot 住在 {{host}} 上，那台电脑重新上线后就能继续打开。",
+    "retry": "重试",
+    "goBack": "返回"
   },
   "syncMode": {
     "title": "跨设备同步模式",
@@ -1499,6 +1554,7 @@
     "working": "在做",
     "replying": "回复中",
     "waitingForYou": "等你",
+    "scheduled": "已安排 {{count}} 个",
     "idle": "空闲",
     "paused": "已暂停",
     "offline": "离线",
@@ -1508,9 +1564,11 @@
     "replyingEmptyHint": "需要后台执行时，{{name}} 会把工作会话列在这里。",
     "barWaiting": "{{count}} 等你",
     "barWorking": "{{count}} 在做",
+    "barScheduled": "{{count}} 已安排",
     "workingTime": "在做 · {{time}}",
     "footToday": "今天 {{count}}",
     "footWorking": "在做 {{count}}",
+    "footScheduled": "已安排 {{count}} 个",
     "footNothingRunning": "没有在做的",
     "allowOnce": "仅这一次",
     "alwaysAllow": "总是允许",
@@ -1540,6 +1598,7 @@
     "groups": {
       "you": "等你",
       "running": "在做",
+      "scheduled": "已安排",
       "queued": "排队",
       "host": "等电脑上线",
       "paused": "暂停时来的",
@@ -1549,6 +1608,8 @@
       "day": "{{date}}"
     },
     "all": "全部 {{count}}",
+    "showAllToday": "显示全部 {{count}} 件",
+    "showLessToday": "收起",
     "doneTitle": "做完",
     "doneSub": "最近 7 天 · {{count}} 件",
     "byChat": "按对话",
@@ -1607,6 +1668,9 @@
     "cleanedOne": "已清理 1 件任务 · 工作记录仍保留",
     "cleanedCount_other": "已清理 {{count}} 件任务 · 工作记录仍保留",
     "interrupted": "中断待恢复",
+    "waitingLimit": "等额度重置",
+    "waitingLimitAt": "{{time}} 重置后继续",
+    "stepWaitingLimit": "等额度重置 · {{time}} 自动继续",
     "interruptedMeta": "中途断开，可继续或清理",
     "interruptedTitle": "执行中途断开 · 等待你决定",
     "interruptedHint": "任务在执行中途暂停。原工作会话上下文仍保留，可继续执行，或直接停止并清理。",
@@ -1689,7 +1753,12 @@
     "pausedWebhook": "Webhook：{{name}}",
     "pausedDirect": "私聊",
     "pausedSep": "：",
-    "moveToFront": "移到最前"
+    "moveToFront": "移到最前",
+    "scheduledWaiting": "等待到点触发",
+    "scheduledNext": "下次 {{time}}",
+    "scheduledInChat": "在「{{chat}}」中",
+    "openScheduledChat": "打开对话",
+    "scheduledCount_other": "{{count}} 个定时任务"
   },
   "space": {
     "filesCount_other": "{{count}} 个文件",
@@ -1740,6 +1809,7 @@
     "open": "在任务里打开",
     "status": {
       "running": "在做",
+      "limit": "等额度重置",
       "queued": "排队",
       "host": "等电脑",
       "needs": "等你",
@@ -1902,6 +1972,9 @@
     "kinds": {
       "waiting": "待审批",
       "interrupted": "中断待恢复",
+      "waitingLimit": "等额度重置",
+      "waitingLimitAt": "{{time}} 重置后继续",
+      "stepWaitingLimit": "等额度重置 · {{time}} 自动继续",
       "delivery": "待确认交付",
       "timeout": "审批超时",
       "failed": "执行失败",
@@ -1964,6 +2037,13 @@
     "memoriesCount": "{{count}} 条干净 Markdown 记忆",
     "workspaceMarkdownCount": "{{count}} 个 Markdown 参考文件",
     "workspaceFilesCount": "{{count}} 个工作区文件",
+    "workspaceFilesCapped": "导入 {{imported}} / 共 {{total}} 个工作区文件",
+    "workspaceOverflowTitle": "部分工作区文件不会导入",
+    "workspaceOverflowBody_other": "最多导入前 {{max}} 个工作区文件，以下 {{count}} 个文件不会带入：{{files}}。",
+    "workspaceOverflowBodyMore_other": "最多导入前 {{max}} 个工作区文件，共有 {{count}} 个文件不会带入，包括 {{files}} 等（另 {{more}} 个）。",
+    "workspaceOverflowUnknown": "共 {{total}} 个工作区文件，仅导入前 {{max}} 个，其余 {{count}} 个不会带入。",
+    "workspaceSkippedBody_other": "以下 {{count}} 个工作区文件超过导入上限，不会带入：{{files}}。",
+    "workspaceSkippedBodyMore_other": "共有 {{count}} 个工作区文件超过导入上限不会带入，包括 {{files}} 等（另 {{more}} 个）。",
     "skillHintsCount": "{{count}} 个 .agents/skills 待关联",
     "routinesPausedBadge": "{{count}} 条 · 默认关着",
     "projectAccess": "授权给新 Bot 的项目",
@@ -1989,6 +2069,10 @@
     "importFailedTitle": "导入失败",
     "importFailed": "无法创建导入的 Bot。",
     "importedToast": "已导入独立 Bot「{{name}}」",
+    "importedWithWarningsTitle": "已导入「{{name}}」，但有提醒",
+    "importedWithWarningsSummary_other": "已创建 Bot，但有 {{count}} 项被跳过或未能导入：",
+    "importedWithWarningsMore": "另有 {{count}} 项",
+    "footerImportedWithWarnings": "已创建独立 Bot「{{name}}」（含提醒）",
     "footerSummaryWithRoutines": "将新建独立 Bot「{{name}}」· 定时规则先关着",
     "footerSummary": "将新建独立 Bot「{{name}}」",
     "footerIdle": "默认新建独立 Bot，不会改动已有 Bot",
@@ -2069,6 +2153,247 @@
       "one": "只给「{{name}}」",
       "many_other": "{{count}} 个 Bot",
       "none": "没有 Bot 在用"
+    }
+  },
+  "external": {
+    "keyNote": "存进这台电脑的钥匙串。<page>去 Manus 生成一个</page>",
+    "kind": {
+      "muse": "非官方连接",
+      "cue": "官方接口",
+      "dots": "实验"
+    },
+    "account": {
+      "muse": "你的 Muse 账号",
+      "cue": "你的 cue 账号",
+      "dots": "你的 ChatGPT 账号"
+    },
+    "connect": {
+      "own": "在 Kettu 里建",
+      "external": "连接外部账号",
+      "choose": "选一个账号",
+      "chooseNote": "连上就直接进它的主对话。跟它说话，就是跟你在那边的账号说话。",
+      "kept": "登录信息只存在这台电脑上，不经过 Kettu 的服务器。",
+      "what": {
+        "muse": "接着聊你 Muse 里的对话，也能开新的",
+        "cue": "接着聊你 cue 里的对话",
+        "dots": "只有一段对话，只能发文字"
+      },
+      "count_other": "已经连了 {{count}} 个",
+      "connect": "连接",
+      "connectTo": "连接 {{name}}",
+      "another": "再连一个",
+      "anotherOf": "再连一个 {{name}}",
+      "on": "连在 {{host}} 上",
+      "identity": "名称与标识色",
+      "identityNote": "用来分清不同账号，以后能改",
+      "color": "标识色",
+      "program": "连接程序",
+      "programNote": "mused {{version}}，开源（MIT）",
+      "programReady": "已装好",
+      "programLater": "登录时下载，4 MB",
+      "programNone": "这台电脑用不了",
+      "signIn": "登录信息",
+      "signInNote": "只存在这台电脑上，不经过 Kettu 的服务器",
+      "signInApart": "和别的账号分开存，互不影响",
+      "can": "你能做什么",
+      "canMuse": "接着聊 Muse 里的对话、开新对话，批准它要做的事",
+      "dotsSignIn": "登录",
+      "dotsSignInNote": "沿用这台电脑上 Codex 的 ChatGPT 登录",
+      "dotsSignedOut": "这台电脑上的 Codex 还没登录，要在浏览器里登录 ChatGPT",
+      "dotsOther": "在浏览器里登录另一个 ChatGPT 账号",
+      "dotsNoCodex": "要先在这台电脑上装好 Codex",
+      "signedIn": "已登录",
+      "codex": {
+        "signed_out": "未登录",
+        "missing": "未安装"
+      },
+      "dotsChats": "对话",
+      "dotsChatsNote": "只有一段，不能新开，也不能切换",
+      "dotsSend": "能发什么",
+      "dotsSendNote": "只能发文字，图片和文件发不了",
+      "browser": "用浏览器登录",
+      "waiting": "在浏览器里登录 {{name}}",
+      "waitingNote": "会打开一个新窗口，登录好自动回到这里。",
+      "reopen": "重新打开浏览器",
+      "preparing": "正在准备",
+      "checking": "正在确认账号",
+      "moment": "马上就好。",
+      "percent": "已下载 {{percent}}%",
+      "duplicate": "这个账号已经连过了",
+      "duplicateNote": "它就是侧栏里的「{{name}}」。要加另一个，请换个账号登录。",
+      "open": "打开 {{name}}",
+      "otherAccount": "换个账号登录",
+      "olderHost": "那台电脑上的 Kettu 版本太旧，更新后才能连接外部账号。"
+    },
+    "failed": {
+      "signed_out": "没有登录成功，请再试一次。",
+      "wrong_key": "这个 key 用不了，请检查有没有复制完整。",
+      "other_account": "登录的是另一个账号。要连它，请到「新建 Bot」里再连一个。",
+      "other_account_named": "登录的是另一个账号（{{name}}）。要连它，请到「新建 Bot」里再连一个。",
+      "no_browser": "这台电脑上没有找到能用的浏览器，请先装好 Chrome 或 Edge。",
+      "no_codex": "这台电脑上没有装 Codex，装好以后再连接。",
+      "no_dot": "这个 ChatGPT 账号里还没有 dots，请先在 ChatGPT 里打开它。",
+      "not_for_computer": "这台电脑暂时不能连接 {{name}}。",
+      "unreachable": "{{name}} 没有回应，请过一会儿再试；还是不行，再检查网络。",
+      "failed": "没有连上：{{message}}"
+    },
+    "riskMuse": "<b>这不是 Muse 官方提供的连接，可能违反它的服务条款。</b>Muse 改版后可能会断开，账号也可能被限制或停用。点「用浏览器登录」就表示你接受。",
+    "riskDots": "<b>这是实验功能，不是 OpenAI 官方提供的连接，可能违反它的使用条款。</b>可能随时用不了，账号也可能被限制或停用。点按钮继续就表示你接受。",
+    "line": {
+      "signed_out": "要重新登录",
+      "unreachable": "连不上，正在重试"
+    },
+    "disconnect": {
+      "menu": "断开连接…",
+      "title": "断开「{{name}}」？",
+      "note": "{{service}} 里的对话不会动，以后还能再连。",
+      "goes": "会从 Kettu 删掉",
+      "signIn": "这台电脑上的<b>登录信息</b>",
+      "chats_other": "<b>{{count}} 个对话</b>在 Kettu 里的副本",
+      "confirm": "断开"
+    },
+    "chats": {
+      "open": "在 Kettu 里打开的",
+      "others": "{{name}} 里的其他对话",
+      "older_other": "显示更早的 {{count}} 段",
+      "mainHint": "别处 @{{handle}} 会发到这里",
+      "archiveNote": "归档只是在 Kettu 里收起来，{{name}} 里的对话不动。"
+    },
+    "composer": {
+      "say": "发消息给 {{name}}…",
+      "to": {
+        "muse": "发到你的 Muse 账号",
+        "cue": "发到你的 cue 账号",
+        "dots": "发到你的 dots"
+      },
+      "toNamed": {
+        "muse": "发到「{{name}}」的 Muse 账号",
+        "cue": "发到「{{name}}」的 cue 账号",
+        "dots": "发到「{{name}}」的 dots"
+      },
+      "addImages": "添加图片",
+      "textOnly": "{{name}} 只能收文字",
+      "imagesOnly": "{{name}} 只收文字和图片，请先去掉其他文件",
+      "newNote": "会在你的 {{name}} 账号里新开一段，在 {{name}} App 里也看得到。",
+      "sending": "正在发给 {{name}}…",
+      "signedOut": "重新登录以后才能发消息",
+      "unreachable": "连上以后才能发消息",
+      "paused": "恢复以后才能发消息"
+    },
+    "away": {
+      "signedOut": "<b>{{name}} 的登录过期了</b> · 重新登录就能接着聊，对话都还在。",
+      "unreachable": "<b>连不上 {{name}}</b> · 正在自动重试。",
+      "synced": "上次同步是 {{time}}。",
+      "retry": "现在重试",
+      "signIn": "重新登录",
+      "title": "重新登录「{{name}}」",
+      "note": "用原来那个 {{name}} 账号登录，对话都还在。",
+      "noteKey": "换一个新的 key，还是原来那个 {{name}} 账号，对话都还在。",
+      "done": "「{{name}}」已重新登录",
+      "paused": "这段时间的消息，恢复以后会补上。"
+    },
+    "status": {
+      "ready": "已连接",
+      "signedOut": "要重新登录",
+      "unreachable": "连不上",
+      "asks": "等你批准"
+    },
+    "panel": {
+      "receive": "接收主动消息",
+      "receiveNote": "它主动找你时，在这里提醒",
+      "open": {
+        "muse": "在 Muse 里打开",
+        "cue": "在 Manus 里打开",
+        "dots": "在 ChatGPT 里打开"
+      },
+      "openNote": {
+        "muse": "权限和记忆在那边改",
+        "cue": "它的设置在那边改",
+        "dots": "要批准的事在那边处理"
+      },
+      "jobs": "交给它的活",
+      "noJobs": "别的 Bot 或会话交给它的活会列在这里。",
+      "from": "{{name}} 交的",
+      "fromSession": "会话交的",
+      "back": "已经交回",
+      "working": "在做",
+      "yesterday": "昨天"
+    },
+    "handoff": {
+      "row": "把活交给 {{name}}"
+    },
+    "settings": {
+      "pages": {
+        "agent": "连接",
+        "lifecycle": "暂停与断开"
+      },
+      "subs": {
+        "role": "名字、代号和颜色，用来分清几个 {{service}} 账号。",
+        "agent": "Kettu 怎么连到你的 {{service}} 账号。",
+        "bots": "别的 Bot 能不能把活交给 {{name}}。",
+        "notifications": "{{name}} 什么时候提醒你。",
+        "computer": "{{name}} 连在哪台电脑上。",
+        "lifecycle": "先停一停，或者把 {{name}} 从 Kettu 拿掉。"
+      },
+      "color": "颜色",
+      "colorNote": "头像的底色，在它出现的地方都一样",
+      "account": "账号",
+      "signedInOn": "在 {{host}} 上登录",
+      "synced": "{{when}}同步过",
+      "sep": "，",
+      "newKey": "换 key",
+      "receiveNote": "{{name}} 主动找你时，在这里提醒你",
+      "via": {
+        "program": "连接程序",
+        "way": "连接方式"
+      },
+      "through": {
+        "cue": "Manus 开放接口",
+        "dots": "Codex 的 ChatGPT 登录"
+      },
+      "throughNote": {
+        "muse": "开源（MIT），运行在 {{host}} 上，随 Kettu 一起更新",
+        "cue": "用你生成的 key，存在 {{host}} 的钥匙串里",
+        "dots": "实验功能，OpenAI 改版后可能用不了"
+      },
+      "there": "在 {{name}} 里管理",
+      "rights": "权限和记忆",
+      "rightsNote": "{{name}} 能访问什么、记得什么，都在 {{name}} 里改",
+      "open": {
+        "muse": "打开 Muse",
+        "cue": "打开 Manus",
+        "dots": "打开 ChatGPT"
+      },
+      "accept": "你在场时，别的 Bot 能交活过来",
+      "acceptNote": {
+        "muse": "交活的内容会发到你的 Muse 账号，结果只回到交活的那个 Bot",
+        "cue": "交活的内容会发到你的 cue 账号，结果只回到交活的那个 Bot",
+        "dots": "交活的内容会发到你的 ChatGPT 账号，结果只回到交活的那个 Bot"
+      },
+      "oneWay": "{{name}} 只回复交给它的活，不会主动找 Kettu 里的 Bot。",
+      "allowed": "不用再问的",
+      "allowedNote": "你点过「以后都可以」的 Bot，交活时不再问你。",
+      "allowedAt": "{{when}} 允许的",
+      "today": "今天 {{time}}",
+      "askAgain": "改回每次问",
+      "notify": {
+        "waiting": "等你时",
+        "done": "来消息时",
+        "failed": "出错时"
+      },
+      "notifyNote": {
+        "waiting": "有事要你批准",
+        "done": "它回复了你，或者主动找你",
+        "failed": "消息没发出去，或者对方出错"
+      },
+      "homeHolds": "登录信息和对话副本只存在这台电脑上",
+      "homeStays": "不能搬到别的电脑。想在另一台上用，就在那台上再连一次。",
+      "paused": "暂停了",
+      "pausedNote": "恢复以后，这段时间里的消息会补上",
+      "pauseNote": "Kettu 不再收发消息，{{name}} 那边照常",
+      "disconnect": "断开连接",
+      "disconnectNote": "从 Kettu 拿掉，{{name}} 里的对话不动",
+      "disconnectOpen": "断开…"
     }
   }
 }

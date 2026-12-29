@@ -3,18 +3,24 @@
 
 import {
   AnswerNotShown,
+  AnswerPause,
   dockAllowStep,
   isDestructivePermission,
   isExternalBotSource,
   mayAllowPermission,
+  pagerIndex,
   permissionOpenKey,
+  permissionToVerify,
   SecondTap,
   targetInSight,
   wordedText,
 } from '@yuyu/kit';
-import type { AllowStep, AnswerCheck, BotRequest, PermissionRequest } from '@yuyu/kit';
+import type { AllowStep, AnswerCheck, AskedRequest, BotRequest, DockEntry, PermissionRequest } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { interruptedWaitingWork } from '../state/BotHelpers';
+import { botActionFailedLead, formatBotActionFailure } from '../state/BotActionFeedback';
+import { HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
+import { ownAnswers } from '../state/HostSessions';
 import type { PendingBotAsk, WaitingBotWorkItem } from '../state/BotHelpers';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
@@ -23,14 +29,15 @@ import { overviewStrings } from '../theme/OverviewStrings';
 import { botStrings } from '../theme/BotStrings';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
+import { ANSWER_WAIT_OPACITY, showSwitchedTitle } from './AnswerSwitch';
 import { BotSourceBadge } from './BotBadges';
 import { permissionOptionLabel } from './RequestCardParts';
+import { botRemovalDetails, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { PermissionTargetBox } from './PermissionTargetBox';
 import { TurnDots } from './TurnDots';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 /** Resume and Cancel for work a restart interrupted, in place of the answers of a request. */
@@ -75,7 +82,7 @@ struct InterruptedWorkButtons {
       {
         groupKey: requestId,
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          showAppToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
     );
@@ -124,6 +131,19 @@ struct InterruptedWorkButtons {
   }
 }
 
+/** What the card of `item` asks; `ask` is read from the computer after the item is listed. */
+function askedOfBotWork(item: WaitingBotWorkItem | undefined, ask: PendingBotAsk | undefined): AskedRequest | undefined {
+  if (item === undefined) return undefined;
+  if (ask === undefined) return { key: item.id, answers: [], loading: true };
+  return {
+    key: JSON.stringify([item.id, item.targetHostId, ask.fullSessionId, ask.kind, ask.requestId,
+      ask.approveOptionId, ask.declineOptionId, ask.botMcpOptionId,
+      permissionToVerify(ask.permission, ask.approveOptionId ?? ask.declineOptionId ?? '')]),
+    // A change to a Bot is answered by its entry, anything else by the request's own id.
+    answers: [ask.requestId, `${ask.sessionId}\n${ask.requestId}`],
+  };
+}
+
 @Component
 export struct BotNeedsApprovalCard {
   @ObjectLink @Watch('onItemsChanged') store: AppStore;
@@ -137,6 +157,20 @@ export struct BotNeedsApprovalCard {
   }
   @State selectedIndex: number = 0;
   @State private pendingTick: number = 0;
+  /** The request shown took the place of one handled elsewhere a moment ago; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @State titleOpacity: number = 1;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  private shownId: string = '';
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+    if (waits && !this.pause.isOpening && !this.pause.isRevealing) {
+      const ask = this.currentAsk();
+      const title = ask === undefined ? '' : wordedText(ask.headlineMessage, ask.headline, this.lang);
+      showSwitchedTitle(this.getUIContext(), title, this.store.reduceMotion,
+        (opacity: number): void => { this.titleOpacity = opacity; });
+    }
+  });
   @State openedKey: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -145,16 +179,19 @@ export struct BotNeedsApprovalCard {
   private cooldownTimer: number = -1;
   private secondTap: SecondTap = new SecondTap();
   private lastAskId: string = '';
+  @State private answerRevision: number = 0;
+  private closed: boolean = false;
   onOpenSession: (fullSessionId: string) => void = () => {};
 
   aboutToAppear(): void {
-    const id = this.askIdentityOf(this.current(), this.currentAsk());
-    this.lastAskId = id;
-    if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+    this.pause.setActive(this.hostForeground);
+    this.onItemsChanged();
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.clearCooldownTimer();
+    this.pause.dispose();
     this.pendingActions.dispose();
   }
 
@@ -184,12 +221,21 @@ export struct BotNeedsApprovalCard {
     return id.length > 0 && this.secondTap.isCooling(id, Date.now());
   }
 
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  /** Stays on the item shown while the list around it changes. */
   onItemsChanged(): void {
-    if (this.items.length > 0 && this.selectedIndex >= this.items.length) {
-      this.selectedIndex = this.items.length - 1;
-    }
-    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.selectedIndex = pagerIndex(
+      this.items.map((it: WaitingBotWorkItem): string => it.id), this.shownId, this.selectedIndex);
+    this.shownId = this.current()?.id ?? '';
+    const asked = askedOfBotWork(this.current(), this.currentAsk());
+    this.pause.show(asked);
+    const id = asked === undefined || asked.loading === true ? '' : asked.key;
     if (id !== this.lastAskId) {
+      this.openedKey = '';
+      this.answerRevision++;
       this.lastAskId = id;
       if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
     }
@@ -197,17 +243,19 @@ export struct BotNeedsApprovalCard {
 
   private askIdentityOf(item: WaitingBotWorkItem | undefined, ask: PendingBotAsk | undefined): string {
     if (item === undefined || ask === undefined) return '';
-    return `${item.id}\u0001${ask.kind}\u0001${ask.requestId}`;
+    return askedOfBotWork(item, ask)?.key ?? '';
   }
 
   private checkFor(item: WaitingBotWorkItem, ask: PendingBotAsk, approve: boolean): AnswerCheck {
     const expectedId = this.askIdentityOf(item, ask);
     const expectedRequestId = ask.requestId;
+    const revision = this.answerRevision;
     return (sentTo: string): void => {
       const shownItem = this.current();
       const shownAsk = this.currentAsk();
-      if (shownItem !== undefined && shownAsk !== undefined &&
-        this.askIdentityOf(shownItem, shownAsk) === expectedId &&
+      if (!this.closed && this.answerRevision === revision && shownItem !== undefined && shownAsk !== undefined &&
+        this.store.isHostConnected(shownItem.targetHostId) &&
+        this.hostForeground && !this.answersWait && this.askIdentityOf(shownItem, shownAsk) === expectedId &&
         expectedRequestId.length > 0 && sentTo === expectedRequestId) {
         if (approve && this.secondTap.drops(expectedId, Date.now())) throw new AnswerNotShown('');
         return;
@@ -255,8 +303,13 @@ export struct BotNeedsApprovalCard {
     if (this.items.length <= 1) return;
     this.selectedIndex = (this.selectedIndex + delta + this.items.length) % this.items.length;
     const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.openedKey = '';
+    this.answerRevision++;
     this.lastAskId = id;
     if (id.length > 0) { this.secondTap.choose(id); this.clearCooldownTimer(); }
+    this.shownId = this.current()?.id ?? '';
+    this.pause.choose();
+    this.onItemsChanged();
   }
 
   private isOpen(permission: PermissionRequest): boolean {
@@ -265,11 +318,13 @@ export struct BotNeedsApprovalCard {
 
   private setOpen(open: boolean): void {
     const permission = this.currentAsk()?.permission;
+    const wasOpen = permission !== undefined && this.isOpen(permission);
     this.openedKey = open && permission !== undefined ? permissionOpenKey(permission) : '';
     if (open) {
       const id = this.askIdentityOf(this.current(), this.currentAsk());
       if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
     }
+    if (open && !wasOpen) this.pause.reveal();
   }
 
   /** Until the whole request can be read here, the button opens the session instead. */
@@ -291,22 +346,40 @@ export struct BotNeedsApprovalCard {
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
     const item = this.current();
-    if (item === undefined || this.isBusy() || (approve && !this.canDirectApprove(ask))) return;
+    if (this.closed || item === undefined || this.answersWait || !this.hostForeground || this.isBusy() ||
+      !this.store.isHostConnected(item.targetHostId) || (approve && !this.canDirectApprove(ask))) return;
     const check = this.checkFor(item, ask, approve);
     const key = approve ? (overrideOptionId !== undefined ? 'always_bot' : 'approve') : 'deny';
     await this.pendingActions.run(
       `ask:${key}`,
       async (): Promise<void> => {
-        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId, check);
+        await this.store.runBotAction(
+          `bot:approval:${ask.fullSessionId}/${ask.requestId}`,
+          botActionFailedLead('bot_answer_request', this.lang),
+          this.lang,
+          async (): Promise<void> => {
+            try {
+              await this.store.answerPendingBotAsk(ask, approve, overrideOptionId, check);
+            } catch (error) {
+              // The visibility check already explains a changed request, and ignores a second tap.
+              if (!(error instanceof AnswerNotShown)) throw error as Error;
+            }
+          },
+        );
       },
       {
         groupKey: 'bot_approval',
         onError: (err: Error, timedOut: boolean): void => {
           if (err instanceof AnswerNotShown) return;
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          showAppToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
     );
+  }
+
+  /** Differs whenever the buttons answer something else. */
+  private pauseKey(): string {
+    return `${this.current()?.id ?? ''}:${this.answerRevision}`;
   }
 
   build() {
@@ -371,12 +444,27 @@ export struct BotNeedsApprovalCard {
                   onOpenChange: (open: boolean): void => this.setOpen(open),
                 });
               }
+              .opacity(this.titleOpacity)
               .width('100%')
               .constraintSize({ maxHeight: 260 })
               .align(Alignment.Top)
               .scrollBar(BarState.Auto);
+            } else if (this.currentAsk()!.botTargetAccess?.unregisterProjectOnly === true) {
+              Text(botRemovalTitle(this.lang))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink);
+              Scroll() {
+                Text(botRemovalDetails(this.currentAsk()!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 });
             } else if (this.currentAsk()!.headline.length > 0) {
               Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
+                .opacity(this.titleOpacity)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.approvalPalette().ink)
@@ -421,6 +509,27 @@ export struct BotNeedsApprovalCard {
           });
         }
 
+        // Built anew for each request, so a finger already down on the last one's button answers nothing.
+        ForEach([this.pauseKey()], (_key: string) => {
+          Column() {
+            this.AnswerButtons();
+          }
+          .width('100%')
+          .enabled(!this.answersWait)
+          .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1);
+        }, (key: string): string => key);
+      }
+      .width('100%')
+      .padding(14)
+      .backgroundColor(this.approvalPalette().card)
+      .borderRadius(20)
+      .border({ width: 1, color: this.approvalPalette().attRing })
+      .shadow({ radius: 12, color: this.isDark ? '#33000000' : '#0D000000', offsetY: 3 });
+    }
+  }
+
+  @Builder
+  private AnswerButtons() {
         Row({ space: 8 }) {
           if (this.currentAsk() !== undefined && this.canDirectApprove(this.currentAsk()!)) {
             Row({ space: 5 }) {
@@ -519,14 +628,6 @@ export struct BotNeedsApprovalCard {
           }
         }
         .width('100%');
-      }
-      .width('100%')
-      .padding(14)
-      .backgroundColor(this.approvalPalette().card)
-      .borderRadius(20)
-      .border({ width: 1, color: this.approvalPalette().attRing })
-      .shadow({ radius: 12, color: this.isDark ? '#33000000' : '#0D000000', offsetY: 3 });
-    }
   }
 }
 
@@ -543,6 +644,24 @@ export struct BotWorkApprovalDock {
   }
   @State selectedIndex: number = 0;
   @State private pendingTick: number = 0;
+  /** The request shown took the place of one handled elsewhere a moment ago; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @State titleOpacity: number = 1;
+  @StorageProp(KEYBOARD_UP_KEY) @Watch('onKeyboardChanged') keyboardUp: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  /** How these requests came to stand here; read once, when the dock comes up. */
+  arrival: DockEntry = 'asked';
+  private shownId: string = '';
+  private shownBot: string = '';
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+    if (waits && !this.pause.isOpening && !this.pause.isRevealing) {
+      const ask = this.currentAsk();
+      const title = ask === undefined ? '' : wordedText(ask.headlineMessage, ask.headline, this.lang);
+      showSwitchedTitle(this.getUIContext(), title, this.store.reduceMotion,
+        (opacity: number): void => { this.titleOpacity = opacity; });
+    }
+  });
   @State openedKey: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -551,17 +670,21 @@ export struct BotWorkApprovalDock {
   private cooldownTimer: number = -1;
   private secondTap: SecondTap = new SecondTap();
   private lastAskId: string = '';
+  @State private answerRevision: number = 0;
+  private closed: boolean = false;
   onOpenSession: (fullSessionId: string) => void = () => {};
   onReplyInstead: () => void = () => {};
 
   aboutToAppear(): void {
-    const id = this.askIdentityOf(this.current(), this.currentAsk());
-    this.lastAskId = id;
-    if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
+    this.pause.setActive(this.hostForeground);
+    this.pause.comeUp(this.arrival, this.keyboardUp);
+    this.onItemsChanged();
   }
 
   aboutToDisappear(): void {
+    this.closed = true;
     this.clearCooldownTimer();
+    this.pause.dispose();
     this.pendingActions.dispose();
   }
 
@@ -593,12 +716,30 @@ export struct BotWorkApprovalDock {
     return id.length > 0 && this.secondTap.isCooling(id, Date.now());
   }
 
+  onKeyboardChanged(): void {
+    if (!this.keyboardUp) this.pause.keyboardGone();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  /** Stays on the item shown while the list around it changes. */
   onItemsChanged(): void {
-    if (this.items.length > 0 && this.selectedIndex >= this.items.length) {
-      this.selectedIndex = this.items.length - 1;
-    }
-    const id = this.askIdentityOf(this.current(), this.currentAsk());
+    const first = this.items[0];
+    const bot = first === undefined ? '' : `${first.homeHostId}/${first.botId}`;
+    // The chat of another Bot was opened in place of this one.
+    if (this.shownBot.length > 0 && bot.length > 0 && bot !== this.shownBot) this.pause.leave();
+    this.shownBot = bot;
+    this.selectedIndex = pagerIndex(
+      this.items.map((it: WaitingBotWorkItem): string => it.id), this.shownId, this.selectedIndex);
+    this.shownId = this.current()?.id ?? '';
+    const asked = askedOfBotWork(this.current(), this.currentAsk());
+    this.pause.show(asked);
+    const id = asked === undefined || asked.loading === true ? '' : asked.key;
     if (id !== this.lastAskId) {
+      this.openedKey = '';
+      this.answerRevision++;
       this.lastAskId = id;
       if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
     }
@@ -606,17 +747,19 @@ export struct BotWorkApprovalDock {
 
   private askIdentityOf(item: WaitingBotWorkItem | undefined, ask: PendingBotAsk | undefined): string {
     if (item === undefined || ask === undefined) return '';
-    return `${item.id}\u0001${ask.kind}\u0001${ask.requestId}`;
+    return askedOfBotWork(item, ask)?.key ?? '';
   }
 
   private checkFor(item: WaitingBotWorkItem, ask: PendingBotAsk, approve: boolean): AnswerCheck {
     const expectedId = this.askIdentityOf(item, ask);
     const expectedRequestId = ask.requestId;
+    const revision = this.answerRevision;
     return (sentTo: string): void => {
       const shownItem = this.current();
       const shownAsk = this.currentAsk();
-      if (shownItem !== undefined && shownAsk !== undefined &&
-        this.askIdentityOf(shownItem, shownAsk) === expectedId &&
+      if (!this.closed && this.answerRevision === revision && shownItem !== undefined && shownAsk !== undefined &&
+        this.store.isHostConnected(shownItem.targetHostId) &&
+        this.hostForeground && !this.answersWait && this.askIdentityOf(shownItem, shownAsk) === expectedId &&
         expectedRequestId.length > 0 && sentTo === expectedRequestId) {
         if (approve && this.secondTap.drops(expectedId, Date.now())) throw new AnswerNotShown('');
         return;
@@ -664,11 +807,17 @@ export struct BotWorkApprovalDock {
   }
 
   private step(delta: number): void {
-    if (this.items.length <= 1) return;
+    // While requests come up by themselves, a tap on the arrows was meant for the message too.
+    if (this.items.length <= 1 || this.pause.comesUp) return;
     this.selectedIndex = (this.selectedIndex + delta + this.items.length) % this.items.length;
     const id = this.askIdentityOf(this.current(), this.currentAsk());
+    this.openedKey = '';
+    this.answerRevision++;
     this.lastAskId = id;
     if (id.length > 0) { this.secondTap.choose(id); this.clearCooldownTimer(); }
+    this.shownId = this.current()?.id ?? '';
+    this.pause.choose();
+    this.onItemsChanged();
   }
 
   private isOpen(permission: PermissionRequest): boolean {
@@ -677,11 +826,13 @@ export struct BotWorkApprovalDock {
 
   private setOpen(open: boolean): void {
     const permission = this.currentAsk()?.permission;
+    const wasOpen = permission !== undefined && this.isOpen(permission);
     this.openedKey = open && permission !== undefined ? permissionOpenKey(permission) : '';
     if (open) {
       const id = this.askIdentityOf(this.current(), this.currentAsk());
       if (id.length > 0) { this.secondTap.appear(id, Date.now()); this.scheduleCooldownRefresh(id); }
     }
+    if (open && !wasOpen) this.pause.reveal();
   }
 
   private allowStep(ask: PendingBotAsk): AllowStep {
@@ -709,7 +860,8 @@ export struct BotWorkApprovalDock {
 
   private async answer(ask: PendingBotAsk, approve: boolean, overrideOptionId?: string): Promise<void> {
     const item = this.current();
-    if (item === undefined || this.isBusy() || (approve && !this.canDirectApprove(ask))) return;
+    if (this.closed || item === undefined || this.answersWait || !this.hostForeground || this.isBusy() ||
+      !this.store.isHostConnected(item.targetHostId) || (approve && !this.canDirectApprove(ask))) return;
     if (approve && this.allowStep(ask) === 'open') {
       this.setOpen(true);
       return;
@@ -719,16 +871,33 @@ export struct BotWorkApprovalDock {
     await this.pendingActions.run(
       `dock:${key}`,
       async (): Promise<void> => {
-        await this.store.answerPendingBotAsk(ask, approve, overrideOptionId, check);
+        await this.store.runBotAction(
+          `bot:approval:${ask.fullSessionId}/${ask.requestId}`,
+          botActionFailedLead('bot_answer_request', this.lang),
+          this.lang,
+          async (): Promise<void> => {
+            try {
+              await this.store.answerPendingBotAsk(ask, approve, overrideOptionId, check);
+            } catch (error) {
+              // The visibility check already explains a changed request, and ignores a second tap.
+              if (!(error instanceof AnswerNotShown)) throw error as Error;
+            }
+          },
+        );
       },
       {
         groupKey: 'bot_dock',
         onError: (err: Error, timedOut: boolean): void => {
           if (err instanceof AnswerNotShown) return;
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          showAppToast(formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang), '', undefined, 'alert-circle', 2.8);
         },
       },
     );
+  }
+
+  /** Differs whenever the buttons answer something else. */
+  private pauseKey(): string {
+    return `${this.current()?.id ?? ''}:${this.answerRevision}`;
   }
 
   build() {
@@ -793,12 +962,27 @@ export struct BotWorkApprovalDock {
                   onOpenChange: (open: boolean): void => this.setOpen(open),
                 });
               }
+              .opacity(this.titleOpacity)
               .width('100%')
               .constraintSize({ maxHeight: 260 })
               .align(Alignment.Top)
               .scrollBar(BarState.Auto);
+            } else if (this.currentAsk()!.botTargetAccess?.unregisterProjectOnly === true) {
+              Text(botRemovalTitle(this.lang))
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.approvalPalette().ink);
+              Scroll() {
+                Text(botRemovalDetails(this.currentAsk()!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12, this.store.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 });
             } else if (this.currentAsk()!.headline.length > 0) {
               Text(wordedText(this.currentAsk()!.headlineMessage, this.currentAsk()!.headline, this.lang))
+                .opacity(this.titleOpacity)
                 .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.approvalPalette().ink)
@@ -833,6 +1017,49 @@ export struct BotWorkApprovalDock {
         .borderRadius(13)
         .border({ width: 0.5, color: this.approvalPalette().line });
 
+        // Built anew for each request, so a finger already down on the last one's button answers nothing.
+        ForEach([this.pauseKey()], (_key: string) => {
+          Column({ space: 10 }) {
+            this.AnswerButtons();
+          }
+          .width('100%')
+          .enabled(!this.answersWait)
+          .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+          .onAreaChange((): void => this.pause.buttonsMoved());
+        }, (key: string): string => key);
+
+        Divider().color(this.approvalPalette().lineSubtle).strokeWidth(0.5);
+
+        Row({ space: 8 }) {
+          Text(botStrings(this.lang).approvalsStayInKettu)
+            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+            .fontColor(this.approvalPalette().ink3)
+            .maxLines(1)
+            .layoutWeight(1);
+          Text(botStrings(this.lang).messageBot)
+            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.approvalPalette().primaryInk)
+            .onClick((): void => this.onReplyInstead());
+        }
+        .width('100%')
+        .padding({ left: 4, right: 4 });
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 14, bottom: 12 })
+      .borderRadius(28)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
+        policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+        colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+        inactiveColor: this.approvalPalette().tray,
+      })
+      .border({ width: 1, color: this.approvalPalette().attRing })
+      .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#14000000', offsetY: 4 });
+    }
+  }
+
+  @Builder
+  private AnswerButtons() {
         if (this.interrupted() !== undefined) {
           InterruptedWorkButtons({
             store: this.store,
@@ -981,35 +1208,6 @@ export struct BotWorkApprovalDock {
           }
         }
         .width('100%');
-
-        Divider().color(this.approvalPalette().lineSubtle).strokeWidth(0.5);
-
-        Row({ space: 8 }) {
-          Text(botStrings(this.lang).approvalsStayInKettu)
-            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-            .fontColor(this.approvalPalette().ink3)
-            .maxLines(1)
-            .layoutWeight(1);
-          Text(botStrings(this.lang).messageBot)
-            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.approvalPalette().primaryInk)
-            .onClick((): void => this.onReplyInstead());
-        }
-        .width('100%')
-        .padding({ left: 4, right: 4 });
-      }
-      .width('100%')
-      .padding({ left: 12, right: 12, top: 14, bottom: 12 })
-      .borderRadius(28)
-      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, {
-        policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-        colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-        inactiveColor: this.approvalPalette().tray,
-      })
-      .border({ width: 1, color: this.approvalPalette().attRing })
-      .shadow({ radius: 14, color: this.isDark ? '#44000000' : '#14000000', offsetY: 4 });
-    }
   }
 }
 

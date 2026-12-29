@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HostStore } from '../remote-host/hosts'
 import { DeviceStore } from '../remote-host/devices'
@@ -9,6 +9,9 @@ import { DesktopLocalSyncAdapter } from './sync/local-adapter'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { device, manager, removeDevices } from './sync/test-devices'
 import { beginDaemonPairing, type DaemonRetry } from './daemon-retry'
+import { tempFolder } from '../agent-host/testing/temp'
+import { deviceKeyStore } from './remote-device-key'
+import { DeviceKeyDecryptionError } from './remote-identity'
 import type { RemoteHostDeps } from './remote-host'
 import { deviceId } from '@shared/remote/device'
 import { pairingLink } from '@shared/remote/pairing'
@@ -152,6 +155,9 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  deviceKey?: RemoteHostDeps['deviceKey']
+  resetDeviceKey?: RemoteHostDeps['resetDeviceKey']
+  devicePlatform?: RemoteHostDeps['devicePlatform']
   computerLive?: RemoteHostDeps['computerLive']
   devices?: RemoteHostDeps['devices']
   account?: () => string | null
@@ -173,11 +179,14 @@ function createRemoteHost(options?: {
     newIdentity: vi.fn(async () => {}),
     relayKey: vi.fn(async () => ({ privateKey: 'relay-key', plainText: false })),
     newRelayKey: vi.fn(async () => {}),
-    deviceKey: vi.fn(async () => ({
-      privateKey: Buffer.alloc(32, 7).toString('base64'),
-      plainText: false,
-    })),
-    devicePlatform: vi.fn(async () => 'macOS 27.0'),
+    resetDeviceKey: options?.resetDeviceKey,
+    deviceKey:
+      options?.deviceKey ??
+      vi.fn(async () => ({
+        privateKey: Buffer.alloc(32, 7).toString('base64'),
+        plainText: false,
+      })),
+    devicePlatform: options?.devicePlatform ?? vi.fn(async () => 'macOS 27.0'),
     hostsKnown: options?.hostsKnown ?? vi.fn(async () => false),
     hostName: () => 'Test Host',
     devices:
@@ -342,6 +351,88 @@ describe('two-way pairing with remote access off', () => {
 })
 
 describe('RemoteHost liveActivity lifecycle', () => {
+  it('excludes offline quota pauses from the first report and count after a switch', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      await host.setEnabled(false)
+      const activity = {
+        running: [],
+        error: [],
+        ended: [],
+        waitingMeta: {},
+        limit: {
+          limitAccount: account,
+          agentId: 'codex',
+          label: 'Window',
+          planLabel: 'First plan',
+          pausedAt: 900,
+          pausedSessions: 1,
+        },
+      }
+      // No report was built for the first account while remote access was off.
+      account = 'two'
+      host.accountChanged()
+      clock.mockReturnValue(1200)
+      await host.setEnabled(true)
+      const child = fakeHosts.instances.at(-1)!
+      host.setLiveActivity(activity)
+      expect(child.posted.at(-1)).toMatchObject({ activity: { limit: null } })
+      expect(child.config.initMessage()).toMatchObject({ account, liveActivity: { limit: null } })
+
+      const limit = {
+        ...activity.limit,
+        limitAccount: account,
+        planLabel: 'Second plan',
+        pausedAt: 1300,
+      }
+      clock.mockReturnValue(1400)
+      host.setLiveActivity({
+        ...activity,
+        limit: { ...limit, pausedSessions: 3, pauseTimes: [900, 1100, 1300] },
+      })
+      expect(child.config.initMessage()).toMatchObject({
+        account,
+        liveActivity: { limit: { ...limit, pausedSessions: 2, pauseTimes: [1100, 1300] } },
+      })
+    } finally {
+      clock.mockRestore()
+      await host.stop()
+    }
+  })
+
+  it('keeps a cached quota pause out of a new account after a remote host restart', async () => {
+    let account = 'one'
+    const { host } = createRemoteHost({ account: () => account })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const activity = {
+      running: [],
+      error: [],
+      ended: [],
+      waitingMeta: { task: { agentId: 'codex', title: 'Task', since: 1 } },
+      limit: {
+        limitAccount: account,
+        agentId: 'codex',
+        label: 'Window',
+        planLabel: 'First plan',
+        pausedAt: Date.now(),
+        pausedSessions: 1,
+      },
+    }
+    host.setLiveActivity(activity)
+    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: activity })
+    account = 'two'
+    host.accountChanged()
+    const safe = { ...activity, limit: null }
+    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: safe })
+    // An unrelated host update can repeat the same pause after the restart.
+    host.setLiveActivity(activity)
+    expect(child.posted.at(-1)).toEqual({ type: 'remote-host:live-activity', activity: safe })
+    await host.stop()
+  })
+
   it('clears cached liveActivity on setEnabled(false) and drops late updates while disabled', () => {
     const posted: MainToRemoteHost[] = []
     const host = new RemoteHost({
@@ -1832,5 +1923,162 @@ describe('RemoteHost account pairing requests (#10809)', () => {
     child.config.onExit?.(false)
     expect(events[1]).toEqual({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
     await host.stop()
+  })
+})
+
+describe('outbound device key recovery', () => {
+  const key = (byte: number) => ({
+    privateKey: Buffer.alloc(32, byte).toString('base64'),
+    plainText: false,
+  })
+  const active = () => true
+
+  async function lockedFirstUse(beforeEncrypt?: (path: string) => Promise<void>) {
+    const dir = await tempFolder('device-first-')
+    const path = join(dir, 'remote', 'device-key.json')
+    let locked = true
+    const store = deviceKeyStore(dir, {
+      available: async () => {
+        if (locked) throw new Error('locked')
+        return true
+      },
+      plainText: () => false,
+      encrypt: async (text) => {
+        await beforeEncrypt?.(path)
+        return Buffer.from(text)
+      },
+      decrypt: async (data) => ({ result: data.toString(), shouldReEncrypt: false }),
+    })
+    const resetDeviceKey = vi.fn(store.resetDeviceKey!)
+    const { host } = createRemoteHost({ ...store, resetDeviceKey })
+    expect(await host.discover()).toEqual({ state: 'unavailable' })
+    expect(host.deviceKeyFailed).toBe(true)
+    expect(host.deviceKeyResettable).toBe(false)
+    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    locked = false
+    return { host, path, store, resetDeviceKey }
+  }
+
+  it('finishes first device key creation after unlock without a reset', async () => {
+    const { host, path, store, resetDeviceKey } = await lockedFirstUse()
+    expect(await host.recoverDeviceKey(active)).toBe('recovered')
+    expect(host.deviceKeyFailed).toBe(false)
+    expect(host.deviceId).not.toBeNull()
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ encrypted: true })
+    expect((await store.deviceKey(true)).plainText).toBe(false)
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
+  it('keeps a file restored while first-use retry waits for encryption', async () => {
+    const { host, path } = await lockedFirstUse(async (file) => {
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, '{}')
+    })
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(await readFile(path, 'utf8')).toBe('{}')
+  })
+
+  it('leaves a malformed file that appeared before first-use retry in place', async () => {
+    const { host, path, resetDeviceKey } = await lockedFirstUse()
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, '{}')
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(host.deviceKeyResettable).toBe(false)
+    expect(await readFile(path, 'utf8')).toBe('{}')
+    await rm(path)
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
+  it('retries after unlock and starts the waiting client with the original device id', async () => {
+    const deviceKey = vi
+      .fn(async () => key(7))
+      .mockRejectedValueOnce(new DeviceKeyDecryptionError('old'))
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host, hostsChanged } = createRemoteHost({
+      deviceKey,
+      resetDeviceKey,
+      hostsKnown: async () => true,
+    })
+    await host.setEnabled(false)
+    expect(host.deviceKeyFailed).toBe(true)
+    expect(host.deviceId).toBeNull()
+    hostsChanged.mockClear()
+    expect(await host.recoverDeviceKey(active)).toBe('recovered')
+    expect(host.deviceKeyFailed).toBe(false)
+    expect(host.deviceId).toBe(
+      await deviceId((await importKeyPair(new Uint8Array(32).fill(7))).publicKey),
+    )
+    expect(fakeHosts.instances[0]?.init).toMatchObject({
+      device: { privateKey: key(7).privateKey },
+    })
+    expect(hostsChanged).toHaveBeenCalled()
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
+  it('restarts an inbound-only process once with the new device and the same host', async () => {
+    const deviceKey = async () => {
+      throw new DeviceKeyDecryptionError('old')
+    }
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host } = createRemoteHost({ deviceKey, resetDeviceKey })
+    await host.setEnabled(true)
+    expect(fakeHosts.instances[0]?.init).not.toHaveProperty('device')
+    const failure = await host.recoverDeviceKey(active)
+    if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+    const reset = () => host.recoverDeviceKey(active, failure)
+    expect(await Promise.all([reset(), reset()])).toEqual(['reset', 'failed'])
+    expect(resetDeviceKey).toHaveBeenCalledTimes(1)
+    expect(host.deviceKeyFailed).toBe(false)
+    expect(host.deviceId).toBe(
+      await deviceId((await importKeyPair(new Uint8Array(32).fill(12))).publicKey),
+    )
+    expect(fakeHosts.instances[0]?.state).toBe('stopped')
+    expect(fakeHosts.instances[1]?.init).toMatchObject({
+      privateKey: 'host-key',
+      relay: { key: 'relay-key' },
+      device: { privateKey: key(12).privateKey },
+    })
+  })
+
+  it('invalidates a pending reset when the remote host process exits', async () => {
+    const deviceKey = async () => {
+      throw new DeviceKeyDecryptionError('old')
+    }
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host } = createRemoteHost({ deviceKey, resetDeviceKey })
+    await host.setEnabled(true)
+    const failure = await host.recoverDeviceKey(active)
+    if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
+    fakeHosts.instances[0]!.config.onExit?.(false)
+    expect(await host.recoverDeviceKey(active, failure)).toBe('failed')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
+  })
+
+  it('does not offer a reset on a platform failure or use a stale confirmation', async () => {
+    let broken = true
+    const devicePlatform = async () => {
+      if (broken) throw new Error('platform unavailable')
+      return 'test'
+    }
+    const resetDeviceKey = vi.fn(async () => key(12))
+    const { host } = createRemoteHost({
+      deviceKey: async () => {
+        throw new DeviceKeyDecryptionError('old')
+      },
+      resetDeviceKey,
+      devicePlatform,
+    })
+    await host.setEnabled(true)
+    expect(await host.recoverDeviceKey(active)).toBe('failed')
+    expect(host.deviceKeyResettable).toBe(false)
+    broken = false
+    const failure = await host.recoverDeviceKey(active)
+    if (!(failure instanceof DeviceKeyDecryptionError)) throw new Error('Expected decrypt failure')
+    await host.recoverDeviceKey(active)
+    expect(await host.recoverDeviceKey(active, failure)).toBe('failed')
+    expect(resetDeviceKey).not.toHaveBeenCalled()
   })
 })

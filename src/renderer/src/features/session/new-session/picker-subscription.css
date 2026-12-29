@@ -1,0 +1,20 @@
+.kettu-agent-picker__agent[data-subscription='stopped'] :is(svg, img) {
+  filter: grayscale(1) opacity(0.45);
+}
+.kettu-picker-subscription .kettu-agent-picker__tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: var(--radius-xs);
+  padding-inline: var(--space-1);
+}
+.kettu-picker-subscription .kettu-agent-picker__tag:not([data-tone='danger']) {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
+}
+.kettu-picker-subscription .kettu-agent-picker__tag[data-tone='danger'] {
+  background: var(--danger-tint);
+}
+.kettu-picker-subscription .ui-mdpc__card:has(> .kettu-picker-stop) + .ui-mdpc__foot {
+  display: none;
+}

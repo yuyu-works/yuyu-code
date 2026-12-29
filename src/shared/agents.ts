@@ -1,11 +1,14 @@
 // The harnesses Kettu knows, so every list of them names the ids in one place, and the agents a
 // user picks to work with, each a harness with a configuration folder of its own.
 
+import { EXTERNAL_BOTS } from './yuyu/features'
+
 export type HarnessId =
   | 'claude-code'
   | 'codex'
   | 'opencode'
   | 'pi'
+  | 'profer'
   | 'auggie'
   | 'codebuddy'
   | 'deepagents'
@@ -61,6 +64,9 @@ export type HarnessId =
   // What an agent a plugin adds runs on: each has a program of its own, so this id alone names no
   // harness that starts. A plugin's questions to a model provider are recorded under it too.
   | 'plugin'
+  // What an external Bot talks to: the user's own assistant in another service, which starts no
+  // program and is offered nowhere but in that Bot.
+  | 'external'
   | 'fake-agent'
 
 export const HARNESS_IDS: readonly HarnessId[] = [
@@ -68,6 +74,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'codex',
   'opencode',
   'pi',
+  'profer',
   'auggie',
   'codebuddy',
   'deepagents',
@@ -119,6 +126,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'deveco',
   'openclaw',
   'plugin',
+  ...(EXTERNAL_BOTS ? (['external'] as const) : []),
   'fake-agent',
 ]
 
@@ -141,6 +149,7 @@ export const SINGLE_VENDOR_HARNESSES: readonly HarnessId[] = [
   'muse',
   'poolside',
   'doubao',
+  'external',
   'fake-agent',
 ]
 
@@ -196,6 +205,21 @@ const ADDED_AGENT = /^([a-z][a-z0-9-]*)~([a-z0-9][a-z0-9-]{0,39})$/
 /** An agent a plugin adds: the plugin's id, then what the plugin calls it. */
 const PLUGIN_AGENT = /^plugin~(p[0-9a-f]{12})-([a-z0-9][a-z0-9-]{0,23})$/
 
+/** The services whose assistant an external Bot can be. */
+const KNOWN_EXTERNAL_PROVIDERS = ['muse', 'cue', 'dots'] as const
+export type ExternalProvider = (typeof KNOWN_EXTERNAL_PROVIDERS)[number]
+export const EXTERNAL_PROVIDERS: readonly ExternalProvider[] = EXTERNAL_BOTS
+  ? KNOWN_EXTERNAL_PROVIDERS
+  : []
+
+/** Stored accounts still need to be recognizable when connections are disabled. */
+export function isKnownExternalProvider(value: unknown): value is ExternalProvider {
+  return (KNOWN_EXTERNAL_PROVIDERS as readonly unknown[]).includes(value)
+}
+
+/** One connected account: the service, then an id made at random, so none is ever used again. */
+const EXTERNAL_AGENT = /^external~(muse|cue|dots)-([0-9a-f]{12})$/
+
 export function isHarnessId(value: unknown): value is HarnessId {
   return typeof value === 'string' && (HARNESS_IDS as readonly string[]).includes(value)
 }
@@ -203,7 +227,7 @@ export function isHarnessId(value: unknown): value is HarnessId {
 export function isAgentId(value: unknown): value is AgentId {
   if (isHarnessId(value)) return true
   if (typeof value !== 'string') return false
-  if (PLUGIN_AGENT.test(value)) return true
+  if (PLUGIN_AGENT.test(value) || (EXTERNAL_BOTS && EXTERNAL_AGENT.test(value))) return true
   const harness = ADDED_AGENT.exec(value)?.[1]
   return harness !== undefined && (MULTI_AGENT_HARNESSES as readonly string[]).includes(harness)
 }
@@ -212,6 +236,15 @@ export function isAgentId(value: unknown): value is AgentId {
 export function pluginAgent(id: string): { pluginId: string; name: string } | null {
   const match = PLUGIN_AGENT.exec(id)
   return match ? { pluginId: match[1]!, name: match[2]! } : null
+}
+
+/** The service an external Bot's agent id stands for; null for any other agent. */
+export function externalProvider(id: string): ExternalProvider | null {
+  return (EXTERNAL_AGENT.exec(id)?.[1] as ExternalProvider | undefined) ?? null
+}
+
+export function isExternalAgent(id: string): boolean {
+  return EXTERNAL_AGENT.test(id)
 }
 
 export function harnessOf(id: AgentId): HarnessId {
@@ -257,6 +290,8 @@ export function addedAgentId(harness: HarnessId, name: string, taken: readonly s
 
 /** The harnesses whose agents take a start mode: the permission mode new sessions start in. */
 export const START_MODE_HARNESSES: readonly HarnessId[] = [
+  'qoder',
+  'qoder-cn',
   'claude-code',
   'codex',
   'deepseek',
@@ -272,6 +307,7 @@ export const ANTIGRAVITY_FULL_ACCESS = 'dangerously-skip-permissions'
 /** The permission modes that never ask. */
 export const FULL_ACCESS_MODES: readonly string[] = [
   'bypassPermissions',
+  'fullAccess',
   'agent-full-access',
   'danger-full-access',
   ANTIGRAVITY_FULL_ACCESS,
@@ -306,13 +342,20 @@ export function takesOptionalPermissionModes(id: AgentId): boolean {
   return OPTIONAL_PERMISSION_MODE_HARNESSES.includes(harnessOf(id))
 }
 
-/** Whether `value` can be the agent's start mode: any mode id, full access included. */
+export const QODER_MODES = ['default', 'acceptEdits', 'auto', 'yolo'] as const
+
+export function isQoder(harness: HarnessId): boolean {
+  return harness === 'qoder' || harness === 'qoder-cn'
+}
+
+/** Whether `value` can be the agent's start mode, full access included. */
 export function isStartMode(id: AgentId, value: unknown): value is string {
   return (
     takesStartMode(id) &&
     typeof value === 'string' &&
     value.length > 0 &&
-    value.length <= START_MODE_CHARS
+    value.length <= START_MODE_CHARS &&
+    (!isQoder(harnessOf(id)) || QODER_MODES.some((mode) => mode === value))
   )
 }
 

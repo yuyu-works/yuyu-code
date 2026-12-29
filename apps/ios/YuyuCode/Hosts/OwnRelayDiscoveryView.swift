@@ -228,7 +228,7 @@ struct OwnRelayDiscoveryView: View {
             .font(Typography.mono(12, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
           if summary.isPinned {
-            Pill("Cert pinned", tone: .blue)
+            Pill("Cert pinned", tone: .ok)
           }
         }
       }
@@ -468,7 +468,7 @@ private struct OwnRelayDiscoveryConfigForm: View {
 
       if activePin != nil {
         LabeledContent {
-          Pill("Cert pinned", tone: .blue)
+          Pill("Cert pinned", tone: .ok)
         } label: {
           Text("Certificate")
         }

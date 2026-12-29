@@ -1,10 +1,14 @@
 package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -363,9 +367,15 @@ class RelayAndChannelFlowTest {
                 devEnd
             }
 
+            val firstEventSubscribed = CompletableDeferred<Unit>()
             val firstEventDeferred = async {
-                withTimeout(3_000L) { channel.events.first() }
+                withTimeout(3_000L) {
+                    (channel.events as SharedFlow<HostEvent>)
+                        .onSubscription { firstEventSubscribed.complete(Unit) }
+                        .first()
+                }
             }
+            withTimeout(3_000L) { firstEventSubscribed.await() }
 
             // 1. 完成首次扫码配对
             var confirmingCalled = false
@@ -398,11 +408,15 @@ class RelayAndChannelFlowTest {
             val original = checkNotNull(channel.daemonConnection(initial))
             val lost = async { runCatching { original.request("account.attach", jsonObj()) } }
             withTimeout(3_000L) { attached.await() }
+            val resumedSubscribed = CompletableDeferred<Unit>()
             val resumedSignal = async {
                 withTimeout(5_000L) {
-                    channel.messages.first { it is ChannelMessage.Resumed }
+                    channel.messages
+                        .onStart { resumedSubscribed.complete(Unit) }
+                        .first { it is ChannelMessage.Resumed }
                 }
             }
+            withTimeout(5_000L) { resumedSubscribed.await() }
             currentHostTransport?.close()
             resumedSignal.await()
             // RemoteChannel emits Resumed just before transitioning connectionState to Online.
@@ -490,7 +504,7 @@ class RelayAndChannelFlowTest {
                 RelayEndpoint("https://b.relay.kettu.sh"),
             ),
             id = hostId,
-            token = "tok",
+            token = { "tok" },
             timeoutMs = 2_000L,
             staggerMs = 50L,
             open = { url, _ ->
@@ -507,7 +521,7 @@ class RelayAndChannelFlowTest {
                 RelayEndpoint("https://b.relay.kettu.sh"),
             ),
             id = hostId,
-            token = "tok",
+            token = { "tok" },
             timeoutMs = 1_000L,
             staggerMs = 20L,
             open = { url, _ ->

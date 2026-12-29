@@ -7,6 +7,7 @@ import { encodeProviderModelChoice, type AgentProvidersConfig } from '@shared/ag
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
 import type { AgentId, ConfigOption, SessionProviderView, ThreadEntry } from '@shared/thread'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
@@ -213,6 +214,10 @@ type OpenCall = { sessionId: string; options: SessionOptions }
 type Prompt = { sessionId: string; text: string; model: string; mode: string }
 
 async function createSwitchBackHarness(params?: {
+  reopenDir?: string
+  codexModes?: { cached: string; remembered?: string; configured?: string }
+  rejectPlan?: () => boolean
+  keepAutoApprove?: boolean
   codexConfig?: AgentProvidersConfig
   piPermissionModes?: boolean
   seedSessions?: (repoDir: string) => SessionRecord[]
@@ -236,7 +241,7 @@ async function createSwitchBackHarness(params?: {
   onReadProviderKey?: (providerId: string) => Promise<void>
   defaultMode?: (agentId: AgentId) => string | null
 }) {
-  const dir = await makeTempDir('kettu-1183-')
+  const dir = params?.reopenDir ?? (await makeTempDir('kettu-1183-'))
   const repoDir = path.join(dir, 'repo')
   const codexHomeDir = path.join(dir, 'codex-home')
   const rolloutDayDir = path.join(codexHomeDir, 'sessions', '2026', '12', '20')
@@ -336,7 +341,7 @@ async function createSwitchBackHarness(params?: {
     choices: [...new Set([...choices, value])].map((item) => ({ name: item, value: item })),
   })
 
-  function runtimeFor(agent: 'codex' | 'zcode' | 'pi' | 'claude-code') {
+  function runtimeFor(agent: 'codex' | 'zcode' | 'pi' | 'claude-code' | 'cline') {
     const created: OpenCall[] = []
     const resumed: OpenCall[] = []
     const loaded: OpenCall[] = []
@@ -357,7 +362,23 @@ async function createSwitchBackHarness(params?: {
         ? ['default', 'accept-edits', 'auto', 'plan', 'full-access']
         : agent === 'codex'
           ? ['read-only', 'agent']
-          : ['default']
+          : agent === 'cline'
+            ? ['plan', 'act']
+            : ['default']
+    let autoApprove = true
+    const configFor = (mode: string, model: string): ConfigOption[] => {
+      const config = [select('mode', mode, modes), select('model', model, models)]
+      if (agent === 'cline') {
+        config.push({
+          id: 'auto_approve',
+          name: 'Auto approve',
+          category: 'other',
+          type: 'boolean',
+          value: autoApprove,
+        })
+      }
+      return config
+    }
     const setup = (sessionId: string, options: SessionOptions = {}) => {
       const previous = threads.get(sessionId)
       const launch = options.providerLaunch
@@ -375,7 +396,7 @@ async function createSwitchBackHarness(params?: {
       return {
         sessionId,
         modelProvider: provider,
-        config: [select('mode', mode, modes), select('model', model, models)],
+        config: configFor(mode, model),
       }
     }
     const connection: Partial<AgentConnection> = {
@@ -419,8 +440,14 @@ async function createSwitchBackHarness(params?: {
       setConfigOption: async (id, key, value) => {
         const state = threads.get(id)
         if (!state) throw new Error('Missing thread')
+        if (key === 'mode' && value === 'plan' && params?.rejectPlan?.()) {
+          throw new Error('Plan unavailable')
+        }
+        if (key === 'auto_approve' && typeof value === 'boolean' && !params?.keepAutoApprove) {
+          autoApprove = value
+        }
         if ((key === 'model' || key === 'mode') && typeof value === 'string') state[key] = value
-        return [select('mode', state.mode, modes), select('model', state.model, models)]
+        return configFor(state.mode, state.model)
       },
       prompt: async (sessionId, blocks) => {
         const state = threads.get(sessionId)
@@ -465,6 +492,7 @@ async function createSwitchBackHarness(params?: {
     return { init: { capabilities }, connection, created, resumed, loaded, prompts }
   }
   const runtimes = {
+    cline: runtimeFor('cline'),
     codex: runtimeFor('codex'),
     'claude-code': runtimeFor('claude-code'),
     zcode: runtimeFor('zcode'),
@@ -509,9 +537,19 @@ async function createSwitchBackHarness(params?: {
         })
       : undefined)
 
+  const options = params?.codexModes
+    ? new AgentOptionsStore({ file: agentOptionsFile(dir, () => {}), changed: () => {} })
+    : undefined
+  if (options && params?.codexModes) {
+    const { cached, remembered } = params.codexModes
+    const mode = select('mode', cached, ['read-only', 'agent', 'agent-full-access'])
+    options.started('codex', [mode], repoDir)
+    if (remembered) options.chose('codex', mode, remembered, [{ ...mode, value: remembered }])
+  }
   const sessions = new SessionManager({
+    options,
     agents: {
-      has: (id: AgentId) => id === 'codex' || id === 'claude-code' || id === 'zcode' || id === 'pi',
+      has: (id: AgentId) => Object.hasOwn(runtimes, id),
       isDisabled: () => false,
       assertEnabled: () => {},
       name: (id: AgentId) =>
@@ -573,7 +611,7 @@ async function createSwitchBackHarness(params?: {
     events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
     settings: () =>
       ({
-        startModes: {},
+        startModes: params?.codexModes?.configured ? { codex: params.codexModes.configured } : {},
         sessionTitles: false,
         lightModel: { mode: 'small' },
         ...(params?.piPermissionModes ? { agents: { pi: { permissionModes: true } } } : {}),
@@ -627,6 +665,7 @@ async function createSwitchBackHarness(params?: {
     agentProviders,
     sessions,
     memThreads,
+    clinePrompts: runtimes.cline.prompts,
     codexNewCalls: runtimes.codex.created,
     codexResumeCalls: runtimes.codex.resumed,
     codexLoadCalls: runtimes.codex.loaded,
@@ -716,6 +755,256 @@ async function pendingRetry(onPiCheck?: () => Promise<void>) {
   expect(h.sessions.summary(id).status).toBe('failed')
   return { h, id, revoke: () => h.sessions.delete(parent, true) }
 }
+
+describe('retrying a pending first message', () => {
+  const remoteStartedBy = { hostId: 'peer', sessionId: 'parent' }
+  const from = { ...remoteStartedBy, title: 'Parent' }
+
+  async function blockedStart(
+    options: Record<string, string>,
+    limits?: Pick<
+      Parameters<SessionManager['create']>[0],
+      'scope' | 'remoteStartedBy' | 'permissionMode' | 'from'
+    >,
+    hooks?: { rejectPlan?: () => boolean; keepAutoApprove?: boolean },
+  ) {
+    let signedIn = false
+    const h = await createSwitchBackHarness({
+      piPermissionModes: true,
+      ...hooks,
+      onCodexNew: async () => {
+        if (!signedIn) throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
+    const { id } = await h.sessions.create(
+      { agentId: 'codex', projectPath: h.repoDir, prompt: message('pending'), options, ...limits },
+      'win',
+    )
+    expect(h.sessions.summary(id).status).toBe('auth_required')
+    signedIn = true
+    return { h, id }
+  }
+
+  it('sends once with the new model without pausing the queue', async () => {
+    const { h, id } = await blockedStart({ model: 'gpt-5.4' })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { model: 'example/opus' } })
+    await h.ready(id)
+    const { session } = await h.sessions.snapshot(id)
+    expect(session.queuePaused).toBe(false)
+    expect(session.queue).toHaveLength(0)
+    expect(h.piPrompts).toHaveLength(1)
+    expect(h.piPrompts[0]?.text.match(/pending/g)).toHaveLength(1)
+    expect(h.piPrompts[0]?.model).toBe('example/opus')
+    expect((await h.saved(id))?.carried).toBeUndefined()
+  })
+
+  it('starts in the selected plan mode after full access', async () => {
+    const { h, id } = await blockedStart({ mode: 'agent-full-access' })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'plan' } })
+    await h.ready(id)
+    expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    expect(h.piPrompts[0]?.mode).toBe('plan')
+  })
+
+  it('uses the latest choices when a replacement fails to start', async () => {
+    const h = await createSwitchBackHarness({
+      onEnsureReady: async (agent) => {
+        if (agent === 'pi') throw new AgentRequestError('auth_required', 'Sign in first')
+        if (agent === 'claude-code') throw new Error('Install failed')
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'pi',
+      projectPath: h.repoDir,
+      prompt: message('pending'),
+    })
+    await h.sessions.retry(id, 'win', { ...claude, options: { mode: 'default' } })
+    expect(h.sessions.summary(id).status).toBe('failed')
+    expect((await h.saved(id))?.carry?.values).toBeUndefined()
+    const options = { mode: 'read-only', model: 'gpt-5.4' }
+    await h.sessions.retry(id, 'win', { agentId: 'codex', options })
+    await h.ready(id)
+    expect(h.codexNewCalls[0]?.options.initialMode).toBe('read-only')
+    expect(h.codexPrompts).toHaveLength(1)
+    expect(h.codexPrompts[0]).toMatchObject(options)
+  })
+
+  it('keeps the original choices when signing in without switching', async () => {
+    const options = { model: 'gpt-5.4', mode: 'read-only' }
+    const { h, id } = await blockedStart(options)
+    await h.sessions.retry(id, 'win')
+    await h.ready(id)
+    expect(h.codexNewCalls[0]?.options.initialMode).toBe('read-only')
+    expect(h.codexPrompts[0]).toMatchObject(options)
+  })
+
+  it.each([
+    ['ask', 'full-access', 'default'],
+    ['full-access', 'plan', 'plan'],
+  ] as const)(
+    'respects the remote %s ceiling and the requested %s mode',
+    async (level, mode, expected) => {
+      const { h, id } = await blockedStart(
+        { mode: 'agent-full-access' },
+        { remoteStartedBy: { hostId: 'peer', sessionId: 'parent' }, permissionMode: level },
+      )
+      await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode } })
+      await h.ready(id)
+      expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+      expect(h.piNewCalls[0]?.options.enforcedPermissionMode).toBe('ask')
+      expect(h.piPrompts[0]?.mode).toBe(expected)
+    },
+  )
+
+  it('maps a read-only scope to the new agent before sending', async () => {
+    const { h, id } = await blockedStart({}, { scope: { level: 'read', web: false } })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'full-access' } })
+    expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    await vi.waitFor(() => expect(h.piPrompts[0]?.mode).toBe('default'))
+  })
+
+  it('keeps the implicit remote ask ceiling independent of both mode picks', async () => {
+    const { h, id } = await blockedStart({ mode: 'agent-full-access' }, { remoteStartedBy, from })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'full-access' } })
+    await h.ready(id)
+    expect(h.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    expect(h.piNewCalls[0]?.options.enforcedPermissionMode).toBe('ask')
+    expect(h.piPrompts[0]?.mode).toBe('default')
+  })
+
+  it.each([undefined, 'ask', 'auto'] as const)(
+    'disables Cline auto approval under a remote %s ceiling',
+    async (permissionMode) => {
+      const { h, id } = await blockedStart({}, { remoteStartedBy, from, permissionMode })
+      await h.sessions.retry(id, 'win', {
+        agentId: 'cline',
+        options: { mode: 'act', auto_approve: true },
+      })
+      await h.ready(id)
+      const { session } = await h.sessions.snapshot(id)
+      expect(session.config.find((option) => option.id === 'auto_approve')?.value).toBe(false)
+      expect(h.clinePrompts[0]?.mode).toBe('plan')
+    },
+  )
+
+  it('holds the prompt if Cline leaves its own auto approval enabled', async () => {
+    const { h, id } = await blockedStart({}, { remoteStartedBy, from }, { keepAutoApprove: true })
+    await h.sessions.retry(id, 'win', { agentId: 'cline', options: { mode: 'plan' } })
+    expect(h.sessions.summary(id).status).toBe('failed')
+    expect(h.clinePrompts).toHaveLength(0)
+  })
+
+  it.each([
+    { cached: 'read-only' },
+    { cached: 'agent', remembered: 'read-only' },
+    { cached: 'agent', remembered: 'agent', configured: 'read-only' },
+    { cached: 'agent', remembered: 'agent-full-access', remote: true },
+  ])('keeps Codex read-only for a model-only pick with %o', async (modes) => {
+    const h = await createSwitchBackHarness({
+      codexModes: modes,
+      onEnsureReady: async (agent) => {
+        if (agent === 'pi') throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'pi',
+      projectPath: h.repoDir,
+      prompt: message('pending'),
+      ...('remote' in modes ? { remoteStartedBy, from, permissionMode: 'ask' as const } : {}),
+    })
+    await h.sessions.retry(id, 'win', { agentId: 'codex', options: { model: 'gpt-5.4' } })
+    await h.ready(id)
+    expect(h.codexNewCalls[0]?.options.initialMode).toBe('read-only')
+    expect(h.codexNewCalls[0]?.options.fullAccess).not.toBe(true)
+    expect(h.codexPrompts[0]).toMatchObject({ mode: 'read-only', model: 'gpt-5.4' })
+  })
+
+  it.each([false, true])('restores uncached picks on reopen with sign-in %s', async (signIn) => {
+    const h = await createSwitchBackHarness({
+      onEnsureReady: async (agent) => {
+        if (agent === 'pi') throw new AgentRequestError('auth_required', 'Sign in first')
+        if (agent === 'codex') throw new Error('Install failed')
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'pi',
+      projectPath: h.repoDir,
+      prompt: message('pending'),
+      options: { mode: 'full-access', model: 'example/opus' },
+    })
+    const options = { mode: 'read-only', model: 'gpt-5.4' }
+    await h.sessions.retry(id, 'win', { agentId: 'codex', options })
+    expect(h.sessions.summary(id).status).toBe('failed')
+    await h.sessions.close(id)
+    await h.sessions.flush()
+    let signedIn = !signIn
+    const reopened = await createSwitchBackHarness({
+      reopenDir: h.dir,
+      onCodexNew: async () => {
+        if (!signedIn) throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
+    await reopened.sessions.open(id)
+    if (signIn) {
+      expect(reopened.sessions.summary(id).status).toBe('auth_required')
+      signedIn = true
+      await reopened.sessions.retry(id, 'win')
+    }
+    await reopened.sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(reopened.codexPrompts).toHaveLength(1))
+    expect(reopened.codexNewCalls[0]?.options.initialMode).toBe('read-only')
+    expect(reopened.codexPrompts[0]).toMatchObject(options)
+    const saved = await reopened.saved(id)
+    expect(saved).not.toHaveProperty('pendingFirstStart')
+    expect(saved?.sessionAlwaysAllow).toBeUndefined()
+    expect(saved?.carry).toBeUndefined()
+  })
+
+  it('reopens a pending Pi plan without restoring the remote full-access tier', async () => {
+    const h = await createSwitchBackHarness({
+      onEnsureReady: async () => {
+        throw new AgentRequestError('auth_required', 'Sign in first')
+      },
+    })
+    const { id } = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      prompt: message('pending'),
+      remoteStartedBy,
+      from,
+      permissionMode: 'full-access',
+      options: { mode: 'agent-full-access' },
+    })
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'plan' } })
+    await h.sessions.close(id)
+    await h.sessions.flush()
+    const reopened = await createSwitchBackHarness({ reopenDir: h.dir, piPermissionModes: true })
+    await reopened.sessions.open(id)
+    await reopened.sessions.resumeQueue(id)
+    await vi.waitFor(() => expect(reopened.piPrompts).toHaveLength(1))
+    expect(reopened.piNewCalls[0]?.options.fullAccess).not.toBe(true)
+    expect(reopened.piNewCalls[0]?.options.enforcedPermissionMode).toBe('ask')
+    expect(reopened.piPrompts[0]?.mode).toBe('plan')
+  })
+
+  it('keeps the first prompt retryable when a capped agent refuses plan', async () => {
+    let refuse = true
+    const { h, id } = await blockedStart(
+      {},
+      { remoteStartedBy, from, permissionMode: 'ask' },
+      { rejectPlan: () => refuse },
+    )
+    await h.sessions.retry(id, 'win', { agentId: 'pi', options: { mode: 'plan' } })
+    expect(h.sessions.summary(id).status).toBe('failed')
+    expect(h.piPrompts).toHaveLength(0)
+    refuse = false
+    await h.sessions.retry(id, 'win')
+    await h.ready(id)
+    expect(h.piPrompts).toHaveLength(1)
+    expect(h.piPrompts[0]?.mode).toBe('plan')
+    expect(h.piPrompts[0]?.text).toContain('pending')
+  })
+})
 
 describe('switching back to an earlier agent', () => {
   it('honors a ceiling lowered while the Pi session is being checked', async () => {

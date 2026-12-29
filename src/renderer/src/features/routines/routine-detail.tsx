@@ -47,7 +47,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { errorMessage } from '@renderer/lib/host'
@@ -282,7 +282,7 @@ function Acts({
             data-run=""
             icon={
               stopping ? (
-                <TurnDots phase="working" className="text-current" />
+                <WaitDots className="text-current" />
               ) : (
                 <Icon icon={StopCircleIcon} size={13} />
               )

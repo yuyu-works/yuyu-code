@@ -32,6 +32,7 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import { pluginSecretKeys } from '@shared/plugin-secret-refs'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
+import { mcpProjectRevision, mcpProjectsEdit, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import type { McpCallRecord, McpServerInsight, McpServerLog } from '@shared/mcp-insight'
 import {
   isSwitchOn,
@@ -52,6 +53,7 @@ import type {
 } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
+import { afterPreflight } from '../sessions/home-grant'
 import { EVERYONE_ARG, givenText, type BotAdds, type BotAddTarget } from './bot-adds'
 import { importedServer } from './mcp-config'
 import { parseMcpPaste } from './mcp-paste'
@@ -291,6 +293,8 @@ export interface McpToolsDeps {
   catalogServer(id: string): Promise<CatalogServer | null>
   /** Puts the servers into the library, through the same checks as the Marketplace. */
   put(servers: MarketServer[]): Promise<void>
+  /** A project or tool switch and its Undo must compare all revisions together. */
+  saveProjects(edits: McpSwitchEdit[]): Promise<void>
   /** Additions in a Bot's session, which are for that Bot alone. */
   bots?: BotAdds
   /** Whether this session may apply switches to existing library servers directly with Undo. */
@@ -341,6 +345,8 @@ class Refusal extends Error {
 interface Plan {
   ask: McpAsk
   what: string
+  /** Only after permission to probe. A fallback card can reuse the completed discovery. */
+  discover?(): Promise<void>
   apply(
     asked?: boolean,
   ): Promise<{ text: string; data: Record<string, unknown>; restore?: McpRestore[] }>
@@ -530,6 +536,13 @@ export class McpTools {
         this.deps.recorded
       ) {
         try {
+          if (plan.discover) {
+            await afterPreflight(plan.discover())
+            delete plan.discover
+            if (this.deps.gate?.(caller.sessionId, 'mcp.add') !== 'allow') {
+              return await this.open(caller.sessionId, key, plan)
+            }
+          }
           const done = await plan.apply(false)
           const entryId = this.deps.recorded(caller.sessionId, plan.ask, done.restore ?? [])
           if (plan.afterApply) {
@@ -561,7 +574,33 @@ export class McpTools {
       }
       return restored(server, item)
     })
-    await this.deps.put(put)
+    await this.saveSwitches(servers, put, restore, 'before')
+  }
+
+  private async saveSwitches(
+    servers: readonly MarketServer[],
+    put: MarketServer[],
+    restore: readonly McpRestore[],
+    side: 'before' | 'after',
+  ): Promise<void> {
+    const changesScope = restore.some((item) => item[side].projects !== undefined)
+    const needsScope = (item: McpRestore) => item.guardProjects || item[side].toolsOff !== undefined
+    if (!changesScope && !restore.some(needsScope)) {
+      await this.deps.put(put)
+      return
+    }
+    // One card is one edit. Compare every touched server at the settings owner.
+    const mcpProjects = restore.map((item) => {
+      const server = servers.find((s) => s.id === item.serverId)!
+      const parts = item[side]
+      // Another window may have applied the project switch before approval. Guard the
+      // current scope on both writes without making Undo responsible for restoring it.
+      if (!changesScope && needsScope(item)) {
+        return { ...mcpProjectsEdit(server, server.projects ?? null), ...parts }
+      }
+      return { id: server.id, expected: mcpProjectRevision(server), ...parts }
+    })
+    await this.deps.saveProjects(mcpProjects)
   }
 
   private agentName(agentId: AgentId): string {
@@ -968,24 +1007,27 @@ export class McpTools {
     const card: McpAddServer = { ...this.cardOf(server), oauth }
     const unset = card.values.filter((value) => value.state === 'unset').map((v) => v.name)
     let added = server
+    const checkAvailable = () => {
+      if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
+        throw new Error(`the library has a server ${added.name} since`)
+      }
+    }
+    const discover = async () => {
+      checkAvailable()
+      if (added.spec.type !== 'http') return
+      try {
+        const found = await this.deps.detectSignIn(added.spec.url)
+        if (found) added = { ...added, spec: { ...added.spec, oauth: found } }
+      } catch {
+        // Keep oauth unset when discovery fails; the post-add check reports reachability.
+      }
+    }
     return {
       ask: { action: 'add', server: card, items: [], ...(bot ? { bot } : {}) },
       what: `add the MCP server ${server.name}`,
+      ...(needsSignInDetection ? { discover } : {}),
       apply: async (asked) => {
-        if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
-          throw new Error(`the library has a server ${added.name} since`)
-        }
-        if (needsSignInDetection && added.spec.type === 'http') {
-          try {
-            const found = await this.deps.detectSignIn(added.spec.url)
-            if (found) added = { ...added, spec: { ...added.spec, oauth: found } }
-          } catch {
-            // Keep oauth unset when discovery fails; the post-add check reports reachability.
-          }
-          if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
-            throw new Error(`the library has a server ${added.name} since`)
-          }
-        }
+        checkAvailable()
         await this.deps.put([added])
         const own = bot && botToolOf('mcp', added)
         if (bot && own) await this.deps.bots!.give(bot, own)
@@ -1120,7 +1162,19 @@ export class McpTools {
           )
           return done ? [done] : []
         })
-        if (restore.length > 0) await this.deps.put([...next.values()])
+        if (restore.length > 0) {
+          // A project switch may already be done, leaving only server or agent switches.
+          const guarded = restore.some(
+            ({ after }) => after.projects !== undefined || after.toolsOff !== undefined,
+          )
+          if (!guarded && wanted.some(({ target }) => target.kind === 'project')) {
+            // One scope guards the batch. A plugin owns its own scope.
+            const item =
+              restore.find(({ serverId }) => next.get(serverId)?.source !== 'plugin') ?? restore[0]!
+            item.guardProjects = true
+          }
+          await this.saveSwitches(now, [...next.values()], restore, 'after')
+        }
         const prefix = asked
           ? `The user pressed ${items.every((item) => item.to) ? 'Turn on' : 'Turn off'}: `
           : 'Switched '
@@ -1172,6 +1226,7 @@ export class McpTools {
       return reply(text, { done: false })
     }
     try {
+      if (plan.discover) await plan.discover()
       const done = await plan.apply()
       this.deps.settle(sessionId, entryId, { kind: 'done' }, done.restore)
       plan.afterApply?.((check) => this.deps.settle(sessionId, entryId, { kind: 'done', check }))

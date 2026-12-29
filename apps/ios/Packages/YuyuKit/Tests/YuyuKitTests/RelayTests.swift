@@ -556,7 +556,7 @@ final class FakeRelaySocket: RelaySocket {
   }
 
   private func join(_ host: TestHost) async {
-    let peer = await host.connect()
+    let peer = await host.connect(via: origin)
     guard
       (state.withLock { state -> Bool in
         guard state.closed == nil else { return false }
@@ -1054,6 +1054,44 @@ private final class RelaySetup: Sendable {
     #expect(!ownSocket.isClosed)
     #expect(try await ownChannel.request("echo", "own-alive") == "own-alive")
     await ownChannel.stop()
+  }
+
+  @Test func redialsAnOfficialRelayWhenTheAccountChangesDuringTheHandshake() async throws {
+    let setup = await RelaySetup()
+    let account = Mutex<String?>("account-a")
+    let reply = Latch()
+    reply.shut()
+    defer { reply.open() }
+    setup.relays.set(.held(reply), for: mainRelay)
+    let channel = setup.channel(account: { account.withLock { $0 } })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { reply.held == 1 }
+    let first = try #require(setup.relays.sockets.first)
+    setup.relays.online(setup.hostRelay.id, account: "account-b", host: setup.base.host)
+    setup.tokens.withLock { $0 = ["token-b"] }
+    account.withLock { $0 = "account-b" }
+    await channel.accountChanged()
+    reply.open()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(first.isClosed)
+    #expect(await setup.base.host.hellos.last?["account"] == "account-b")
+    #expect(recorder.states == [.connecting, .connected])
+    await channel.stop()
+  }
+
+  @Test func recordsTheRefusedAccountOfTheSessionEvenAfterAnotherHello() async throws {
+    let setup = await RelaySetup()
+    await setup.base.host.useRelay(setup.hostRelay)
+    let account = Mutex<String?>("account-a")
+    let channel = setup.channel(account: { account.withLock { $0 } })
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    account.withLock { $0 = "account-b" }
+    #expect(await channel.dataLaneContext().client.account == "account-b")
+    try await setup.base.host.close(.otherAccount)
+    try await recorder.until { $0.closings == [.otherAccount] }
+    #expect(recorder.hosts.compactMap(\.refusedAccount) == ["account-a"])
+    await channel.stop()
   }
 
   @Test func hostRelayRespectsKnownOfficialOriginsForBareIPNodes() {
@@ -1807,12 +1845,12 @@ private struct MoveSetup: Sendable {
     await channel.stop()
   }
 
-  /// Has the host send something every 20 ms, as while an agent works, until the task is cancelled.
-  private func keepSending() -> Task<Void, Never> {
+  /// Has the host keep sending, as while an agent works, until the task is cancelled.
+  private func keepSending(every gap: Duration = .milliseconds(20)) -> Task<Void, Never> {
     Task { [host = setup.base.host] in
       while !Task.isCancelled {
         try? await host.send(["type": "event", "event": "output"])
-        try? await Task.sleep(for: .milliseconds(20))
+        try? await Task.sleep(for: gap)
       }
     }
   }
@@ -1825,7 +1863,9 @@ private struct MoveSetup: Sendable {
     timing.answer = .seconds(3)
     timing.slowCompareGap = .milliseconds(100)
     let (channel, recorder) = try await connect(timing)
-    let sending = keepSending()
+    #expect(try await channel.request("echo", 0) == 0)
+    // Keep sending between heartbeats, but stay below 4 KiB during a one-second ping.
+    let sending = keepSending(every: .milliseconds(100))
     defer { sending.cancel() }
     pace(regionRelay, .seconds(1))
     try await recorder.until(within: .seconds(10)) { $0.reaches.last == Self.there }
@@ -1834,28 +1874,56 @@ private struct MoveSetup: Sendable {
   }
 
   @Test func triesAnotherRelayOnceWhenItsOwnGotSlowerForGood() async throws {
-    pace(regionRelay, .milliseconds(40))
-    pace(mainRelay, .seconds(1))
+    // Advance the path clock only for handshakes and session pings. Output travels in parallel.
+    let relays = setup.relays
+    pace(regionRelay, .zero, heldUp: [.milliseconds(60)])
+    pace(mainRelay, .milliseconds(110))
+    await setup.base.host.onSessionPing { [weak relays] in _ = relays?.passes(.milliseconds(60)) }
     var timing = timing
+    timing.now = relays.usePathClock()
     timing.quiet = .milliseconds(400)
     timing.answer = .seconds(2)
     timing.slowCompareGap = .seconds(1)
+    timing.worseCompareGap = timing.slowCompareGap
     let (channel, recorder) = try await connect(timing)
+    let connection = await channel.dataLaneContext().controlConnection
+    #expect(try await channel.request("echo", 0) == 0)
+    #expect(tries == 0)
+
+    // Time the alternative while even a zero RTT would save less than the minimum gain.
+    // Its first handshake alone could otherwise warrant an independent retry.
+    await channel.comparePaths()
+    let initialTries = tries
+    #expect(initialTries == 1)
+    #expect(await channel.times.rtt(Self.there.pathKey) == 110)
+
     let sending = keepSending()
     defer { sending.cancel() }
     let initialPings = await setup.base.host.pings
     try await waitFor(within: .seconds(5)) {
       await setup.base.host.pings >= initialPings + 2
     }
-    #expect(tries == 0)
+    #expect(tries == initialTries)
+    #expect(await channel.times.rtt(Self.here.pathKey) == 60)
 
-    pace(regionRelay, .seconds(1))
-    try await waitFor(within: .seconds(8)) { tries == 1 }
+    // A lasting rise, below twice the old median, so only the rise asks for a comparison.
+    await setup.base.host.onSessionPing { [weak relays] in _ = relays?.passes(.milliseconds(110)) }
+    try await waitFor(within: .seconds(8)) {
+      guard tries == initialTries + 1 else { return false }
+      return await channel.comparisonWaiters == nil
+    }
+    let settled = await channel.times
+    #expect(settled.rtt(Self.here.pathKey) == 110)
+    #expect(!settled.hasRisen(Self.here.pathKey))
+    #expect(!settled.inDoubt(Self.there.pathKey))
     let pingsAfterComparison = await setup.base.host.pings
     try await waitFor(within: .seconds(8)) {
       await setup.base.host.pings >= pingsAfterComparison + 3
     }
-    #expect(tries == 1)
+    #expect(try await channel.request("echo", 1) == 1)
+    #expect(tries - initialTries == 1)
+    #expect(await channel.isOn(connection))
+    #expect(!recorder.events.isEmpty)
     #expect(recorder.reaches == [Self.here])
     await channel.stop()
   }

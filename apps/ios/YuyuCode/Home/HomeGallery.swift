@@ -17,7 +17,10 @@
   /// Release build.
   enum HomeGallery {
     private static let modes: Set<String> = [
-      "home", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline", "overview", "inbox", "inbox-sheet",
+      "home", "home-pins", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps", "home-offline",
+      "overview",
+      "inbox",
+      "inbox-sheet",
       "inbox-pick",
       "inbox-handoff", "remote-desktop",
     ]
@@ -30,24 +33,74 @@
     private static var readyOnly: Bool { page == "home-ready" }
     /// The user's own sessions beside the many two Bots work in.
     private static var botsOnly: Bool { page == "home-bots" }
+    /// Global, per-computer, and in-project pins across three computers (one offline).
+    private static var pinsOnly: Bool { page == "home-pins" }
     /// Lists that cannot be read, on computers that are connected.
     private static var gaps: Bool { page == "home-gaps" }
     /// Optional primary host display name override for screenshot verification (e.g. `m5-max.local`).
     private static var hostNameOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostName") }
     /// Optional host filter id to apply on launch (e.g. `gallery-macbook`).
     private static var hostFilterOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeHostFilter") }
+    /// Optional layout override on launch (`computer` or `flat`).
+    private static var layoutOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeLayout") }
     /// Optional detail page to open on launch (e.g. `host` opens the filtered/primary host dashboard).
     private static var detailOverride: String? { UserDefaults.standard.string(forKey: "KettuHomeDetail") }
+    /// When true in `home-pins`, omits `sidebarPins` on Workstation to verify the legacy host menu state.
+    private static var pinLegacy: Bool { UserDefaults.standard.bool(forKey: "KettuHomePinLegacy") }
+    /// Optional session id whose swipe pin picker opens automatically on launch (for screenshot verification).
+    private static var openPinSession: String? { UserDefaults.standard.string(forKey: "KettuHomeOpenPin") }
+    /// Optional session id to open on launch (for verifying the session page's Pin menu).
+    private static var openSessionId: String? { UserDefaults.standard.string(forKey: "KettuHomeOpenSession") }
 
     @MainActor static func stage(_ app: AppModel) {
       if NewSessionGallery.isOn { return NewSessionGallery.stage(app) }
+      if let raw = layoutOverride, let layout = HomeProjectLayout(rawValue: raw) {
+        app.homeProjectLayout = layout
+      }
       if let filter = hostFilterOverride, app.hosts.contains(where: { $0.id == filter }) {
         app.hostFilter = filter
+      } else if pinsOnly && hostFilterOverride == nil {
+        app.hostFilter = nil
       }
       if detailOverride == "host", let hostId = app.hostFilter ?? app.hosts.first?.id {
         app.open(.host(hostId))
       }
+      if let targetId = openPinSession {
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if let host = app.hosts.first(where: { $0.summary(targetId) != nil }),
+              let summary = host.summary(targetId)
+            {
+              app.pinning = PinPickerTarget(subject: .session(host, summary))
+              break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+        }
+      }
+      if let sessionId = openSessionId {
+        Task { @MainActor in
+          for _ in 0..<120 {
+            if let host = app.hosts.first(where: { $0.summary(sessionId) != nil }) {
+              app.open(SessionRef(hostId: host.id, sessionId: sessionId))
+              break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+        }
+      }
       switch page {
+      case "home-new", "home-cards":
+        app.folds.setMany([
+          (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
+          ("bot:home-mac/release", true), ("bot:home-studio/assistant", page == "home-cards"),
+          ("bot:home-studio/weekly", false),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/小程序"), false),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/数据看板"), false),
+          (homeProjectFoldKey(hostId: "home-studio", projectPath: "/客服知识库"), false),
+          (homeProjectFoldKey(hostId: "home-studio", projectPath: "/产品文档"), false),
+        ])
       case "inbox":
         app.open(.overview)
         seedDoneRecords(in: app)
@@ -90,7 +143,11 @@
     static func hosts() -> [HostModel] {
       if NewSessionGallery.isOn { return NewSessionGallery.hosts() }
       if page == "home-offline" { return awayHosts() }
+      if pinsOnly { return pinHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
+      if page == "home-new" || page == "home-cards" {
+        return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)]
+      }
       let base = ComputersGallery.answers()
       var mac = base
       var box = base
@@ -161,6 +218,426 @@
       ]
     }
 
+    /// -KettuGallery home-new: two running chats, three running projects and two requests.
+    /// faded in Pinned.
+    private static func pinHosts() -> [HostModel] {
+      let now = Date.now.timeIntervalSince1970 * 1000
+      let base = ComputersGallery.answers()
+
+      func projectJSON(
+        _ path: String,
+        name: String,
+        order: Int,
+        pinnedAt: Double? = nil,
+        pinScope: String? = nil,
+        icon: JSONValue = .null
+      ) -> JSONValue {
+        [
+          "path": .string(path), "name": .string(name), "icon": icon, "folders": [.string(path)], "missing": false,
+          "lastOpenedAt": .double(now - Double(order) * 60_000),
+          "pinnedAt": pinnedAt.map(JSONValue.double) ?? .null,
+          "pinScope": pinScope.map(JSONValue.string) ?? .null,
+          "archivedAt": nil, "order": .int(order), "sessionSort": "activity", "sessionOrder": [],
+          "repositories": [["path": .string(path), "name": "root", "source": "root", "git": true]],
+        ]
+      }
+
+      func botJSON(
+        _ id: String,
+        _ name: String,
+        _ preset: String,
+        _ palette: String,
+        status: String,
+        active: Int = 0,
+        needs: Int = 0,
+        unread: Bool = false,
+        summary: String,
+        ageHours: Double
+      ) -> JSONValue {
+        [
+          "id": .string(id), "name": .string(name), "handle": .string(id), "description": .string(summary),
+          "avatar": ["kind": "preset", "preset": .string(preset), "palette": .string(palette)],
+          "agentId": "claude-code", "model": "claude-opus-4-7", "effort": nil, "targets": [],
+          "scope": ["level": "edit", "web": true],
+          "limits": [
+            "maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null, "maxUnattendedRounds": .null,
+          ],
+          "paused": false, "mainSessionId": nil, "createdAt": .double(now - ageHours * 3_600_000),
+          "updatedAt": .double(now - 60_000), "roleMarkdown": "", "status": .string(status), "unread": .bool(unread),
+          "activeCount": .int(active), "needsYouCount": .int(needs), "pendingHostCount": 0,
+          "todayCount": 0, "memoryCount": 0, "lastActivityAt": .double(now - 60_000),
+        ]
+      }
+
+      func stubSession(
+        _ id: String,
+        title: String,
+        agent: String = "claude-code",
+        project: String?,
+        branch: String? = nil,
+        pinnedAt: Double? = nil,
+        pinScope: String? = nil,
+        minutes: Double,
+        running: Bool = false,
+        seen: Bool = false
+      ) -> JSONValue {
+        let at = running ? now - 10_000 : now - minutes * 60_000
+        return [
+          "id": .string(id), "agentId": .string(agent),
+          "projectPath": .string(project ?? "/Users/me/.kettu/scratch/\(id)"),
+          "scratch": .bool(project == nil), "title": .string(title),
+          "status": .string(running ? "running" : "closed"),
+          "attention": .string(running || seen ? "none" : "unread"),
+          "permissionCount": 0,
+          "createdAt": .double(at - 600_000), "updatedAt": .double(at),
+          "parentId": nil, "origin": "user", "bot": nil, "routine": nil, "task": nil,
+          "description": nil, "missing": false, "branch": branch.map(JSONValue.string) ?? .null,
+          "pr": nil, "prs": [], "cache": nil, "model": nil,
+          "pinnedAt": pinnedAt.map(JSONValue.double) ?? .null,
+          "pinScope": pinScope.map(JSONValue.string) ?? .null,
+          "archivedAt": nil, "acpSessionId": nil, "plan": nil,
+          "turnStartedAt": running ? .double(now - minutes * 60_000) : .null,
+          "activity": nil, "phase": nil,
+          "lastTurn": running ? .null : ["reason": "end_turn", "endedAt": .double(at)],
+        ]
+      }
+
+      func sessionSnapshot(_ id: String, title: String, project: String) -> JSONValue {
+        [
+          "session": [
+            "id": .string(id), "agentId": "claude-code", "projectPath": .string(project),
+            "acpSessionId": .string("acp-\(id)"), "status": "ready", "title": .string(title),
+            "config": [], "commands": [], "usage": nil, "error": nil, "turnStartedAt": nil,
+            "turnStartUsed": nil, "createdAt": .double(now - 3_600_000), "updatedAt": .double(now - 60_000),
+            "parentId": nil, "origin": "user", "subagent": nil, "routine": nil, "queue": [], "queuePaused": false,
+          ],
+          "entries": [
+            [
+              "kind": "user", "id": "u-1", "at": .double(now - 300_000),
+              "content": [["type": "text", "text": "Summarize the release changes for v2.3."]],
+            ],
+            [
+              "kind": "agent", "id": "a-1", "at": .double(now - 120_000),
+              "markdown": "Three highlights are ready for v2.3: three-tier pricing, faster search, and upload fixes.",
+            ],
+          ],
+          "seq": 2,
+          "hostNow": .double(now),
+        ]
+      }
+
+      func commonAnswers() -> [String: JSONValue] {
+        var ans = base
+        for method in answerMethods { ans[method] = .null }
+        ans["sessions.watch"] = .null
+        ans["sessions.unwatch"] = .null
+        ans["sessions.show"] = .null
+        ans["routines.list"] = ["routines": [], "problem": nil]
+        ans["tasks.list"] = []
+        ans["agentInbox.list"] = ["items": []]
+        ans["artifacts.list"] = []
+        return ans
+      }
+
+      // 1. MacBook Pro (macOS, connected, sidebarPins: true)
+      var mac = commonAnswers()
+      let macDocs = "/Users/me/Dev/docs-site"
+      let macDesign = "/Users/me/Dev/design-notes"
+      let macLanding = "/Users/me/Dev/landing-page"
+      let macMobile = "/Users/me/Dev/mobile-kit"
+      mac["projects.list"] = .array([
+        projectJSON(macDocs, name: "docs-site", order: 0, pinnedAt: now - 3_000_000, pinScope: "sidebar"),
+        projectJSON(macDesign, name: "design-notes", order: 1, pinnedAt: now - 4_000_000),
+        projectJSON(macLanding, name: "landing-page", order: 2),
+        projectJSON(macMobile, name: "mobile-kit", order: 3),
+      ])
+      mac["projects.noProject"] = [
+        "pinnedAt": nil, "sidebarPins": true, "sessionSort": "activity", "sessionOrder": [],
+      ]
+      mac["bots.list"] = [
+        "bots": [
+          botJSON(
+            "b-release", "Release helper", "fox", "fox", status: "idle",
+            summary: "Shipped v2.3.1", ageHours: 240),
+          botJSON(
+            "b-weekly", "Weekly report", "owl", "indigo", status: "idle", unread: true,
+            summary: "Week 51 draft is ready", ageHours: 160),
+        ],
+        "requests": [],
+        "channels": [],
+      ]
+      mac["bots.groups"] = [
+        "groups": [],
+        "members": [:],
+        "pins": [
+          "b-release": ["pinnedAt": .double(now - 5_000_000), "pinScope": "sidebar"],
+          "b-weekly": ["pinnedAt": .double(now - 3_000_000)],
+        ],
+      ]
+      mac["sessions.list"] = .array([
+        stubSession(
+          "s-notes", title: "Write v2.3 release notes", project: macDesign, branch: "docs/v2.3",
+          pinnedAt: now - 4_500_000, pinScope: "sidebar", minutes: 15),
+        stubSession(
+          "s-pricing", title: "Three-tier pricing page", agent: "codex", project: macLanding, branch: "feat/pricing",
+          pinnedAt: now - 3_600_000, pinScope: "project", minutes: 120, seen: true),
+        stubSession(
+          "s-paint", title: "Check homepage first paint", project: macLanding, branch: "perf/first-paint",
+          minutes: 4, running: true),
+        stubSession(
+          "s-passkey", title: "Passkey sign-in support", agent: "codex", project: macLanding, branch: "feat/passkey",
+          minutes: 20, seen: true),
+        stubSession(
+          "s-todos", title: "Sort this week's to-dos", agent: "codex", project: nil, minutes: 180, seen: true),
+      ])
+      mac["sessions.open#s-notes"] = sessionSnapshot("s-notes", title: "Write v2.3 release notes", project: macDesign)
+      mac["sessions.open#s-pricing"] = sessionSnapshot(
+        "s-pricing", title: "Three-tier pricing page", project: macLanding)
+
+      // 2. Workstation (Linux, connected, sidebarPins: true unless `-KettuHomePinLegacy YES`)
+      var work = commonAnswers()
+      let workApi = "/home/me/api-server"
+      let workInfra = "/home/me/infra"
+      work["projects.list"] = .array([
+        projectJSON(
+          workApi, name: "api-server", order: 0, pinnedAt: now - 3_500_000,
+          pinScope: pinLegacy ? nil : "sidebar"),
+        projectJSON(workInfra, name: "infra", order: 1),
+      ])
+      work["projects.noProject"] =
+        pinLegacy
+        ? ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
+        : ["pinnedAt": nil, "sidebarPins": true, "sessionSort": "activity", "sessionOrder": []]
+      work["bots.list"] = [
+        "bots": [
+          botJSON(
+            "b-review", "Store review", "compass", "violet", status: "needs_you", needs: 1,
+            summary: "Confirm 3 screenshots", ageHours: 200),
+          botJSON(
+            "b-watch", "Night watch", "spark", "amber", status: "running", active: 2,
+            summary: "Checking CI and deps", ageHours: 120),
+        ],
+        "requests": [],
+        "channels": [],
+      ]
+      work["bots.groups"] = [
+        "groups": [],
+        "members": [:],
+        "pins": pinLegacy ? [:] : ["b-review": ["pinnedAt": .double(now - 4_000_000), "pinScope": "sidebar"]],
+      ]
+      work["sessions.list"] = .array([
+        stubSession(
+          "s-search", title: "Speed up search API", project: workApi, branch: "perf/search", minutes: 1_440,
+          seen: true),
+        stubSession(
+          "s-timeout", title: "Investigate occasional timeouts", agent: "codex", project: workApi,
+          minutes: 6, running: true),
+        stubSession(
+          "s-db", title: "Upgrade database driver", agent: "codex", project: workInfra, branch: "chore/db-driver",
+          pinnedAt: now - 2_500_000, pinScope: pinLegacy ? nil : "sidebar", minutes: 120, seen: true),
+        stubSession(
+          "s-metrics", title: "Audit relay metrics", project: workInfra, branch: "chore/metrics",
+          pinnedAt: now - 2_000_000, pinScope: nil, minutes: 90, seen: true),
+        stubSession(
+          "s-tls", title: "Auto-renew TLS certificates", agent: "codex", project: workInfra, branch: "ops/tls",
+          minutes: 240, seen: true),
+      ])
+      work["sessions.open#s-db"] = sessionSnapshot("s-db", title: "Upgrade database driver", project: workInfra)
+      work["sessions.open#s-tls"] = sessionSnapshot("s-tls", title: "Auto-renew TLS certificates", project: workInfra)
+
+      // 3. build-01 (Linux, offline after initial cache load, with a globally pinned session)
+      var build = commonAnswers()
+      let buildCi = "/srv/ci-images"
+      build["projects.list"] = .array([
+        projectJSON(buildCi, name: "ci-images", order: 0)
+      ])
+      build["projects.noProject"] = [
+        "pinnedAt": nil, "sidebarPins": true, "sessionSort": "activity", "sessionOrder": [],
+      ]
+      build["bots.list"] = [
+        "bots": [
+          botJSON(
+            "b-digest", "Log digest", "anvil", "slate", status: "idle",
+            summary: "No new errors last night", ageHours: 90)
+        ],
+        "requests": [],
+        "channels": [],
+      ]
+      build["bots.groups"] = ["groups": [], "members": [:], "pins": [:]]
+      build["sessions.list"] = .array([
+        stubSession(
+          "s-layers", title: "Trim container image layers", project: buildCi,
+          pinnedAt: now - 1_500_000, pinScope: "sidebar", minutes: 2_880, seen: true),
+        stubSession(
+          "s-cache", title: "Prune stale build cache", project: buildCi, minutes: 3_600, seen: true),
+      ])
+
+      return [
+        HostModel(
+          info: HostInfo(
+            id: "gallery-macbook", name: hostNameOverride ?? "MacBook Pro", kind: .laptop, system: "macOS",
+            version: "0.2.4"),
+          channel: FixtureChannel(answers: mac, offline: false)),
+        HostModel(
+          info: HostInfo(
+            id: "gallery-workstation", name: "Workstation", kind: .desktop, system: "Linux",
+            version: pinLegacy ? "0.2.0" : "0.2.4"),
+          channel: FixtureChannel(answers: work, offline: false)),
+        HostModel(
+          info: HostInfo(id: "gallery-build", name: "build-01", kind: .server, system: "Linux", version: "0.2.4"),
+          channel: FixtureChannel(answers: build, offline: true)),
+      ]
+    }
+
+    private static func homeHost(mac: Bool, now: Double) -> HostModel {
+      let info = HostInfo(
+        id: mac ? "home-mac" : "home-studio", name: mac ? "MacBook Pro" : "工作室",
+        kind: mac ? .laptop : .desktop, system: "macOS", version: "0.2.4")
+      let botId = mac ? "release" : "assistant"
+      let agent = mac ? "codex" : "claude-code"
+      let cards = page == "home-cards"
+      var titles =
+        mac
+        ? [
+          "合并今天的修复", "修复导出乱码", "登录页改版方案", "每周进展汇总", "支付回调偶尔重单", "图片压缩后发灰",
+          "整理客服常见问题", "安卓推送收不到", "首页加载慢的原因", "发票抬头校验规则", "夜间模式配色", "老用户迁移脚本",
+          "活动页倒计时", "整理发布清单", "搜索结果排序", "注册页文案", "备份恢复演练", "本周反馈",
+        ] : ["把会议记录整理成了文档", "本周安排", "整理需求"]
+      if cards && mac { titles += (1...28).map { "整理第 \($0) 周的更新" } }
+      var sessions: [Session] = []
+      var chats: [BotChat] = []
+      for (index, title) in titles.enumerated() {
+        let id = "\(botId)-\(index)"
+        let minutes =
+          mac ? Double([1, 2, 12, 120, 180][min(index, 4)] + max(0, index - 4) * 120) : Double(index + 1) * 60
+        let at = now - minutes * 60_000
+        chats.append(
+          BotChat(id: id, kind: index == 0 ? .main : .user, sessionId: id, title: title, createdAt: at, updatedAt: at))
+        sessions.append(
+          Session(
+            id: id, title: title, agent: cards && index % 3 == 1 ? "claude-code" : agent, project: nil,
+            minutes: minutes, running: mac && index < (cards ? 8 : 2),
+            seen: !mac || index != 2, bot: ["botId": .string(botId), "role": "main", "homeHostId": .string(info.id)]))
+      }
+      let bot = BotView(
+        id: botId, name: mac ? "发版协调" : "我的助理", handle: botId, description: titles[0],
+        avatar: .preset(preset: mac ? .fox : .owl, palette: .fox), agentId: agent,
+        mainSessionId: chats.first?.sessionId, defaultChatId: chats.first?.id, chats: chats,
+        createdAt: now - 7 * 86_400_000, updatedAt: now, status: mac ? .running : .idle,
+        activeCount: mac ? (cards ? 8 : 2) : 0, lastActivityAt: chats.first?.updatedAt)
+      let paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
+      if mac {
+        sessions += [
+          Session(
+            id: "a-site", title: "首页首屏换图", project: paths[0], minutes: 4, running: true,
+            plan: ["done": 2, "total": 5, "current": ["index": 2, "text": "替换首屏图片"]]),
+          Session(id: "a-menu", title: "手机上菜单点不开", agent: "codex", project: paths[0], minutes: 120, seen: true),
+          Session(id: "b-login", title: "登录后白屏", agent: "codex", project: paths[1], minutes: 6, running: true),
+          Session(id: "chart", title: "数据看板的周报", project: paths[2], minutes: 4_320, seen: true),
+        ]
+      } else {
+        sessions += [
+          Session(id: "c-refund", title: "补齐退款问答", project: paths[0], minutes: 7, running: true),
+          Session(id: "notes", title: "会议记录整理好了", project: paths[1], minutes: 60),
+        ]
+        sessions += macSessions.filter { $0.id == "g-command" || $0.id == "g-question" }
+      }
+      var bots = [bot]
+      if cards {
+        if mac {
+          sessions += cardSessions(home: info.id, bot: bot, path: paths[0])
+        } else {
+          var weekly = bot
+          weekly.id = "weekly"
+          weekly.handle = weekly.id
+          weekly.name = "每周简报"
+          weekly.avatar = .preset(preset: .fox, palette: .fox)
+          var reports: [BotChat] = []
+          for index in 1...8 {
+            let id = "weekly-\(index)"
+            let title = "第 \(index) 周的简报"
+            let at = now - Double(9 - index) * 86_400_000
+            reports.append(
+              BotChat(
+                id: id, kind: index == 1 ? .main : .user, sessionId: id, title: title, createdAt: at, updatedAt: at))
+            sessions.append(
+              Session(
+                id: id, title: title, project: nil, minutes: Double(9 - index) * 1440, seen: true,
+                bot: ["botId": "weekly", "role": "main", "homeHostId": .string(info.id)]))
+          }
+          weekly.mainSessionId = reports.first?.id
+          weekly.defaultChatId = reports.first?.id
+          weekly.chats = reports
+          bots.append(weekly)
+        }
+      }
+      var answers = ComputersGallery.answers()
+      answers["projects.list"] = projects(paths.map { ($0, .null) })
+      answers["projects.noProject"] = ["pinnedAt": nil, "sessionSort": "activity", "sessionOrder": []]
+      answers["sessions.list"] = .array(sessions.map { $0.summary(now) })
+      answers["bots.list"] = ["bots": (try? JSONValue(encoding: bots)) ?? [], "requests": [], "channels": []]
+      var withNewChat = bot
+      withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
+      answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
+      answers["tasks.list"] = []
+      if cards && mac {
+        answers["tasks.list"] = .array([.object(taskSummary(now))])
+        answers["tasks.get#\(taskId)"] = taskView(now)
+      }
+      answers["routines.list"] = ["routines": [], "problem": nil]
+      for method in answerMethods { answers[method] = .null }
+      for session in sessions {
+        answers["sessions.requests#\(session.id)"] = session.requests(now)
+        answers["sessions.outputs#\(session.id)"] = session.outputs(now)
+      }
+      let reach: HostReach =
+        mac
+        ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
+      return HostModel(
+        info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+    }
+
+    /// -KettuGallery home-cards: a large active Bot, an idle one, all three chats of a small
+    /// one, a workflow, a batch, a pinned row and a tree whose idle parent has a running child.
+    private static func cardSessions(home: String, bot: BotView, path: String) -> [Session] {
+      var rows = [
+        Session(id: "report", title: "每周进展汇总", project: "/数据看板", pinned: true, minutes: 120, seen: true),
+        Session(id: "product", title: "商品页整页重做", agent: "codex", project: path, minutes: 10, seen: true),
+        Session(id: "banner", title: "顶部大图", project: path, parent: "product", minutes: 12, seen: true),
+        Session(id: "size", title: "规格选择", agent: "codex", project: path, parent: "product", minutes: 5, running: true),
+        Session(id: "popup", title: "规格弹窗的动画", project: path, parent: "size", minutes: 3, seen: true),
+        Session(id: "reviews", title: "评价列表", project: path, parent: "product", minutes: 2, running: true),
+        Session(id: "idea", title: "帮我想几个活动名字", agent: "codex", project: nil, minutes: 4, running: true),
+      ]
+      for index in 1...8 {
+        rows.append(
+          Session(
+            id: "work-\(index)", title: "检查第 \(index) 个版本", project: path, minutes: Double(index * 5),
+            running: index <= 3, seen: true,
+            bot: [
+              "botId": .string(bot.id), "role": "work", "homeHostId": .string(home), "botName": .string(bot.name),
+              "botHandle": .string(bot.handle), "visibility": "project",
+            ]))
+      }
+      return rows
+    }
+
+    private struct HomeChannel: HostChannel {
+      let fixture: FixtureChannel
+      let reach: HostReach
+
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        try await fixture.request(method, params)
+      }
+
+      func messages() -> AsyncStream<ChannelMessage> {
+        AsyncStream { events in
+          events.yield(.reach(reach))
+          events.yield(.state(.connected))
+        }
+      }
+    }
+
     /// Real channels to addresses where nothing answers, so each try and Retry takes its rounds.
     private static func awayHosts() -> [HostModel] {
       let key = NoiseKeyPair()
@@ -221,6 +698,7 @@
       var pr: Int?
       var parent: String?
       var pinned = false
+      var pinScope: String?
       let minutes: Double
       var turn: Double = 1
       var running = false
@@ -231,7 +709,7 @@
       var seen = false
       /// The running turn's plan, as the summary carries it.
       var plan: JSONValue = .null
-      /// The Bot it works for, as a Bot's work session.
+      /// The Bot it works for, or the Bot whose chat it is.
       var bot: JSONValue?
       var entry: JSONValue?
       var outputs: JSONValue?
@@ -279,16 +757,18 @@
               ]
             ]
           } ?? [])
+        let origin = bot?["role"]?.stringValue == "main" ? "bot_main" : (bot == nil ? "user" : "bot_work")
         return [
           "id": .string(id), "agentId": .string(agent),
           "projectPath": .string(project ?? "/Users/me/.kettu/scratch/\(id)"),
           "scratch": .bool(project == nil), "title": .string(title),
           "status": status, "attention": attention, "permissionCount": waits ? 1 : 0,
           "createdAt": .double(at - 600_000), "updatedAt": .double(at),
-          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(bot == nil ? "user" : "bot_work"),
+          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(origin),
           "bot": bot ?? .null, "routine": nil, "task": nil,
           "description": nil, "missing": false, "branch": branch.map(JSONValue.string) ?? .null, "pr": pullRequest,
           "prs": pulls, "cache": nil, "model": nil, "pinnedAt": pinned ? .double(at - 86_400_000) : .null,
+          "pinScope": pinned ? (pinScope.map(JSONValue.string) ?? .null) : .null,
           "archivedAt": nil, "acpSessionId": nil, "plan": plan,
           "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": nil,
           "phase": nil, "lastTurn": lastTurn,
@@ -554,7 +1034,8 @@
       "routines.answerChange",
       "sessions.answerProjectHooks", "sessions.answerMemory", "control.answerAsk", "computer.answerApp",
       "browser.answerOrigin", "computer.declineSetup", "sessions.setBotWorkVisibility", "sessions.archive",
-      "sessions.unarchive", "sessions.markUnread",
+      "sessions.unarchive", "sessions.markUnread", "sessions.pin", "projects.pin", "projects.move",
+      "projects.setPinnedOrder", "bots.pin",
     ]
 
     /// The finished session with a pull request, a document and two sub-sessions.
@@ -635,16 +1116,29 @@
     }
 
     /// The MacBook's projects in its order: the one without sessions has an icon of its own.
-    private static let macProjects: [(path: String, icon: JSONValue)] = [
-      (tracker, .null), ("/Users/me/Dev/habits-web", .null), ("/Users/me/Dev/notes-api", .null),
-      ("/Users/me/Dev/habits-docs", ["kind": "icon", "value": "rocket", "color": "orange"]),
-    ]
+    private static let macProjects: [(path: String, icon: JSONValue)] =
+      [
+        (tracker, .null), ("/Users/me/Dev/habits-web", .null), ("/Users/me/Dev/notes-api", .null),
+        ("/Users/me/Dev/habits-docs", ["kind": "icon", "value": "rocket", "color": "orange"]),
+      ] + many("/Users/me/Dev")
 
     /// build-box's projects in its order, one for each state of a project's row.
-    private static let boxProjects: [(path: String, icon: JSONValue)] = [
-      ("/home/me/notes-api", .null), ("/home/me/kettu-cloud", .null), ("/home/me/relay-node", .null),
-      ("/home/me/website", .null), ("/home/me/infra", .null), ("/home/me/scripts", .null),
-    ]
+    private static let boxProjects: [(path: String, icon: JSONValue)] =
+      [
+        ("/home/me/notes-api", .null), ("/home/me/kettu-cloud", .null), ("/home/me/relay-node", .null),
+        ("/home/me/website", .null), ("/home/me/infra", .null), ("/home/me/scripts", .null),
+      ] + many("/home/me")
+
+    /// Eighteen more projects on each computer with `-KettuGalleryMany YES`.
+    private static func many(_ folder: String) -> [(path: String, icon: JSONValue)] {
+      guard UserDefaults.standard.bool(forKey: "KettuGalleryMany") else { return [] }
+      return [
+        "recipes", "photo-sorter", "weather-widget", "budget", "reading-list", "garden-log", "trail-maps",
+        "chess-clock",
+        "language-cards", "home-sensors", "podcast-notes", "invoice-maker", "travel-journal", "sleep-stats",
+        "a-much-longer-project-name-that-does-not-fit-on-one-line", "music-practice", "bike-computer", "打卡小程序",
+      ].map { ("\(folder)/\($0)", .null) }
+    }
 
     private static func projects(_ list: [(path: String, icon: JSONValue)]) -> JSONValue {
       .array(
@@ -749,10 +1243,17 @@
 
     private static let taskId = "t-export-shortcut"
 
-    private static let stepNames = [
-      ("spec", "Spec"), ("design", "Design"), ("build", "Build"), ("review", "Code review"), ("test", "Test"),
-      ("ship", "Ship"),
-    ]
+    private static var stepNames: [(String, String)] {
+      if page == "home-cards" {
+        return [
+          ("spec", "定方案"), ("design", "设计界面"), ("build", "写代码"), ("review", "检查代码"), ("test", "写测试"), ("ship", "合并"),
+        ]
+      }
+      return [
+        ("spec", "Spec"), ("design", "Design"), ("build", "Build"), ("review", "Code review"), ("test", "Test"),
+        ("ship", "Ship"),
+      ]
+    }
 
     /// Spec ran from 22 to 16 minutes ago, Design from 16 until it handed in 8 minutes ago.
     private static func taskSummary(_ now: Double) -> JSONObject {
@@ -768,7 +1269,8 @@
         ]
       }
       return [
-        "id": .string(taskId), "projectPath": .string(tracker), "title": "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(page == "home-cards" ? "/官网" : tracker),
+        "title": page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running",
         "end": nil, "steps": .array(steps), "at": 2, "needsYou": true, "error": false, "running": true,
         "branch": "kettu/export-shortcut", "worktreePath": nil, "agents": ["claude-code"], "pinnedAt": nil,

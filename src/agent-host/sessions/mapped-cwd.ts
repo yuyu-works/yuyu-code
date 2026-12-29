@@ -36,6 +36,9 @@ export class SessionMappedCwd {
     if (this.deps.platform !== 'win32' || !isWindowsUncPath(canonicalCwd)) {
       return Promise.resolve({ cwd: canonicalCwd, mapping: null })
     }
+    if (record.launchCwd && !record.worktree && canonicalCwd === record.projectPath) {
+      return this.resolveForExisting(record, canonicalCwd)
+    }
     const owner = record.projectOwner ?? record.projectPath
     return this.deps.resolver.resolveLaunchPath(canonicalCwd, this.deps.preferredRoots(owner))
   }

@@ -23,6 +23,7 @@ import type {
   McpTerminalRow,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyServiceErrorWords } from '../state/ErrorWords';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -144,7 +145,7 @@ export struct McpTerminalSheet {
         this.backups = await this.store.fetchMcpTerminalBackups(this.hostId, this.activeTarget);
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.loading = false;
     }
@@ -186,7 +187,7 @@ export struct McpTerminalSheet {
       await this.store.mcpTerminalOn(this.hostId, this.activeTarget, this.onPlan.id);
       this.finishSubAction();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.submitting = false;
     }
@@ -200,7 +201,7 @@ export struct McpTerminalSheet {
       await this.store.mcpTerminalOff(this.hostId, this.activeTarget);
       this.finishSubAction();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.submitting = false;
     }
@@ -218,7 +219,7 @@ export struct McpTerminalSheet {
       await this.store.resolveMcpTerminalDrift(this.hostId, this.activeTarget, choices);
       this.finishSubAction();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.submitting = false;
     }
@@ -232,7 +233,7 @@ export struct McpTerminalSheet {
       await this.store.restoreMcpTerminalBackup(this.hostId, this.activeTarget, backupId);
       this.finishSubAction();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : String(err);
+      this.errorText = friendlyServiceErrorWords(err, this.lang, 'mcp');
     } finally {
       this.submitting = false;
     }
@@ -361,7 +362,7 @@ export struct McpTerminalSheet {
                 if (row.changed > 0) {
                   Text(this.ms().terminalDriftCount.replace('{n}', String(row.changed)))
                     .fontSize(scaledFont(12, this.textSizeIndex))
-                    .fontColor(this.palette.att);
+                    .fontColor(this.palette.warning);
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -388,8 +389,8 @@ export struct McpTerminalSheet {
                     .padding({ left: 12, right: 12 })
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.att)
-                    .backgroundColor(this.palette.attTint)
+                    .fontColor(this.palette.control)
+                    .backgroundColor(this.palette.controlTint)
                     .onClick((): void => {
                       this.openTargetMode(row.target, 'drift');
                     });

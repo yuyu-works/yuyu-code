@@ -103,8 +103,9 @@ type Config struct {
 	Regions bool
 	// Node is the origin of the account service this relay is a node of (KETTU_RELAY_NODE), "" for
 	// a relay on its own; NodePort is the port it listens on. See parseNode.
-	Node     string
-	NodePort int
+	Node         string
+	NodePort     int
+	NodeProxyIPs []netip.Addr
 	// AutoUpdate lets a node that was set up for it update itself (KETTU_RELAY_AUTO_UPDATE).
 	AutoUpdate bool
 	// Warnings are settings that work but deserve the operator's attention, for the log.
@@ -135,6 +136,9 @@ func Parse(getenv func(string) string) (Config, error) {
 	}
 	if get("KETTU_RELAY_NODE") != "" {
 		return parseNode(get)
+	}
+	if get("KETTU_RELAY_NODE_PROXY_IPS") != "" {
+		return Config{}, errors.New("KETTU_RELAY_NODE_PROXY_IPS requires KETTU_RELAY_NODE")
 	}
 	c := Config{
 		Listen:     get("KETTU_RELAY_LISTEN"),

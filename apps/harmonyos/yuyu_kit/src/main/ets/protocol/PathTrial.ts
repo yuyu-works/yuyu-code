@@ -1,7 +1,7 @@
 // Keep the trial sizes, timing and estimates in sync with shared/remote/trial.ts.
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal } from '../transport/Transport';
-import { BURST_BYTES, HELD_UP_MS, HELD_UP_SURE, PathTimes, rankPaths, roundTrips, WAITS_LEAST } from './PathTimes';
+import { BURST_BYTES, CARRY_RATIO, HELD_UP_MS, HELD_UP_SURE, PathTimes, rankPaths, roundTrips, WAITS_LEAST } from './PathTimes';
 import type { PathRef } from './PathTimes';
 
 export const PATH_TRIAL_FEATURE = 'path-trial';
@@ -107,12 +107,22 @@ export function tryPath(channel: TrialChannel, rttMs: number, cut: CancelSignal)
   });
 }
 
+/** Already-open standby counts at trial time. Rank other relays by rate, preserving ties. */
+export function carriers(times: PathTimes, origins: string[], current: string, standby?: string): string[] {
+  const least = (times.pace(current) ?? 0) * CARRY_RATIO;
+  const pace = (origin: string): number => times.pace(`relay ${origin}`) ?? 0;
+  return Array.from(new Set<string>(origins)).filter((origin: string): boolean => {
+    const key = `relay ${origin}`;
+    return key !== current && key !== standby && (times.mayTry(key) || pace(origin) >= least);
+  }).sort((a: string, b: string): number => pace(b) - pace(a)).slice(0, MAX_TRIALS);
+}
+
 export async function tryPaths(times: PathTimes, paths: TimedPath[], cut: CancelSignal): Promise<void> {
   const due = paths.filter((path: TimedPath): boolean => times.mayTry(path.key));
   const best = rankPaths(due, times).slice(0, MAX_TRIALS);
   await Promise.all(best.map(async (path: TimedPath): Promise<void> => {
     const result = await tryPath(path.channel, times.least(path.key) ?? path.channel.roundTrip, cut);
-    if (result !== null && !cut.aborted) times.carries(path.key, result.likely, result.seen);
+    if (result !== null && !cut.aborted && !path.channel.trialClosed.aborted) times.carries(path.key, result.likely, result.seen);
   }));
 }
 

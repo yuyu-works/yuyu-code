@@ -64,11 +64,13 @@ function parseTier(v: unknown): SshServerTier {
   return str(v).toLowerCase() === 'production' ? 'production' : 'standard';
 }
 
-function parseAuthType(v: unknown): SshAuthType {
+function parseAuthType(v: unknown): SshAuthType | 'key_file' | undefined {
   const s = str(v).toLowerCase();
-  if (s === 'password') return 'password';
-  if (s === 'agent') return 'agent';
-  return 'key';
+  if (s === 'password' || s === 'managed_password') return 'password';
+  if (s === 'agent' || s === 'ssh_agent') return 'agent';
+  if (s === 'key' || s === 'managed_key') return 'key';
+  if (s === 'key_file') return 'key_file';
+  return undefined;
 }
 
 function parseAgentProvider(v: unknown): SshAgentProvider | undefined {
@@ -94,21 +96,23 @@ function parseHostKey(raw: unknown): SshHostKey | undefined {
 export function parseSshVaultServer(raw: unknown): SshVaultServer | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
-  const id = str(o.id);
-  if (id.length === 0) return undefined;
-  const host = str(o.host) || str(o.hostname);
+  const id = optStr(o.id);
+  const host = optStr(o.host) ?? optStr(o.hostname);
+  if (!id || !host) return undefined;
   const alias = str(o.alias) || host || id;
   return {
     id,
     alias,
     name: optStr(o.name),
+    fromSshConfig: str(o.signIn) === 'ssh_config' || str(o.source) === 'ssh_config',
+    signsInBySshConfig: str(o.signIn) === 'ssh_config',
     host,
     port: Math.max(1, Math.round(num(o.port, 22))),
     username: str(o.username) || str(o.user),
     tier: parseTier(o.tier),
     credentialId: optStr(o.credentialId),
     jumpServerId: optStr(o.jumpServerId) ?? optStr(o.bastionId),
-    group: optStr(o.group),
+    groups: strArray(o.groups ?? [o.group]),
     tags: strArray(o.tags),
     note: optStr(o.note),
     hostKey: parseHostKey(o.hostKey ?? o.pinnedHostKey),
@@ -122,14 +126,21 @@ export function parseSshVaultServer(raw: unknown): SshVaultServer | undefined {
 export function parseSshCredentialMeta(raw: unknown): SshCredentialMeta | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
-  const id = str(o.id);
-  if (id.length === 0) return undefined;
+  const id = optStr(o.id);
+  const label = optStr(o.name) ?? optStr(o.label);
+  const authType = parseAuthType(o.authType ?? o.kind);
+  const agentProvider = parseAgentProvider(o.agentProvider);
+  if (!id || !label || !authType) return undefined;
+  if (authType === 'agent' && o.agentProvider !== undefined && !agentProvider) return undefined;
   return {
     id,
-    label: str(o.label) || str(o.name) || id,
-    authType: parseAuthType(o.authType ?? o.kind),
-    agentProvider: parseAgentProvider(o.agentProvider),
-    customAgentSocket: optStr(o.customAgentSocket),
+    label,
+    keyFilePath: optStr(o.keyFilePath),
+    hasPassphrase: typeof o.hasPassphrase === 'boolean' ? o.hasPassphrase : undefined,
+    authType,
+    agentProvider,
+    customAgentSocket: optStr(o.agentSocketPath) ?? optStr(o.customAgentSocket),
+    agentPublicKey: optStr(o.agentPublicKey),
     hasSecret: bool(o.hasSecret, bool(o.secretSet, true)),
     createdAt: num(o.createdAt, 0),
     updatedAt: num(o.updatedAt, 0),
@@ -138,28 +149,33 @@ export function parseSshCredentialMeta(raw: unknown): SshCredentialMeta | undefi
 }
 
 export function parseSshVaultSnapshot(raw: unknown): SshVaultFullSnapshot {
-  const o = obj(raw) ?? {};
-  const inner = obj(o.vault) ?? o;
+  const o = obj(raw);
+  const inner = obj(o?.vault) ?? o;
+  if (!inner || !Array.isArray(inner.servers) || !Array.isArray(inner.credentials)) {
+    throw new Error('Invalid SSH vault');
+  }
   const servers: SshVaultServer[] = [];
-  if (Array.isArray(inner.servers)) {
-    for (let i = 0; i < inner.servers.length; i++) {
-      const s = parseSshVaultServer(inner.servers[i]);
-      if (s !== undefined) servers.push(s);
-    }
+  const mismatchServerIds = strArray(inner.mismatchServerIds);
+  for (const row of inner.servers) {
+    const server = parseSshVaultServer(row);
+    if (!server) throw new Error('Invalid SSH server');
+    const check = obj(obj(row)?.lastCheck);
+    if (server.deletedAt === undefined && check?.status === 'host_key_changed' &&
+      !mismatchServerIds.includes(server.id)) mismatchServerIds.push(server.id);
+    servers.push(server);
   }
   const credentials: SshCredentialMeta[] = [];
-  if (Array.isArray(inner.credentials)) {
-    for (let i = 0; i < inner.credentials.length; i++) {
-      const c = parseSshCredentialMeta(inner.credentials[i]);
-      if (c !== undefined) credentials.push(c);
-    }
+  for (const row of inner.credentials) {
+    const credential = parseSshCredentialMeta(row);
+    if (!credential) throw new Error('Invalid SSH credential');
+    credentials.push(credential);
   }
   return {
-    enabled: bool(inner.enabled, true),
+    enabled: bool(inner.enabled, false),
     servers,
     credentials,
     activeLeasesCount: optNum(inner.activeLeasesCount),
-    mismatchServerIds: strArray(inner.mismatchServerIds),
+    mismatchServerIds,
   };
 }
 
@@ -168,6 +184,8 @@ function parseProbeStatus(v: unknown): SshProbeStatus {
   if (s === 'matched' || s === 'ok' || s === 'verified') return 'matched';
   if (s === 'unverified' || s === 'new' || s === 'unknown') return 'unverified';
   if (s === 'mismatch' || s === 'changed') return 'mismatch';
+  if (s === 'new_fingerprint') return 'unverified';
+  if (s === 'auth_failed') return 'auth_failed';
   if (s === 'git_only') return 'git_only';
   if (s === 'unreachable' || s === 'timeout') return 'unreachable';
   return 'error';
@@ -200,6 +218,8 @@ export function parseSshProbeResults(raw: unknown): SshProbeResult[] {
       serverId,
       alias: str(o.alias) || serverId,
       endpoint: probeEndpoint(o),
+      publicKeyBase64: optStr(o.publicKeyBase64),
+      hostPattern: optStr(o.hostPattern),
       status: parseProbeStatus(o.status),
       expectedAlgorithm: optStr(o.expectedAlgorithm),
       expectedFingerprint: optStr(o.expectedFingerprint),
@@ -223,6 +243,9 @@ export function parseSshAuditRecords(raw: unknown): SshAuditRecord[] {
       id: str(o.id) || `audit-${i}`,
       timestamp: num(o.timestamp, num(o.at, num(o.createdAt, 0))),
       action: str(o.action) || str(o.kind) || 'other',
+      servers: strArray(o.servers),
+      summary: str(o.summary),
+      ok: typeof o.ok === 'boolean' ? o.ok : undefined,
       serverId: optStr(o.serverId),
       serverAlias: optStr(o.serverAlias) ?? optStr(o.alias),
       sessionId: optStr(o.sessionId),
@@ -293,38 +316,54 @@ export function parseSshLeases(raw: unknown): SshAccessLease[] {
 
 export function encodeSshServerUpsertInput(input: SshServerUpsertInput): WireObject {
   const out: WireObject = {
-    alias: input.alias,
-    host: input.host,
+    host: input.host.trim(),
     port: input.port,
     username: input.username,
     tier: input.tier,
   };
   if (input.id !== undefined) out.id = input.id;
-  if (input.credentialId !== undefined) out.credentialId = input.credentialId;
+  if (input.alias !== undefined) out.alias = input.alias;
+  if (input.name !== undefined) out.name = input.name.trim() || null;
+  if (input.signsInBySshConfig !== undefined) {
+    out.signIn = input.signsInBySshConfig ? 'ssh_config' : 'credential';
+    out.credentialId = input.signsInBySshConfig ? null : input.credentialId || null;
+  } else if (input.credentialId !== undefined) out.credentialId = input.credentialId;
   if (input.jumpServerId !== undefined) out.jumpServerId = input.jumpServerId;
-  if (input.group !== undefined) out.group = input.group;
+  if (input.groups !== undefined) out.groups = input.groups;
   if (input.tags !== undefined) out.tags = input.tags;
   if (input.note !== undefined) out.note = input.note;
   return out;
 }
 
 export function encodeSshCredentialUpsertInput(input: SshCredentialUpsertInput): WireObject {
-  const out: WireObject = {
-    label: input.label,
-    authType: input.authType,
-  };
+  const out: WireObject = { name: input.label };
   if (input.id !== undefined) out.id = input.id;
-  if (input.secret !== undefined && input.secret.length > 0) out.secret = input.secret;
-  if (input.passphrase !== undefined && input.passphrase.length > 0) out.passphrase = input.passphrase;
-  if (input.agentProvider !== undefined) out.agentProvider = input.agentProvider;
-  if (input.customAgentSocket !== undefined) out.customAgentSocket = input.customAgentSocket;
+  if (input.authType === 'key') {
+    out.authType = 'managed_key';
+    if (input.secret) {
+      out.privateKey = input.secret;
+      if (input.passphrase) out.passphrase = input.passphrase;
+    }
+  } else if (input.authType === 'password') {
+    out.authType = 'managed_password';
+    if (input.secret) out.password = input.secret;
+  } else if (input.authType === 'agent') {
+    const provider = input.agentProvider ?? 'system';
+    if (provider !== 'system' && provider !== '1password' && provider !== 'custom') {
+      throw new Error('Unsupported SSH agent');
+    }
+    out.authType = 'ssh_agent';
+    out.agentProvider = provider;
+    if (provider !== 'system' && input.customAgentSocket) out.agentSocketPath = input.customAgentSocket;
+    if (input.agentPublicKey) out.agentPublicKey = input.agentPublicKey;
+  } else {
+    throw new Error('Unsupported SSH credential');
+  }
   return out;
 }
 
 export async function fetchSshVault(rpc: SshVaultRpcCaller): Promise<SshVaultFullSnapshot> {
-  const result = obj(await rpc('sshVault.get', null));
-  if (!result || !Array.isArray((obj(result.vault) ?? result).servers)) throw new Error('Invalid SSH server list');
-  return parseSshVaultSnapshot(result);
+  return parseSshVaultSnapshot(await rpc('sshVault.get', null));
 }
 
 // Keep the original discovery objects. The host rechecks configFile and resolves jumpAlias.
@@ -381,9 +420,21 @@ export async function setSshVaultEnabled(rpc: SshVaultRpcCaller, enabled: boolea
 export async function upsertSshServer(
   rpc: SshVaultRpcCaller,
   input: SshServerUpsertInput,
-): Promise<SshVaultFullSnapshot> {
+): Promise<SshVaultServer> {
   const params: WireObject = { input: encodeSshServerUpsertInput(input) };
-  return parseSshVaultSnapshot(await rpc('sshVault.upsertServer', params as Object));
+  const raw = obj(await rpc('sshVault.upsertServer', params as Object));
+  const port = optNum(raw?.port);
+  if (!raw || !optStr(raw.alias) || !optStr(raw.host) || !optStr(raw.username) ||
+    !port || !Number.isInteger(port) || port < 1 || port > 65535 ||
+    !Array.isArray(raw.groups) || typeof raw.note !== 'string' ||
+    (raw.tier !== 'standard' && raw.tier !== 'production')) {
+    throw new Error('Invalid SSH server reply');
+  }
+  const server = parseSshVaultServer(raw);
+  if (!server || server.deletedAt || (input.id !== undefined && input.id !== server.id)) {
+    throw new Error('Unexpected SSH server');
+  }
+  return server;
 }
 
 export async function deleteSshServers(
@@ -406,7 +457,9 @@ export async function trustSshHostKeys(
       algorithm: e.algorithm,
       fingerprint: e.fingerprint,
     };
-    if (e.replaceExisting !== undefined) item.replaceExisting = e.replaceExisting;
+    item.replace = e.replaceExisting === true;
+    if (e.publicKeyBase64 !== undefined) item.publicKeyBase64 = e.publicKeyBase64;
+    if (e.hostPattern !== undefined) item.hostPattern = e.hostPattern;
     encoded.push(item);
   }
   const params: WireObject = { entries: encoded };
@@ -416,9 +469,19 @@ export async function trustSshHostKeys(
 export async function upsertSshCredential(
   rpc: SshVaultRpcCaller,
   input: SshCredentialUpsertInput,
-): Promise<SshVaultFullSnapshot> {
-  const params: WireObject = { input: encodeSshCredentialUpsertInput(input) };
-  return parseSshVaultSnapshot(await rpc('sshVault.upsertCredential', params as Object));
+): Promise<SshCredentialMeta> {
+  const encoded = encodeSshCredentialUpsertInput(input);
+  const params: WireObject = { input: encoded };
+  const raw = obj(await rpc('sshVault.upsertCredential', params as Object));
+  if (!raw || !optStr(raw.name) || raw.authType !== encoded.authType || optNum(raw.updatedAt) === undefined) {
+    throw new Error('Invalid SSH credential reply');
+  }
+  const credential = parseSshCredentialMeta(raw);
+  if (!credential || credential.deletedAt || (input.id !== undefined && input.id !== credential.id) ||
+    (input.authType === 'agent' && (credential.agentProvider ?? 'system') !== encoded.agentProvider)) {
+    throw new Error('Unexpected SSH credential');
+  }
+  return credential;
 }
 
 export async function deleteSshCredential(
@@ -434,7 +497,8 @@ export async function querySshAudit(
   query: SshAuditQuery,
 ): Promise<SshAuditRecord[]> {
   const q: WireObject = {};
-  if (query.search !== undefined && query.search.trim().length > 0) q.search = query.search.trim();
+  const search = query.query ?? query.search;
+  if (search !== undefined && search.trim().length > 0) q.query = search.trim();
   if (query.action !== undefined && query.action.length > 0) q.action = query.action;
   if (query.serverId !== undefined && query.serverId.length > 0) q.serverId = query.serverId;
   if (query.limit !== undefined) q.limit = query.limit;
@@ -447,7 +511,9 @@ export async function exportSshAuditJsonl(rpc: SshVaultRpcCaller): Promise<strin
   const res = await rpc('sshVault.exportAudit', null);
   if (typeof res === 'string') return res;
   const o = obj(res);
-  return str(o?.jsonl) || str(o?.text) || str(o?.data);
+  const text = o?.jsonl ?? o?.text ?? o?.data;
+  if (typeof text !== 'string') throw new Error('Invalid SSH audit export response');
+  return text;
 }
 
 export async function probeSshServers(
@@ -459,7 +525,7 @@ export async function probeSshServers(
 }
 
 export async function listSshForwards(rpc: SshVaultRpcCaller): Promise<SshPortForward[]> {
-  return parseSshPortForwards(await rpc('ssh.listForwards', null));
+  return parseSshPortForwards(await rpc('ssh.listForwards', {}));
 }
 
 export async function stopSshForward(rpc: SshVaultRpcCaller, id: string): Promise<void> {
@@ -468,7 +534,12 @@ export async function stopSshForward(rpc: SshVaultRpcCaller, id: string): Promis
 }
 
 export async function listSshLeases(rpc: SshVaultRpcCaller): Promise<SshAccessLease[]> {
-  return parseSshLeases(await rpc('ssh.listLeases', null));
+  return parseSshLeases(await rpc('ssh.listLeases', {}));
+}
+
+export async function revokeAllSshLeases(rpc: SshVaultRpcCaller): Promise<void> {
+  const params: WireObject = { all: true };
+  await rpc('ssh.revokeLease', params as Object);
 }
 
 export async function revokeSshLease(rpc: SshVaultRpcCaller, leaseId: string): Promise<void> {

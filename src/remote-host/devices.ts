@@ -4,6 +4,7 @@
 // Each device keeps its notifications there too, its push target and its choices, which go with it
 // when it is removed and never leave the remote host.
 
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isAccountId } from '@shared/remote/protocol'
 import {
@@ -16,6 +17,7 @@ import {
   type PairedDevice,
 } from '@shared/remote/device'
 import { parseDevicePush, type DevicePush } from '@shared/remote/push'
+import { DamagedRecords } from '../agent-host/damaged-records'
 import { JsonFile, type LogFn, type Migration } from '../agent-host/storage'
 
 const DEVICES_VERSION = 1
@@ -102,33 +104,71 @@ function parseRemoved(value: unknown): RemovedDevice | null {
   return { id, publicKey: publicKey as string, removedAt, ...(expired === true ? { expired } : {}) }
 }
 
-function parseDevicesFile(data: Record<string, unknown>): DevicesFile | string {
+async function parseDevicesFile(
+  data: Record<string, unknown>,
+  damaged: (record: unknown) => void,
+): Promise<DevicesFile | string> {
   if (!Array.isArray(data.devices) || data.devices.length > MAX_DEVICES) {
     return 'devices is not a list'
   }
-  const devices: StoredDevice[] = []
-  for (const [index, item] of data.devices.entries()) {
-    const device = parseDevice(item)
-    if (!device) return `device ${index} is malformed`
-    devices.push(device)
-  }
-  const listed = data.removed ?? []
+  const listed = data.removed === undefined ? [] : data.removed
   if (!Array.isArray(listed) || listed.length > MAX_REMOVED) return 'removed is not a list'
+  const denied = new Set<string>()
   const removed: RemovedDevice[] = []
-  for (const [index, item] of listed.entries()) {
+  for (const item of listed) {
     const entry = parseRemoved(item)
-    if (!entry) return `removed device ${index} is malformed`
-    removed.push(entry)
+    const raw = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : null
+    const key = publicKeyBytes(raw?.publicKey)
+    if (!key) {
+      damaged(item)
+      if (typeof raw?.id === 'string') denied.add(raw.id)
+      continue
+    }
+    const id = await deviceId(key)
+    denied.add(id)
+    if (entry?.id === id) removed.push(entry)
+    else {
+      damaged(item)
+      // Keep only a denial for the key. Never use a malformed id to look up a live grant.
+      removed.push({ id, publicKey: Buffer.from(key).toString('base64'), removedAt: 0 })
+    }
+  }
+  const devices: StoredDevice[] = []
+  for (const item of data.devices) {
+    const device = parseDevice(item)
+    const key = device && publicKeyBytes(device.publicKey)
+    if (!device || !key || denied.has(device.id) || (await deviceId(key)) !== device.id) {
+      damaged(item)
+      continue
+    }
+    devices.push(device)
   }
   return { version: 1, devices, removed }
 }
 
-/** The entries whose id is the one their key gives. */
-async function withTrueIds<T extends { id: string; publicKey: string }>(
-  entries: T[],
-): Promise<T[]> {
-  const ids = await Promise.all(entries.map((entry) => deviceId(publicKeyBytes(entry.publicKey)!)))
-  return entries.filter((entry, index) => ids[index] === entry.id)
+// A readable key stays denied even if the removal's other fields were lost.
+async function removalsUnknown(ledger: DamagedRecords): Promise<boolean> {
+  const copies = ledger.deviceCopies()
+  if (copies === null) return true
+  for (const file of copies) {
+    try {
+      const { devices, removed = [] } = JSON.parse(await readFile(file, 'utf8')) as Record<
+        string,
+        unknown
+      >
+      if (!Array.isArray(devices) || devices.length > MAX_DEVICES) return true
+      if (
+        !Array.isArray(removed) ||
+        removed.length > MAX_REMOVED ||
+        removed.some((entry) => !publicKeyBytes(entry?.publicKey))
+      ) {
+        return true
+      }
+    } catch {
+      return true
+    }
+  }
+  return false
 }
 
 export class DeviceStore {
@@ -156,6 +196,7 @@ export class DeviceStore {
     private readonly file: JsonFile<DevicesFile>,
     devices: StoredDevice[],
     removed: RemovedDevice[],
+    readonly requiresConfirmation: boolean,
     private readonly now: () => number,
   ) {
     for (const { push, ...device } of devices) {
@@ -175,22 +216,25 @@ export class DeviceStore {
   }
 
   static async load(userDataPath: string, log: LogFn, now = Date.now): Promise<DeviceStore> {
+    const ledger = new DamagedRecords(userDataPath, log, 'devices')
     const file = new JsonFile<DevicesFile>({
       file: path.join(userDataPath, 'remote', 'devices.json'),
       version: DEVICES_VERSION,
       migrations: DEVICES_MIGRATIONS,
       parse: parseDevicesFile,
+      onDamaged: (damage) => ledger.note('devices', damage),
       empty: () => ({ version: 1, devices: [], removed: [] }),
       log,
     })
+    await ledger.load()
     const { devices, removed = [] } = await file.load()
-    // An id is derived from the key; an entry whose id is not is dropped rather than trusted.
-    const [kept, keptRemoved] = await Promise.all([withTrueIds(devices), withTrueIds(removed)])
-    const dropped = kept.length !== devices.length || keptRemoved.length !== removed.length
-    if (dropped) log('warn', 'Dropped devices whose id is not their key')
-    const store = new DeviceStore(file, kept, keptRemoved, now)
-    if (dropped) store.save()
-    return store
+    return new DeviceStore(
+      file,
+      devices,
+      removed,
+      file.readOnly || (await removalsUnknown(ledger)),
+      now,
+    )
   }
 
   list(): PairedDevice[] {

@@ -150,7 +150,7 @@ internal fun ProviderAgentsSection(
             count = if (configs == null) null else agents.count { isOn(it) },
             trailing = {
                 if (changing.size > 1) {
-                    DotMatrix(size = 14.dp, color = colors.control)
+                    DotMatrix(size = 14.dp, color = colors.ink3)
                 } else if (configs != null && able.size > 1) {
                     YuyuButton(
                         text = YuyuStrings.t(if (off.isEmpty()) "Turn off for all" else "Turn on for all"),
@@ -213,7 +213,7 @@ internal fun ProviderAgentsSection(
                                 )
                             }
                         }
-                        YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = { use(listOf(agent), it) })
+                        YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = { use(listOf(agent), it) }, decorative = true)
                     }
                 }
             }

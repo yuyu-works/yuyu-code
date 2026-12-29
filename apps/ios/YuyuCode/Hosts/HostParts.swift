@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension HostRequestError {
   /// True when the connected host predates or disables this RPC method.
@@ -100,7 +100,7 @@ struct HostManagePage: View {
     case .permissions: PermissionsPage(host: host)
     case .developerTools: DeveloperToolsPage(host: host)
     case .storage: StoragePage(host: host)
-    case .importSessions: ImportSessionsPage(host: host)
+    case .importSessions: ImportSessionsPage(host: host).id(ObjectIdentifier(host))
     case .relay: RelaySettingsPage(host: host)
     case .portTunnels: PortTunnelsPage(host: host)
     case .connection: ConnectionPage(host: host)
@@ -160,6 +160,27 @@ extension View {
       Button("OK", role: .cancel) {}
     } message: {
       Text(message.wrappedValue ?? "")
+    }
+  }
+}
+
+extension View {
+  /// Says a folder is still on its way from the computer, which on a Mac may be asking on its own
+  /// screen whether Kettu may read it, and offers to give up.
+  func stillWaitingAlert(
+    _ shown: Bool, host: HostModel, keepWaiting: @escaping () -> Void, cancel: @escaping () -> Void
+  ) -> some View {
+    alert("Still waiting for the computer", isPresented: Binding(get: { shown }, set: { _ in })) {
+      Button("Keep waiting", action: keepWaiting)
+      Button("Cancel", role: .cancel, action: cancel)
+    } message: {
+      if HostSystem(host.adminIfCreated?.details?.system ?? host.info.system) == .macOS {
+        Text(
+          "\(host.displayName) has not answered yet. It may be asking for permission on its screen; if so, click Allow on that computer."
+        )
+      } else {
+        Text("\(host.displayName) has not answered yet.")
+      }
     }
   }
 }

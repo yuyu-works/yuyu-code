@@ -1,8 +1,10 @@
 package com.anzhiyu.yuyucode.kit.account
 
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -11,6 +13,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -22,17 +29,22 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcengineCredentials
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AccountTest {
 
     internal class FakeAccountServer {
@@ -47,14 +59,19 @@ class AccountTest {
         var families = 0
         var refreshes = 0
         val revokes = mutableListOf<String>()
+
+        /** What the next requests to revoke get in place of an answer: a status, or 0 when none gets through. */
+        val revokeFaults = ArrayDeque<Int>()
         var accountId = "account-a"
         var profileName: String? = "Ada"
         val others = mutableListOf(Triple("cli-mac", "desktop", "Mac Studio"))
         var exchangeError: Pair<Int, String>? = null
         val reports = mutableListOf<Map<String, ByteArray>>()
+        val reportIds = mutableListOf<String?>()
         val reportTimeouts = mutableListOf<Long?>()
         val reportAcceptLanguages = mutableListOf<String?>()
         var onReportResponse: (suspend () -> Unit)? = null
+        var onCapabilityResponse: (suspend () -> Unit)? = null
         var rejectReportsWithUnauthorized: Boolean = false
         var useInvalidTokenForReports = false
         var ownClientName: String = "Pixel 9"
@@ -69,7 +86,7 @@ class AccountTest {
         val patchRequests = mutableListOf<AccountHttpRequest>()
         val patchPayloads = mutableListOf<Map<String, String>>()
 
-        val baseUrl = "https://www.kettu.test"
+        var baseUrl = "https://www.kettu.test"
 
         fun service(nowMs: () -> Long = System::currentTimeMillis): AccountService =
             AccountService(
@@ -88,6 +105,7 @@ class AccountTest {
                         if (dropNet) throw java.io.IOException("simulated offline")
                     }
                     val response = handle(req)
+                    if (path == "/api/v1/reports/capabilities") onCapabilityResponse?.invoke()
                     if (path == "/api/v1/reports") onReportResponse?.invoke()
                     response
                 },
@@ -120,6 +138,11 @@ class AccountTest {
                     path == "/api/oauth/revoke" -> {
                         val tok = form["token"] ?: ""
                         revokes.add(tok)
+                        when (val fault = revokeFaults.removeFirstOrNull()) {
+                            null -> Unit
+                            0 -> throw java.io.IOException("simulated offline")
+                            else -> return@synchronized fault to """{"error":"server_error","message":"About $tok"}"""
+                        }
                         refreshTokens[tok]?.first?.let { revokedFamilies[it] = "signed_out" }
                         200 to ""
                     }
@@ -170,14 +193,19 @@ class AccountTest {
                         val groupsField = relayTokenGroupsJson?.let { ""","relayGroups":$it""" } ?: ""
                         200 to """{"token":"kr1.opaque-relay-token","expiresAt":1763203600000$groupsField}"""
                     }
+                    path == "/api/v1/reports/capabilities" -> {
+                        check(req.method == "GET" && req.body == null && bearer(req) != null)
+                        200 to """{"assistantConsent":"v1"}"""
+                    }
                     path == "/api/v1/reports" && req.method == "POST" -> {
                         reportTimeouts.add(req.timeoutMs)
                         reportAcceptLanguages.add(req.headers["Accept-Language"])
-                        if (rejectReportsWithUnauthorized) return@synchronized unauthorizedReport
-                        if (bearer(req) == null) return@synchronized if (useInvalidTokenForReports) invalidToken else unauthorizedReport
                         val ct = req.contentType ?: ""
                         val boundary = ct.removePrefix("multipart/form-data; boundary=")
                         val parts = parseMultipart(req.body ?: ByteArray(0), boundary)
+                        reportIds.add(parts["submissionId"]?.decodeToString())
+                        if (rejectReportsWithUnauthorized) return@synchronized unauthorizedReport
+                        if (bearer(req) == null) return@synchronized if (useInvalidTokenForReports) invalidToken else unauthorizedReport
                         val bundle = parts["bundle"] ?: ByteArray(0)
                         val hasZipLocalHeader = bundle.size >= 4 &&
                             bundle[0] == 0x50.toByte() &&
@@ -383,6 +411,79 @@ class AccountTest {
         )
     }
 
+    private class LeavingPhone(test: TestScope) {
+        val server = FakeAccountServer()
+        val secrets = MemorySecretStore()
+        val log = mutableListOf<String>()
+        val account = YuyuAccount(
+            service = server.service(),
+            store = AccountStore(secrets),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            log = { log += it },
+            dispatcher = StandardTestDispatcher(test.testScheduler),
+        )
+        val token get() = AccountStore(secrets).read()?.refreshToken
+
+        /** Signs in and out again, and returns the token of that sign-in. */
+        suspend fun leave(vararg faults: Int): String {
+            account.signIn { server.approve(it) }
+            val token = token!!
+            server.revokeFaults += faults.toList()
+            account.signOut()
+            assertEquals(AccountStatus.PlainSignedOut, account.status.value)
+            assertNull(secrets.read(AccountStore.ITEM_KEY))
+            assertEquals(listOf(token), server.revokes)
+            return token
+        }
+    }
+
+    @Test
+    fun `a sign-out the service was away for is sent once more`() {
+        for (first in listOf(503, 0)) runTest {
+            val phone = LeavingPhone(this)
+            val token = phone.leave(first)
+            advanceTimeBy(1_400)
+            assertEquals(1, phone.server.revokes.size)
+            advanceUntilIdle()
+            assertEquals(listOf(token, token), phone.server.revokes)
+            assertEquals(1, phone.server.revokedFamilies.size)
+        }
+    }
+
+    @Test
+    fun `a sign-out the service refuses is sent once`() {
+        for (status in listOf(400, 408, 429)) runTest {
+            val phone = LeavingPhone(this)
+            phone.leave(status)
+            advanceUntilIdle()
+            assertEquals(1, phone.server.revokes.size)
+        }
+    }
+
+    @Test
+    fun `a sign-out that fails twice is given up and logged without the token`() = runTest {
+        val phone = LeavingPhone(this)
+        val token = phone.leave(0, 500)
+        advanceUntilIdle()
+        assertEquals(listOf(token, token), phone.server.revokes)
+        val line = "Signed out here, but not at the account service:"
+        assertEquals(listOf("$line no answer", "$line 500 server_error"), phone.log)
+    }
+
+    @Test
+    fun `the second try of a sign-out leaves a new sign-in alone`() = runTest {
+        val phone = LeavingPhone(this)
+        val token = phone.leave(503)
+        val status = phone.account.signIn { phone.server.approve(it) }
+        assertTrue(status is AccountStatus.SignedIn)
+        assertEquals(1, phone.server.revokes.size)
+        advanceUntilIdle()
+        assertEquals(listOf(token, token), phone.server.revokes)
+        assertEquals(status, phone.account.status.value)
+        assertTrue(phone.token != null && phone.token != token)
+        assertEquals(1, phone.server.revokedFamilies.size)
+    }
+
     @Test
     fun signOutResetsVoice() = runBlocking {
         for (revoked in listOf(false, true)) {
@@ -498,15 +599,65 @@ class AccountTest {
     }
 
     @Test
-    fun `a callback of another sign-in does not end the kept one`() = runBlocking {
+    fun `a callback with another state or address is ignored and keeps the pending sign-in`() = runBlocking {
         val server = FakeAccountServer()
         val secrets = MemorySecretStore()
         val (left, url) = signInLeftInBrowser(account(server, secrets))
         val relaunched = account(server, secrets)
+
+        // Mismatched state or wrong redirect URI must not consume or cancel the pending sign-in.
         assertNull(relaunched.completeSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=abc&state=other"))
+        assertNull(relaunched.completeSignIn("kettu://x?code=abc&state=other"))
+        val state = YuyuAccount.parseQueryParams(url).getValue("state")
+        assertNull(relaunched.completeSignIn("yuyu://callback?code=abc&state=$state"))
         assertEquals(AccountStatus.PlainSignedOut, relaunched.status.value)
-        assertTrue(relaunched.completeSignIn(server.approve(url)) is AccountStatus.SignedIn)
+        assertNotNull(secrets.read(AccountStore.PENDING_KEY))
+
+        // The real callback with the matching state still completes sign-in afterward.
+        val status = relaunched.completeSignIn(server.approve(url))
+        assertTrue(status is AccountStatus.SignedIn)
+        assertEquals("ada@example.com", status?.accountOrNull?.profile?.email)
+        assertNull(secrets.read(AccountStore.PENDING_KEY))
         left.cancel()
+    }
+
+    @Test
+    fun `isCallbackAddress and matchesActiveSignIn require exact redirect URI and active state`() = runBlocking {
+        val server = FakeAccountServer()
+        val secrets = MemorySecretStore()
+        val acc = account(server, secrets)
+
+        assertTrue(YuyuAccount.isCallbackAddress("${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=s"))
+        assertFalse(YuyuAccount.isCallbackAddress("${AccountService.DEFAULT_REDIRECT_URI}/?code=1&state=s"))
+        assertFalse(YuyuAccount.isCallbackAddress("${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=s#extra"))
+        assertFalse(YuyuAccount.isCallbackAddress("kettu://callback?code=1&state=s"))
+        assertFalse(YuyuAccount.isCallbackAddress("kettu://anything?code=1&state=s"))
+        assertFalse(YuyuAccount.isCallbackAddress("sh.kettu.ios:/signin/callback?code=1&state=s"))
+        assertFalse(YuyuAccount.isCallbackAddress("com.anzhiyu.yuyucode.android://other/signin/callback?code=1&state=s"))
+        assertFalse(YuyuAccount.isCallbackAddress("com.anzhiyu.yuyucode.android:/other/callback?code=1&state=s"))
+
+        val opened = CompletableDeferred<String>()
+        val callback = CompletableDeferred<String>()
+        val job = launch(Dispatchers.Default) {
+            acc.signIn { url ->
+                opened.complete(url)
+                callback.await()
+            }
+        }
+        val authUrl = opened.await()
+        val state = YuyuAccount.parseQueryParams(authUrl)["state"]!!
+
+        assertFalse(acc.matchesActiveSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=wrong"))
+        assertFalse(acc.matchesActiveSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=1"))
+        assertFalse(acc.matchesActiveSignIn("kettu://x?code=1&state=$state"))
+        assertFalse(acc.matchesActiveSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=$state&state=wrong"))
+        assertTrue(acc.matchesActiveSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=$state"))
+        assertTrue(acc.matchesActiveSignIn("${AccountService.DEFAULT_REDIRECT_URI}?error=access_denied&state=$state"))
+
+        callback.complete(server.approve(authUrl))
+        job.join()
+        assertTrue(acc.status.value is AccountStatus.SignedIn)
+        assertFalse(acc.matchesActiveSignIn("${AccountService.DEFAULT_REDIRECT_URI}?code=1&state=$state"))
     }
 
     @Test
@@ -656,6 +807,193 @@ class AccountTest {
             if (!isGood) assertEquals(AccountStatus.SignedOut(null, SignInFailure.WRONG_SERVER), outcome)
             assertEquals(if (isGood) 1 else 0, server.tokenRequests.size - asked, "$address")
         }
+    }
+
+    @Test
+    fun reportSubmissionIdSurvivesRefreshOnly() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.reportOwners.value
+        val bundle = byteArrayOf(0x50, 0x4b, 3, 4)
+        account.submitReport(bundle, "sample", "1", "android", owner)
+        assertEquals(null, server.reportIds.single())
+        assertTrue(account.supportsReportAssistant(owner))
+        server.accessTokens.clear()
+        account.submitReport(bundle, "sample", "1", "android", owner, true)
+        account.submitReport(bundle, "sample", "1", "android", owner)
+        val ids = server.reportIds.drop(1)
+        assertEquals(3, ids.size)
+        for (id in ids) assertEquals(id, java.util.UUID.fromString(requireNotNull(id)).toString())
+        assertEquals(ids[0], ids[1])
+        assertTrue(ids[1] != ids[2])
+    }
+
+    @Test
+    fun reportReceiptDoesNotFollowTheNextLogin() = runBlocking {
+        val server = FakeAccountServer()
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        server.onReportResponse = {
+            server.onReportResponse = null
+            account.signOut()
+            server.accountId = "account-b"
+            account.signIn { server.approve(it) }
+        }
+        val failure = runCatching {
+            account.submitReport(byteArrayOf(0x50, 0x4b, 3, 4), "sample", "1", "android")
+        }.exceptionOrNull()
+        assertEquals(1, server.reports.size)
+        assertTrue(failure is AccountNotSignedInException)
+    }
+
+    @Test
+    fun reportAssistantChoiceBelongsToOneUploadAndLogin() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val session = account.reportOwners.value
+        assertTrue(account.supportsReportAssistant(session))
+        val bundle = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
+        assertThrows(AccountServiceException::class.java) {
+            runBlocking { account.submitReport(byteArrayOf(0), "sample", "1", "android", session, true) }
+        }
+        assertEquals(1, server.reportTimeouts.size)
+        for (selected in listOf(false, true, false)) {
+            account.submitReport(bundle, "sample", "1", "android", session, selected)
+            val fields = server.reports.last()
+            assertEquals(if (selected) "v1" else null, fields["assistantConsent"]?.decodeToString())
+            assertArrayEquals(bundle, fields["bundle"])
+        }
+        account.signOut()
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        assertFalse(account.supportsReportAssistant(session))
+        assertThrows(AccountNotSignedInException::class.java) {
+            runBlocking { account.submitReport(bundle, "sample", "1", "android", session, true) }
+        }
+        assertEquals(3, server.reports.size)
+    }
+
+    @Test
+    fun reportAssistantLostReceiptNeedsFeedbackCheck() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.reportOwners.value
+        val bundle = byteArrayOf(0x50, 0x4b, 0x03, 0x04)
+        assertTrue(account.supportsReportAssistant(owner))
+        server.onReportResponse = { throw java.io.IOException("Lost receipt") }
+        assertThrows(ReportUnconfirmedException::class.java) {
+            runBlocking { account.submitReport(bundle, "sample", "1", "android", owner, true) }
+        }
+        assertEquals(1, server.reports.size)
+        assertThrows(AccountNetworkException::class.java) {
+            runBlocking { account.submitReport(bundle, "sample", "1", "android", owner, false) }
+        }
+        assertEquals(listOf("v1", null), server.reports.map { it["assistantConsent"]?.decodeToString() })
+    }
+
+    @Test
+    fun reportAssistantDoesNotTrustAnInvalidReceipt() {
+        for (status in listOf(201, 408, 504)) {
+            val service = AccountService(fetcher = {
+                AccountHttpResponse(status, """{"id":"invalid"}""".toByteArray())
+            })
+            assertThrows(ReportUnconfirmedException::class.java) {
+                runBlocking { service.submitReport("test", byteArrayOf(), "sample", "1", "android", assistantConsent = true) }
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource("408,true", "503,true", "413,true", "408,false", "503,false")
+    fun reportAssistantUploadRequiresAnExplicitRetry(firstStatus: Int, consent: Boolean) {
+        val uploads = CopyOnWriteArrayList<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/reports") { exchange ->
+            exchange.use {
+                uploads.add(it.requestBody.readBytes().decodeToString())
+                val status = if (uploads.size == 1) firstStatus else 201
+                if (status == 503) it.responseHeaders.add("Retry-After", "0")
+                val body = if (status == 201) """{"id":"KR-123ABC"}""" else """{"error":"rejected"}"""
+                it.sendResponseHeaders(status, body.length.toLong())
+                it.responseBody.write(body.toByteArray())
+            }
+        }
+        server.start()
+        try {
+            // Keep the hosted consent check and exercise the real HTTP client only on loopback.
+            val service = AccountService(fetcher = { request ->
+                val url = "http://127.0.0.1:${server.address.port}${URI(request.url).path}"
+                AccountService.defaultFetcher.fetch(request.copy(url = url))
+            })
+            fun send(consent: Boolean) = runBlocking {
+                service.submitReport("test", byteArrayOf(0x50, 0x4b, 3, 4), "sample", "1", "android", assistantConsent = consent)
+            }
+
+            val first = runCatching { send(consent) }
+            assertEquals(1, uploads.size)
+            val upload = uploads.single()
+            assertTrue(upload.contains("name=\"description\"\r\n\r\nsample\r\n"))
+            assertTrue(upload.contains("name=\"version\"\r\n\r\n1\r\n"))
+            assertTrue(upload.contains("name=\"platform\"\r\n\r\nandroid\r\n"))
+            assertTrue(upload.contains("name=\"bundle\"; filename=\"report.zip\""))
+            if (consent) {
+                assertTrue(upload.contains("name=\"assistantConsent\"\r\n\r\nv1\r\n"))
+            } else {
+                assertFalse(upload.contains("name=\"assistantConsent\""))
+            }
+            val refused = firstStatus == 413
+            if (refused || !consent) {
+                assertEquals(firstStatus, (first.exceptionOrNull() as AccountServiceException).status)
+            } else {
+                assertTrue(first.exceptionOrNull() is ReportUnconfirmedException)
+            }
+            assertEquals("KR-123ABC", send(consent = refused))
+            assertEquals(2, uploads.size)
+            assertEquals(refused, uploads.last().contains("name=\"assistantConsent\""))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun reportAssistantIgnoresAChangedProfileDuringLookup() = runBlocking {
+        val server = FakeAccountServer().apply { baseUrl = AccountService.PRODUCTION_URL }
+        val account = account(server, MemorySecretStore())
+        assertTrue(account.signIn { server.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.reportOwners.value
+        assertTrue(account.supportsReportAssistant(owner))
+        server.onCapabilityResponse = {
+            server.accountId = "account-b"
+            account.check()
+        }
+        val late = account.supportsReportAssistant(owner)
+        assertEquals("account-b", account.status.value.accountOrNull?.profile?.id)
+        val result = runCatching {
+            account.submitReport(byteArrayOf(0x50, 0x4b, 0x03, 0x04), "sample", "1", "android", owner, true)
+        }
+        assertTrue(server.reportTimeouts.isEmpty())
+        assertTrue(result.exceptionOrNull() is AccountNotSignedInException)
+        assertFalse(late)
+        server.onCapabilityResponse = null
+        server.accountId = "account-a"
+        account.check()
+        assertEquals("account-a", account.status.value.accountOrNull?.profile?.id)
+        assertFalse(account.supportsReportAssistant(owner))
+        assertTrue(account.supportsReportAssistant(account.reportOwners.value))
+    }
+
+    @Test
+    fun reportAssistantRequiresExplicitSupport() = runBlocking {
+        for ((status, body) in listOf(404 to """{"assistantConsent":"v1"}""", 200 to "{}", 200 to """{"assistantConsent":true}""")) {
+            val service = AccountService(fetcher = { AccountHttpResponse(status, body.toByteArray()) })
+            assertFalse(service.supportsReportAssistant("sample"))
+        }
+        var calls = 0
+        val other = AccountService(baseUrl = "https://example.org", fetcher = { calls++; error("unexpected") })
+        assertFalse(other.supportsReportAssistant("sample"))
+        assertEquals(0, calls)
     }
 
     @Test

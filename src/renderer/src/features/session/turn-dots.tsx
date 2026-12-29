@@ -45,6 +45,29 @@ export function BackgroundDots({ className }: { className?: string }) {
   )
 }
 
+/**
+ * The app's own work, such as an install, a check or a page that loads. The dots are gray, since the
+ * orange ones say that an agent works (docs/colors.md); in a button they take its ink.
+ */
+export function WaitDots({
+  phase = 'working',
+  className,
+  slower = 1,
+}: {
+  phase?: RunningPhase
+  className?: string
+  slower?: number
+}) {
+  return (
+    <DotGrid
+      pattern={BY_PHASE[phase]}
+      slower={slower}
+      still={false}
+      className={cn('text-tertiary', className)}
+    />
+  )
+}
+
 function DotGrid({
   pattern,
   slower,

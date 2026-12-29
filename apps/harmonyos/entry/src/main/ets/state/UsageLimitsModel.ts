@@ -1,5 +1,10 @@
 // Plan-card arithmetic and reset confirmation state, ported from Kettu for iOS.
 
+import { currentCryptoPrimitives, encodeHex, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { AgentSubscriptionInfo } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import { applySubscription, needsPlanLogin, SUBSCRIPTION_DATES } from './UsageSubscriptions';
+import type { LimitsError, SubscriptionMember } from './UsageSubscriptions';
+
 export type PlanLimitDisplayMode = 'used' | 'left';
 
 export function resolvePlanLimitDisplayMode(raw: string | undefined | null): PlanLimitDisplayMode {
@@ -34,6 +39,7 @@ export interface UsageLimitsBalance {
   label: string;
   amount: number;
   currency: string;
+  qualifiedSymbol?: string;
   expiresAt?: number | null;
 }
 
@@ -49,6 +55,7 @@ export interface UsageLimitsResets {
 }
 
 export interface UsageLimitsAccount {
+  id?: string;
   kind: string;
   label: string;
   email?: string | null;
@@ -73,6 +80,18 @@ export interface UsageLimitsCapabilities {
   reports?: boolean;
 }
 
+export type PlanAccess = 'signedIn' | 'signIn' | 'verify' | 'other';
+
+// Only retain the action a quota error calls for. A certificate can expire too.
+export function planFailure(error: string): PlanAccess {
+  if (/verify|verification/i.test(error)) return 'verify';
+  if (/econn|enotfound|etimedout|eai_again|network|proxy|socket|timed out|timeout|fetch failed|getaddrinfo|tls|certificate/i.test(error)) {
+    return 'other';
+  }
+  return /401|403|unauthorized|unauthenticated|sign in|sign-in|signed out|log in|login|expired|invalid_grant|credential/i.test(error)
+    ? 'signIn' : 'other';
+}
+
 export interface UsageLimitsAgent {
   id: string;
   name: string;
@@ -87,6 +106,12 @@ export interface UsageLimitsAgent {
   providers?: UsageLimitsProvider[] | null;
   resets?: UsageLimitsResets | null;
   resetsError?: string | null;
+  subscription?: AgentSubscriptionInfo;
+  credentialExpired?: boolean;
+  officialDisabled?: boolean;
+  planAccess?: PlanAccess;
+  signIn?: string;
+  limitsError?: LimitsError;
 }
 
 export interface UsageLimitsHost {
@@ -132,9 +157,40 @@ export interface UsageLimitsCard {
   readOn: string | null;
   places: UsageLimitsPlace[];
   provider: boolean;
+  subscription?: AgentSubscriptionInfo;
+  targets?: UsageLimitsPlace[];
+  stoppedPlaces?: UsageLimitsPlace[];
+  loginRequired?: boolean;
+  loginHosts?: string[];
+  limitsError?: LimitsError;
+}
+
+export type ExternalQuotaState = 'ready' | 'reading' | 'needs_setup' | 'disabled' | 'error' | 'stale';
+export type ExternalQuotaFailure = 'denied' | 'timeout' | 'invalid' | 'unavailable';
+
+export interface UsageExternalCard {
+  key: string;
+  hostId: string;
+  hostName: string;
+  title: string;
+  sourceTitle: string;
+  twin?: boolean;
+  tier: string | null;
+  pooled: number | null;
+  state: ExternalQuotaState;
+  failure?: ExternalQuotaFailure;
+  observedAt: number | null;
+  limits: UsageLimitsWindow[];
+  balances: UsageLimitsBalance[];
+}
+
+export interface ExternalReading {
+  card: UsageExternalCard;
+  identity: string | null;
 }
 
 export interface UsageLimitsCards {
+  external?: UsageExternalCard[];
   cards: UsageLimitsCard[];
   unreported: UsageLimitsAgent[];
 }
@@ -157,6 +213,32 @@ export interface UsageLimitsFullest {
   window: UsageLimitsCardWindow;
 }
 
+/** One limit pool of a plan, by the window of it that is used the most. */
+export interface UsageLimitsPool {
+  /** The models or the provider the pool is for, such as "Claude/GPT"; null for the plan's own limit. */
+  name: string | null;
+  window: UsageLimitsCardWindow;
+}
+
+/** What a plan's limits come to in one line: a ring for each pool, and whether nothing is left. */
+export interface UsageLimitsSummary {
+  /** The fullest first: one, or two when the plan has independent pools. */
+  pools: UsageLimitsPool[];
+  /** Whether the whole plan is known to be used up, and not only one of its pools. */
+  usedUp: boolean;
+}
+
+export interface UsageLimitsClosest {
+  card: UsageLimitsCard;
+  title: string;
+  summary: UsageLimitsSummary;
+}
+
+interface UsageLimitsPoolId {
+  key: string;
+  name: string | null;
+}
+
 interface UsageLimitsReading {
   limits: UsageLimitsWindow[];
   readAt: number;
@@ -170,7 +252,16 @@ export function usageLimitsAccountKey(agent: UsageLimitsAgent): string | null {
   const account = agent.account;
   const email = account?.email?.trim().toLowerCase();
   if (account?.kind !== 'account' || !email) return null;
-  return [agent.harnessId ?? agent.id.split('~')[0], email, account.label, account.tier ?? ''].join('\n');
+  const parts = [agent.harnessId ?? agent.id.split('~')[0], email, account.label, account.tier ?? ''];
+  if (account.id) parts.push(account.id);
+  return parts.join('\n');
+}
+
+// An unnamed account stays local to its agent. If the host knows its owner, a sign-in change
+// must invalidate the open sheet even when this agent has never reported an email.
+export function localLimitsKey(hostId: string, agent: UsageLimitsAgent): string {
+  const local = `${hostId}/${agent.id}`;
+  return agent.account?.id ? local + '\n' + agent.account.id : local;
 }
 
 export function usageLimitsPlanTier(account: UsageLimitsAccount | null | undefined): string | null {
@@ -205,13 +296,24 @@ function accountResets(agent: UsageLimitsAgent, host: UsageLimitsHost): UsageLim
   };
 }
 
+function usagePlace(host: UsageLimitsHost, agent: UsageLimitsAgent): UsageLimitsPlace {
+  return { hostId: host.id, hostName: host.name, connected: host.connected,
+    agentId: agent.id, agentName: agent.name, harnessName: agent.harnessName ?? agent.name };
+}
+
 /** Pass all hosts separately when the page filters computers, so newer readings remain authoritative. */
 export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimitsHost[] = hosts,
-  reads: Map<string, UsageLimitsReadState> = new Map()): UsageLimitsCards {
+  reads: Map<string, UsageLimitsReadState> = new Map(), subscriptions: boolean = SUBSCRIPTION_DATES): UsageLimitsCards {
+  const members = new Map<string, SubscriptionMember[]>();
   const readings = new Map<string, UsageLimitsReading>();
   for (const host of allHosts) {
     for (const agent of host.agents) {
       const key = usageLimitsAccountKey(agent);
+      if (subscriptions && key !== null && agent.registered !== false && !agent.disabled) {
+        const group: SubscriptionMember[] = members.get(key) ?? [];
+        group.push({ place: usagePlace(host, agent), agent });
+        members.set(key, group);
+      }
       const readAt = lastRead(agent.limits);
       if (key !== null && readAt !== null && (readings.get(key)?.readAt ?? -Infinity) < readAt) {
         readings.set(key, { limits: agent.limits, readAt: readAt, hostId: host.id });
@@ -223,10 +325,7 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
   for (const host of hosts) {
     for (const agent of host.agents) {
       if (agent.registered === false || agent.disabled === true) continue;
-      const place: UsageLimitsPlace = {
-        hostId: host.id, hostName: host.name, connected: host.connected,
-        agentId: agent.id, agentName: agent.name, harnessName: agent.harnessName ?? agent.name,
-      };
+      const place = usagePlace(host, agent);
       const used = host.usedAgentIds?.includes(agent.id) === true;
       if (agent.providers && (agent.harnessId ?? agent.id.split('~')[0]) === 'opencode') {
         const before = cards.length;
@@ -249,7 +348,10 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
       const reading = accountKey === null ? undefined : readings.get(accountKey);
       const limits = reading?.limits ?? agent.limits;
       const balances = agent.balances ?? [];
-      if (limits.length === 0 && balances.length === 0) {
+      const group: SubscriptionMember[] = accountKey === null ? [{ place, agent }] : members.get(accountKey) ?? [];
+      const hasStatus = subscriptions && group.some(item => item.agent.subscription !== undefined ||
+        needsPlanLogin(item.agent) || item.agent.limitsError !== undefined || (item.agent.resets?.count ?? 0) > 0);
+      if (!hasStatus && !agent.planAccess && limits.length === 0 && balances.length === 0) {
         if (!used) continue;
         if (agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway' || agent.capabilities?.reports !== true) {
           unreported.push(agent);
@@ -264,21 +366,96 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
         if (resets && (!existing.resets || resets.observedAt > existing.resets.observedAt)) existing.resets = resets;
         continue;
       }
-      const key = accountKey === null ? `${host.id}/${id}` : id;
+      const key = accountKey === null ? localLimitsKey(host.id, agent) : id;
       const read = reads.get(key);
-      const state: UsageLimitsReadState = read === 'failed' ? 'failed' :
+      const failed = agent.planAccess !== undefined && agent.planAccess !== 'signedIn' && read !== 'reading';
+      const state: UsageLimitsReadState = read === 'failed' || failed ? 'failed' :
         limits.length > 0 || balances.length > 0 ? 'ready' : read === 'reading' ? 'reading' : 'notYet';
       const tier = planTier(agent.account);
-      cards.push({
+      const card: UsageLimitsCard = {
         id: id, key: key, hostId: host.id, agentId: agent.id, name: agent.name,
         plan: tier === null ? null : `${agent.account?.label.trim().split(/\s+/)[0]} ${tier}`,
         tier: tier, email: agent.account?.email ?? null, limits: limits, balances: balances,
         resets: resets, state: state, readAt: lastRead(limits), readOn: reading?.hostId ?? host.id,
         places: [place], provider: false,
-      });
+      };
+      if (subscriptions) applySubscription(card, group);
+      cards.push(card);
     }
   }
   return { cards: cards, unreported: unreported };
+}
+
+// Keep hashes out of the published cards. Recompute from the current selection after each async digest.
+export class ExternalQuotaAccounts {
+  private identities: Map<string, string> = new Map();
+  private revision: number = 0;
+  private identifying: boolean = false;
+
+  private async identify(inputs: string[], revision: number, changed: () => void): Promise<void> {
+    await Promise.all(inputs.map(async (input: string): Promise<void> => {
+      let hash = '';
+      try {
+        hash = encodeHex(await currentCryptoPrimitives().sha256(utf8Encode(input)));
+      } catch { /* An unavailable digest must not hide an unrelated source. */ }
+      if (this.revision === revision) this.identities.set(input, hash);
+    }));
+    if (this.revision === revision) {
+      this.identifying = false;
+      changed();
+    }
+  }
+
+  cards(native: UsageLimitsCard[], hosts: UsageLimitsHost[], readings: ExternalReading[], now: number,
+    changed: () => void): UsageExternalCard[] {
+    const inputs = new Set<string>();
+    if (readings.some(item => item.identity !== null)) {
+      for (const card of native) {
+        const email = card.email?.trim().toLowerCase();
+        if (card.provider || !email || !email.includes('@')) continue;
+        const host = hosts.find(item => item.id === card.hostId);
+        const agent = host?.agents.find(item => item.id === card.agentId);
+        const harness = agent?.harnessId ?? card.agentId.split('~')[0];
+        const brand = harness === 'claude-code' ? 'claude' : harness;
+        inputs.add('kettu:quota-account:v1\0' + brand + '\0' + email);
+      }
+    }
+    if (inputs.size !== this.identities.size || Array.from(inputs).some(input => !this.identities.has(input))) {
+      this.revision++;
+      this.identities.clear();
+      for (const input of inputs) this.identities.set(input, '');
+      this.identifying = inputs.size > 0;
+      if (this.identifying) void this.identify(Array.from(inputs), this.revision, changed);
+    }
+    const known = new Set<string>(this.identities.values());
+    const chosen = new Map<string, UsageExternalCard>();
+    const counts = new Map<string, number>();
+    for (const reading of readings) {
+      const card = reading.card;
+      const hash = reading.identity;
+      if (hash && (this.identifying || known.has(hash))) continue;
+      const key = hash ?? card.key;
+      const old = chosen.get(key);
+      if (old) {
+        const delta = quotaRank(card, now) - quotaRank(old, now);
+        if (delta < 0 || (delta === 0 && (old.observedAt ?? 0) >= (card.observedAt ?? 0))) continue;
+      }
+      chosen.set(key, card);
+    }
+    const cards = Array.from(chosen.values());
+    for (const card of cards) counts.set(card.title, (counts.get(card.title) ?? 0) + 1);
+    for (const card of cards) card.twin = (counts.get(card.title) ?? 0) > 1;
+    return cards;
+  }
+}
+
+function quotaRank(card: UsageExternalCard, now: number): number {
+  const usable = card.limits.some(item => item.usedPercent != null && (item.resetsAt == null || item.resetsAt > now)) ||
+    card.balances.some(item => item.expiresAt == null || item.expiresAt > now);
+  if (usable && card.state === 'ready') return 4;
+  if (usable && card.state === 'reading') return 3;
+  if (usable) return 2;
+  return card.limits.some(item => item.usedPercent != null) || card.balances.length > 0 ? 1 : 0;
 }
 
 export function usageLimitsTitle(card: UsageLimitsCard, cards: UsageLimitsCard[]): string {
@@ -359,6 +536,85 @@ export function usageLimitsFullest(cards: UsageLimitsCard[], now: number): Usage
   const choices = weekly.length > 0 ? weekly : candidates;
   choices.sort((a, b) => Number(b.window.reached) - Number(a.window.reached) || b.window.percent - a.window.percent);
   return choices[0] ?? null;
+}
+
+const PLAN_POOL_KEY = '';
+const MAX_POOLS = 2;
+
+/** The pool a window counts for; the plan's own windows share the pool without a name. */
+function usageLimitsPoolId(limit: UsageLimitsWindow): UsageLimitsPoolId {
+  const scope = usageLimitsScope(limit);
+  if (scope === null && (isWholePlanLength(limit.window) || usageLimitsLength(limit.window) !== null)) {
+    return { key: PLAN_POOL_KEY, name: null };
+  }
+  const named = scope ?? usageLimitsMatchingScope(limit)?.replace(/\s+models?$/i, '') ?? null;
+  // An agent with several providers sends each one's windows as `<provider>:<window>`.
+  const colon = limit.window.indexOf(':');
+  const provider = colon > 0 ? limit.window.substring(0, colon) : null;
+  // Without a scope or a provider a window, such as extra usage, is counted on its own.
+  const name = named ?? (provider !== null ? limit.label.split(' · ')[0] : limit.label);
+  const key = `${provider ?? ''}:${named ?? (provider !== null ? '' : limit.window)}`;
+  return { key: key.toLowerCase(), name: name.replace(/\s+and\s+/gi, '/') };
+}
+
+function fullerWindow(a: UsageLimitsCardWindow, b: UsageLimitsCardWindow): number {
+  return Number(b.reached) - Number(a.reached) || b.percent - a.percent;
+}
+
+/**
+ * Sums a plan up by its pools. When the plan has a limit of its own, that one decides whether it is
+ * used up, and a model's narrower limit is only named. When it has none, its pools are independent:
+ * it is used up once every one of them is known to be, so a pool without a reading keeps it open.
+ * Null without any reading. The rule and its cases (`plan-pools.json`) are the Android app's.
+ */
+export function usageLimitsSummary(limits: UsageLimitsWindow[], now: number): UsageLimitsSummary | null {
+  const all: UsageLimitsPoolId[] = [];
+  for (const limit of limits) {
+    const id = usageLimitsPoolId(limit);
+    if (!all.some((other: UsageLimitsPoolId): boolean => other.key === id.key)) all.push(id);
+  }
+  const windows = usageLimitsWindows(limits, now);
+  // Kept in upstream order, which decides between pools that are as full.
+  const pools: UsageLimitsPool[] = [];
+  for (const id of all) {
+    const own = windows
+      .filter((window: UsageLimitsCardWindow): boolean => usageLimitsPoolId(window.limit).key === id.key)
+      .sort(fullerWindow);
+    if (own.length > 0) pools.push({ name: id.name, window: own[0] });
+  }
+  pools.sort((a: UsageLimitsPool, b: UsageLimitsPool): number => fullerWindow(a.window, b.window));
+  if (pools.length === 0) return null;
+  if (all.some((id: UsageLimitsPoolId): boolean => id.key === PLAN_POOL_KEY)) {
+    const plan = pools.find((pool: UsageLimitsPool): boolean => pool.name === null && pool.window.reached);
+    return { pools: [plan ?? pools[0]], usedUp: plan !== undefined };
+  }
+  if (all.length === 1) {
+    // A model's pool may be one of several, the others not reported; a lone window is the plan.
+    const scoped = limits.some((limit: UsageLimitsWindow): boolean =>
+      usageLimitsScope(limit) !== null || usageLimitsMatchingScope(limit) !== null);
+    return {
+      pools: [{ name: scoped ? pools[0].name : null, window: pools[0].window }],
+      usedUp: !scoped && pools[0].window.reached,
+    };
+  }
+  return {
+    pools: pools.slice(0, MAX_POOLS),
+    usedUp: pools.length === all.length && pools.every((pool: UsageLimitsPool): boolean => pool.window.reached),
+  };
+}
+
+/** The plan closest to its limit: one that is used up, then the one with the fullest pool. */
+export function usageLimitsClosest(cards: UsageLimitsCard[], now: number): UsageLimitsClosest | null {
+  let best: UsageLimitsClosest | null = null;
+  for (const card of cards) {
+    const summary = usageLimitsSummary(card.limits, now);
+    if (summary === null) continue;
+    if (best === null || (Number(summary.usedUp) - Number(best.summary.usedUp) ||
+      fullerWindow(best.summary.pools[0].window, summary.pools[0].window)) > 0) {
+      best = { card: card, title: usageLimitsTitle(card, cards), summary: summary };
+    }
+  }
+  return best;
 }
 
 export interface UsageLimitsModelOptionChoice {
@@ -702,6 +958,19 @@ export function usageLimitsSpendable(resets: UsageLimitsAccountResets | null, no
 }
 
 export async function refreshUsageLimits(card: UsageLimitsCard, refresh: UsageLimitsRefresh): Promise<boolean> {
+  if (card.stoppedPlaces?.length) {
+    // Stops are recorded per agent. Another machine's successful read cannot clear them.
+    let checked = true;
+    for (const place of card.stoppedPlaces) {
+      if (!place.connected) {
+        checked = false;
+        continue;
+      }
+      try { await refresh(place.hostId, place.agentId); }
+      catch { checked = false; }
+    }
+    return checked;
+  }
   const places = card.places.filter(place => place.connected).slice()
     .sort((a, b) => Number(b.hostId === card.hostId) - Number(a.hostId === card.hostId));
   for (const place of places) {

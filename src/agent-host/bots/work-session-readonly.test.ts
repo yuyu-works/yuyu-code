@@ -65,6 +65,7 @@ import { ThreadStore } from '../threads/store'
 import { createValidators } from '../validate'
 import type { BotManager } from './manager'
 import { remoteToolEntryToSnapshot } from './remote-work'
+import { BotStorage } from './storage'
 import { workRequestContent } from './work-permissions'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
@@ -264,7 +265,7 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     nativeFork?: boolean
     failInitialStart?: boolean
     narrowBackup?: boolean
-    checkRemoteWorkRetry?: () => Promise<boolean>
+    checkRemoteWorkRetry?: (home: string, sessionId: string, level?: string) => Promise<boolean>
     threads?: ThreadStore | null
   }) {
     let acpSeq = 1
@@ -838,6 +839,60 @@ describe('SessionManager Bot work session ownership and read-only rules (#3901)'
     expect(h.sessions['continues'].has(sessionId)).toBe(false)
     h.finishPrompt()
   })
+
+  it.each(['superseded', 'offline', 'allowed', 'stop', 'cancel', 'revoked'])(
+    'rechecks a remote retry at takeover even if the stop was lost (%s)',
+    async (result) => {
+      const confirmed = Promise.withResolvers<void>()
+      const receipt = Promise.withResolvers<boolean>()
+      const check = vi.fn(async (_home: string, _session: string, level?: string, start?: true) => {
+        if (start) return result !== 'revoked'
+        if (level && (result === 'stop' || result === 'cancel' || result === 'revoked')) {
+          confirmed.resolve()
+          return receipt.promise
+        }
+        if (!level) return true
+        if (result === 'offline') throw new Error('Disconnected')
+        return result === 'allowed'
+      })
+      const h = createSessionHarness({ checkRemoteWorkRetry: check })
+      await h.sessions.load()
+      const { sessionId } = await h.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId: 'claude-code',
+        model: null,
+        prompt: 'Compile',
+        title: 'Compile',
+        level: 'commands',
+        bot: { botId: 'dev', role: 'work', sourceKind: 'main', homeHostId: 'home' },
+      })
+      await vi.waitFor(() => expect(h.hasPendingPrompt()).toBe(true))
+      h.failPrompt(new Error('Failure'))
+      await vi.waitFor(() =>
+        expect(h.sessions.summary(sessionId).canRetryBotWorkWithAgent).toBe(true),
+      )
+      const retry = h.sessions.retryBotWork(sessionId, undefined, { agentId: 'claude-code~backup' })
+      if (result === 'stop' || result === 'cancel' || result === 'revoked') {
+        await confirmed.promise
+        if (result === 'stop') {
+          const stopped = await h.sessions.stopFromTool(sessionId)
+          expect(stopped.alreadyIdle).toBe(false)
+        }
+        if (result === 'cancel') await h.sessions.cancel(sessionId)
+        receipt.resolve(true)
+      }
+      if (result === 'allowed') {
+        await expect(retry).resolves.toBe(true)
+        await vi.waitFor(() => expect(h.promptCallCount()).toBe(2))
+        h.finishPrompt()
+      } else {
+        await expect(retry).rejects.toMatchObject({ code: 'restricted' })
+        expect(h.promptCallCount()).toBe(1)
+        expect(h.sessions.summary(sessionId).agentId).toBe('claude-code')
+      }
+      expect(check).toHaveBeenCalledWith('home', sessionId, 'commands')
+    },
+  )
 
   it('hides switching until a separate Bot home confirms support', async () => {
     let supported = false
@@ -2807,6 +2862,59 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
       logs,
     }
   }
+
+  it('keeps a new work permission answerable while the role baseline loads', async () => {
+    const h = createManagerHarness()
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const { sessionId: main } = await h.manager.sendMain({ botId: bot.id, text: 'Start' })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Check',
+      prompt: 'Check the build',
+    })
+    const sessionId = work.sessionId!
+    h.bridge.turnOrigin = () => 'outside'
+    const reading = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const read = BotStorage.prototype.readRole
+    const slow = vi.spyOn(BotStorage.prototype, 'readRole').mockImplementationOnce(async function (
+      this: BotStorage,
+      id,
+    ) {
+      reading.resolve()
+      await release.promise
+      return read.call(this, id)
+    })
+    const snapshot = makePermissionSnapshot({ botId: bot.id, workSessionId: sessionId })
+    const running = h.manager.onLocalSessionUpdate({
+      sessionId,
+      status: 'running',
+      permissionCount: 0,
+    })
+    try {
+      await reading.promise
+      await h.manager.onWorkPermissionRequested(snapshot)
+    } finally {
+      release.resolve()
+      slow.mockRestore()
+    }
+    await running
+    await h.manager.roleTurns.begin(sessionId)
+    await h.manager.answerEscalatedWorkRequest(main, snapshot.requestId, {
+      optionId: 'reject-once',
+    })
+    expect(h.forwardedAnswers).toEqual([
+      { sessionId, requestId: snapshot.requestId, answer: { optionId: 'reject-once' } },
+    ])
+  })
 
   it.each(['risky', 'destructive', 'outside_scope', 'above_grant'] as const)(
     'sends %s work to the user even in Full access',

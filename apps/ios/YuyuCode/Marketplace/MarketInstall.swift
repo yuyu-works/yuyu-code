@@ -352,7 +352,7 @@ struct MarketRound: View {
     Circle().fill(on ? Palette.control : .clear)
       .overlay {
         if on {
-          Image(icon: .check).font(Typography.icon(14, .bold)).foregroundStyle(.white)
+          Image(icon: .check).font(Typography.icon(14, .bold)).foregroundStyle(Palette.onFill)
         } else {
           Circle().strokeBorder(Palette.lineStrong, lineWidth: 1.5)
         }

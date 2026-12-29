@@ -1,0 +1,35 @@
+{
+  "macPanel": {
+    "opening": "Opening System Settings…",
+    "granted": "{{permission}} allowed",
+    "next": "Next up, {{permission}}",
+    "done": "All permissions granted",
+    "remote": "Paired devices can now control this computer remotely.",
+    "disk": "Full Disk Access",
+    "close": "Close",
+    "drag": "Drag {{name}}"
+  },
+  "macGuide": {
+    "drag": "Drag {{name}} into the list above.",
+    "dragInline": "Drag {{name}} into the list in System Settings.",
+    "confirm": "Then confirm with Touch ID or your password.",
+    "listed": "Already in the list? Just turn on its switch.",
+    "later": "If asked to quit, choose “Later”.",
+    "toggle": "Turn on the switch next to {{name}}.",
+    "add": "Not in the list? Click “+” to add it.",
+    "file": "Not in the list? Click “+”, then drag the icon on the left into the file window.",
+    "plus": "Click “+” below the list.",
+    "recent": "Under “Recently Requested”, choose {{name}}.",
+    "override": "Click “Override System Protections”, then read each item and click “OK”.",
+    "allow": "Click “Allow System & App Protection Override” and confirm with Touch ID or your password.",
+    "bypass": "Click “Bypass System Protections”, then read each item and click “OK”.",
+    "disk": "Click “Turn On Full Disk Access” and confirm with Touch ID or your password.",
+    "quitLater": "If asked to quit, choose “Quit Later”.",
+    "findDisk": "Not on “Full Disk Access”? Click “Privacy & Security” on the left, then “Full Disk Access”.",
+    "unknownControl": "On macOS 27.3 or later, click “+” and choose {{name}} under “Recently Requested”, or on earlier versions drag {{name}} into the list.",
+    "unknown": "On macOS 27.3 or later, turn on the switch next to {{name}} or click “+” to add it, or on earlier versions drag {{name}} into the list.",
+    "computerControl": "Lets {{name}} read apps’ windows and click and type in them.",
+    "systemControl": "Computer use: click and type in apps.",
+    "note": "macOS grants both permissions to {{name}}."
+  }
+}

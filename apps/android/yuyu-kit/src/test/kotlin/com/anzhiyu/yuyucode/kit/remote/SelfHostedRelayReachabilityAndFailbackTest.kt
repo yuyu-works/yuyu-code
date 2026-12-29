@@ -138,7 +138,7 @@ class SelfHostedRelayReachabilityAndFailbackTest {
     // ------------------------------------------------------------------------
 
     @Test
-    fun `RelayRegionService preferredOrigin returns null when following host PRIORITY policy despite global official preference`() = runBlocking {
+    fun `priority honors the pick only when comparing a relay of equal or lower priority`() = runBlocking {
         val dir = Files.createTempDirectory("kettu-pref-priority-test").toFile()
         try {
             val main = "https://main.relay.test"
@@ -210,6 +210,11 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                     ),
                 )
 
+                assertNull(service.preferredOrigin(hostId, priorityRelay, true, comparing = ownOrigin))
+                assertEquals(officialSg, service.preferredOrigin(hostId, priorityRelay, true, comparing = officialHk))
+                assertEquals(officialSg, service.preferredOrigin(hostId, priorityRelay, true, comparing = main))
+                assertNull(service.preferredOrigin(hostId, priorityRelay, false, comparing = main))
+
                 // Explicit AUTO override or legacy host without policy still honors global Official("sg-pro").
                 assertEquals(
                     officialSg,
@@ -230,6 +235,8 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                         routePreference = HostRelayPreference.FOLLOW,
                     ),
                 )
+                service.failed(officialSg)
+                assertNull(service.preferredOrigin(hostId, priorityRelay, true, comparing = officialSg))
             } finally {
                 service.close()
             }
@@ -342,8 +349,9 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                         open = { url, _ ->
                             val isOwn = url.startsWith("wss://relay.example.com:8443")
                             if (isOwn) {
+                                val online = ownOnline.get()
                                 ownDialAttempts.incrementAndGet()
-                                if (!ownOnline.get()) {
+                                if (!online) {
                                     UnreachableRelaySocket()
                                 } else {
                                     val (clientEnd, hostEnd) = MemoryTransport.pair()
@@ -378,11 +386,9 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                         while (channel.connectionState.value != ConnectionState.Online) delay(20)
                     }
                     val fallbackOrigin = (channel.reachState.value as? HostReach.Relay)?.origin
-                    assertTrue(
-                        fallbackOrigin in setOf(officialSg, officialHk),
-                        "Expected tier-1 official fallback, got $fallbackOrigin",
-                    )
+                    assertEquals(officialSg, fallbackOrigin, "Fallback should use the picked official relay")
                     val dialsAfterFailover = ownDialAttempts.get()
+                    val tokensAfterFailover = tokenCalls.get()
                     assertEquals(1, dialsAfterFailover, "Primary self-hosted relay should have failed once on initial connect")
                     assertTrue(service.isCoolingDown(ownOrigin), "UNREACHABLE failover must put primary in 90s cooldown")
 
@@ -400,9 +406,9 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                     withTimeout(5_000L) {
                         while (ownDialAttempts.get() <= dialsAfterFailover) delay(20)
                     }
-                    assertTrue(
-                        (channel.reachState.value as? HostReach.Relay)?.origin in setOf(officialSg, officialHk),
-                        "Should remain on tier-1 official relay while primary is still unreachable",
+                    assertEquals(
+                        officialSg, (channel.reachState.value as? HostReach.Relay)?.origin,
+                        "Should stay on the pick while the primary is still unreachable",
                     )
 
                     // 4. Now #1 recovers: the rescheduled failback check must fire again, dial #1,
@@ -412,6 +418,8 @@ class SelfHostedRelayReachabilityAndFailbackTest {
                         while ((channel.reachState.value as? HostReach.Relay)?.origin != ownOrigin) delay(25)
                     }
                     assertEquals(ownOrigin, (channel.reachState.value as? HostReach.Relay)?.origin)
+                    assertTrue(ownDialAttempts.get() >= dialsAfterFailover + 2, "The failed probe must be retried")
+                    assertEquals(tokensAfterFailover, tokenCalls.get(), "Failback should only probe the self-hosted tier")
                 } finally {
                     channel.stop()
                 }

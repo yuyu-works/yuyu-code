@@ -15,7 +15,7 @@ struct UsageActivityCard: View {
         UsageRead(
           name: UsageFormat.weekdayDay(activity.days[picked]),
           value: activity.tokens[picked] > 0
-            ? UsageFormat.figure(Double(activity.tokens[picked])) : String(localized: "None"))
+            ? UsageFormat.tokenFigure(Double(activity.tokens[picked])) : String(localized: "None"))
       } else {
         HStack(spacing: 3) {
           Text("Less").padding(.trailing, 3)
@@ -106,7 +106,8 @@ struct UsageActivityCard: View {
     guard let picked, activity.days.indices.contains(picked) else {
       return String(localized: "\(activity.active) active days")
     }
-    return "\(UsageFormat.weekdayDay(activity.days[picked])), \(UsageFormat.figure(Double(activity.tokens[picked])))"
+    return
+      "\(UsageFormat.weekdayDay(activity.days[picked])), \(UsageFormat.tokenFigure(Double(activity.tokens[picked])))"
   }
 
   private var weekdays: some View {
@@ -161,7 +162,7 @@ struct UsageActivityCard: View {
       fact(
         Text("Active days"), "\(activity.active)",
         Text("of \(UsageBoard.activityDays)"))
-      fact(Text("Daily average"), UsageFormat.figure(activity.average), nil)
+      fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average), nil)
       if let weekday = activity.weekday {
         fact(
           Text("Busiest weekday"),

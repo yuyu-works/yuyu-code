@@ -27,6 +27,7 @@ interface ActiveDustRun {
 class RowDustCoordinator {
   private listener: (() => void) | null = null;
   private activeRuns: ActiveDustRun[] = [];
+  private pendingRows: Map<string, () => boolean> = new Map();
 
   attach(listener: () => void): void {
     this.listener = listener;
@@ -207,6 +208,7 @@ class RowDustCoordinator {
     componentId: string,
     groundHex: string,
     onError?: () => void,
+    current?: () => boolean,
   ): void {
     const piece: DustDissolvePiece = {
       componentId,
@@ -216,9 +218,10 @@ class RowDustCoordinator {
         store.rollbackDeleteSession(fullSessionId);
         if (onError !== undefined) onError();
       },
-      performDelete: (): Promise<boolean> => store.deleteSession(fullSessionId),
+      performDelete: (): Promise<boolean> => store.deleteSession(fullSessionId, current),
     };
-    void this.dissolve(uiContext, [piece], groundHex, store.reduceMotion);
+    this.dissolveRow(uiContext, piece, groundHex, store.reduceMotion, 'session/' + fullSessionId, current,
+      () => store.rollbackDeleteSession(fullSessionId));
   }
 
   /** Helper for dissolving a single workflow task row cleanly via AppStore hold/commit/rollback. */
@@ -230,6 +233,7 @@ class RowDustCoordinator {
     componentId: string,
     groundHex: string,
     onError?: () => void,
+    current?: () => boolean,
   ): void {
     const piece: DustDissolvePiece = {
       componentId,
@@ -239,9 +243,37 @@ class RowDustCoordinator {
         store.rollbackDeleteTask(hostId, taskId);
         if (onError !== undefined) onError();
       },
-      performDelete: (): Promise<boolean> => store.deleteTask(hostId, taskId),
+      performDelete: (): Promise<boolean> => store.deleteTask(hostId, taskId, current),
     };
-    void this.dissolve(uiContext, [piece], groundHex, store.reduceMotion);
+    this.dissolveRow(uiContext, piece, groundHex, store.reduceMotion, 'task/' + hostId + '/' + taskId, current,
+      () => store.rollbackDeleteTask(hostId, taskId));
+  }
+
+  private dissolveRow(ui: UIContext, piece: DustDissolvePiece, ground: string, reduced: boolean,
+    key: string, current: (() => boolean) | undefined, release: () => void): void {
+    if (!current) {
+      void this.dissolve(ui, [piece], ground, reduced);
+      return;
+    }
+    if (this.pendingRows.get(key)?.()) return;
+    this.pendingRows.set(key, current);
+    const owns = (): boolean => this.pendingRows.get(key) === current;
+    // The reply can precede the sweep. An old sweep must never hide a newer row.
+    const finish = (ok: boolean): void => {
+      if (!owns()) return;
+      this.pendingRows.delete(key);
+      if (!ok) piece.onRollback();
+      else if (current()) piece.onCommit();
+      else release();
+    };
+    const guarded: DustDissolvePiece = {
+      componentId: piece.componentId,
+      onHold: (): void => { if (owns() && current()) piece.onHold(); },
+      onCommit: (): void => finish(true),
+      onRollback: (): void => finish(false),
+      performDelete: (): Promise<boolean> => owns() && current() ? piece.performDelete() : Promise.resolve(false),
+    };
+    void this.dissolve(ui, [guarded], ground, reduced);
   }
 
   /** Advances all active runs, fires hold callbacks once sweep passes, and removes finished runs. */

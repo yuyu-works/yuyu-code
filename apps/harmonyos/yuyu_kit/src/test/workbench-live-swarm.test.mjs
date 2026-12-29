@@ -1,3 +1,6 @@
+import * as kit from '../main/ets/index.ts';
+import * as browser from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
+import { browserTabsText } from '../../../entry/src/main/ets/yuyu/YuyuBrowserText.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -11,6 +14,7 @@ import {
   replaceAllEditorMatches,
   adjustEditorIndent,
   computeEditorLineChanges,
+  BROWSER_CONTROL_FEATURE, browserTabMentionToken, formatBrowserTabAddress,
   parseSessionBrowserTabs,
   computeBrowserViewportFit,
   parseSessionComputerUseState,
@@ -43,6 +47,7 @@ import {
   buildComputerUseTogglePatch,
   parseBrowserTabsRpcResult,
   parseBrowserTabsWireEvent,
+  findComputerHolder,
 } from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
 
 import {
@@ -72,6 +77,9 @@ import {
   buildSwarmDirectMessageParams,
 } from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 
+import { load, open, textOn } from './ets-page.mjs';
+import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+
 // MARK: - D3 File Editor & files.write Protocol
 
 test('files.write limits, wire payload, result parsing, and conflict/trash error detection', () => {
@@ -94,6 +102,19 @@ test('files.write limits, wire payload, result parsing, and conflict/trash error
   assert.equal(isFileConflictError({ code: 'invalid' }), false);
   assert.equal(isTrashUnavailableError({ code: 'unavailable' }), true);
   assert.equal(isTrashUnavailableError(null), false);
+});
+
+test('editor whole words respect Unicode, punctuation, and replacement ranges', () => {
+  const options = { matchCase: false, wholeWord: true, useRegex: false };
+  const text = '中文，中文词 𠮷中文 中文_ 中文';
+  assert.equal(replaceAllEditorMatches(text, '中文', 'X', options), 'X，中文词 𠮷中文 中文_ X');
+  assert.deepEqual(findEditorMatches('𠮷 𠮷野', '𠮷', options), [{ start: 0, length: 2 }]);
+  assert.deepEqual(findEditorMatches('cafe\u0301', 'cafe', options), []);
+  assert.deepEqual(findEditorMatches('cafe\u0301', 'cafe\u0301', options), [{ start: 0, length: 5 }]);
+  assert.deepEqual(findEditorMatches('foo(bar)', '(bar)', options), [{ start: 3, length: 5 }]);
+  const regex = { ...options, useRegex: true };
+  assert.deepEqual(findEditorMatches('CAFÉ caféine', 'caf|café', regex), [{ start: 0, length: 4 }]);
+  assert.deepEqual(findEditorMatches('𠮷 café', '(?=.)|$', regex), []);
 });
 
 test('editor find, replace, indent/outdent, and git diff gutter line changes', () => {
@@ -204,6 +225,127 @@ test('extended browser tab decoding, viewport fit, and browser/control/computer 
   assert.equal(comp?.action, 'read');
   assert.deepEqual(buildComputerSessionParams('s1'), { sessionId: 's1' });
   assert.deepEqual(buildComputerTypeParams('s1', 'hello'), { sessionId: 's1', text: 'hello' });
+  assert.deepEqual(buildComputerUseTogglePatch(true), { patch: { computerUse: { enabled: true } } });
+});
+
+test('browser answers stay with the request shown on the same connection', async () => {
+  let operator;
+  const { BrowserLivePage } = load('pages/BrowserLivePage.ets', {
+    ...kit, ...browser, browserTabsText, BROWSER_CONTROL_FEATURE, browserTabMentionToken, formatBrowserTabAddress,
+    ...load('theme/TerminalDevicesStrings.ets'), ...load('components/LiveSurfaceParts.ets'),
+    SurfaceOperatorCard: (props) => { operator = props; },
+    scaledFont: (n) => n, setInterval: () => 1, clearInterval() {},
+  });
+  const tab = { id: 't', active: true, by: 'agent', url: 'https://example.com', control: 'asks',
+    asks: { entryId: 'ask-1', title: 'Sign in', reason: 'Read status' } };
+  let tabs = [tab];
+  let generation = 1;
+  const sent = [];
+  const store = {
+    workflowOwner: () => 'owner', onHostConnectionChange: () => () => {},
+    inForeground: true, activeSessionId: 'mac/s1', overviewResolutionScope: () => 'paired', hostConnectionGeneration: () => generation, hostOnline: () => true,
+    hostWelcomeFeatures: () => [BROWSER_CONTROL_FEATURE], hostById: () => undefined, findSession: () => undefined,
+    get browserTabsBySession() { return { 'mac/s1': tabs }; },
+    browserTabsForSession: (id) => { assert.equal(id, 'mac/s1'); return tabs; },
+    refreshBrowserTabs: async () => {},
+    requestHost: async (host, method, params) => {
+      if (method === 'browser.tabs') return { tabs };
+      if (method !== 'browser.screenshot') sent.push([host, method, params]);
+      return null;
+    },
+  };
+  const page = open(BrowserLivePage, { store, hostId: 'mac', sessionId: 'mac/s1', palette: {} });
+  await new Promise(setImmediate);
+  textOn(page);
+  const shown = operator;
+  tabs = [{ ...tab, asks: { ...tab.asks, reason: 'Publish' } }];
+  shown.onDone();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [], 'a host event can arrive before the page redraws');
+  tabs = [{ ...tab, asks: { ...tab.asks, entryId: 'ask-2' } }];
+  page.followTabs();
+  await new Promise(setImmediate);
+  shown.onSkip();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [], 'a stale button must not answer the next request');
+  textOn(page);
+  operator.onDone();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [['mac', 'control.answerAsk', { sessionId: 's1', entryId: 'ask-2', outcome: 'done' }]]);
+  tabs = [{ ...tab, asks: { ...tab.asks, entryId: 'ask-3' } }];
+  page.followTabs();
+  await new Promise(setImmediate);
+  textOn(page);
+  operator.onSkip();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent[1], ['mac', 'control.answerAsk', { sessionId: 's1', entryId: 'ask-3', outcome: 'skipped' }]);
+  generation++;
+  operator.onSkip();
+  await new Promise(setImmediate);
+  assert.equal(sent.length, 2);
+  page.aboutToDisappear();
+});
+
+test('the pages a computer answers with are listed', () => {
+  const tab = { id: 'session:t1', url: 'https://kettu.ai/docs', title: null, active: true, by: 'agent', allowed: true };
+  const client = new LiveSessions();
+  const asked = client.browserTabs('s1');
+  assert.deepEqual(asked.params, { sessionId: 's1' });
+  const { browserTabs } = client.receive({ type: 'response', id: asked.id, result: { tabs: [tab] } });
+  assert.deepEqual(browserTabs, [{ ...tab, title: undefined }]);
+  assert.deepEqual(parseSessionBrowserTabs([{ url: 'https://kettu.ai' }]), []);
+});
+
+test('an open session follows who holds the computer', () => {
+  const client = new LiveSessions();
+  const [subscribed, opened] = client.openSession('s1');
+  client.receive({ type: 'response', id: subscribed.id, result: null });
+  const session = { id: 's1', agentId: 'codex', title: 'Export', status: 'running', queue: [], config: [], computer: null };
+  const update = client.receive({
+    type: 'response', id: opened.id, result: { session, entries: [], seq: 1 },
+  });
+  assert.equal(update.error, undefined);
+  assert.equal(update.thread.computer, null);
+
+  const patch = (seq, computer) => client.receive({
+    type: 'event',
+    event: { type: 'session.patches', batch: { sessionId: 's1', seq, patches: [{ op: 'session.update', changes: { computer } }] } },
+  }).thread.computer;
+  const held = { app: 'Notes', action: 'read', control: 'agent', window: { id: 4, title: 'Plan' } };
+  assert.deepEqual(patch(2, held), { app: 'Notes', action: 'read', heldByYou: false, windowTitle: 'Plan', elsewhere: false });
+  assert.equal(patch(3, { ...held, control: 'you' }).heldByYou, true);
+  assert.equal(patch(4, null), null);
+});
+
+test('computer control and window are parsed from the live session', () => {
+  const comp = parseSessionComputerUseState({ app: 'Safari', window: { id: 4, title: 'Docs' }, control: 'agent', action: 'read' });
+  assert.equal(comp?.app, 'Safari');
+  assert.equal(comp?.windowTitle, 'Docs');
+  assert.equal(comp?.heldByYou, false);
+  assert.equal(comp?.action, 'read');
+});
+
+test('handing back and stopping go to the session that holds the computer', async () => {
+  const views = {
+    s1: { session: { id: 's1', computer: null } },
+    s3: { session: { id: 's3', computer: { app: 'Notes', control: 'you' } } },
+  };
+  const read = async (id) => {
+    if (views[id] === undefined) throw new Error('not found');
+    return views[id];
+  };
+  const holder = await findComputerHolder(['s1', 's2', 's3'], read);
+  assert.equal(holder.sessionId, 's3');
+  assert.equal(holder.state.heldByYou, true);
+  assert.equal(await findComputerHolder(['s1', 's2'], read), undefined);
+
+  const client = new LiveSessions();
+  for (const [asked, method] of [[client.computerHandBack('s3'), 'computer.handBack'], [client.computerStop('s3'), 'computer.stop']]) {
+    assert.equal(asked.method, method);
+    assert.deepEqual(asked.params, { sessionId: 's3' });
+  }
+  assert.throws(() => client.computerStop(''));
+  assert.deepEqual(buildComputerSessionParams('s1'), { sessionId: 's1' });
   assert.deepEqual(buildComputerUseTogglePatch(true), { patch: { computerUse: { enabled: true } } });
 });
 
@@ -400,15 +542,12 @@ test('swarm snapshot parsing, activity counts, sidebar members, host events, and
   assert.equal(workerState.coordinatorSessionId, 's0');
 
   // Host patch event extraction
-  const patched = extractSwarmFromHostEvent('session.patch', {
-    sessionId: 's0',
-    patches: [{ op: 'session', session: { swarm: rawSwarm } }],
-  }, 's0');
-  assert.equal(patched?.swarmId, 'sw-1');
-  assert.equal(extractSwarmFromHostEvent('session.patch', {
-    sessionId: 'other',
-    patches: [{ op: 'session', session: { swarm: rawSwarm } }],
-  }, 's0'), null);
+  const event = (sessionId, changes) => ({
+    type: 'session.patches', batch: { sessionId, seq: 2, patches: [{ op: 'session.update', changes }] },
+  });
+  assert.equal(extractSwarmFromHostEvent('session.patches', event('s0', { swarm: rawSwarm }), 's0')?.swarmId, 'sw-1');
+  assert.equal(extractSwarmFromHostEvent('session.patches', event('s0', { title: 'New' }), 's0'), null);
+  assert.equal(extractSwarmFromHostEvent('session.patches', event('other', { swarm: rawSwarm }), 's0'), null);
 
   assert.ok(swarmSwitchModelPrompt('ui').includes('@ui'));
   assert.ok(swarmRemoveMemberPrompt('ui').includes('@ui'));

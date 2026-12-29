@@ -132,7 +132,7 @@ internal fun PowerHeaderBadge(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.Bolt, size = 12.dp, tint = colors.fox)
+        YuyuIconView(icon = YuyuIcon.Bolt, size = 12.dp, tint = colors.ink3)
         Text(
             text = label,
             style = YuyuType.tag.copy(
@@ -186,7 +186,7 @@ internal fun PowerStatusBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = colors.fox)
+        YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = colors.ink3)
         Text(
             text = if (subtitle != null) "$title · $subtitle" else title,
             style = YuyuType.facts,
@@ -249,7 +249,7 @@ internal fun PowerDetailCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Bolt, size = 18.dp, tint = colors.fox)
+            YuyuIconView(icon = YuyuIcon.Bolt, size = 18.dp, tint = colors.ink3)
             Text(
                 text = headerTitle,
                 style = YuyuType.rowTitle,
@@ -290,7 +290,7 @@ internal fun BatteryPowerDetailRow(detailText: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        YuyuIconView(icon = YuyuIcon.Bolt, size = 14.dp, tint = colors.fox)
+        YuyuIconView(icon = YuyuIcon.Bolt, size = 14.dp, tint = colors.ink3)
         Text(
             text = detailText,
             style = YuyuType.facts.copy(fontFeatureSettings = "tnum"),

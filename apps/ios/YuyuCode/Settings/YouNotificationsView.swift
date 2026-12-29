@@ -43,7 +43,7 @@ struct YouNotificationsView: View {
       }
       if app.instancePolicy.allowsVendorPush && app.localMode {
         Section {
-          Banner(tone: .blue, icon: .info) {
+          Banner(tone: .neutral, icon: .info) {
             Text(
               "In Local, your computers can't send notifications, which go through Kettu's push service. Sign in to Kettu under You › Account to get them."
             )
@@ -76,7 +76,7 @@ struct YouNotificationsView: View {
 
   private var off: some View {
     Section {
-      Banner(tone: .fox, icon: .bellOff) {
+      Banner(tone: .warn, icon: .bellOff) {
         VStack(alignment: .leading, spacing: 0) {
           Text("Notifications are off for Kettu").fontWeight(.semibold)
           Text(
@@ -123,7 +123,7 @@ struct YouNotificationsView: View {
     let senders = senders
     if !senders.isEmpty {
       let order: [NotificationKind] = [
-        .permission, .turnEnded, .errors, .routines, .tasks, .planLimits, .updates,
+        .permission, .turnEnded, .errors, .routines, .tasks, .planLimits, .subscriptionExpiry, .updates,
       ]
       let offered = (order + NotificationKind.allCases.filter { !order.contains($0) }).filter { kind in
         senders.contains { choices($0).map { NotificationKind.offered($0).contains(kind) } ?? false }
@@ -317,7 +317,7 @@ private struct FromRow: View {
       Button(action: open) {
         SetLabel(
           title: Text(verbatim: host.displayName), note: note,
-          lead: .view(HostIcon(host.info, size: 20, relativeTo: .callout)), noteTone: signedOut ? Palette.att : nil
+          lead: .view(HostIcon(host.info, size: 20, relativeTo: .callout)), noteTone: signedOut ? Palette.warning : nil
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -360,6 +360,7 @@ extension NotificationKind {
     case .errors: update.errors = on
     case .updates: update.updates = on
     case .planLimits: update.planLimits = on
+    case .subscriptionExpiry: update.subscriptionExpiry = on
     case .tasks: update.tasks = on
     case .devices: update.device = on
     case .onlyAway: update.onlyAway = on

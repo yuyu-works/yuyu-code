@@ -3,6 +3,7 @@
 // PlanDock, PublishDock, ReportDock, and standard DockActions —
 // ported from Kettu for iOS RequestDock.swift, RequestChoices.swift, McpDocks.swift, and SheetParts.swift.
 
+import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import {
   analyzeBotChange,
   approvalCardCopy,
@@ -18,6 +19,8 @@ import {
   ASKED_ACCESS_FOLD_LIMIT,
   askedAccess,
   BROWSER_UPLOAD_PREVIEW_LIMIT,
+  AnswerPause,
+  askedRequestOf,
   boxAllowStep,
   foldedAllowStep,
   listHasHidden,
@@ -48,6 +51,7 @@ import {
   isValidPublisherHandle,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   mcpChangeTurnsOn,
+  pagerIndex,
   parseMarkdown,
   permissionAllows,
   entryCommandText,
@@ -67,6 +71,7 @@ import {
   projectMcpIsWhole,
   pruneExtensionChangeAnswerMap,
   withExtensionChangeAnswerState,
+  replyStandsBelow,
   AnswerNotShown,
   requestAnswerId,
   SecondTap,
@@ -89,6 +94,7 @@ import type {
   ControlAskEntry,
   DecisionAnswerKind,
   DecisionEntry,
+  DockEntry,
   DeviceAccessEntry,
   DiffFile,
   ExtensionChangeAnswerMap,
@@ -122,16 +128,26 @@ import type {
   WorkflowSuggestionItem,
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
-import type { AppStore } from '../state/AppStore';
+import type { RequestPlanEdit } from '../state/RequestStore';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
-import { HostCallError } from '../state/HostSessions';
+import { HostCallError, ownAnswers } from '../state/HostSessions';
 import { resolveProtectedPalette } from '../theme/Palette';
+import type { AnswerOutcome, AppStore } from '../state/AppStore';
+import type { BotActionError } from '../state/BotActionFeedback';
+import {
+  evaluateAnswerOutcome,
+  formatRequestAnswerError,
+  isNotFoundAnswerError,
+} from '../state/RequestAnswerFeedback';
+import { HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import { formatReportSubmitError } from '../yuyu/YuyuReportText';
 import { formatFileCount, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { formatCount } from '../state/CountWords';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
-import { botV2Strings, grantLevelTitle, grantLevelTone, sshLevelTitle, sshLevelTone } from '../theme/BotV2Strings';
+import { botV2Strings, grantLevelTitle, sshLevelTitle } from '../theme/BotV2Strings';
+import { botGrantTone, botSshTone } from '../yuyu/YuyuBotStatus';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
@@ -140,9 +156,14 @@ import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
 import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
-import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
+import { ANSWER_WAIT_OPACITY, showSwitchedTitle } from './AnswerSwitch';
+import { backSteps } from '../state/BackSteps';
+import { HostMarkdownText } from './ArtifactLinkHosts';
+import { DecisionCompareSheet, DecisionDock, submitDecisionAnswer } from './DecisionCards';
 import { DiffBlock } from './DiffBlock';
 import { ExtensionChangeDock } from './ExtensionChangeCards';
+import { BotGrantLevelPicker } from './BotGrantLevelPicker';
+import { botRemovalDetails, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from './YuyuIcon';
 import { ExpandableCode, PermissionTargetBox } from './PermissionTargetBox';
 import { MarkdownText } from './MarkdownText';
@@ -157,7 +178,6 @@ import {
   RequestCountdown,
 } from './RequestCardParts';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 interface DockActionSpec {
   id: string;
@@ -172,10 +192,19 @@ interface DockActionSpec {
 /** The action that opens a request to be read whole, never sent to the computer. */
 const OPEN_TARGET: string = '__open_target__';
 
+interface DockComparison {
+  sessionId: string;
+  hostId: string;
+  entry: DecisionEntry;
+  optionId: string;
+  check: AnswerCheck;
+  onAnswered: () => void;
+}
+
 @Component
 export struct RequestDock {
   @ObjectLink store: AppStore;
-  @Prop sessionId: string = '';
+  @Prop @Watch('onRequestsChanged') sessionId: string = '';
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop agentName: string = '';
@@ -212,6 +241,13 @@ export struct RequestDock {
   @State botGrantLevel: BotGrantLevel = 'read';
   @State botSshGrantLevel: BotSshGrantLevel = 'read';
   @State extAnswerStates: ExtensionChangeAnswerMap = {};
+  /** The request shown took the place of one handled elsewhere a moment ago; see `AnswerPause`. */
+  @State answersWait: boolean = false;
+  @State titleOpacity: number = 1;
+  @StorageProp(KEYBOARD_UP_KEY) @Watch('onKeyboardChanged') keyboardUp: boolean = false;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  /** How these requests came to stand here; read once, when the dock comes up. */
+  arrival: DockEntry = 'asked';
   private lastRequestId: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
@@ -220,29 +256,52 @@ export struct RequestDock {
   @State private tapCooldownTick: number = 0;
   private cooldownTimer: number = -1;
   private unsubSight: (() => void) | null = null;
+  private closed: boolean = false;
+  private lastSessionId: string = '';
+  private pause: AnswerPause = new AnswerPause(ownAnswers, (waits: boolean): void => {
+    this.answersWait = waits;
+    const req = this.current();
+    if (waits && !this.pause.isOpening && !this.pause.isRevealing && req !== undefined) {
+      showSwitchedTitle(this.getUIContext(), this.headlineFor(req), this.store.reduceMotion,
+        (opacity: number): void => { this.titleOpacity = opacity; });
+    }
+  });
   private secondTap: SecondTap = new SecondTap();
   @Prop hideReplyInstead: boolean = false;
   @Prop inSheet: boolean = false;
   @Prop isBotWork: boolean = false;
   @Prop inBotWorkSession: boolean = false;
+  /** When true, omits the outer card chrome so RequestDock sits cleanly inside a parent card. */
+  @Prop flat: boolean = false;
   onReplyInstead: () => void = () => {};
   /** Shows a request where it can be answered: its card in the thread, or its session from a panel. */
   onOpenRequest: (entryId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
   onAnswered: () => void = () => {};
-  onOpenDecisionCompare: (entry: DecisionEntry, selectedOptionId: string) => void = () => {};
+  onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
+  @State private comparison: DockComparison | undefined = undefined;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  planEdit?: RequestPlanEdit;
 
   aboutToAppear(): void {
-    this.syncActiveRequestState(this.inSheet);
+    this.closed = false;
+    this.lastSessionId = this.sessionId;
+    this.syncActiveRequestState(this.inSheet && !this.flat);
     this.unsubSight = onTargetSightChange((): void => {
       this.sightTick++;
     });
+    this.pause.setActive(this.hostForeground);
+    if (!this.inSheet || this.flat) {
+      this.pause.comeUp(this.arrival, this.keyboardUp);
+      this.pauseIfMoved();
+    }
   }
 
   aboutToDisappear(): void {
     this.clearCooldownTimer();
+    this.closed = true;
+    this.pause.dispose();
     this.pendingActions.dispose();
     if (this.unsubSight !== null) {
       this.unsubSight();
@@ -285,60 +344,127 @@ export struct RequestDock {
     return this.isDockCooling(req);
   }
 
+  private pendingGroup(reqId: string): string {
+    return JSON.stringify([this.hostId, this.sessionId, reqId, requestAnswerId(this.current())]);
+  }
+
   private isReqBusy(reqId: string): boolean {
     const _t = this.pendingTick;
     void _t;
-    return this.pendingActions.isGroupPending(`dock:${reqId}`);
+    return this.pendingActions.isGroupPending(this.pendingGroup(reqId));
   }
 
   private isActionSpinning(reqId: string, actionId: string): boolean {
     const _t = this.pendingTick;
     void _t;
-    return this.pendingActions.isShowingSpinner(`dock:${reqId}:${actionId}`);
+    return this.pendingActions.isShowingSpinner(`${this.pendingGroup(reqId)}:${actionId}`);
   }
 
   private spinningActionFor(reqId: string): string {
     const _t = this.pendingTick;
     void _t;
-    const key = this.pendingActions.pendingKeyForGroup(`dock:${reqId}`);
+    const key = this.pendingActions.pendingKeyForGroup(this.pendingGroup(reqId));
     if (key.length === 0 || !this.pendingActions.isShowingSpinner(key)) return '';
-    const prefix = `dock:${reqId}:`;
+    const prefix = `${this.pendingGroup(reqId)}:`;
     return key.startsWith(prefix) ? key.substring(prefix.length) : '';
   }
 
-  private async runTracked(reqId: string, actionId: string, fn: () => Promise<void>): Promise<void> {
-    if (!this.online) return;
+  private shownKey(): string {
+    return JSON.stringify([this.hostId, this.sessionId, requestAnswerId(this.current())]);
+  }
+
+  private permissionCheck(): AnswerCheck {
+    const key = this.shownKey();
+    const check = this.check;
+    const permission = JSON.stringify(this.current()?.entry?.permission);
+    return (sentTo: string): void => {
+      if (this.closed || key !== this.shownKey() || this.answersWait || !this.hostForeground || !this.online ||
+        JSON.stringify(this.current()?.entry?.permission) !== permission) {
+        throw new AnswerNotShown('');
+      }
+      if (check !== undefined) check(sentTo);
+    };
+  }
+
+  private async runTracked(reqId: string, actionId: string,
+    send: () => Promise<AnswerOutcome | undefined>): Promise<void> {
+    if (this.closed || !this.online || this.answersWait || !this.hostForeground || this.current()?.id !== reqId) return;
+    const key = this.shownKey();
     this.dockError = '';
-    await this.pendingActions.run(
-      `dock:${reqId}:${actionId}`,
-      fn,
-      {
-        groupKey: `dock:${reqId}`,
-        onError: (err: Error, timedOut: boolean): void => {
-          if (err instanceof AnswerNotShown) return;
-          const msg = !timedOut && actionId.startsWith('report:')
-            ? formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed)
-            : pendingErrorMessage(err, timedOut, this.lang);
-          this.dockError = msg;
-          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
-        },
-      },
+    let outcome: AnswerOutcome | undefined = undefined;
+    const result = await this.pendingActions.run(
+      `${this.pendingGroup(reqId)}:${actionId}`,
+      async (): Promise<void> => { outcome = await send(); },
+      { groupKey: this.pendingGroup(reqId) },
     );
+    // A late answer must never dismiss another request or overwrite its draft.
+    if (this.closed || key !== this.shownKey()) return;
+    if (result.status === 'completed') {
+      if (outcome === undefined || !this.acceptAnswerOutcome(outcome)) return;
+    } else {
+      const err = result.error;
+      if (err === undefined || err instanceof AnswerNotShown) return;
+      if (actionId === 'report:send' && result.status !== 'timeout') {
+        this.dockError = formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed);
+      } else if (this.handleAnswerThrown(err)) {
+        this.onAnswered();
+        return;
+      }
+      showAppToast(this.dockError, '', undefined, 'alert-circle', 2.8);
+      return;
+    }
+    if (actionId === 'plan:feedback') {
+      this.planKeepMode = false;
+      this.planFeedback = '';
+    }
+    this.onAnswered();
+  }
+
+  onKeyboardChanged(): void {
+    if (!this.keyboardUp) this.pause.keyboardGone();
+  }
+
+  onForegroundChanged(): void {
+    this.pause.setActive(this.hostForeground);
+  }
+
+  private waitsAfterOwnAnswer(req: OpenRequest): boolean {
+    return req.kind === 'decision' || req.kind === 'bot_work_request' || req.kind === 'bot_delivery' ||
+      req.kind === 'bot_change' || req.kind === 'bot_target_access' || req.kind === 'bot_ssh_access' ||
+      req.kind === 'bot_channel_reply';
+  }
+
+  private pauseIfMoved(): void {
+    if (this.inSheet && !this.flat) return;
+    const req = this.current();
+    this.pause.show(req === undefined ? undefined : askedRequestOf(this.sessionId, req, this.waitsAfterOwnAnswer(req)));
   }
 
   onRequestsChanged(): void {
+    if (this.comparison !== undefined &&
+      JSON.stringify(this.currentDecisionEntry()) !== JSON.stringify(this.comparison.entry)) {
+      this.comparison = undefined;
+    }
     if (this.requests.length === 0) {
       this.activeIndex = 0;
       this.lastRequestId = '';
       this.extAnswerStates = {};
+      this.pauseIfMoved();
       return;
     }
     const liveIds = this.requests.map((r: OpenRequest): string => r.id);
     this.extAnswerStates = pruneExtensionChangeAnswerMap(this.extAnswerStates, liveIds);
-    if (this.activeIndex >= this.requests.length) {
-      this.activeIndex = this.requests.length - 1;
+    if (this.sessionId !== this.lastSessionId) {
+      this.activeIndex = 0;
+      this.lastRequestId = '';
+      this.extAnswerStates = {};
+      this.lastSessionId = this.sessionId;
+      if (!this.inSheet || this.flat) this.pause.leave();
     }
+    this.activeIndex = pagerIndex(
+      this.requests.map((r: OpenRequest): string => requestAnswerId(r)), this.lastRequestId, this.activeIndex);
     this.syncActiveRequestState();
+    this.pauseIfMoved();
   }
 
   private extAnswerStateFor(reqId: string): ExtensionChangeAnswerState {
@@ -372,7 +498,10 @@ export struct RequestDock {
     this.uploadFilesExpandedKey = '';
     this.planFeedback = '';
     if (req.kind === 'plan' && req.entry?.permission !== undefined) {
-      this.planOptionId = preferredPlanOptionId(req.entry.permission.options);
+      const draft = this.planEdit?.draft;
+      this.planOptionId = draft?.optionId || preferredPlanOptionId(req.entry.permission.options);
+      this.planFeedback = draft?.feedback ?? '';
+      this.planKeepMode = draft?.keepMode ?? false;
     }
     if (req.kind === 'publish' && req.entry?.marketPublish !== undefined) {
       const pub = req.entry.marketPublish;
@@ -438,6 +567,7 @@ export struct RequestDock {
     const wasOpen = this.targetOpen();
     this.openedKey = open ? this.targetKey() : '';
     if (open && !wasOpen) {
+      this.pause.reveal();
       const cur = this.current();
       if (cur !== undefined) this.armCooldown(requestAnswerId(cur));
     }
@@ -550,7 +680,8 @@ export struct RequestDock {
         this.botChangeSummaryFor(req.entry.botChange).unlistedDiff) {
         return 'never';
       }
-      if (req.kind === 'bot_target_access' && req.entry?.botTargetAccess?.unknownLevel === true) {
+      if (req.kind === 'bot_target_access' && (req.entry?.botTargetAccess?.unregisterProjectOnly === true ||
+        req.entry?.botTargetAccess?.unknownLevel === true)) {
         return 'never';
       }
       if (req.kind === 'bot_ssh_access' && req.entry?.botSshAccess?.unknownLevel === true) {
@@ -639,12 +770,15 @@ export struct RequestDock {
   }
 
   private stepPage(delta: number): void {
-    if (this.requests.length <= 1) return;
+    // While requests come up by themselves, a tap on the arrows was meant for the message too.
+    if (this.requests.length <= 1 || this.pause.comesUp) return;
     const len = this.requests.length;
     this.activeIndex = (this.activeIndex + delta + len) % len;
     this.syncActiveRequestState();
     this.secondTap.choose(this.lastRequestId);
     this.clearCooldownTimer();
+    this.pause.choose();
+    this.pauseIfMoved();
   }
 
   private iconFor(req: OpenRequest): string {
@@ -672,7 +806,9 @@ export struct RequestDock {
       case 'extension_change': return 'marketplace';
       case 'mcp_change': return 'mcp';
       case 'bot_change': return 'bot';
-      case 'bot_target_access': return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
+      case 'bot_target_access':
+        if (req.entry?.botTargetAccess?.unregisterProjectOnly === true) return 'trash';
+        return req.entry?.botTargetAccess?.handoff !== undefined ? 'bot' : (req.entry?.botTargetAccess?.requestedProjectPath === undefined ? 'computer' : 'folder');
       case 'bot_ssh_access': return 'terminal';
       case 'ssh_access': return 'server';
       case 'ssh_exec': return 'terminal';
@@ -732,7 +868,8 @@ export struct RequestDock {
         if (e.browserUpload !== undefined) {
           const m = e.browserUpload.url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]+)/);
           const host = m !== null ? m[1] : (e.browserUpload.url || e.targetName);
-          return s.browserUploadTitle.replace('{count}', String(e.browserUpload.files.length)).replace('{host}', host);
+          return formatCount(e.browserUpload.files.length, s.browserUploadTitleOne, s.browserUploadTitle)
+            .replace('{host}', host);
         }
         if (e.browserTarget === true) {
           return s.browserTargetTitle.replace('{name}', e.targetName);
@@ -792,6 +929,7 @@ export struct RequestDock {
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
         if (e === undefined) return '';
+        if (e.unregisterProjectOnly === true) return botRemovalTitle(this.lang);
         if (e.handoff !== undefined) return handoffTitleText(e.handoff, this.lang);
         const botName = visibleInlineText(e.botName);
         const target = e.requestedProjectPath === undefined
@@ -948,7 +1086,7 @@ export struct RequestDock {
         }
         if (denyOpt !== undefined) {
           shown.add(denyOpt.optionId);
-          const label = denyOpt.kind === 'reject_once' ? permissionOptionLabel(denyOpt, this.lang) : s.deny;
+          const label = denyOpt.kind === 'reject_always' ? s.alwaysDeny : permissionOptionLabel(denyOpt, this.lang);
           out.push(decline(denyOpt.optionId, label));
         }
         if (alwaysOpt !== undefined && onceOpt !== undefined && !shown.has(alwaysOpt.optionId)) {
@@ -978,7 +1116,7 @@ export struct RequestDock {
               label: permissionOptionLabel(opts[i], this.lang),
               icon: opts[i].optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID
                 ? 'bot'
-                : (permissionAllows(opts[i].kind) ? 'check' : 'close'),
+                : (permissionAllows(opts[i].kind) ? 'check' : (opts[i].kind === 'reject_always' ? 'minus-circle' : 'close')),
               role: 'extra',
               tint: opts[i].optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID ? this.approvalPalette().control : this.approvalPalette().ink3,
             });
@@ -1031,6 +1169,7 @@ export struct RequestDock {
       }
       case 'bot_target_access': {
         const e = req.entry?.botTargetAccess;
+        if (e?.unregisterProjectOnly === true) return [decline('decline', s.deny)];
         if (e?.handoff !== undefined) {
           return [main('allow_once', s.allowOnce), decline('decline', s.deny)];
         }
@@ -1106,11 +1245,37 @@ export struct RequestDock {
 
   /** Every answer below is sent in the same step as this check. */
   private confirmShown(req: OpenRequest, allow: boolean = true): void {
+    if (this.closed || this.answersWait || !this.hostForeground || requestAnswerId(req) !== requestAnswerId(this.current()) ||
+      JSON.stringify(req.entry?.permission) !== JSON.stringify(this.current()?.entry?.permission)) {
+      throw new AnswerNotShown('');
+    }
     if (this.check !== undefined) this.check(req.id);
     if (allow && this.secondTap.drops(requestAnswerId(req), Date.now())) throw new AnswerNotShown('');
   }
 
+  /** Accepts an answer only when the computer took it or it was already answered elsewhere. */
+  private acceptAnswerOutcome(outcome: AnswerOutcome): boolean {
+    const decision = evaluateAnswerOutcome(outcome, this.lang);
+    if (decision.leaveRequest) return true;
+    this.store.clearActionIssue(this.sessionId);
+    this.dockError = decision.message;
+    return false;
+  }
+
+  /** Handles a thrown answer error, returning true only when the request was already gone. */
+  private handleAnswerThrown(err: Object | null | undefined): boolean {
+    if (err instanceof AnswerNotShown) return false;
+    if (isNotFoundAnswerError(err)) {
+      this.store.showToast(this.store.requestsGoneText());
+      return true;
+    }
+    this.store.clearActionIssue(this.sessionId);
+    this.dockError = formatRequestAnswerError(err as BotActionError, this.lang);
+    return false;
+  }
+
   private async runAction(req: OpenRequest, actionId: string): Promise<void> {
+    if (this.answersWait) return;
     if (actionId === OPEN_TARGET || (!this.isRefusal(req, actionId) && this.allowStep(req) !== 'now')) {
       const step = this.allowStep(req);
       if (step === 'elsewhere') this.onOpenRequest(req.entry?.id ?? req.id);
@@ -1118,13 +1283,14 @@ export struct RequestDock {
       return;
     }
     if (!this.online) return;
-    await this.runTracked(req.id, actionId, async (): Promise<void> => {
+    await this.runTracked(req.id, actionId, async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, !this.isRefusal(req, actionId));
+      let outcome: AnswerOutcome | undefined = undefined;
       switch (req.kind) {
         case 'permission': {
           const perm = req.entry?.permission;
           if (perm !== undefined) {
-            await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.check);
+            outcome = await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
           break;
         }
@@ -1138,31 +1304,31 @@ export struct RequestDock {
                 openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
               } catch { /* ignore */ }
             }
-            await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.check);
+            outcome = await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
           break;
         }
         case 'settings':
-          await this.store.answerSettingsChange(this.sessionId, req.entryId, actionId === 'change' ? 'change' : 'keep');
+          outcome = await this.store.answerSettingsChange(this.sessionId, req.entryId, actionId === 'change' ? 'change' : 'keep', this.check);
           break;
         case 'surface':
-          await this.store.answerSurfaceAccess(this.sessionId, req.entryId, actionId === 'allow' ? 'allow' : 'deny');
+          outcome = await this.store.answerSurfaceAccess(this.sessionId, req.entryId, actionId === 'allow' ? 'allow' : 'deny', this.check);
           break;
         case 'file_access':
-          await this.store.declineFileAccess(this.sessionId, req.entryId);
+          outcome = await this.store.declineFileAccess(this.sessionId, req.entryId);
           break;
         case 'device':
-          await this.store.answerDeviceAccess(
-            this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'));
+          outcome = await this.store.answerDeviceAccess(
+            this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'), this.check);
           break;
         case 'project_mcp': {
           const choice = actionId === 'all' ? 'all' : (actionId === 'skip' ? 'skip' : 'use');
-          await this.store.answerProjectMcp(
+          outcome = await this.store.answerProjectMcp(
             this.sessionId, req.entryId, choice, choice !== 'skip' ? ['folderTrust'] : undefined);
           break;
         }
         case 'mcp_change':
-          await this.store.answerMcpChange(this.sessionId, req.entryId, actionId === 'confirm' ? 'confirm' : 'decline');
+          outcome = await this.store.answerMcpChange(this.sessionId, req.entryId, actionId === 'confirm' ? 'confirm' : 'decline');
           break;
         case 'bot_change': {
           const decision = actionId === 'confirm' ? 'confirm' : 'decline';
@@ -1173,7 +1339,9 @@ export struct RequestDock {
             req.entry?.botChange?.bot.keepSessions,
             undefined,
             decision === 'confirm' ? ['tools'] : undefined,
+            this.check,
           );
+          outcome = {};
           break;
         }
         case 'bot_target_access': {
@@ -1201,7 +1369,9 @@ export struct RequestDock {
               : minBotGrantLevel(this.botGrantLevel, botTargetAccessRequestedLevel(e)),
             registerProject,
             decision !== 'decline' ? ['handoff'] : undefined,
+            this.check,
           );
+          outcome = {};
           break;
         }
         case 'bot_ssh_access': {
@@ -1212,34 +1382,35 @@ export struct RequestDock {
             ? undefined
             : (e.level === 'read' ? 'read' : this.botSshGrantLevel);
           await this.store.answerBotSshAccess(this.sessionId, req.entryId, decision, level);
+          outcome = {};
           break;
         }
         case 'project_hooks':
-          await this.store.answerProjectHooks(
+          outcome = await this.store.answerProjectHooks(
             this.sessionId, req.entryId, actionId === 'all' ? 'all' : (actionId === 'skip' ? 'skip' : 'use'));
           break;
         case 'memory':
-          await this.store.answerMemory(this.sessionId, req.entryId, actionId === 'remember');
+          outcome = await this.store.answerMemory(this.sessionId, req.entryId, actionId === 'remember');
           break;
         case 'control':
-          await this.store.answerControlAsk(this.sessionId, req.entryId, actionId === 'done' ? 'done' : 'skipped');
+          outcome = await this.store.answerControlAsk(this.sessionId, req.entryId, actionId === 'done' ? 'done' : 'skipped');
           break;
         case 'host_request': {
           const sub = req.entry?.hostRequest?.subjectKind;
           if (sub === 'site') {
-            await this.store.answerBrowserOrigin(
+            outcome = await this.store.answerBrowserOrigin(
               this.sessionId, req.entryId, actionId === 'project' ? 'project' : (actionId === 'deny' ? 'deny' : 'session'));
           } else if (sub === 'app') {
-            await this.store.answerComputerApp(
+            outcome = await this.store.answerComputerApp(
               this.sessionId, req.entryId, actionId === 'always' ? 'always' : (actionId === 'deny' ? 'deny' : 'session'));
           } else {
-            await this.store.declineComputerSetup(this.sessionId, req.entryId);
+            outcome = await this.store.declineComputerSetup(this.sessionId, req.entryId);
           }
           break;
         }
         case 'suggestion':
           if (req.suggestion !== undefined) {
-            await this.store.answerWorkflowSuggestion(
+            outcome = await this.store.answerWorkflowSuggestion(
               this.sessionId,
               req.suggestion.id,
               actionId === 'start' ? 'start'
@@ -1253,11 +1424,16 @@ export struct RequestDock {
             req.entryId,
             actionId === 'confirm' ? 'confirm' : 'decline',
           );
+          outcome = {};
           break;
         default: break;
       }
-      this.onAnswered();
+      return outcome;
     });
+  }
+
+  private savePlanEdit(): void {
+    this.planEdit?.save(this.planOptionId, this.planFeedback, this.planKeepMode);
   }
 
   private planCardInSight(req: OpenRequest): boolean {
@@ -1275,10 +1451,9 @@ export struct RequestDock {
     }
     const optionId = this.planOptionId.length > 0 ? this.planOptionId : preferredPlanOptionId(perm.options);
     if (optionId.length === 0) return;
-    await this.runTracked(req.id, 'plan:build', async (): Promise<void> => {
+    await this.runTracked(req.id, 'plan:build', async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req);
-      await this.store.resolvePermission(this.sessionId, perm.requestId, optionId, undefined, this.check);
-      this.onAnswered();
+      return this.store.resolvePermission(this.sessionId, perm.requestId, optionId, undefined, this.permissionCheck());
     });
   }
 
@@ -1287,12 +1462,9 @@ export struct RequestDock {
     const fb = perm !== undefined ? planFeedbackOption(perm.options) : undefined;
     const trimmed = this.planFeedback.trim();
     if (!this.online || perm === undefined || fb === undefined || trimmed.length === 0) return;
-    await this.runTracked(req.id, 'plan:feedback', async (): Promise<void> => {
+    await this.runTracked(req.id, 'plan:feedback', async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, false);
-      await this.store.resolvePermission(this.sessionId, perm.requestId, fb.optionId, trimmed, this.check);
-      this.planKeepMode = false;
-      this.planFeedback = '';
-      this.onAnswered();
+      return this.store.resolvePermission(this.sessionId, perm.requestId, fb.optionId, trimmed, this.permissionCheck());
     });
   }
 
@@ -1304,33 +1476,34 @@ export struct RequestDock {
       this.dockError = requestStrings(this.lang).publisherHandleInvalid;
       return;
     }
-    await this.runTracked(req.id, `publish:${decision}`, async (): Promise<void> => {
+    await this.runTracked(req.id, `publish:${decision}`, async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, decision !== 'later');
       const vis = isNewMarketListing(pub) ? this.pubVisibility : undefined;
       const notes = isNewMarketVersion(pub) ? this.pubNotes : undefined;
       const handle = needsHandle ? this.pubHandle.trim().replace(/^@/, '') : undefined;
       await this.store.answerPublish(this.sessionId, pub.id, decision, vis, notes, handle);
-      this.onAnswered();
+      return {};
     });
   }
 
   private async submitReport(req: OpenRequest, send: boolean): Promise<void> {
     const rep = req.entry?.problemReport;
     if (!this.online || rep === undefined) return;
-    await this.runTracked(req.id, send ? 'report:send' : 'report:skip', async (): Promise<void> => {
+    await this.runTracked(req.id, send ? 'report:send' : 'report:skip', async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, send);
       if (send) {
         await this.store.submitProblemReport(this.sessionId, rep.id, rep.details || rep.title, rep.error);
-      } else {
-        await this.store.answerReportOutcome(this.sessionId, rep.id, { kind: 'skipped' });
+        return {};
       }
-      this.onAnswered();
+      return this.store.answerReportOutcome(this.sessionId, rep.id, { kind: 'skipped' });
     });
   }
 
   private async submitExtensionChange(req: OpenRequest, decision: ExtensionChangeDecision): Promise<void> {
     const entry = req.entry?.extensionChange;
     const reqId = req.id;
+    const sessionId = this.sessionId;
+    const key = this.shownKey();
     const curState = this.extAnswerStateFor(reqId);
     if (!this.online || this.busy || entry === undefined) return;
     if (!canSubmitExtensionChangeAnswer(entry, curState)) return;
@@ -1349,7 +1522,7 @@ export struct RequestDock {
     );
     try {
       const outcome = await this.store.answerExtensionChange(this.sessionId, req.entryId, decision, decision === 'confirm' ? ['allowedTools'] : undefined);
-      if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
+      if (this.sessionId === sessionId && this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
         const latest = this.extAnswerStateFor(reqId);
         this.extAnswerStates = withExtensionChangeAnswerState(
           this.extAnswerStates,
@@ -1357,13 +1530,13 @@ export struct RequestDock {
           applyExtensionChangeRpcOutcome(latest, outcome),
         );
       }
-      if (outcome.kind === 'ok' || outcome.kind === 'already_answered') {
+      if (!this.closed && this.shownKey() === key && (outcome.kind === 'ok' || outcome.kind === 'already_answered')) {
         this.onAnswered();
       }
     } catch (err) {
       const hostErr = err instanceof HostCallError ? err : undefined;
       const msg = err instanceof Error ? err.message : '';
-      if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
+      if (this.sessionId === sessionId && this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
         const failed = classifyExtensionChangeError(hostErr?.code, hostErr?.reason, msg);
         const latest = this.extAnswerStateFor(reqId);
         this.extAnswerStates = withExtensionChangeAnswerState(
@@ -1383,10 +1556,10 @@ export struct RequestDock {
     durationMinutes?: SshLeaseDurationMinutes,
   ): Promise<void> {
     if (!this.online) return;
-    await this.runTracked(req.id, `ssh_access:${decision}`, async (): Promise<void> => {
+    await this.runTracked(req.id, `ssh_access:${decision}`, async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, decision !== 'deny');
       await this.store.answerSshAccess(this.sessionId, req.entryId, decision, durationMinutes);
-      this.onAnswered();
+      return {};
     });
   }
 
@@ -1397,19 +1570,19 @@ export struct RequestDock {
     canaryAlias?: string,
   ): Promise<void> {
     if (!this.online) return;
-    await this.runTracked(req.id, `ssh_exec:${decision}`, async (): Promise<void> => {
+    await this.runTracked(req.id, `ssh_exec:${decision}`, async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, decision !== 'deny');
       await this.store.answerSshExec(this.sessionId, req.entryId, decision, canary, canaryAlias);
-      this.onAnswered();
+      return {};
     });
   }
 
   private async submitSshRollout(req: OpenRequest, decision: SshRolloutDecision): Promise<void> {
     if (!this.online) return;
-    await this.runTracked(req.id, `ssh_rollout:${decision}`, async (): Promise<void> => {
+    await this.runTracked(req.id, `ssh_rollout:${decision}`, async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, decision !== 'stop');
       await this.store.answerSshRollout(this.sessionId, req.entryId, decision);
-      this.onAnswered();
+      return {};
     });
   }
 
@@ -1420,10 +1593,10 @@ export struct RequestDock {
     note?: string,
   ): Promise<void> {
     if (!this.online) return;
-    await this.runTracked(req.id, `decision:${kind}`, async (): Promise<void> => {
+    await this.runTracked(req.id, `decision:${kind}`, async (): Promise<AnswerOutcome | undefined> => {
       this.confirmShown(req, kind !== 'none');
       await submitDecisionAnswer(this.store, this.hostId, this.sessionId, req.entryId, kind, optionId, note);
-      this.onAnswered();
+      return {};
     });
   }
 
@@ -1431,6 +1604,55 @@ export struct RequestDock {
     const req = this.current();
     if (req === undefined || req.kind !== 'decision' || req.entry === undefined) return undefined;
     return decisionEntryOf(req.entry);
+  }
+
+  /** Embedded docks can have no enclosing request sheet to present the comparison. */
+  private openComparison(entry: DecisionEntry, optionId: string): void {
+    if (this.onOpenDecisionCompare !== undefined) {
+      this.onOpenDecisionCompare(entry, optionId);
+      return;
+    }
+    const hostId = this.hostId;
+    const sessionId = this.sessionId;
+    const shown = JSON.stringify(entry);
+    if (JSON.stringify(this.currentDecisionEntry()) !== shown) return;
+    const check = this.check;
+    const answered = this.onAnswered;
+    this.comparison = {
+      hostId, sessionId, entry, optionId,
+      check: (id: string): void => {
+        if (this.comparison === undefined || !this.online || this.hostId !== hostId || this.sessionId !== sessionId ||
+          id !== entry.id || JSON.stringify(this.currentDecisionEntry()) !== shown) {
+          throw new AnswerNotShown('');
+        }
+        if (check !== undefined) check(id);
+      },
+      onAnswered: (): void => {
+        this.comparison = undefined;
+        answered();
+      },
+    };
+  }
+
+  @Builder
+  private CompareSheet() {
+    if (this.comparison !== undefined) {
+      DecisionCompareSheet({
+        store: this.store,
+        hostId: this.comparison.hostId,
+        fullSessionId: this.comparison.sessionId,
+        entry: this.comparison.entry,
+        initialOptionId: this.comparison.optionId,
+        online: this.online,
+        palette: this.approvalPalette(),
+        lang: this.lang,
+        textSizeIndex: this.textSizeIndex,
+        isDark: this.isDark,
+        check: this.comparison.check,
+        onDismiss: (): void => { this.comparison = undefined; },
+        onAnswered: this.comparison.onAnswered,
+      });
+    }
   }
 
   private botTargetGrantLevels(): BotGrantLevel[] {
@@ -1504,6 +1726,10 @@ export struct RequestDock {
   private lineFits(): boolean {
     const perm = this.current()?.entry?.permission;
     return this.showsPermissionLine() && perm !== undefined && permissionFitsLine(perm, this.folder);
+  }
+
+  private replyBelow(): boolean {
+    return replyStandsBelow(this.requests.length, (this.current()?.expiresAt ?? 0) > 0, this.lineFits(), this.textSizeIndex);
   }
 
   private mainAction(req: OpenRequest): DockActionSpec | undefined {
@@ -1614,6 +1840,7 @@ export struct RequestDock {
           .wordBreak(this.inSheet ? WordBreak.BREAK_ALL : WordBreak.NORMAL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
+          .opacity(this.titleOpacity)
           .onClick((): void => { if (this.showsPermissionLine()) this.setTargetOpen(!this.targetOpen()); });
 
         if (this.showsPermissionLine()) {
@@ -1665,12 +1892,13 @@ export struct RequestDock {
         } else if ((this.current()!.expiresAt ?? 0) > 0) {
           RequestCountdown({
             expiresAt: this.current()!.expiresAt ?? 0,
+            clockOffset: this.store.onPhoneClock(this.hostId, 0),
             closes: this.current()!.closesOnExpire,
             palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
           });
-        } else if (!this.hideReplyInstead) {
+        } else if (!this.hideReplyInstead && !this.replyBelow()) {
           Row({ space: 4 }) {
             YuyuIcon({ icon: 'keyboard', iconSize: 14, tint: this.approvalPalette().ink2 });
             Text(requestStrings(this.lang).replyInstead)
@@ -1744,13 +1972,25 @@ export struct RequestDock {
       if (this.inSheet && this.current()!.kind === 'plan' &&
         (this.current()!.entry?.permission?.plan?.markdown?.length ?? 0) > 0) {
         Scroll() {
-          MarkdownText({
-            blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
-            palette: this.approvalPalette(),
-            language: this.lang,
-            textSizeIndex: this.textSizeIndex,
-            onOpenArtifactLink: this.onOpenArtifactLink,
-          });
+          if (this.onOpenArtifactLink !== undefined) {
+            MarkdownText({
+              blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
+              palette: this.approvalPalette(),
+              language: this.lang,
+              textSizeIndex: this.textSizeIndex,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          } else {
+            HostMarkdownText({
+              store: this.store,
+              hostId: this.hostId,
+              blocks: parseMarkdown(this.current()!.entry!.permission!.plan!.markdown),
+              palette: this.approvalPalette(),
+              language: this.lang,
+              isDark: this.isDark,
+              textSizeIndex: this.textSizeIndex,
+            });
+          }
         }
         .width('100%')
         .constraintSize({ maxHeight: 160 })
@@ -1782,6 +2022,31 @@ export struct RequestDock {
             .width('100%');
         }
 
+        // Built anew for each request, so a finger already down on the last one's button answers nothing.
+        ForEach([this.shownKey()], (_id: string) => {
+          this.DockAnswers();
+        }, (id: string): string => id);
+
+        // Secondary Reply instead pill when pager or countdown took the top-right slot
+        if (!this.hideReplyInstead && this.replyBelow()) {
+          Row({ space: 5 }) {
+            YuyuIcon({ icon: 'keyboard', iconSize: 13, tint: this.approvalPalette().ink3 });
+            Text(requestStrings(this.lang).replyInstead)
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontColor(this.approvalPalette().ink3);
+          }
+          .padding({ top: 2, bottom: 2 })
+          .onClick((): void => this.onReplyInstead());
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center);
+  }
+
+  /** Everything that answers the request shown. */
+  @Builder
+  private DockAnswers() {
+      Column({ space: 10 }) {
         // Body & Actions by kind
         if (this.current()!.kind === 'plan' && this.current()!.entry?.permission !== undefined) {
           if (this.planKeepMode) {
@@ -1796,7 +2061,10 @@ export struct RequestDock {
               .borderRadius(11)
               .border({ width: 0.5, color: this.approvalPalette().line })
               .constraintSize({ minHeight: 48, maxHeight: 110 })
-              .onChange((val: string): void => { this.planFeedback = val; });
+              .onChange((val: string): void => {
+                this.planFeedback = val;
+                this.savePlanEdit();
+              });
 
             Row({ space: 8 }) {
               Button(requestStrings(this.lang).cancel)
@@ -1808,7 +2076,10 @@ export struct RequestDock {
                 .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(12)
                 .enabled(!this.isReqBusy(this.current()!.id))
-                .onClick((): void => { this.planKeepMode = false; });
+                .onClick((): void => {
+                  this.planKeepMode = false;
+                  this.savePlanEdit();
+                });
 
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 6 }) {
@@ -1851,7 +2122,10 @@ export struct RequestDock {
                         color: this.planOptionId === opt.optionId ? this.approvalPalette().control : this.approvalPalette().line,
                       })
                       .borderRadius(10)
-                      .onClick((): void => { this.planOptionId = opt.optionId; });
+                      .onClick((): void => {
+                        this.planOptionId = opt.optionId;
+                        this.savePlanEdit();
+                      });
                   }, (opt: PermissionOption): string => `${opt.optionId}-${opt.label}`);
                 }
                 .width('100%');
@@ -1908,7 +2182,10 @@ export struct RequestDock {
                 .border({ width: 0.5, color: this.approvalPalette().line })
                 .borderRadius(12)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id))
-                .onClick((): void => { this.planKeepMode = true; });
+                .onClick((): void => {
+                  this.planKeepMode = true;
+                  this.savePlanEdit();
+                });
             }
           }
         } else if (this.current()!.kind === 'publish' && this.current()!.entry?.marketPublish !== undefined) {
@@ -1943,6 +2220,7 @@ export struct RequestDock {
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.approvalPalette().ink3);
                 TextInput({ text: this.pubHandle, placeholder: 'handle' })
+                  .placeholderColor(this.approvalPalette().faint)
                   .fontSize(scaledFont(13.5, this.textSizeIndex))
                   .fontColor(this.approvalPalette().ink)
                   .backgroundColor(Color.Transparent)
@@ -1964,6 +2242,7 @@ export struct RequestDock {
                 text: this.pubNotes,
                 placeholder: requestStrings(this.lang).releaseNotesPlaceholder,
               })
+                .placeholderColor(this.approvalPalette().faint)
                 .fontSize(scaledFont(13, this.textSizeIndex))
                 .fontColor(this.approvalPalette().ink)
                 .backgroundColor(this.approvalPalette().card)
@@ -2133,6 +2412,7 @@ export struct RequestDock {
             palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
+            onReveal: (): void => this.pause.reveal(),
             onSubmit: (decision: SshExecDecision, canary?: boolean, canaryAlias?: string): void => {
               void this.submitSshExec(this.current()!, decision, canary, canaryAlias);
             },
@@ -2151,11 +2431,15 @@ export struct RequestDock {
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
             onOpenCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
-              this.onOpenDecisionCompare(decEntry, selectedOptionId);
+              this.openComparison(decEntry, selectedOptionId);
             },
             onSubmitDecision: (kind: DecisionAnswerKind, optionId?: string, note?: string): void => {
               void this.submitDecision(this.current()!, kind, optionId, note);
             },
+          })
+          .bindContentCover(this.comparison !== undefined, this.CompareSheet, {
+            onWillAppear: (): void => backSteps.notifyCover(),
+            onDisappear: (): void => { this.comparison = undefined; },
           });
         } else if (this.current()!.kind === 'ssh_rollout' && this.current()!.entry?.sshExec !== undefined) {
           SshRolloutDock({
@@ -2166,6 +2450,7 @@ export struct RequestDock {
             palette: this.approvalPalette(),
             lang: this.lang,
             textSizeIndex: this.textSizeIndex,
+            onReveal: (): void => this.pause.reveal(),
             onSubmit: (decision: SshRolloutDecision): void => {
               void this.submitSshRollout(this.current()!, decision);
             },
@@ -2199,18 +2484,18 @@ export struct RequestDock {
                 }, (p: string, idx: number): string => `fa-dock-${idx}-${p}`);
               }
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().control });
+                YuyuIcon({ icon: 'computer', iconSize: 13, tint: this.approvalPalette().ink2 });
                 Text(requestStrings(this.lang).fileAccessAway
                   .replace('{host}', this.hostName.length > 0 ? this.hostName : requestStrings(this.lang).fileAccessThisMac))
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.approvalPalette().control)
+                  .fontColor(this.approvalPalette().ink2)
                   .layoutWeight(1);
               }
               .width('100%')
               .padding({ left: 9, right: 9, top: 7, bottom: 7 })
               .borderRadius(10)
-              .backgroundColor(this.approvalPalette().controlTint)
+              .backgroundColor(this.approvalPalette().subtle)
               .alignItems(VerticalAlign.Center);
             }
             .width('100%')
@@ -2309,7 +2594,18 @@ export struct RequestDock {
               textSizeIndex: this.textSizeIndex,
             });
           } else if (this.current()!.kind === 'bot_target_access' && this.current()!.entry?.botTargetAccess !== undefined) {
-            if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
+            if (this.current()!.entry!.botTargetAccess!.unregisterProjectOnly === true) {
+              Scroll() {
+                Text(botRemovalDetails(this.current()!.entry!.botTargetAccess!, this.lang))
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontColor(this.approvalPalette().ink2)
+                  .wordBreak(WordBreak.BREAK_ALL)
+                  .width('100%');
+              }
+              .width('100%')
+              .constraintSize({ maxHeight: 260 })
+              .scrollBar(BarState.Auto);
+            } else if (this.current()!.entry!.botTargetAccess!.handoff !== undefined) {
               Column({ space: 6 }) {
                 Text(`${visibleText(this.current()!.entry!.botTargetAccess!.botName)} → ${visibleText(handoffTargetDisplay(this.current()!.entry!.botTargetAccess!.handoff!))}`)
                   .fontSize(scaledFont(12, this.textSizeIndex))
@@ -2391,26 +2687,21 @@ export struct RequestDock {
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
                     .fontColor(this.approvalPalette().ink3)
                     .alignSelf(ItemAlign.Start);
-                  Row({ space: 4 }) {
-                    ForEach(this.botTargetGrantLevels(), (lvl: BotGrantLevel) => {
-                      Text(grantLevelTitle(lvl, this.lang))
-                        .layoutWeight(1)
-                        .textAlign(TextAlign.Center)
-                        .fontSize(scaledFont(12, this.textSizeIndex))
-                        .fontWeight(this.botGrantLevel === lvl ? FontWeight.Medium : FontWeight.Normal)
-                        .fontColor(this.botGrantLevel === lvl ? this.approvalPalette().ink : this.approvalPalette().ink3)
-                        .padding({ top: 5, bottom: 5, left: 4, right: 4 })
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .borderRadius(8)
-                        .backgroundColor(this.botGrantLevel === lvl ? this.approvalPalette().card : Color.Transparent)
-                        .onClick((): void => { this.botGrantLevel = lvl; });
-                    }, (lvl: BotGrantLevel): string => lvl);
-                  }
-                  .width('100%')
-                  .padding(3)
-                  .borderRadius(10)
-                  .backgroundColor(this.approvalPalette().subtle);
+                  BotGrantLevelPicker({
+                    levels: this.botTargetGrantLevels(),
+                    selected: this.botGrantLevel,
+                    palette: this.approvalPalette(),
+                    lang: this.lang,
+                    textSizeIndex: this.textSizeIndex,
+                    tray: true,
+                    radius: 8,
+                    gap: 4,
+                    baseFontSize: 12,
+                    vPadding: 5,
+                    hPadding: 4,
+                    useFullTitle: true,
+                    onSelect: (lvl: BotGrantLevel): void => { this.botGrantLevel = lvl; },
+                  });
                 }
               }
               .width('100%');
@@ -2631,17 +2922,17 @@ export struct RequestDock {
                           .fontSize(scaledFont(10.5, this.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(gl.grant.kind === 'mcp_tool'
-                            ? this.approvalPalette().control
+                            ? this.approvalPalette().ink2
                             : (gl.grant.kind === 'ssh'
-                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).ink
-                              : grantLevelTone(gl.grant.level, this.approvalPalette()).ink))
+                              ? botSshTone(gl.grant.level, this.approvalPalette()).ink
+                              : botGrantTone(gl.grant.level, this.approvalPalette()).ink))
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(999)
                           .backgroundColor(gl.grant.kind === 'mcp_tool'
-                            ? this.approvalPalette().controlTint
+                            ? this.approvalPalette().subtle
                             : (gl.grant.kind === 'ssh'
-                              ? sshLevelTone(gl.grant.level, this.approvalPalette()).tint
-                              : grantLevelTone(gl.grant.level, this.approvalPalette()).tint));
+                              ? botSshTone(gl.grant.level, this.approvalPalette()).tint
+                              : botGrantTone(gl.grant.level, this.approvalPalette()).tint));
                       }
                       .width('100%')
                       .alignItems(VerticalAlign.Top);
@@ -2856,10 +3147,17 @@ export struct RequestDock {
             .borderRadius(11);
           }
 
+          if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.purpose === 'start') {
+            Text(returnCopy(this.lang).beside)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .lineHeight(scaledFont(18, this.textSizeIndex))
+              .fontColor(this.approvalPalette().ink2)
+              .width('100%');
+          }
           // Standard DockActions (primary bar + secondary row + extra options)
           if (this.current()!.kind === 'suggestion' && this.current()!.suggestion?.answer.kind === 'starting') {
             Row({ space: 8 }) {
-              TurnDots({ phase: 'chase', color: this.approvalPalette().control, dotGridSize: 16 });
+              TurnDots({ phase: 'chase', color: this.approvalPalette().ink3, dotGridSize: 16 });
               Text(requestStrings(this.lang).workflowStarting)
                 .fontSize(scaledFont(13.5, this.textSizeIndex))
                 .fontColor(this.approvalPalette().ink2);
@@ -3029,21 +3327,11 @@ export struct RequestDock {
             .width('100%');
           }
         }
-
-        // Secondary Reply instead pill when pager or countdown took the top-right slot
-        if (!this.hideReplyInstead && (this.requests.length > 1 || (this.current()!.expiresAt ?? 0) > 0)) {
-          Row({ space: 5 }) {
-            YuyuIcon({ icon: 'keyboard', iconSize: 13, tint: this.approvalPalette().ink3 });
-            Text(requestStrings(this.lang).replyInstead)
-              .fontSize(scaledFont(12, this.textSizeIndex))
-              .fontColor(this.approvalPalette().ink3);
-          }
-          .padding({ top: 2, bottom: 2 })
-          .onClick((): void => this.onReplyInstead());
-        }
       }
       .width('100%')
-      .alignItems(HorizontalAlign.Center);
+      .enabled(!this.answersWait)
+      .opacity(this.answersWait ? ANSWER_WAIT_OPACITY : 1)
+      .onAreaChange((): void => this.pause.buttonsMoved());
   }
 
   private activeExtensionChangeEntry(): ExtensionChangeEntry | undefined {
@@ -3058,7 +3346,12 @@ export struct RequestDock {
 
   build() {
     if (this.current() !== undefined) {
-      if (this.inSheet) {
+      if (this.flat) {
+        Column() {
+          this.DockBody();
+        }
+        .width('100%');
+      } else if (this.inSheet) {
         Column() {
           this.DockBody();
         }

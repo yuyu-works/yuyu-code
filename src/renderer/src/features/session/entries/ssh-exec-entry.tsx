@@ -209,6 +209,7 @@ export function SshExecApprovalCard({
   const hiddenDetected =
     hasMarkedHiddenLines(entry.command) ||
     hasMarkedHidden(
+      hostLabel,
       ...entry.targets.flatMap((target) => [
         sshServerDisplayName(target),
         target.endpoint,
@@ -267,10 +268,13 @@ export function SshExecApprovalCard({
                   )}
                 </div>
                 <p className="text-[calc(12px*var(--ui-scale))] text-secondary">
-                  {t('ssh.exec.subtitle', { agent: agentName, host: hostLabel ?? 'localhost' })}
+                  {t('ssh.exec.subtitle', {
+                    agent: agentName,
+                    host: markHidden(hostLabel ?? 'localhost'),
+                  })}
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-attention">
                 {t('status.needsApproval')}
               </span>
             </div>
@@ -588,7 +592,7 @@ function SshCanaryReviewCard({
                 })}
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-(--warning-tint) px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-(--attention)">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--attention)_8%,var(--bg-surface))] px-2.5 py-0.5 text-[calc(11px*var(--ui-scale))] font-medium text-attention">
               {t('status.needsApproval')}
             </span>
           </div>

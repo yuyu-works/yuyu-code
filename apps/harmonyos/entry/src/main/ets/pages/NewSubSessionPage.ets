@@ -1,8 +1,8 @@
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
-import { isBooleanOption, picksFullAccess, resolveSessionProviderModelLabel, startConfigOptions, startValues } from '@yuyu/kit';
-import type { BoundModelProvider, HostSummary, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
+import { isBooleanOption, picksFullAccess, startConfigOptions, startValues } from '@yuyu/kit';
+import type { BoundModelProvider, HostSummary, ModelWords, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
 import { AgentBubble } from '../components/AgentMark';
 import { formatClockTime } from '../components/HomeTreeRows';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -114,16 +114,8 @@ export struct NewSubSessionPage {
     return this.isOfficialDisabled() && this.effectiveProvider() === null && this.boundProviders().length === 0;
   }
 
-  private activeProviderName(): string {
-    const prov = this.effectiveProvider();
-    if (prov === null) return '';
-    return this.store.providerForHost(this.hostId(), prov.providerId)?.name ?? prov.providerId;
-  }
-
-  private activeProviderModelName(): string {
-    const prov = this.effectiveProvider();
-    if (prov === null) return '';
-    return resolveSessionProviderModelLabel(prov, this.store.providersForHost(this.hostId()));
+  private chosenModelWords(): ModelWords | null {
+    return this.store.chosenModelWords(this.hostId(), this.agentId(), this.effectiveProvider(), this.config());
   }
 
   private async pick(key: string, value: string | boolean): Promise<void> {
@@ -280,13 +272,20 @@ export struct NewSubSessionPage {
         }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
         NewSessionComposer({
           parent: this.parent(), text: this.prompt, items: this.items, canAttach: this.canAttach(),
+          draftHost: this.hostId(), draftOwner: this.parentId,
+          readUnsupported: this.store.draftImageUnsupported[this.hostId()] === true,
+          readDraftImage: (host: string, id: string, open: () => boolean): Promise<string | undefined> => {
+            const draft = this.draft;
+            if (!draft) return Promise.resolve(undefined);
+            return this.store.readDraftImage(this.parentId, host, id,
+              (): boolean => this.visible && draft === this.draft && open(), draft);
+          },
           returnToSend: this.store.returnToSend,
           enabledState: this.canStart(), starting: this.starting, host: this.host(),
           project: this.store.projectFor(this.hostId(), this.parent()?.projectPath ?? ''),
           agents: this.agents(), agentId: this.agentId(), config: this.config(),
           activeProvider: this.effectiveProvider(),
-          activeProviderName: this.activeProviderName(),
-          activeProviderModelName: this.activeProviderModelName(),
+          modelWords: this.chosenModelWords(),
           officialDisabled: this.isOfficialDisabled(),
           hasUsableProvider: this.boundProviders().length > 0,
           openCard: this.card,

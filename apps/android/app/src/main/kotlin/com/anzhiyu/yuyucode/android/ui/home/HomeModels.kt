@@ -28,14 +28,18 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HOME_TREE_ROWS_SHOWN
 import com.anzhiyu.yuyucode.kit.model.HomeSortableProject
 import com.anzhiyu.yuyucode.kit.model.LastTurn
+import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionOrder
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSort
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import com.anzhiyu.yuyucode.kit.model.StepState
+import com.anzhiyu.yuyucode.kit.model.StepLook
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
+import com.anzhiyu.yuyucode.kit.model.inWorkflowHistory
 import com.anzhiyu.yuyucode.kit.model.limitHomeTreeRows
+import com.anzhiyu.yuyucode.kit.model.look
+import com.anzhiyu.yuyucode.kit.model.pairedWorkflows
 import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.Instant
 import java.time.LocalTime
@@ -172,6 +176,10 @@ internal data class HomeProject(
     val project: Project?,
     /** Top-level sessions & tasks ordered latest activity first. */
     val nodes: List<HomeNode>,
+    /** Whether this project had any live nodes before pinned items were lifted into Pinned. */
+    val hasUnliftedNodes: Boolean = nodes.isNotEmpty(),
+    /** Its workflows that were stopped, or whose result went back, the latest first. */
+    val history: List<TaskSummary> = emptyList(),
 ) {
     val id: String = "${host.id}/${project?.path ?: ":none"}"
 
@@ -180,14 +188,43 @@ internal data class HomeProject(
     /** 用于排序比较的纯文本名称（无项目返回空串，由 `isNoProject` 决定归位）。 */
     val sortName: String get() = project?.name.orEmpty()
 
-    /** Whether this project is pinned on its computer. */
-    val isPinned: Boolean get() = project?.pinnedAt != null
+    /** Pin timestamp (ms) for this project or No project; null when unpinned. */
+    val pinnedAt: Double? get() = if (project != null) project.pinnedAt else hostState.noProject?.pinnedAt
+
+    /** Pin scope (`"sidebar"` for global; absent/other means on its computer). */
+    val pinScope: PinScope? get() = if (project != null) project.pinScope else hostState.noProject?.pinScope
+
+    /** Whether this project (or No project) is pinned at any place. */
+    val isPinned: Boolean get() = pinnedAt != null
+
+    /** Whether this project (or No project) is pinned globally in Pinned. */
+    val isPinnedGlobally: Boolean get() = pinnedAt != null && pinScope == PinScope.SIDEBAR
+
+    /** Whether this project (or No project) is pinned on its computer. */
+    val isPinnedOnComputer: Boolean get() = pinnedAt != null && pinScope != PinScope.SIDEBAR
+
+    /** Returns a copy excluding sessions/tasks already lifted into Pinned or computer-pinned. */
+    fun withoutNodes(liftedNodeKeys: Set<String>): HomeProject {
+        if (liftedNodeKeys.isEmpty() || nodes.none { it.stableListKey in liftedNodeKeys }) return this
+        return copy(
+            nodes = nodes.filterNot { it.stableListKey in liftedNodeKeys },
+            hasUnliftedNodes = hasUnliftedNodes,
+        )
+    }
 
     /** Archived session count for this project (or No project). */
     val archivedCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        val path = project?.path
-        hostState.archivedSessions.count { s ->
-            if (path != null) !s.scratch && s.projectPath == path else s.scratch
+        val currentProject = project
+        if (currentProject == null) {
+            hostState.archivedSessions.count { it.scratch }
+        } else {
+            val ownedKeys = projectOwnedNormalizedPathKeys(currentProject)
+            hostState.archivedSessions.count { s ->
+                !s.scratch && (
+                    normalizeProjectPathKey(s.projectPath) in ownedKeys ||
+                        (s.projectOwner?.let { normalizeProjectPathKey(it) in ownedKeys } == true)
+                    )
+            }
         }
     }
 
@@ -196,8 +233,8 @@ internal data class HomeProject(
         get() = (if (project == null) hostState.noProject?.sessionSort else project.sessionSort)
             ?: SessionSort.ACTIVITY
 
-    /** 是否尚无任何会话（用于「显示/隐藏空项目」过滤）。 */
-    val isEmptyProject: Boolean get() = project != null && nodes.isEmpty()
+    /** Whether this project has no active sessions or tasks (used by Show/Hide empty projects). */
+    val isEmptyProject: Boolean get() = project != null && !hasUnliftedNodes && history.isEmpty()
 
     /** 构造供 `HomeProjectSorter` 使用的轻量排序描述符（按需惰性缓存）。 */
     val sortable: HomeSortableProject by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -316,13 +353,16 @@ internal data class HomeProject(
         val order = if (project == null) hostState.noProject?.sessionOrder else project.sessionOrder
         val pinnedSort = hostState.noProject?.pinnedSessionSort ?: SessionSort.PIN
         val pinnedOrder = hostState.noProject?.pinnedSessionOrder
-        ProjectSessionOrder.groups(
+        val groups = ProjectSessionOrder.groups(
             items = nodes,
             sort = sort,
             order = order,
             pinnedSort = pinnedSort,
             pinnedOrder = pinnedOrder,
-        ).flatMap { it.items }
+        )
+        val ordered = groups.flatMap { it.items }
+        if (sort == SessionSort.CUSTOM) ordered
+        else pairedWorkflows(ordered, { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } })
     }
 
     /** 展开树模式按 5 条截断 + waiting/running 保活规则筛出的可见子会话列表（惰性缓存）。 */
@@ -365,31 +405,136 @@ internal data class HomeProject(
             state: HostUiState,
             tree: List<HomeNode>,
         ): List<HomeProject> {
-            val byPath = HashMap<String, MutableList<HomeNode>>()
-            val scratch = mutableListOf<HomeNode>()
-            for (node in tree) {
-                if (node.scratch) scratch.add(node)
-                else byPath.getOrPut(node.projectPath) { mutableListOf() }.add(node)
+            val activeProjects = LazyListKeyUtils.deduplicateByKey(
+                state.projects.filter { it.archivedAt == null },
+            ) { normalizeProjectPathKey(it.path).ifEmpty { it.path } }
+
+            // Map every normalized folder path to its owning active project's primary path:
+            // primary paths take precedence, followed by explicit extra folders, then discovered repos.
+            val ownerByNormPath = HashMap<String, String>(activeProjects.size * 2)
+            for (project in activeProjects) {
+                val key = normalizeProjectPathKey(project.path)
+                if (key.isNotEmpty()) ownerByNormPath[key] = project.path
             }
-            val out = ArrayList<HomeProject>(state.projects.size + 1)
-            if (scratch.isNotEmpty()) {
+            for (project in activeProjects) {
+                for (folder in project.folders.orEmpty()) {
+                    val key = normalizeProjectPathKey(folder)
+                    if (key.isNotEmpty()) ownerByNormPath.putIfAbsent(key, project.path)
+                }
+            }
+            for (project in activeProjects) {
+                for (repo in project.repositories.orEmpty()) {
+                    val key = normalizeProjectPathKey(repo.path)
+                    if (key.isNotEmpty()) ownerByNormPath.putIfAbsent(key, project.path)
+                }
+            }
+
+            // Retain metadata for archived projects so live unarchived sessions still resolve their name/icon.
+            val archivedByNormPath = HashMap<String, Project>()
+            for (project in state.projects) {
+                if (project.archivedAt == null) continue
+                val key = normalizeProjectPathKey(project.path)
+                if (key.isNotEmpty()) archivedByNormPath.putIfAbsent(key, project)
+                for (folder in project.folders.orEmpty()) {
+                    val fKey = normalizeProjectPathKey(folder)
+                    if (fKey.isNotEmpty()) archivedByNormPath.putIfAbsent(fKey, project)
+                }
+            }
+
+            val byPath = HashMap<String, MutableList<HomeNode>>()
+            val unmatchedByNormKey = LinkedHashMap<String, Pair<String, MutableList<HomeNode>>>()
+            val scratch = mutableListOf<HomeNode>()
+            val sessions = state.sessions.associateBy { it.id }
+            for (node in tree) {
+                if (node.scratch) {
+                    scratch.add(node)
+                    continue
+                }
+                val source = sessions[node.task?.from?.sessionId]
+                val path = source?.projectPath ?: node.projectPath
+                val projectOwner = source?.projectOwner ?: node.projectOwner
+                val normPath = normalizeProjectPathKey(path)
+                val normOwner = projectOwner?.let { normalizeProjectPathKey(it) }.orEmpty()
+                val ownerPrimaryPath = ownerByNormPath[normPath] ?: ownerByNormPath[normOwner]
+                if (ownerPrimaryPath != null) {
+                    byPath.getOrPut(ownerPrimaryPath) { mutableListOf() }.add(node)
+                } else {
+                    val preferredRaw = projectOwner?.takeIf { it.isNotBlank() }
+                        ?: path.takeIf { it.isNotBlank() }
+                    val fallbackNormKey = normOwner.ifEmpty { normPath }
+                    if (preferredRaw != null && fallbackNormKey.isNotEmpty()) {
+                        val bucket = unmatchedByNormKey.getOrPut(fallbackNormKey) {
+                            preferredRaw to mutableListOf()
+                        }
+                        bucket.second.add(node)
+                    } else {
+                        scratch.add(node)
+                    }
+                }
+            }
+
+            // While projects.list is loading, keep the record with its conversation's fallback row. That of an
+            // archived project stays with the project, out of sight, also while no row stands for it.
+            val history = state.tasks.filter { it.archivedAt == null && it.inWorkflowHistory(sessions) }
+                .sortedByDescending { it.endedAt ?: it.updatedAt }.groupBy { task ->
+                    val source = sessions[task.from?.sessionId]
+                    if (source?.scratch == true) return@groupBy null
+                    val path = normalizeProjectPathKey(source?.projectPath ?: task.projectPath)
+                    val owner = source?.projectOwner?.let(::normalizeProjectPathKey).orEmpty()
+                    ownerByNormPath[path] ?: ownerByNormPath[owner] ?: unmatchedByNormKey[owner.ifEmpty { path }]?.first
+                        ?: (archivedByNormPath[path] ?: archivedByNormPath[owner])?.path
+                }
+            fun ordered(nodes: List<HomeNode>) = pairedWorkflows(
+                nodes.sortedWith(latestFirst), { it.parentId }, { it.task?.takeIf { task -> task.pinnedAt == null } },
+            )
+            val out = ArrayList<HomeProject>(activeProjects.size + unmatchedByNormKey.size + 1)
+            if (scratch.isNotEmpty() || history.containsKey(null) || state.noProject?.pinnedAt != null) {
                 out.add(
                     HomeProject(
                         host = host,
                         hostState = state,
                         project = null,
-                        nodes = scratch.sortedWith(latestFirst),
+                        nodes = ordered(scratch),
+                        history = history[null].orEmpty(),
                     ),
                 )
             }
-            val activeProjects = LazyListKeyUtils.deduplicateByKey(
-                state.projects.filter { it.archivedAt == null },
-            ) { it.path }
             val pinned = orderPinnedProjects(activeProjects, state.noProject?.pinnedProjectOrder.orEmpty())
             val unpinned = activeProjects.filter { it.pinnedAt == null }
             for (project in pinned + unpinned) {
-                val list = byPath[project.path].orEmpty().sortedWith(latestFirst)
-                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list))
+                val list = ordered(byPath[project.path].orEmpty())
+                out.add(HomeProject(host = host, hostState = state, project = project, nodes = list, history = history[project.path].orEmpty()))
+            }
+
+            // Include fallback rows for live non-scratch sessions whose project is not yet in
+            // active projects (e.g. sessions arrived before projects.list, or unregistered folder),
+            // keeping Home consistent with the computer's All sessions list.
+            if (unmatchedByNormKey.isNotEmpty()) {
+                val fallbacks = unmatchedByNormKey.entries.map { (normKey, entry) ->
+                    val (rawPath, nodes) = entry
+                    val sortedNodes = ordered(nodes)
+                    val archivedMatch = archivedByNormPath[normKey]
+                    val fallbackProject = if (archivedMatch != null) {
+                        archivedMatch.copy(archivedAt = null)
+                    } else {
+                        Project(
+                            path = rawPath,
+                            name = state.projectName(rawPath),
+                            lastOpenedAt = sortedNodes.firstOrNull()?.updatedAt ?: 0.0,
+                        )
+                    }
+                    HomeProject(
+                        host = host,
+                        hostState = state,
+                        project = fallbackProject,
+                        nodes = sortedNodes,
+                        history = history[rawPath].orEmpty(),
+                    )
+                }.sortedWith(
+                    compareByDescending<HomeProject> { it.updatedAt }
+                        .thenBy { it.project?.path.orEmpty() },
+                )
+                out.addAll(fallbacks)
             }
             return out
         }
@@ -412,6 +557,42 @@ internal data class HomeProject(
             if (a.updatedAt != b.updatedAt) b.updatedAt.compareTo(a.updatedAt) else a.id.compareTo(b.id)
         }
     }
+}
+
+/**
+ * Normalizes a POSIX or Windows project path for cross-field matching (`project.path`,
+ * `project.folders`, `project.repositories`, `session.projectPath`, and `session.projectOwner`).
+ */
+internal fun normalizeProjectPathKey(path: String): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return ""
+    val isWindows = (trimmed.length >= 2 && trimmed[1] == ':' && trimmed[0].isLetter()) ||
+        trimmed.startsWith("\\\\") ||
+        ('\\' in trimmed && !trimmed.startsWith("/"))
+    if (isWindows) {
+        val unified = trimmed.replace('\\', '/')
+        val collapsed = unified.trimEnd('/')
+        val base = when {
+            collapsed.length == 2 && collapsed[1] == ':' -> "$collapsed/"
+            collapsed.isEmpty() -> "/"
+            else -> collapsed
+        }
+        return base.lowercase(Locale.ROOT)
+    }
+    val collapsed = trimmed.trimEnd('/')
+    return collapsed.ifEmpty { "/" }
+}
+
+private fun projectOwnedNormalizedPathKeys(project: Project): Set<String> {
+    val keys = HashSet<String>()
+    normalizeProjectPathKey(project.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+    for (folder in project.folders.orEmpty()) {
+        normalizeProjectPathKey(folder).takeIf { it.isNotEmpty() }?.let(keys::add)
+    }
+    for (repo in project.repositories.orEmpty()) {
+        normalizeProjectPathKey(repo.path).takeIf { it.isNotEmpty() }?.let(keys::add)
+    }
+    return keys
 }
 
 internal val HomeNode.waitingTitle: String
@@ -492,20 +673,16 @@ internal fun greetingForNow(name: String?): String {
     return YuyuStrings.tf("%@, %@", base, clean)
 }
 
-internal fun TaskSummary.toSegmentStates(): List<SegmentStepState> =
-    if (steps.isEmpty()) {
-        listOf(SegmentStepState.Pending)
-    } else {
-        steps.map { step ->
-            when (step.state) {
-                StepState.DONE -> SegmentStepState.Done
-                StepState.RUNNING -> SegmentStepState.Running
-                StepState.NEEDS_YOU -> SegmentStepState.Waiting
-                StepState.ERROR -> SegmentStepState.Failed
-                StepState.WAITING, StepState.NOT_REACHED, StepState.UNKNOWN -> SegmentStepState.Pending
-            }
-        }
+/** [away] is a computer out of reach, whose step at work may have moved on. */
+internal fun TaskSummary.toSegmentStates(away: Boolean = false): List<SegmentStepState> = steps.map { step ->
+    when (look(step, away)) {
+        StepLook.DONE -> SegmentStepState.Done
+        StepLook.NOW -> SegmentStepState.Running
+        StepLook.WAIT -> SegmentStepState.Waiting
+        StepLook.STUCK -> SegmentStepState.Failed
+        StepLook.UNSEEN, StepLook.CUT, StepLook.AHEAD -> SegmentStepState.Pending
     }
+}
 
 private val RELATIVE_CLOCK_TIME_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm", Locale.US)

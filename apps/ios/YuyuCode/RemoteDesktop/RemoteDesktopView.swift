@@ -81,7 +81,7 @@ struct RemoteDesktopView: View {
       stream.networkChanged()
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
-      if stream.pendingNodeName != nil { disconnectAndClose() }
+      if stream.nodePrompt != nil { disconnectAndClose() }
     }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
@@ -332,7 +332,15 @@ struct RemoteDesktopView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
       }
 
-      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd {
+      if stream.privacy.warns {
+        notice(
+          Text("Couldn’t cover \(host.displayName)’s screen. People nearby can still see it.", tableName: "Yuyu"),
+          icon: .alert, tint: Self.warning
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
+      }
+
+      if let sent = stream.notice, !stream.phase.isEnded || sent.code.staysAfterEnd || sent.isReturnFailure {
         notice(Text(verbatim: noticeText(sent)), icon: .alert, tint: Self.warning) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -353,6 +361,7 @@ struct RemoteDesktopView: View {
     .frame(width: max(0, width), alignment: .top)
     .offset(x: room.minX, y: top)
     .animation(motion, value: stream.agentOperator?.sessionId)
+    .animation(motion, value: stream.privacy.warns)
     .animation(motion, value: stream.notice?.id)
     .animation(motion, value: rotationRefused)
   }
@@ -400,7 +409,7 @@ struct RemoteDesktopView: View {
 
   private var showsRouteCard: Bool {
     if case .restricted = stream.phase { return true }
-    return stream.pendingNodeName != nil
+    return stream.nodePrompt != nil
   }
 
   private func stateOverlay(_ layout: RemoteDesktopLayout) -> some View {
@@ -423,8 +432,8 @@ struct RemoteDesktopView: View {
   }
 
   @ViewBuilder private var stateContent: some View {
-    if let name = stream.pendingNodeName {
-      nodeConsent(name: name)
+    if let prompt = stream.nodePrompt {
+      nodeConsent(prompt)
     } else if stream.isWaitingForHost && !showsRouteCard {
       progress(Text(verbatim: host.statusLabel))
     } else {
@@ -472,12 +481,12 @@ struct RemoteDesktopView: View {
       .multilineTextAlignment(.center)
   }
 
-  private func nodeConsent(name: String) -> some View {
+  private func nodeConsent(_ prompt: RemoteDesktopStream.NodePrompt) -> some View {
     VStack(spacing: 12) {
       Image(icon: .shieldCheck)
         .font(Typography.icon(26, .semibold))
         .foregroundStyle(Palette.switchOn)
-      Text("Use \(name) for Remote Desktop?", tableName: "Yuyu")
+      Text("Use \(prompt.name) for Remote Desktop?", tableName: "Yuyu")
         .font(Typography.scaled(16, .semibold, relativeTo: .subheadline))
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
@@ -492,8 +501,10 @@ struct RemoteDesktopView: View {
       .foregroundStyle(.white.opacity(0.85))
       .fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 12) {
-        cardButton(Text("Don’t use")) { stream.declineNode() }
-        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) { stream.resolveNodeApproval(true) }
+        cardButton(Text("Don’t use")) { stream.answerNodePrompt(prompt, accepted: false) }
+        cardButton(Text("Use node", tableName: "Yuyu"), prominent: true) {
+          stream.answerNodePrompt(prompt, accepted: true)
+        }
       }
     }
   }
@@ -584,7 +595,13 @@ struct RemoteDesktopView: View {
     }
   }
 
-  private func endedButtons(retryLabel: LocalizedStringKey) -> some View {
+  @ViewBuilder private func endedButtons(retryLabel: LocalizedStringKey) -> some View {
+    if let previous = stream.previousNode {
+      stateText(Text("Couldn’t switch nodes.", tableName: "Yuyu"))
+      if stream.availableNodes.contains(where: { $0.sameRoute(as: previous) }) {
+        cardButton(Text("Return to \(previous.name)", tableName: "Yuyu")) { stream.returnToPreviousNode() }
+      }
+    }
     HStack(spacing: 12) {
       cardButton(Text("Close"), action: disconnectAndClose)
       cardButton(Text(retryLabel), prominent: true) { stream.reconnect(bypassBackoff: true) }
@@ -596,11 +613,11 @@ struct RemoteDesktopView: View {
     Button(action: action) {
       name
         .font(.desktop(14.5, .semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(prominent ? Palette.onFill : .white)
         .multilineTextAlignment(.center)
         .padding(.horizontal, 18)
         .frame(minWidth: 88, minHeight: RemoteDesktopLayout.touch)
-        .background(prominent ? Palette.switchOn : .white.opacity(0.14), in: Capsule())
+        .background(prominent ? Palette.control : .white.opacity(0.14), in: Capsule())
         .contentShape(Capsule())
     }
     .buttonStyle(RemoteDesktopPressStyle())
@@ -654,7 +671,8 @@ struct RemoteDesktopView: View {
     case .unknown where !notice.isOwn:
       return String(
         localized: "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.")
-    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .displayReady, .unknown:
+    case .uipiCleared, .screenSaverCleared, .screenUnlocked, .displayReady, .privacyCovered, .privacyUncovered,
+      .unknown:
       return notice.message.isEmpty ? notice.rawCode : notice.message
     }
   }

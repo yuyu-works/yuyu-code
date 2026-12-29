@@ -245,3 +245,143 @@ html[data-overlay] body {
     transition: none !important;
   }
 }
+
+/* A nonactivating panel beside System Settings. The OS draws the window shadow. */
+.kcp {
+  @apply rounded-dialog bg-raised text-small;
+  padding: 11px 12px 12px;
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 0.5px var(--border-strong);
+}
+.kcp header,
+.kcp-status,
+.kcp-screen,
+.kcp-tile {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.kcp header {
+  padding-left: 2px;
+}
+.kcp h1 {
+  @apply text-label font-semibold;
+  color: var(--text-primary);
+  flex: 1;
+}
+.kcp button {
+  @apply grid size-6 place-items-center rounded-tile;
+  margin-right: -3px;
+  cursor: pointer;
+}
+.kcp button:hover {
+  background: var(--bg-hover);
+}
+.kcp button:active {
+  background: var(--bg-selected);
+}
+.kcp button:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus);
+}
+.kcp-up {
+  color: var(--focus);
+}
+.kcp-tile,
+.kcp-icon {
+  @apply rounded-card;
+  cursor: grab;
+  flex: none;
+}
+.kcp-tile {
+  @apply text-sm font-semibold;
+  gap: 10px;
+  height: 46px;
+  margin-top: 7px;
+  padding-inline: 12px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--bg-raised) 94%, var(--on-fill));
+  box-shadow:
+    inset 0 0 0 0.5px var(--border-strong),
+    var(--elevation-card);
+}
+.kcp-tile b {
+  font-weight: var(--weight-semibold);
+}
+.kcp img {
+  transform: scale(0.86);
+  filter: drop-shadow(0 1px 2px var(--border-strong));
+}
+.kcp-tile svg {
+  color: var(--text-tertiary);
+}
+.kcp-tile:hover {
+  box-shadow:
+    inset 0 0 0 0.5px var(--border-strong),
+    var(--elevation-float);
+}
+.kcp [data-dragging] {
+  background: var(--bg-hover);
+  box-shadow: none;
+  outline: 1px dashed var(--border-strong);
+  outline-offset: -1px;
+}
+.kcp [data-dragging] > * {
+  opacity: 0;
+}
+.kcp-drag p,
+.kcp > p {
+  margin-top: 8px;
+  padding-inline: 2px;
+}
+.kcp-screen {
+  gap: 11px;
+  margin-top: 6px;
+}
+.kcp ol {
+  @apply text-group;
+  margin: 5px 0 0 2px;
+  color: var(--text-primary);
+}
+.kcp li {
+  display: flex;
+  gap: 9px;
+  padding-top: 4px;
+}
+.kcp li span {
+  flex: none;
+  width: 9px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+.kcp-status {
+  gap: 9px;
+  min-height: 34px;
+  padding-inline: 2px;
+}
+.kcp-status svg {
+  color: var(--success);
+}
+.kcp-spin {
+  @apply size-4 rounded-full border-2;
+  border-top-color: var(--text-secondary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion='always']) .kcp {
+    animation: ks-rise var(--duration-card-in) var(--ease) both;
+  }
+  :root:not([data-reduce-motion='always']) .kcp-up {
+    animation: kcp-point calc(var(--duration-spin) * 1.65) ease-in-out infinite;
+  }
+  :root:not([data-reduce-motion='always']) .kcp-spin {
+    @apply animate-spin;
+  }
+}
+@keyframes kcp-point {
+  0%,
+  100% {
+    transform: translateY(1.5px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}

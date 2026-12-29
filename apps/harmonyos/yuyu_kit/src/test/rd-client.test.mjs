@@ -78,6 +78,23 @@ test('control and video share the viewer, return credit per chunk, and acknowled
   assert.equal(viewer.closed, true);
 });
 
+test('replacement at the same index requires a fresh video configuration', async t => {
+  const { state, frames } = await pair(t);
+  const report = id => state.control.write(encodeRemoteDesktopControlMessage({
+    type: 'displays.changed', activeDisplayIndex: 0, displays: [{ index: 0, id }],
+  }));
+  await report(0);
+  await state.video.write(video('config', 1));
+  await state.video.write(video('key', 2));
+  await report(0);
+  await state.video.write(video('delta', 3));
+  await report(123);
+  await state.video.write(video('key', 4));
+  await state.video.write(video('config', 5));
+  await state.video.write(video('key', 6));
+  assert.deepEqual(frames.map(f => f.seq), [1, 2, 3, 5, 6]);
+});
+
 test('display changes require fresh configuration and ignore late frames from the old display', async t => {
   const { session, state, controls, frames } = await pair(t);
   await state.video.write(video('config', 1));

@@ -59,6 +59,6 @@ export const BADGE: Record<PullRequestState, string> = {
 
 export const REVIEW_BADGE = {
   approved: 'bg-success/12 text-success',
-  changes_requested: 'bg-danger/11 text-danger',
-  review_required: 'bg-warning/13 text-warning',
+  changes_requested: 'bg-warning/13 text-warning',
+  review_required: 'bg-selected text-secondary',
 } as const

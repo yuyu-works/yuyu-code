@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react'
 import { Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { SetButton } from './controls'
@@ -68,18 +69,18 @@ export function HostAccessChoice({
   const { t } = useTranslation('settings')
   const { host, checked, setChoice, result } = access
   const self = useComputerName()
-  const target = hostDisplayName(host)
+  const target = markHidden(hostDisplayName(host))
   if (result === 'waiting') {
     return (
       <p role="status" className="kettu-sd__status">
-        <TurnDots phase="working" className="size-3" />
+        <WaitDots className="size-3" />
         {t('hosts.twoWay.result.waiting', { name: target })}
       </p>
     )
   }
   if (result) {
     return (
-      <div role="status" className="k-inset k-inset--callout k-inset--info">
+      <div role="status" className="k-inset k-inset--callout">
         <Icon icon={Shield01Icon} size={16} />
         <span>{t(`hosts.twoWay.result.${result}`, { name: target })}</span>
       </div>

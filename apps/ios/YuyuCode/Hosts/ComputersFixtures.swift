@@ -261,8 +261,16 @@
         case "sessions.discoverImportable": return found(now)
         case "sessions.importBatch":
           guard case .array(let items)? = params["items"] else { return nil }
-          imported.formUnion(items.compactMap { $0["clientKey"]?.stringValue })
-          return ["importedCount": .int(items.count), "failedCount": 0]
+          let results = items.map { item -> JSONValue in
+            let key = item["clientKey"] ?? .null
+            guard let harness = item["harnessId"]?.stringValue, let session = item["acpSessionId"]?.stringValue else {
+              return ["clientKey": key, "ok": false, "error": ["code": "invalid_params"]]
+            }
+            imported.insert("\(harness):\(session)")
+            return ["clientKey": key, "ok": true]
+          }
+          let count = results.count { $0["ok"] == true }
+          return ["results": .array(results), "importedCount": .int(count), "failedCount": .int(items.count - count)]
         case "fs.roots":
           return [
             "home": .string(home), "sep": "/",
@@ -313,31 +321,40 @@
           return sync
         case "forwards.status":
           return [
-            "allowed": true, "allowLan": false,
+            "enabled": true,
             "activeTunnels": [
               [
-                "tunnelId": "t1", "deviceId": .string(ComputerFixture.phone), "deviceName": "Sam’s iPhone",
-                "targetHost": "127.0.0.1",
-                "targetPort": 5173, "openedAt": .double(now - 720_000), "bytesIn": 184_000, "bytesOut": 5_200_000,
+                "id": "t1", "deviceId": .string(ComputerFixture.phone), "deviceName": "Sam’s iPhone",
+                "host": "127.0.0.1", "port": 5173, "via": "direct", "openedAt": .double(now - 720_000),
               ]
             ],
           ]
         case "forwards.listPorts":
           return [
-            ["port": 5173, "address": "127.0.0.1", "process": "node", "label": "vite"],
-            ["port": 8080, "address": "127.0.0.1", "process": "python3"],
+            ["host": "127.0.0.1", "port": 5173, "process": "node"],
+            ["host": "127.0.0.1", "port": 8080, "process": "python3"],
           ]
-        case "forwards.disconnectAll": return ["disconnected": 1]
+        case "forwards.disconnectAll":
+          return ["enabled": true, "activeTunnels": []]
         case "inbox.status":
           return [
-            "dir": .string("\(home)/Downloads/YuyuCode"), "isDefaultDir": true, "requireConfirm": false,
-            "minFreeBytes": 1_000_000_000, "availableBytes": 412_000_000_000, "activeTransfers": 0,
+            "resolvedDir": .string("\(home)/Downloads/YuyuCode"),
+            "defaultDir": .string("\(home)/Downloads/YuyuCode"),
+            "isCustomDir": false,
+            "freeBytes": 412_000_000_000,
+            "requireConfirm": false,
+            "canAsk": true,
+            "minFreeBytes": 1_000_000_000,
+            "activeTransfers": 0,
             "recent": [
               [
-                "transferId": "r1", "fileName": "grid-sketch.heic", "sizeBytes": 2_400_000,
+                "transferId": "r1", "filename": "grid-sketch.heic",
                 "savedPath": .string("\(home)/Downloads/YuyuCode/grid-sketch.heic"),
-                "fromDeviceId": .string(ComputerFixture.phone),
-                "fromDeviceName": "Sam’s iPhone", "completedAt": .double(now - 5_400_000),
+                "sizeBytes": 2_400_000,
+                "deviceId": .string(ComputerFixture.phone),
+                "deviceName": "Sam’s iPhone",
+                "receivedAt": .double(now - 5_400_000),
+                "sha256Verified": true,
               ]
             ],
           ]
@@ -464,11 +481,12 @@
           ("codex", "dotfiles", "Clean up the zsh startup", 19, 9),
         ]
         let sessions: [JSONValue] = rows.enumerated().compactMap { index, row in
-          let key = "\(row.0):\(index)"
+          let source = "found-\(index)"
+          let key = "\(row.0):\(source)"
           guard !imported.contains(key) else { return nil }
           return [
             "dedupeKey": .string(key), "harnessId": .string(row.0), "agentId": .string(row.0),
-            "acpSessionId": .string("found-\(index)"),
+            "acpSessionId": .string(source),
             "title": .string(row.2),
             "updatedAt": .string(Date(timeIntervalSince1970: now / 1000 - row.3 * 86_400).ISO8601Format()),
             "messageCount": .int(row.4), "cwd": .string("\(home)/code/\(row.1)"),

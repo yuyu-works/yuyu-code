@@ -45,7 +45,10 @@ import type {
   MemoryScope,
   PluginMemoryBackendInfo,
 } from '@yuyu/kit';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import type { HostWireEvent } from '../state/LiveSessions';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -68,6 +71,8 @@ import {
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
+import { formatAppActionFailure } from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
 import { TurnDots } from '../components/TurnDots';
 import { MemoryEntryPage } from './MemoryEntryPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -90,7 +95,7 @@ interface ProviderPickerOption {
 export struct HostMemoryPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
+  @Prop @Watch('changeHost') hostId: string = '';
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
   @Prop strings: YuyuStrings;
@@ -122,11 +127,39 @@ export struct HostMemoryPage {
   private searchTimerId: number = -1;
   private entriesLoadGen: number = 0;
 
+  @State writingMemory: boolean = false;
+  @State overviewReady: boolean = false;
+  private overviewSeq: number = 0;
+  private visit: number = 0;
+  private stopMemory: () => void = () => {};
+  private stopConnection: () => void = () => {};
+
+  private changeHost(): void {
+    this.visit++;
+    this.overview = null;
+    this.entriesLoadGen++;
+    void this.reloadAll();
+  }
+
   aboutToAppear(): void {
+    this.stopMemory = this.store.onHostEvent((id: string, event: HostWireEvent): void => {
+      if (id === this.hostId && event.type === 'memory.changed') void this.reloadAll(this.overview === null);
+    });
+    this.stopConnection = this.store.onHostConnectionChange((id: string): void => {
+      if (id !== '' && id !== this.hostId) return;
+      // Invalidate old reads. A late write receipt still belongs to this visit after a fast reconnect.
+      this.overviewSeq++;
+      this.overviewReady = false;
+      if (this.store.hostOnline(this.hostId)) void this.reloadAll(this.overview === null);
+    });
     void this.reloadAll();
   }
 
   aboutToDisappear(): void {
+    this.visit++;
+    this.overviewSeq++;
+    this.stopMemory();
+    this.stopConnection();
     this.clearSearchTimer();
     this.entriesLoadGen++;
   }
@@ -205,12 +238,23 @@ export struct HostMemoryPage {
     }
   }
 
-  private async reloadAll(): Promise<void> {
-    this.loading = true;
+  private checking(field?: string): string {
+    return this.store.hostSwitchStatus(this.hostId, 'memory', field);
+  }
+
+  private async reloadAll(entries: boolean = true): Promise<void> {
+    const seq = ++this.overviewSeq;
+    const id = this.hostId;
+    this.overviewReady = false;
+    if (entries) this.loading = true;
     this.errorText = '';
     try {
-      const ov = await this.store.memoryOverview(this.hostId);
+      const ov = await this.store.memoryOverview(id, (): boolean => seq === this.overviewSeq && id === this.hostId);
+      if (seq !== this.overviewSeq || id !== this.hostId) return;
+      if (this.checking() !== '') return;
       this.overview = ov;
+      this.overviewReady = true;
+      if (!entries) return;
       if (!this.initializedExpansion) {
         this.initializedExpansion = true;
         this.perLayerExpanded = countMemoryLayerOverrides(resolveMemoryProvidersConfig(ov)) > 0;
@@ -224,9 +268,10 @@ export struct HostMemoryPage {
       }
       await this.loadScopeEntries(false);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).hostOfflineNotice;
+      if (seq !== this.overviewSeq || this.checking() !== '') return;
+      this.errorText = friendlyErrorWords(err, this.strings.language, hostAdminStrings(this.strings.language).hostOfflineNotice);
     } finally {
-      this.loading = false;
+      if (seq === this.overviewSeq) this.loading = false;
     }
   }
 
@@ -293,7 +338,7 @@ export struct HostMemoryPage {
       }
     } catch (err) {
       if (gen !== this.entriesLoadGen) return;
-      this.errorText = err instanceof Error ? err.message : hostAdminStrings(this.strings.language).hostOfflineNotice;
+      this.errorText = friendlyErrorWords(err, this.strings.language, hostAdminStrings(this.strings.language).hostOfflineNotice);
     } finally {
       if (gen === this.entriesLoadGen) {
         this.loadingEntries = false;
@@ -324,9 +369,54 @@ export struct HostMemoryPage {
       e.body.toLowerCase().includes(q));
   }
 
-  private async toggleEnabled(next: boolean): Promise<void> {
-    await this.store.setMemoryEnabled(this.hostId, next);
-    await this.reloadAll();
+  private enabledValue(bot: boolean): boolean | undefined {
+    return bot ? this.overview?.botEnabled : this.overview?.enabled;
+  }
+
+  @Builder
+  private MemorySwitch(bot: boolean) {
+    if (this.checking(bot ? 'botEnabled' : 'enabled') !== '') {
+      Text(this.checking(bot ? 'botEnabled' : 'enabled'))
+        .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2)
+        .constraintSize({ maxWidth: '45%' })
+        .onClick((): void => {
+          if (this.store.hostOnline(this.hostId)) void this.reloadAll(this.overview === null);
+        });
+    } else {
+      HostSwitch({
+        on: this.enabledValue(bot) === true,
+        usable: this.overviewReady && !this.writingMemory && this.checking() === '',
+        palette: this.palette,
+        language: this.strings.language,
+        current: (): boolean => this.enabledValue(bot) === true,
+        change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn, bot),
+      });
+    }
+  }
+
+  private async toggleEnabled(next: boolean, bot: boolean = false): Promise<void> {
+    const current = this.enabledValue(bot);
+    if (!this.overviewReady || this.writingMemory || this.checking() !== '' ||
+      current === undefined || current === next) return;
+    const id = this.hostId;
+    const visit = this.visit;
+    this.writingMemory = true;
+    try {
+      if (bot) await this.store.setBotMemoryEnabled(id, next);
+      else await this.store.setMemoryEnabled(id, next);
+      if (visit !== this.visit || id !== this.hostId || !this.store.hostOnline(id)) return;
+      await this.reloadAll(false);
+      if (visit !== this.visit || id !== this.hostId || this.checking() !== '') return;
+      if (!this.overviewReady || this.enabledValue(bot) !== next) throw new Error(yuyuUiCopy(this.strings.language).saveFailed);
+    } catch (error) {
+      if (visit !== this.visit || id !== this.hostId || this.checking() !== '') return;
+      if (bot && error instanceof Error) throw error;
+      throw new Error(formatAppActionFailure(
+        next ? 'host_memory_enable' : 'host_memory_disable', error as BotActionError, this.strings.language,
+      ));
+    } finally {
+      this.writingMemory = false;
+    }
   }
 
   private async applyProvidersConfig(nextConfig: MemoryProvidersConfig, toastText?: string): Promise<void> {
@@ -515,7 +605,7 @@ export struct HostMemoryPage {
       .padding({ left: 12, right: 12 })
       .fontSize(scaledFont(13, this.store.textSizeIndex))
       .fontWeight(this.activeTab === tab ? 600 : FontWeight.Normal)
-      .fontColor(this.activeTab === tab ? '#FFFFFF' : this.palette.ink2)
+      .fontColor(this.activeTab === tab ? this.palette.onFill : this.palette.ink2)
       .backgroundColor(this.activeTab === tab ? this.palette.control : this.palette.subtle)
       .borderRadius(16)
       .onClick((): void => {
@@ -718,16 +808,23 @@ export struct HostMemoryPage {
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                HostSwitch({
-                  on: this.overview?.enabled === true,
-                  palette: this.palette,
-                  language: this.strings.language,
-                  current: (): boolean => this.overview?.enabled === true,
-                  change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn),
-                });
+                this.MemorySwitch(false);
               }
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .width('100%');
+
+              if (this.overview?.botEnabled !== undefined || this.checking('botEnabled') !== '') {
+                Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(this.strings.language === 'zh-CN' ? 'Bot 记忆' : 'Bot memory')
+                      .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                    Text(this.strings.language === 'zh-CN' ? '适用于这台电脑上的所有 Bot。' : 'Applies to all Bots on this computer.')
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                  this.MemorySwitch(true);
+                }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
+              }
 
               if (this.overview?.enabled === true && this.availableBackends().length === 0) {
                 Divider().color(this.palette.lineSubtle).margin({ left: 14 });
@@ -852,10 +949,10 @@ export struct HostMemoryPage {
                           .replace('{n}', String(countMemoryLayerOverrides(this.providersConfig()))))
                           .fontSize(scaledFont(11, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.palette.ink2)
                           .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                           .borderRadius(999)
-                          .backgroundColor(this.palette.controlTint);
+                          .backgroundColor(this.palette.subtle);
                       }
                     }
                     .alignItems(VerticalAlign.Center);
@@ -1016,7 +1113,7 @@ export struct HostMemoryPage {
                   Button(`+ ${hostAdminStrings(this.strings.language).add}`)
                     .height(38).padding({ left: 12, right: 12 }).borderRadius(12)
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => { this.creatingNew = true; });
                 }
               }

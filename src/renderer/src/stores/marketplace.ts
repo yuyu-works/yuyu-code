@@ -22,6 +22,7 @@ import {
   type MarketKeyState,
   type MarketKeysPatch,
   type MarketSearch,
+  type MarketServer,
   type LocalSkillSource,
   type MarketSkillRepository,
   type MarketSkills,
@@ -32,6 +33,7 @@ import {
 import { rememberCatalogServer } from '@shared/marketplace-discover'
 import type { MarketplacePluginFilter } from '@shared/marketplace-sync'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
+import type { MarketAuthor } from '@shared/market-people'
 import type {
   MarketDirectorySort,
   MarketRuntimeTier,
@@ -70,6 +72,8 @@ export interface CommunityPages {
   items: CommunityItem[]
   /** The account's own Only me listings, from the first page. */
   yours: CommunityItem[]
+  /** Publishers a search found by their names. */
+  authors?: MarketAuthor[]
   /** The cursor of the next page; null on the last. */
   next: string | null
   /** Total public listings matching this scope; null when not provided by the host/service. */
@@ -119,8 +123,11 @@ export interface MarketSearchState {
 /** A Connect under way or failed, as its popover shows it, by server id. */
 export interface ConnectFlow {
   serverId: string
-  /** Added to the settings by this Connect, so removed again if it does not finish. */
+  /** Keep the install button visible while signing in for the first time. */
   fresh: boolean
+  /** Agents chosen when starting this Connect so Retry keeps the same selection. */
+  agents?: MarketServer['agents']
+  onSignInIncomplete?: (name?: string) => void
   phase: 'starting' | 'waiting' | 'failed'
   start: ConnectStart | null
   error: string | null
@@ -380,8 +387,9 @@ export function createMarketplaceStore(
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
   const communityMoreInFlight = new Map<string, Promise<void>>()
-  // The search asked for last; an answer to an earlier one is dropped, never kept over it.
-  let searchKey: string | null = null
+  // The search query asked for last; all scopes (`all` + category-scoped) for that query coexist
+  // while answers to earlier queries are dropped and evicted.
+  let activeSearchQuery: string | null = null
   let installedRead = 0
   let installedAt = 0
   let skillUpdatesRead = 0
@@ -837,15 +845,17 @@ export function createMarketplaceStore(
       const key = communityScopeKey(scope)
       const id = (communityReads.get(key) ?? 0) + 1
       communityReads.set(key, id)
-      if (scope.q) searchKey = key
+      if (scope.q) activeSearchQuery = scope.q
       const put = (pages: CommunityPages) =>
         set((s) => {
-          if (scope.q && searchKey !== key) return {}
+          if (scope.q && activeSearchQuery !== scope.q) return {}
           const all = { ...s.communityPages, [key]: pages }
-          // One search is kept at a time, the one typed last.
+          // Keep scopes belonging to the active search query (e.g. unified + category-scoped),
+          // and evict search pages from earlier queries.
           if (scope.q) {
+            const suffix = `\0${scope.q}`
             for (const other of Object.keys(all)) {
-              if (other !== key && !other.endsWith('\0')) delete all[other]
+              if (!other.endsWith('\0') && !other.endsWith(suffix)) delete all[other]
             }
           }
           return { communityPages: all }
@@ -873,7 +883,7 @@ export function createMarketplaceStore(
           ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
           ...(refresh ? { refresh } : {}),
         })
-        if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
+        if (communityReads.get(key) !== id || (scope.q && activeSearchQuery !== scope.q)) return
         const total =
           typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
             ? page.total
@@ -882,6 +892,7 @@ export function createMarketplaceStore(
           signedIn: page.signedIn,
           items: page.items,
           yours: page.yours,
+          ...(page.authors ? { authors: page.authors } : {}),
           next: page.next,
           total,
           loading: false,
@@ -897,7 +908,7 @@ export function createMarketplaceStore(
           ),
         }))
       } catch (e) {
-        if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
+        if (communityReads.get(key) !== id || (scope.q && activeSearchQuery !== scope.q)) return
         put({ ...get().communityPages[key]!, loading: false, error: errorMessage(e), at: 0 })
       }
     },
@@ -934,7 +945,7 @@ export function createMarketplaceStore(
             ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
             cursor: nextCursor,
           })
-          if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
+          if (communityReads.get(key) !== id || (scope.q && activeSearchQuery !== scope.q)) return
           const current = get().communityPages[key]
           if (!current) return
           // Allow paginating the public directory while signed out; stop only on actual errors.
@@ -957,7 +968,7 @@ export function createMarketplaceStore(
             capped: false,
           })
         } catch (e) {
-          if (communityReads.get(key) === id && (!scope.q || searchKey === key)) {
+          if (communityReads.get(key) === id && (!scope.q || activeSearchQuery === scope.q)) {
             update({ loading: false, moreError: errorMessage(e) })
           }
         }
@@ -1018,7 +1029,7 @@ export function createMarketplaceStore(
       }
     },
     clearCommunitySearch() {
-      searchKey = null
+      activeSearchQuery = null
       // Counts only go up, so a read still on its way never matches one made after this.
       for (const [key, id] of communityReads) {
         if (!key.endsWith('\0')) communityReads.set(key, id + 1)
@@ -1423,12 +1434,20 @@ export function setConnectFlow(
 
 // The Connects waiting for how their sign-in ends, by login id, and the ends that came before
 // their Connect learned its id. Login ids are random, so every host's share one map.
-const loginWaiters = new Map<string, (event: ConnectionEvent) => void>()
+const loginWaiters = new Map<string, (event: ConnectionEvent | null) => void>()
 const earlyEnds = new Map<string, ConnectionEvent>()
 const EARLY_ENDS_KEPT = 20
 
+export function cancelLoginWait(loginId: string): void {
+  loginWaiters.get(loginId)?.(null)
+}
+
 /** How the sign-in `loginId` ends, or null after `timeoutMs`. */
-export function waitForLogin(loginId: string, timeoutMs: number): Promise<ConnectionEvent | null> {
+export function waitForLogin(
+  loginId: string,
+  timeoutMs: number,
+  open: () => void,
+): Promise<ConnectionEvent | null> {
   const early = earlyEnds.get(loginId)
   if (early) {
     earlyEnds.delete(loginId)
@@ -1444,6 +1463,7 @@ export function waitForLogin(loginId: string, timeoutMs: number): Promise<Connec
       loginWaiters.delete(loginId)
       resolve(event)
     })
+    open()
   })
 }
 
@@ -1452,10 +1472,19 @@ export function marketConnectionChanged(
   event: ConnectionEvent,
   store: MarketplaceStoreHook = useMarketplaceStore,
 ): void {
-  store.getState().putConnection(event.serverId, event.connection)
-  if (!event.loginId) return
-  const waiter = loginWaiters.get(event.loginId)
+  const { serverId, loginId, connection } = event
+  const state = store.getState()
+  const flow = state.connecting[serverId]
+  // A numbered failure describes the attempt, not a previously saved account.
+  const saved = state.connections?.[serverId]?.state === 'connected'
+  if (loginId && saved && (event.error || connection.state === 'error' || (flow && !flow.start))) {
+    void state.loadConnections()
+  } else {
+    state.putConnection(serverId, connection)
+  }
+  if (!loginId) return
+  const waiter = loginWaiters.get(loginId)
   if (waiter) return waiter(event)
-  earlyEnds.set(event.loginId, event)
+  earlyEnds.set(loginId, event)
   if (earlyEnds.size > EARLY_ENDS_KEPT) earlyEnds.delete(earlyEnds.keys().next().value!)
 }

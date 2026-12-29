@@ -2,6 +2,19 @@
   "macControl": "在应用中点击与输入。那台 Mac 的系统设置里的名称：{{names}}。",
   "routineAccessRevoked": "完全访问权限已撤销，本轮运行已停止。",
   "routineDispatchCancelled": "完全访问权限已撤销，未向另一台电脑派发这项工作。",
+  "botGrantLevelUnknown": "档位未知，请到那台电脑上看",
+  "botGrantCard": {
+    "folderChanged": "文件夹有变化，请重新核对路径，再让 Bot 发一张新卡。",
+    "limit": "这个 Bot 的授权已达 {{max}} 条上限，请先移除一条授权再试。"
+  },
+  "botMoveWaiting": "还没确认是否已搬到「{{host}}」。请在这台电脑的窗口里选「再试一次」或「留在这台」。",
+  "botMoveArrived": "这个 Bot 已经到了「{{host}}」。要留在这台，请先在那台电脑上删除它，或从那里搬回来。",
+  "botMoveBanner": "还没确认是否已搬到「{{host}}」。先在这里暂停，免得两台电脑同时干活。",
+  "botMoveRetry": "再试一次",
+  "botMoveKeep": "留在这台",
+  "botMoveKeepTitle": "把这个 Bot 留在这台电脑上？",
+  "botMoveKeepBody": "现在连不上「{{host}}」，无法确认它有没有收到这个 Bot。如果已经收到，留在这台后就会有两份。重新连上后，请删掉其中一份。",
+  "approvalStillClipped": "这次请求仍未显示完整，请到发起请求的电脑上查看。",
   "botMoveBusy": "这个 Bot 正在搬家，请稍后再试。",
   "botMovePending": "「{{name}}」还有 {{count}} 条网页钩子来信在排队或投递中。请等处理完再搬家。",
   "botMoveHistoryLimit": "请先更新「{{host}}」上的 Kettu 再搬家。这台电脑可能无法完整保留所有 Bot 的工作记录。",
@@ -225,6 +238,8 @@
         "store_full": "云端暂时存不下，稍后会再试",
         "undecryptable": "云端这一份解不开，在任意一台电脑上改一下就会重新上传",
         "blob_missing": "云端这一份丢了，有这项内容的电脑同步一次就会补上",
+        "plugin_app_too_old": "这个插件需要更高的应用版本。请先更新应用，再到市场安装插件。",
+        "plugin_review_failed": "无法确认这个版本已通过市场审核，暂未安装。",
         "plugin_download_failed": "插件下载失败，稍后会自动重试。也可以到市场页手动安装。",
         "install_by_hand": "现在的版本和另一台电脑上的比，不用确认的操作、要连的服务器，或要在本机运行的命令、程序可能变了，请到市场页自己安装"
       }
@@ -273,8 +288,10 @@
       "reset_record_failed": "这台电脑无法保存重置请求，云端副本未清空。请腾出磁盘空间或检查数据文件夹的权限，然后重新确认重置。",
       "vault_generation_mismatch": "云端的同步内容刚被重置过，请再试一次。",
       "write_failed": "同步的内容存不进这台电脑，请腾出磁盘空间，或检查数据文件夹的权限；稍后会自动再试",
-      "sync_rollback_partial": "备份只恢复了一部分。请检查磁盘空间和数据文件夹的权限，再恢复一次。归插件或另一台电脑管的内容不会恢复。",
-      "sync_rollback_failed": "备份没有恢复。请检查磁盘空间和数据文件夹的权限，再试一次。",
+      "sync_rollback_partial": "备份只还原了一部分。请检查磁盘空间和数据文件夹的权限。归插件或另一台电脑管的内容不会还原。",
+      "sync_rollback_failed": "备份未能还原。请检查磁盘空间和数据文件夹的权限。",
+      "sync_retry_unavailable": "本次操作已不可用。请重新打开快照列表，确认仍可重试的项目，并检查磁盘空间和写入权限。",
+      "sync_retry_save_failed": "未能全部还原。失败项清单无法保存，关闭应用或切换账号后可能丢失。请检查磁盘空间和写入权限，再点「只重试失败项」。",
       "sync_rollback_deferred": "备份没有恢复：里面的内容归插件或另一台电脑管，或和这台电脑上的重名。"
     },
     "vaultHasKey": "云端已经有同步内容，不用再生成新的恢复码。输入原来的恢复码，或从另一台电脑转交密钥；两样都没有，可以重置云端内容。",
@@ -332,6 +349,12 @@
     }
   },
   "shortage": {
+    "suspended": "这台电脑的内存用光了，macOS 暂停了鱼鱼 Code 的窗口。到那台电脑上点「继续」，会话还在跑。",
+    "unresponsive": "鱼鱼 Code 的窗口没有响应，会话还在跑",
+    "browser": {
+      "suspended": "浏览器超时了。内存不足，macOS 可能暂停了鱼鱼 Code 的窗口。到那台 Mac 上点「继续」后再试，会话还在跑。",
+      "unresponsive": "鱼鱼 Code 的窗口没有响应，浏览器超时了。等窗口恢复响应后再试，会话还在跑。"
+    },
     "title": {
       "memory": "内存快不够了",
       "disk": "硬盘快满了",
@@ -394,6 +417,20 @@
     "sessionList": "会话列表没能读出来",
     "jobs_other": "有 {{count}} 条 Bot 工作记录没能读出来",
     "jobList": "Bot 的工作记录没能读出来",
+    "projects_other": "有 {{count}} 个项目没能读出来",
+    "projectsList": "项目列表没能读出来",
+    "routines_other": "有 {{count}} 条定时任务没能读出来",
+    "routinesList": "定时任务列表没能读出来",
+    "returned_other": "有 {{count}} 条退回的消息没能读出来",
+    "returnedList": "退回的消息列表没能读出来",
+    "agent-inbox_other": "有 {{count}} 条总览消息没能读出来",
+    "agent-inboxList": "总览消息列表没能读出来",
+    "workflow-suggestions_other": "有 {{count}} 条工作流建议或草稿没能读出来",
+    "workflow-suggestionsList": "工作流建议和草稿列表没能读出来",
+    "devices_other": "有 {{count}} 条设备配对或移除记录没能读出来",
+    "devicesList": "设备配对和移除记录没能读出来",
+    "hosts_other": "有 {{count}} 台已添加的电脑没能读出来",
+    "hostsList": "已添加的电脑列表没能读出来",
     "kept": "内容都没删，原来的文件也留了一份",
     "keptOn": "内容都没删，原来的文件在“{{host}}”上留了一份",
     "show": "查看文件"
@@ -416,6 +453,9 @@
     "heldBack": "现在的版本是 {{version}}，不是 {{next}}：pnpm 要等新版本发布满 {{hours}} 小时才安装。到时会再提示更新。",
     "unchanged": "更新命令没有报错，但现在的版本是 {{version}}，不是 {{next}}。"
   },
+  "agent": {
+    "proferCapabilities": "本会话无法使用鱼鱼 Code 的浏览器、制品、派会话和终端工具。请使用 Profer 自己的工具。"
+  },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
@@ -423,9 +463,11 @@
     "why": {
       "wrongProgram": "{{path}} 不是 {{agent}}，是别的程序；请换一个路径或安装 {{agent}}"
     },
+    "proferNoAcp": "运行 `profer acp --help` 未确认此程序支持 ACP。旧版桌面应用自带的同名命令可能不支持 ACP，请选择独立版 Profer CLI。",
     "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
     "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
     "hint": {
+      "profer": "请将已配置的独立版 Profer CLI 加入 PATH，或手动选择其可执行文件。",
       "doubao": "请用 `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
     }
   },
@@ -496,6 +538,7 @@
     "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
   },
   "remoteDesktop": {
+    "displayWaiting": "正在等待这块显示器的画面…",
     "frameTimeout": "未能及时收到画面，请重试。"
   },
   "threadNotice": {
@@ -1005,6 +1048,20 @@
     }
   },
   "teamWorkspace": {
+    "leave": {
+      "team": "退出团队",
+      "project": "退出项目",
+      "teamTitle": "退出团队「{{name}}」？",
+      "projectTitle": "退出项目「{{name}}」？",
+      "teamBody": "你会同时退出这个团队的所有项目。这台电脑上的团队和项目密钥会被删除。想再加入，需要有人重新邀请你。",
+      "cleanupPending": "已退出。这台电脑上的数据还没清理完，鱼鱼 Code 会自动重试清理。",
+      "projectBody": "你仍是团队成员。这台电脑会删除这个项目的密钥，其他项目不受影响。想再加入，请让项目负责人把你加回来。",
+      "owner": "你是团队所有者。请先把团队转让给另一位成员，或解散团队。",
+      "lead": "你是以下项目唯一的负责人。请先把其他成员设为负责人，再退出。",
+      "alone": "项目里只剩你一人。请先加一位成员并指定负责人，再退出项目。你也可以退出整个团队。",
+      "empty": "以下项目里只剩你一人。你退出后，只有用项目恢复码或公司的恢复密钥才能重新打开它们。",
+      "changed": "项目成员已经变化。请重新查看退出会影响哪些项目。"
+    },
     "common": {
       "team": "团队",
       "back": "返回",
@@ -2147,6 +2204,7 @@
       "deleteCommits_other": "里面多出来的 {{count}} 个提交也会删掉，除非你已经推上去了。",
       "deleteClean": "里面没有改动。你自己的仓库不会动。",
       "deleteAck": "我知道这些改动会没有",
+      "recordPending": "工作树已删除，本机的运行记录还没清理完。",
       "deleteMore_other": "还有 {{count}} 个",
       "deleteGo": "删掉",
       "keep": "留着"
@@ -2154,6 +2212,12 @@
     "leave": {
       "title_other": "这台电脑上还留着 {{count}} 个团队任务的工作树",
       "body": "工作树是做任务时另拷的一份代码。删掉服务器以后，应用里就找不到了。放在这里：",
+      "bodyMembership": "工作树是做任务时另拷的一份代码。退出后，应用里可能找不到这些文件。它们放在这里：",
+      "keepFiles": "退出，文件留着",
+      "deleteFiles": "退出并删除这些工作树",
+      "couldNotStop": "有任务没确认停干净，你还没有退出。请重启鱼鱼 Code 后再试。",
+      "keptSome": "已退出。工作树已删除 {{deleted}} 个，跳过 {{kept}} 个，删除结果未知 {{unknown}} 个。另有 {{records}} 条运行记录未清理。",
+      "changed": "任务或工作树有变化。请再看一次，确认后再退出。",
       "bodyTeam": "工作树是做任务时另拷的一份代码。移除团队以后，应用里就找不到了。放在这里：",
       "reading": "正在看这台电脑上还有没有团队任务的工作树…",
       "unknown": "没看成这台电脑上还有没有团队任务的工作树。有的话，都放在这里：",

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// The panel's Board: what the session has going on now in one card, its sub-agents and the
 /// commands its agent left running, then what ended, and the artifacts it wrote. A sub-agent that
@@ -9,26 +9,22 @@ struct BoardPage: View {
 
   var body: some View {
     BoardList(session: session)
-      .panelPage(Text("Board"), subtitle: Self.summary(session.host, session: session))
+      .panelPage(Text("Board"), subtitle: Self.summary(session: session))
   }
 
   /// "2 running · 1 needs you", under the title.
-  static func summary(_ host: HostModel, session: SessionModel) -> String? {
-    let agents = host.subagents(of: session.id)
-    let waiting = agents.count(where: \.needsAnswer)
-    let running = running(host, session: session)
+  static func summary(session: SessionModel) -> String? {
+    let work = session.boardWork
+    if !work.live, work.hasWork { return work.lastLabel }
+    if work.unnamed { return String(localized: "running") }
+    let waiting = work.live ? work.waitingAgents.count : 0
+    let running = work.runningCount
     let parts = [
       running > 0 ? String(localized: "\(running) running") : nil,
       waiting > 0 ? String(localized: "\(waiting) needs you") : nil,
     ]
     let line = parts.compactMap(\.self).joined(separator: " \u{00B7} ")
     return line.isEmpty ? nil : line
-  }
-
-  /// The sub-agents and commands running now.
-  static func running(_ host: HostModel, session: SessionModel) -> Int {
-    host.subagents(of: session.id).count { !$0.needsAnswer && $0.isLive }
-      + (session.session?.background?.count { $0.status == .running } ?? 0)
   }
 }
 
@@ -44,7 +40,7 @@ struct BoardDrawer: View {
         BackgroundTaskPage(session: session, taskId: task)
       } else {
         DrawerHead(
-          title: Text("Board"), note: BoardPage.summary(session.host, session: session).map { Text(verbatim: $0) })
+          title: Text("Board"), note: BoardPage.summary(session: session).map { Text(verbatim: $0) })
         BoardList(session: session) { task = $0 }
       }
     }
@@ -59,27 +55,41 @@ struct BoardList: View {
   var openTask: ((String) -> Void)?
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
-  @State private var details = SubSessionDetails()
   @State private var asks = PendingAsks()
   @State private var artifacts: [ArtifactSummary] = []
   @State private var failure: String?
 
   @Environment(\.putAway) private var putAway
   @Environment(\.drawerPulledUp) private var pulledUp
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var host: HostModel { session.host }
-  private var tasks: [YuyuKit.BackgroundTask] { session.session?.background ?? [] }
+  private var details: SubSessionDetails { host.subSessionDetails }
 
   var body: some View {
-    let agents = host.subagents(of: session.id)
-    let waiting = agents.filter(\.needsAnswer)
-    let running = agents.filter { !$0.needsAnswer && $0.isLive }
-    let ended = agents.filter { !$0.needsAnswer && !$0.isLive }.sorted { $0.updatedAt > $1.updatedAt }
-    let live = tasks.filter { $0.status == .running }.sorted { $0.startedAt > $1.startedAt }
-    let done = tasks.filter { $0.status != .running }.sorted { ($0.endedAt ?? 0) > ($1.endedAt ?? 0) }
+    let work = session.boardWork
+    let waiting = work.live ? work.waitingAgents : []
+    let running = work.live ? work.runningAgents : []
+    let ended = work.endedAgents
+    let agents = waiting + running + ended
+    let live = work.live ? work.boardTasks : []
+    let done = work.finishedTasks
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        if agents.isEmpty && tasks.isEmpty && artifacts.isEmpty {
+        if !work.live && work.hasWork {
+          Group {
+            if work.refreshing {
+              Text("Updating…")
+            } else {
+              Text("Reconnect to update the board.", tableName: "Yuyu")
+            }
+          }
+          .foregroundStyle(Palette.ink2).padding()
+        } else if work.live, let label = work.unlistedLabel {
+          Text(verbatim: label).foregroundStyle(Palette.ink2).padding()
+        } else if live.isEmpty && running.isEmpty && waiting.isEmpty && ended.isEmpty && done.isEmpty
+          && artifacts.isEmpty
+        {
           PanelEmpty(
             icon: .taskDaily, title: Text("Nothing on the board"),
             detail: Text("Sub-agents, commands the agent leaves running and the artifacts it writes show here.")
@@ -101,7 +111,7 @@ struct BoardList: View {
           section(Text("Earlier (board section)"), top: waiting.isEmpty && running.isEmpty && live.isEmpty ? 12 : 22)
           if !ended.isEmpty {
             groupHead(
-              icon: .subagent, Text("Sub-agents"), count: ended.count, failed: ended.count(where: \.endedInError))
+              icon: .subagents, Text("Sub-agents"), count: ended.count, failed: ended.count(where: \.endedInError))
             ForEach(ended) { agent in endedAgentRow(agent) }
           }
           if !done.isEmpty {
@@ -118,7 +128,7 @@ struct BoardList: View {
       .padding(.bottom, 24)
     }
     .scrollDisabled(!pulledUp)
-    .task(id: SubSessionDetails.key(host, running)) { await details.refresh(host, running) }
+    .task(id: SubSessionDetails.key(host, agents)) { await details.refresh(host, agents) }
     .task(id: asks.key(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })) {
       await asks.refresh(waiting.map { AskSource(host: host, sessionId: $0.id, changedAt: $0.updatedAt) })
     }
@@ -146,31 +156,49 @@ struct BoardList: View {
       .padding(.top, -0.5)
   }
 
-  private func rowText(_ title: Text, _ note: Text, mono: Bool = false, waiting: Bool = false) -> some View {
+  private func facts(_ agent: SessionSummary) -> SubagentFacts {
+    SubagentFacts(host: host, summary: agent, detail: details[agent.id])
+  }
+
+  private func rowText(_ title: Text, _ note: Text) -> some View {
     VStack(alignment: .leading, spacing: 1) {
       title
-        .font(mono ? Typography.mono(14.5, relativeTo: .body) : Typography.scaled(15.5, .medium, relativeTo: .body))
-        .tracking(mono ? 0 : -0.2)
+        .font(Typography.mono(14.5, relativeTo: .body))
         .foregroundStyle(Palette.ink)
       note
         .font(Typography.scaled(13, relativeTo: .footnote))
-        .foregroundStyle(waiting ? Palette.att : Palette.ink3)
+        .foregroundStyle(Palette.ink3)
     }
     .lineLimit(1)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func waitingRow(_ agent: SessionSummary) -> some View {
-    HStack(spacing: 11) {
-      Tile(icon: .subagent, size: .small, white: true)
-      rowText(Text(verbatim: agent.shownTitle), wants(agent), waiting: true)
+    let large = typeSize.isAccessibilitySize
+    let layout =
+      large
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 11))
+    return layout {
+      SubagentMark(host: host, agentId: agent.agentId, size: 23).frame(width: 28)
+      VStack(alignment: .leading, spacing: 1) {
+        SubagentTitle(facts(agent).title)
+          .font(Typography.scaled(15.5, .medium, relativeTo: .body))
+          .foregroundStyle(Palette.ink)
+        if let detail = details[agent.id], let model = detail.model {
+          SubagentLine(model: model, effort: detail.effort).font(Typography.facts)
+        }
+        wants(agent).font(Typography.facts).foregroundStyle(Palette.att).lineLimit(large ? nil : 1)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text("\(facts(agent).spoken(at: .now)), \(wants(agent))"))
       Button("Review (board)") { open(agent) }
         .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
     }
     .padding(.leading, 13)
     .padding(.trailing, 12)
     .padding(.vertical, 9)
-    .background(Palette.attTint)
+    .background(Palette.attTint, in: Rectangle())
     .contentShape(Rectangle())
     .onTapGesture { open(agent) }
   }
@@ -188,23 +216,13 @@ struct BoardList: View {
     Button {
       open(agent)
     } label: {
-      HStack(spacing: 11) {
-        Tile(icon: .subagent, size: .small)
-        let start = host.clock.local(details[agent.id]?.turnStartedAt ?? agent.createdAt) / 1000
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-          let took = Elapsed.text(context.date.timeIntervalSince1970 - start)
-          let note =
-            details[agent.id]?.tools.map {
-              String(localized: "\($0) tool calls") + " \u{00B7} " + took
-            } ?? took
-          rowText(Text(verbatim: agent.shownTitle), Text(verbatim: note))
-        }
-        DotMatrix(size: 14).padding(.trailing, 6)
-      }
+      SubagentRow(
+        facts: facts(agent), markSize: 23, markWidth: 28,
+        title: Typography.scaled(15.5, .medium, relativeTo: .body)
+      )
       .padding(.leading, 13)
-      .padding(.trailing, 12)
+      .padding(.trailing, 14)
       .padding(.vertical, 9)
-      .contentShape(Rectangle())
     }
     .buttonStyle(PanelRowStyle())
   }
@@ -216,7 +234,7 @@ struct BoardList: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
           rowText(
             Text(verbatim: task.command ?? task.title),
-            Text("Running \(task.took(now: host.clock.hostTime(context.date)))"), mono: true)
+            Text("Running \(task.took(now: host.clock.hostTime(context.date)))"))
         }
         StopTask(session: session, task: task, failure: $failure)
       }
@@ -245,13 +263,10 @@ struct BoardList: View {
     .accessibilityAddTraits(.isHeader)
   }
 
-  private func endedRow(failed: Bool, _ name: Text, mono: Bool = false, _ trail: Text) -> some View {
+  private func endedRow(failed: Bool, _ name: Text, _ trail: Text) -> some View {
     HStack(spacing: 10) {
-      Image(icon: failed ? .close : .check)
-        .font(Typography.icon(15))
-        .foregroundStyle(failed ? Palette.dangerStrong : Palette.ok)
       name
-        .font(mono ? Typography.mono(14.5, relativeTo: .body) : Typography.scaled(15, relativeTo: .body))
+        .font(Typography.mono(14.5, relativeTo: .body))
         .foregroundStyle(Palette.ink)
         .lineLimit(1)
       Spacer(minLength: 8)
@@ -261,8 +276,13 @@ struct BoardList: View {
         .monospacedDigit()
         .lineLimit(1)
         .fixedSize()
+      SubagentStateMark(state: failed ? .failed : .finished)
+        .accessibilityHidden(false)
+        .accessibilityLabel(failed ? Text("Failed") : Text("Done"))
     }
-    .padding(.horizontal, 20)
+    // Its name starts where the sub-agents' titles do.
+    .padding(.leading, 51)
+    .padding(.trailing, 20)
     .frame(minHeight: 36)
     .contentShape(Rectangle())
   }
@@ -271,9 +291,9 @@ struct BoardList: View {
     Button {
       open(agent)
     } label: {
-      endedRow(
-        failed: agent.endedInError, Text(verbatim: agent.shownTitle),
-        Text(verbatim: Elapsed.text((agent.updatedAt - agent.createdAt) / 1000)))
+      SubagentRow(facts: facts(agent), title: Typography.scaled(15, relativeTo: .body))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
     }
     .buttonStyle(PanelRowStyle())
   }
@@ -282,7 +302,7 @@ struct BoardList: View {
     taskLink(task.id) {
       let took = task.took(now: .now)
       let ended = task.note(agent: nil).map { "\($0) \u{00B7} \(took)" } ?? took
-      endedRow(failed: task.status == .failed, Text(verbatim: task.command ?? task.title), mono: true, Text(ended))
+      endedRow(failed: task.status == .failed, Text(verbatim: task.command ?? task.title), Text(ended))
     }
     .buttonStyle(PanelRowStyle())
   }
@@ -363,11 +383,6 @@ struct BoardList: View {
   }
 }
 
-extension SessionSummary {
-  /// Its turn runs, or it is starting.
-  fileprivate var isLive: Bool { status.isRunning || status == .starting }
-}
-
 /// Stop on a running command's row: red on the danger tint.
 private struct StopTask: View {
   let session: SessionModel
@@ -380,6 +395,7 @@ private struct StopTask: View {
       stopping = true
       Task {
         defer { stopping = false }
+        guard session.boardWork.liveTask(task.id)?.status == .running else { return }
         do {
           try await session.host.client.stopTask(session.id, taskId: task.id)
         } catch {
@@ -404,29 +420,36 @@ struct BackgroundTaskPage: View {
   @State private var copied = false
   @State private var failure: String?
 
-  private var task: YuyuKit.BackgroundTask? { session.session?.background?.first { $0.id == taskId } }
-
   var body: some View {
-    Group {
+    let work = session.boardWork
+    let task = work.liveTask(taskId)
+    return Group {
       if let task {
         content(task)
+      } else if work.refreshing {
+        Text("Updating…")
+      } else if !work.live {
+        Text("Reconnect to update the board.", tableName: "Yuyu")
       } else {
         ContentUnavailableView("This command is gone", image: .terminal)
       }
     }
-    .task(id: task?.status == .running) {
-      repeat {
+    .task(id: task?.status) {
+      guard let status = task?.status else { return }
+      while !Task.isCancelled && session.boardWork.liveTask(taskId)?.status == status {
         do {
           let read = try await session.host.client.taskOutput(session.id, taskId: taskId)
+          guard !Task.isCancelled, session.boardWork.liveTask(taskId)?.status == status else { return }
           output = read.output
           truncated = read.truncated
           error = nil
         } catch {
+          guard !Task.isCancelled, session.boardWork.liveTask(taskId)?.status == status else { return }
           self.error = error.localizedDescription
         }
-        guard task?.status == .running else { return }
+        guard status == .running else { return }
         try? await Task.sleep(for: .seconds(2))
-      } while !Task.isCancelled
+      }
     }
   }
 
@@ -514,6 +537,7 @@ struct BackgroundTaskPage: View {
             stopping = true
             Task {
               defer { stopping = false }
+              guard session.boardWork.liveTask(taskId)?.status == .running else { return }
               do {
                 try await session.host.client.stopTask(session.id, taskId: taskId)
               } catch {
@@ -521,7 +545,7 @@ struct BackgroundTaskPage: View {
               }
             }
           }
-          .disabled(stopping || !session.host.state.isConnected)
+          .disabled(stopping || session.boardWork.liveTask(taskId)?.status != .running)
           .accessibilityLabel(Text("Stop \(command)"))
         }
       }
@@ -530,6 +554,8 @@ struct BackgroundTaskPage: View {
       .padding(.horizontal, 16)
       .padding(.bottom, 8)
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .yuyuScrollEdgeSoftTop()
     .navigationTitle(Text(verbatim: command))
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -538,6 +564,7 @@ struct BackgroundTaskPage: View {
           Text(verbatim: command).font(Typography.mono(16, relativeTo: .headline)).fontWeight(.semibold).lineLimit(1)
           Text("Background command").font(.footnote).foregroundStyle(Palette.ink3)
         }
+        .modifier(TitleGround())
       }
     }
     .stopFailedAlert($failure)
@@ -548,18 +575,19 @@ struct BackgroundTaskPage: View {
     let took = task.took(now: now)
     let (text, tone): (Text, Tone) =
       switch task.status {
-      case .running: (Text("Running \(took)"), .ok)
+      case .running: (Text("Running \(took)"), .fox)
       case .failed: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Failed")) \u{00B7} \(took)"), .bad)
       case .completed:
         (Text(verbatim: [task.note(agent: nil), took].compactMap(\.self).joined(separator: " \u{00B7} ")), .ok)
       default: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Stopped")) \u{00B7} \(took)"), .neutral)
       }
-    return text
+    return
+      text
       .font(Typography.pill)
-    .foregroundStyle(tone.ink)
-    .padding(.horizontal, 8)
-    .frame(minHeight: 22)
-    .background(tone.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+      .foregroundStyle(tone.ink)
+      .padding(.horizontal, 8)
+      .frame(minHeight: 22)
+      .background(tone.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
   }
 
   private func label(_ text: Text, end: Text? = nil) -> some View {
