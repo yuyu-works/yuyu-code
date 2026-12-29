@@ -12512,7 +12512,9 @@ export class BotManager {
       targetHostId &&
       authorized.host.retryWake &&
       !authorized.host.stale &&
-      (turnOrigin === 'owner' || turnOrigin === 'owner_channel')
+      (turnOrigin === 'owner' ||
+        turnOrigin === 'owner_channel' ||
+        (turnOrigin === undefined && (!source || source.kind === 'mention')))
     ) {
       const live = await this.retrySshWake(targetHostId)
       const current = this.bots.get(bot.id)
