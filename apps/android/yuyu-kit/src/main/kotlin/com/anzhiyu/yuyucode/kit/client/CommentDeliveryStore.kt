@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /** Only the request identity and exact comment ranges survive a restart, never comment bodies. */
@@ -69,6 +70,26 @@ class CommentDeliveryStore(
         return result
     }
 
+    private fun decodeBatch(row: JsonObject): CommentBatch? {
+        val rows = row["threads"] as? JsonArray ?: return null
+        val threads = rows.mapNotNull { value ->
+            try {
+                ModelJson.decodeFromJsonElement<SentThread>(value).takeIf { thread ->
+                    thread.id.isNotBlank() && thread.legacyCount >= 0 &&
+                        (thread.comments.isNotEmpty() || thread.history != null || thread.legacyFingerprint != null)
+                }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        if (threads.isEmpty()) return null
+        // Decode the shared request independently so one broken thread cannot invalidate its siblings.
+        val header = JsonObject(row + ("threads" to JsonArray(emptyList())))
+        val batch = ModelJson.decodeFromJsonElement<CommentBatch>(header)
+        if (batch.send.scope.isBlank() || batch.send.requestId.isBlank()) return null
+        return batch.copy(threads = threads)
+    }
+
     internal suspend fun load(document: String, owner: String? = account): List<CommentBatch> = access(document, owner) { file ->
         if (Files.notExists(file.toPath())) return@access emptyList()
         val contents = file.readText()
@@ -78,16 +99,10 @@ class CommentDeliveryStore(
             require(rows is JsonArray)
             val batches = rows.mapNotNull { row ->
                 try {
-                    ModelJson.decodeFromJsonElement<CommentBatch>(row)
+                    (row as? JsonObject)?.let(::decodeBatch)
                 } catch (_: IllegalArgumentException) {
                     null
                 }
-            }.filter { batch ->
-                batch.send.scope.isNotBlank() && batch.send.requestId.isNotBlank() && batch.threads.isNotEmpty() &&
-                    batch.threads.all { thread ->
-                        thread.id.isNotBlank() && thread.legacyCount >= 0 &&
-                            (thread.comments.isNotEmpty() || thread.history != null || thread.legacyFingerprint != null)
-                    }
             }
             require(batches.isNotEmpty())
             batches

@@ -501,6 +501,27 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `a damaged thread in one saved batch preserves the other delivered threads`() = runTest {
+        val other = thread(later).copy(id = "u")
+        channel.handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live, other)) }
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().comments.send("doc", "Page", 1, listOf(live, other), "s") }.isFailure)
+        val file = folder.walkTopDown().single { it.extension == "comments" }
+        val batch = ModelJson.parseToJsonElement(file.readText()).jsonArray.single().jsonObject
+        val threads = batch.getValue("threads").jsonArray
+        assertEquals(2, threads.size)
+        val damaged = buildJsonArray {
+            add(threads.first())
+            add(buildJsonObject { put("id", "u") })
+        }
+        file.writeText(buildJsonArray { add(JsonObject(batch + ("threads" to damaged))) }.toString())
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(1, queues.size)
+        assertEquals(JsonPrimitive("t"), marks.last().getValue("threadIds").jsonArray.single())
+    }
+
+    @Test
     fun `a damaged reservation cannot discard a neighboring confirmed delivery`() = runTest {
         channel.fail("artifacts.markSent", "host_offline")
         assertTrue(runCatching { open().post() }.isFailure)
