@@ -735,7 +735,8 @@ export function hostRegions(input: HostRegionsInput): RelayRegion[] {
           picked.push(asRelay(domainCandidate))
         } else {
           for (let i = picked.length - 1; i >= 0; i--) {
-            if (picked[i]!.pin) {
+            const candidate = picked[i]!
+            if (candidate.pin && !preferred.some((region) => region.url === candidate.url)) {
               picked[i] = asRelay(domainCandidate)
               break
             }
