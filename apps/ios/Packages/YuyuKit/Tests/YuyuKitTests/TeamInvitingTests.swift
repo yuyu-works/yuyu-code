@@ -498,6 +498,64 @@ struct TeamInvitingTests {
     #expect(try setting.request.id != first.id && phone.request?.id == setting.request.id)
   }
 
+  @Test(arguments: [false, true])
+  func aDeclineWaitsForTheStateFile(beforeRetryingAnInvite invited: Bool) async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let phone = if invited { setting.phone } else { try TestPhone(world, world.join("Lin"), isApproved: false) }
+    let sync = phone.start()
+    if invited {
+      try await setting.take(world.invite(setting.tang).app, sync)
+    } else {
+      await sync.refresh(open: world.id)
+      try await sync.ask(world.id)
+      #expect(await sync.scanCode(in: world.id) != nil)
+    }
+    let original = try setting.request.id
+    let folder = phone.folder.url.appending(path: "\(phone.place.server)/\(phone.place.name)")
+    let file = folder.appending(path: "state")
+    let previous = folder.appending(path: "previous")
+    let manager = FileManager.default
+    try manager.moveItem(at: file, to: previous)
+    try manager.createDirectory(at: file, withIntermediateDirectories: false)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    #expect(try phone.request?.id == original)
+    #expect(await sync.scanCode(in: world.id) == nil)
+    _ = try? await sync.ask(world.id)
+    #expect(world.now.requests.count == 1)
+    #expect(try phone.request?.id == original)
+    try manager.removeItem(at: file)
+    try manager.moveItem(at: previous, to: file)
+
+    let next = phone.start()
+    #expect(await next.step == .over(.declined(by: nil)))
+    #expect(await next.scanCode(in: world.id) == nil)
+    _ = try await phone.look(next)
+    #expect(try phone.request == nil)
+    try await next.ask(world.id)
+    let retry = try #require(await next.team?.joining?.request)
+    #expect(retry.followsDecline && !retry.isScannable && !retry.isByInvite)
+    #expect(try setting.request.enrollment.mac == nil)
+    #expect(await next.scanCode(in: world.id) == nil)
+  }
+
+  @Test func aNewInviteDoesNotRetryTheDeclinedOne() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = try await setting.joined(world.invite().web)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    let other = world.invite(setting.tang)
+    let next = setting.phone.start()
+    try await setting.take(other.app, next)
+    let request = try #require(await next.team?.joining?.request)
+    #expect(!request.followsDecline && request.isByInvite && !request.isScannable)
+    #expect(try setting.request.enrollment.invite.map(TeamIDs.text) == other.id)
+    #expect(try setting.request.enrollment.mac != nil)
+    #expect(await next.scanCode(in: world.id) == nil)
+  }
+
   @Test func retryingAfterTheInviteExpiresStillExplainsTheDecline() async throws {
     let setting = try Setting()
     let world = setting.world

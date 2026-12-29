@@ -177,7 +177,13 @@ extension TeamSync {
       }
       guard held.device == nil, held.request == nil else { return }
       guard !held.isPaused() else { throw .paused }
-      if held.invite?.isTaken != true { try await take(invitation, preview, held, api) }
+      if case .declined? = held.saved.end {
+        // The old invite still lets this account read the team. Only a successful
+        // claim identifies another invitation, never a membership read or a timeout.
+        try await take(invitation, preview, held, api, afterDecline: true)
+      } else if held.invite?.isTaken != true {
+        try await take(invitation, preview, held, api)
+      }
       try await begin(held, model: model)
       try await send(held, api)
       await look(at: preview.team, api)
@@ -203,7 +209,8 @@ extension TeamSync {
   /// Has the server take an invite. What it says of the team is kept before that, since the app may be stopped before
   /// it is known whether the server did.
   private func take(
-    _ invitation: TeamInvitation, _ preview: TeamPreview, _ held: Held, _ api: TeamServer
+    _ invitation: TeamInvitation, _ preview: TeamPreview, _ held: Held, _ api: TeamServer,
+    afterDecline: Bool = false
   ) async throws(TeamObstacle) {
     let before = held.invite
     let isNew: Bool
@@ -229,7 +236,7 @@ extension TeamSync {
       // Without an answer the server may well have taken it, and the next look at the team tells.
       guard case .refused(let refusal) = error else { throw TeamObstacle(error) }
       // Or it had, when it was asked before and that answer got lost.
-      let isIn = before != nil && refusal.deniesAccess ? try await isIn(preview.team, api) : false
+      let isIn = !afterDecline && before != nil && refusal.deniesAccess ? try await isIn(preview.team, api) : false
       guard isIn else {
         do { if isNew { try drop(held) } else { try change(held, to: before) } } catch {
           Logger.teams.error("Could not forget an invite: \(error.localizedDescription)")
@@ -240,10 +247,16 @@ extension TeamSync {
     guard !isOver else { throw .unreached }
     taken?.isTaken = true
     do { try change(held, to: taken) } catch {
+      if afterDecline { throw .cannotKeep }
       // The request goes out without it then, or cannot be kept either.
       Logger.teams.error("Could not keep an invite: \(error.localizedDescription)")
     }
     if held.saved.detail.ending != nil { held.saved = held.saved.startingOver(name: nil) }
+    if afterDecline, let id = taken?.id, id != (held.saved.declinedInvite ?? before?.id) {
+      // Keep the scan restriction. Only this newly claimed invite supplies its own proof.
+      held.saved.end = nil
+      held.saved.declinedInvite = nil
+    }
     held.saved.detail.name = preview.name
     held.saved.detail.names[preview.inviter] = preview.inviterName
     save(held)

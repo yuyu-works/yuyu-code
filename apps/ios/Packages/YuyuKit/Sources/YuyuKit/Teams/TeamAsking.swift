@@ -178,6 +178,7 @@ extension TeamSync {
 
   /// Makes a request with keys of its own and keeps it.
   func begin(_ held: Held, model: String?) async throws(TeamObstacle) {
+    guard held.request == nil else { throw .cannotKeep }
     guard let identity = await identity(), let team = TeamIDs.bytes(held.saved.detail.id) else { throw .unreached }
     // A previous version may have recorded the decline without marking the next request for digits.
     var previousDecline: TeamJoining.End?
@@ -316,6 +317,9 @@ extension TeamSync {
   /// word tells no more than how it goes on.
   func follow(_ held: Held, _ record: TeamRecord, _ look: Look) async {
     guard let request = held.request else { return }
+    if held.saved.closed == request.id, case .declined? = held.saved.end {
+      return finish(held, held.saved.end)
+    }
     let verdict = record.verdict(on: request, of: account.bytes, invite: held.invite)
     held.awaitsWord = verdict == .unconfirmed
     if case .unreviewed = verdict { held.awaitsWord = true }
@@ -505,12 +509,24 @@ extension TeamSync {
 
   /// Notes how the request ended and forgets its keys, in this order: `hold` goes on from there.
   func finish(_ held: Held, _ end: TeamJoining.End?) {
+    guard !isOver else { return }
     if let request = held.request {
       held.saved.closed = request.id
       held.saved.past.insert(TeamIDs.text(request.device.id))
     }
     (held.saved.end, held.saved.facts) = (end, nil)
-    save(held)
+    if case .declined? = end, let request = held.request {
+      held.saved.needsDigits = true
+      held.saved.declinedInvite = request.enrollment?.invite.map(TeamIDs.text)
+      do { try persist(held) } catch {
+        // Retain the original request. If the Keychain is writable, even an offline
+        // restart can finish saving the decline without showing the old scan code.
+        try? change(held, request.id) { $0.pendingDecline = end }
+        return save(held)
+      }
+    } else {
+      save(held)
+    }
     forgetRequest(held)
     save(held)
   }
@@ -564,7 +580,7 @@ extension TeamSync {
 }
 
 extension TeamVault.Request {
-  private var enrollment: TeamEnrollment? {
+  fileprivate var enrollment: TeamEnrollment? {
     try? TeamIdentity.verifyEnrollment(TeamSigned(body: body, signature: signature))
   }
 

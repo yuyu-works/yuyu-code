@@ -861,6 +861,7 @@ public actor TeamSync {
     if device == nil { held.saved.detail.wasApproved = marks.has(place) } else { marks.add(place) }
     if needsDigits { held.saved.needsDigits = true }
     if isDamaged { held.saved[nil].pause = TeamPause(.damaged, since: time.date()) }
+    if case .declined? = request?.pendingDecline { finish(held, request?.pendingDecline) }
     fillIn(held)
     if let since = held.saved.missedAt {
       let start = account.restoreClock.resume(place, since: since, time: time)
@@ -1099,6 +1100,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var end: TeamJoining.End?
   /// The last request that is over.
   var closed: String?
+  /// Only a claim for a different invite can start a new application after a decline.
+  var declinedInvite: String?
   /// What the user has to look at before this phone takes its place in the team.
   var facts: TeamFacts?
   /// Requests of this phone that were given up here, for the server to be told.

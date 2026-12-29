@@ -88,6 +88,8 @@ struct TeamVault: Sendable {
     var scan: TeamSecret?
     /// Kept with this request so a restart shows why there is no code to scan.
     var previousDecline: TeamJoining.End?
+    /// A confirmed decline awaiting a successful write of the team's state.
+    var pendingDecline: TeamJoining.End?
     var body: Data
     var signature: Data
     var model: String?
