@@ -161,6 +161,9 @@ class ClientDataLane(
     private var _closed: Boolean = false
     @Volatile internal var rdWithdrawn = false
         private set
+    // The desktop can use a different relay from its control connection.
+    internal var ownRelayOrigin: String? = null
+        private set
     private var rdOwner: RemoteChannel? = null
 
     internal fun endDesktop(withdrawn: Boolean) {
@@ -865,7 +868,9 @@ class ClientDataLane(
                                     computerLiveViewer = viewer,
                                     desktop = desktop,
                                     onEnded = ended,
-                                )
+                                ).also { lane ->
+                                    if (routeKind == DataLaneRouteKind.OWN_RELAY) lane.ownRelayOrigin = settled.relay
+                                }
                             }
                             RelayDialResult.Forbidden -> {
                                 if (dialList.any { it.sendsToken }) {

@@ -894,13 +894,18 @@ object Discovery {
     suspend fun ownRelayHostsMany(
         links: List<OwnRelay.Link>,
         pairedPublicKeys: Set<String> = emptySet(),
+        allowsOwnRelay: (String) -> Boolean = { true },
         fetch: suspend (endpoint: RelayEndpoint, url: String, accessKey: String) -> Pair<Int, ByteArray> = ::defaultPinnedFetch,
     ): OwnRelayHosts {
         if (links.isEmpty()) return OwnRelayHosts.Listed(emptyList())
         val results = coroutineScope {
             links.mapIndexed { index, link ->
                 async {
-                    index to ownRelayHosts(link = link, pairedPublicKeys = pairedPublicKeys, fetch = fetch)
+                    index to if (allowsOwnRelay(link.url)) {
+                        ownRelayHosts(link = link, pairedPublicKeys = pairedPublicKeys, fetch = fetch)
+                    } else {
+                        OwnRelayHosts.Unreachable
+                    }
                 }
             }.awaitAll().sortedBy { it.first }.map { it.second }
         }
@@ -1523,6 +1528,7 @@ class AccountPairing(
             group: PairGroup? = null,
             timeoutMs: Long = 15_000L,
             staggerMs: Long = Relay.STAGGER_MS,
+            allowsOwnRelay: (String) -> Boolean = { true },
             open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
         ): AccountPairing {
             val id = host.relayId
@@ -1551,6 +1557,7 @@ class AccountPairing(
                     token = { null },
                     timeoutMs = timeoutMs,
                     staggerMs = staggerMs,
+                    allowsOwnRelay = allowsOwnRelay,
                     open = open,
                 )
                 when (result) {

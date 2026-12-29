@@ -2666,12 +2666,14 @@ internal fun AccountPairingModalContent(
         if (!app.externalPairing.isCurrent(consent)) return@LaunchedEffect
         val deviceName = ui.chosenDeviceName ?: (Build.MODEL ?: "Android")
         val pairing = if (ownRelay != null) {
+            val access = app.buildRelayAccess()
             AccountPairing.viaOwnRelay(
                 host = target,
                 device = PairingDevice(name = deviceName, model = Build.MODEL ?: "Android"),
                 client = app.clientInfo,
                 deviceKey = { app.deviceKeyStore.key() },
-                open = app.buildRelayAccess().open,
+                allowsOwnRelay = access.allowsOwnRelay,
+                open = access.open,
             )
         } else {
             AccountPairing.viaRelay(
@@ -4071,13 +4073,15 @@ internal fun GroupAccountPairingModalContent(
                 GroupPairingMemberState(
                     host = target,
                     pairing = if (target.ownRelay != null) {
+                        val access = app.buildRelayAccess()
                         AccountPairing.viaOwnRelay(
                             host = target,
                             device = PairingDevice(name = deviceName, model = Build.MODEL ?: "Android"),
                             client = app.clientInfo,
                             deviceKey = { app.deviceKeyStore.key() },
                             group = group,
-                            open = app.buildRelayAccess().open,
+                            allowsOwnRelay = access.allowsOwnRelay,
+                            open = access.open,
                         )
                     } else {
                         AccountPairing.viaRelay(

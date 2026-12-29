@@ -147,6 +147,12 @@ class InstanceScope internal constructor(
         pinnedClient?.connectionPool?.evictAll()
     }
 
+    private fun isSignedIn() = account.status.value is AccountStatus.SignedIn
+
+    fun allowsOwnRelay(url: String) = InstanceEgressGuard.check(
+        url, EgressCategory.RELAY, instance, policyProvider(), signedIn = isSignedIn(),
+    ) is EgressDecision.Allowed
+
     /** How a computer paired on this server is reached through relays, while [relayOn] is true. */
     fun relayAccess(relayOn: () -> Boolean = { true }): RemoteChannel.RelayAccess = RemoteChannel.RelayAccess(
         main = regions.main,
@@ -155,8 +161,9 @@ class InstanceScope internal constructor(
         token = { refused -> regions.token(refused) },
         regions = regions,
         allowed = { policyProvider().allowOfficialRelay && relayOn() },
-        isSignedIn = { account.status.value is AccountStatus.SignedIn },
-        open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider),
+        isSignedIn = ::isSignedIn,
+        open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider, signedIn = ::isSignedIn),
+        allowsOwnRelay = regions.allowsOwnRelay,
     )
 
     /**
@@ -520,6 +527,7 @@ class InstanceManager(
             category = EgressCategory.RELAY,
             instanceProvider = instanceProvider,
             policyProvider = policyProvider,
+            signedIn = { account.status.value is AccountStatus.SignedIn },
         )
         val relayPrefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         val desktopPrefs = context.getSharedPreferences("remote-desktop", Context.MODE_PRIVATE)
@@ -541,6 +549,11 @@ class InstanceManager(
             writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },
             initialOfficialOnly = initialOfficialOnlyProvider(),
             allowActivation = { policyProvider().allowOfficialRelay },
+            // The extra checks on already paired computers apply only during a company login.
+            allowsOwnRelay = { url ->
+                !immutableInstance.isSelfHosted || account.status.value !is AccountStatus.SignedIn ||
+                    InstanceEgressGuard.check(url, EgressCategory.RELAY, immutableInstance, policyProvider()) is EgressDecision.Allowed
+            },
         )
 
         return InstanceScope(

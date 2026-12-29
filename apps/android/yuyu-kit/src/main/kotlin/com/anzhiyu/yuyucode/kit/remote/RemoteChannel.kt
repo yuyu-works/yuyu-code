@@ -211,6 +211,7 @@ class RemoteChannel private constructor(
         val open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
         val rdProbe: suspend (String, String) -> Boolean = ::probeRdRelay,
         val rdOpen: (String, String) -> RelaySocket = ::openRdRelaySocket,
+        val allowsOwnRelay: (String) -> Boolean = { true },
     )
 
     /** 通道超时、心跳与重连退避时间配置（毫秒）。 */
@@ -601,7 +602,7 @@ class RemoteChannel private constructor(
     private var activePeer: PeerOffer? = null
     private class RdViewer(
         val account: String?, val relayId: String?, val needsRelay: Boolean, val peer: Boolean,
-        val binding: RdRelayBinding?, val end: (Boolean) -> Unit,
+        val binding: RdRelayBinding?, val ownRelayOrigin: String?, val end: (Boolean) -> Unit,
     )
 
     // A live picture belongs to the resumable session. A pending preparation never does.
@@ -1384,7 +1385,7 @@ class RemoteChannel private constructor(
     /**
      * Handles Kettu account sign-in, sign-out, or account switch:
      * - Drops official Kettu relay sessions/standbys whenever signed out or switched to another account;
-     * - Keeps LAN and self-hosted sessions only when the owner matches or the host is unbound;
+     * - Keeps LAN and permitted self-hosted sessions when the owner matches or the host is unbound;
      * - Closes sessions belonging to another account immediately;
      * - Wakes disconnected or recoverable `OTHER_ACCOUNT`-ended channels so they reconnect immediately
      *   with the updated `hello.account`.
@@ -1404,24 +1405,22 @@ class RemoteChannel private constructor(
             val hostBelongsElsewhere = _host.belongsToOtherAccount(signedIn)
             val activeAccount = session?.sentAccount ?: sentAccount
             val mustDropOfficial = !signedInNow || signedIn != activeAccount
-            var closedOfficialStandby = false
-            if (mustDropOfficial) {
-                if (onKettuRelay(aside?.reach)) {
-                    closeAsideConn = aside
-                    aside = null
-                }
-                if (onKettuRelay(standby?.reach)) {
-                    closeStandbyConn = standby
-                    standby = null
-                    closedOfficialStandby = true
-                }
+            fun withdrawn(reach: HostReach?) =
+                (mustDropOfficial && onKettuRelay(reach)) || ownRelayWithdrawn(reach)
+            if (withdrawn(aside?.reach)) {
+                closeAsideConn = aside
+                aside = null
+            }
+            if (withdrawn(standby?.reach)) {
+                closeStandbyConn = standby
+                standby = null
             }
             val currentSession = session
             if (currentSession != null) {
-                if (hostBelongsElsewhere || (mustDropOfficial && onKettuRelay(currentSession.reach))) {
+                if (hostBelongsElsewhere || withdrawn(currentSession.reach)) {
                     currentSession.intentionalClose = true
                     closeSessionTransport = currentSession.transport
-                } else if (closedOfficialStandby && standby == null && !currentSession.reach.isRelay) {
+                } else if (closeStandbyConn != null && standby == null && !currentSession.reach.isRelay) {
                     rejoinStandby = true
                 }
             } else {
@@ -1731,7 +1730,7 @@ class RemoteChannel private constructor(
                         val currentAccount = clientProvider().account
                         val staleOfficial = onKettuRelay(active.reach) &&
                             (officialUnavailable(active.reach) || (pairing == null && active.sentAccount != currentAccount))
-                        if (staleOfficial) {
+                        if (staleOfficial || ownRelayWithdrawn(active.reach)) {
                             dropStaleWelcome = true
                             return@synchronized false
                         }
@@ -2513,7 +2512,8 @@ class RemoteChannel private constructor(
                         if (res.isSuccess) {
                             val opened = res.getOrThrow()
                             val unavailable = !outcome.isDirect && synchronized(lock) {
-                                onKettuRelay(opened.reach) && officialUnavailable(opened.reach)
+                                (onKettuRelay(opened.reach) && officialUnavailable(opened.reach)) ||
+                                    ownRelayWithdrawn(opened.reach)
                             }
                             if (unavailable) {
                                 opened.transport.close()
@@ -3253,6 +3253,9 @@ class RemoteChannel private constructor(
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun ownRelayWithdrawn(reach: HostReach?): Boolean =
+        reach is HostReach.Relay && !onKettuRelay(reach) && relay?.allowsOwnRelay(reach.origin) == false
 
     private fun officialUnavailable(reach: HostReach): Boolean =
         relay == null || !relay.canUseOfficial || relay.regions?.bars(reach) == true
@@ -4264,7 +4267,7 @@ class RemoteChannel private constructor(
         if (active.reach.isRelay) return false
         val mainOrigin = access.main
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it, mainOrigin) }
-        if (hostRelay.ownEndpoints(mainOrigin, isOfficial).isNotEmpty()) return true
+        if (hostRelay.ownEndpoints(mainOrigin, isOfficial).any { access.allowsOwnRelay(it.url) }) return true
         if (!access.allowed() || !access.isSignedIn()) return false
         val signedIn = clientProvider().account
         if (_host.accountId != null && _host.accountId != signedIn) return false
@@ -4306,7 +4309,7 @@ class RemoteChannel private constructor(
             return namedOfficial || knownRegion
         }
 
-        return hostRelay.ownEndpoints(mainOrigin, isOfficial)
+        return access.allowsOwnRelay(normalizedOrigin) && hostRelay.ownEndpoints(mainOrigin, isOfficial)
             .any { (Relay.origin(it.url) ?: it.url) == normalizedOrigin }
     }
 
@@ -6004,7 +6007,12 @@ class RemoteChannel private constructor(
         if (!rdCurrent(ctx) || holdsRequestsLocked()) return false
         val binding = key as? RdRelayBinding
         val needsRelay = binding != null || (route == DataLaneRouteKind.P2P && ctx.isOnOfficialRelay)
-        val viewer = RdViewer(ctx.client.account, ctx.host.relay?.id, needsRelay, route == DataLaneRouteKind.P2P, binding, end)
+        val ownRelayOrigin = if (route == DataLaneRouteKind.OWN_RELAY) {
+            (key as? ClientDataLane)?.ownRelayOrigin ?: return false
+        } else null
+        val viewer = RdViewer(
+            ctx.client.account, ctx.host.relay?.id, needsRelay, route == DataLaneRouteKind.P2P, binding, ownRelayOrigin, end,
+        )
         if (!permitsRdLocked(viewer)) return false
         if (binding != null) {
             val active = session ?: return false
@@ -6024,6 +6032,7 @@ class RemoteChannel private constructor(
             (_host.accountId != null && _host.accountId != viewer.account)
         ) return false
         if (viewer.needsRelay && (relay == null || !relay.allowed() || !relay.isSignedIn())) return false
+        if (viewer.ownRelayOrigin != null && relay?.allowsOwnRelay(viewer.ownRelayOrigin) != true) return false
         if (viewer.binding == null) return true
         val current = _host.relay ?: return false
         if (current.id != viewer.relayId || current.groups?.contains(RelayGroup.COMMUNITY) == false) return false

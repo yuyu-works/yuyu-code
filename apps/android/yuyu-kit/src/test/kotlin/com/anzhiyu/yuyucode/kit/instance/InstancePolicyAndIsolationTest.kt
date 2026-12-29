@@ -831,6 +831,51 @@ class InstancePolicyAndIsolationTest {
     }
 
     @Test
+    fun companyRelayRequiresServerListAtDiscoveryAndReconnect() {
+        val origin = "https://relay.corp.example:8443"
+        val other = "https://other.corp.example"
+        val discovery = "$origin/v1/hosts"
+        val join = "wss://relay.corp.example:8443/v1/join"
+        val company = companyInstance("https://company.example", "company", "0.1.0")
+        fun policy(list: List<String>?, managed: List<String>? = null) = InstancePolicyEvaluator.evaluate(
+            companyInstance("https://company.example", "company", "0.1.0", InstancePolicyDocument(allowedRelayOrigins = list)),
+            "0.10.0", 1_750_000_000_000L, ManagedInstancePolicy(InstancePolicyDocument(allowedRelayOrigins = managed)),
+        )
+        var current = policy(listOf(origin, other), listOf(origin))
+        var opens = 0
+        var signedIn = true
+        val dial = InstanceEgressGuard.guardRelaySockets({ company }, { current }, { signedIn }) { _, _ ->
+            opens++
+            error("fake socket")
+        }
+        fun allows(url: String) = InstanceEgressGuard.check(url, EgressCategory.RELAY, company, current) is EgressDecision.Allowed
+        assertTrue(allows(discovery))
+        assertFalse(allows(other))
+        assertThrows(IllegalStateException::class.java) { dial(join, null) }
+        assertEquals(1, opens)
+        for (origins in listOf(null, emptyList(), listOf(other))) {
+            current = policy(origins)
+            assertEquals(origins?.toSet(), current.allowedRelayOrigins)
+            assertFalse(allows(discovery))
+            assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        }
+        current = policy(null, listOf(origin))
+        assertFalse(allows(discovery))
+        assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        assertEquals(1, opens)
+        // Local pairing can use the device list. It still respects an explicit server denial.
+        signedIn = false
+        assertThrows(IllegalStateException::class.java) { dial(join, null) }
+        assertEquals(2, opens)
+        current = policy(emptyList())
+        assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        assertEquals(2, opens)
+        val personal = ServerInstance.official()
+        val personalPolicy = InstancePolicyEvaluator.evaluate(personal, "0.10.0", 1_750_000_000_000L)
+        assertTrue(InstanceEgressGuard.check(discovery, EgressCategory.RELAY, personal, personalPolicy) is EgressDecision.Allowed)
+    }
+
+    @Test
     fun `a link leaves the app only where the server in use allows it`() {
         val official = ServerInstance.official()
         val company = companyInstance("https://yuyu.corp.example", "inst-links", "0.1.0")

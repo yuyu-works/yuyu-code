@@ -141,8 +141,6 @@ import com.anzhiyu.yuyucode.kit.account.SignInBrowser
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
-import com.anzhiyu.yuyucode.kit.instance.EgressCategory
-import com.anzhiyu.yuyucode.kit.instance.EgressDecision
 import com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard
 import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateProbe
@@ -1683,10 +1681,17 @@ class AppModel(val context: Context) {
             activateInstance(target)
             return
         }
-        val isPolicyNew = _state.value.instancePolicy != currentInstancePolicy()
+        val previous = _state.value.instancePolicy
+        val current = currentInstancePolicy()
+        val isPolicyNew = previous != current
         syncInstanceRegistryState()
         if (isPolicyNew) {
             rebuildVisibleHosts()
+            val relayChanged = previous.allowedRelayOrigins != current.allowedRelayOrigins ||
+                previous.hasServerRelayList != current.hasServerRelayList || previous.blocks != current.blocks
+            if (relayChanged && activeScope.instance.isSelfHosted && account.status.value is AccountStatus.SignedIn) {
+                hostModels.values.toList().forEach { it.remote?.accountChanged() }
+            }
             syncRegionsActive()
         }
     }
@@ -2654,31 +2659,23 @@ class AppModel(val context: Context) {
 
     /** Clears removed hosts and registers all active paired host own-relay endpoints with the region service. */
     fun syncOwnRelays(removedHostIds: Collection<String> = emptyList()) {
-        val policy = currentInstancePolicy()
-        val inst = activeScope.instance
-        val endpoints = hostModels.values
-            .flatMap { it.ownRelayEndpoints }
-            .filter { ep ->
-                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
-            }
+        val server = activeScope
+        val endpoints = hostModels.values.flatMap { it.ownRelayEndpoints }
         val removed = removedHostIds.toList()
         scope.launch {
             for (id in removed) {
-                regions.removeHost(id)
+                server.regions.removeHost(id)
             }
-            regions.registerOwnRelays(endpoints)
+            server.regions.registerOwnRelays(endpoints.filter { server.allowsOwnRelay(it.url) })
         }
     }
 
     /** Refreshes latency measurements across all official regions and known own relays. */
     suspend fun refreshRelaySpeeds() {
         val policy = currentInstancePolicy()
-        val inst = activeScope.instance
         val endpoints = hostModels.values
             .flatMap { it.ownRelayEndpoints }
-            .filter { ep ->
-                InstanceEgressGuard.check(ep.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
-            }
+            .filter { activeScope.allowsOwnRelay(it.url) }
         regions.registerOwnRelays(endpoints)
         syncRegionsActive()
         regions.setForeground(policy.allowOfficialRelay)
@@ -4277,14 +4274,15 @@ class AppModel(val context: Context) {
      * [OfflineRelayAutoHeal].
      */
     suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
-        val policy = currentInstancePolicy()
-        val inst = activeScope.instance
-        val links = ownRelayDiscoveryStore.readAll().filter { link ->
-            InstanceEgressGuard.check(link.url, EgressCategory.RELAY, inst, policy) is EgressDecision.Allowed
-        }
+        val server = activeScope
+        val links = ownRelayDiscoveryStore.readAll().filter { server.allowsOwnRelay(it.url) }
         if (links.isEmpty()) return null
         val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
-        return Discovery.ownRelayHostsMany(links = links, pairedPublicKeys = pairedPublicKeys)
+        return Discovery.ownRelayHostsMany(
+            links = links,
+            pairedPublicKeys = pairedPublicKeys,
+            allowsOwnRelay = { activeScope === server && server.allowsOwnRelay(it) },
+        )
     }
 
     /** Triggers offline relay auto-heal when a host enters Offline or a recoverable Failed state. */
