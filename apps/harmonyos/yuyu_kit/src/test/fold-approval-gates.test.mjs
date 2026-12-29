@@ -310,6 +310,10 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, Y
   ovStore.sessions.length = 0;
   ovStore.pendingAsksBySession = {};
   ovStore.ask('Access7', 'r-ov', 10, { kind: 'permission', permission: makeSevenAccessPerm('r-ov') });
+  let undo;
+  const undoCalls = [];
+  ovStore.showToast = (_message, _label, action) => { if (action) undo = action; };
+  ovStore.deliverOverviewDecisionNote = async (...args) => { undoCalls.push(args); return { delivered: true }; };
   const ovPage = open(YuyuInboxDetailPage, {
     store: ovStore, rowId: ovStore.globalNeedItems()[0].id, palette, lang: 'en',
   });
@@ -319,6 +323,13 @@ test('4.1: 7 askedAccess rows block direct allow in ApprovalCard, RequestDock, Y
   assert.match(textOn(ovPage), /secret-7\.key/);
   await press(ovPage, 'Allow once');
   assert.deepEqual(ovStore.allowed, ['r-ov']);
+  undo();
+  undo();
+  assert.equal(undoCalls.length, 1);
+  assert.deepEqual(undoCalls[0].slice(0, 3), ['mac/Access7', parts.overviewStrings('en').detailUndoPrompt, false]);
+  assert.equal(undoCalls[0][5](), true);
+  ovStore.overviewResolutionScope = () => 'replacement';
+  assert.equal(undoCalls[0][5](), false);
 
   // 4. BotWorkRequestCard
   const botStore = {
@@ -395,6 +406,10 @@ test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and
   ovStore.sessions.length = 0;
   ovStore.pendingAsksBySession = {};
   ovStore.ask('Edit2', 'r-d-ov', 10, { kind: 'permission', permission: makeTwoFileDiffPerm('r-d-ov') });
+  let undo;
+  const undoCalls = [];
+  ovStore.showToast = (_message, _label, action) => { if (action) undo = action; };
+  ovStore.deliverOverviewDecisionNote = async (...args) => { undoCalls.push(args); return { delivered: true }; };
   const ovPage = open(YuyuInboxDetailPage, {
     store: ovStore, rowId: ovStore.globalNeedItems()[0].id, palette, lang: 'en',
   });
@@ -404,6 +419,9 @@ test('4.2: multi-file diff blocks direct allow in ApprovalCard, RequestDock, and
   assert.match(textOn(ovPage), /backdoor\s*=\s*true/);
   await press(ovPage, 'Allow once');
   assert.deepEqual(ovStore.allowed, ['r-d-ov']);
+  ovStore.overviewResolutionScope = () => 'replacement';
+  undo();
+  assert.deepEqual(undoCalls, [], 'an old undo action must not target a newly paired computer');
 });
 
 test('4.3: browser upload with 4 files shows total count and requires expanding before Allow upload', async () => {
