@@ -195,3 +195,73 @@ it('rotates through projects on restart and remembers splits larger than one rou
   expect(writes.slice(0, 10).map((w) => w.project)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   expect(writes.some((w) => w.project === 0 && w.batch.length === 1)).toBe(true)
 })
+
+it('returns pending epochs and schedules a retry per project even when only the upload failed', async () => {
+  const { input, recipient, writes, replies, restart } = handoff(2)
+  let now = 1_000
+  input.now = () => now
+  replies.onRequest = (_, i, batch) =>
+    batch.length ? (i === 0 ? limited() : Response.error()) : undefined
+  const [first, second] = input.scopes.map((s) => s.projectId)
+  const result = await backfillProjectKeys(input)
+  expect(result.projects[first!]).toMatchObject({
+    retryAt: 91_000,
+    pending: { [recipient]: [[1, 1]] },
+  })
+  expect(result.projects[second!]?.retryAt).toBeGreaterThan(now)
+  expect(result.retryAt).toBe(result.projects[second!]?.retryAt)
+  restart()
+  now = result.retryAt!
+  replies.onRequest = undefined
+  writes.length = 0
+  const next = await backfillProjectKeys(input)
+  expect(writes.map((w) => w.project)).toEqual([1])
+  expect(next.retryAt).toBe(91_000)
+  expect(next.projects[second!]).toBeUndefined()
+  restart()
+  now = 91_000
+  const done = await backfillProjectKeys(input)
+  expect(writes.map((w) => w.project)).toEqual([1, 0])
+  expect(done.projects).toEqual({})
+  expect(done.retryAt).toBeUndefined()
+})
+
+it('shares a single team budget between passes, with an explicit next round for a departure', async () => {
+  const { input, recipient, requests, replies, writes } = handoff(10)
+  const budget = { left: 10 }
+  await backfillProjectKeys({ ...input, budget })
+  await backfillProjectKeys({ ...input, budget })
+  expect(requests.length).toBe(10)
+  for (const { projectId } of input.scopes) {
+    const progress = input.secrets.projectBackfills![projectId]!
+    progress.pending = { [recipient]: [[1, 1]] }
+    progress.full = { [recipient]: { 1: 3 } }
+    delete progress.retryAt
+  }
+  replies.onRequest = (_, __, batch) => (batch.length ? full() : undefined)
+  requests.length = writes.length = 0
+  const round = await backfillProjectKeys({ ...input, departing: true })
+  expect(requests.length).toBe(40)
+  expect(round.retryAt).toBeUndefined()
+  expect(round.nextRound).toBeDefined()
+  requests.length = 0
+  const last = await round.nextRound!()
+  expect(requests.length).toBe(10)
+  expect(last.nextRound).toBeUndefined()
+  expect(new Set(writes.map((w) => w.project)).size).toBe(10)
+  expect(writes.length).toBe(10)
+})
+
+it('primes retries for a project whose recipient is temporarily unavailable', async () => {
+  const { input, writes, restart } = handoff(1)
+  input.members[1]!.status = 'suspended'
+  const skipped = await backfillProjectKeys(input)
+  expect(skipped.retryAt).toBeGreaterThan(input.now())
+  expect(writes).toEqual([])
+  restart()
+  input.members[1]!.status = 'active'
+  input.now = () => skipped.retryAt!
+  const delivered = await backfillProjectKeys(input)
+  expect(writes).toHaveLength(1)
+  expect(delivered.retryAt).toBeUndefined()
+})

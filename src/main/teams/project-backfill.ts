@@ -49,7 +49,7 @@ export async function buildBackfillEnvelopesForDevice(
   return out
 }
 
-interface Project {
+export interface BackfillProject {
   projectId?: string
   state: State
   projectStates?: Map<number, State>
@@ -66,7 +66,9 @@ interface Backfill {
   members: WireMemberRecord[]
   http: TeamHttpClient
   secrets: StoredTeamSecrets
-  scopes: Project[]
+  scopes: BackfillProject[]
+  budget?: { left: number }
+  online?: () => boolean
   departing?: boolean
   now(): number
   save(): Promise<void>
@@ -272,6 +274,16 @@ function prepare(input: Backfill, own: string) {
         })
     }
     if (work.length) projects.push(work)
+    else if (
+      !input.departing &&
+      Object.keys(pending).length &&
+      Math.max(progress.retryAt ?? 0, progress.limitedUntil ?? 0) <= input.now()
+    ) {
+      // A member or their own envelopes may become available without a team commit.
+      const previous = progress.retryAt
+      retryRemaining(progress, input.now(), 600_000)
+      changed ||= previous !== progress.retryAt
+    }
   }
   // The cursor is a project id, not an index into a list that can change between passes.
   const start = projects.findIndex((work) => work[0]!.projectId === secrets.nextBackfillProject)
@@ -279,7 +291,7 @@ function prepare(input: Backfill, own: string) {
   return { projects, changed }
 }
 
-const ROUND_REQUESTS = 40
+export const backfillBudget = () => ({ left: 40 })
 
 async function sendBatch(
   input: Backfill,
@@ -302,9 +314,11 @@ async function sendBatch(
     Object.fromEntries(batch.map((e) => [e, keys[e]!])),
     minEpoch,
   )
+  if (input.online?.() === false) return { team: true, reason: { ok: false, code: 'network' } }
   budget.left -= 4
   const blocked = await stillCurrent(input, projectId, state, recipient, budget)
   if (blocked) return blocked
+  if (input.online?.() === false) return { team: true, reason: { ok: false, code: 'network' } }
   budget.left--
   const sent = await input.http.postProjectEnvelopes(input.teamId, projectId, {
     senderDeviceId: input.sender,
@@ -343,7 +357,58 @@ async function sendBatch(
   return null
 }
 
-export async function backfillProjectKeys(input: Backfill): Promise<TeamFailure | undefined> {
+interface BackfillResult {
+  projects: Record<string, Pick<Progress, 'pending' | 'retryAt' | 'page'>>
+  retryAt?: number
+  failure?: TeamFailure
+  /** Only a confirmed departure can continue without a later sync. Never persist a grant. */
+  nextRound?: () => Promise<BackfillResult>
+}
+
+/** Parked slots remain visible to the departure check but never drive a background retry. */
+export function remainingBackfills(
+  secrets: StoredTeamSecrets,
+  failure?: TeamFailure,
+): BackfillResult {
+  const projects: BackfillResult['projects'] = {}
+  let retryAt: number | undefined
+  for (const [id, progress] of Object.entries(secrets.projectBackfills ?? {})) {
+    const { page, pending } = progress
+    if (!page && !Object.keys(pending).length) continue
+    const when = page?.retryAt ?? progress.retryAt
+    projects[id] = { pending, retryAt: when, page }
+    if (when !== undefined) retryAt = Math.min(retryAt ?? Infinity, when)
+  }
+  return { projects, retryAt, failure }
+}
+
+function defer(progress: Progress, input: Backfill, job: Delivery, failure: Failure): void {
+  progress.limitedUntil = failure.until
+  // A different verified head can resolve a transient failure early, never a server limit.
+  progress.retryHead = toBase64(job.state.head![1])
+  progress.delay = Math.min(600_000, 2 * (progress.delay ?? 30_000))
+  progress.retryAt = failure.until ?? input.now() + progress.delay
+}
+
+function retryRemaining(progress: Progress, now: number, wait = 60_000): void {
+  delete progress.delay
+  delete progress.retryHead
+  delete progress.limitedUntil
+  delete progress.retryAt
+  for (const [id, ranges] of Object.entries(progress.pending)) {
+    const counts = progress.full?.[id]
+    for (const [from, to] of ranges) {
+      for (let epoch = from; epoch <= to; epoch++) {
+        if ((counts?.[epoch] ?? 0) < 3) {
+          progress.retryAt = now + wait
+          return
+        }
+      }
+    }
+  }
+}
+
+export async function backfillProjectKeys(input: Backfill): Promise<BackfillResult> {
   const { sender, team, account, members, secrets } = input
   const own = bytesToHex(uuidToBytes(sender))
   const source = team.devices.get(own)
@@ -355,34 +420,68 @@ export async function backfillProjectKeys(input: Backfill): Promise<TeamFailure 
     !team.head ||
     !present(members, account)
   ) {
-    return { ok: false, code: 'unauthorized' }
+    return remainingBackfills(secrets, { ok: false, code: 'unauthorized' })
   }
   const { projects, changed } = prepare(input, own)
-  if (changed) await input.save()
-  // Reserve four uncached checks and one post. One batch per project per turn.
-  const budget = { left: ROUND_REQUESTS }
-  while (projects.length) {
-    if (budget.left < 5) {
-      if (!input.departing) break
-      // Finish the user's last check in bounded rounds, without rechecking a full slot twice.
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      budget.left = ROUND_REQUESTS
+  // A crash or a shared refusal can leave later projects unvisited.
+  let save = changed
+  if (!input.departing)
+    for (const jobs of projects) {
+      const { progress } = jobs[0]!
+      if (progress.retryAt === undefined || progress.retryAt <= input.now()) {
+        progress.retryAt = input.now() + 60_000
+        delete progress.retryHead
+        save = true
+      }
     }
+  if (save) await input.save()
+  return deliverRound(input, projects, input.budget ?? backfillBudget())
+}
+
+async function deliverRound(
+  input: Backfill,
+  projects: Delivery[][],
+  budget: { left: number },
+): Promise<BackfillResult> {
+  const { secrets } = input
+  // Reserve four uncached checks and one post. One batch per project per turn.
+  while (projects.length && budget.left >= 5) {
     const work = projects.shift()!
     const job = work.shift()!
     const { progress } = job
     if ((progress.limitedUntil ?? 0) > input.now()) {
-      if (input.departing) return { ok: false, code: 'rate_limited' }
+      if (input.departing) return remainingBackfills(secrets, { ok: false, code: 'rate_limited' })
       continue
     }
+    if (
+      !input.departing &&
+      progress.retryHead === toBase64(job.state.head![1]) &&
+      (progress.retryAt ?? 0) > input.now()
+    )
+      continue
     const failure = await sendBatch(input, job, budget)
-    if (failure) progress.limitedUntil = failure.until
-    else {
+    if (failure) {
+      defer(progress, input, job, failure)
+      // A refusal of a shared read applies to the rest of the team as well.
+      if (failure.team && failure.until) {
+        for (const work of projects) {
+          const other = work[0]!.progress
+          other.limitedUntil = Math.max(other.limitedUntil ?? 0, failure.until)
+          other.retryAt = Math.max(other.retryAt ?? 0, other.limitedUntil)
+        }
+      }
+    } else {
+      if (!input.departing) retryRemaining(progress, input.now())
       if (job.available.length) work.push(job)
       if (work.length) projects.push(work)
     }
     if (!input.departing) secrets.nextBackfillProject = projects[0]?.[0]?.projectId
     await input.save()
-    if (failure && (failure.team || input.departing)) return failure.reason
+    if (failure && (failure.team || input.departing))
+      return remainingBackfills(secrets, failure.reason)
   }
+  const result = remainingBackfills(secrets)
+  if (input.departing && projects.length)
+    result.nextRound = () => deliverRound(input, projects, backfillBudget())
+  return result
 }

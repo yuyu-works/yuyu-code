@@ -1,0 +1,147 @@
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { lead, manager as isTeamManager } from '@shared/team-crypto/chain'
+import { toBase64, uuidToBytes, type TeamDetailSnapshot } from '@shared/teams'
+import { TeamHttpClient, type WireMemberRecord } from './http'
+import { isSignInOver, isShutOut } from './failures'
+import type { SyncPass } from './manager'
+import { backfillProjectKeys, remainingBackfills } from './project-backfill'
+import type { BackfillWatch } from './backfill-watch'
+
+/** Run only after the verified chains and keys have been saved. A project-specific
+ * hold must not affect a different project's recipients. */
+export async function finishHandoffs(
+  pass: SyncPass,
+  detail: TeamDetailSnapshot,
+  input: {
+    watch: BackfillWatch
+    budget: { left: number }
+    now: () => number
+    listed: boolean
+    members?: WireMemberRecord[]
+    locked: (projectId?: string) => boolean
+    save: () => Promise<void>
+    read: (scope: SyncPass['scopes'][number], id: string, version: number) => Promise<unknown>
+  },
+) {
+  const { http, ctx, teamId, team: replay, secrets, localState, missing } = pass
+  const { summary, projects, resources } = detail
+  const { watch, now, listed, members, locked, save, read } = input
+  const head = replay.state.head
+  if (
+    !secrets?.device ||
+    !head ||
+    summary.myDeviceStatus !== 'approved' ||
+    summary.deviceNotAllowed ||
+    summary.connection === 'signed-out' ||
+    locked() ||
+    localState.method4Confirmation ||
+    missing.some((e) => isSignInOver(e) || isShutOut(e))
+  ) {
+    watch.forget(teamId)
+    return
+  }
+  const account = bytesToHex(uuidToBytes(ctx.accountId))
+  const canWrite =
+    !pass.restoring && !summary.rekeyPending && pass.whole && !pass.checking.size && !!pass.tasks
+  const held = projects.some(
+    (p) =>
+      p.myRole &&
+      !locked(p.projectId) &&
+      Object.keys(secrets.projectKeys[p.projectId] ?? {}).length,
+  )
+  const available = pass.scopes.filter(
+    (s) =>
+      s.projectId &&
+      !s.state.recovering &&
+      !locked(s.projectId) &&
+      !localState.unconfirmedProjectLeaves?.includes(s.projectId),
+  )
+  const result =
+    canWrite && listed && members && watch.online()
+      ? await backfillProjectKeys({
+          http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
+          now,
+          teamId,
+          account,
+          sender: secrets.device.deviceId,
+          team: replay.state,
+          commits: replay.verified,
+          members,
+          secrets,
+          scopes: available,
+          budget: input.budget,
+          save,
+          online: () => watch.online(),
+        })
+      : remainingBackfills(secrets)
+  const denied =
+    result.failure &&
+    ['unauthorized', 'device_not_allowed', 'reauth_required'].includes(result.failure.code)
+  if (held && !denied) {
+    // A new project task can clear without advancing the team chain. Revisit it on the slow pass.
+    const due = result.retryAt
+    const retryAt =
+      due !== undefined && due > now()
+        ? due
+        : due !== undefined ||
+            summary.rekeyPending ||
+            projects.some((p) => p.myRole && p.rekeyPending)
+          ? now() + 600_000
+          : undefined
+    watch.track({
+      teamId,
+      instanceId: ctx.instanceId,
+      accountId: ctx.accountId,
+      storageKey: ctx.storageKey,
+      seq: head[0],
+      hash: toBase64(head[1]),
+      retryAt,
+    })
+  } else watch.forget(teamId)
+  if (!canWrite || pass.cutShort || denied || !watch.online()) return
+  // A cached list can still be displayed when this pass could not verify it.
+  const ready = new Set(
+    pass.scopes
+      .filter((s) => s.listsVerified && !s.state.recovering && !locked(s.projectId))
+      .map((s) => s.projectId),
+  )
+  const confirmed = listed && !pass.behind && ready.has(undefined)
+  const allVisible = confirmed && projects.every((p) => ready.has(p.projectId))
+  for (const phase of ['controls', 'resources'] as const) {
+    for (const scope of pass.scopes) {
+      const { state, projectId, wraps } = scope
+      if (locked(projectId) || state.recovering || state.epoch <= 1) continue
+      if (projectId ? !lead(state, replay.state, account) : !isTeamManager(state, account)) continue
+      const active =
+        phase === 'resources' && (projectId ? confirmed && ready.has(projectId) : allVisible)
+          ? resources.filter(
+              (r) =>
+                r.projectId === (projectId ?? null) &&
+                !r.withdrawn &&
+                r.activeProjectIds?.some((id) => (projectId ? id === projectId : ready.has(id))),
+            )
+          : []
+      if (phase === 'resources' && !active.length) continue
+      await wraps
+        .rewrapPublished({
+          http,
+          teamId,
+          projectId,
+          state,
+          team: replay.state,
+          device: secrets.device,
+          keys: scope.keys,
+          teamStates: replay.statesBySeq,
+          projectStates: scope.projectStates,
+          phase,
+          active,
+          read: async (id, version) => {
+            await read(scope, id, version)
+          },
+        })
+        .catch(() => {
+          // The next pass retries missing wraps independently of this successful sync.
+        })
+    }
+  }
+}
