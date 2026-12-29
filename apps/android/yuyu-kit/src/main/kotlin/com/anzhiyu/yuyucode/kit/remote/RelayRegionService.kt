@@ -1089,6 +1089,13 @@ class RelayRegionService(
 
     internal fun dialGeneration(): Long = activeGeneration
 
+    /** Legacy dials selected a live grant before opening and let the relay decide after that. */
+    internal suspend fun legacyMainForDial(token: String): RelayToken? = mutex.withLock {
+        mainGrantLocked()?.takeIf { held ->
+            held.token == token && held.validUntilMs == null && held.nodeTokens.values.none { it.validUntilMs != null }
+        }
+    }
+
     /** The main relay alone can fall back to access without waiting for a pending grant exchange. */
     suspend fun mainRelayFallback(): String? {
         val generation = mutex.withLock {
@@ -2939,11 +2946,13 @@ class RelayRegionService(
     }
 
     /** Re-check the login after opening a socket. A normal renewal may have replaced the token. */
-    internal suspend fun mainTokenForSend(token: String): String? = mutex.withLock {
+    internal suspend fun mainTokenForSend(token: String, legacyDial: RelayToken? = null): String? = mutex.withLock {
         val key = fingerprint(token)
         when {
             key in refusedGrants -> null
-            key in recentRelayTokens -> mainGrantLocked()?.token
+            key in recentRelayTokens -> mainGrantLocked()?.token ?: legacyDial?.takeIf {
+                it === relay && it.token == token && currentLoginLocked()
+            }?.token
             token.startsWith("kr1.") -> null
             relayAccount == null || (currentLoginLocked() && key == accessFingerprint) -> token
             else -> null

@@ -424,6 +424,59 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `a legacy dial waits for failed renewal and keeps its selected token across open only for legacy servers`() = runBlocking {
+        for (legacy in listOf(true, false)) {
+            val now = AtomicLong(1_797_500_100_000L)
+            val expiry = now.get() + 3_600_000L
+            val deadline = if (legacy) expiry else expiry + 3_600_000L
+            val order = CopyOnWriteArrayList<String>()
+            val token = RelayToken("kr1.original", expiry, validUntilMs = deadline.takeUnless { legacy })
+            val service = RelayRegionService(
+                main = main, nowMs = now::get, accessToken = { "access" },
+                exchangeRelayToken = {
+                    if (now.get() < expiry - 1) token else {
+                        delay(25)
+                        order.add("failed")
+                        throw java.io.IOException()
+                    }
+                },
+                fetcher = AccountHttpFetcher {
+                    AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
+                },
+            )
+            try {
+                service.setActive(true)
+                assertEquals(token.token, service.token())
+                now.set(deadline - 1)
+                val sent = mutableListOf<String>()
+                RemoteChannel.RelayAccess(
+                    main = main, regions = service, token = { service.token(it) },
+                    open = { _, _ ->
+                        object : RelaySocket by RefusingSocket(4404, sent) {
+                            override suspend fun open() {
+                                order.add("open")
+                                now.set(deadline)
+                            }
+                        }
+                    },
+                ).dial(
+                    id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                    plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+                )
+                if (legacy) {
+                    assertEquals(listOf("failed", "open"), order)
+                    assertEquals(listOf(Relay.connectMessage(token.token)), sent)
+                } else {
+                    assertTrue("open" in order)
+                    assertTrue(sent.isEmpty())
+                }
+            } finally {
+                service.close()
+            }
+        }
+    }
+
+    @Test
     fun `an unreachable independent node falls back to the main access token without waiting for renewal`() {
         for (mode in listOf(RelayRoutingMode.AUTO, RelayRoutingMode.PRIORITY)) withCloud { cloud ->
             val service = cloud.service

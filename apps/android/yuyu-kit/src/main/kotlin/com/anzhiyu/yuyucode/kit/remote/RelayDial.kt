@@ -433,6 +433,9 @@ object RelayDial {
                     if (opening.sendsToken && opening.token == null && (officialToken == null || endpoint.token != null)) {
                         return@launch skip()
                     }
+                    val legacyDial = if (opening.token == null && officialToken != null) {
+                        regions?.legacyMainForDial(officialToken)
+                    } else null
                     var sentNodeToken: String? = null
                     var sentMainToken: String? = null
 
@@ -491,7 +494,7 @@ object RelayDial {
                             current.token != null -> current.token
                             opening.token != null || officialToken == null -> null
                             regions == null -> officialToken
-                            else -> regions.mainTokenForSend(officialToken)
+                            else -> regions.mainTokenForSend(officialToken, legacyDial)
                         }
                         currentCoroutineContext().ensureActive()
                         if (!permitted(current) || (endpoint.sendsToken && credential == null)) {
