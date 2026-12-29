@@ -395,7 +395,12 @@ final class MarketplaceModel {
   }
 
   func loadKept() async {
-    if let read = try? await host.client.marketplace() { kept = read }
+    let previous = kept
+    let revision = accountRevision
+    guard canEditMarketplace, let read = try? await host.client.marketplace(),
+      !Task.isCancelled, canEditMarketplace, revision == accountRevision, kept == previous
+    else { return }
+    kept = read
   }
 
   func loadKeys() async {
