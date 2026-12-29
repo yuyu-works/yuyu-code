@@ -138,6 +138,12 @@ struct StatsView: View {
     if !model.missing.isEmpty {
       parts.append(String(localized: "Not counted, because offline: \(model.missing.formatted(.list(type: .and)))."))
     }
+    if !model.waiting.isEmpty {
+      parts.append(model.waiting.formatted(.list(type: .and)) + " · " + String(localized: "Reading…"))
+    }
+    if !model.failed.isEmpty {
+      parts.append(model.failed.formatted(.list(type: .and)) + " · " + String(localized: "Couldn’t read usage"))
+    }
     let zone = board.calendar.calendar.timeZone
     if let name = zone.localizedName(for: .generic, locale: .current) {
       parts.append(String(localized: "Times in \(name)."))

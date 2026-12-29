@@ -41,4 +41,35 @@ struct UsageReadingTests {
     let merged = UsagePageMerge.merge(hosts: hosts, pages: [:], statuses: statuses, latest: nil)
     #expect(merged.status?.scanning == statuses["b"]?.scanning)
   }
+
+  @Test func syncBurstsLeaveOneTrailingReadPerComputer() {
+    let start = ContinuousClock.now
+    var slow = UsageReadPace()
+    var fast = UsageReadPace()
+    slow.started(at: start)
+    fast.started(at: start + .seconds(4))
+    for _ in 0..<100 {
+      slow.changed()
+      fast.changed()
+    }
+    #expect(slow.delay(at: start + .seconds(14), foreground: true, reading: false) == .seconds(1))
+    #expect(fast.delay(at: start + .seconds(15), foreground: true, reading: false) == .seconds(4))
+    #expect(slow.delay(at: start + .seconds(20), foreground: true, reading: true) == nil)
+    #expect(slow.delay(at: start + .seconds(20), foreground: true, reading: false) == .zero)
+    slow.started(at: start + .seconds(20))
+    #expect(slow.delay(at: start + .seconds(40), foreground: true, reading: false) == nil)
+  }
+
+  @Test func anExplicitReadConsumesChangesEvenDuringCooldown() {
+    var pace = UsageReadPace()
+    let start = ContinuousClock.now
+    pace.started(at: start)
+    pace.changed()
+    #expect(pace.delay(at: start + .seconds(30), foreground: false, reading: false) == nil)
+    pace.started(at: start + .seconds(31))
+    #expect(pace.delay(at: start + .seconds(31), foreground: true, reading: false) == nil)
+    pace.changed()
+    pace.started(at: start + .seconds(32))
+    #expect(pace.delay(at: start + .seconds(47), foreground: true, reading: false) == nil)
+  }
 }

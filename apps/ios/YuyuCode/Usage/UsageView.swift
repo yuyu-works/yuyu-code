@@ -6,6 +6,7 @@ import YuyuKit
 /// opens it on its computer and account.
 struct UsageView: View {
   @Environment(AppModel.self) private var app
+  @Environment(\.scenePhase) private var phase
   @Environment(\.inSplitLayout) private var inSplitLayout
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
   @AppStorage("usageHideAccountNames") private var hidden = false
@@ -109,7 +110,10 @@ struct UsageView: View {
     .onChange(of: hidden) { toast = nil }
     .overlay(alignment: .bottom) { toastView }
     .ignoresSafeArea(.keyboard, edges: .bottom)
-    .task(id: hosts.map { "\($0.id)/\($0.state.isConnected)" }) { await model.open(hosts) }
+    .task(id: visits) {
+      guard !Task.isCancelled else { return }
+      if phase == .active { await model.open(hosts) } else { model.pause() }
+    }
     .task(id: hosts.filter { $0.state.isConnected && $0.known.contains(.agents) }.map(\.id)) {
       await model.openLimits(hosts)
     }
@@ -129,7 +133,11 @@ struct UsageView: View {
       if front { now = .now }
     }
     .onChange(of: quota.cards.map(\.id), initial: true) { find(quota) }
-    .onChange(of: hostId) { opened = nil }
+    .onChange(of: hostId) { old, _ in
+      opened = nil
+      if old != nil { wanted = nil }
+      model.resetFiltersForHostChange()
+    }
     .onChange(of: sort) { old, new in
       // The own order starts as the one that showed.
       guard new == .custom, order.isEmpty else { return }
@@ -147,6 +155,23 @@ struct UsageView: View {
     }
     .drawer(isPresented: $datesShown) { dates }
     .drawer(item: $spending) { card in UsageResetDrawer(card: card) { say($0) } }
+  }
+
+  private struct Visit: Equatable {
+    let host: ObjectIdentifier
+    let connected: Bool
+    let account: ObjectIdentifier
+    let active: Bool
+    let revision: Int
+  }
+
+  private var visits: [Visit] {
+    let account = ObjectIdentifier(app.account.pairingAccount)
+    return hosts.map {
+      Visit(
+        host: ObjectIdentifier($0), connected: $0.state.isConnected, account: account,
+        active: phase == .active, revision: $0.usageRevision)
+    }
   }
 
   // MARK: Statistics
@@ -400,7 +425,10 @@ private struct UsageBar: ViewModifier {
       if chevron {
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
-      if model.busy {
+      if let at = model.readAt, model.showingSaved {
+        let ago = UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: max(now, at))
+        Text(verbatim: "· " + String(localized: "Last read \(ago)")).fixedSize()
+      } else if model.busy || model.loading {
         Text("· \(String(localized: "Reading…"))").fixedSize()
       } else if let at = model.readAt {
         Text(verbatim: "· \(UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: max(now, at)))").fixedSize()

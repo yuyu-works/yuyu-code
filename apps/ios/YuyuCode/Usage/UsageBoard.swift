@@ -235,7 +235,7 @@ struct UsageBoard {
     let rawAgents: [DayUsage] = rawWideSource.hours.map(\.summary.days) ?? Self.days(rawWideSource)
     let chosen = focus.map { Set($0.places.values.flatMap(\.self)) }
     rows[.agent] = Self.rows(
-      agents.map { ($0.agentId, nil, $0.parts) },
+      agents.filter { !$0.agentId.isEmpty }.map { ($0.agentId, nil, $0.parts) },
       raw: rawAgents.map { ($0.agentId, $0.parts) },
       metric, scope, on: nil
     ).map { row in

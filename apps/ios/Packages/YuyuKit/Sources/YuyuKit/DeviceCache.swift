@@ -195,6 +195,8 @@ public final class DeviceCache: Sendable {
     var lastSave = DispatchTime.now()
     var generations: [String: Int] = [:]
     var cleared = 0
+    var usageCleared = 0
+    var usageVersions: [String: Int] = [:]
     /// How many times each file was saved or removed.
     var changes: [URL: Int] = [:]
     /// What is known of each host's saved threads, by the names of their files, once read.
@@ -551,6 +553,82 @@ public final class DeviceCache: Sendable {
       guard var notes = self.notes(of: hostId) else { return }
       for file in files { notes[Self.name(of: file)] = nil }
       self.keep(notes, of: hostId)
+    }
+  }
+
+  // MARK: Usage
+
+  /// Capture before asking the computer. Clearing the cache must also invalidate a late reply.
+  public struct UsageAccess: Sendable {
+    fileprivate let cache: DeviceCache
+    fileprivate let host: String
+    let file: URL
+    fileprivate let generation: Int
+    fileprivate let cleared: Int
+    fileprivate let usageCleared: Int
+    fileprivate let change: Int
+
+    public var isCurrent: Bool {
+      cache.state.withLock {
+        !$0.discarded && $0.cleared == cleared && $0.usageCleared == usageCleared
+          && $0.generations[host, default: 0] == generation && $0.usageVersions[host, default: 0] == change
+      }
+    }
+
+    public func load() async -> SavedUsageFigures? {
+      await withCheckedContinuation { result in
+        cache.queue.async {
+          guard isCurrent, let saved = cache.read(SavedUsageFigures.self, from: file), saved.valid, isCurrent
+          else { result.resume(returning: nil); return }
+          result.resume(returning: saved)
+        }
+      }
+    }
+
+    public func save(_ page: UsagePage, at date: Date) {
+      cache.queue.async {
+        guard isCurrent else { return }
+        let figures = SavedUsageFigures(page, at: date)
+        guard figures.valid, let data = try? JSONEncoder().encode(File(content: figures)), isCurrent else { return }
+        do {
+          try cache.write(data, to: file)
+        } catch {
+          Logger.cache.error("Could not write usage figures")
+        }
+      }
+    }
+  }
+
+  public func usage(on hostId: String, owner: PairingAccount) -> UsageAccess {
+    usage(on: hostId, accountId: owner.id)
+  }
+
+  func usage(on hostId: String, accountId: String?) -> UsageAccess {
+    let scope = accountId.map { Self.fileName($0) } ?? "local"
+    let file = hostFolder(hostId).appending(path: "usage/\(scope).json")
+    return state.withLock {
+      UsageAccess(
+        cache: self, host: hostId, file: file, generation: $0.generations[hostId, default: 0],
+        cleared: $0.cleared, usageCleared: $0.usageCleared, change: $0.usageVersions[hostId, default: 0])
+    }
+  }
+
+  /// Sign-out leaves other host files alone. A deleted usage record invalidates just its host.
+  public func removeUsage(on hostId: String? = nil) {
+    let target = hostId.map { hostFolder($0) }
+    state.withLock { state in
+      if let hostId {
+        state.usageVersions[hostId, default: 0] += 1
+      } else {
+        state.usageCleared += 1
+      }
+    }
+    queue.async {
+      let folders = target.map { [$0] }
+        ?? (try? FileManager.default.contentsOfDirectory(at: self.folder, includingPropertiesForKeys: nil)) ?? []
+      for folder in folders {
+        try? FileManager.default.removeItem(at: folder.appending(path: "usage"))
+      }
     }
   }
 
