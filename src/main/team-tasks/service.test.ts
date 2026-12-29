@@ -92,9 +92,10 @@ function computer(
       },
       snapshot: () => {
         const { teamId, instanceId } = world
+        const myAccountId = (state.changes.account ?? world.account(name)).accountId
         const projects = [{ projectId: world.projectId }]
         return {
-          teams: [{ teamId, instanceId }],
+          teams: [{ teamId, instanceId, myAccountId }],
           byTeamId: { [teamId]: { summary: state.summary, projects } },
         } as never
       },
@@ -498,6 +499,68 @@ describe('a server that changes its story', () => {
 })
 
 describe('a command and the network', () => {
+  it('keeps a queued claim with the member who asked for it', async () => {
+    const input = ask(await created(computer('lead')))
+    let member = 'ann'
+    const ann = computer('ann', undefined, { listAccounts: () => [world.account(member)] })
+    const bo = computer('bo')
+    const waiting = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    world.before = async (request) => {
+      if (request !== `GET /tasks/${input.taskId}`) return
+      started.resolve()
+      await waiting.promise
+    }
+    const reading = ann.tasks.get(input)
+    await started.promise
+    const claiming = ann.tasks.claim(input)
+    member = 'bo'
+    ann.state.changes = world.scope(member, bo.dir)
+    waiting.resolve()
+    await reading
+    const result = await claiming
+    expect(world.tasks.get(input.taskId)?.assigneeId).toBeUndefined()
+    expect(result).toMatchObject({ ok: false, code: 'account_changed' })
+    expect(world.requests.filter((r) => r.endsWith('/claim'))).toEqual([])
+    expect(done(await bo.tasks.get(input)).allowed).toContain('claim')
+  })
+
+  it('does not share a finished command across accounts', async () => {
+    let member = 'ann'
+    const ann = computer('ann', undefined, { listAccounts: () => [world.account(member)] })
+    const input = { requestId: generateUuidV4(), ...project(), content }
+    done(await ann.tasks.create(input))
+    member = 'bo'
+    ann.state.changes = world.scope(member, computer(member).dir)
+    expect(await ann.tasks.create(input)).toMatchObject({ ok: false, code: 'invalid_input' })
+    expect(world.tasks.size).toBe(1)
+  })
+
+  it('checks a pending receipt only for its original member after a switch', async () => {
+    const input = ask(await created(computer('lead')))
+    let member = 'ann'
+    const ann = computer('ann', undefined, { listAccounts: () => [world.account(member)] })
+    const bo = computer('bo')
+    world.network = (request) => (request.endsWith('/claim') ? 'answer lost' : 'ok')
+    world.after = async (request) => {
+      if (!request.endsWith('/claim')) return
+      member = 'bo'
+      ann.state.changes = world.scope(member, bo.dir)
+    }
+    expect(await ann.tasks.claim(input)).toMatchObject({ code: 'unconfirmed' })
+    expect(world.requests.filter((r) => r.endsWith('/claim'))).toHaveLength(1)
+    expect(files(ann.dir, 'outbox')).toHaveLength(1)
+    world.requests.length = 0
+    await ann.tasks['settleAll'](world.teamId)
+    expect(world.requests).toEqual([])
+    expect(files(ann.dir, 'outbox')).toHaveLength(1)
+    member = 'ann'
+    ann.state.changes = world.scope(member, ann.dir)
+    await ann.tasks['settleAll'](world.teamId)
+    expect(files(ann.dir, 'outbox')).toEqual([])
+    expect(writes()).toEqual([])
+  })
+
   it('does a thing once however often it is asked for', async () => {
     const ann = computer('ann')
     const input = { requestId: generateUuidV4(), ...project(), content }

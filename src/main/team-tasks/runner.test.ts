@@ -114,6 +114,7 @@ function desk(
     standing: (account) => runner.standing(account),
   })
   const runner: TeamTaskRunner = new TeamTaskRunner({
+    listAccounts: () => [world.account(name)],
     ...{ ...shared, enabled: true, tasks, teams, connect: host.connect },
     ...{ clock: world.clock, wait: world.clock.wait, changed: (run) => shown.push(run) },
     takeTurn: async (turn) => {
@@ -398,6 +399,24 @@ describe('a start', () => {
     })
     expect(JSON.stringify(params)).not.toContain('localApiKey')
     expect(ann.host.run.manifest).toEqual(preview.manifest)
+  })
+
+  it('keeps the run with the account that confirmed its preview', async () => {
+    const task = await given()
+    let member = 'ann'
+    const release = vi.fn()
+    const ann = desk('ann', undefined, {
+      listAccounts: () => [world.account(member)],
+      takeTurn: async () => {
+        member = 'bo'
+        return release
+      },
+    })
+    const preview = await looked(ann, task)
+    expect(await starting(ann, task, preview)).toMatchObject({ code: 'account_changed' })
+    expect(release).toHaveBeenCalledOnce()
+    expect(task.attempts).toEqual([])
+    expect(ann.host.did('startRun')).toEqual([])
   })
 
   it('begins nothing that differs from what was shown', async () => {

@@ -65,7 +65,7 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
   create: [
     { ...project, requestId: id(), content },
     {
-      ...{ ...project, requestId: id(), content: fullContent },
+      ...{ ...project, requestId: id(), myAccountId: id(), content: fullContent },
       ...{ priority: 4, assigneeId: id(), reviewerId: id() },
     },
   ],
@@ -77,7 +77,7 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...command, assigneeId: null },
     { ...command, assigneeId: id(), reviewerId: id(), reason, confirmDuplicateRisk: true },
   ],
-  claim: [command, command],
+  claim: [command, { ...command, myAccountId: id() }],
   reject: [command, { ...command, reason }],
   reconfirm: [command, { ...command, reviewerId: id() }],
   cancel: [command, { ...command, reason }],

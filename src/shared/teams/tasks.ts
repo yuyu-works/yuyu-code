@@ -546,6 +546,8 @@ export interface TeamTaskPresence extends TeamTaskPerson {
 // ---------------------------------------------------------------------------------------------
 
 export interface TeamTaskCommandInput extends TeamTaskRef {
+  /** The member shown when the window asked, checked again before signing. */
+  myAccountId?: string
   /**
    * A new UUIDv4 for each thing the member does. A double click and another try after
    * `unconfirmed` give the same one, and it is done once.
@@ -556,6 +558,7 @@ export interface TeamTaskCommandInput extends TeamTaskRef {
 }
 
 export interface CreateTeamTaskInput {
+  myAccountId?: string
   /** As in `TeamTaskCommandInput`. */
   requestId: string
   teamId: string

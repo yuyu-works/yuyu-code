@@ -627,7 +627,9 @@ async function once<T>(
   const requestId = requestIds.get(what) ?? randomId()
   requestIds.set(what, requestId)
   const result = await call(requestId)
-  if (result.ok || result.code !== 'unconfirmed') requestIds.delete(what)
+  if (requestIds.get(what) === requestId && (result.ok || result.code !== 'unconfirmed')) {
+    requestIds.delete(what)
+  }
   return result
 }
 
@@ -638,12 +640,15 @@ export async function command<C extends Command>(
   payload: Omit<Parameters<TeamTasksApi[C]>[0], keyof TeamTaskCommandInput>,
 ): Promise<TeamTaskResult<CommandData<C>>> {
   const { teamId, projectId, taskId, revision } = task
-  const what = JSON.stringify([taskId, revision, method, payload])
   const account = accountOf(teamId)
+  const what = JSON.stringify([account, taskId, revision, method, payload])
   const result = await once(what, (requestId) =>
     ask((client) => {
       const send = client[method] as (input: unknown) => Promise<TeamTaskResult<CommandData<C>>>
-      return send.call(client, { teamId, projectId, taskId, revision, requestId, ...payload })
+      return send.call(client, {
+        ...{ teamId, projectId, taskId, revision, requestId, ...payload },
+        myAccountId: account,
+      })
     }),
   )
   if (accountOf(teamId) !== account) return result
@@ -656,8 +661,8 @@ export async function createTask(
   input: Omit<Parameters<TeamTasksApi['create']>[0], 'requestId'>,
 ): Promise<TeamTaskResult<TeamTaskDetail>> {
   const account = accountOf(input.teamId)
-  const result = await once(JSON.stringify(input), (requestId) =>
-    ask((client) => client.create({ ...input, requestId })),
+  const result = await once(JSON.stringify([account, input]), (requestId) =>
+    ask((client) => client.create({ ...input, requestId, myAccountId: account })),
   )
   if (result.ok && accountOf(input.teamId) === account) putTask(result.data)
   return result

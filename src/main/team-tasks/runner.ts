@@ -32,6 +32,7 @@ import { takeComputerTurn } from './computer-turn'
 import { fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { taskPath, type DeviceStanding, type ServerStart, type TaskWrite } from './http'
 import { LEASE_MS, systemClock, type LeaseClock } from './lease'
+import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
 import { shownRun, TaskRun, type RunHost } from './run'
 import { CONSENT_SECONDS, planRun, signConsent, type RunPlan } from './run-plan'
@@ -40,6 +41,7 @@ import { TaskStore, type StoredRun } from './storage'
 
 export interface TeamTaskRunnerOptions {
   enabled: boolean
+  listAccounts(): readonly TeamAccount[]
   tasks: Pick<TeamTasks, 'fresh' | 'stopElsewhere'>
   teams: Pick<TeamManager, 'openProject' | 'runContent' | 'snapshot' | 'teamDirs'>
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
@@ -66,6 +68,7 @@ interface Known {
 
 /** What was shown, by the ID that starts it. */
 interface Shown {
+  member: TeamAccount
   input: PreviewTeamTaskRunInput
   revision: number
   digest: string
@@ -119,6 +122,7 @@ export class TeamTaskRunner {
       const previewId = generateUuidV4()
       const expiresAt = now + PREVIEW_MS
       this.shown.set(previewId, {
+        member: planned.data.task.scope.account,
         // The choices that were made for the member are theirs once they have seen them.
         input: {
           ...input,
@@ -133,8 +137,14 @@ export class TeamTaskRunner {
 
   start(input: StartTeamTaskRunInput): Promise<TeamTaskResult<TeamTaskRun>> {
     const { requestId, teamId, projectId, taskId, revision, previewId } = input
-    const wish = JSON.stringify([teamId, projectId, taskId, revision, previewId])
-    return this.guarded(() => this.starts.do(requestId, wish, () => this.begin(input)))
+    return this.guarded(async () => {
+      const owner = taskMember(this.options, input)
+      if (!owner.ok) return owner
+      const { instanceId, accountId, storageKey } = owner.data
+      const scope = [instanceId, storageKey, accountId]
+      const wish = JSON.stringify([scope, teamId, projectId, taskId, revision, previewId])
+      return this.starts.do(requestId, wish, () => this.begin(input, owner.data))
+    })
   }
 
   /** The runs of this computer, newest first. */
@@ -327,7 +337,10 @@ export class TeamTaskRunner {
     return planRun(input, { tasks, teams, host, isBusy, lastModel })
   }
 
-  private async begin(input: StartTeamTaskRunInput): Promise<TeamTaskResult<TeamTaskRun>> {
+  private async begin(
+    input: StartTeamTaskRunInput,
+    member: TeamAccount,
+  ): Promise<TeamTaskResult<TeamTaskRun>> {
     const shown = this.shown.get(input.previewId)
     const same = (['teamId', 'projectId', 'taskId'] as const).every(
       (id) => shown?.input[id] === input[id],
@@ -335,9 +348,11 @@ export class TeamTaskRunner {
     if (!shown || !same || shown.revision !== input.revision || shown.expiresAt <= this.now()) {
       return fail('preview_outdated')
     }
+    if (!sameMember(shown.member, member)) return fail('account_changed')
     const planned = await this.plan(shown.input)
     if (!planned.ok) return planned
     const plan = planned.data
+    if (!sameMember(plan.task.scope.account, member)) return fail('account_changed')
     const { status, revision } = plan.task.server
     if (revision !== input.revision) {
       return { ...fail('task_changed'), current: { status, revision } }
@@ -349,6 +364,10 @@ export class TeamTaskRunner {
     const release = await this.takeTurn(plan.task.scope)
     if (!release) return fail('computer_busy')
     try {
+      if (!currentMember(this.options, member)) {
+        release()
+        return fail('account_changed')
+      }
       const begun = await this.ask(plan, release)
       if (begun.ok) {
         this.shown.delete(input.previewId)
@@ -403,6 +422,12 @@ export class TeamTaskRunner {
     // Written first: after a crash it is still known that the server may have given it out.
     await store.writeRun(stored)
 
+    if (!currentMember(this.options, scope.account)) {
+      this.known.delete(attemptId)
+      await store.removeRun(attemptId)
+      release()
+      return fail('account_changed')
+    }
     const write: TaskWrite = {
       method: 'POST',
       path: `${taskPath(ref)}/attempts`,
@@ -418,9 +443,11 @@ export class TeamTaskRunner {
     for (const pause of [1_000, 3_000]) {
       if (answer.ok || !isUnanswered(answer)) break
       await this.wait(pause)
+      if (!currentMember(this.options, scope.account)) break
       answer = await http.startAttempt(write)
     }
-    const wanted = !this.closed && !known.left
+    const current = currentMember(this.options, scope.account)
+    const wanted = current && !this.closed && !known.left
     if (answer.ok && wanted && answer.data.attemptNo === stored.attemptNo) {
       const { teamId, projectId } = ref
       const { resources, latest } = loads
@@ -438,6 +465,7 @@ export class TeamTaskRunner {
     }
     if (answer.ok || isUnanswered(answer)) {
       void this.takeBack(known, client).finally(release)
+      if (!current) return fail('unconfirmed')
       if (known.left) return fail('no_access')
       return answer.ok
         ? fail('service', 'The server began another attempt than the one shown')
@@ -463,7 +491,7 @@ export class TeamTaskRunner {
         if (this.closed) return
         if (!client) {
           const scope = await this.options.teams.openProject(teamId, projectId)
-          client = scope && this.clientFor(scope, stored)
+          client = scope?.teamDir === store.teamDir ? this.clientFor(scope, stored) : null
         }
         const stopped = client ? await client.stop() : null
         const answer = stopped?.ok ? await client!.confirmStop(1, false) : stopped

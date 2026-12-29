@@ -62,6 +62,7 @@ import {
   type ServerStep,
   type ServerTask,
 } from './http'
+import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
 import {
   planAssign,
@@ -138,6 +139,7 @@ interface TitleRequest {
 }
 
 interface Command {
+  member: TeamAccount
   ref: TeamTaskRef
   requestId: string
   command: TeamTaskCommand | 'create'
@@ -508,17 +510,25 @@ export class TeamTasks {
   private command(
     command: Command['command'],
     target: TeamTaskRef & { requestId: string; revision: number | null },
-    wish: unknown,
+    input: { myAccountId?: string },
     plan: Command['plan'],
   ): Promise<Outcome> {
     return this.guarded(async () => {
       const { requestId, revision } = target
+      const { myAccountId, ...wish } = input
+      const owner = taskMember(this.options, { teamId: target.teamId, myAccountId })
+      if (!owner.ok) return owner
+      const member = owner.data
       const text = createHash('sha256')
         .update(JSON.stringify([command, wish]))
         .digest('hex')
       const ref = refOf(target)
-      return this.asked.do(requestId, text, () =>
-        this.queued(ref, () => this.take({ ref, requestId, command, wish: text, revision, plan })),
+      // The on-disk wish stays compatible. Only the in-memory answer spans members.
+      const key = JSON.stringify([member.instanceId, member.storageKey, member.accountId, text])
+      return this.asked.do(requestId, key, () =>
+        this.queued(ref, () =>
+          this.take({ member, ref, requestId, command, wish: text, revision, plan }),
+        ),
       )
     })
   }
@@ -538,13 +548,19 @@ export class TeamTasks {
     })
   }
 
+  private current(member: TeamAccount): boolean {
+    return currentMember(this.options, member)
+  }
+
   private async take(asked: Command): Promise<Outcome> {
     // A commit to one of the chains after they were read makes the server refuse what was signed.
     let begunIn: string | null = null
     for (let signings = 0; signings < 3; signings++) {
+      if (!this.current(asked.member)) return fail('account_changed')
       const opening = await this.open(asked.ref.teamId, asked.ref.projectId, true)
       if (!opening.ok) return opening
       const opened = opening.data
+      if (!sameMember(asked.member, opened.scope.account)) return fail('account_changed')
       // Each account has a folder of its own. What one was asked to sign is not for another.
       begunIn ??= opened.scope.teamDir
       if (opened.scope.teamDir !== begunIn) return fail('account_changed')
@@ -570,6 +586,8 @@ export class TeamTasks {
         await this.forget(store, outbox, sent)
         return fate === 'taken' ? this.detail(opened, ref, saved!) : changedTo(saved!)
       }
+      if (!this.current(asked.member)) return fail('account_changed')
+      const pending = !!sent
       if (!sent) {
         const plan = this.planned(opened, saved, asked)
         if (!('body' in plan)) return plan
@@ -587,6 +605,15 @@ export class TeamTasks {
         outbox.set(requestId, sent)
       }
       const answer = await this.send(opened, sent)
+      // A new command that never left can be cancelled. An earlier send still needs a receipt.
+      if (!answer && !pending) {
+        await this.forget(store, outbox, sent)
+        return fail('account_changed')
+      }
+      if (!answer || !this.current(asked.member)) {
+        sent.state = 'unconfirmed'
+        return fail('unconfirmed')
+      }
       if (answer.ok) {
         // The answer proves nothing. The step has to be among the task's, with its receipt.
         const read = await this.read(opened, ref)
@@ -659,14 +686,19 @@ export class TeamTasks {
   }
 
   /** Sends a command, a few times when nothing answers: the server does the same bytes once. */
-  private async send({ http, store }: OpenProject, sent: Sent): Promise<TeamHttpResult<unknown>> {
+  private async send(
+    { http, store, scope }: OpenProject,
+    sent: Sent,
+  ): Promise<TeamHttpResult<unknown> | undefined> {
     sent.state = 'sending'
     let answer: TeamHttpResult<unknown> | undefined
     for (const pause of [0, 1_000, 3_000]) {
       if (pause) await this.wait(pause)
+      if (!this.current(scope.account)) return answer
       sent.stored.lastSentAt = this.now()
       // Written first: after a crash it is still known that something may have been sent.
       await store.writeSubmission(sent.stored)
+      if (!this.current(scope.account)) return answer
       answer = await http!.write(sent.stored.write)
       if (answer.ok || !isUnanswered(answer)) return answer
     }
@@ -709,13 +741,16 @@ export class TeamTasks {
   }
 
   private async settleAll(teamId: string): Promise<void> {
-    for (const outbox of await Promise.all(this.outboxes.values())) {
+    for (const [store, pending] of this.outboxes) {
+      const outbox = await pending
       for (const { stored, state } of [...outbox.values()]) {
         if (stored.teamId !== teamId || state !== 'unconfirmed') continue
         const ref = refOf(stored)
         const opening = await this.open(ref.teamId, ref.projectId)
         if (!opening.ok || !opening.data.http) return
         const { data: opened } = opening
+        // Only the member's own task history may settle their outbox.
+        if (opened.store !== store) continue
         const read = await this.queued(ref, () => this.read(opened, ref))
         if (!read.ok && read.code === 'not_found') await this.settle(opened.store, ref, null)
       }

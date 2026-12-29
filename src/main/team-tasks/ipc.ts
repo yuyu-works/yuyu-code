@@ -86,7 +86,7 @@ const priority = oneOf(TEAM_TASK_PRIORITIES)
 
 const project = { teamId: id, projectId: id }
 const ref = { ...project, taskId: id }
-const command = { ...ref, requestId: newId, revision: integer(1) }
+const command = { ...ref, myAccountId: optional(id), requestId: newId, revision: integer(1) }
 
 const permission = oneOf(TASK_PERMISSIONS)
 const content = record<TeamTaskContent>({
@@ -160,7 +160,7 @@ export const TEAM_TASK_INPUTS: {
   presence: record(project),
 
   create: record({
-    ...{ ...project, requestId: newId, content },
+    ...{ ...project, myAccountId: optional(id), requestId: newId, content },
     priority: optional(priority),
     assigneeId: optional(nullable(id)),
     reviewerId: optional(nullable(id)),
