@@ -278,6 +278,26 @@
   overflow: hidden auto;
   scrollbar-width: thin;
 }
+.ks-stash-foot:has(.ks-stash-confirm) {
+  flex-direction: column;
+  align-items: stretch;
+}
+.ks-stash-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-left: var(--stash-inset);
+}
+.ks-stash-confirm > span {
+  margin-right: auto;
+}
+.ks-stash-confirm .ks-stash-clear {
+  color: var(--danger);
+}
+.ks-stash-confirm .ks-stash-end:not(.ks-stash-clear):is(:hover, :focus-visible) {
+  background: var(--bg-selected);
+}
+.ks-stash-confirm .ks-stash-end,
 .ks-stash-undos + .ks-stash-clear {
   width: auto;
 }

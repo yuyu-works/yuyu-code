@@ -154,6 +154,14 @@ export const PromptStashControl = memo(function PromptStashControl({
   const trigger = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
+  const [clearTargets, setClearTargets] = useState<readonly StashedPrompt[] | null>(null)
+  // A draft added or swapped after the question appeared was never confirmed.
+  const confirming =
+    open &&
+    clearTargets !== null &&
+    clearTargets.length === items.length &&
+    clearTargets.every((item, index) => item === items[index])
+  if (clearTargets && !confirming) setClearTargets(null)
   // The input's width when the menu opened, which the menu never exceeds.
   const [inputWidth, setInputWidth] = useState(0)
   const [prevScope, setPrevScope] = useState(scopeKey)
@@ -267,6 +275,12 @@ export const PromptStashControl = memo(function PromptStashControl({
         open={open}
         onOpenChange={(next, details) => {
           if (next) return show()
+          if (details.reason === 'escape-key' && confirming) {
+            details.cancel()
+            popup.current?.focus({ preventScroll: true })
+            setClearTargets(null)
+            return
+          }
           setOpen(false)
           // A click elsewhere leaves the focus where it lands.
           if (details.reason === 'escape-key' || details.reason === 'trigger-press') focusComposer()
@@ -329,6 +343,8 @@ export const PromptStashControl = memo(function PromptStashControl({
             phone={phone}
             onRestore={restore}
             onRemove={onRemove}
+            confirming={confirming}
+            setConfirming={(next) => setClearTargets(next ? items : null)}
             onClearAll={onClearAll}
           />
         </PopoverContent>
@@ -355,6 +371,8 @@ function StashMenu({
   swaps,
   disabled,
   phone,
+  confirming,
+  setConfirming,
   onRestore,
   onRemove,
   onClearAll,
@@ -363,6 +381,8 @@ function StashMenu({
   /** Whether the box holds something, which taking an entry then puts in its place. */
   swaps: boolean
   phone: boolean
+  confirming: boolean
+  setConfirming: (confirming: boolean) => void
 }) {
   const { t } = useTranslation('composer')
   const root = useRef<HTMLDivElement>(null)
@@ -542,16 +562,43 @@ function StashMenu({
           {(undoButtons || count > 1) && (
             <div className="ks-stash-foot">
               {undoButtons}
-              {count > 1 && (
+              {confirming ? (
+                <div className="ks-stash-confirm">
+                  <span role="alert">{t('stash.regionLabel', { count })}</span>
+                  <button
+                    type="button"
+                    className="ks-stash-end ks-stash-clear"
+                    onClick={() => {
+                      setConfirming(false)
+                      change(0, onClearAll)
+                    }}
+                  >
+                    {t('stash.clearAll')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ks-stash-end"
+                    onClick={() => {
+                      rest()
+                      setConfirming(false)
+                    }}
+                  >
+                    {t('actions.cancel', { ns: 'common' })}
+                  </button>
+                </div>
+              ) : count > 1 ? (
                 <button
                   type="button"
                   className="ks-stash-end ks-stash-clear"
-                  onClick={() => change(0, onClearAll)}
+                  onClick={() => {
+                    rest()
+                    setConfirming(true)
+                  }}
                 >
                   <Glyph icon={Delete02Icon} size={15} />
                   <span>{t('stash.clearAll')}</span>
                 </button>
-              )}
+              ) : null}
             </div>
           )}
         </>

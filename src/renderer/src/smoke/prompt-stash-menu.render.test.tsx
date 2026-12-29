@@ -11,8 +11,10 @@ import { BoxText } from '@renderer/features/session/composer/use-prompt-box'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
   clearStashedPromptsForScope,
+  filterStashedPromptsForScope,
   stashPrompt,
   stashedPromptsForScope,
+  usePromptStashStore,
 } from '@renderer/stores/prompt-stash'
 import { seedStores, settle } from './fixtures'
 
@@ -150,7 +152,83 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
   })
 
-  it('offers clear immediately alongside a separate undo for each removal', async () => {
+  it('cancels clear on Escape before closing the menu and undoes a confirmed clear', async () => {
+    const scopeKey = `clear-${locale}`
+    const source = new BoxText('Keep editing')
+    const texts = () => stashedPromptsForScope(scopeKey).map((item) => item.text)
+    const saved = ['Second draft', 'First draft']
+    for (const [at, text] of ['First draft', 'Second draft'].entries()) {
+      stashPrompt(entry(text, { scopeKey, text }), at + 1)
+    }
+
+    function Menu() {
+      const items = usePromptStashStore((s) => s.items)
+      return (
+        <TooltipProvider>
+          <PromptStashControl
+            scopeKey={scopeKey}
+            items={filterStashedPromptsForScope(items, scopeKey)}
+            draft={{ source, holds: Boolean }}
+            disabled={false}
+            onStash={vi.fn()}
+            onRestore={vi.fn()}
+            onRemove={vi.fn()}
+            onClearAll={() => clearStashedPromptEntriesForScope(scopeKey)}
+          />
+        </TooltipProvider>
+      )
+    }
+
+    const button = (name: string) => screen.getByRole('button', { name })
+    const clear = () => button(i18n.t('composer:stash.clearAll'))
+    const question = i18n.t('composer:stash.regionLabel', { count: saved.length })
+    const undo = i18n.t('composer:stash.undoClear')
+    const view = render(<Menu />)
+    try {
+      fireEvent.click(button(i18n.t('composer:stash.regionLabel', { count: saved.length })))
+      await settle()
+      fireEvent.click(clear())
+      expect(texts()).toEqual(saved)
+      expect(screen.getByText(question)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: undo })).toBeNull()
+
+      act(() => clear().focus())
+      fireEvent.keyDown(clear(), { key: 'Escape', code: 'Escape' })
+      await settle()
+      expect(screen.queryByText(question)).toBeNull()
+      expect(screen.getAllByRole('listitem')).toHaveLength(saved.length)
+      expect(texts()).toEqual(saved)
+
+      fireEvent.click(clear())
+      fireEvent.click(button(i18n.t('common:actions.cancel')))
+      expect(screen.queryByText(question)).toBeNull()
+      expect(texts()).toEqual(saved)
+
+      fireEvent.click(clear())
+      expect(screen.getByText(question)).toBeTruthy()
+      fireEvent.click(clear())
+      expect(texts()).toEqual([])
+      expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+      fireEvent.click(button(undo))
+      expect(texts()).toEqual(saved)
+      expect(screen.getAllByRole('listitem')).toHaveLength(saved.length)
+      expect(source.text).toBe('Keep editing')
+
+      // An incoming draft must not silently join a clear that is awaiting confirmation.
+      fireEvent.click(clear())
+      act(() => {
+        stashPrompt(entry('late', { scopeKey, text: 'Just arrived' }), 3)
+      })
+      expect(screen.queryByRole('button', { name: i18n.t('common:actions.cancel') })).toBeNull()
+      fireEvent.click(clear())
+      expect(texts()).toEqual(['Just arrived', ...saved])
+    } finally {
+      view.unmount()
+      clearStashedPromptsForScope(scopeKey)
+    }
+  })
+
+  it('offers clear confirmation alongside a separate undo for each removal', async () => {
     const scope = 'running'
     const items = () => stashedPromptsForScope(scope)
     const texts = () => items().map((item) => item.text)
@@ -163,6 +241,9 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     removeStashedPromptEntry(scope, b.id)
     const { actions } = await openStash(items())
     const undo = i18n.t('composer:stash.undoRemove')
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('composer:stash.clearAll') }))
+    expect(actions.onClearAll).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: `${undo} #1` })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: i18n.t('composer:stash.clearAll') }))
     expect(actions.onClearAll).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole('button', { name: `${undo} #1` }))
