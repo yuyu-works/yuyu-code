@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_STORAGE_KEY_CHARS } from '@shared/plugins'
-import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
+import { corruptName, notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
 type Entries = Record<string, unknown>
 
@@ -14,6 +14,8 @@ export const STORAGE_FILE = 'storage.json'
 function isRecord(value: unknown): value is Entries {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
+
+export class CorruptPluginStorage extends Error {}
 
 export class PluginStorage {
   private readonly loaded = new Map<string, Promise<Entries>>()
@@ -60,6 +62,15 @@ export class PluginStorage {
     this.queues.delete(pluginId)
   }
 
+  /** Only a caller that can rebuild its own state may opt into this recovery. */
+  async moveAside(pluginId: string): Promise<void> {
+    this.forget(pluginId)
+    const file = this.file(pluginId)
+    const aside = corruptName(file, Date.now())
+    await renameWithRetry(file, aside)
+    this.log('warn', `Damaged ${this.name} of ${pluginId} kept as ${path.basename(aside)}`)
+  }
+
   private file(pluginId: string): string {
     return path.join(this.folder(pluginId), this.name)
   }
@@ -87,18 +98,17 @@ export class PluginStorage {
         cause: error,
       })
     }
+    const damaged = `Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
     } catch (error) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not valid JSON`)
-      throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`, {
-        cause: error,
-      })
+      throw new CorruptPluginStorage(damaged, { cause: error })
     }
     if (!isRecord(parsed)) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
-      throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`)
+      throw new CorruptPluginStorage(damaged)
     }
     return parsed
   }

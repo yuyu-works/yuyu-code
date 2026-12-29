@@ -10,6 +10,7 @@ import {
   type PluginBackgroundInfo,
 } from '@shared/plugin-background'
 import { PluginRestores } from './restore'
+import { CorruptPluginStorage } from './storage'
 
 /** How often the clock is looked at while a schedule waits: a timer stands still in sleep. */
 const LOOK_MS = 30_000
@@ -51,6 +52,7 @@ export interface BackgroundDeps {
   /** The installed plugins that may run in the background. */
   plugins(): readonly BackgroundPlugin[]
   read(pluginId: string): Promise<unknown>
+  moveAside(pluginId: string): Promise<void>
   write(pluginId: string, kept: unknown): Promise<unknown>
   /** Lets go of what was read for a plugin that is off or gone. */
   forget(pluginId: string): void
@@ -228,16 +230,22 @@ export class BackgroundPlugins {
   private async keptBy(pluginId: string): Promise<Kept> {
     let kept = this.kept.get(pluginId)
     if (!kept) {
-      const value = await this.deps.read(pluginId)
-      // Never replace a damaged schedule table with the defaults from the manifest.
-      if (
-        value != null &&
-        (!isRecord(value) ||
-          (value.schedules !== undefined && !isRecord(value.schedules)) ||
-          (value.cancelled !== undefined && !Array.isArray(value.cancelled)))
-      ) {
-        this.deps.forget(pluginId)
-        throw new Error(`The background schedules of ${pluginId} are corrupt`)
+      let value: unknown
+      try {
+        value = await this.deps.read(pluginId)
+        if (
+          value != null &&
+          (!isRecord(value) ||
+            (value.schedules !== undefined && !isRecord(value.schedules)) ||
+            (value.cancelled !== undefined && !Array.isArray(value.cancelled)))
+        ) {
+          throw new CorruptPluginStorage(`The background schedules of ${pluginId} are corrupt`)
+        }
+      } catch (error) {
+        if (!(error instanceof CorruptPluginStorage)) throw error
+        // Do not cache defaults or overwrite the original unless it was safely moved aside.
+        await this.deps.moveAside(pluginId)
+        value = null
       }
       kept = keptOf(value)
       this.kept.set(pluginId, kept)
