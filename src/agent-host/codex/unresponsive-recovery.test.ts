@@ -133,7 +133,7 @@ describe('RpcPeer AbortSignal cancellation', () => {
 })
 
 describe('CodexConnection liveness probing on stalled control-plane RPCs', () => {
-  it('probes liveness when a control-plane RPC stalls and stays healthy when account/read answers', async () => {
+  it('probes liveness when a control-plane RPC stalls and stays healthy when config/read answers', async () => {
     const server = new FakeAppServer()
     const h = connectionHooks()
     const connection = new CodexConnection(server.transport, h.hooks, null, {
@@ -146,9 +146,9 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
     let resolveStart: ((value: unknown) => void) | null = null
     let probeReads = 0
     server.on('thread/start', () => new Promise((resolve) => (resolveStart = resolve)))
-    server.on('account/read', () => {
+    server.on('config/read', () => {
       if (resolveStart !== null) probeReads++
-      return { account: null, requiresOpenaiAuth: false }
+      return { config: {} }
     })
 
     const opening = connection.newSession('/tmp/work')
@@ -175,9 +175,9 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
     await connection.initialize('1.0.0')
     await connection.readAuthStatus()
 
-    // Wedge both thread/start and subsequent liveness account/read probes once thread/start starts.
+    // Wedge both thread/start and the subsequent liveness probes.
     server.on('thread/start', () => {
-      server.on('account/read', () => new Promise(() => {}))
+      server.on('config/read', () => new Promise(() => {}))
       return new Promise(() => {})
     })
 
@@ -217,7 +217,7 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
     await reading
   })
 
-  it('treats an RpcError answer to account/read as alive and deduplicates concurrent probes', async () => {
+  it('falls back to account/read on older servers and deduplicates concurrent probes', async () => {
     const server = new FakeAppServer()
     const h = connectionHooks()
     const connection = new CodexConnection(server.transport, h.hooks, null, {
@@ -228,6 +228,9 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
     await connection.readAuthStatus()
 
     let reads = 0
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32601, 'method not found: config/read')
+    })
     server.on('account/read', async () => {
       reads++
       await new Promise((resolve) => setTimeout(resolve, 15))
@@ -240,12 +243,52 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
     ])
     expect(first).toBe(true)
     expect(second).toBe(true)
+    expect(server.sent('config/read')).toEqual([{ includeLayers: false }])
+    expect(server.sent('account/read').at(-1)).toEqual({ refreshToken: false })
     expect(reads).toBe(1)
 
     // When the server stops answering account/read entirely, probeLiveness times out cleanly.
     server.on('account/read', () => new Promise(() => {}))
     expect(await connection.probeLiveness(25)).toBe(false)
     connection.close()
+  })
+
+  it('opens a session when account/read stalls but local config/read answers', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    server.on('config/read', () => ({ config: {} }))
+    // Workspace routing discovery can hang account/read while app-server stays alive.
+    server.on('account/read', () => new Promise(() => {}))
+    server.on('thread/start', () => threadResponse('thr-proxy-ok'))
+    const connection = new CodexConnection(server.transport, h.hooks, null, {
+      rpcStallProbeMs: 25,
+      livenessTimeoutMs: 40,
+      accountReadTimeoutMs: 40,
+    })
+    try {
+      await connection.initialize('1.0.0')
+      await vi.waitFor(() => {
+        expect(server.sent('config/read')).toContainEqual({ includeLayers: false })
+      })
+      expect(server.sent('account/read')).toHaveLength(1)
+      expect(h.unresponsive).toEqual([])
+
+      const opened = await connection.newSession('/tmp/work')
+      expect(opened.sessionId).toBe('thr-proxy-ok')
+      expect(h.unresponsive).toEqual([])
+      expect(h.logs.some((msg) => /likely network or proxy stall/i.test(msg))).toBe(true)
+
+      // Even an error proves the loop is alive. A missing response still times out.
+      server.on('config/read', () => {
+        throw new FakeRpcError(-32000, 'could not load config')
+      })
+      expect(await connection.probeLiveness()).toBe(true)
+      expect(server.sent('account/read')).toHaveLength(2)
+      server.on('config/read', () => new Promise(() => {}))
+      expect(await connection.probeLiveness(25)).toBe(false)
+    } finally {
+      connection.close()
+    }
   })
 })
 
