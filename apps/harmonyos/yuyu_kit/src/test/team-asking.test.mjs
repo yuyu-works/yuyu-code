@@ -176,6 +176,29 @@ test('a request that is over says how, also after a restart, and makes room for 
   assert.deepEqual([world.requests.length, phone.code, world.alarms], [4, '', []]);
 });
 
+for (const blocked of ['marks.json', 'keys']) {
+  test(`a declined request stays recoverable while ${blocked} cannot be written`, async () => {
+    const { world, phone, computer, tang } = await newPhone();
+    await phone.ask(MODEL);
+    const { requestId } = phone.asking;
+    assert.ok(phone.code);
+    await world.act(computer, requestId, 'decline');
+    phone.files.fails = (step) => step.startsWith('write ') && step.endsWith('/' + blocked);
+    await phone.sync.refresh().catch((error) => assert.match(error.message, /no storage/));
+    assert.equal((await phone.saved()).keys.request.id, requestId);
+    await phone.restart();
+    assert.deepEqual([phone.code, phone.asking.end?.reason, phone.asking.end?.by], ['', 'declined', tang.id]);
+    assert.equal(await obstacleOf(phone.ask(MODEL)), 'cannot-keep');
+    assert.equal(world.requests.length, 1);
+    phone.files.fails = () => false;
+    await phone.sync.refresh();
+    const saved = await phone.saved();
+    assert.deepEqual([saved.marks.end.reason, saved.marks.needsDigits, saved.keys.request], ['declined', true, null]);
+    await phone.ask(MODEL);
+    assert.deepEqual([phone.code, phone.asking.followsDecline], ['', true]);
+  });
+}
+
 test('the reason to compare digits survives a busy server and a restart', async () => {
   const { world, phone, computer, tang } = await newPhone();
   await phone.ask(MODEL);

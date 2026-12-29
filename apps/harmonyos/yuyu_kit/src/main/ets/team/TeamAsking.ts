@@ -121,7 +121,7 @@ async function isAnswerTo(request: TeamOwnRequest, nonce: Uint8Array, keys: Team
 /** Works out what is shown of a request and is not kept with it. */
 export async function prepareTeamAsking(work: TeamWork): Promise<void> {
   const { request } = work.saved.keys;
-  if (request === null) {
+  if (request === null || request.declinedBy !== undefined) {
     return;
   }
   const { check, device } = request;
@@ -130,7 +130,7 @@ export async function prepareTeamAsking(work: TeamWork): Promise<void> {
   const checkFingerprint = check === null ? '' : await teamFingerprint(check.sign, check.kem);
   const digits = check === null ? null : new TeamDigits(await teamSafetyCode(
     enrollment, request.nonce.bytes(), { sign: check.sign, kem: check.kem }, check.nonce, check.nonce));
-  if (work.saved.keys.request === request && request.check === check) {
+  if (work.saved.keys.request === request && request.declinedBy === undefined && request.check === check) {
     work.asking.isByLink = enrollment.mac !== undefined;
     work.asking.fingerprint = fingerprint;
     work.asking.checkFingerprint = checkFingerprint;
@@ -150,7 +150,8 @@ export function teamScanCodeOf(work: TeamWork): string {
 /** How this device's request stands, or null when there is nothing to say about one. */
 export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | null {
   const { farewell, keys, marks } = work.saved;
-  const { invite, request } = keys;
+  const { invite } = keys;
+  const request = keys.request?.declinedBy === undefined ? keys.request : null;
   const { end } = marks;
   if (keys.device !== null || farewell !== null || (request === null && end === null)) {
     return null;
@@ -212,7 +213,8 @@ export class TeamAsker {
   }
 
   private get request(): TeamOwnRequest | null {
-    return this.work.saved.keys.request;
+    const { request } = this.work.saved.keys;
+    return request?.declinedBy === undefined ? request : null;
   }
 
   /** Makes a request with keys of its own and keeps it, before anybody hears of it. */
@@ -229,7 +231,9 @@ export class TeamAsker {
     };
     const inviteId = invite === null || invite.id.length === 0 ? undefined : teamIdBytes(invite.id);
     const previousDeclineBy = marks.end?.reason === 'declined' ? marks.end.by : undefined;
-    if (previousDeclineBy !== undefined) {
+    const refusedLink = invite !== null && invite.id.length > 0 && (marks.digitsForInvite === invite.id ||
+      marks.dropped.some((item): boolean => item.declinedInviteId === invite.id));
+    if (previousDeclineBy !== undefined || refusedLink) {
       marks.needsDigits = true;
       // Keep the invitation's project and record anchor, but do not offer one-tap approval again.
       if (invite !== null) {
@@ -244,6 +248,7 @@ export class TeamAsker {
       ...applicant, commitment: await teamNonceCommit(nonce), request: teamIdBytes(id), invite: inviteId, mac,
     }, made.seed);
     marks.needsDigits = marks.needsDigits || saved.hasLostKeys;
+    if (saved.hasLostKeys) marks.digitsForInvite = undefined;
     // Nothing that was read before joining proves which team this is, so digits do.
     const isScannable = !marks.needsDigits && (invite === null || invite.preview === null);
     const request: TeamOwnRequest = {
@@ -603,8 +608,7 @@ export class TeamAsker {
     }
     if (status === 'declined') {
       this.meet(declinedBy, declinedByName);
-      this.work.saved.marks.needsDigits = true;
-      this.finish(endOf('declined', declinedBy), false);
+      recordDecline(this.work, request, declinedBy);
     } else if (status === 'withdrawn') {
       this.finish(null, false);
     } else {
@@ -812,6 +816,7 @@ export class TeamAsker {
   private stop(end: TeamRequestEnd | null, alarm: string): void {
     const { keys, marks } = this.work.saved;
     marks.needsDigits = true;
+    marks.digitsForInvite = undefined;
     if (alarm.length > 0) {
       marks.alarms.push(alarm);
     }
@@ -857,12 +862,79 @@ export class TeamAsker {
   }
 }
 
-/** Forgets a request that was given up, when the app was closed before its keys were gone. */
+/** No link token or proof goes in the public file of request outcomes. */
+function retireLink(work: TeamWork): void {
+  const { keys } = work.saved;
+  const { invite } = keys;
+  if (invite === null) return;
+  invite.secret?.bytes().fill(0);
+  invite.secret = null;
+  const hash = invite.tokenHash;
+  if (hash !== undefined && !keys.declinedLinks.some((old: Uint8Array): boolean => bytesEqual(old, hash))) {
+    keys.declinedLinks.push(hash);
+    if (keys.declinedLinks.length > 20) keys.declinedLinks.shift();
+  }
+}
+
+/** Only an independently claimed invitation can lift a restriction caused solely by the previous one. */
+export function acceptTeamInvite(work: TeamWork): void {
+  const { keys, marks, hasLostKeys } = work.saved;
+  const { invite } = keys;
+  if (invite === null || !invite.isTaken || !invite.id || marks.digitsForInvite === invite.id ||
+    marks.dropped.some((item): boolean => item.declinedInviteId === invite.id)) return;
+  if (marks.digitsForInvite !== undefined && marks.digitsForInvite !== invite.id && !hasLostKeys) {
+    marks.needsDigits = false;
+    marks.digitsForInvite = undefined;
+    work.hasNewMarks = true;
+  }
+  if (marks.end?.reason === 'invite-gone' || (marks.end?.reason === 'declined' &&
+    marks.dropped.some((item): boolean => item.declinedInviteId !== undefined && item.declinedInviteId !== invite.id))) {
+    marks.end = null;
+    work.hasNewMarks = true;
+  }
+}
+
+/** Keep the original request until its outcome is durable, but disable both ways of approving it immediately. */
+function recordDecline(work: TeamWork, request: TeamOwnRequest, by: string): void {
+  const { keys, marks } = work.saved;
+  request.declinedBy = by;
+  request.scan?.bytes().fill(0);
+  request.scan = null;
+  retireLink(work);
+  const inviteId = keys.invite?.id ?? '';
+  if (!marks.needsDigits && inviteId.length > 0 && !work.saved.hasLostKeys) marks.digitsForInvite = inviteId;
+  marks.needsDigits = true;
+  marks.end = endOf('declined', by);
+  marks.dropped.push({
+    requestId: request.id, deviceId: request.device.id, isOpen: false,
+    declinedInviteId: inviteId, declinedBy: by,
+  });
+  work.asking = emptyTeamAskingNow();
+  work.hasNewMarks = true;
+  work.hasNewKeys = true;
+}
+
+/** Finishes an interrupted decline in either order, without reviving an old code or invitation proof. */
 export function dropTeamRequest(work: TeamWork): void {
   const { keys, marks } = work.saved;
-  if (keys.request !== null && marks.dropped.some(({ requestId }): boolean => requestId === keys.request?.id)) {
-    wipeTeamRequest(keys.request);
-    keys.request = null;
-    work.hasNewKeys = true;
+  const { request } = keys;
+  if (request === null) {
+    acceptTeamInvite(work);
+    return;
   }
+  const dropped = marks.dropped.find(({ requestId }): boolean => requestId === request.id);
+  if (dropped === undefined) {
+    if (request.declinedBy !== undefined) recordDecline(work, request, request.declinedBy);
+    return;
+  }
+  if (dropped.declinedBy !== undefined && dropped.declinedInviteId === (keys.invite?.id ?? '')) {
+    if (marks.end === null) {
+      marks.end = endOf('declined', dropped.declinedBy);
+      work.hasNewMarks = true;
+    }
+    retireLink(work);
+  }
+  wipeTeamRequest(request);
+  keys.request = null;
+  work.hasNewKeys = true;
 }

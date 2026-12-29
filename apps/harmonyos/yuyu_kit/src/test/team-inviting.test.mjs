@@ -311,6 +311,136 @@ test('a declined request retains the invitation but only digits can approve the 
   assert.deepEqual([phone.asking.end.reason, askedForKeys(world)], ['unproven', false]);
 });
 
+test('a failed decline write never restores the old invitation proof, even when the next request is limited', async () => {
+  const { world, tang, phone } = await outside();
+  const sent = world.invitations.make({ who: tang });
+  const look = await shown(phone, sent.app);
+  await join(phone, look);
+  const { requestId } = phone.asking;
+  await world.act(world.computer, requestId, 'decline');
+  phone.files.fails = (step) => step.startsWith('write ') && step.endsWith('/marks.json');
+  await phone.sync.refresh().catch((error) => assert.match(error.message, /no storage/));
+  assert.equal((await phone.saved()).keys.request.id, requestId);
+  await phone.restart();
+  assert.deepEqual([phone.asking.end?.reason, phone.asking.isByLink, phone.code], ['declined', false, '']);
+  phone.files.fails = () => false;
+  answerWith(world, isAt('/devices/requests'), reply(429, { error: 'rate_limited' }));
+  assert.equal(await obstacleOf(join(phone, look)), 'too-often');
+  await phone.restart();
+  assert.equal(phone.asking.end.reason, 'declined');
+  await join(phone, look);
+  const { invite, mac } = askedFor(world);
+  assert.deepEqual([idText(invite), mac, phone.asking.followsDecline, phone.code], [sent.row.id, undefined, true, '']);
+  await letIn(world, phone, 3);
+  assert.equal(phone.asking.end.reason, 'unproven');
+});
+
+for (const expires of [false, true]) {
+  test(`a new targeted invitation replaces a declined open one${expires ? ' after expiry' : ' while still a guest'}`, async () => {
+    const { world, phone, tang } = await outside();
+    const first = world.invitations.make();
+    await phone.take(first.web);
+    await world.act(world.computer, phone.asking.requestId, 'decline');
+    await phone.sync.refresh();
+    answerWith(world, isAt('/devices/requests'), reply(429, { error: 'rate_limited' }));
+    assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+    await phone.restart();
+    assert.equal(phone.asking.end.reason, 'declined');
+    if (expires) {
+      pass(world, phone, 49 * HOUR);
+      await phone.sync.refresh();
+      assert.equal(phone.asking.end.reason, 'invite-gone');
+    }
+    const second = world.invitations.make({ who: tang });
+    const look = await shown(phone, second.app);
+    if (!expires) {
+      answerWith(world, isAt('/claim'), reply(429, { error: 'rate_limited' }));
+      assert.equal(await obstacleOf(join(phone, look)), 'too-often');
+      await phone.restart();
+      assert.deepEqual([phone.asking.end.reason, (await phone.saved()).keys.invite.id], ['declined', first.row.id]);
+    }
+    await join(phone, look);
+    await phone.restart();
+    assert.deepEqual(wasUsed(world), [true, true]);
+    assert.deepEqual([phone.asking.followsDecline, phone.asking.isByLink, phone.asking.end], [false, true, null]);
+    assert.deepEqual([phone.team.needsDigits, phone.asking.isScannable], [false, true]);
+    assert.ok(phone.code);
+    await verifyTeamInvite(askedFor(world), idBytes(second.row.id), idBytes(tang.id), second.secret);
+    await letIn(world, phone, 3);
+    assert.equal(phone.team.approval, 'approved');
+  });
+}
+
+test('a new invitation leaves an earlier digit mismatch in force', async () => {
+  const { world, tang, phone } = await outside();
+  await phone.take(world.invitations.make().web);
+  await compare(world, phone, false);
+  await phone.ask(MODEL);
+  await world.act(world.computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  await phone.restart();
+  await phone.take(world.invitations.make({ who: tang }).app);
+  assert.deepEqual([phone.asking.followsDecline, phone.team.needsDigits, phone.code], [false, true, '']);
+});
+
+test('a later claim cannot revive a declined link or the code from that request', async () => {
+  const { world, tang, phone } = await outside();
+  const first = world.invitations.make({ who: tang });
+  const second = world.invitations.make({ who: tang });
+  const one = await shown(phone, first.app);
+  const two = await shown(phone, second.app);
+  await join(phone, one);
+  const oldCode = phone.code;
+  assert.ok(oldCode);
+  await world.act(world.computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  const claims = (sent) => answerWith(world, isAt('/claim'),
+    reply(200, { teamId: world.teamId, inviteId: sent.row.id, status: 'active' }));
+  claims(second);
+  await join(phone, two);
+  assert.ok(phone.code && phone.code !== oldCode);
+  await verifyTeamInvite(askedFor(world), idBytes(second.row.id), idBytes(tang.id), second.secret);
+  await phone.sync.withdraw(world.teamId);
+  await phone.restart();
+  claims(first);
+  assert.equal(await obstacleOf(join(phone, one)), 'gone');
+  assert.deepEqual([phone.code, world.requests.length, (await phone.saved()).keys.invite.id], ['', 2, second.row.id]);
+});
+
+test('without a saved link hash the claim identifies which targeted invitation was declined', async () => {
+  const { world, tang, phone } = await outside();
+  const first = world.invitations.make({ who: tang });
+  const second = world.invitations.make({ who: tang });
+  const one = await shown(phone, first.app);
+  const two = await shown(phone, second.app);
+  await join(phone, one);
+  await world.act(world.computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  const { keys, marks } = await phone.saved();
+  // What an earlier release kept, before it distinguished reasons for comparing digits.
+  delete keys.invite.tokenHash;
+  keys.declinedLinks = [];
+  delete marks.digitsForInvite;
+  for (const item of marks.dropped) {
+    delete item.declinedBy;
+    delete item.declinedInviteId;
+  }
+  await phone.store.writeKeys(world.teamId, keys);
+  await phone.store.writeMarks(world.teamId, marks);
+  await phone.restart();
+  const claims = (sent) => answerWith(world, isAt('/claim'),
+    reply(200, { teamId: world.teamId, inviteId: sent.row.id, status: 'active' }));
+  claims(second);
+  await join(phone, two);
+  assert.deepEqual([phone.asking.followsDecline, phone.asking.isByLink, phone.code], [false, true, '']);
+  await verifyTeamInvite(askedFor(world), idBytes(second.row.id), idBytes(tang.id), second.secret);
+  await phone.sync.withdraw(world.teamId);
+  await phone.restart();
+  claims(first);
+  assert.equal(await obstacleOf(join(phone, one)), 'gone');
+  assert.equal((await phone.saved()).keys.invite.id, second.row.id);
+});
+
 test('when a declined link expires the retry still explains the digits and accepts a match', async () => {
   const { world, tang, phone } = await outside();
   await phone.take(world.invitations.make({ who: tang }).app);

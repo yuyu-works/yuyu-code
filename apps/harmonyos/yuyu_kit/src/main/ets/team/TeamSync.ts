@@ -2,12 +2,13 @@
 // can be asked. Whatever reads a team waits its turn, so that there is one pass over it at a time. What the user
 // decides counts at once, and the files of a team are written one after the other.
 
-import { bytesEqual } from '../crypto/BaseEncoding';
+import { bytesEqual, utf8Encode } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { AccountError } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/AccountClient';
 import { prepareTeamChecks, putTeamRequestAside, readTeamScanCode, TeamApprover, teamChecksOf } from './TeamApproving';
 import type { TeamCheck, TeamProof, TeamScan } from './TeamApproving';
-import { dropTeamRequest, prepareTeamAsking, TeamAsker, teamAskingOf, teamScanCodeOf } from './TeamAsking';
+import { acceptTeamInvite, dropTeamRequest, prepareTeamAsking, TeamAsker, teamAskingOf, teamScanCodeOf } from './TeamAsking';
 import type { TeamAsking } from './TeamAsking';
 import type {
   TeamContent, TeamContentNotice, TeamProject, TeamSavedContent, TeamWaitingDevice,
@@ -636,8 +637,16 @@ export class TeamSync {
       if (teamFaultOf(entry.work, '').length > 0) {
         throw new TeamObstacle('paused');
       }
-      if (isLost || keys.invite?.isTaken !== true) {
-        await this.useInvite(entry, api, invitation, preview, isLost || farewell !== null);
+      const tokenHash = await currentCryptoPrimitives().sha256(utf8Encode(invitation.link().token));
+      const previous = keys.invite;
+      const same = previous?.isTaken === true && previous.tokenHash !== undefined && bytesEqual(previous.tokenHash, tokenHash);
+      if (isLost || !same) {
+        if (keys.declinedLinks.some((hash: Uint8Array): boolean => bytesEqual(hash, tokenHash))) {
+          throw new TeamObstacle('gone');
+        }
+        await this.useInvite(entry, api, invitation, preview, isLost || farewell !== null, tokenHash);
+      } else {
+        acceptTeamInvite(entry.work);
       }
       await this.request(entry, api, model);
     }, name);
@@ -984,6 +993,10 @@ export class TeamSync {
       }
       entry.listing = listing;
       try {
+        // A rejected request still in the key file cannot be replaced until its outcome is saved.
+        if (entry.work.saved.keys.request?.declinedBy !== undefined && !await this.keep(entry)) {
+          throw new TeamObstacle('cannot-keep');
+        }
         await run(entry, api, listings);
       } finally {
         await this.sweep(entry).catch((): void => {
@@ -1148,7 +1161,7 @@ export class TeamSync {
   private asking(teamId: string, requestId: string): TeamAsker {
     const entry = this.entries.get(teamId);
     const request = entry?.work.saved.keys.request ?? null;
-    if (this.isClosed || entry === undefined || request === null ||
+    if (this.isClosed || entry === undefined || request === null || request.declinedBy !== undefined ||
       (requestId.length > 0 && request.id !== requestId)) {
       throw new TeamObstacle('gone');
     }
@@ -1174,13 +1187,14 @@ export class TeamSync {
    * here of that only goes once it has a place there again.
    */
   private async useInvite(
-    entry: Entry, api: TeamApi, invitation: TeamInvitation, preview: TeamPreview, isAnew: boolean
+    entry: Entry, api: TeamApi, invitation: TeamInvitation, preview: TeamPreview, isAnew: boolean, tokenHash: Uint8Array
   ): Promise<void> {
     const { teamId } = preview;
     const { anchor, secret, token } = invitation.link();
     const before = entry.work.saved.keys.invite;
+    const replacing = !isAnew && before?.isTaken === true;
     const invite: TeamOwnInvite = {
-      id: '', secret: secret === null ? null : new TeamSecret(secret.slice()), anchor,
+      id: '', tokenHash, secret: secret === null ? null : new TeamSecret(secret.slice()), anchor,
       preview: preview.isChecked ? null : preview.recovery, inviterId: preview.inviterId,
       inviterName: preview.inviterName, teamName: preview.name, isOpen: preview.isOpen, expiresAt: preview.expiresAt,
       isTaken: false,
@@ -1194,7 +1208,7 @@ export class TeamSync {
         set(before);
       }
     };
-    if (!isAnew) {
+    if (!isAnew && !replacing) {
       // The answer may get lost, and the app may be closed before anybody knows what it was.
       set(invite);
       if (!await this.keep(entry)) {
@@ -1208,6 +1222,8 @@ export class TeamSync {
         (): Promise<TeamLinkUse> => api.useLink(token, teamId));
     } catch (error) {
       const failure = asTeamRequestError(error);
+      // Reading the team only proves the previous invitation worked. Keep it until the new claim is confirmed.
+      if (replacing) throw teamObstacleOf(failure);
       if (!failure.isDenial) {
         if (failure.isRefusal) {
           putBack();
@@ -1225,12 +1241,33 @@ export class TeamSync {
       putBack();
       throw new TeamObstacle('another-team');
     }
+    if (replacing && use.inviteId === before?.id) return;
+    const { marks } = entry.work.saved;
+    if (use.inviteId && marks.dropped.some((item): boolean => item.declinedInviteId === use.inviteId)) {
+      putBack();
+      throw new TeamObstacle('gone');
+    }
     if (isAnew) {
       await this.startAnew(entry);
     }
+    if (replacing && before?.id && use.inviteId && marks.end?.reason === 'declined') {
+      // An older release kept the last decline next to its invitation without copying the ID into the outcome.
+      const last = marks.dropped[marks.dropped.length - 1];
+      if (last !== undefined && last.declinedInviteId === undefined) {
+        last.declinedInviteId = before.id;
+        last.declinedBy = marks.end.by;
+        entry.work.hasNewMarks = true;
+      }
+    }
+    before?.secret?.bytes().fill(0);
     invite.id = use.inviteId;
     invite.isTaken = true;
     set(invite);
+    if (marks.end?.reason === 'declined' || marks.digitsForInvite !== undefined) {
+      // Keep the new claim before lifting any restriction. A restart can then complete the transition.
+      if (!await this.keep(entry)) throw new TeamObstacle('cannot-keep');
+      acceptTeamInvite(entry.work);
+    }
   }
 
   /** Whether the server shows the account the record of a team, as it only does to somebody with a place in there. */
@@ -1604,10 +1641,19 @@ export class TeamSync {
       return;
     }
     while (work.hasNewMarks || work.hasNewRows) {
-      await (work.hasNewMarks
-        ? this.writePart(work, 'hasNewMarks', (): Promise<void> => this.store.writeMarks(teamId, saved.marks))
-        : this.writePart(work, 'hasNewRows', (): Promise<void> => this.store.writeRows(teamId, saved.rows)));
+      if (work.hasNewMarks) {
+        try {
+          await this.writePart(work, 'hasNewMarks', (): Promise<void> => this.store.writeMarks(teamId, saved.marks));
+        } catch (error) {
+          // Keep a recoverable decline with its original request if only the marks file is blocked.
+          if (saved.keys.request?.declinedBy !== undefined) await this.store.writeKeys(teamId, saved.keys);
+          throw error;
+        }
+      } else {
+        await this.writePart(work, 'hasNewRows', (): Promise<void> => this.store.writeRows(teamId, saved.rows));
+      }
     }
+    if (saved.keys.request?.declinedBy !== undefined) dropTeamRequest(work);
     if (work.hasNewKeys) {
       await this.writePart(work, 'hasNewKeys', (): Promise<void> => this.store.writeKeys(teamId, saved.keys));
     }
