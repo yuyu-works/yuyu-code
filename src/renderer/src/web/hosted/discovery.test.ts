@@ -11,7 +11,6 @@ import {
   revealMatches,
 } from '@shared/remote/discovery'
 import { FakeRelays } from '@shared/remote/fake-relay'
-import type { RelayProblem } from '@shared/remote/hosts'
 import { Handshake, generateKeyPair } from '@shared/remote/noise'
 import {
   PROTOCOL_VERSION,
@@ -58,7 +57,7 @@ afterEach(() => {
 })
 
 class DialMiss extends Error {
-  constructor(readonly problem: RelayProblem) {
+  constructor(readonly problem: 'host_offline' | 'wrong_account' | 'unreachable') {
     super(problem)
   }
 }
