@@ -198,6 +198,31 @@ async function createBotWithRunningRemoteWork(manager: BotManager, maxConcurrent
 }
 
 describe('remote work turns', () => {
+  it('shares one remote work read and deadline on a slow link', async () => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (call.kind !== 'session_state') return { ok: true, data: null }
+      started.resolve()
+      return reply.promise
+    })
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    clock += 30_000
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const reading = manager.workOf(botId, request.id)
+      await started.promise
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(remoteCalls.filter((call) => call.kind === 'session_state')).toHaveLength(1)
+      expect(await Promise.race([reading, Promise.resolve(null)])).toMatchObject([
+        { id: request.id, status: 'running' },
+      ])
+    } finally {
+      reply.resolve({ ok: false, code: 'timeout', message: 'Timed out' })
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['during', 'before'])('ignores stale results on resume %s a probe', async (when) => {
     const started = Promise.withResolvers<void>()
     const reply = Promise.withResolvers<BotRemoteAnswer>()

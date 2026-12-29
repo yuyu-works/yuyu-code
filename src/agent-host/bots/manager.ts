@@ -1185,7 +1185,8 @@ export class BotManager {
       requests: this.requests,
       localState: (sessionId) => this.deps.sessions.workState?.(sessionId) ?? null,
       remoteState: async (request) => {
-        if (this.remoteReconciler.cutRetry(request)) return null
+        if (this.reconcilingRequestIds.has(request.id) || this.remoteReconciler.cutRetry(request))
+          return null
         const probe = await this.readWorkStateProbe(request)
         if (probe.kind === 'found') return probe.state
         return probe.kind === 'missing' ? 'gone' : null
@@ -15940,20 +15941,18 @@ export class BotManager {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
     const id = requestId?.trim()
-    const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
-      botId,
-      ...(id ? { requestId: id } : {}),
-      force: true,
-      waitMs: REMOTE_RECONCILE_WAIT_MS,
-    })
-    if (remoteReconcile) await remoteReconcile
     const list = () =>
       [...this.requests.values()]
         .filter((r) => r.botId === botId && (id === undefined || r.id === id))
         .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
         .slice(0, limit)
-    const asking = this.workers.catchUpRemote(list())
-    if (asking) await asking
+    const visible = list()
+    const checking = this.remoteReconciler.reconcileRemoteActiveWork({
+      requests: visible,
+      force: true,
+      waitMs: REMOTE_RECONCILE_WAIT_MS,
+    })
+    await Promise.all([checking, this.workers.catchUpRemote(visible)])
     return list().map((request) => this.workers.shownRemote(this.exposeRequest(request)))
   }
 
