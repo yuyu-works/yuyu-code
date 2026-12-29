@@ -132,6 +132,18 @@ for (const [name, deadline] of [
   });
 }
 
+test('an ordinary exchange cannot put a desktop node into either the main or regional slot', async () => {
+  const first = batch(start);
+  const desktop = nodeToken('near', start, 7);
+  first.nodeTokens.near.token = desktop;
+  const f = await signedIn(first);
+  assert.equal(f.session.nodeToken('near'), null);
+  assert.equal(f.session.nodeToken('far'), first.nodeTokens.far.token);
+  f.renew = () => reply({ ...first, token: desktop });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken?.token, first.token);
+});
+
 test('the separate desktop exchange still grants only one hour', async () => {
   const first = batch(start);
   const f = await signedIn(first);

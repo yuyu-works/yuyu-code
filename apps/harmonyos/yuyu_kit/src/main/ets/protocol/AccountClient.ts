@@ -991,7 +991,7 @@ export class AccountService {
     const wall = this.now();
     const date = Date.parse(response.headers?.['date'] ?? response.headers?.['Date'] ?? '');
     const now = raw?.validUntil !== undefined && count(date) ? date : wall;
-    if (raw === null || !nonempty(raw.token) || raw.token.length > 4096 ||
+    if (raw === null || !nonempty(raw.token) || raw.token.startsWith('kr2.') || raw.token.length > 4096 ||
       !count(raw.expiresAt) || raw.expiresAt > now + MAX_RELAY_LIFETIME_MS) {
       throw new AccountError('service');
     }
