@@ -218,6 +218,32 @@ final class SessionModel {
   var infoOpen = false
   /// The side chat's sheet.
   var sideChatOpen = false
+
+  var offersBotSideChat: Bool {
+    guard let session, session.origin == .botMain, session.sideChat != nil else { return false }
+    let chat: BotChat?
+    if let botId = session.bot?.botId ?? summary?.bot?.botId {
+      chat = host.bot(botId)?.chat(forSessionId: id)
+    } else {
+      // Older hosts may omit the session's Bot reference.
+      chat = host.bots.lazy.compactMap { $0.chat(forSessionId: self.id) }.first
+    }
+    return session.offersBotSideChat(in: chat?.kind)
+  }
+
+  /// An empty question opens the sheet without asking the host.
+  var sideQuestion: String? {
+    guard let session else { return nil }
+    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      ComposerSendRoute.isSideQuestion(
+        trimmedText: text, hasSideChat: session.sideChat != nil, sessionCommands: session.commands),
+      // Preserve the existing "/btw question" shortcut outside personal Bot chats.
+      text.hasPrefix("/btw ") || offersBotSideChat
+    else { return nil }
+    return String(text.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   /// The list of sent messages in the composer's place.
   var historyOpen = false
   /// A passage of a reply the next side question is about.
@@ -1843,17 +1869,15 @@ final class SessionModel {
   /// device's stored `RunningSendMode` preference when nil), falling back to queueing when the
   /// active agent does not support steering.
   func send(runningMode: RunningSendMode? = nil) {
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard canSend, let session else { return }
     actionFailure = nil
-    // `/btw` asks beside the session, unless the agent has a command of that name.
-    if ComposerSendRoute.isSideQuestion(
-      trimmedText: text,
-      hasSideChat: session.sideChat != nil,
-      sessionCommands: session.commands
-    ) {
-      let question = String(text.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !question.isEmpty else { return }
+    if let question = sideQuestion {
+      sideChatOpen = true
+      if question.isEmpty {
+        draft = ""
+        keepDraft(immediate: true)
+        return
+      }
       // The attachments stay in the box, since a side question takes none.
       let asked = PendingSend.next(
         after: pendingSend, scope: id, message: PendingSend.message(text: draft), options: "side")
@@ -1862,7 +1886,6 @@ final class SessionModel {
       pendingSend = nil
       draft = ""
       keepDraft(immediate: true)
-      sideChatOpen = true
       let hold = suggestionState.beginSend(current: session.suggestion)
       Task {
         do {
