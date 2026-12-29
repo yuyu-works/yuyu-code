@@ -131,19 +131,39 @@ export class SignedWebhookDedup<T> {
     }
   }
 
-  lookup(signature: string, now: number, route?: string): SignedWebhookLookup<T> {
+  lookup(
+    signature: string,
+    now: number,
+    route?: string,
+    canRetry?: () => boolean,
+  ): SignedWebhookLookup<T> {
     this.prune(now)
+    // A retry may already be starting work. A duplicate on its route waits for the result.
+    const pending = this.inFlight.get(signature)
+    if (pending && pending.route === route) return pending
     const marker = this.seen.get(signature)
     if (marker) {
       // GitHub signs only the body. Two independent calls with neither a delivery ID nor
       // a session key can be identical. Dropping either from a routed call is still a repeat.
       const independent = route === 'anonymous' && marker.route === 'anonymous'
       const released = route && marker.route === `retry-${route}`
-      if (!independent && !released) return { kind: 'accepted' }
+      const unstarted = route && marker.route === route && canRetry?.()
+      if (!independent && !released && !unstarted) return { kind: 'accepted' }
     }
-    const pending = this.inFlight.get(signature)
     if (pending) return pending
     return { kind: 'fresh' }
+  }
+
+  /** A manual restart clears the old start time. Keep the original delivery settled. */
+  keepAccepted(key: string): void {
+    const route = sha256Hex(key)
+    let changed = false
+    for (const [signature, marker] of this.seen) {
+      if (marker.route !== route || !signature.startsWith('github:')) continue
+      delete marker.route
+      changed = true
+    }
+    if (changed) this.onChanged?.()
   }
 
   /** A restart from the opening prompt drops follow-ups already sent to the old session. */
@@ -203,8 +223,9 @@ export class SignedWebhookDedup<T> {
     asRepeat: (value: T) => T,
     ttlMs = this.ttlMs,
     route?: string,
+    canRetry?: () => boolean,
   ): Promise<T> | null {
-    const seen = this.lookup(signature, now(), route)
+    const seen = this.lookup(signature, now(), route, canRetry)
     if (seen.kind === 'accepted') return null
     if (seen.kind === 'in_flight') {
       return seen.outcome.then((value) => {
@@ -221,7 +242,8 @@ export class SignedWebhookDedup<T> {
           return value
         }
         return (
-          this.resolve(signature, now, start, isAccepted, asRepeat, ttlMs, route) ?? asRepeat(value)
+          this.resolve(signature, now, start, isAccepted, asRepeat, ttlMs, route, canRetry) ??
+          asRepeat(value)
         )
       })
     }
@@ -241,6 +263,7 @@ export class SignedWebhookDedup<T> {
     isAccepted: (value: T) => boolean,
     asRepeat: (value: T) => T,
     deliveryKey?: string | null,
+    canRetry?: (key: string) => boolean,
   ): Promise<T> | null {
     const spec = signedWebhookDedupFor(hookId, auth, call)
     if (!spec) return start()
@@ -249,7 +272,9 @@ export class SignedWebhookDedup<T> {
       : auth.kind === 'github' && deliveryKey === null
         ? 'anonymous'
         : undefined
-    return this.resolve(spec.key, now, start, isAccepted, asRepeat, spec.ttlMs, route)
+    const retry =
+      auth.kind === 'github' && deliveryKey && canRetry ? () => canRetry(deliveryKey) : undefined
+    return this.resolve(spec.key, now, start, isAccepted, asRepeat, spec.ttlMs, route, retry)
   }
 
   /** Restores unexpired replay markers for still-existing webhooks on startup. */

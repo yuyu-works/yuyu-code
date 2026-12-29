@@ -416,6 +416,7 @@ import {
   type WebhookCall,
 } from './webhooks'
 import {
+  canRetryWebhookDelivery,
   neverStarted,
   WebhookSessions,
   webhookDeliveryOf,
@@ -11588,7 +11589,8 @@ export class BotManager {
       const workLevel = resolveBotHandoffWorkspaceLevel({
         callerLevel: job.callerLevel,
         targetChatLevel: target.chatLevel,
-        targetConfiguredLevel: this.inheritedAgentStartLevel(target, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+        targetConfiguredLevel:
+          this.inheritedAgentStartLevel(target, null) ?? DEFAULT_BOT_CHAT_LEVEL,
         targetGrants: target.grants,
         targetAgentId: target.agentId,
         levelCap: lowestGrantLevel(params.keptCeiling, this.narrowTurn(params.sessionId)),
@@ -14076,6 +14078,18 @@ export class BotManager {
     this.rememberIgnoredRemoteSession(request)
     this.lastWorkTurnEndedAt.delete(request.id)
     noteTurnEnd(request, null)
+    if (prevSessionId !== null || request.startedAt !== null || request.status === 'cancelled') {
+      const opening = this.requests.get(botTaskIdOf(request))
+      const key = opening?.dedupKey
+      // A follow-up takes over the key, but it is absent from the original prompt.
+      if (
+        opening?.source.kind === 'webhook' &&
+        key &&
+        opening.joinedDedupKeys?.includes(key) !== true
+      ) {
+        this.signedWebhooks.keepAccepted(key)
+      }
+    }
     // The next session starts from the prompt, which lacks what was sent into the last one.
     if (request.startedAt !== null) {
       if (request.joinedDedupKeys?.length) {
@@ -17017,6 +17031,12 @@ export class BotManager {
       (routed) => routed.answer.status === 'accepted',
       repeat,
       deliveryKey,
+      (key) =>
+        canRetryWebhookDelivery(
+          key,
+          this.requests,
+          (id) => this.launching.has(id) || this.activeRequestStarts.has(id),
+        ),
     )
     if (!resolved) return answerNow({ status: 'accepted' }, repeat())
     const outcome = resolved
