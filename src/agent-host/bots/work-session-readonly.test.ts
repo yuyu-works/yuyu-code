@@ -3476,7 +3476,7 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     expect(h.forwardedAnswers).toEqual([])
   })
 
-  it('holds separate answers from chat and work while a released job is paused', async () => {
+  async function pausedApprovals() {
     const h = createManagerHarness({}, { approvalReleaseMs: 0 })
     await h.manager.load()
     const bot = await h.manager.create({
@@ -3511,6 +3511,32 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     const phone = { id: 'phone', name: 'Phone' }
     const allow = { optionId: 'allow-once' }
     const deny = { optionId: 'reject-once' }
+    return { h, bot, work, sessionId, chat, phone, allow, deny, stored }
+  }
+
+  it('keeps a held answer queued when another card arrives', async () => {
+    const { h, bot, sessionId, chat, allow, deny, stored } = await pausedApprovals()
+    await h.manager.answerEscalatedWorkRequest(chat, 'one', allow)
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId: sessionId,
+        botId: bot.id,
+        requestId: 'three',
+        toolEntryId: 'tool-three',
+        permission: { requestId: 'three', options: ALLOW_AND_DENY, risky: true },
+      }),
+    )
+    expect((await stored()).status).toBe('queued')
+    await h.manager.answerWorkPermissionFromUser(sessionId, 'two', deny)
+    await h.manager.answerEscalatedWorkRequest(chat, 'three', allow)
+    await h.manager.setPaused(bot.id, false)
+    await vi.waitFor(() =>
+      expect(h.forwardedAnswers.map((item) => item.requestId)).toEqual(['one', 'two', 'three']),
+    )
+  })
+
+  it('holds separate answers from chat and work while a released job is paused', async () => {
+    const { h, bot, sessionId, chat, phone, allow, deny, stored } = await pausedApprovals()
     await h.manager.answerEscalatedWorkRequest(chat, 'one', allow, phone)
     await expect(
       h.manager.answerWorkPermissionFromUser(sessionId, 'one', deny),
