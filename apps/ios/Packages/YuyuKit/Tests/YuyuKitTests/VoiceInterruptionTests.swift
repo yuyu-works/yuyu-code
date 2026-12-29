@@ -365,6 +365,37 @@ import Testing
     #expect(cold.draft("other", on: "host")?.text == "other")
   }
 
+  @Test func reopeningAnEmptyDraftCannotSaveThePreviousSpeakersFailedInsertion() async throws {
+    let account = await AccountSetup().signedIn()
+    let current = Mutex<String?>("account-a")
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let blocked = Mutex(true)
+    let store = DraftStore(
+      folder: folder, beforeWrite: { _ in
+        if blocked.withLock({ $0 }) { try? Data("busy".utf8).write(to: folder) }
+      }, schedule: { _, _ in }, voiceAccount: { current.withLock { $0 } })
+    let target = DraftStore.VoiceTarget.session("thread", on: "host")
+    let draft = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "", caret: 0))
+    let receipt = try #require(draft.keep("partial"))
+    #expect(await !receipt.value)
+    // Don't clear the text that is still visible in the original editor.
+    #expect(store.reopenVoice(target, for: "account-a") == nil)
+    blocked.withLock { $0 = false }
+    try FileManager.default.removeItem(at: folder)
+    current.withLock { $0 = "account-b" }
+    #expect(store.reopenVoice(target, for: "account-b")?.draft.isEmpty == true)
+    // The old editor delivers its delayed save after the new one has reopened the same thread.
+    store.save(SessionDraft(text: "partial"), for: "thread", on: "host")
+    store.save(SessionDraft(text: "another"), for: "other", on: "host")
+    #expect(await store.flushAndWait())
+    let cold = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
+    #expect(cold.draft("thread", on: "host") == nil)
+    #expect(cold.draft("other", on: "host")?.text == "another")
+    #expect(await store.saveAndFlush(SessionDraft(text: "new"), for: "thread", on: "host"))
+    #expect(cold.draft("thread", on: "host")?.text == "new")
+  }
+
   @Test func aFailedWriteDoesNotAcknowledgeTheInterruptedDraft() async throws {
     let account = await AccountSetup().signedIn()
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

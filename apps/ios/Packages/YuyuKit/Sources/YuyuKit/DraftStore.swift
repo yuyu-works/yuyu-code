@@ -350,8 +350,6 @@ public final class DraftStore: Sendable {
 
   private enum VoiceEditor: Equatable {
     case ordinary, interrupted, opened(String)
-    // Only the open editor keeps an unsaved insertion. Ignore its automatic save callbacks.
-    case unsaved(account: String, text: String)
 
     var scoped: Bool { self != .ordinary }
   }
@@ -364,6 +362,7 @@ public final class DraftStore: Sendable {
         next.voiceReceipts += prior.voiceReceipts.filter { voices[$0.account] != nil }
       }
       pending[file] = next
+      rejectedSpeech[file] = nil
       written[file] = nil
     }
     var written: [URL: UUID] = [:]
@@ -375,6 +374,9 @@ public final class DraftStore: Sendable {
     var newSessionRevision = 0
     /// A callback from an old page must not overwrite words that no editor has opened yet.
     var voiceEditors: [URL: VoiceEditor] = [:]
+    // A late editor callback can arrive after another account has already opened the same file.
+    // Keep this comparison separate from both the active editor and the queue of drafts to write.
+    var rejectedSpeech: [URL: (speaker: String, text: String)] = [:]
     var resumedBy: UUID?
     /// Once discarded (as when its server is removed), nothing is scheduled or written again.
     var discarded = false
@@ -653,7 +655,10 @@ public final class DraftStore: Sendable {
     let file = url(for: target)
     return writer.state.withLock { state in
       guard active(state), state.voiceEditors[file]?.scoped == true else { return nil }
-      if case .unsaved(let speaker, _) = state.voiceEditors[file], speaker == Self.voiceKey(account) {
+      if let failed = state.rejectedSpeech[file], failed.speaker == Self.voiceKey(account),
+        state.voiceEditors[file] == .opened(failed.speaker)
+      {
+        // The original editor is still showing the insertion. Don't replace it with the older file.
         return nil
       }
       guard voiceAccount() == account, let voices = latestStored(file, state: state)?.interruptedVoice else {
@@ -670,10 +675,7 @@ public final class DraftStore: Sendable {
   /// words private as well, until the speaker sends or empties the box.
   private func editVoice(_ edit: inout SessionDraft?, in file: URL, host: String?, state: inout State) -> Bool {
     guard let voiceAccount, state.voiceEditors[file] != .ordinary else { return true }
-    if case .unsaved(let speaker, let text) = state.voiceEditors[file] {
-      guard edit?.text != text, speaker == Self.voiceKey(voiceAccount()) else { return false }
-      state.voiceEditors[file] = .opened(speaker)
-    }
+    if let failed = state.rejectedSpeech[file], edit?.text == failed.text { return false }
     // The first operation after a restart may be a save, with no reader in this process yet.
     let original = latestStored(file, state: state)
     if original == nil, state.pending[file] == nil, state.writing[file] == nil,
@@ -1009,6 +1011,8 @@ public final class DraftStore: Sendable {
     let active = writer.state.withLock { state -> Bool in
       guard self.active(state) else { return false }
       state.generations[hostId, default: 0] += 1
+      let removed = hostFolder(hostId)
+      state.rejectedSpeech = state.rejectedSpeech.filter { $0.key.deletingLastPathComponent() != removed }
       // Keep the slots occupied until the writer exits, but hide the retired host's contents.
       for (file, item) in state.writing where item.hostId == hostId || file == newSession {
         state.writing[file] =
@@ -1058,6 +1062,7 @@ public final class DraftStore: Sendable {
       state.written.removeAll()
       state.writing.removeAll()
       state.pending = [:]
+      state.rejectedSpeech.removeAll()
       state.scheduled = false
       return true
     }
@@ -1149,7 +1154,8 @@ public final class DraftStore: Sendable {
             } else {
               state.pending[file] = receipt.previous
               if let text = item.draft?.interruptedVoice?[receipt.account]?.draft.text {
-                state.voiceEditors[file] = .unsaved(account: receipt.account, text: text)
+                state.rejectedSpeech[file] = (receipt.account, text)
+                if state.voiceEditors[file] == .interrupted { state.voiceEditors[file] = .opened(receipt.account) }
               }
             }
             return
