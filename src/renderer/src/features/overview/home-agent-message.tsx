@@ -3,6 +3,7 @@
 // and enlarged visual pick comparison (`F`).
 
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -53,6 +54,7 @@ import { formatShortcut } from '@renderer/lib/platform'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useViewStore } from '@renderer/stores/view'
 import type { BlockingFact, MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
 import { useOverviewUiStore } from './use-overview'
@@ -466,7 +468,8 @@ function MessageVisualVariants({
 }
 
 // A picked row can be hidden behind a receipt, the batch controls, or the narrow list.
-function useVisibleMessage({ id, sessionId }: AgentInboxItem) {
+function useVisibleMessage({ id, sessionId, unread }: AgentInboxItem) {
+  const active = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
   const hostId = useAgentInboxStore((s) => s.hosts[id] ?? null)
   useLayoutEffect(() => {
     const visibleMessage = { id, hostId, sessionId }
@@ -477,6 +480,14 @@ function useVisibleMessage({ id, sessionId }: AgentInboxItem) {
       }
     }
   }, [id, hostId, sessionId])
+
+  useEffect(() => {
+    if (!active || !unread) return
+    const timer = window.setTimeout(() => {
+      void useAgentInboxStore.getState().markRead(id, false)
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [active, unread, id, hostId, sessionId])
 }
 
 export interface HomeAgentMessageBodyProps {

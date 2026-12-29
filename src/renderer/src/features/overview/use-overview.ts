@@ -509,7 +509,10 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
 }))
 
 /** A notification can arrive before the workbench has measured its split pane. */
-export function useReviewWidth(setNarrowView: (view: 'list' | 'detail') => void) {
+export function useReviewWidth(
+  setNarrowView: (view: 'list' | 'detail') => void,
+  emptyDetail: boolean,
+) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [narrow, setNarrow] = useState<boolean | null>(null)
   useLayoutEffect(() => {
@@ -528,6 +531,11 @@ export function useReviewWidth(setNarrowView: (view: 'list' | 'detail') => void)
     observer.observe(el)
     return () => observer.disconnect()
   }, [setNarrowView])
+  useLayoutEffect(() => {
+    if (!narrow || !emptyDetail) return
+    useOverviewUiStore.getState().setPicked('review', null)
+    setNarrowView('list')
+  }, [narrow, emptyDetail, setNarrowView])
   return { rootRef, narrow }
 }
 

@@ -361,7 +361,6 @@ export default function OverviewPage() {
   const [messageSentHold, setMessageSentHold] = useState<MessageSentHold | null>(null)
   const [undoing, setUndoing] = useState(false)
   const [narrowView, setNarrowView] = useState<'list' | 'detail'>('list')
-  const { rootRef, narrow } = useReviewWidth(setNarrowView)
   const pendingMessage = useOverviewUiStore((s) => s.pendingMessage)
   const [enlargedDecisionIme] = useState(createImeCompositionGuard)
 
@@ -707,21 +706,10 @@ export default function OverviewPage() {
     }
   }, [drawerOpen, selectedReview, picking, setDrawerOpen])
 
-  // Auto-mark a viewed non-blocking unread message as read after 600ms.
-  const viewedUnreadMessageId =
-    tab === 'review' &&
-    selectedReview?.kind === 'message' &&
-    selectedReview.item.unread &&
-    !messageSentHold
-      ? selectedReview.item.id
-      : null
-  useEffect(() => {
-    if (!viewedUnreadMessageId) return
-    const timer = window.setTimeout(() => {
-      void useAgentInboxStore.getState().markRead(viewedUnreadMessageId, false)
-    }, 600)
-    return () => window.clearTimeout(timer)
-  }, [viewedUnreadMessageId])
+  const reviewingDetail = tab === 'review' && narrowView === 'detail'
+  const emptyDetail =
+    reviewingDetail && !loading && !activeKey && !pendingMessage && !msgBusyId && !batchBusy
+  const { rootRef, narrow } = useReviewWidth(setNarrowView, emptyDetail)
 
   // ---- Enlarged visual comparison (F) ----
   const enlargedBlockingMatch = useMemo(() => {

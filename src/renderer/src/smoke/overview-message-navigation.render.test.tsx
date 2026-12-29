@@ -124,3 +124,61 @@ it('prefers the live session to a stale archive snapshot in Review', async () =>
   expect(placeholder()).toBe('Reply to restore and keep going…')
   expect(detail()).toContain('Session archived')
 })
+
+it('returns to the list after the last reminder and reads new messages only in detail', async () => {
+  seedStores()
+  await settle()
+  const pinned = useSessionsStore.getState().byId.pinned
+  if (pinned === undefined) throw new Error('Missing reminder session')
+  useSessionsStore.getState().setAll([pinned])
+  useAgentInboxStore.setState({ byId: {}, hosts: {} })
+  const reminder = {
+    id: 'review-deploy',
+    sessionId: pinned.id,
+    note: 'Check the rollout',
+    at: 2000,
+    setAt: 1000,
+    updatedAt: 2000,
+    status: 'due' as const,
+    dueAt: 2000,
+  }
+  useRemindersStore.setState({
+    byId: { [reminder.id]: reminder },
+    openBySession: { [pinned.id]: reminder },
+  })
+  openOverview()
+  useOverviewUiStore.getState().setTab('review', true)
+  const container = await renderOverview(480)
+  const select = () => {
+    const row = container.querySelector('.k-ov-q-row')
+    if (row === null) throw new Error('Missing Review row')
+    fireEvent.click(row)
+  }
+  select()
+  expect(container.querySelector('.k-ov-stage-inner')?.textContent).toContain(reminder.note)
+  act(() => useRemindersStore.setState({ byId: {}, openBySession: {} }))
+  expect(useOverviewUiStore.getState().pickedOpen).toBeNull()
+  expect(container.querySelector('.k-ov-narrow-bar')).toBeNull()
+
+  const mark = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockResolvedValue(undefined)
+  vi.useFakeTimers()
+  const item = { ...summary('later', 4), unread: true }
+  act(() => useAgentInboxStore.setState({ byId: { later: item }, hosts: { later: null } }))
+  const advance = async () => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(650)
+    })
+  }
+  await advance()
+  expect(container.querySelector('.k-ov-detail-title')).toBeNull()
+  expect(mark).not.toHaveBeenCalled()
+  select()
+  const back = container.querySelector('.k-ov-narrow-bar button')
+  if (back === null) throw new Error('Missing back button')
+  fireEvent.click(back)
+  await advance()
+  expect(mark).not.toHaveBeenCalled()
+  select()
+  await advance()
+  expect(mark).toHaveBeenCalledExactlyOnceWith(item.id, false)
+})
