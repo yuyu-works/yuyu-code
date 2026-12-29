@@ -755,7 +755,7 @@ export class HostAdmin {
   }
 
   private part(file: SettingsFile): HostAdminResult<'settings.get'> {
-    const part = hostSettingsPart(file)
+    const part = hostSettingsPart(file, this.deps.platform)
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
@@ -892,13 +892,13 @@ export class HostAdmin {
         ) {
           throw invalid('Remote desktop is not supported on this host')
         }
-        assertRemoteSettingsPatchAllowed(settings.get(), record)
+        assertRemoteSettingsPatchAllowed(settings.get(), record, platform)
         const validated = validateSettingsPatch(record)
         const merged = mergeSettings(settings.get(), validated)
         await assertSafeScratchSettingsOnDisk(merged, validated, {
           userDataPath: settings.dataPath,
         })
-        await applyRemoteSettingsChange(settings, record, this.deps.marketKeys, deviceId)
+        await applyRemoteSettingsChange(settings, record, this.deps.marketKeys, deviceId, platform)
         return this.hostPart()
       }
       case 'settings.addAgent': {

@@ -3272,6 +3272,30 @@ describe('the host files', () => {
         'antigravity~work': { account: null, limits: [limit] },
       },
     })
+    const balance = { label: 'Workspace AI Credits', amount: 500, currency: 'credits' as const }
+    expect(
+      parseAgentsFile({
+        agents: {
+          antigravity: {
+            account: null,
+            limits: [],
+            balances: [balance],
+            usageRefusedAt: 1_765_000_000_000,
+          },
+          codex: { account: null, limits: [], balances: [], usageRefusedAt: 1_765_000_000_000 },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: {
+        antigravity: {
+          account: null,
+          limits: [],
+          balances: [balance],
+          usageRefusedAt: 1_765_000_000_000,
+        },
+      },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(

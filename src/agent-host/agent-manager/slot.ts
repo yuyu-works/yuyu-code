@@ -562,7 +562,8 @@ export function rememberedEntry(
   const signIn = slot.answeredSignIn
   const acceptedEmail = slot.agyAcceptedEmail
   const limitsOwner = officialDisabled ? null : keptLimitsOwner(slot)
-  const refused = limits.length > 0 && slot.agyLimitsReason === 'region-unavailable'
+  const refused =
+    (limits.length > 0 || balances.length > 0) && slot.agyLimitsReason === 'region-unavailable'
   // Partly the user's own words, so kept while the official source is off too.
   const { subscription } = slot
   return account ||

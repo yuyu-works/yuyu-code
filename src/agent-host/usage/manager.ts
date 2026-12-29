@@ -275,10 +275,8 @@ export class UsageManager {
     if (this.interval) clearInterval(this.interval)
     this.firstTimer = null
     this.interval = null
-    if (this.scanning) {
-      if (this.runningScan) this.runningScan.cancelled = true
-      void this.deps.store?.cancel().catch(() => {})
-    }
+    if (this.runningScan) this.runningScan.cancelled = true
+    void this.deps.store?.cancel().catch(() => {})
   }
 
   private closeWatcher(): void {
@@ -460,6 +458,8 @@ export class UsageManager {
 
     this.disabledLogAgents = nextDisabled
     this.customLogPaths = nextCustom
+    const newlyDisabled = [...nextDisabled].filter((id) => !prevDisabled.has(id))
+    if (newlyDisabled.length > 0) void this.deps.store?.cancel(newlyDisabled).catch(() => {})
     const diff = await this.recomputeDeduplication()
     for (const id of reenabled) {
       const harness = harnessOf(id)
@@ -638,6 +638,7 @@ export class UsageManager {
     refreshAgentIds: readonly AgentId[] = [],
   ): Promise<void> {
     const { added, removed } = this.rebuildReaders(addedAgents)
+    if (removed.length > 0) void this.deps.store?.cancel(removed).catch(() => {})
     const toRead = new Set<AgentId>(added)
     for (const id of refreshAgentIds) {
       if (this.readerById.has(id)) toRead.add(id)
@@ -860,6 +861,9 @@ export class UsageManager {
       }
     }
     const sharedChanged = !sameAgentMap(this.sharedWith, result.sharedWith)
+    if (sharedChanged && result.sharedWith.size > 0) {
+      void this.deps.store?.cancel([...result.sharedWith.keys()]).catch(() => {})
+    }
     this.sharedWith = result.sharedWith
     this.canonicalKeys = result.canonicalKeys
 
@@ -884,20 +888,39 @@ export class UsageManager {
     }
   }
 
+  private canReimport(agentId: AgentId): LogReader | null {
+    if (
+      !this.deps.store ||
+      !this.fromComputer ||
+      this.stopped ||
+      this.unavailable ||
+      this.sharedWith.has(agentId) ||
+      this.disabledLogAgents.has(agentId)
+    ) {
+      return null
+    }
+    return this.readerById.get(agentId) ?? null
+  }
+
   /** Forgets an agent's imported history and reads its logs again. */
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
-    const reader = this.readerById.get(agentId)
-    if (!store || !reader || this.sharedWith.has(agentId) || this.disabledLogAgents.has(agentId))
-      return
+    if (!store || !this.canReimport(agentId)) return
+    while (this.scanning) {
+      await this.scanning
+      if (!this.canReimport(agentId)) return
+    }
+    const reader = this.canReimport(agentId)
+    if (!reader) return
     // Harnesses without per-instance readers (e.g. antigravity) scan added instances in the base
     // reader, so reimporting the base reader also clears its added instances' logs.
     const includeAdded = !agentId.includes('~') && !reader.forAgent
-    await store.removeLogs(agentId, includeAdded)
-    if (!this.logs.has(agentId)) return
+    const removed = await store.removeLogs(agentId, includeAdded)
+    if (removed === false || this.stopped || !this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()
     this.deps.changed()
+    if (!this.canReimport(agentId)) return
     const error = await this.scan([agentId])
     if (error) throw error
   }

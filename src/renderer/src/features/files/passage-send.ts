@@ -7,25 +7,28 @@ import { i18n } from '@renderer/lib/i18n'
 import { fileQuote, type FilePassage } from './file-quote'
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { quoteInComposer, type ComposerDestination } from './mention-lines'
+import type { PassageComment } from './passage-actions'
 
 /** Sends comments on the file `path` to `sessionId`, and whether it takes them now. */
 export function usePassageComment(sessionId: string | null, path: string) {
   const { t } = useTranslation('files')
   const availability = useNoteSendAvailability(sessionId)
+  const onComment: PassageComment = async (passage, note, receipt) => {
+    if (!sessionId) throw new Error(t('note.disabled.noSession'))
+    const result = await sendFileSelectionNote({
+      sessionId,
+      path,
+      passage,
+      note,
+      optimistic: availability.canSend && availability.mode === 'send',
+      ...receipt,
+    })
+    if (result.outcome === 'queued') toast(t('note.queuedToast'))
+  }
   return {
     canComment: availability.canSend,
     queued: availability.canSend && availability.mode === 'queue',
-    onComment: async (passage: FilePassage, note: string): Promise<void> => {
-      if (!sessionId) throw new Error(t('note.disabled.noSession'))
-      const result = await sendFileSelectionNote({
-        sessionId,
-        path,
-        passage,
-        note,
-        optimistic: availability.canSend && availability.mode === 'send',
-      })
-      if (result.outcome === 'queued') toast(t('note.queuedToast'))
-    },
+    onComment,
   }
 }
 

@@ -493,7 +493,11 @@ struct BotAgentPage: View {
         Text("Level in chats")
       } footer: {
         FormFootnoteMark {
-          Text("New chats of your own start at this level. Project work never goes beyond what you granted.")
+          if bot.chatLevel != nil {
+            Text("New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+          } else {
+            Text("New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.")
+          }
         }
       }
     }

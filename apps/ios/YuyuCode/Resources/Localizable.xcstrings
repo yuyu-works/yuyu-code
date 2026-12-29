@@ -28358,16 +28358,6 @@
         }
       }
     },
-    "Direct chats start at this default permission level; dispatched project work stays within Access.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新建的 Bot 直接对话默认以此权限级别启动；派发到项目的工作仍受「访问权限」约束。"
-          }
-        }
-      }
-    },
     "Direct connections": {
       "localizations": {
         "zh-Hans": {
@@ -101796,16 +101786,6 @@
         }
       }
     },
-    "New chats of your own start at this level. Project work never goes beyond what you granted.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你新开的对话从这个权限开始。项目里的活不会超出你给的授权。"
-          }
-        }
-      }
-    },
     "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its composer.": {
       "localizations": {
         "zh-Hans": {
@@ -116413,6 +116393,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "已离线 · 上次读取 %@"
+          }
+        }
+      }
+    },
+    "New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你新开的对话从这个权限开始。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。"
+          }
+        }
+      }
+    },
+    "New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在跟随各智能体自己的权限模式，选一个就固定成它。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。"
           }
         }
       }

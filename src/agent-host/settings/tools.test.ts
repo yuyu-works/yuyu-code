@@ -678,7 +678,7 @@ describe('SettingsTools changes to several rows of one list', () => {
       })
       let remote = true
       let last: SettingChangeItem[] = []
-      const owner = { settings, desktop: true, facts: () => ({}) }
+      const owner = { settings, desktop: true, platform: 'darwin' as const, facts: () => ({}) }
       const tools = new SettingsTools({
         ...makeTools().deps,
         directAccess: () => false,

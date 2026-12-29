@@ -188,6 +188,8 @@ const STALE_APP_KEYS = [
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
   // The desktop says model provider now, so the model menu has its own text in the Yuyu table.
   'Official models are turned off and no Model API is enabled. Enable one in Agent Settings on your computer.',
+  'Direct chats start at this default permission level; dispatched project work stays within Access.',
+  'New chats of your own start at this level. Project work never goes beyond what you granted.',
 ]
 
 // What macOS calls the permission to control the computer, by version, as mac-permissions.ts has it

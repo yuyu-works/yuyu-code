@@ -2,7 +2,7 @@ import type { Platform } from './platform'
 import { PRIVACY_SCREEN } from './yuyu/features'
 
 // Windows Task View can show window thumbnails above the cover.
-export function offersPrivacyScreen(platform: Platform): boolean {
+export function offersPrivacyScreen(platform: Platform | undefined): boolean {
   return PRIVACY_SCREEN && platform === 'darwin'
 }
 

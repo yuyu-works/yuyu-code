@@ -10,7 +10,9 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { MarketButton } from './market-ui'
 
 export function CatalogOffCard({
@@ -22,6 +24,9 @@ export function CatalogOffCard({
 }) {
   const { t } = useTranslation('marketplace')
   const { hostId } = useHostScope()
+  const otherHost = useOtherHost(hostId)
+  const webHostName = useWebHostStore((s) => (isWeb ? s.host?.name : undefined))
+  const remoteHostName = (hostId !== null ? otherHost?.name : webHostName)?.trim() || ''
   const [busy, setBusy] = useState(false)
   const turnOn = () => {
     if (busy || hostId !== null || isWeb) return
@@ -54,7 +59,13 @@ export function CatalogOffCard({
                 : 'localCatalog.body',
           )}
         </p>
-        {sync && (hostId !== null || isWeb) && <p>{t('localCatalog.syncRemoteHint')}</p>}
+        {sync && (hostId !== null || isWeb) && (
+          <p>
+            {remoteHostName
+              ? t('localCatalog.syncRemoteHintNamed', { host: remoteHostName })
+              : t('localCatalog.syncRemoteHint')}
+          </p>
+        )}
         <small>{t('localCatalog.privacy')}</small>
       </div>
       {hostId === null && !isWeb && (

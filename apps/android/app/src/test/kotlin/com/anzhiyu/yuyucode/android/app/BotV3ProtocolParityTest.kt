@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
@@ -17,6 +18,9 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.bots.BotSettingsTab
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
+import com.anzhiyu.yuyucode.android.ui.bots.botChatLevelSettingsFooter
+import com.anzhiyu.yuyucode.android.ui.bots.botChatModeFooterNote
+import com.anzhiyu.yuyucode.android.ui.bots.botTargetAccessLineStatus
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkExecutionLevel
 import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkMainAnswerSession
@@ -40,6 +44,10 @@ import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessOutcome
+import com.anzhiyu.yuyucode.kit.model.BotTargetAccessReceipt
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.botTargetAccessReceipt
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
@@ -499,6 +507,172 @@ class BotV3ProtocolParityTest {
             }
         } finally {
             hostBModel.stop()
+        }
+    }
+
+    @Test
+    fun `legacy unchecked project access receipts stay unknown while checked and covered receipts resolve exact levels`() {
+        fun decode(
+            extraFields: String = "",
+            cardLevel: String = "read",
+            outcomeJson: String = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read"}""",
+        ): Pair<BotTargetAccessEntry, BotTargetAccessOutcome.Allowed> {
+            val extra = if (extraFields.isEmpty()) "" else ",$extraFields"
+            val raw = """{"kind":"bot_target_access","id":"ta-legacy","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","level":"$cardLevel"$extra,"outcome":$outcomeJson}"""
+            val entry = (ThreadEntry.fromJson(Json.parseToJsonElement(raw) as JsonObject) as ThreadEntry.BotTargetAccess).entry
+            return entry to (entry.outcome as BotTargetAccessOutcome.Allowed)
+        }
+
+        for (register in listOf(true, false)) {
+            val regField = if (register) "\"registerProjectOnly\":true," else ""
+
+            val (unchecked, uncheckedOut) = decode("${regField}\"existingFolderGrantLevel\":\"write\"")
+            assertFalse(unchecked.grantsChecked)
+            assertEquals(BotGrantLevel.WRITE, unchecked.existingFolderGrantLevel)
+            assertNull(unchecked.existingComputerGrantLevel)
+            assertEquals(
+                BotTargetAccessReceipt(registered = register, migrated = !register, level = null),
+                botTargetAccessReceipt(unchecked, uncheckedOut),
+            )
+            YuyuStrings.currentLocale = "en"
+            assertEquals("Allowed", botTargetAccessLineStatus(unchecked, uncheckedOut))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals("已允许", botTargetAccessLineStatus(unchecked, uncheckedOut))
+
+            val (checked, checkedOut) = decode("${regField}\"grantsChecked\":true,\"existingFolderGrantLevel\":\"write\"")
+            assertTrue(checked.grantsChecked)
+            assertEquals(
+                BotTargetAccessReceipt(registered = register, migrated = !register, level = BotGrantLevel.READ),
+                botTargetAccessReceipt(checked, checkedOut),
+            )
+            YuyuStrings.currentLocale = "en"
+            assertTrue(botTargetAccessLineStatus(checked, checkedOut).endsWith(" · Read"))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertTrue(botTargetAccessLineStatus(checked, checkedOut).endsWith(" · 读取"))
+
+            val (full, fullOut) = decode("${regField}\"existingFolderGrantLevel\":\"full\"")
+            assertEquals(BotGrantLevel.FULL, botTargetAccessReceipt(full, fullOut).level)
+
+            val (withComputer, computerOut) = decode("${regField}\"existingFolderGrantLevel\":\"write\",\"existingComputerGrantLevel\":\"commands\"")
+            assertEquals(BotGrantLevel.COMMANDS, withComputer.existingComputerGrantLevel)
+            assertEquals(BotGrantLevel.COMMANDS, botTargetAccessReceipt(withComputer, computerOut).level)
+        }
+
+        val (folderOnly, folderOut) = decode("\"requestedFolder\":true,\"existingFolderGrantLevel\":\"write\"")
+        assertEquals(BotGrantLevel.READ, botTargetAccessReceipt(folderOnly, folderOut).level)
+
+        val (promoted, promotedOut) = decode(
+            extraFields = "\"requestedFolder\":true,\"existingFolderGrantLevel\":\"write\"",
+            outcomeJson = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read","promotedProject":true}""",
+        )
+        assertEquals(
+            BotTargetAccessReceipt(registered = true, migrated = false, level = null),
+            botTargetAccessReceipt(promoted, promotedOut),
+        )
+
+        val (missingLower, missingLowerOut) = decode(
+            extraFields = "\"registerProjectOnly\":true,\"existingComputerGrantLevel\":\"write\"",
+            cardLevel = "commands",
+            outcomeJson = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}""",
+        )
+        assertNull(botTargetAccessReceipt(missingLower, missingLowerOut).level)
+
+        val (missingCovered, missingCoveredOut) = decode(
+            extraFields = "\"registerProjectOnly\":true,\"existingComputerGrantLevel\":\"commands\"",
+            cardLevel = "commands",
+            outcomeJson = """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}""",
+        )
+        assertEquals(BotGrantLevel.COMMANDS, botTargetAccessReceipt(missingCovered, missingCoveredOut).level)
+
+        val (malformed, malformedOut) = decode(
+            "\"registerProjectOnly\":true,\"grantsChecked\":\"true\",\"existingFolderGrantLevel\":\"admin\",\"existingComputerGrantLevel\":\"admin\"",
+        )
+        assertFalse(malformed.grantsChecked)
+        assertNull(malformed.existingFolderGrantLevel)
+        assertNull(malformed.existingComputerGrantLevel)
+        assertNull(botTargetAccessReceipt(malformed, malformedOut).level)
+    }
+
+    @Test
+    fun `Bot settings and chat permission footers distinguish pinned, unpinned, personal, and outside chats`() {
+        YuyuStrings.currentLocale = "en"
+        assertEquals("New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.", botChatLevelSettingsFooter(BotGrantLevel.COMMANDS))
+        assertEquals("New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.", botChatLevelSettingsFooter(null))
+        assertEquals("Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.", botChatModeFooterNote(isOutsideGroup = false, ceiling = BotGrantLevel.FULL))
+        assertEquals(
+            "Applies to this chat only. Resources and grants stay capped by Settings › Access.",
+            botChatModeFooterNote(isOutsideGroup = true, ceiling = BotGrantLevel.FULL),
+        )
+        assertTrue(botChatModeFooterNote(isOutsideGroup = true, ceiling = BotGrantLevel.COMMANDS).contains("Commands"))
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("你新开的对话从这个权限开始。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。", botChatLevelSettingsFooter(BotGrantLevel.COMMANDS))
+        assertEquals("现在跟随各智能体自己的权限模式，选一个就固定成它。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。", botChatLevelSettingsFooter(null))
+        assertEquals("只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。", botChatModeFooterNote(isOutsideGroup = false, ceiling = BotGrantLevel.FULL))
+        assertEquals(
+            "仅对当前对话生效，资源范围与权限上限仍受“设置 › 授权”约束。",
+            botChatModeFooterNote(isOutsideGroup = true, ceiling = BotGrantLevel.FULL),
+        )
+        assertTrue(botChatModeFooterNote(isOutsideGroup = true, ceiling = BotGrantLevel.COMMANDS).contains("命令"))
+    }
+
+    @Test
+    fun `handoff and sidebar removal receipts never append Read and malformed grant fields never drop target access cards`() {
+        fun parseEntry(raw: String): ThreadEntry =
+            ThreadEntry.fromJson(Json.parseToJsonElement(raw) as JsonObject)
+
+        // 1. Handoff receipts keep Allowed once / Always allowed without appending Read.
+        for ((decision, enExpected, zhExpected) in listOf(
+            Triple("allow_once", "Allowed once", "已允许一次"),
+            Triple("allow_permanent", "Always allowed", "已总是允许"),
+        )) {
+            val raw = """{"kind":"bot_target_access","id":"ta-handoff","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","level":"read","handoff":{"botId":"b2","name":"Helper","handle":"helper","text":"Check PR"},"outcome":{"decision":"$decision","projectMode":"selected_projects","projectPaths":[]}}"""
+            val entry = (parseEntry(raw) as ThreadEntry.BotTargetAccess).entry
+            val out = entry.outcome as BotTargetAccessOutcome.Allowed
+            YuyuStrings.currentLocale = "en"
+            assertEquals(enExpected, botTargetAccessLineStatus(entry, out))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals(zhExpected, botTargetAccessLineStatus(entry, out))
+        }
+
+        // 2. Sidebar project removal receipts show Removed from sidebar without Always allowed or Read.
+        for (raw in listOf(
+            """{"kind":"bot_target_access","id":"ta-rm-1","botId":"b1","botName":"Dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","unregisterProjectOnly":true,"level":"read","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"]}}""",
+            """{"kind":"bot_target_access","id":"ta-rm-2","botId":"b1","botName":"Dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","level":"read","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"unregisteredProjects":true}}""",
+        )) {
+            val entry = (parseEntry(raw) as ThreadEntry.BotTargetAccess).entry
+            val out = entry.outcome as BotTargetAccessOutcome.Allowed
+            assertNull(botTargetAccessReceipt(entry, out).level)
+            YuyuStrings.currentLocale = "en"
+            assertEquals("Removed from sidebar", botTargetAccessLineStatus(entry, out))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals("已从侧边栏移除", botTargetAccessLineStatus(entry, out))
+        }
+
+        // 3. Bad JSON types on grantsChecked, existingFolderGrantLevel, and existingComputerGrantLevel
+        //    never drop settled receipts or pending approval cards.
+        val badValues = listOf("{}", "[]", "123", "\"admin\"")
+        for (field in listOf("grantsChecked", "existingFolderGrantLevel", "existingComputerGrantLevel")) {
+            for (bad in badValues) {
+                val settledRaw = """{"kind":"bot_target_access","id":"ta-bad-s","botId":"b1","botName":"Dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","registerProjectOnly":true,"level":"read","$field":$bad,"outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/project"],"level":"read"}}"""
+                val settled = parseEntry(settledRaw)
+                assertTrue(settled is ThreadEntry.BotTargetAccess, "Settled card dropped for $field=$bad")
+                val settledEntry = (settled as ThreadEntry.BotTargetAccess).entry
+                assertFalse(settledEntry.grantsChecked)
+                assertNull(settledEntry.existingFolderGrantLevel)
+                assertNull(settledEntry.existingComputerGrantLevel)
+                assertNull(settled.toPendingRequest())
+                assertNull(botTargetAccessReceipt(settledEntry, settledEntry.outcome as BotTargetAccessOutcome.Allowed).level)
+
+                val pendingRaw = """{"kind":"bot_target_access","id":"ta-bad-p","botId":"b1","botName":"Dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","level":"read","$field":$bad,"outcome":null}"""
+                val pending = parseEntry(pendingRaw)
+                assertTrue(pending is ThreadEntry.BotTargetAccess, "Pending card dropped for $field=$bad")
+                val pendingEntry = (pending as ThreadEntry.BotTargetAccess).entry
+                assertFalse(pendingEntry.grantsChecked)
+                assertNull(pendingEntry.existingFolderGrantLevel)
+                assertNull(pendingEntry.existingComputerGrantLevel)
+                assertTrue(pending.toPendingRequest() is ThreadRequest.BotTargetAccess)
+            }
         }
     }
 }

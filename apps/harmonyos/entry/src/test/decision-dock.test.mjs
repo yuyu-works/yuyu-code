@@ -4,8 +4,14 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
-const { DecisionDock } = load('components/DecisionCards.ets', {
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
+
+const { DecisionDock, DecisionThreadCard, DecisionCompareSheet } = load('components/DecisionCards.ets', {
   ...kit, ...load('theme/RequestStrings.ets', kit), ...load('theme/Typography.ets'),
+  PendingActionTracker,
+  ownAnswers: new kit.OwnAnswers(),
+  ANSWER_WAIT_OPACITY: 0.45,
+  webview: { WebviewController: class {} },
   LengthMetrics: { vp: n => n },
 });
 
@@ -56,4 +62,65 @@ test('decision actions keep the selection, note and busy state with or without p
   const plain = dock('none');
   assert.doesNotMatch(textOn(plain), /Compare/);
   assert.equal(all(plain, 'Button').length, 3);
+});
+
+
+test('#2334: DecisionThreadCard and DecisionCompareSheet action buttons wrap without fixed 36 vp height', (t) => {
+  const entry = {
+    id: 'choice',
+    title: 'Style',
+    status: 'waiting',
+    compare: 'side',
+    options: [{ id: 'a', label: 'Compact', summary: '', preview: { kind: 'html', html: '<p>a</p>' } }],
+  };
+  const store = {
+    reduceMotion: false,
+    sessionBlobUrl: () => '',
+    ensureSessionBlob() {},
+    onPhoneClock: (_h, ts) => ts,
+  };
+  const views = [
+    open(DecisionThreadCard, {
+      store,
+      hostId: 'h1',
+      fullSessionId: 'h1/s1',
+      entry,
+      online: true,
+      answersInDock: false,
+      palette: {},
+      lang: 'en',
+    }),
+    open(DecisionCompareSheet, {
+      store,
+      hostId: 'h1',
+      fullSessionId: 'h1/s1',
+      entry,
+      initialOptionId: 'a',
+      online: true,
+      palette: {},
+      lang: 'en',
+    }),
+  ];
+  t.after(() => {
+    for (const view of views) view.aboutToDisappear();
+  });
+
+  for (const view of views) {
+    const buttons = () => all(view, 'Button').slice(1);
+    const normal = buttons();
+    view.textSizeIndex = 6;
+    assert.match(textOn(view), /None of these Ask for another version/);
+    const large = buttons();
+    assert.equal(large.length, 2);
+    for (const button of large) {
+      assert.equal(button.height, undefined);
+      assert.equal(button.layoutWeight, undefined);
+      assert.equal(button.constraintSize[0].minHeight, 36);
+    }
+    assert.equal(all(view, 'Flex').length, 1);
+    for (const i of [0, 1]) {
+      assert.equal(normal[i].flexGrow[0], i === 0 ? 1 : 1.1);
+      assert.ok(parseFloat(large[i].width[0]) > parseFloat(normal[i].width[0]));
+    }
+  }
 });

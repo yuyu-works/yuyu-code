@@ -282,10 +282,12 @@ struct ProjectDrawer: View {
 
   // MARK: Projects
 
-  /// Pinned projects first, keeping a selected archive visible.
+  /// Pinned projects first, hiding missing folders while keeping a selected archive visible.
   private func recent(_ host: HostModel) -> [Project] {
     guard host.state.isConnected else { return [] }
-    let visible = host.projects.filter { $0.archivedAt == nil || (host.id == selectedHost && $0.path == selectedPath) }
+    let visible = host.projects.filter {
+      !$0.missing && ($0.archivedAt == nil || (host.id == selectedHost && $0.path == selectedPath))
+    }
     return HomeProjectGrouping.newSessionProjects(visible, noProject: host.noProject)
   }
 

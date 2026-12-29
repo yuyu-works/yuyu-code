@@ -9,6 +9,8 @@ const CLEAR_DISTANCE = 10;
 const SPEED_TIME = 60;
 // Moves wait for the next frame and a lift does not, so fingers that lift this soon after a move did not rest.
 const FRAME = 16;
+// Slow frames can exceed SPEED_TIME; allow lifting up to one slow frame after the last move.
+const MAX_FRAME = 200;
 // The system's lists slow down by this much, at the friction of 0.75 they have unless told otherwise.
 const FRICTION = 4.2 * 0.75 / 1000;
 // They also go no faster than this once let go.
@@ -103,13 +105,15 @@ export class RemoteDesktopTwoFingers {
   // One of the two lifts. Returns how fast they went, in vp a millisecond. Touches only tell of a finger
   // that moves, so without one the fingers rest.
   lift(time: number): TrackpadPoint {
-    this.trim(time);
     const way = this.way;
     this.way = [];
     if (way.length < 2) return NONE;
-    const first = way[0];
     const last = way[way.length - 1];
-    const took = Math.max(last.time, time - FRAME) - first.time;
+    const frame = Math.min(MAX_FRAME, Math.max(FRAME, last.time - way[way.length - 2].time));
+    if (time - last.time >= frame + SPEED_TIME - FRAME) return NONE;
+    while (way.length > 2 && time - way[1].time >= SPEED_TIME) way.shift();
+    const first = way[0];
+    const took = Math.max(last.time, time - frame) - first.time;
     return took > 0 ? { x: (last.x - first.x) / took, y: (last.y - first.y) / took } : NONE;
   }
 
