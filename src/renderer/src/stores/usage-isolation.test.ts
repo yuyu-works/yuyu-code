@@ -49,12 +49,14 @@ import { formatUsageCsv, formatUsageJson } from '@renderer/features/usage/export
 import { pageOfPlaces, type UsagePlace } from '@renderer/features/usage/merge'
 import { dayTotals, figures, modelRows, type WindowChoice } from '@renderer/features/usage/model'
 import {
+  clearUsageRecord,
   followUsageHosts,
   loadToday,
   loadUsagePage,
   moveUsageAccount,
   openUsageAccount,
   readLimitsThrough,
+  reimportUsage,
   setUsageFilters,
   syncUsage,
   usageChanged,
@@ -189,7 +191,9 @@ describe('usage changes across computers', () => {
     visibility(false)
     hostAt.mockImplementation(
       (id: string | null, method: string, params: HostParams<'usage.summary'>) => {
-        if (method === 'usage.sync') return Promise.resolve()
+        if (['usage.sync', 'usage.reimport', 'usage.clearRecord'].includes(method)) {
+          return Promise.resolve()
+        }
         if (method === 'usage.total') return Promise.resolve({ ...parts(1), total: 1, byAgent: {} })
         return Promise.resolve(answer(used.get(id) ?? [], params))
       },
@@ -282,6 +286,23 @@ describe('usage changes across computers', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     expect(hostAt).not.toHaveBeenCalled()
   })
+
+  it.each(['usage.reimport', 'usage.clearRecord'])(
+    'shows the remote figures immediately after %s from settings',
+    async (method) => {
+      await firstScan()
+      usageChanged('remote')
+      if (method === 'usage.reimport') await reimportUsage('codex', 'remote')
+      else await clearUsageRecord('remote')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(reads('usage.total')).toEqual(['remote'])
+      expect(reads('usage.summary')).toEqual(['remote'])
+      expect(reads(method)).toEqual(['remote'])
+      hostAt.mockClear()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(hostAt).not.toHaveBeenCalled()
+    },
+  )
 
   it('does not mark another computer fresh when its change is still pending', async () => {
     await vi.advanceTimersByTimeAsync(10_000)

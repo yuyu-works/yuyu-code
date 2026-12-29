@@ -1251,6 +1251,10 @@ export function receiveUsageStatus(status: UsageStatus): void {
 export async function syncUsage(hostId: string | null = null): Promise<void> {
   lastSyncedAt.set(hostId ?? '', Date.now())
   await hostAt(hostId, 'usage.sync', undefined)
+  flushUsageChanges(hostId)
+}
+
+function flushUsageChanges(hostId: string | null): void {
   partReads.flush(hostId)
   tileReads.flush(null)
   todayReads.flush(hostId)
@@ -1266,18 +1270,20 @@ export async function syncUsageHosts(hosts: readonly (string | null)[]): Promise
   await readEach(targets, (hostId) => syncUsage(hostId))
 }
 
-export function reimportUsage(agentId: AgentId): Promise<void> {
+export async function reimportUsage(agentId: AgentId, hostId: string | null = null): Promise<void> {
   dirtyEpoch += 1
   pageReadAt = 0
-  lastSyncedAt.clear()
+  lastSyncedAt.delete(hostId ?? '')
   keptTiles.clear()
-  return host('usage.reimport', { agentId })
+  await hostAt(hostId, 'usage.reimport', { agentId })
+  flushUsageChanges(hostId)
 }
 
-export function clearUsageRecord(): Promise<void> {
+export async function clearUsageRecord(hostId: string | null = null): Promise<void> {
   dirtyEpoch += 1
   pageReadAt = 0
-  lastSyncedAt.clear()
+  lastSyncedAt.delete(hostId ?? '')
   keptTiles.clear()
-  return host('usage.clearRecord', undefined)
+  await hostAt(hostId, 'usage.clearRecord', undefined)
+  flushUsageChanges(hostId)
 }

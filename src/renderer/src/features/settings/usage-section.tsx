@@ -32,6 +32,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { clearUsageRecord, reimportUsage, syncUsage } from '@renderer/stores/usage'
 import {
   ControlError,
   DangerButton,
@@ -64,7 +65,7 @@ export function FromComputer() {
 
 /** Sync now at the end of the Logs label, with the running scan's progress before it. */
 export function SyncLogs() {
-  const { useUsageStore, request } = useHostScope()
+  const { hostId, useUsageStore } = useHostScope()
   const { t } = useTranslation('usage')
   const scanning = useUsageStore((s) => s.status?.scanning ?? null)
   const refresh = useRefresh({ busy: scanning !== null })
@@ -84,7 +85,7 @@ export function SyncLogs() {
         onClick={() => {
           setError(null)
           void refresh
-            .run(() => request('usage.sync', undefined))
+            .run(() => syncUsage(hostId))
             .catch((e: unknown) => setError(errorMessage(e)))
         }}
       >
@@ -105,7 +106,7 @@ const NO_DISABLED_AGENTS: AgentId[] = []
 const NO_CUSTOM_PATH_MAP: Partial<Record<AgentId, string[]>> = {}
 
 export function LogRow({ agentId }: { agentId: AgentId }) {
-  const { hostId, useAgentsStore, useSettingsStore, useUsageStore, request } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore, useUsageStore } = useHostScope()
   const { t } = useTranslation(['usage', 'common', 'settings'])
   const now = useNow()
   const [apply, applyError] = useApply()
@@ -201,7 +202,7 @@ export function LogRow({ agentId }: { agentId: AgentId }) {
   const reimport = async () => {
     setError(null)
     try {
-      await request('usage.reimport', { agentId })
+      await reimportUsage(agentId, hostId)
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -441,7 +442,7 @@ export function UsageIndicatorsChoice() {
 }
 
 export function ClearRecord() {
-  const { useUsageStore, request } = useHostScope()
+  const { hostId, useUsageStore } = useHostScope()
   const { t } = useTranslation(['usage', 'common', 'settings'])
   const empty = useUsageStore((s) => s.status?.recordSince == null)
   const [open, setOpen] = useState(false)
@@ -451,7 +452,7 @@ export function ClearRecord() {
     setBusy(true)
     setError(null)
     try {
-      await request('usage.clearRecord', undefined)
+      await clearUsageRecord(hostId)
       toast(t('settings:usage.cleared'))
     } catch (e) {
       setError(errorMessage(e))
