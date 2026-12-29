@@ -958,7 +958,7 @@ const connectionActions = [
   'sessions.importBatch', 'storage.clean', 'usage.clearRecord', 'diagnostics.clearVerbose', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
   'agents.draftReport', 'host.report', 'host.submitReport',
-  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload', 'genui.saveState',
 ];
 
 function sendActions(link, firstId) {

@@ -12,6 +12,7 @@ import { vibrator } from '@kit.SensorServiceKit';
 import { AGENT_DOT_COLORS, isAgentNameTooLong, manualSetupHint, normalizedAgentName, picksFullAccess, wordedText } from '@yuyu/kit';
 import type {
   AgentDotColor,
+  AgentProviderAccount,
   AgentProviderInfo,
   AgentProviderMethod,
   ConfigChoice,
@@ -241,6 +242,11 @@ export struct HostAgentDetailPage {
 
   private providerTakesKey(prov: AgentProviderInfo): boolean {
     return prov.methods === undefined || prov.methods.some((m: AgentProviderMethod): boolean => m.type === 'key');
+  }
+
+  private providerNeedsSignIn(prov: AgentProviderInfo): boolean {
+    return prov.accounts.length > 0 &&
+      prov.accounts.every((a: AgentProviderAccount): boolean => a.needsAuth === true);
   }
 
   private shouldShowAccountSection(agent: RichAgentStatus | undefined): boolean {
@@ -1054,9 +1060,9 @@ export struct HostAgentDetailPage {
                           Text(prov.name).fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
                           Text(prov.connected
                             ? hostAdminStrings(this.strings.language).connected
-                            : (this.providerTakesKey(prov)
-                              ? hostAdminStrings(this.strings.language).agentApiKeyUnset
-                              : hostAdminStrings(this.strings.language).agentNotSignedIn))
+                            : (this.providerNeedsSignIn(prov) || !this.providerTakesKey(prov)
+                              ? hostAdminStrings(this.strings.language).agentNotSignedIn
+                              : hostAdminStrings(this.strings.language).agentApiKeyUnset))
                             .fontSize(scaledFont(12, this.store.textSizeIndex))
                             .fontColor(prov.connected ? this.palette.success : this.palette.ink3);
                         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
@@ -1076,7 +1082,7 @@ export struct HostAgentDetailPage {
                       }
                       .padding({ left: 14, right: 14, top: 11, bottom: 11 }).width('100%');
                     }
-                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.connected}:${this.providerTakesKey(prov)}`);
+                  }, (prov: AgentProviderInfo): string => `${prov.id}:${prov.connected}:${this.providerTakesKey(prov)}:${this.providerNeedsSignIn(prov)}`);
                 }
                 .borderRadius(14).backgroundColor(this.palette.card)
                 .border({ width: 0.5, color: this.palette.line }).width('100%');

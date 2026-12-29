@@ -11,12 +11,15 @@ const active = new AsyncLocalStorage<{
   refresh: () => Promise<void>
 } | null>()
 
-/** Resume the caller only after rechecking an expired decision. The gate itself stays synchronous. */
-export function afterPreflight<T>(result: Promise<T>): Promise<T> {
+/** Refresh before a pending decision, never delay a final result for the next call's grant. */
+export function afterPreflight<T>(
+  result: Promise<T>,
+  needsDecision?: (value: T) => boolean,
+): Promise<T> {
   const call = active.getStore()
   if (!call) return result
   return result.then(async (value) => {
-    await call.refresh()
+    if (!needsDecision || needsDecision(value)) await call.refresh()
     return value
   })
 }

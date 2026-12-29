@@ -445,4 +445,54 @@ extension BotWorkRetryTests {
     work.worktree?.branch = ""
     #expect(retry() == nil)
   }
+
+  @Test(arguments: ["failed", "limit"])
+  @MainActor func agentStoppedNoticeDisallowsSameAccountRetry(_ reason: String) async throws {
+    let stopped: JSONObject = [
+      "kind": "notice", "id": "stopped", "title": "Agent stopped", "severity": "error", "cause": "agent_stopped",
+    ]
+    let work = try summary(reason)
+    let retry = try #require(
+      BotWorkRetry(thread: thread([stopped, kept]), summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(retry.failure == .notice("stopped"))
+    #expect(!retry.allowsSameAccountRetry)
+
+    let failedRetry = try #require(
+      BotWorkRetry(thread: thread([notice, kept]), summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(failedRetry.allowsSameAccountRetry)
+
+    let summaryOnly = try #require(
+      BotWorkRetry(thread: thread([kept]), summary: work, seq: 3, connection: 1, generation: 2))
+    #expect(!summaryOnly.allowsSameAccountRetry)
+    #expect(summaryOnly.matches(retry))
+
+    var startupWork = work
+    startupWork.status = .failed
+    startupWork.lastTurn = nil
+    var startupThread = try thread()
+    try startupThread.apply([.sessionUpdate(["status": "failed"])])
+    let startupRetry = try #require(
+      BotWorkRetry(thread: startupThread, summary: startupWork, seq: 3, connection: 1, generation: 2))
+    #expect(startupRetry.allowsSameAccountRetry)
+
+    let host = try executionHost(work, entries: [stopped, kept])
+    do {
+      try await retry.submit(using: HostClient(channel: host), target: nil) { true }
+      Issue.record("Expected same-account retry to be refused after agent_stopped")
+    } catch {
+      #expect(error as? BotWorkRetry.Failure == .changed)
+    }
+    #expect(!host.requests.contains { $0.method == "sessions.retry" })
+
+    let chosen = try #require(target(try other.decode()))
+    do {
+      try await retry.submit(using: HostClient(channel: host), target: chosen) { true }
+      Issue.record("Expected an unconfirmed retry")
+    } catch {
+      #expect(error as? BotWorkRetry.Failure == .unconfirmed)
+    }
+    let writes = host.requests.filter { $0.method == "sessions.retry" }
+    #expect(writes.count == 1)
+    #expect(writes.first?.params["switchAgent"] != nil)
+  }
 }

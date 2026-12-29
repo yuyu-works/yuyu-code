@@ -3382,14 +3382,7 @@ fun BotChatScreen(
             } else {
                 null
             },
-            footerNote = if (isOutsideCapped) {
-                YuyuStrings.tf(
-                    "Outside group chats cap at %@. Adjust this channel’s max level in Entries.",
-                    BotV2Labels.grantLevelLabel(ceiling),
-                )
-            } else {
-                YuyuStrings.t("Applies to this chat only. Resources and grants stay capped by Settings › Access.")
-            },
+            footerNote = botChatModeFooterNote(isOutsideGroup = isOutsideGroup, ceiling = ceiling),
             footerActionLabel = if (isOutsideCapped) {
                 YuyuStrings.t("Open Settings › Triggers")
             } else {
@@ -5428,4 +5421,16 @@ internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): S
 /** Closes in-session Find on the outgoing Bot chat's [SessionModel] on switch or screen exit. */
 internal fun retainBotChatFindCleanup(sessionModel: SessionModel?): () -> Unit = {
     sessionModel?.toggleFind(false)
+}
+
+internal fun botChatModeFooterNote(
+    isOutsideGroup: Boolean,
+    ceiling: BotGrantLevel,
+): String = when {
+    isOutsideGroup && ceiling != BotGrantLevel.FULL -> YuyuStrings.tf(
+        "Outside group chats cap at %@. Adjust this channel’s max level in Entries.",
+        BotV2Labels.grantLevelLabel(ceiling),
+    )
+    isOutsideGroup -> YuyuStrings.t("Applies to this chat only. Resources and grants stay capped by Settings › Access.")
+    else -> YuyuStrings.t("Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.")
 }

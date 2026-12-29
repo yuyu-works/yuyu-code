@@ -442,3 +442,35 @@ test('who only watches still moves the picture with two fingers', t => {
     t.mock.timers.reset();
   }
 });
+
+test('slow frames above 60ms keep inertia on lift and still stop after a real pause', t => {
+  for (const frameMs of [70, 80, 100]) {
+    const h = setup(t);
+    h.down(pair(400));
+    let y = 400;
+    for (let i = 0; i < 3; i++) {
+      h.wait(frameMs);
+      y -= frameMs;
+      h.g.touch(pair(y), false);
+    }
+    const slid = h.scrolled();
+    h.wait(frameMs);
+    h.up();
+    h.wait(5000);
+    near(h.scrolled() - slid, GLIDE, 2, `frame=${frameMs}ms`);
+    t.mock.timers.reset();
+  }
+
+  // Resting well beyond one slow frame before lifting still stops with no inertia.
+  const paused = setup(t);
+  paused.down(pair(400));
+  paused.wait(70);
+  paused.g.touch(pair(330), false);
+  paused.wait(70);
+  paused.g.touch(pair(260), false);
+  const slidPaused = paused.scrolled();
+  paused.wait(200);
+  paused.up();
+  paused.wait(5000);
+  assert.equal(paused.scrolled() - slidPaused, 0);
+});

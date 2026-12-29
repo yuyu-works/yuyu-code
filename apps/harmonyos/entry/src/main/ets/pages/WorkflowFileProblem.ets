@@ -1,10 +1,17 @@
 import { visibleInlineText, wordedText } from '@yuyu/kit';
 import type { UnreadableWorkflow, WorkflowProblem } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { unreadableWorkflowText } from '../yuyu/YuyuWorkflowText';
+import {
+  brokenWorkflowChangedText,
+  brokenWorkflowRemoveUnconfirmedText,
+  brokenWorkflowTargetFromRow,
+  hostRemovesBrokenWorkflowFileSafely,
+  removeBrokenWorkflowFile,
+  unreadableWorkflowText,
+} from '../yuyu/YuyuWorkflowText';
+import type { BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
 
 @Component
 export struct WorkflowFileProblem {
@@ -20,10 +27,11 @@ export struct WorkflowFileProblem {
   @State private unsupported: boolean = false;
   private closed: boolean = false;
   private current?: () => boolean;
+  private target?: BrokenWorkflowTarget;
 
   aboutToDisappear(): void {
     this.closed = true;
-    this.current = undefined;
+    this.cancel();
   }
 
   // A refresh may keep the same list key but replace the file or its diagnostics.
@@ -43,13 +51,16 @@ export struct WorkflowFileProblem {
 
   private canRemove(row?: UnreadableWorkflow): boolean {
     return !this.closed && !this.unsupported && !!row?.removable && !!row.id &&
-      this.store.isHostConnected(this.hostId) && !this.store.workflowFor(this.hostId, row.id) &&
+      this.store.isHostConnected(this.hostId) &&
+      hostRemovesBrokenWorkflowFileSafely(this.store.hostById(this.hostId)?.version) &&
+      !this.store.workflowFor(this.hostId, row.id) &&
       !this.store.unreadableWorkflows.some((other: UnreadableWorkflow): boolean =>
         other.hostId === row.hostId && other.id === row.id && other.index !== row.index);
   }
 
   private cancel(): void {
     this.current = undefined;
+    this.target = undefined;
     this.confirming = false;
   }
 
@@ -60,6 +71,8 @@ export struct WorkflowFileProblem {
   private confirm(): void {
     const row = this.row();
     if (this.removing || !row || !this.canRemove(row)) return;
+    const target = brokenWorkflowTargetFromRow(row);
+    if (target === undefined) return;
     const host = this.hostId;
     const pairing = this.store.hostPairingKey(host);
     let guard: () => boolean;
@@ -70,38 +83,46 @@ export struct WorkflowFileProblem {
     }
     this.current = (): boolean => this.hostId === host && this.row() === row && this.canRemove(row) &&
       guard() && this.store.hostPairingKey(host) === pairing;
-    if (!this.current()) return;
+    if (!this.current()) {
+      this.cancel();
+      return;
+    }
+    this.target = target;
     this.notice = '';
     this.confirming = true;
   }
 
   private async remove(): Promise<void> {
     const current = this.current;
-    const id = this.row()?.id;
-    if (!id || !this.confirming || this.removing || !current || !current()) {
+    const target = this.target;
+    if (!this.confirming || this.removing || !current || !target || !current()) {
       this.cancel();
       return;
     }
     this.confirming = false;
     this.removing = true;
     try {
-      const client = this.store.requireHostClient(this.hostId);
-      const request = client.wire.removeWorkflow(id);
-      const timer = setTimeout((): void => client.cancelRequest(request.id, 'Request timed out'), 15000);
-      try {
-        // workflowsChanged refreshes the library. Never erase a replacement with the same id locally.
-        const reply = await client.call(request, undefined, current, 'noReplay');
-        if (!reply.workflowsChanged) throw new Error('Unconfirmed removal');
-      } finally {
-        clearTimeout(timer);
+      const result = await removeBrokenWorkflowFile(
+        () => this.store.requireHostClient(this.hostId),
+        target,
+        current,
+        (): string | undefined => this.store.hostById(this.hostId)?.version,
+        (): void => { void this.store.refreshWorkflows(this.hostId); },
+      );
+      if (this.closed) return;
+      if (result.outcome === 'changed') {
+        const message = brokenWorkflowChangedText(this.lang);
+        this.notice = message;
+        this.store.showToast(message, '', undefined, 'alert');
+      } else if (result.outcome === 'unsupported') {
+        this.unsupported = true;
+        this.notice = brokenWorkflowRemoveUnconfirmedText(this.lang);
+      } else if (result.outcome === 'failed') {
+        this.notice = brokenWorkflowRemoveUnconfirmedText(this.lang);
       }
-    } catch (error) {
-      if (!current()) return;
-      this.unsupported = error instanceof HostCallError && ['unknown_method', 'method_not_found'].includes(error.code);
-      this.notice = this.lang === 'zh-CN' ? '未能确认移除结果，请刷新流程库。' :
-        'Removal not confirmed. Refresh the workflow library.';
     } finally {
       this.current = undefined;
+      this.target = undefined;
       this.removing = false;
     }
   }

@@ -437,7 +437,7 @@ function OfferCard({
     if (entry.kind === 'skill') await getSkill(scope, catalogSkillGet(entry.skill))
     else if (entry.kind === 'mcp') await getServer(entry.server)
     else if (entry.kind === 'community' && entry.item.kind === 'skill') {
-      await getSkill(scope, listingSkillGet(entry.item))
+      await getSkill(scope, listingSkillGet(entry.item, offer.title))
     } else if (entry.kind === 'community') {
       const page = await scope.request('market.communityListing', { id: entry.item.id })
       if (page.state !== 'listed') throw new Error(t('tools.marketFailed'))

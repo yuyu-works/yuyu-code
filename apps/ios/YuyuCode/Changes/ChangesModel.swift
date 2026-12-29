@@ -131,7 +131,7 @@ nonisolated struct DiffDocument: Sendable {
 /// The files of one change, the working tree's or a commit's, and their diffs as they are read.
 @Observable
 final class DiffSet {
-  enum Diff {
+  nonisolated enum Diff: Sendable {
     case loading
     case ready(DiffDocument)
     case binary
@@ -184,21 +184,19 @@ final class DiffSet {
     diffs[file.path] = .loading
     do {
       let diff = try await host.client.fileDiff(projectPath, path: file.path, oldPath: file.oldPath, ref: commit?.oid)
-      switch diff.resolvePreview() {
-      case .binary:
-        diffs[file.path] = .binary
-      case .patch(let parsed):
-        // Coloring a bounded patch happens off the main thread just like a full diff.
-        diffs[file.path] = .ready(
-          await Task.detached(priority: .userInitiated) {
-            DiffDocument(path: diff.path, patchDiff: parsed)
-          }.value)
-      case .tooLarge(let reason):
-        diffs[file.path] = .tooLarge(reason)
-      case .full:
-        // Comparing and coloring a long file takes a while, so it happens off the main thread.
-        diffs[file.path] = .ready(await Task.detached(priority: .userInitiated) { DiffDocument(diff) }.value)
-      }
+      // Parsing bounded unified patches, diffing full files, and syntax coloring all run off the main thread.
+      diffs[file.path] = await Task.detached(priority: .userInitiated) { () -> Diff in
+        switch diff.resolvePreview() {
+        case .binary:
+          return .binary
+        case .patch(let parsed):
+          return .ready(DiffDocument(path: diff.path, patchDiff: parsed))
+        case .tooLarge(let reason):
+          return .tooLarge(reason)
+        case .full:
+          return .ready(DiffDocument(diff))
+        }
+      }.value
     } catch {
       // Given up as the page went: read again when it is opened next.
       diffs[file.path] = host.words(for: error).map(Diff.failed)
