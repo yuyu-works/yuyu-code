@@ -12,6 +12,7 @@ import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/proces
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
+import { ExpiryEvents } from './expiry-events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -464,6 +465,7 @@ export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
 
 /** The host's side of every device connection. */
 export class RemoteServer {
+  readonly expiryEvents = new ExpiryEvents((event) => this.sendAdminEvent(event, null))
   /** Inbound links whose revocation state could not be established at startup. */
   readonly suspendedLinks = new Set<string>()
   /** Connections that have no session yet: in their handshake, hello or pairing. */
@@ -568,6 +570,7 @@ export class RemoteServer {
    * the new one are turned away, their sessions closed, and the next welcomes carry it.
    */
   accountChanged(): void {
+    this.expiryEvents.accountChanged()
     this.resetRdRelay()
     const account = this.account
     if (account === null) return
@@ -867,6 +870,11 @@ export class RemoteServer {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    const outgoing = this.expiryEvents.forward(event, deviceId, except)
+    if (outgoing) this.sendAdminEvent(outgoing, deviceId, except)
+  }
+
+  private sendAdminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
       if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
@@ -2328,6 +2336,8 @@ class DeviceSession {
   private welcomed(): void {
     this.ownRelaySent = null
     this.sendOwnRelay(true)
+    const expiry = this.server.expiryEvents.current()
+    if (expiry) this.adminEvent(expiry)
     if (!this.readsRegions) return
     this.server.options.regions?.seen(this.device.id)
     this.regionsSent = null

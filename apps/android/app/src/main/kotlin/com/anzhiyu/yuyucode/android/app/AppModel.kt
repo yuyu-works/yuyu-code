@@ -540,6 +540,8 @@ class AppModel(val context: Context) {
     internal val subscriptionAlerts = if (subscriptionPlansEnabled) SubscriptionAlerts(
         restored = prefs.getStringSet("subscriptionAlertTags", emptySet()).orEmpty(),
         save = { prefs.edit().putStringSet("subscriptionAlertTags", it).apply() },
+        restoredSeen = prefs.getString("subscriptionAlertReceipts", null),
+        saveSeen = { prefs.edit().putString("subscriptionAlertReceipts", it).apply() },
         update = notifications::updateSubscription,
     ) else null
     val liveUpdates = LiveUpdatesController(
@@ -938,7 +940,7 @@ class AppModel(val context: Context) {
         if (!current()) return
         alerts.syncLogin(login)
         scope.launch {
-            alerts.receive(host.id, event, host::notificationChoices) {
+            alerts.receive(host.id, event, host::subscriptionChoices) {
                 // Reading preferences can suspend and may also supply a new signing key.
                 if (!current()) return@receive null
                 subscriptionHosts()
@@ -1913,6 +1915,7 @@ class AppModel(val context: Context) {
             // Locked down or signed out, a computer is out of reach but still paired, and so is what waits for it.
             botCatchUpJobs.remove(id)?.cancel()
             if (forgotten) {
+                subscriptionAlerts?.removeHost(id)
                 pendingBotShareDispatcher.removeHost(id)
                 botReplyCatchUp.forgetHost(id)
             }
@@ -1945,6 +1948,7 @@ class AppModel(val context: Context) {
                     peers = peerSystem,
                 )
                 hostModels[known.id] = HostModel(known, ch, deviceCache, this, drafts = drafts, pictures = activeScope.pictures.of(known.id))
+                hostModels.getValue(known.id).observeSubscriptionAlerts(::onSubscriptionAttention)
                 // After the model listens: a computer on the same network is online within milliseconds.
                 ch.start()
             }
@@ -4138,6 +4142,7 @@ class AppModel(val context: Context) {
                     it.stop()
                 }
                 hostModels[id] = HostModel(paired, ch, deviceCache, this, drafts = drafts, pictures = activeScope.pictures.of(id))
+                hostModels.getValue(id).observeSubscriptionAlerts(::onSubscriptionAttention)
                 if (previous != null) updateReadAheadEligibility()
                 paired
             } ?: throw PairingException.WrongAccount()

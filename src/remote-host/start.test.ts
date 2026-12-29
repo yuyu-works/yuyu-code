@@ -29,6 +29,8 @@ import {
   verifyRegionList,
 } from '@shared/remote/relay-regions'
 import vectors from '@shared/remote/relay-vectors.json'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { connectDevice } from './testing/device'
@@ -361,6 +363,112 @@ async function createHarness(options?: {
 
   return { harness, initMessage }
 }
+
+describe('online subscription reminders', () => {
+  const item = { group: expiryKey('account'), key: expiryKey('stop'), agentId: 'codex' as const }
+  const reminder = expiryMessage([item], 'en')
+  const cleared = expiryMessage([], 'en')
+  const event = (away: boolean, attention = reminder) => ({
+    type: 'attention',
+    attention: { ...attention, away },
+  })
+
+  async function setup(present?: boolean) {
+    const { harness, initMessage } = await createHarness({ deferInit: true })
+    const devices = await DeviceStore.load(initMessage.userDataPath, () => {})
+    const keys = await Promise.all([generateKeyPair(), generateKeyPair(), generateKeyPair()])
+    for (const key of keys) {
+      await devices.add({
+        publicKey: Buffer.from(key.publicKey).toString('base64'),
+        name: 'Phone',
+        kind: 'phone',
+        platform: 'Android',
+        model: '',
+      })
+    }
+    const { publicKey: hostKey } = await importKeyPair(
+      Buffer.from(initMessage.privateKey!, 'base64'),
+    )
+    harness.send({ ...initMessage, present })
+    await harness.waitForReady()
+    const connect = async () => {
+      const [transport, incoming] = memoryTransports()
+      harness.accept(incoming)
+      const device = await connectDevice({ transport, hostKey, key: keys.shift()! })
+      cleanups.push(() => device.close())
+      expect(await device.first).toMatchObject({ type: 'welcome' })
+      return device.port.events
+    }
+    let index = 0
+    const sync = async (...ports: unknown[][]) => {
+      const marker = {
+        type: 'remote.deviceJoined',
+        device: { id: String(++index), name: 'Marker' },
+        via: 'code',
+      } as const
+      harness.send({ type: 'remote-host:admin-event', deviceId: null, event: marker })
+      for (const events of ports) {
+        await expect.poll(() => events.at(-1)).toEqual(marker)
+        events.pop()
+      }
+    }
+    const send = (attention = reminder, deviceId: string | null = null) =>
+      harness.send({
+        type: 'remote-host:admin-event',
+        deviceId,
+        event: { type: 'attention', attention },
+      })
+    const presence = (present: boolean) => harness.send({ type: 'remote-host:presence', present })
+    return { connect, sync, send, presence, harness }
+  }
+
+  it('retries once on departure and replays only to the joining owner', async () => {
+    const { connect, send, presence, sync } = await setup(true)
+    const first = await connect()
+    await sync(first)
+    expect(first).toEqual([])
+    send()
+    presence(false)
+    presence(false)
+    await sync(first)
+    expect(first).toEqual([event(false), event(true)])
+    const second = await connect()
+    await sync(first, second)
+    expect(first).toHaveLength(2)
+    expect(second).toEqual([event(true)])
+    presence(true)
+    await sync(first, second)
+    expect(first).toHaveLength(2)
+    expect(second).toHaveLength(1)
+    send(cleared)
+    presence(false)
+    await sync(first, second)
+    const third = await connect()
+    await sync(first, second, third)
+    expect(first).toEqual([event(false), event(true), event(false, cleared)])
+    expect(second).toEqual([event(true), event(false, cleared)])
+    expect(third).toEqual([event(true, cleared)])
+  })
+
+  it('defaults to away and scopes replays to the current owner', async () => {
+    const { connect, send, presence, sync, harness } = await setup()
+    const first = await connect()
+    send()
+    presence(false)
+    send(cleared, 'another-device')
+    send({ ...cleared, key: 'invalid' })
+    await sync(first)
+    expect(first).toEqual([event(true)])
+    const second = await connect()
+    await sync(second)
+    expect(second).toEqual([event(true)])
+    harness.send({ type: 'remote-host:account', account: 'next-owner' })
+    await sync(second)
+    const third = await connect()
+    await sync(third)
+    expect(third).toEqual([])
+  })
+})
 
 describe('two-way revocation on startup', () => {
   it.each([

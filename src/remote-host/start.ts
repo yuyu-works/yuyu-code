@@ -1380,7 +1380,10 @@ export function startRemoteHost(
     }
     notifications?.setWaiting(waiting)
     if (liveActivity) notifications?.setActivity(liveActivity)
-    if (present !== null) notifications?.setPresent(present)
+    if (present !== null) {
+      server.expiryEvents.setPresent(present)
+      notifications?.setPresent(present)
+    }
     const officialSwitch = new RelaySwitch(() => {
       if (stopped || !relayKey || !relayId || !relayUrl) return null
       const mainRelayOrigin = relayOrigin(relayUrl)
@@ -2882,7 +2885,10 @@ export function startRemoteHost(
         if (typeof message.present === 'boolean') {
           const now = message.present
           present = now
-          withServing(({ notifications }) => notifications?.setPresent(now))
+          withServing(({ server, notifications }) => {
+            server.expiryEvents.setPresent(now)
+            notifications?.setPresent(now)
+          })
         }
         break
       case 'remote-host:client-pace':

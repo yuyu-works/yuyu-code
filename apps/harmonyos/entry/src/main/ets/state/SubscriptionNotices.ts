@@ -1,5 +1,6 @@
 import type { HostNotificationChoices, RichAgentStatus } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type { NotificationDeepLinkParams } from '../../../../../yuyu_kit/src/main/ets/model/ExternalNavigationPlan';
+import type { HostWireEvent } from './LiveSessions';
 import { subscriptionExpiryTitle } from '../yuyu/YuyuSoundText';
 
 export interface SubscriptionNoticeSource {
@@ -16,6 +17,8 @@ interface SubscriptionItem {
 }
 
 interface SubscriptionEvent {
+  kind?: string;
+  away?: boolean;
   items?: SubscriptionItem[];
   title?: string;
   body?: string;
@@ -26,8 +29,12 @@ interface SubscriptionEvent {
   route?: string;
 }
 
+interface SubscriptionLink extends NotificationDeepLinkParams {
+  hostId: string;
+}
+
 export interface SubscriptionNotice {
-  link: NotificationDeepLinkParams;
+  link: SubscriptionLink;
   keys: string[];
   title: string;
   text: string;
@@ -56,6 +63,106 @@ export function subscriptionWithdrawal(raw: Object): boolean {
     event.agentId === undefined && event.keys === undefined;
 }
 
+interface WaitingSubscription {
+  requestId?: number;
+  event?: HostWireEvent;
+}
+
+// A connection can replay the latest snapshot before notifications.get answers. Keep
+// only that snapshot for each computer and never use choices from the previous link.
+export class SubscriptionInbox {
+  private waiting: Map<string, WaitingSubscription> = new Map();
+  private readonly clearDelivered: (hostId?: string) => void;
+
+  constructor(clearDelivered: (hostId?: string) => void) {
+    this.clearDelivered = clearDelivered;
+  }
+
+  connected(hostId: string, requestId: number): void {
+    const previous = this.waiting.get(hostId);
+    // Keep a snapshot that raced the initial connection. A route change can skip
+    // disconnect, so discard one that was waiting on an older connection's read.
+    const event = previous?.requestId === undefined ? previous?.event : undefined;
+    this.waiting.set(hostId, { requestId, event });
+  }
+
+  hold(hostId: string, event: HostWireEvent, choices?: HostNotificationChoices): boolean {
+    if (event.type !== 'host:attention' || (event.raw as SubscriptionEvent)?.kind !== 'subscription-expiry') return false;
+    const pending = this.waiting.get(hostId);
+    if (choices && !pending) return false;
+    // Withdraw immediately, even if the computer never answers.
+    const withdraw = subscriptionWithdrawal(event.raw);
+    this.waiting.set(hostId, { requestId: pending?.requestId, event: withdraw ? undefined : event });
+    return !withdraw;
+  }
+
+  confirmed(hostId: string, requestId?: number): HostWireEvent | undefined {
+    const pending = this.waiting.get(hostId);
+    if (pending?.requestId !== undefined && requestId !== undefined && requestId < pending.requestId) return undefined;
+    this.waiting.delete(hostId);
+    return pending?.event;
+  }
+
+  disconnect(hostId?: string): void {
+    if (hostId === undefined) this.waiting.clear();
+    else this.waiting.delete(hostId);
+  }
+
+  forget(hostId?: string): void {
+    this.disconnect(hostId);
+    this.clearDelivered(hostId);
+  }
+}
+
+const RECEIPT_LIMIT: number = 256;
+
+// One receipt per item across computers. Its sender's fingerprint lets us forget
+// just that computer without persisting any account, computer id or display name.
+export class SubscriptionReceipts {
+  private delivered: Map<string, string> = new Map();
+
+  constructor(text: string) {
+    for (const row of text.split('\n').slice(-RECEIPT_LIMIT)) {
+      if (/^[a-f0-9]{32}:[a-f0-9]{32}$/.test(row)) {
+        this.delivered.set(row.substring(0, 32), row.substring(33));
+      }
+    }
+  }
+
+  seen(): Set<string> {
+    return new Set<string>(Array.from(this.delivered.keys()));
+  }
+
+  remember(keys: string[], sender: string): void {
+    for (const key of keys) this.delivered.set(key, sender);
+    if (this.delivered.size > RECEIPT_LIMIT) {
+      for (const key of Array.from(this.delivered.keys()).slice(0, -RECEIPT_LIMIT)) this.delivered.delete(key);
+    }
+  }
+
+  forget(sender?: string): void {
+    if (sender === undefined) this.delivered.clear();
+    else this.delivered.forEach((host: string, key: string): void => {
+      if (host === sender) this.delivered.delete(key);
+    });
+  }
+
+  encode(): string {
+    const rows: string[] = [];
+    this.delivered.forEach((sender: string, key: string): void => {
+      if (/^[a-f0-9]{32}$/.test(key) && /^[a-f0-9]{32}$/.test(sender)) rows.push(key + ':' + sender);
+    });
+    return rows.join('\n');
+  }
+}
+
+// The host already includes the warning threshold in the item fingerprint. Older
+// events may carry arbitrary labels instead. Keep those only in memory, by level.
+function receiptKey(key: string): string {
+  const id = key.substring(key.indexOf('/') + 1);
+  return /^[a-f0-9]{32}$/.test(id) ? id : key;
+}
+
 // A mixed snapshot is marked stopped if even one subscription stopped. The rest can still be soon.
 function subscriptionKeys(event: SubscriptionEvent): string[] {
   const keys: Set<string> = new Set();
@@ -81,19 +188,19 @@ export function activeSubscriptionKeys(raw: Object): Set<string> | undefined {
   if (!Array.isArray(event.items) || (event.level !== 'soon' && event.level !== 'stopped') ||
     typeof event.key !== 'string' || !event.key.trim()) return undefined;
   const keys = subscriptionKeys(event);
-  return keys.length > 0 || subscriptionWithdrawal(raw) ? new Set<string>(keys) : undefined;
+  return keys.length > 0 || subscriptionWithdrawal(raw) ? new Set<string>(keys.map(receiptKey)) : undefined;
 }
 
 export function subscriptionNotice(raw: Object, source: SubscriptionNoticeSource,
   showDetails: boolean, seen: Set<string>): SubscriptionNotice | undefined {
   const event = raw as SubscriptionEvent;
   const choices = source.choices;
-  // Unlike a push filtered by the host, a live snapshot cannot establish desktop absence.
+  // A legacy computer cannot confirm absence for an away-only alert.
   if (!source.hostId || /[/@＠\s\x00-\x1f]/.test(source.hostId) ||
-    !choices?.subscriptionExpiry || choices.onlyAway ||
+    choices?.subscriptionExpiry !== true || (choices.onlyAway && event.away !== true) ||
     (event.level !== 'soon' && event.level !== 'stopped') ||
     typeof event.key !== 'string' || !event.key.trim()) return undefined;
-  const keys = subscriptionKeys(event).filter(key => !seen.has(key));
+  const keys = subscriptionKeys(event).filter(key => !seen.has(receiptKey(key)));
   if (keys.length === 0) return undefined;
   const stopped = keys.some(key => key.startsWith('stopped/'));
   const zh = source.language.toLowerCase().startsWith('zh');
@@ -101,7 +208,7 @@ export function subscriptionNotice(raw: Object, source: SubscriptionNoticeSource
   const computer = safeName(source.hostName, zh ? '电脑' : 'Computer', source, event.route);
   // The live profile is only a display hint. A tap can follow a sign-in change, and the
   // usage card key cannot verify the host's expiry route against a fresh account snapshot.
-  const link: NotificationDeepLinkParams = { kind: 'usage', hostId: source.hostId };
+  const link: SubscriptionLink = { kind: 'usage', hostId: source.hostId };
   const agent = event.keys === undefined && event.agentId ?
     source.agents.find(item => item.id === event.agentId) : undefined;
   const detail = showDetails && choices.details;
@@ -119,6 +226,6 @@ export function subscriptionNotice(raw: Object, source: SubscriptionNoticeSource
       `${count} accounts need your attention`;
     text = zh ? '打开套餐限额查看详情。' : 'Open plan limits for details.';
   }
-  return { link, keys, title, text, stopped,
+  return { link, keys: keys.map(receiptKey), title, text, stopped,
     additionalText: detail ? heading + ' · ' + computer : computer };
 }

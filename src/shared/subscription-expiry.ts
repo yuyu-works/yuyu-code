@@ -36,6 +36,8 @@ export interface ExpiryItem {
 }
 
 export interface ExpiryAttention extends ExpiryEvent, NotificationTemplates {
+  /** The remote host sets this on online reminders when the user is away or presence is unknown. */
+  away?: boolean
   title: string
   body: string
   items: ExpiryItem[]

@@ -90,6 +90,7 @@ import {
 } from '@shared/remote/hosts'
 import { parsePairingLink, isPairingState, type PairingState } from '@shared/remote/pairing'
 import {
+  isExpiryBroadcast,
   parseJoined,
   type HostAdminEvent,
   type JoinedDevice,
@@ -462,6 +463,7 @@ export class RemoteHost {
   /** What waits for the user and whether they are at the computer, for each process to start with. */
   private waiting: Record<string, string[]> = {}
   private expiry?: Extract<HostToMain, { kind: 'subscription-expiry' }>
+  private onlineExpiry?: Extract<MainToRemoteHost, { type: 'remote-host:admin-event' }>
   private liveActivity:
     Extract<MainToRemoteHost, { type: 'remote-host:live-activity' }>['activity'] | null = null
   private readonly limitScope = new LimitActivityScope()
@@ -1071,6 +1073,7 @@ export class RemoteHost {
     for (const pending of this.reapprovals.values()) pending.answer(false)
     this.host?.post({ type: 'remote-host:account', account, daemonEpoch: this.daemonEpoch })
     if (!switched) return
+    this.onlineExpiry = undefined
     this.awaitingRelayProbe = false
     this.unmeasuredRelayNodes = undefined
     if (this.relayNodesState && (this.relayNodesState.official.length > 0 || !this.host)) {
@@ -1325,12 +1328,17 @@ export class RemoteHost {
 
   /** Tells the owner's devices something of the host: every one, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
-    this.toServer({
-      type: 'remote-host:admin-event',
+    const message = {
+      type: 'remote-host:admin-event' as const,
       event,
       deviceId,
       ...(except === undefined ? {} : { except }),
-    })
+    }
+    if (isExpiryBroadcast(event, deviceId, except)) {
+      this.onlineExpiry = message
+      if (!this.latest) return
+    }
+    this.toServer(message)
   }
 
   /**
@@ -2629,6 +2637,7 @@ export class RemoteHost {
         if (this.host === host && this.serving && isStatus(message.status)) {
           const prevKey = this.ownKey
           if (!this.latest && this.expiry) this.attention(this.expiry)
+          if (!this.latest && this.onlineExpiry) host.post(this.onlineExpiry)
           this.latest = message.status
           this.paired = message.status.devices
           this.ownKey = message.status.publicKey

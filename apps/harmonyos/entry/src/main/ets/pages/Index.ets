@@ -2563,6 +2563,7 @@ struct Index {
     this.store.deviceCache = deviceCache() ?? null;
     this.store.attachBotAvatarImages(botAvatarImageStore);
     this.store.attachArtifactTitles(artifactTitles);
+    this.store.subscriptionInbox = notificationController.subscriptionInbox;
     this.store.onHostConnected = (hostId: string): void => {
       void themeStore.refresh(this.store, hostId);
     };

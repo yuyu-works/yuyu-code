@@ -1,6 +1,8 @@
 // Each kind of notification makes the sound chosen for it, once.
 
+import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { setImmediate as tick } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -38,6 +40,10 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
   const parts = {
     ...kit, ...subscriptionAlerts, PublishedNotices, SUBSCRIPTION_DATES: dates, preferences, canIUse: () => true, hilog: { warn() {} },
     AppStorage: { setOrCreate() {} }, ...noticeAnswers, notificationPermissionOption, waitingNotification,
+    cryptoFramework: { createMd(algorithm) {
+      const hash = createHash(algorithm);
+      return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) };
+    } },
     util: { generateRandomUUID: () => `button-${ids++}` },
     wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
     NOTIFICATION_STATE_KEY: 'n',
@@ -63,7 +69,7 @@ function controller({ themed = [], refuse = () => false, dates = false } = {}) {
     made.initialize({});
     return made;
   };
-  return { start, published, notices, cancelled, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
+  return { start, dates, stored, published, notices, cancelled, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
 }
 
 test('the choices are kept, and unknown ones are left on the default', () => {
@@ -277,15 +283,15 @@ test('subscription alerts keep account identifiers and routes out of labels and 
   assert.deepEqual(phone.notices[0].wantAgent.wants[0].parameters, { homeCard: 'usage/one' });
 });
 
-function subscriptionPhone(notificationController = {}) {
+function subscriptionPhone(notificationController = {}, system = {}) {
   const sessionCardFeed = new SessionCardFeed({ save: () => true, async refresh() {} });
   sessionCardFeed.observe('local', { status: 'signedOut' });
   const { page, ability, messages } = launch({
-    sessionCardFeed, SUBSCRIPTION_DATES: true, showComputers() {}, notificationController,
-    themeStore: { attachUIContext() {}, initialize() {}, handleHostWireEvent() {} },
+    sessionCardFeed, SUBSCRIPTION_DATES: system.SUBSCRIPTION_DATES ?? true, showComputers() {}, notificationController,
+    themeStore: { attachUIContext() {}, initialize() {}, handleHostWireEvent() {}, refresh() {} },
   }, { sessionCardFeed });
   const { store } = openApp(new Map(), {
-    SUBSCRIPTION_DATES: true, APPEARANCE_KEY_HOST_FILTER: 'filter', writeAppearancePref() {},
+    SUBSCRIPTION_DATES: true, APPEARANCE_KEY_HOST_FILTER: 'filter', writeAppearancePref() {}, ...system,
   });
   const agent = { id: 'codex', name: 'Studio', account: { id: 'first' } };
   Object.assign(store, page.store, {
@@ -350,6 +356,220 @@ const expiryHost = { hostId: 'one', hostName: 'Studio', language: 'en', agents: 
 const expired = { kind: 'subscription-expiry', level: 'stopped', key: 'first',
   items: [{ key: 'first', agentId: 'codex' }], agentId: 'codex' };
 const withdrawn = { kind: 'subscription-expiry', level: 'soon', key: 'empty', items: [], title: '', body: '' };
+
+const awayHost = { ...expiryHost, choices: { ...expiryHost.choices, onlyAway: true } };
+function reminder(days = 7, key = (days === 7 ? 'a' : 'b').repeat(32)) {
+  const soon = { days, weekKey: 'a'.repeat(32), date: { day: '2027-01-10', source: 'exact' } };
+  return { kind: 'subscription-expiry', level: 'soon', key, agentId: 'codex',
+    items: [{ key, agentId: 'codex', group: 'c'.repeat(32), soon }] };
+}
+
+test('the default away-only choice sounds once for an away computer', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const send = away => app.handleHostSoundEvent('host:attention', { ...reminder(), away }, awayHost);
+  assert.equal(send(true), true);
+  assert.equal(send(true), false);
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  assert.equal(send(false), false);
+  await tick();
+  assert.ok(!phone.cancelled.includes(phone.notices[0].id));
+  app.handleHostSoundEvent('host:attention', withdrawn, awayHost);
+  await tick();
+  assert.equal(phone.cancelled.at(-1), phone.notices[0].id);
+});
+
+test('a present or legacy computer waits for an explicit away signal unless away-only is off', async () => {
+  const phone = controller({ dates: true });
+  const app = phone.start();
+  const send = (raw, source = awayHost) => app.handleHostSoundEvent('host:attention', raw, source);
+  assert.equal(send(reminder()), false);
+  assert.equal(send({ ...reminder(), away: 'true' }), false);
+  assert.equal(send({ ...reminder(), away: false }), false);
+  assert.equal(send({ ...reminder(), away: true }), true);
+  await tick();
+  assert.equal(send(reminder(1), expiryHost), true);
+  await tick();
+  assert.equal(phone.notices.length, 2);
+});
+
+test('a restart keeps per-item receipts across computers and the last day still sounds', async () => {
+  const phone = controller({ dates: true });
+  const batch = { ...reminder(), key: 'd'.repeat(32), items: [...reminder().items, ...reminder(7, 'e'.repeat(32)).items] };
+  assert.equal(phone.start().handleHostSoundEvent('host:attention', batch, expiryHost), true);
+  await tick();
+  const saved = JSON.stringify([...phone.stored]);
+  assert.ok(saved.includes(reminder().key));
+  assert.ok(saved.includes('e'.repeat(32)));
+  assert.ok(!saved.includes(batch.key));
+  assert.doesNotMatch(saved, /Studio|codex|2027-01-10|@/);
+  const again = phone.start();
+  const other = { ...expiryHost, hostId: 'two' };
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), other), false);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), other), true);
+  await tick();
+  assert.equal(phone.notices.length, 2);
+});
+
+test('only successful deliveries leave bounded receipts without labels or untrusted keys', async () => {
+  let refuse = true;
+  const phone = controller({ dates: true, refuse: () => refuse });
+  phone.start().handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  refuse = false;
+  const app = phone.start();
+  assert.equal(app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+  await tick();
+  app.handleHostSoundEvent('host:attention', reminder(7, 'someone@example.invalid'), expiryHost);
+  await tick();
+  assert.doesNotMatch(JSON.stringify([...phone.stored]), /someone|example|Studio|codex/);
+  const items = Array.from({ length: 300 }, (_, i) => reminder(7, i.toString(16).padStart(32, '0')).items[0]);
+  app.handleHostSoundEvent('host:attention', { ...reminder(), items }, expiryHost);
+  await tick();
+  const saved = JSON.stringify([...phone.stored]);
+  assert.ok(!saved.includes(items.at(-257).key));
+  assert.ok(saved.includes(items.at(-256).key));
+  assert.ok(saved.includes(items.at(-1).key));
+  assert.equal(phone.start().handleHostSoundEvent('host:attention', reminder(7, items.at(-1).key), expiryHost), false);
+});
+
+function livePhone(phone) {
+  const accountSession = { state: { status: 'signedIn', reading: { account: { id: 'owner' } } } };
+  const app = phone.start();
+  const { page, store } = subscriptionPhone(app, {
+    accountSession, SUBSCRIPTION_DATES: phone.dates, LiveHost: { forgetHost: async () => true },
+    relayRegions: { accountChanged() {}, officialPinOf: () => null, setHostRoutePreference() {} },
+  });
+  store.clients.clear();
+  store.connections.clear();
+  store.botShareQueue = () => ({ accountChanged() {}, removeHost() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  delete store.accountChanged;
+  page.aboutToAppear();
+  store.onSessionCardChange = store.onCardUsage = null;
+  return { app, store, logout() { accountSession.state = { status: 'signedOut' }; store.accountChanged(); } };
+}
+
+function liveConnection(t, dates = true) {
+  const phone = controller({ dates });
+  const { store } = livePhone(phone);
+  for (const name of ['refreshHostAgents', 'syncRelayPrefer', 'loadHostList', 'readChangingLists', 'refreshBots',
+    'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings', 'refreshStarState',
+    'refreshCommands', 'refreshAgentOptions', 'refreshHostRemoteStatus', 'reconcileHostUpdateOnConnect']) {
+    store[name] = async () => {};
+  }
+  const requests = [];
+  const client = new HostSessions('one', 'Studio', async raw => {
+    const request = JSON.parse(raw);
+    if (request.method === 'notifications.get') requests.push(request);
+    else queueMicrotask(() => client.receive({ type: 'error', id: request.id, error: { code: 'unknown_method' } }));
+  }, update => store.receiveUpdate('one', update));
+  t.after(() => client.close());
+  store.clients.set('one', client);
+  const link = { connectionGeneration: 0, pushSupported: false };
+  store.connections.set('one', link);
+  const connect = async () => {
+    link.connectionGeneration++;
+    store.connected({ id: 'one', name: 'Studio', version: '0.1.70', platform: 'darwin', route: 'direct', addresses: [] },
+      link.connectionGeneration > 1, 'phone');
+    await tick();
+    assert.equal(requests.length, dates ? 1 : 0);
+  };
+  const answer = (choices, request = requests.shift()) => client.receive({ type: 'response', id: request.id, result: { choices } });
+  const send = raw => client.receive({ type: 'event', event: { type: 'attention', attention: raw } });
+  return { phone, store, connect, send, answer, requests };
+}
+
+test('a gated phone without push makes no extra request and keeps no expiry receipt', async t => {
+  const { phone, store, connect, send } = liveConnection(t, false);
+  await connect();
+  store.receiveUpdate('one', { notificationsState: { choices: awayHost.choices } });
+  send({ ...reminder(), away: true });
+  await tick();
+  assert.equal(phone.notices.length, 0);
+  assert.ok(!JSON.stringify([...phone.stored]).includes(reminder().key));
+});
+
+test('connection without push reads choices and delays only the latest expiry snapshot until the reply', async t => {
+  const { phone, store, connect, send, answer } = liveConnection(t);
+  send({ ...reminder(), away: true });
+  await connect();
+  store.receiveUpdate('other', { notificationsState: { choices: awayHost.choices } });
+  await tick();
+  assert.equal(phone.notices.length, 0);
+  answer(awayHost.choices);
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  await connect();
+  send({ ...reminder(1), away: true });
+  await tick();
+  assert.equal(phone.notices.length, 1, 'the old connection cannot supply the choices');
+  send(withdrawn);
+  await tick();
+  assert.equal(phone.cancelled.at(-1), phone.notices[0].id);
+  answer(awayHost.choices);
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  await connect();
+  send({ ...reminder(1), away: true });
+  answer({ ...awayHost.choices, subscriptionExpiry: false });
+  await tick();
+  assert.equal(phone.notices.length, 1);
+});
+
+test('a route change drops old snapshots and ignores old replies while waiting for the new choices', async t => {
+  const { phone, connect, send, answer, requests } = liveConnection(t);
+  await connect();
+  send({ ...reminder(1), away: true });
+  const stale = requests.shift();
+  await connect();
+  answer(awayHost.choices);
+  answer(awayHost.choices, stale);
+  await tick();
+  assert.equal(phone.notices.length, 0, 'a route change discards a snapshot still waiting for the previous link');
+  await connect();
+  const older = requests.shift();
+  await connect();
+  send({ ...reminder(1), away: true });
+  answer(awayHost.choices, older);
+  await tick();
+  assert.equal(phone.notices.length, 0, 'a stale reply cannot release the new snapshot');
+  answer(awayHost.choices);
+  await tick();
+  assert.equal(phone.notices.length, 1);
+});
+
+test('signing out drops receipts and snapshots that were still waiting for choices or a tap', async () => {
+  const phone = controller({ dates: true });
+  const { app, store, logout } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  store.receiveUpdate('one', { hostEvent: { type: 'host:attention', raw: { ...reminder(1), away: true } } });
+  app.handleHostSoundEvent('host:attention', reminder(7, 'd'.repeat(32)), { ...expiryHost, hostId: 'other' });
+  logout();
+  store.receiveUpdate('one', { notificationsState: { choices: awayHost.choices } });
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  assert.ok(!JSON.stringify([...phone.stored]).includes(reminder().key));
+  assert.equal(phone.start().handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+});
+
+test('removing a computer clears only its receipts and keeps the others across restart', async () => {
+  const phone = controller({ dates: true });
+  const { app } = livePhone(phone);
+  const other = { ...expiryHost, hostId: 'other' };
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  app.handleHostSoundEvent('host:attention', reminder(1), other);
+  await tick();
+  const { store, app: rebooted } = livePhone(phone);
+  assert.equal(rebooted.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  await store.removeHost('one');
+  const again = phone.start();
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), other), false);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+});
 
 test('an explicit empty subscription snapshot reaches the controller on both wire paths', () => {
   const wire = new LiveSessions('one', 'Studio');

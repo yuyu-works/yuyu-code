@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -17,6 +18,8 @@ import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.PushHosts
 import com.anzhiyu.yuyucode.kit.push.PushNotice
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
+import com.anzhiyu.yuyucode.kit.remote.CryptoPrimitives
+import com.anzhiyu.yuyucode.kit.remote.HexCodec
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 class SubscriptionAlertsTest {
@@ -40,6 +43,130 @@ class SubscriptionAlertsTest {
     private val actions = mutableListOf<Pair<String, PushPresentation?>>()
     private val login = SubscriptionLogin("server", "sample-owner", 1)
     private val alerts = SubscriptionAlerts { id, notice -> actions.add(id to notice) }.apply { syncLogin(login) }
+
+    private fun presence(away: Any): JsonObject = jsonObj(
+        "type" to "attention",
+        "attention" to JsonObject(stopped.getValue("attention").jsonObject + jsonObj("away" to away)),
+    )
+
+    @Test
+    fun `only away delivers the first confirmed absence once and keeps it on return`() = runBlocking {
+        val defaults = NotificationChoices(subscriptionExpiry = true)
+        val pending = CompletableDeferred<NotificationChoices>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            alerts.receive(first.id, presence(true), { pending.await() }) { paired }
+        }
+        assertTrue(actions.isEmpty())
+        pending.complete(defaults)
+        job.join()
+        assertEquals(first.id, actions.single().first)
+        val tap = requireNotNull(actions.single().second).notice
+        alerts.disconnected(first.id)
+        for (away in listOf(false, true)) alerts.receive(first.id, presence(away), { defaults }) { paired }
+        assertEquals(1, actions.size)
+        assertEquals(first.id, alerts.target(tap, paired))
+        alerts.receive(first.id, empty, { error("Withdrawal does not need preferences") }) { paired }
+        assertEquals(first.id to null, actions.last())
+    }
+
+    @Test
+    fun `only away waits for true and a computer without presence still works when unrestricted`() = runBlocking {
+        val defaults = NotificationChoices(subscriptionExpiry = true)
+        for (event in listOf(stopped, presence("true"), presence(1), presence(false))) {
+            alerts.receive(first.id, event, { defaults }) { paired }
+        }
+        assertTrue(actions.isEmpty())
+        alerts.receive(first.id, presence(true), { defaults }) { paired }
+        assertEquals(first.id, actions.single().first)
+        for (event in listOf(stopped, presence(false))) {
+            alerts.removeHost(first.id)
+            alerts.receive(first.id, event, { choices }) { paired }
+            assertTrue(actions.last().second != null)
+        }
+    }
+
+    // The host hashes the account group, end date and tier, not today's countdown.
+    private fun reminder(days: Int): JsonObject {
+        val group = "a51e59202f1db2ce0a47d16bfaef2979"
+        fun fingerprint(tier: Int): String {
+            val payload = """["subscription-expiry","$group","2030-01-02",$tier]"""
+            return HexCodec.encode(CryptoPrimitives.sha256(payload.encodeToByteArray()).copyOf(16))
+        }
+        val key = fingerprint(if (days > 1) 7 else 1)
+        return YuyuJson.parseToJsonElement(
+            """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon","away":true,
+               "key":"$key","agentId":"claude-code","title":"Expiry","body":"$days days remaining",
+               "items":[{"group":"$group","agentId":"claude-code","key":"$key",
+                         "soon":{"date":{"day":"2030-01-02","source":"user"},"days":$days,"weekKey":"${fingerprint(7)}"}}]}}""",
+        ).jsonObject
+    }
+
+    private var receipts: String? = null
+    private fun restart(owner: SubscriptionLogin = login) = SubscriptionAlerts(
+        restoredSeen = receipts,
+        saveSeen = { receipts = it },
+    ) { id, alert -> actions.add(id to alert) }.apply { syncLogin(owner) }
+
+    @Test
+    fun `persisted item receipts distinguish the week and final day across computers`() = runBlocking {
+        val defaults = NotificationChoices(subscriptionExpiry = true)
+        restart().receive(first.id, reminder(7), { defaults }) { paired }
+        val saved = YuyuJson.parseToJsonElement(requireNotNull(receipts)).jsonObject
+        val fingerprint = Regex("[a-f0-9]{32}")
+        assertTrue(fingerprint.matches(saved.keys.single()))
+        val receipt = saved.values.single().jsonObject.entries.single()
+        assertTrue(fingerprint.matches(receipt.key))
+        assertEquals(first.id, receipt.value.jsonPrimitive.content)
+        val afterRestart = restart(login.copy(generation = 0))
+        afterRestart.receive(first.id, reminder(7), { defaults }) { paired }
+        afterRestart.receive(second.id, reminder(3), { defaults }) { paired }
+        afterRestart.receive(second.id, reminder(1), { defaults }) { paired }
+        restart().receive(first.id, reminder(1), { defaults }) { paired }
+        assertEquals(listOf(first.id, second.id), actions.map { it.first })
+    }
+
+    @Test
+    fun `only the latest 512 item fingerprints survive and invalid entries cannot suppress delivery`() = runBlocking {
+        restart().receive(first.id, stopped, { choices }) { paired }
+        val saved = YuyuJson.parseToJsonElement(requireNotNull(receipts)).jsonObject
+        val events = saved.values.single().jsonObject
+        val earlier = (0..511).associate { it.toString().padStart(32, '0') to first.id }
+        receipts = jsonObj(saved.keys.single() to (earlier + (events.keys.single() to "invalid"))).toString()
+        restart().receive(first.id, stopped, { choices }) { paired }
+        assertEquals(2, actions.size)
+        val kept = YuyuJson.parseToJsonElement(requireNotNull(receipts)).jsonObject.values.single().jsonObject
+        assertEquals(512, kept.size)
+        assertTrue(earlier.keys.first() !in kept)
+        assertTrue(events.keys.single() in kept)
+    }
+
+    @Test
+    fun `forgetting one computer prunes only its receipts and signing out clears them all`() = runBlocking {
+        val original = restart()
+        original.receive(first.id, reminder(7), { choices }) { paired }
+        original.receive(second.id, stopped, { choices }) { paired }
+        original.receive(first.id, empty, { choices }) { paired }
+        val reconnected = restart()
+        reconnected.receive(first.id, reminder(7), { choices }) { paired }
+        assertEquals(3, actions.size)
+        reconnected.removeHost(first.id)
+        actions.clear()
+        val remaining = restart()
+        remaining.receive(first.id, stopped, { choices }) { paired }
+        remaining.receive(first.id, reminder(7), { choices }) { paired }
+        assertEquals(first.id, actions.single().first)
+        remaining.syncLogin(login.copy(account = null))
+        assertNull(receipts)
+        restart().receive(second.id, stopped, { choices }) { paired }
+        assertEquals(second.id, actions.last().first)
+    }
+
+    @Test
+    fun `a receipt cannot suppress an alert after a cold start with a different login`() = runBlocking {
+        restart().receive(first.id, stopped, { choices }) { paired }
+        restart(login.copy(account = "another")).receive(first.id, stopped, { choices }) { paired }
+        assertEquals(2, actions.size)
+    }
 
     @Test
     fun `a tap stays with the original pairing and login across a restart`() = runBlocking {

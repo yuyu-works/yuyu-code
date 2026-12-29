@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.UUID
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.obj
@@ -25,22 +27,52 @@ internal data class SubscriptionLogin(val server: String, val account: String?, 
 internal class SubscriptionAlerts(
     restored: Set<String> = emptySet(),
     private val save: (Set<String>) -> Unit = {},
+    restoredSeen: String? = null,
+    private val saveSeen: (String?) -> Unit = {},
     private val update: (String, PushPresentation?) -> Boolean,
 ) {
     private var login: SubscriptionLogin? = null
     private var issued by mutableStateOf(restored.associate { it.substringBefore(':') to it.substringAfter(':') })
     private val pending = mutableMapOf<String, Any>()
+    private var pendingRestore = restoredSeen
+    private var receiptScope = ""
     private val seen = linkedMapOf<String, String>()
     private val fingerprint = Regex("[a-f0-9]{32}")
 
     fun syncLogin(current: SubscriptionLogin) {
-        if (login != null && login != current) clear()
+        if (login == current) return
+        if (login != null) clear()
         login = current
+        // Only fingerprints survive a restart. The local generation changes across processes.
+        val owner = jsonObj("server" to current.server, "account" to current.account)
+        receiptScope = HexCodec.encode(CryptoPrimitives.sha256(owner.toString().encodeToByteArray()).copyOf(16))
+        val saved = pendingRestore ?: return
+        pendingRestore = null
+        val entries = runCatching { YuyuJson.parseToJsonElement(saved).obj(receiptScope) }.getOrElse { return }
+        if (entries == null) {
+            saveSeen(null)
+            return
+        }
+        for ((item, source) in entries) {
+            val hostId = source.strVal() ?: continue
+            if (fingerprint.matches(item) && fingerprint.matches(hostId)) seen[item] = hostId
+        }
+        trimReceipts()
+    }
+
+    private fun trimReceipts() {
+        while (seen.size > 512) seen.remove(seen.keys.first())
+    }
+
+    private fun persistReceipts() {
+        saveSeen(if (seen.isEmpty()) null else jsonObj(receiptScope to seen).toString())
     }
 
     fun clear() {
         pending.clear()
+        pendingRestore = null
         seen.clear()
+        persistReceipts()
         val hosts = issued.keys
         if (hosts.isNotEmpty()) remember(emptyMap())
         for (id in hosts) update(id, null)
@@ -48,7 +80,7 @@ internal class SubscriptionAlerts(
 
     fun removeHost(hostId: String) {
         pending.remove(hostId)
-        seen.entries.removeAll { it.value == hostId }
+        if (seen.entries.removeAll { it.value == hostId }) persistReceipts()
         withdraw(hostId)
     }
 
@@ -138,7 +170,7 @@ internal class SubscriptionAlerts(
         if (pending[hostId] !== ticket) return
         pending.remove(hostId)
         val host = currentHost() ?: return
-        if (key in seen || keys.all { it in seen }) return
+        if (keys.all { it in seen }) return
 
         // The live event has no canonical account binding. Its tap opens this computer's Usage page.
         val content = PushContent(
@@ -150,12 +182,13 @@ internal class SubscriptionAlerts(
             body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
             kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
         )
-        // The live event carries no desktop presence. Do not assume the user is away.
-        val alert = PushPresentation.subscription(content, prefs, away = false) ?: return
+        val away = notice["away"] == JsonPrimitive(true)
+        val alert = PushPresentation.subscription(content, prefs, away) ?: return
         if (!update(hostId, alert)) return
         remember(issued + (hostId to content.tag))
-        for (item in keys) seen[item] = hostId
-        seen[key] = hostId
-        while (seen.size > 512) seen.remove(seen.keys.first())
+        // A batch can change between computers. Keep each item's original source for removal.
+        for (item in keys) seen.putIfAbsent(item, hostId)
+        trimReceipts()
+        persistReceipts()
     }
 }

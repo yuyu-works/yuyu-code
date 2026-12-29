@@ -15,6 +15,7 @@ import { common, Want, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -28,7 +29,9 @@ import {
   repliedText,
   resolveTurnEventSoundScenario,
   resolveWaitingItemSoundScenario,
+  encodeHex,
   encodeNotificationSounds,
+  utf8Encode,
   NOTIFICATION_SOUND_SCENARIOS,
   notificationSoundPlan,
   notificationToneFile,
@@ -55,7 +58,7 @@ import type { NeedItem } from './RequestStore';
 import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
-import { activeSubscriptionKeys, subscriptionNotice } from './SubscriptionNotices';
+import { activeSubscriptionKeys, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts } from './SubscriptionNotices';
 import type { SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
 import { shouldRepublishNotificationForLanguage } from './LanguagePreferenceSync';
@@ -77,6 +80,7 @@ const KEY_REQUIRE_AUTH_ALLOW: string = 'notifRequireAuthAllow';
 const KEY_REQUESTED_ONCE: string = 'notifRequestedOnce';
 const KEY_SUBJECTS: string = 'notifSubjects';
 const KEY_PUBLISHED: string = 'notifPublished';
+const KEY_EXPIRY: string = 'notifExpiry';
 
 const GROUP_WAITING: string = 'kettu.waiting';
 const GROUP_EVENTS: string = 'kettu.events';
@@ -184,7 +188,8 @@ class NotificationController {
   private prefsStore: preferences.Preferences | undefined;
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
-  private expiryEvents: Set<string> = new Set();
+  private expiryEvents?: SubscriptionReceipts;
+  private expiryInbox?: SubscriptionInbox;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
   private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
@@ -707,6 +712,39 @@ class NotificationController {
     return ok;
   }
 
+  get subscriptionInbox(): SubscriptionInbox | undefined {
+    if (!SUBSCRIPTION_DATES) return undefined;
+    if (!this.expiryInbox) {
+      this.expiryInbox = new SubscriptionInbox((hostId?: string): void => this.forgetSubscriptions(hostId));
+    }
+    return this.expiryInbox;
+  }
+
+  private subscriptionReceipts(): SubscriptionReceipts {
+    if (!this.expiryEvents) this.expiryEvents = new SubscriptionReceipts(this.readText(KEY_EXPIRY));
+    return this.expiryEvents;
+  }
+
+  private subscriptionSender(hostId: string): string {
+    try {
+      const digest = cryptoFramework.createMd('SHA256');
+      digest.updateSync({ data: utf8Encode(hostId) });
+      return encodeHex(digest.digestSync().data).slice(0, 32);
+    } catch {
+      // This fallback stays in memory only.
+      return '/' + hostId;
+    }
+  }
+
+  private forgetSubscriptions(hostId?: string): void {
+    for (const pending of this.pendingExpiry) {
+      if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
+    }
+    const receipts = this.subscriptionReceipts();
+    receipts.forget(hostId === undefined ? undefined : this.subscriptionSender(hostId));
+    this.writeText(KEY_EXPIRY, receipts.encode());
+  }
+
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
   handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
@@ -726,7 +764,7 @@ class NotificationController {
         return false;
       }
       if (!this.enabled) return false;
-      const seen = new Set<string>(this.expiryEvents);
+      const seen = this.subscriptionReceipts().seen();
       for (const pending of this.pendingExpiry) {
         for (const key of pending.keys) seen.add(key);
       }
@@ -765,8 +803,9 @@ class NotificationController {
       // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
       const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
       if (!this.pendingExpiry.delete(notice) || !sent) return;
-      for (const key of notice.keys) this.expiryEvents.add(key);
-      if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
+      const receipts = this.subscriptionReceipts();
+      receipts.remember(notice.keys, this.subscriptionSender(notice.link.hostId));
+      this.writeText(KEY_EXPIRY, receipts.encode());
     });
   }
 

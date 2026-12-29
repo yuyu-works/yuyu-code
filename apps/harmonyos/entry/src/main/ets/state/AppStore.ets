@@ -917,6 +917,7 @@ import {
 } from './AgentSettingsModel';
 import { UsageFeed } from './UsageFeed';
 import { UsageLimitsFeed } from './UsageLimitsFeed';
+import type { SubscriptionInbox } from './SubscriptionNotices';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
 import { WorkflowNote, workflowNoteId, WorkflowStepOver } from './WorkflowNote';
@@ -1589,6 +1590,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private publishHostEvent(hostId: string, event: HostWireEvent): void {
+    if (this.subscriptionInbox?.hold(hostId, event, this.hostNotificationsByHost[hostId]?.choices)) return;
     this.hostEventListeners.forEach((listener: HostEventListener): void => {
       try {
         listener(hostId, event);
@@ -2202,6 +2204,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
   }
   // Integration hooks registered by Index.ets (null in isolated unit tests).
+  subscriptionInbox?: SubscriptionInbox;
   onHostConnected: ((hostId: string) => void) | null = null;
   onSessionCardChange: ((freshHost?: string) => void) | null = null;
 
@@ -13777,6 +13780,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     const changed = account !== this.signedInAccount;
+    if (changed && this.signedInAccount !== undefined) this.subscriptionInbox?.forget();
     if (changed) this.signedInAccount = account;
     this.selectNewSessionDraft();
     // A cold start signed out also needs to check who last used this cache.
@@ -13813,7 +13817,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.notifyHostConnectionChanged('');
     this.syncNotificationsNow();
     this.clients.forEach((client: HostSessions, id: string): void => {
-      if (this.retainedNotificationClients.has(client) && this.hostOnline(id)) void this.refreshHostNotifications(id);
+      if ((this.subscriptionInbox || this.retainedNotificationClients.has(client)) && this.hostOnline(id)) {
+        void this.refreshHostNotifications(id);
+      }
     });
     if (hadPending) this.refreshPendingAsks();
     this.resumeShares();
@@ -13821,6 +13827,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   closeConnections(): void {
+    this.subscriptionInbox?.disconnect();
     this.hostGeneration++;
     this.forgetRequestScope();
     this.deferredPairConnections.clear();
@@ -13921,6 +13928,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
   handleInstanceSwitched(nextCache: DeviceCache | null): Promise<void> {
+    this.subscriptionInbox?.forget();
     if (IOS_PARITY_UI && !this.demoOnly) forgetHomeModes();
     this.refreshFileDraftOwner();
     const switchingToPrivate = currentHostStorageScope() !== 'official';
@@ -14570,6 +14578,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     if (visibleNotificationHost && update.notificationsState !== undefined) {
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
+      const replay = this.subscriptionInbox?.confirmed(hostId, update.ack?.requestId);
+      if (replay) this.publishHostEvent(hostId, replay);
       this.scheduleNotificationSync();
       this.hostAdminRevision++;
     }
@@ -14929,6 +14939,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private closeClient(hostId: string): void {
+    this.subscriptionInbox?.disconnect(hostId);
     this.forgetComposerLists(hostId);
     this.agentOptionsByHost = recordDropKey(this.agentOptionsByHost, hostId);
     this.disconnectGitWatches(hostId, true);
@@ -15215,14 +15226,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try { await this.availableAgents(hostId); } catch { /* Best effort. */ }
   }
 
-  async refreshHostNotifications(hostId: string): Promise<void> {
+  async refreshHostNotifications(hostId: string, connected: boolean = false): Promise<void> {
     const client = this.clients.get(hostId);
     if (!client || !this.hostOnline(hostId)) return;
     const connection = this.hostConnectionGeneration(hostId);
     const current = (): boolean => this.clients.get(hostId) === client && this.hostOnline(hostId) &&
       connection === this.hostConnectionGeneration(hostId);
     try {
-      const res = await this.readHostSwitch(hostId, 'notifications', client, client.wire.getNotifications(), current);
+      const request = client.wire.getNotifications();
+      if (connected) this.subscriptionInbox?.connected(hostId, request.id);
+      const res = await this.readHostSwitch(hostId, 'notifications', client, request, current);
       // The session reader has already published both caches, unless a newer reply won.
       if (current() && res.notificationsState && this.retainedNotificationClients.has(client)) {
         this.syncNotificationsNow();
@@ -17558,6 +17571,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         this.forgetComposerLists(id);
         this.disconnectGitWatches(id);
         if (reason === 'removed' || reason === 'rejected') {
+          this.subscriptionInbox?.forget(id);
           if (reason === 'removed') void this.discardHostDrafts(id);
           deleteAppearancePref(this.notificationChoicesKey(id));
           this.stopReadAhead(id);
@@ -17565,6 +17579,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           this.deletedSessionsByHost.delete(id);
           this.deviceCache?.remove(id);
         } else {
+          this.subscriptionInbox?.disconnect(id);
           this.readAheads.get(id)?.disconnected();
         }
         this.hostConnectionGenByHost.delete(id);
@@ -17708,7 +17723,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (resumed) references?.resumed();
       else references?.reconnected();
     }
-    if (this.hostConnectionGenByHost.get(host.id) !== nextConnGen) {
+    const newConnection = this.hostConnectionGenByHost.get(host.id) !== nextConnGen;
+    if (newConnection) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
       this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, host.id);
       this.forgetComposerLists(host.id);
@@ -17730,8 +17746,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (this.libraryVisible) void this.readSharing(host.id);
     }
     void this.refreshHostAgents(host.id);
-    if (this.connections.get(host.id)?.pushSupported === true) {
-      void this.refreshHostNotifications(host.id);
+    if (this.subscriptionInbox || this.connections.get(host.id)?.pushSupported === true) {
+      void this.refreshHostNotifications(host.id, newConnection);
     }
     this.preferSent.delete(host.id);
     this.sponsorPreferSent.delete(host.id);
@@ -17984,6 +18000,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       !this.isAppLocked() && current() && await LiveHost.forgetHost(id, current) !== false);
     if (removed) this.hostRemovalRevision++;
     if (removed && current()) {
+      this.subscriptionInbox?.forget(id);
       this.releaseHostDrafts(id);
       this.drafts.clearPrefix(id + '/');
     }
