@@ -1,6 +1,6 @@
 import Foundation
-import YuyuKit
 import Testing
+import YuyuKit
 
 @Suite struct SlashQueryTests {
   private static let compact = SlashCommand(name: "compact", description: "Compact context", kind: .command)
@@ -257,6 +257,23 @@ import Testing
 
     // Paths are never returned as committed command tokens.
     #expect(SlashQuery.committedTokens(in: "/compact/foo bar ", commands: Self.commands).isEmpty)
+  }
+
+  @Test func listsSideChatWithoutShadowingAgentOrFileCommands() throws {
+    let builtin = SlashCommand(name: "btw", description: "Side chat", source: .kettu)
+    let agent = SlashCommand(name: "btw", description: "Agent command")
+    let raw: JSONValue = [["name": "btw", "description": "Personal", "origin": ["kind": "user"]]]
+    let files: [YuyuCommand] = try raw.decode()
+    let commands = [SlashCommand]().merged(withKettu: files, sideChatTitle: builtin.description)
+    #expect(commands.map(\.name) == ["user:btw", "btw"])
+    #expect(SlashQuery.matching(commands, query: "btw").first == builtin)
+    let leading = try #require(SlashQuery.at("  /", caret: 3))
+    #expect(leading.matching(commands, in: "  /").contains(builtin))
+    let inline = try #require(SlashQuery.at("text /", caret: 6))
+    #expect(!inline.matching(commands, in: "text /").contains(builtin))
+    #expect(inline.matching([agent], in: "text /") == [agent])
+    #expect([agent].merged(withKettu: [], sideChatTitle: builtin.description) == [agent])
+    #expect([SlashCommand]().merged(withKettu: [], sideChatTitle: nil).isEmpty)
   }
 
   @Test func buildsBotEmptyCommandsAndDeduplicatesAgentEntries() throws {

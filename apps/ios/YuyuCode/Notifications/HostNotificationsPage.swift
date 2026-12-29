@@ -164,7 +164,7 @@ enum NotificationKind: CaseIterable, Identifiable {
       switch kind {
       case .updates: choices.updates != nil
       case .planLimits: choices.planLimits != nil
-      case .subscriptionExpiry: YuyuBrand.SUBSCRIPTION_DATES && choices.subscriptionExpiry != nil
+      case .subscriptionExpiry: YuyuBrand.SUBSCRIPTION_NOTICES && choices.subscriptionExpiry != nil
       case .tasks: choices.tasks != nil
       case .devices: choices.device != nil
       default: true
