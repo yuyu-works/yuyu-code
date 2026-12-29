@@ -3518,7 +3518,7 @@ export type BotRemoteCall =
       prompt: string
       title: string
       scope: PermissionScope
-      /** Optional owner-only permission tier ceiling (ignored for non-main sources on target). */
+      /** Permission ceiling for trusted main, handoff or routine work. Ignored for outside origins. */
       permissionMode?: WorkflowPermissionMode | null
       /** Optional explicit permission mode requested by `start_session`. */
       mode?: string | null
