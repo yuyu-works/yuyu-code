@@ -113,7 +113,16 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
     'timeLimit',
   ],
   delete: ['name', 'bot', 'schedule', 'project', 'agent'],
-  run: ['name', 'bot', 'scope', 'readRoots', 'permissionMode', 'allowSubsessions'],
+  run: [
+    'name',
+    'bot',
+    'project',
+    'agent',
+    'scope',
+    'readRoots',
+    'permissionMode',
+    'allowSubsessions',
+  ],
 }
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
@@ -277,7 +286,7 @@ function RoutineRows({ entry, hostId }: { entry: Entry; hostId: string | null })
     })
   }
   const promptChanged = before !== null && before.prompt !== routine.prompt
-  const showPrompt = entry.action === 'create' || promptChanged
+  const showPrompt = entry.action === 'create' || entry.action === 'run' || promptChanged
   const note: ReactNode =
     entry.action === 'delete'
       ? entry.sessions

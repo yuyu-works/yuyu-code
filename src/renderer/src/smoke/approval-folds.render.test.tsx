@@ -488,21 +488,25 @@ describe('Approval fold gate (see everything before allowing)', () => {
     expect(queryProtectedEntryControl('fa-1', '.fa-files')).toBeNull()
   })
 
-  it('expands clamped routine prompt and clipped bot role markdown before confirming', async () => {
+  it.each([
+    { action: 'create', projectPath: '/Users/me/code/app', agentId: 'claude-code' },
+    { action: 'run', projectPath: '/Users/me/code/app', agentId: 'codex' },
+    { action: 'run', projectPath: '/Users/me/work/app', agentId: 'claude-code' },
+  ] as const)('reveals the routine before $action in $projectPath', async (run) => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400)
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80)
 
     const routineEntry: RoutineChangeEntryModel = {
       kind: 'routine_change',
       id: 'rc-fold',
-      action: 'create',
-      routineId: null,
+      action: run.action,
+      routineId: run.action === 'run' ? 'routine-1' : null,
       routine: {
         name: 'Daily audit',
         prompt: 'Check every repository and send summary.\n'.repeat(10),
         schedule: { kind: 'every', minutes: 60, from: 0 },
-        projectPath: '/Users/me/code/app',
-        agentId: 'claude-code',
+        projectPath: run.projectPath,
+        agentId: run.agentId,
         model: null,
         effort: null,
         scope: { level: 'read', web: false },
@@ -523,9 +527,17 @@ describe('Approval fold gate (see everything before allowing)', () => {
     )
     await settle()
 
+    const rows = queryProtectedEntryControl(routineEntry.id, '.ks-routine-rows')!
+    expect(rows.textContent).toContain(run.projectPath)
+    expect(rows.textContent).toContain(run.agentId)
+    const prompt = rows.querySelector('.ks-routine-rows__prompt-text')!
+    expect(prompt.textContent).toBe(routineEntry.routine.prompt)
+    expect(prompt.hasAttribute('data-clamped')).toBe(true)
+
     fireEvent.click(queryProtectedEntryControl('rc-fold', '.ui-prc__btn--primary')!)
     await settle()
     expect(calls).toEqual([])
+    expect(prompt.hasAttribute('data-clamped')).toBe(false)
 
     later(ANSWER_PAUSE_MS + 50)
     fireEvent.click(queryProtectedEntryControl('rc-fold', '.ui-prc__btn--primary')!)
@@ -534,9 +546,11 @@ describe('Approval fold gate (see everything before allowing)', () => {
       method: 'routines.answerChange',
       params: { sessionId: SESSION, entryId: 'rc-fold', decision: 'confirm' },
     })
+  })
 
-    cleanup()
-    calls = []
+  it('expands clipped bot role markdown before confirming', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80)
 
     const botEntry: BotChangeEntryModel = {
       kind: 'bot_change',
