@@ -398,6 +398,20 @@ test('an incomplete artifact reread keeps the receipt until the computer can ide
   assert.equal(f.disk.size, 0);
 });
 
+test('the artifact sheet sends to the displayed session after the previous target is archived', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f, 'unrelated');
+  assert.match(textOn(sheet), /unrelated/);
+  f.store.sessions = f.store.sessions.map(s => s.id === 'h1/unrelated' ? { ...s, archivedAt: 500 } : s);
+  assert.match(textOn(sheet), /original/);
+  assert.doesNotMatch(textOn(sheet), /unrelated/);
+
+  await press(sheet, 'Send (2)');
+  assert.deepEqual(f.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'original'], ['artifacts.markSent', 'original'],
+  ]);
+});
+
 test('the artifact sheet marks only queued comments in the chosen session', async () => {
   const f = await fixture();
   const { sentCommentsList } = await hostModule('agent-host/validate/artifacts.ts');

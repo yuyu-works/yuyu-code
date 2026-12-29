@@ -117,6 +117,11 @@ export struct ArtifactCommentsSheet {
     );
   }
 
+  private sendTarget(): SessionSummary | undefined {
+    const targets = this.sendTargets();
+    return targets.find((s: SessionSummary): boolean => s.id === this.selectedSessionId) ?? targets[0];
+  }
+
   async reload(): Promise<void> {
     const document = this.document;
     try {
@@ -178,7 +183,7 @@ export struct ArtifactCommentsSheet {
 
   private async sendPendingToAgent(): Promise<void> {
     const pending = this.pendingUnsentThreads();
-    const targetFullId = this.selectedSessionId || (this.sendTargets()[0]?.id ?? '');
+    const targetFullId = this.sendTarget()?.id ?? '';
     if (pending.length === 0 || targetFullId.length === 0 || this.busy) return;
     const hostId = this.art.hostId;
     const id = this.art.id;
@@ -216,10 +221,11 @@ export struct ArtifactCommentsSheet {
   }
 
   private sendTargetMenuItems(): ChoiceMenuItem[] {
+    const selected = this.sendTarget()?.id;
     return this.sendTargets().slice(0, 8).map((s: SessionSummary): ChoiceMenuItem => ({
       key: `st-${s.id}`,
       label: s.title,
-      selected: s.id === this.selectedSessionId,
+      selected: s.id === selected,
       action: (): void => { this.selectedSessionId = s.id; },
     }));
   }
@@ -349,7 +355,7 @@ export struct ArtifactCommentsSheet {
           Row({ space: 10 }) {
             Column({ space: 2 }) {
               Text(this.copy().sendOpenTo).fontSize(11.5).fontColor(this.palette.ink3);
-              Text(this.sendTargets().find((s: SessionSummary): boolean => s.id === this.selectedSessionId)?.title ?? this.sendTargets()[0].title)
+              Text(this.sendTarget()?.title ?? '')
                 .fontSize(13.5).fontWeight(600).fontColor(this.palette.ink)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
             }
