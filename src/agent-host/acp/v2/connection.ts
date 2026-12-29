@@ -115,6 +115,7 @@ import {
 import { AgyUserAskRules } from '../agy-auto-policy'
 import {
   AgyRestartState,
+  agyRestartMode,
   matchesAgyV2ServerRestartUpdate,
   runAgyV2RestartReattach,
 } from '../agy-server-restart'
@@ -343,6 +344,7 @@ interface ReplayState {
 }
 
 interface SessionRunState {
+  agyModeChoice?: { value: string | boolean }
   state: 'idle' | 'running' | 'requires_action' | 'unknown'
   pendingPrompt: PendingPrompt | null
   activePrompt: ActivePrompt | null
@@ -2480,6 +2482,7 @@ export class AcpV2Connection implements AgentConnection {
     sessionId: string,
     config: ConfigOption[],
     options: { applyRemote: boolean; preferredModel?: unknown; requireModelOption?: boolean },
+    reattaching = false,
   ): Promise<ConfigOption[]> {
     if (!this.agy) return config
     let current = sanitizeAgyModelChoices(config)
@@ -2521,7 +2524,7 @@ export class AcpV2Connection implements AgentConnection {
       `agy session ${sessionId} reported invalid model (${JSON.stringify(modelOption.value)}); falling back to ${fallback}`,
     )
     try {
-      const updated = await this.setConfigOption(sessionId, modelOption.id, fallback)
+      const updated = await this.setConfigOption(sessionId, modelOption.id, fallback, reattaching)
       current = mergePreservedConfig(current, updated)
       const afterModel = agyModelOptionOf(current)
       if (afterModel && isValidAgyModelId(afterModel.value)) {
@@ -2546,6 +2549,9 @@ export class AcpV2Connection implements AgentConnection {
   ): Promise<void> {
     if (!this.agy) return
     const run = this.runOf(sessionId)
+    const target = this.targets.get(sessionId)
+    const choice = run.agyModeChoice
+    const latestMode = () => agyRestartMode(target?.context().thread.session.config ?? [])
     await runAgyV2RestartReattach({
       sessionId,
       restart: this.agyRestart,
@@ -2571,34 +2577,49 @@ export class AcpV2Connection implements AgentConnection {
         ...(sessionMeta(this.hooks.agentId, opened.options) ?? {}),
         ...((await this.agySessionArgsMeta(sessionId, true)) ?? {}),
       }),
-      wantsFullAccess: (opened) =>
-        this.fullAccess &&
-        !opened.options.hidden &&
-        (this.fullAccessSessions.get(sessionId) === true || opened.options.fullAccess === true),
-      requestResume: (opened, replay, meta) =>
-        this.withServers(opened.options, (servers) =>
-          this.connection.agent.request(methods.agent.session.resume, {
+      latestMode,
+      modeChanged: () => run.agyModeChoice !== choice,
+      wantsFullAccess: (opened) => {
+        const mode = latestMode()
+        const requested = run.agyModeChoice
+        return (
+          !!target &&
+          this.targets.get(sessionId) === target &&
+          this.fullAccess &&
+          !mode?.pending &&
+          !mode?.locked &&
+          isFullAccessMode(mode?.value) &&
+          (requested ? requested.value === mode?.value : opened.options.fullAccess === true) &&
+          this.isSessionFullAccess(sessionId, target)
+        )
+      },
+      requestResume: (opened, replay, getMeta) =>
+        this.withServers(opened.options, (servers) => {
+          const meta = getMeta()
+          return this.connection.agent.request(methods.agent.session.resume, {
             sessionId,
             cwd: opened.cwd,
             ...this.extraDirectories(opened.options),
             ...(servers.length > 0 ? { mcpServers: servers } : {}),
             ...(replay ? { replayFrom: { type: 'start' as const } } : {}),
             ...(meta ? { _meta: meta } : {}),
-          }),
-        ),
-      applyOption: (id, value) => this.setConfigOption(sessionId, id, value),
+          })
+        }),
+      applyOption: (id, value) => this.setConfigOption(sessionId, id, value, true),
       ensureModel: (cfg, preferredModel) =>
-        this.ensureAgyModelForSession(sessionId, cfg, { applyRemote: true, preferredModel }),
+        this.ensureAgyModelForSession(sessionId, cfg, { applyRemote: true, preferredModel }, true),
       applyReattached: async (opened, response, restoreConfig) => {
         this.recordSessionProcess(sessionId, response._meta)
         this.rememberAgyMcpServers(sessionId, opened.options)
         this.recordAndApplySetupCommands(sessionId, response.availableCommands)
         const config = await restoreConfig(this.mapConfig(response.configOptions))
+        if (this.targets.get(sessionId) !== target || this.isClosed || isAborted?.()) return
         this.agyConfigs.set(sessionId, config)
+        this.agyModes.delete(sessionId)
         this.rememberAgyMode(sessionId, config)
-        this.syncFullAccessState(sessionId, config, 'preserve')
-        if (config.length > 0) {
-          this.targets.get(sessionId)?.apply({
+        this.syncFullAccessState(sessionId, config, 'disable')
+        if (config.length > 0 || latestMode()) {
+          target?.apply({
             patches: [{ op: 'session.update', changes: { config } }],
             effects: [],
           })
@@ -3910,6 +3931,7 @@ export class AcpV2Connection implements AgentConnection {
     sessionId: string,
     optionId: string,
     value: string | boolean,
+    reattaching = false,
   ): Promise<ConfigOption[]> {
     const isAgyModelSwitch =
       this.agy && isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId))
@@ -3929,6 +3951,7 @@ export class AcpV2Connection implements AgentConnection {
           this.knownAgyConfig(sessionId).some(
             (option) => option.id === optionId && option.category === 'mode',
           )))
+    if (this.agy && isModeSwitch && !reattaching) this.runOf(sessionId).agyModeChoice = { value }
     const isCodebuddyModelSwitch =
       this.codebuddy &&
       typeof value === 'string' &&
@@ -4007,7 +4030,8 @@ export class AcpV2Connection implements AgentConnection {
         : isModeSwitch
           ? 'disable'
           : 'preserve'
-    this.syncFullAccessState(sessionId, mapped, fullAccessFallback)
+    // Reattaching replays models first. Their replies can include a transient default mode.
+    if (!reattaching) this.syncFullAccessState(sessionId, mapped, fullAccessFallback)
     return mapped
   }
 

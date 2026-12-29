@@ -12,7 +12,8 @@ import {
   ContentBlock as V2ContentBlock,
   SessionUpdate as V2SessionUpdate,
 } from '@agentclientprotocol/sdk/experimental/v2/unstable'
-import { parseAgyInlineWarning, type ConfigOption } from '@shared/thread'
+import { isFullAccessMode } from '@shared/agents'
+import { isConfigValue, parseAgyInlineWarning, type ConfigOption } from '@shared/thread'
 import { AgentRequestError, type SessionOptions } from '../connection'
 import { mergePreservedConfig, needsRestore, restoreOrder, SESSION_FLAG_META } from './agy-access'
 import { agyModelOptionOf } from './agy-model'
@@ -226,6 +227,11 @@ export async function restoreAgyReattachConfig(params: {
   return config
 }
 
+/** Permission modes are distinct from arbitrary options with a full-access value. */
+export function agyRestartMode(config: readonly ConfigOption[]): ConfigOption | undefined {
+  return config.find((o) => o.category === 'mode' && o.type === 'select')
+}
+
 /**
  * Executes an ACP v2 Antigravity clean session re-attach (`session/resume`, falling back to muted
  * `session/resume` with `replayFrom: { type: 'start' }` when requested) with fresh `mcpServers`
@@ -242,10 +248,12 @@ export async function runAgyV2RestartReattach<Response>(params: {
   previousConfig: readonly ConfigOption[]
   buildBaseMeta: (opened: OpenedAgySession) => Promise<Record<string, unknown>>
   wantsFullAccess: (opened: OpenedAgySession) => boolean
+  latestMode: () => ConfigOption | undefined
+  modeChanged: () => boolean
   requestResume: (
     opened: OpenedAgySession,
     replay: boolean,
-    meta: Record<string, unknown> | undefined,
+    meta: () => Record<string, unknown> | undefined,
   ) => Promise<Response>
   setReplaying: (replaying: boolean) => void
   onReplayFinally: () => void
@@ -271,16 +279,30 @@ export async function runAgyV2RestartReattach<Response>(params: {
     `agy session ${sessionId}: server restarted; re-attaching session before next turn to remount MCP servers`,
   )
   const baseMeta = await params.buildBaseMeta(opened)
-  const wantFull = params.wantsFullAccess(opened)
+  const wantsFull = () => {
+    const mode = params.latestMode()
+    return (
+      !!mode &&
+      isConfigValue(mode, mode.value) &&
+      !params.isClosed() &&
+      !params.isAborted?.() &&
+      !params.isUnregistered() &&
+      !opened.options.hidden &&
+      params.wantsFullAccess(opened)
+    )
+  }
   const send = async (replay: boolean): Promise<Response> => {
-    const req = (flagged: boolean) => {
-      const meta = flagged ? { ...baseMeta, [SESSION_FLAG_META]: true } : baseMeta
-      return params.requestResume(opened, replay, Object.keys(meta).length > 0 ? meta : undefined)
-    }
+    let flagged = false
+    const req = (tryFull: boolean) =>
+      params.requestResume(opened, replay, () => {
+        flagged = tryFull && wantsFull()
+        if (flagged) return { ...baseMeta, [SESSION_FLAG_META]: true }
+        return Object.keys(baseMeta).length > 0 ? baseMeta : undefined
+      })
     if (replay) params.setReplaying(true)
     try {
-      return await req(wantFull).catch((error: unknown) => {
-        if (!wantFull) throw error
+      return await req(true).catch((error: unknown) => {
+        if (!flagged) throw error
         return req(false)
       })
     } finally {
@@ -313,9 +335,11 @@ export async function runAgyV2RestartReattach<Response>(params: {
     throw new AgentRequestError('closed', 'The session was closed')
   }
   const restoreConfig = async (initial: ConfigOption[]): Promise<ConfigOption[]> => {
+    // A missing mode is not a fresh offer. Do not let the generic restore path revive it.
+    const previous = params.previousConfig.filter((o) => o.category !== 'mode')
     const restored = await restoreAgyReattachConfig({
       sessionId,
-      previous: params.previousConfig,
+      previous,
       initial,
       applyOption: params.applyOption,
       log: params.log,
@@ -324,7 +348,64 @@ export async function runAgyV2RestartReattach<Response>(params: {
       restored,
       agyModelOptionOf(params.previousConfig)?.value,
     )
-    return mergePreservedConfig(params.previousConfig, ensured)
+    const config = mergePreservedConfig(previous, ensured)
+    const offered = agyRestartMode(config)
+    const selected = agyRestartMode(params.previousConfig)
+    if (
+      offered &&
+      !offered.locked &&
+      !offered.pending &&
+      selected?.id === offered.id &&
+      typeof selected.value === 'string' &&
+      isFullAccessMode(selected.value) &&
+      isConfigValue(offered, selected.value) &&
+      offered.value !== selected.value &&
+      !params.modeChanged() &&
+      params.latestMode()?.value === selected.value &&
+      wantsFull()
+    ) {
+      try {
+        const updated = await params.applyOption(offered.id, selected.value)
+        const confirmed = agyRestartMode(updated)
+        if (
+          confirmed?.id === offered.id &&
+          confirmed.value === selected.value &&
+          isConfigValue(confirmed, selected.value) &&
+          !params.modeChanged() &&
+          params.latestMode()?.value === selected.value &&
+          wantsFull()
+        ) {
+          return mergePreservedConfig(config, updated)
+        }
+      } catch {
+        params.log('warn', `agy session ${sessionId} kept its resumed permission mode`)
+      }
+    }
+    const latest = params.latestMode()
+    if (latest && params.modeChanged()) {
+      // An explicit downgrade can finish before a stale resume omitting the mode.
+      if (!isFullAccessMode(latest.value)) {
+        return mergePreservedConfig(
+          config.filter((o) => o.category !== 'mode'),
+          [latest],
+        )
+      }
+      if (offered?.id === latest.id && isConfigValue(offered, latest.value) && wantsFull()) {
+        return mergePreservedConfig(config, [{ ...offered, value: latest.value }])
+      }
+    }
+    if (
+      offered &&
+      isFullAccessMode(offered.value) &&
+      (!isConfigValue(offered, offered.value) || !wantsFull())
+    ) {
+      // A stale resume response must not grant a mode the user did not select.
+      return config.filter((option) => option !== offered)
+    }
+    if (offered && latest?.id === offered.id && latest.pending) {
+      return mergePreservedConfig(config, [{ ...offered, pending: latest.pending }])
+    }
+    return config
   }
   await params.applyReattached(opened, response, restoreConfig)
 }
