@@ -1656,3 +1656,25 @@ test('even a parseable but incomplete file list prevents a sweep', (t) => {
   restart();
   assert.equal(fs.readFileSync(path, 'utf8'), 'photo');
 });
+
+for (const damaged of ['claims', 'queue']) {
+  test('an uncertain handoff can be recovered as a draft or discarded after repairing ' + damaged, async t => {
+    const { restart, filesDir, prefs, deps } = inbox(t);
+    const { item, path } = fileShare(restart(), deps);
+    prefs.set(damaged, '[{"id":');
+    const purge = () => restart().purgeInstanceShares(removedScope, async () => {});
+    await assert.rejects(purge());
+    await purge();
+    const cold = restart();
+    const pending = cold.pendingShares();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].reviewHandoff, true);
+    assert.equal(pending[0].payload.combinedText, item.payload.combinedText);
+    assert.deepEqual(cold.readOfflineShares(), []);
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+    assert.ok(cold.removePendingShare(item.payload.id, true));
+    assert.deepEqual(restart().pendingShares(), []);
+    assert.equal(fs.existsSync(path), false);
+    assert.ok(!fs.readFileSync(join(filesDir, 'shared-inbox.json.held'), 'utf8').includes(item.payload.id));
+  });
+}

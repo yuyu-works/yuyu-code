@@ -283,6 +283,7 @@ export function savePendingShare(share: PendingSystemShare): boolean {
     if (unverified.has(id) || writingClaims?.has(id) || botClaims.has(id)) return false;
     const next = inbox.filter((item: PendingSystemShare): boolean =>
       item.owner !== share.owner || item.payload.id !== share.payload.id);
+    if (inbox.some(item => item.reviewHandoff === true && claimId(item) === id)) share.reviewHandoff = true;
     next.push(share);
     if (!writeInbox(next)) return false;
     for (const file of share.payload.fileItems) unfiled.delete(file.uri ?? '');
@@ -300,6 +301,12 @@ export function removePendingShare(id: string, discard: boolean): boolean {
   const claim = claimId(share);
   if (unverified.has(claim) || writingClaims?.has(claim)) return false;
   if (!writeInbox(inbox.filter((item: PendingSystemShare): boolean => item !== share))) return false;
+  if (share.reviewHandoff) {
+    // The inbox removal is durable. A failed tidy-up must never reopen it.
+    const path = inboxPath + '.held';
+    const held = readStoppedIds(path);
+    if (held?.includes(claim)) replaceShareFile(path, held.filter(id => id !== claim));
+  }
   if (botClaims.delete(claim)) pruneStoredClaims();
   if (discard) {
     // A crash after a Bot accepted the files may have left both records.
@@ -366,7 +373,10 @@ function restoreShareQueue(held: string[] | undefined = readStoppedIds(inboxPath
   snapshot = saved;
   expectSnapshot = !!saved.queue || !!saved.claims;
   unverified.clear();
-  for (const id of held) if (id.startsWith('[')) unverified.add(id);
+  // A successful repair can show intact inbox rows again, but cannot prove non-delivery.
+  for (const share of inbox ?? []) {
+    if (held.includes(claimId(share))) share.reviewHandoff = true;
+  }
   keepInboxClaims(retained.concat(queued));
   if (inbox) {
     // A failed replacement leaves the old inbox in place so the sweep keeps its files.
