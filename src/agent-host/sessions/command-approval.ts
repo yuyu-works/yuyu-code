@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { approvalInputOf, commandFields } from '@shared/command-input'
 import { isSessionGrantOption } from '@shared/permission-modes'
@@ -11,11 +12,25 @@ import type { Live, PendingRequest } from './live'
 
 type Input = Pick<ToolEntry, 'rawInput' | 'commandInput'>
 
+/** Ignore a trailing separator on a directory, without resolving links or dot segments. */
+function comparableCwd(cwd: string): string {
+  if (!path.isAbsolute(cwd)) return cwd
+  const parts = cwd.split(path.sep === '\\' ? /[\\/]/ : '/')
+  if (parts.includes('.') || parts.includes('..')) return cwd
+  const { root } = path.parse(cwd)
+  let end = cwd.length
+  while (end > root.length && (cwd[end - 1] === path.sep || cwd[end - 1] === '/')) end--
+  return end > root.length ? cwd.slice(0, end) : cwd
+}
+
 function execution(input: Input): unknown {
   if (!input.commandInput) return { command: input.rawInput }
   if (input.commandInput.endsWith('\n…')) return input.commandInput
   const fields = commandFields(approvalInputOf(input))
-  return fields ? executionFields(fields) : input.commandInput
+  if (!fields) return input.commandInput
+  const args = executionFields(fields)
+  if (typeof args.cwd === 'string') args.cwd = comparableCwd(args.cwd)
+  return args
 }
 
 export function bindCommand(
