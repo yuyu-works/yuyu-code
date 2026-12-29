@@ -471,8 +471,6 @@ internal class TeamApi(
         val answer = response.answer()
         // Do not include arbitrary response text (including an echoed scope token) in exceptions or logs.
         val code = answer?.textOrNull("error")
-        // A gateway can return 403 without a service refusal. Recheck membership before settling a pending exit.
-        if (response.statusCode == 403 && (code == null || !ERROR_CODE.matches(code))) throw TeamCallException.Unreachable(403)
         if (response.statusCode == 409 && code == LEAVE_SCOPE_UNAVAILABLE) {
             if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
             throw TeamCallException.Refused(409, LEAVE_SCOPE_UNAVAILABLE)
@@ -493,15 +491,20 @@ internal class TeamApi(
                 if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
                 throw TeamCallException.SignInNeeded()
             }
+            // A gateway can return a well-formed error. Only a known refusal settles a pending exit.
             403 -> throw TeamTroubleException(
-                if (code == TeamCallException.REAUTH_REQUIRED) TeamTrouble.SIGN_IN_AGAIN else TeamTrouble.NOT_ALLOWED,
+                when (code) {
+                    TeamCallException.REAUTH_REQUIRED -> TeamTrouble.SIGN_IN_AGAIN
+                    "forbidden", TeamCallException.DEVICE_NOT_ALLOWED -> TeamTrouble.NOT_ALLOWED
+                    else -> throw TeamCallException.Unreachable(403)
+                },
             )
             409 -> throw TeamTroubleException(
                 when (code) {
                     "leave_scope_changed" -> TeamTrouble.CHANGED
                     "team_owner" -> TeamTrouble.TEAM_OWNER
                     TeamCallException.RESTORING -> TeamTrouble.RESTORING
-                    else -> TeamTrouble.FAILED
+                    else -> throw TeamCallException.Unreachable(409)
                 },
             )
             429 -> {

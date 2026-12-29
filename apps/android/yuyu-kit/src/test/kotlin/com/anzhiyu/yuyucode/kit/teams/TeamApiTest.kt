@@ -333,7 +333,7 @@ class TeamApiTest {
         }
         val scope = checkNotNull(service.previewLeave(TEAM).scope)
         val failure = runCatching { service.confirmLeave(TEAM, TEAM, scope) { } }.exceptionOrNull()
-        assertTrue(failure is TeamTroubleException)
+        assertTrue(failure is TeamCallException.Unreachable)
         assertFalse(failure.toString().contains(marker))
     }
 

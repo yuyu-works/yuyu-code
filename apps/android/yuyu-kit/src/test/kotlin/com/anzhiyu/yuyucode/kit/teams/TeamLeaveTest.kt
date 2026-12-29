@@ -325,21 +325,24 @@ class TeamLeaveTest {
         assertEquals(listOf(previewPath, confirmPath, previewPath), world.asked)
     }
 
-    @Test
-    fun `a gateway 403 during leave needs the same membership check as a 404`() = runTest {
+    @ParameterizedTest
+    @ValueSource(ints = [403, 409])
+    fun `an unrecognized leave refusal needs the same membership check as a 404`(status: Int) = runTest {
         join()
         app.refresh()
         val before = phone.keys(team)!!.encoded()
-        for (failed in listOf(previewPath, confirmPath)) {
-            world.asked.clear()
-            world.instead = { path -> if (path == failed) TeamWorld.answer(403) {} else null }
-            val result = if (failed == previewPath) app.checkLeave(team.id) else app.confirmLeave(preview())
-            assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), result)
-            assertEquals(if (failed == previewPath) emptyList<String>() else listOf(confirmPath), posts)
-            assertEquals(failed == confirmPath, app.state.value.teams.isEmpty())
-            app.refresh()
-            assertEquals(TeamStanding.APPROVED, view.standing)
-            assertArrayEquals(before, phone.keys(team)!!.encoded())
+        for (reply in listOf(TeamWorld.answer(status) {}, TeamWorld.refusal(status, "proxy_error"))) {
+            for (failed in listOf(previewPath, confirmPath)) {
+                world.asked.clear()
+                world.instead = { path -> if (path == failed) reply else null }
+                val result = if (failed == previewPath) app.checkLeave(team.id) else app.confirmLeave(preview())
+                assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), result)
+                assertEquals(if (failed == previewPath) emptyList<String>() else listOf(confirmPath), posts)
+                assertEquals(failed == confirmPath, app.state.value.teams.isEmpty())
+                app.refresh()
+                assertEquals(TeamStanding.APPROVED, view.standing)
+                assertArrayEquals(before, phone.keys(team)!!.encoded())
+            }
         }
     }
 
