@@ -87,6 +87,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import kotlinx.coroutines.delay
 
@@ -101,6 +102,8 @@ internal data class InboxTarget(
     val messageId: String? = null,
     val entryId: String? = null,
     val parentId: String? = null,
+    val waiting: Boolean = true,
+    val placeholderId: String? = null,
 )
 
 internal fun resolveInboxTarget(
@@ -118,10 +121,12 @@ internal fun resolveInboxTarget(
     val matches = when (address.substringBefore(':', "")) {
         "inbox" -> scoped.filter { it.messageId == id || it.key == address }
         "request" -> scoped.filter { id in it.requestIds }
-        "blocking" -> scoped.filter { id == it.entryId }
-        "session" -> scoped.filter { id == it.sessionId }
-        "task" -> scoped.filter { id == it.taskId }
-        "bot" -> scoped.filter { id == it.botId }
+        "blocking" -> scoped.filter { id == it.entryId }.ifEmpty {
+            scoped.filter { id == it.placeholderId }
+        }
+        "session" -> scoped.filter { it.waiting && id == it.sessionId }
+        "task" -> targets.filter { it.waiting && id == it.taskId && (hostId.isNullOrBlank() || it.hostId == hostId) }
+        "bot" -> scoped.filter { it.waiting && id == it.botId }
         else -> scoped.filter {
             it.key == address || it.messageId == address || it.entryId == address || address in it.requestIds
         }.ifEmpty {
@@ -130,7 +135,7 @@ internal fun resolveInboxTarget(
     }
     // A missing computer or session must not make two unrelated approvals interchangeable.
     if (matches.map { it.hostId }.distinct().size > 1) return null
-    if (address.startsWith("request:") && matches.size != 1) return null
+    if (address.startsWith("request:") && matches.distinctBy { it.key }.size != 1) return null
     return matches.firstOrNull()?.key
 }
 
@@ -148,15 +153,23 @@ private fun OverviewReviewItem.target(): InboxTarget = when (this) {
         (entry.needItem.kind as? NeedItem.Kind.Task)?.task?.id
             ?: (entry.needItem.kind as? NeedItem.Kind.Session)?.summary?.task?.taskId,
         entry.needItem.bot(mapOf(host.id to hostState))?.botId,
-        setOfNotNull(entry.request?.id, entry.request?.answerKey, entry.suggestion?.id),
+        setOfNotNull(
+            entry.request?.id, entry.request?.answerKey, entry.suggestion?.id,
+            (entry.request as? ThreadRequest.BotDelivery)?.entry?.requestId,
+        ),
         entryId = entry.id,
         parentId = entry.needItem.node?.parentId,
+        placeholderId = if (entry.sessionId == null) null else "${entry.needItem.id}::pending",
     )
     is OverviewReviewItem.BotWorktreeDelivery -> InboxTarget(
         key, host.id, request.sessionId, null, request.botId, setOf(request.id),
     )
     is OverviewReviewItem.InboxMessage -> InboxTarget(
-        key, host.id, item.sessionId, item.taskId, item.botId, messageId = item.id,
+        key, host.id, item.sessionId,
+        item.taskId ?: item.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.TASK }?.id,
+        item.botId ?: item.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.BOT }?.id,
+        messageId = item.id,
+        waiting = item.kind == AgentInboxKind.HAND_OFF && item.status == AgentInboxStatus.OPEN,
     )
 }
 
@@ -223,7 +236,22 @@ internal fun InboxView(
             }
         }
     }
-    val targets = remember(requests, allMessages) { (requests + allMessages).map { it.target() } }
+    val targets = remember(requests, allMessages, waiting) {
+        // A richer delivery can replace the row from the Bot chat. Both the chat entry
+        // and the work request must continue to open that exact delivery.
+        val deliveries = requests.filterIsInstance<OverviewReviewItem.BotWorktreeDelivery>()
+            .associateBy { it.host.id to it.request.id }
+        val aliases = waiting.mapNotNull { entry ->
+            val chat = entry.request as? ThreadRequest.BotDelivery ?: return@mapNotNull null
+            val delivery = deliveries[entry.host.id to chat.entry.requestId] ?: return@mapNotNull null
+            delivery.target().copy(
+                sessionId = entry.sessionId,
+                entryId = entry.id,
+                requestIds = setOf(chat.id, chat.entry.requestId),
+            )
+        }
+        requests.map { it.target() } + aliases + allMessages.map { it.target() }
+    }
     val requested = remember(hostId, parentId, sessionId, targets) {
         resolveInboxTarget(targets, hostId, parentId, sessionId)
     }
@@ -232,7 +260,8 @@ internal fun InboxView(
     LaunchedEffect(initial, requested) {
         if (initial && requested != null) {
             selectedKey = requested
-            initial = false
+            initial = (requests.firstOrNull { it.key == requested } as? OverviewReviewItem.Blocking)
+                ?.entry?.isPlaceholder == true
         }
     }
     val selected = (requests + allMessages).firstOrNull { it.key == selectedKey }
@@ -393,6 +422,7 @@ internal fun InboxView(
                             ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
                             InboxRow(
                                 title = title, subtitle = subtitle, preview = row.title,
+                                tone = if (thread?.isUnreadFailure == true) InboxKindTone.Destructive else row.kindTone,
                                 time = formatCompactRelativeMs(row.timestampMs, now),
                                 selected = wide && (selectedKey == item.key ||
                                     (thread != null && selectedThread?.scopedSender == thread.scopedSender)),
@@ -570,8 +600,14 @@ private fun InboxRow(
     onClick: () -> Unit,
     mark: @Composable () -> Unit,
     menu: (@Composable () -> Unit)? = null,
+    tone: InboxKindTone = InboxKindTone.Normal,
 ) {
     val colors = Palette.colors
+    val (labelColor, labelBackground) = when (tone) {
+        InboxKindTone.Destructive -> colors.dangerStrong to colors.dangerTint
+        InboxKindTone.Risky -> colors.warning to colors.warningTint
+        else -> colors.ink2 to colors.subtle
+    }
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.selected else colors.app)
@@ -588,7 +624,10 @@ private fun InboxRow(
                 Text(time, style = YuyuType.tag, color = colors.ink2)
             }
             if (preview != title) Text(preview, style = YuyuType.body, color = colors.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = YuyuType.tag, color = colors.ink2)
+            Text(
+                subtitle, style = YuyuType.tag, color = labelColor,
+                modifier = Modifier.background(labelBackground, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
+            )
         }
         menu?.invoke()
     }

@@ -58,6 +58,9 @@ class InboxTargetTest {
         assertEquals(message.key, resolveInboxTarget(targets, "home", "message", null))
         assertEquals("first", resolveInboxTarget(targets, "home", "legacy", null))
         assertEquals("first", resolveInboxTarget(targets, "home", "blocking:wait", "s1"))
+        val hydrated = one.copy(placeholderId = "home/s1::pending")
+        assertEquals(one.key, resolveInboxTarget(listOf(hydrated), "home", "blocking:home/s1::pending", "s1"))
+        assertNull(resolveInboxTarget(listOf(hydrated), "home", "blocking:home/s2::pending", "s1"))
         assertNull(resolveInboxTarget(targets, "home", "inbox:expired", null))
         assertNull(resolveInboxTarget(targets, "home", "", null))
     }
@@ -146,5 +149,18 @@ class InboxTargetTest {
         )
         assertFalse(matchesInboxRequest(read, listOf(read.copy(permission = read.permission.copy(mustAsk = true)))))
         assertFalse(matchesInboxRequest(read, listOf(read.copy(tool = read.tool.copy(title = "Read another file")))))
+    }
+
+    @Test
+    fun chatAndWorkLinksResolveTheSameDeliveryWithoutOpeningAnOldReport() {
+        val work = one.copy(key = "delivery", sessionId = "work", requestIds = setOf("delivery-id"))
+        val chat = work.copy(sessionId = "chat", entryId = "entry", requestIds = setOf("delivery-id", "chat-id"))
+        val rows = listOf(message.copy(waiting = false), work, chat)
+        assertNull(resolveInboxTarget(rows, "home", "session:s1", null))
+        assertEquals(message.key, resolveInboxTarget(rows, "home", "inbox:message", null))
+        assertEquals(work.key, resolveInboxTarget(rows, "home", "request:delivery-id", null))
+        assertEquals(work.key, resolveInboxTarget(rows, "home", "request:chat-id", "chat"))
+        assertEquals(work.key, resolveInboxTarget(rows, "home", "blocking:entry", "chat"))
+        assertNull(resolveInboxTarget(rows, "home", "request:chat-id", "work"))
     }
 }
