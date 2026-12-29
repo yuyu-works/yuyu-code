@@ -2515,6 +2515,7 @@ describe('RoutinesManager', () => {
       expect(view2.lastRun?.id).toBe(run2.id)
       expect(view2.lastRun?.status).toBe('cancelled')
       expect(view2.lastRun?.error).toBeNull()
+      expect(view2.lastRun?.sessionId).toBeNull()
 
       // Case 3: Stop arrives during attachOptions before connection.newSession is called.
       newSessionGate = null
@@ -5227,10 +5228,9 @@ describe('starting run time limits', () => {
     }
   })
 
-  it('uses a fallback starting ceiling when timeLimitMinutes is absent and releases the Bot start lock on timeout', async () => {
+  it('uses a fallback starting ceiling when timeLimitMinutes is absent', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      // 1) Routine without a finite positive timeLimitMinutes still times out while starting.
       const unlimited = {
         ...ROUTINE,
         id: 'r-119580000010',
@@ -5255,8 +5255,16 @@ describe('starting run time limits', () => {
       expect(hUnlimited.manager.activeRuns()).toEqual([])
       gate.release()
       await settle()
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
 
-      // 2) Hung Bot prepareRun releases the per-Bot start lock on timeout so the next run proceeds.
+  it.each(['cancel', 'disable', 'timeout'])('frees a stalled Bot start on %s', async (action) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const hungPrepare = deferred()
+    try {
       const botA: Routine = {
         ...ROUTINE,
         id: 'r-119580000011',
@@ -5269,10 +5277,10 @@ describe('starting run time limits', () => {
         botId: 'bot-1',
         timeLimitMinutes: 30,
       }
-      const hungPrepare = deferred()
+      const queued = { ...botB, id: 'r-119580000013' }
       const preparedIds: string[] = []
       const hBot = setup({
-        initialRoutines: [botA, botB],
+        initialRoutines: [botA, botB, queued, ROUTINE],
         timings: { minuteMs: 2 },
         bots: {
           prepareRun: async (_botId, routine) => {
@@ -5297,22 +5305,95 @@ describe('starting run time limits', () => {
       })
       await hBot.manager.load()
       const runA = await hBot.manager.runNow(botA.id)
-      const runB = await hBot.manager.runNow(botB.id)
       await settle()
-
       expect(preparedIds).toEqual([botA.id])
       expect(hBot.store.runs.get(runA.id)?.status).toBe('starting')
-      expect(hBot.store.runs.get(runB.id)?.status).toBe('starting')
 
-      await vi.advanceTimersByTimeAsync(15 * 2)
+      if (action === 'cancel') await hBot.manager.cancelRun(runA.id)
+      const runB = await hBot.manager.runNow(botB.id)
+      if (action === 'disable') {
+        const runC = await hBot.manager.runNow(queued.id)
+        const other = await hBot.manager.runNow(ID)
+        expect(runC.status).toBe('queued')
+        expect(other.status).toBe('queued')
+        await hBot.manager.disableForBot('bot-1')
+        await settle()
+        expect(hBot.runEvents.filter((r) => r.id === runC.id).map((r) => r.status)).toEqual([
+          'queued',
+          'cancelled',
+        ])
+        expect(hBot.store.runs.get(other.id)?.status).toBe('running')
+      }
       await settle()
+      if (action === 'timeout') {
+        expect(preparedIds).toEqual([botA.id])
+        expect(hBot.store.runs.get(runB.id)?.status).toBe('starting')
+      } else {
+        expect(hBot.store.runs.get(runA.id)?.status).toBe('cancelled')
+      }
 
-      expect(hBot.store.runs.get(runA.id)?.status).toBe('timed_out')
-      expect(preparedIds).toEqual([botA.id, botB.id])
-      expect(hBot.store.runs.get(runB.id)?.status).toBe('running')
+      await vi.advanceTimersByTimeAsync(16 * 2)
+      await settle()
+      const status = action === 'timeout' ? 'timed_out' : 'cancelled'
+      expect(hBot.store.runs.get(runA.id)?.status).toBe(status)
+      expect(preparedIds).toEqual(action === 'disable' ? [botA.id] : [botA.id, botB.id])
+      expect(hBot.store.runs.get(runB.id)?.status).toBe(
+        action === 'disable' ? 'cancelled' : 'running',
+      )
+      hungPrepare.resolve()
+      await settle()
+      expect(hBot.createdRuns).toHaveLength(1)
+      expect(hBot.runEvents.filter((r) => r.id === runA.id && !ACTIVE.has(r.status))).toEqual([
+        expect.objectContaining({ status }),
+      ])
+      await hBot.manager.shutdown()
     } finally {
+      hungPrepare.resolve()
       vi.clearAllTimers()
       vi.useRealTimers()
+    }
+  })
+
+  it('keeps an already registered session when its cancelled start returns', async () => {
+    const gate = deferred()
+    const h = setup({ onCreated: () => gate.promise })
+    try {
+      await h.manager.load()
+      const run = await h.manager.runNow(ID)
+      await settle()
+      expect(h.store.runs.get(run.id)).toMatchObject({ status: 'starting', sessionId: 's-1' })
+      await h.manager.cancelRun(run.id)
+      await settle()
+      expect(h.store.runs.get(run.id)?.status).toBe('cancelled')
+      expect(h.manager.activeRuns()).toEqual([])
+      gate.resolve()
+      await settle()
+      expect(h.cancelledSessions).toEqual(['s-1'])
+      expect(h.deletedSessions).toEqual([])
+      expect(h.store.runs.get(run.id)).toMatchObject({ status: 'cancelled', sessionId: 's-1' })
+    } finally {
+      gate.resolve()
+      await h.manager.shutdown()
+    }
+  })
+
+  it('cleans up a session first reported after cancellation and removal', async () => {
+    const h = setup()
+    const gate = h.holdCreate()
+    try {
+      await h.manager.load()
+      const run = await h.manager.runNow(ID)
+      await settle()
+      expect(h.createdRuns).toHaveLength(1)
+      await h.manager.cancelRun(run.id)
+      await h.manager.delete(ID)
+      gate.release()
+      await settle()
+      expect(h.deletedSessions).toEqual(['s-1'])
+      expect(h.store.runs.size).toBe(0)
+    } finally {
+      gate.release()
+      await h.manager.shutdown()
     }
   })
 
