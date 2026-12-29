@@ -188,7 +188,8 @@ extension RemoteChannel.RelayAccess {
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
-        allowed: { canUseOfficial }, regions: regions, roundExpired: roundExpired, comparing: comparing, open: open,
+        allowed: { canUseOfficial }, regions: regions, roundExpired: roundExpired, comparing: comparing,
+        recheckOwnRelay: recheckOwnRelay, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
       if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
         let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
@@ -244,6 +245,7 @@ extension Relay {
     shared: DialToken, stagger: Duration, mode: RelayRoutingMode, tierStagger: Duration? = nil,
     allowed: @escaping @Sendable () -> Bool, regions: RelayRegionService?,
     roundExpired: @escaping @Sendable () -> Bool = { false }, comparing: Bool = false,
+    recheckOwnRelay: (@Sendable (URL) throws -> Void)? = nil,
     open: @escaping @Sendable (URL, _ pin: String?) throws -> any RelaySocket,
     attempted: @escaping @Sendable (String, RelayAttempt) -> Void
   ) async throws -> RelayDialResult {
@@ -313,7 +315,11 @@ extension Relay {
         return .settled(
           nil, outcome: Task.isCancelled ? nil : .unreachable, tierIndex: tierIndex, attemptId: attemptId)
       }
-      // Policy can change while the socket is opening, before the connect frame carries a grant.
+      // Policy can change while the socket is opening, even for a relay that needs no grant.
+      if !endpoint.sendsToken, let recheckOwnRelay, (try? recheckOwnRelay(url)) == nil {
+        socket.close()
+        return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+      }
       if endpoint.sendsToken, let regions, await regions.excludes(relay, comparing: comparing) {
         socket.close()
         return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)

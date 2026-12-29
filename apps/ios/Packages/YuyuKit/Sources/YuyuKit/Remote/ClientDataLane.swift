@@ -540,7 +540,7 @@ public final class ClientDataLane: Sendable {
           connect: ctx.connect,
           ownRelays: canTryOwnRelay ? permittedRelays.filter { !$0.sendsToken } : [],
           hostRelayId: hostRelayId,
-          relayOpen: ctx.relay?.open,
+          relay: ctx.relay,
           timeout: directProbeTimeout
         )
         guard routeKind.satisfies(policy) else {
@@ -778,7 +778,7 @@ public final class ClientDataLane: Sendable {
     ownRelay: RelayEndpoint? = nil,
     ownRelays: [RelayEndpoint] = [],
     hostRelayId: String?,
-    relayOpen: (@Sendable (URL, _ pin: String?) throws -> any RelaySocket)?,
+    relay: RemoteChannel.RelayAccess?,
     timeout: Duration
   ) async throws -> (any Transport, DataLaneRouteKind) {
     struct DialOutcome: Sendable {
@@ -794,7 +794,7 @@ public final class ClientDataLane: Sendable {
 
     let safeOwns = (ownRelays.isEmpty ? ownRelay.map { [$0] } ?? [] : ownRelays).filter { !$0.sendsToken }
     let directCount = addresses.count
-    let hasOwnRelay = !safeOwns.isEmpty && hostRelayId != nil && relayOpen != nil
+    let hasOwnRelay = !safeOwns.isEmpty && hostRelayId != nil && relay != nil
     let headStart: Duration = (directCount > 0 && hasOwnRelay) ? DataLaneConstants.directHeadStart : .zero
     let (directFailedStream, directFailedContinuation) = AsyncStream.makeStream(of: Void.self)
     let remainingDirect = DirectFailureCounter(directCount)
@@ -821,20 +821,16 @@ public final class ClientDataLane: Sendable {
         }
       }
 
-      if hasOwnRelay, let hostRelayId, let relayOpen {
+      if hasOwnRelay, let hostRelayId, let relay {
         group.addTask {
           if headStart > .zero {
             await Self.waitHeadStart(headStart, until: directFailedStream)
           }
           guard !Task.isCancelled else { return .ownRelayFailed }
-          let result = try? await Relay.dial(
-            relays: safeOwns,
-            id: hostRelayId,
-            token: { nil },
-            timeout: timeout,
-            open: relayOpen
-          )
-          if case .joined(let socket, _) = result {
+          // Keep the same race and token-free endpoints, including the policy check after opening.
+          let dial = try? await relay.dial(
+            id: hostRelayId, timeout: timeout, stagger: Relay.stagger, plan: { (safeOwns, .auto) })
+          if case .joined(let socket, _)? = dial?.result {
             return .connected(DialOutcome(transport: RelayTransport(socket), routeKind: .ownRelay))
           }
           return .ownRelayFailed

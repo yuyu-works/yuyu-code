@@ -60,6 +60,44 @@ import Testing
     #expect(allowed.isAllowed)
   }
 
+  @Test(arguments: [false, true])
+  func companySignInDuringSocketSetupPreventsJoiningTheRelay(_ dataLane: Bool) async throws {
+    let relays = FakeRelays()
+    relays.own(relay)
+    let endpoint = RelayEndpoint(origin: relay, sendsToken: false)
+    let owner = Mutex(AccountSetup().account().pairingAccount)
+    let signedIn = await AccountSetup().signedIn().pairingAccount
+    try #require(signedIn.id != nil)
+    let policy = InstancePolicy.evaluate(instance: company, appVersion: "1.0.0")
+    let check = InstanceEgressGuard.relayCheck(
+      instance: company, policy: { policy }, account: { owner.withLock { $0 } })
+    let access = RemoteChannel.RelayAccess(
+      token: { _ in nil }, recheckOwnRelay: check,
+      open: { url, pin in
+        try check(url)
+        let socket = try relays.open(url, pin)
+        // The account changes after the dial passed its first check but before the socket is ready.
+        owner.withLock { $0 = signedIn }
+        return socket
+      })
+    let key = Data(repeating: 4, count: 32)
+    let id = Relay.hostId(publicKey: key)
+    if dataLane {
+      let host = KnownHost(name: "Desk", publicKey: key, addresses: [], relay: HostRelay(id: id, urls: [relay]))
+      let channel = RemoteChannel(
+        host: host, client: ClientInfo(version: "1.0.0", platform: "ios"), deviceKey: { NoiseKeyPair() }, relay: access)
+      await #expect(throws: HostRequestError.self) {
+        _ = try await ClientDataLane.dial(via: channel, policy: .noOfficial, timeout: .seconds(2))
+      }
+      await channel.stop()
+    } else {
+      _ = try await access.dial(id: id, timeout: .seconds(2), stagger: .zero, plan: { ([endpoint], .auto) })
+    }
+    #expect(relays.sockets.count == 1)
+    #expect(relays.sockets.first?.isClosed == true)
+    #expect(relays.connects.isEmpty)
+  }
+
   enum Change: CaseIterable, Sendable { case signIn, reconnect, policy }
 
   @Test(arguments: Change.allCases)
