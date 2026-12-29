@@ -38,3 +38,20 @@ export function responseTimeout(
     clearTimeout(timer)
   }
 }
+
+/** A probe has its own grace period. Without one, silence must last a full host window. */
+export function waitForAccountReply(
+  reading: Promise<unknown>,
+  lost: Promise<never>,
+  ms: number,
+  canProbe: boolean,
+): Promise<boolean> {
+  const timeout = Promise.withResolvers<false>()
+  const expired = () => timeout.resolve(false)
+  let cancelTimeout: () => void
+  if (canProbe) {
+    const timer = setTimeout(expired, ms)
+    cancelTimeout = () => clearTimeout(timer)
+  } else cancelTimeout = responseTimeout(ms, expired, { deadline: Infinity })
+  return Promise.race([lost, reading.then(() => true), timeout.promise]).finally(cancelTimeout)
+}

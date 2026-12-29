@@ -305,7 +305,7 @@ import { keptTree, ProgramKeeper } from './plugin-runtime/program-keeper'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { HostNetwork } from './network'
 import { isTransientOrProxyNetworkError } from './proxy-health'
-import { responseTimeout } from './response-timeout'
+import { responseTimeout, waitForAccountReply } from './response-timeout'
 import { ownServerRoute } from '@shared/own-server'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
 import { shellKindForPath } from '@shared/windows-shell'
@@ -2193,19 +2193,7 @@ export class AgentManager {
     // one that sent something in the first wait gets a second.
     for (let wait = 0; wait < 2; wait++) {
       const { heard } = slot
-      const timeout = Promise.withResolvers<false>()
-      const expired = () => timeout.resolve(false)
-      let cancelTimeout: () => void
-      if (connection.probeLiveness) {
-        const timer = setTimeout(expired, ms)
-        cancelTimeout = () => clearTimeout(timer)
-      } else cancelTimeout = responseTimeout(ms, expired, { deadline: Infinity })
-      const answered = await Promise.race([
-        lost,
-        reading.then(() => true),
-        timeout.promise,
-      ]).finally(cancelTimeout)
-      if (answered) return
+      if (await waitForAccountReply(reading, lost, ms, !!connection.probeLiveness)) return
       const probe = connection.probeLiveness?.().catch(() => true)
       const alive = probe ? await Promise.race([lost, probe]) : slot.heard !== heard
       if (!alive) {
